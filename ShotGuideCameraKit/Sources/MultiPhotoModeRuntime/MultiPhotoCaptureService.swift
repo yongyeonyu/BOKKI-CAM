@@ -4,6 +4,7 @@
 import CameraCore
 import CameraHardwareKit
 import CameraMediaProcessing
+import CoreGraphics
 import CoreImage
 import Foundation
 import ImageIO
@@ -299,6 +300,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var videoRotationAngle: CGFloat = 90
     private var physicalOrientation = CameraPhysicalOrientation.portrait
     private var usesHorizonLevelRotation = true
+    private var fixedCanvasPreviewRotation: CGFloat?
     private var sensorRotationOverrides: [MultiCameraRole: Double] = [:]
     private var orientationEpoch: UInt64 = 0
     private let sensorOrientationRegistry = SensorOrientationRegistry()
@@ -492,22 +494,48 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             throw MultiPhotoCaptureError.captureFailed("Invalid photo data")
         }
         let actual = MultiPhotoDimensions(width: width, height: height)
-        guard let requested, requested.width < width || requested.height < height,
-              requested.width <= width, requested.height <= height,
+        let targetSize = PhotoRasterGeometry.resizedSize(
+            source: CGSize(width: width, height: height),
+            requested: requested.map { CGSize(width: $0.width, height: $0.height) }
+        )
+        guard targetSize != CGSize(width: width, height: height),
               let type = CGImageSourceGetType(source),
               ["public.jpeg", "public.heic", "public.heif"].contains(type as String) else {
             return (data, actual)
         }
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        let targetWidth = Int(targetSize.width)
+        let targetHeight = Int(targetSize.height)
+        let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: false,
-            kCGImageSourceThumbnailMaxPixelSize: max(requested.width, requested.height)
-        ] as CFDictionary) else { throw MultiPhotoCaptureError.captureFailed("Photo resize failed") }
-        metadata[kCGImagePropertyPixelWidth as String] = image.width
-        metadata[kCGImagePropertyPixelHeight as String] = image.height
+            kCGImageSourceThumbnailMaxPixelSize: max(targetWidth, targetHeight)
+        ] as CFDictionary)
+        guard let sourceImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw MultiPhotoCaptureError.captureFailed("Photo resize failed")
+        }
+        let drawable = thumbnail.flatMap {
+            $0.width >= targetWidth && $0.height >= targetHeight ? $0 : nil
+        } ?? sourceImage
+        guard let colorSpace = CGColorSpaceCreateDeviceRGB() as CGColorSpace?,
+              let context = CGContext(
+                data: nil,
+                width: targetWidth,
+                height: targetHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { throw MultiPhotoCaptureError.captureFailed("Photo resize failed") }
+        context.interpolationQuality = .high
+        context.draw(drawable, in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
+        guard let image = context.makeImage() else {
+            throw MultiPhotoCaptureError.captureFailed("Photo resize failed")
+        }
+        metadata[kCGImagePropertyPixelWidth as String] = targetWidth
+        metadata[kCGImagePropertyPixelHeight as String] = targetHeight
         if var exif = metadata[kCGImagePropertyExifDictionary as String] as? [String: Any] {
-            exif[kCGImagePropertyExifPixelXDimension as String] = image.width
-            exif[kCGImagePropertyExifPixelYDimension as String] = image.height
+            exif[kCGImagePropertyExifPixelXDimension as String] = targetWidth
+            exif[kCGImagePropertyExifPixelYDimension as String] = targetHeight
             metadata[kCGImagePropertyExifDictionary as String] = exif
         }
         let encoded = NSMutableData()
@@ -519,7 +547,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         guard CGImageDestinationFinalize(destination) else {
             throw MultiPhotoCaptureError.captureFailed("Photo encoding failed")
         }
-        return (encoded as Data, MultiPhotoDimensions(width: image.width, height: image.height))
+        return (encoded as Data, MultiPhotoDimensions(width: targetWidth, height: targetHeight))
     }
 
     /// Builds a calibration snapshot from public AVFoundation format/FOV data.
@@ -778,6 +806,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         _ angle: CGFloat,
         physicalOrientation: CameraPhysicalOrientation = .portrait,
         usesHorizonLevelRotation: Bool = true,
+        fixedCanvasPreviewRotation: CGFloat? = nil,
         sensorRotationOverrides: [MultiCameraRole: Double] = [:]
     ) async {
         await withCheckedContinuation { continuation in
@@ -785,6 +814,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 self.videoRotationAngle = angle
                 self.physicalOrientation = physicalOrientation
                 self.usesHorizonLevelRotation = usesHorizonLevelRotation
+                self.fixedCanvasPreviewRotation = fixedCanvasPreviewRotation
                 self.sensorRotationOverrides = sensorRotationOverrides
                 self.orientationEpoch &+= 1
                 for configured in self.configuredPreviewInputs {
@@ -2171,7 +2201,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 deviceID: deviceID
             )
         }
-        try setPreviewFormat(on: device, preferLowestCost: true)
+        try setPreviewFormat(on: device, preferLowestCost: false)
         try configureContinuousPreviewFocus(on: device)
         let orientation = sensorOrientationRegistry.register(
             device: device,
@@ -2553,7 +2583,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         return Self.previewRotationAngle(
             sensorAngle: sensorAngle,
             physicalOrientation: physicalOrientation,
-            mirrored: role == .front
+            mirrored: role == .front,
+            fixedCanvasRotation: fixedCanvasPreviewRotation
         )
     }
 
@@ -2582,8 +2613,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     static func previewRotationAngle(
         sensorAngle: CGFloat,
         physicalOrientation: CameraPhysicalOrientation,
-        mirrored: Bool
+        mirrored: Bool,
+        fixedCanvasRotation: CGFloat? = nil
     ) -> CGFloat {
+        // The phone canvas turns with the handset; capture keeps its own basis.
+        if let fixedCanvasRotation { return fixedCanvasRotation }
         guard physicalOrientation == .portrait || physicalOrientation == .portraitUpsideDown else {
             return sensorAngle
         }
@@ -2662,13 +2696,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private func configureContinuousPreviewFocus(on device: AVCaptureDevice) throws {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
+        if device.isSmoothAutoFocusSupported { device.isSmoothAutoFocusEnabled = false }
+        if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .none }
         if device.isFocusModeSupported(.continuousAutoFocus) {
             device.focusMode = .continuousAutoFocus
         } else if device.isFocusModeSupported(.autoFocus) {
             device.focusMode = .autoFocus
-        }
-        if device.isSmoothAutoFocusSupported {
-            device.isSmoothAutoFocusEnabled = true
         }
         device.isSubjectAreaChangeMonitoringEnabled = true
         if device.isExposureModeSupported(.continuousAutoExposure) {
@@ -2724,20 +2757,15 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             )
         }
         try device.lockForConfiguration()
+        if device.isSmoothAutoFocusSupported { device.isSmoothAutoFocusEnabled = false }
+        if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .none }
         if device.isFocusPointOfInterestSupported {
             device.focusPointOfInterest = devicePoint
-            if locksWhenConverged {
-                // A lock gesture still performs a one-shot focus before the
-                // convergence monitor applies the hardware lock.
-                if device.isFocusModeSupported(.autoFocus) {
-                    device.focusMode = .autoFocus
-                } else if device.isFocusModeSupported(.continuousAutoFocus) {
-                    device.focusMode = .continuousAutoFocus
-                }
+            // A tap requests a fresh scan, including when continuous AF is idle.
+            if device.isFocusModeSupported(.autoFocus) {
+                device.focusMode = .autoFocus
             } else if device.isFocusModeSupported(.continuousAutoFocus) {
                 device.focusMode = .continuousAutoFocus
-            } else if device.isFocusModeSupported(.autoFocus) {
-                device.focusMode = .autoFocus
             }
         }
         if device.isExposurePointOfInterestSupported {
@@ -2747,9 +2775,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             } else if device.isExposureModeSupported(.autoExpose) {
                 device.exposureMode = .autoExpose
             }
-        }
-        if device.isSmoothAutoFocusSupported {
-            device.isSmoothAutoFocusEnabled = true
         }
         device.isSubjectAreaChangeMonitoringEnabled = true
         device.unlockForConfiguration()
@@ -2771,6 +2796,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             "device_y": String(describing: devicePoint.y),
             "locks_when_converged": String(locksWhenConverged),
             "continuous_auto_focus": String(device.focusMode == .continuousAutoFocus),
+            "one_shot_auto_focus": String(device.focusMode == .autoFocus),
+            "lens_position": String(device.lensPosition),
+            "minimum_focus_distance_mm": String(device.minimumFocusDistance),
             "generation": String(previewCycleGeneration)
         ]
         emit("preview_focus_started", focusStartedFields)
@@ -2804,30 +2832,46 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             let now = DispatchTime.now().uptimeNanoseconds
             let elapsed = now - request.requestUptime
             let observedAdjustment = sawAdjustingFocus || configured.device.isAdjustingFocus
-            let settledWithoutObservableAdjustment = !observedAdjustment
-                && elapsed >= 350_000_000
-            if !configured.device.isAdjustingFocus,
-               (observedAdjustment || settledWithoutObservableAdjustment),
-               elapsed >= 150_000_000 {
+            let oneShot = configured.device.isFocusModeSupported(.autoFocus)
+                && configured.device.isFocusPointOfInterestSupported
+            let supportsFocus = configured.device.isFocusModeSupported(.autoFocus)
+                || configured.device.isFocusModeSupported(.continuousAutoFocus)
+            let scanCompleted = !supportsFocus
+                ? !configured.device.isAdjustingExposure
+                : (oneShot ? configured.device.focusMode == .locked : observedAdjustment)
+            let minimumDistance = configured.device.minimumFocusDistance
+            let atNearLimit = role == .backTelephoto
+                && minimumDistance >= 0 && configured.device.lensPosition <= 0.05
+            if !configured.device.isAdjustingFocus, scanCompleted, elapsed >= 150_000_000 {
+                self.emit("preview_focus_scan_completed", [
+                    "role": role.rawValue,
+                    "one_shot": String(oneShot),
+                    "lens_position": String(configured.device.lensPosition),
+                    "minimum_focus_distance_mm": String(configured.device.minimumFocusDistance),
+                    "observed_adjustment": String(observedAdjustment)
+                ])
                 do {
                     let shouldLock = request.locksWhenConverged
-                        && self.requestedLockedRole == role
+                        && self.requestedLockedRole == role && !atNearLimit
                     if shouldLock {
                         try self.lockFocusExposureOnQueue(configured.device)
                     } else {
                         self.pendingFocusRequests.removeValue(forKey: role)
                         try self.configureContinuousPreviewFocus(on: configured.device)
                     }
-                    self.recordFocusLatencyOnQueue(
-                        role: role,
-                        milliseconds: Double(elapsed) / 1_000_000
-                    )
+                    if !atNearLimit {
+                        self.recordFocusLatencyOnQueue(
+                            role: role,
+                            milliseconds: Double(elapsed) / 1_000_000
+                        )
+                    }
                     self.publishFocusState(
                         role: role,
-                        phase: shouldLock ? .locked : .converged,
+                        phase: atNearLimit ? .tooClose : (shouldLock ? .locked : .converged),
                         displayPoint: request.displayPoint,
                         devicePoint: request.devicePoint,
-                        hardwareLocked: shouldLock
+                        hardwareLocked: shouldLock,
+                        minimumFocusDistanceMillimeters: minimumDistance >= 0 ? minimumDistance : nil
                     )
                 } catch {
                     self.publishFocusState(
@@ -2851,10 +2895,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             }
 
             self.pendingFocusRequests.removeValue(forKey: role)
-            let minimumDistance = configured.device.minimumFocusDistance
-            let atNearLimit = role == .backTelephoto
-                && minimumDistance >= 0
-                && configured.device.lensPosition <= 0.05
             self.publishFocusState(
                 role: role,
                 phase: atNearLimit ? .tooClose : .failed,
@@ -4209,6 +4249,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         settings.photoQualityPrioritization = configured.output.maxPhotoQualityPrioritization
         let role = configured.role.rawValue
         let dimensions = configured.output.maxPhotoDimensions
+        emit("photo_dimensions_applied", [
+            "role": role, "width": String(dimensions.width), "height": String(dimensions.height)
+        ])
         configured.output.setPreparedPhotoSettingsArray([settings]) { [weak self] prepared, error in
             self?.emit("photo_settings_prepared", [
                 "role": role,
@@ -4600,7 +4643,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         } else {
             target = candidates.last(where: {
                 let dimensions = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
-                return Int64(dimensions.width) * Int64(dimensions.height) <= 1_280 * 720
+                return Int64(dimensions.width) * Int64(dimensions.height) <= 1_920 * 1_080
             }) ?? candidates[0]
         }
         guard let range = target.videoSupportedFrameRateRanges.first(where: {
@@ -4608,7 +4651,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }) else {
             throw MultiPhotoCaptureError.noSupportedFormat(device.uniqueID)
         }
-        let requestedRate = preferLowestCost ? 15.0 : 24.0
+        let requestedRate = 15.0
         let frameRate = min(max(requestedRate, range.minFrameRate), range.maxFrameRate)
         let timescale = CMTimeScale(max(1, Int32(frameRate.rounded(.down))))
         try device.lockForConfiguration()
@@ -4617,6 +4660,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let duration = CMTime(value: 1, timescale: timescale)
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration
+        let applied = CMVideoFormatDescriptionGetDimensions(target.formatDescription)
+        emit("preview_format_applied", [
+            "role": role(for: device)?.rawValue ?? "unknown",
+            "width": String(applied.width), "height": String(applied.height),
+            "fps": String(frameRate), "budget_fallback": String(preferLowestCost)
+        ])
     }
 
     private func reducePreviewHardwareCost() throws {

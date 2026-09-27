@@ -1,3 +1,4 @@
+import CameraModesKit
 import AVFoundation
 import struct CameraContracts.MultiPhotoDimensions
 import AudioToolbox
@@ -11,6 +12,7 @@ import MultiCameraModeRuntime
 import MultiCameraRuntime
 import enum CameraCore.CameraMode
 import enum CameraCore.CameraPhysicalOrientation
+import enum CameraCore.HorizonLockMode
 import struct CameraCore.CaptureClock
 import struct CameraCore.CaptureGraphSignature
 import struct CameraCore.CaptureSettings
@@ -45,6 +47,20 @@ import XCTest
 @testable import SingleCameraModeRuntime
 
 final class CameraFeatureModelsTests: XCTestCase {
+    @MainActor
+    func testMultiCamLaunchRestoresProcessingBeforeClearingHorizonInLegacyDefaults() throws {
+        let name = "ALLTMP0003." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(CameraMode.dualCapture.rawValue, forKey: "camera.mode")
+        defaults.set(MultiCamProcessingMode.softwareAndHardware.rawValue, forKey: "camera.video.multiCamProcessingMode")
+        defaults.set(MultiCamProcessingMode.hardwareOnly.rawValue, forKey: "camera.video.processingModeBeforeHorizon")
+        defaults.set(HorizonLockMode.lock360.rawValue, forKey: "camera.video.horizonLockMode")
+        let loaded = CameraCaptureController.loadSettings(defaults: defaults)
+        XCTAssertEqual(loaded.horizonLockMode, .off)
+        XCTAssertEqual(loaded.multiCamProcessingMode, .hardwareOnly)
+        XCTAssertNil(loaded.multiCamProcessingModeBeforeHorizon)
+    }
     @MainActor
     func testALLTMP0002MicrophoneConflictPreservesRequestedFormatUntilDecision() {
         let format = CameraFormat(id: "wide-video", deviceID: "wide", position: .back,
@@ -180,15 +196,31 @@ final class CameraFeatureModelsTests: XCTestCase {
         }
     }
 
-    func testHorizonReadyRequiresRenderedFramesAndLiveRecordingAudio() {
+    func testHorizonReadyAudioPolicyKeepsVideoStrictAndRequiresCinematicLiveEvidence() {
         XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 0,
             audioRequired: true, inputChannels: 1, sampleRate: 48000, recordingAudioMode: true))
         XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
             audioRequired: true, inputChannels: 0, sampleRate: 48000, recordingAudioMode: false))
         XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
-            audioRequired: true, inputChannels: 1, sampleRate: 48000, recordingAudioMode: false))
+            audioRequired: true, inputChannels: 1, sampleRate: 48000, recordingAudioMode: false,
+            automaticAudioSession: true, recentValidAudioSample: true))
         XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
             audioRequired: true, inputChannels: 1, sampleRate: .nan, recordingAudioMode: true))
+        XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
+            audioRequired: true, inputChannels: 1, sampleRate: 48000, recordingAudioMode: false,
+            cinematicMode: true, automaticAudioSession: true, recentValidAudioSample: false))
+        XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
+            audioRequired: true, inputChannels: 1, sampleRate: 48000, recordingAudioMode: false,
+            cinematicMode: true, automaticAudioSession: false, recentValidAudioSample: true))
+        XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
+            audioRequired: true, inputChannels: 1, sampleRate: 0, recordingAudioMode: false,
+            cinematicMode: true, automaticAudioSession: true, recentValidAudioSample: true))
+        XCTAssertFalse(CameraCaptureService.horizonPipelineReady(renderedFrames: 2,
+            audioRequired: true, inputChannels: 1, sampleRate: 48000, recordingAudioMode: false,
+            cinematicMode: true, automaticAudioSession: true, recentValidAudioSample: true))
+        XCTAssertTrue(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
+            audioRequired: true, inputChannels: 1, sampleRate: 48000, recordingAudioMode: false,
+            cinematicMode: true, automaticAudioSession: true, recentValidAudioSample: true))
         XCTAssertTrue(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
             audioRequired: true, inputChannels: 1, sampleRate: 48000, recordingAudioMode: true))
         XCTAssertTrue(CameraCaptureService.horizonPipelineReady(renderedFrames: 3,
@@ -305,6 +337,32 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(resolved.mode, .video)
         XCTAssertEqual(resolved.horizonLockMode, .off)
         XCTAssertEqual(resolved.frameRate, 30)
+    }
+
+    func testCODERV2701CinematicHorizonDoesNotBypassSupportValidation() async {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .cinematic
+        settings.horizonLockMode = .lock360
+        settings.hdrEnabled = true
+        let support = await CameraCaptureService().horizonLockSupport(for: settings)
+        // Even on hardware without Cinematic capture or motion, this request
+        // must be rejected, never accepted as Horizon Lock Off.
+        XCTAssertFalse(support.isSupported)
+        XCTAssertNotNil(support.reason)
+    }
+
+    func testCODERV2701CinematicHorizonFailureDoesNotRestoreVideoFPS() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .cinematic
+        settings.frameRate = 24
+        settings.horizonLockMode = .lock360
+        let recovered = CameraCaptureController.settingsAfterHorizonLockFailure(settings, unlockedFrameRate: 120)
+        XCTAssertEqual(recovered.mode, .cinematic)
+        XCTAssertEqual(recovered.frameRate, 24)
+        XCTAssertEqual(recovered.horizonLockMode, .off)
+        settings.videoResolution = .automatic
+        XCTAssertEqual(CameraCaptureService.horizonLockFormatRequest(settings).videoResolution, .automatic)
+        XCTAssertEqual(CameraCaptureService.horizonLockFormatRequest(settings).frameRate, 24)
     }
 
     func testVIDEN914A1HorizonFailurePreservesRequestedFrameRateWithoutStoredValue() {
@@ -2093,6 +2151,38 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertNil(timeline.state(atMediaSeconds: 20, commonStartSeconds: 100))
     }
 
+    func testRideTelemetryTimelineDoesNotCarryStateAcrossLongSampleGaps() throws {
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        func state(at offset: TimeInterval, latitude: Double) -> RideTelemetryState {
+            RideTelemetryState(
+                timestamp: date.addingTimeInterval(offset),
+                latitude: latitude,
+                longitude: 127,
+                speedMetersPerSecond: 2,
+                altitudeMeters: 10,
+                horizontalAccuracy: 5,
+                courseDegrees: 90,
+                distanceMeters: 0,
+                gradePercent: 1,
+                elapsedSeconds: offset,
+                heartRateBPM: nil
+            )
+        }
+        var timeline = RideTelemetryTimeline()
+        let first = state(at: 0, latitude: 37)
+        let last = state(at: 60, latitude: 37.1)
+        let end = state(at: 100, latitude: 37.2)
+        timeline.append(.init(hostTimeSeconds: 100, state: first))
+        timeline.append(.init(hostTimeSeconds: 160, state: last))
+        timeline.append(.init(hostTimeSeconds: 200, state: end))
+
+        XCTAssertEqual(timeline.state(atMediaSeconds: 10, commonStartSeconds: 100), first)
+        XCTAssertNil(timeline.state(atMediaSeconds: 11, commonStartSeconds: 100))
+        XCTAssertNil(timeline.state(atMediaSeconds: 30, commonStartSeconds: 100))
+        XCTAssertEqual(timeline.state(atMediaSeconds: 60, commonStartSeconds: 100), last)
+        XCTAssertEqual(timeline.state(atMediaSeconds: 100, commonStartSeconds: 100), end)
+    }
+
     func testRacingHUDMapStyleUsesOpenFreeMapWithRequiredAttribution() throws {
         let data = try XCTUnwrap(RacingHUDMapStyle.data())
         XCTAssertTrue(RacingHUDMapStyle.isValid(data))
@@ -2292,6 +2382,34 @@ final class CameraFeatureModelsTests: XCTestCase {
                 CapturePhotoResolution(width: 8_064, height: 6_048)
             ]
         )
+    }
+
+    func testLASTMODE01ReadySessionRestoresLastModeAfterForegroundTermination() {
+        let suiteName = "CameraFeatureModelsTests.lastMode.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        for mode in [CameraMode.video, .multiPhoto, .dualCapture, .photo] {
+            var requested = ShotGuideCaptureSettings.default
+            requested.mode = mode
+            CameraLaunchJournal.markActive(defaults: defaults)
+            CameraLaunchJournal.markClean(defaults: defaults)
+            let restored = CameraLaunchJournal.recoveryState(loadedSettings: requested, defaults: defaults)
+            XCTAssertEqual(restored.settings, requested)
+            XCTAssertNil(restored.pendingSettings)
+            XCTAssertFalse(restored.recoveredFromUncleanLaunch)
+        }
+    }
+
+    func testLASTMODE01LegacyForegroundFlagDoesNotOverrideSavedMode() {
+        let suiteName = "CameraFeatureModelsTests.legacyLastMode.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set(true, forKey: "camera.launch.active")
+        var requested = ShotGuideCaptureSettings.default
+        requested.mode = .multiPhoto
+        let restored = CameraLaunchJournal.recoveryState(loadedSettings: requested, defaults: defaults)
+        XCTAssertEqual(restored.settings.mode, .multiPhoto)
+        XCTAssertNil(restored.pendingSettings)
     }
 
     func testLaunchJournalSafeBootsAfterUncleanAdvancedModeLaunch() {
@@ -3081,11 +3199,18 @@ final class CameraFeatureModelsTests: XCTestCase {
             let right = PhotoHorizonPreviewPolicy.correctionRadians(residual: (boundary + 0.001) * radians)
             XCTAssertEqual(left, right, accuracy: 1e-6)
         }
+        // For the approved 7.5-degree fade on each side of the diagonal,
+        // f(x)=x*g(t), |g|<=1 and |g'|<=1.5. Thus |f'|<=1+(45/7.5)*1.5=10.
+        // Keep the complete sweep; the former 0.5-degree limit assumed the old
+        // 15-degree fade and incorrectly constrained the new curve's slope.
+        let inputStep = 0.1 * radians
+        let derivativeBound = 1 + (45.0 / 7.5) * 1.5
         var previous = PhotoHorizonPreviewPolicy.correctionRadians(residual: -Double.pi)
         for step in 1...3600 {
             let correction = PhotoHorizonPreviewPolicy.correctionRadians(
                 residual: (-180 + Double(step) / 10) * radians)
-            XCTAssertLessThan(abs(correction - previous), 0.5 * radians)
+            XCTAssertTrue(correction.isFinite)
+            XCTAssertLessThanOrEqual(abs(correction - previous), derivativeBound * inputStep + 1e-10)
             previous = correction
         }
         XCTAssertEqual(PhotoHorizonPreviewPolicy.correctionRadians(residual: .nan), 0)
@@ -3152,6 +3277,25 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(state.videoRotationAngle, 180)
         XCTAssertEqual(state.epoch, 4)
         XCTAssertTrue(state.isLocked)
+    }
+
+    func testMultiPhotoFixedCanvasKeepsDisplayAndFocusBasisAcrossPhysicalTurns() {
+        let point = CGPoint(x: 0.2, y: 0.7)
+        let reference = CameraSourceToDisplayTransform(rotationDegrees: 90, mirrorsHorizontally: false)
+            .sourcePoint(fromDisplayPoint: point)
+        for orientation in [CameraPhysicalOrientation.portrait, .landscapeLeft, .landscapeRight, .portraitUpsideDown] {
+            for sensorAngle in [CGFloat(0), 90, 180, 270] {
+                let angle = MultiPhotoCaptureService.previewRotationAngle(
+                    sensorAngle: sensorAngle, physicalOrientation: orientation,
+                    mirrored: false, fixedCanvasRotation: 90
+                )
+                let transformed = CameraSourceToDisplayTransform(
+                    rotationDegrees: Double(angle), mirrorsHorizontally: false
+                ).sourcePoint(fromDisplayPoint: point)
+                XCTAssertEqual(transformed.x, reference.x, accuracy: 0.0001)
+                XCTAssertEqual(transformed.y, reference.y, accuracy: 0.0001)
+            }
+        }
     }
 
     func testMultiPhotoPortraitPreviewRotationAppliesClockwiseCorrection() {
@@ -3912,6 +4056,27 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         wait(for: [settled], timeout: 1)
         XCTAssertEqual(publications, [[]])
+    }
+
+    func testAudioWaveformMeterFreshnessTracksOnlyCurrentValidSamples() throws {
+        let meter = AudioWaveformMeter()
+        let sampleBuffer = try makePCM16SampleBuffer([0, 4_096, -8_192, 16_384])
+        let generation = meter.currentGeneration()
+        meter.consume(sampleBuffer, routeID: "front", label: "front", generation: generation)
+        let measuredAt = ProcessInfo.processInfo.systemUptime
+
+        XCTAssertTrue(meter.hasRecentValidSample(within: 2, now: measuredAt))
+        XCTAssertFalse(meter.hasRecentValidSample(within: 0.5, now: measuredAt + 0.6))
+        XCTAssertFalse(meter.hasRecentValidSample(within: 2, now: measuredAt - 0.1))
+
+        meter.reset()
+        XCTAssertFalse(meter.hasRecentValidSample(within: 2, now: measuredAt + 0.1))
+        meter.consume(sampleBuffer, routeID: "front", label: "front", generation: generation)
+        XCTAssertFalse(meter.hasRecentValidSample(within: 2, now: measuredAt + 0.1))
+        let currentGeneration = meter.currentGeneration()
+        meter.consume(sampleBuffer, routeID: "front", label: "front", generation: currentGeneration)
+        XCTAssertTrue(meter.hasRecentValidSample(within: 2, now: ProcessInfo.processInfo.systemUptime))
+        XCTAssertFalse(meter.hasRecentValidSample(within: .nan))
     }
 
     func testAudioWaveformDisplayIsRetainedOnlyAcrossAudioModeTransitions() {
@@ -4892,6 +5057,50 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(settings.videoEncodingQuality, .high)
     }
 
+    func testHorizonLaunchResetRestoresThePersistedMultiCamProcessingMode() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .dualCapture
+        settings.horizonLockMode = .lock360
+        settings.horizonLockCaptureOrientation = .landscapeLeft
+        settings.multiCamProcessingMode = .softwareAndHardware
+        settings.multiCamProcessingModeBeforeHorizon = .hardwareOnly
+
+        settings.resetHorizonForLaunch()
+
+        XCTAssertEqual(settings.multiCamProcessingMode, .hardwareOnly)
+        XCTAssertNil(settings.multiCamProcessingModeBeforeHorizon)
+        XCTAssertEqual(settings.horizonLockMode, .off)
+        XCTAssertNil(settings.horizonLockCaptureOrientation)
+    }
+
+    func testHorizonLaunchResetDoesNotOverwriteAnExplicitProcessingChange() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .dualCapture
+        settings.horizonLockMode = .lock360
+        settings.multiCamProcessingMode = .hardwareOnly
+        settings.multiCamProcessingModeBeforeHorizon = .softwareAndHardware
+
+        settings.resetHorizonForLaunch()
+
+        XCTAssertEqual(settings.multiCamProcessingMode, .hardwareOnly)
+        XCTAssertNil(settings.multiCamProcessingModeBeforeHorizon)
+        XCTAssertEqual(settings.horizonLockMode, .off)
+    }
+
+    func testHorizonLaunchResetClearsStateWithoutRestoringForNonMultiCam() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.horizonLockMode = .lock360
+        settings.multiCamProcessingMode = .softwareAndHardware
+        settings.multiCamProcessingModeBeforeHorizon = .hardwareOnly
+
+        settings.resetHorizonForLaunch()
+
+        XCTAssertEqual(settings.multiCamProcessingMode, .softwareAndHardware)
+        XCTAssertNil(settings.multiCamProcessingModeBeforeHorizon)
+        XCTAssertEqual(settings.horizonLockMode, .off)
+    }
+
     func testRawValueRoundTripsForEverySupportedPreset() {
         for preset in [
             CaptureVideoResolution.automatic,
@@ -4965,6 +5174,65 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         XCTAssertTrue(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
     }
 
+    func testActionUsesOnlyActuallySupportingFormatsAndPreservesResolutionFirstOrdering() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.lensID = "wide"
+        settings.videoStabilizationChoice = .action
+        var capability = CaptureCapability()
+        capability.formats = [
+            format("large-unavailable", 4096, 3072, 60, modes: [1, 2, 3]),
+            format("large-action", 4032, 3024, 30, modes: [1, 5]),
+            format("small-fast-action", 1920, 1080, 120, modes: [1, 5])
+        ]
+        let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+        XCTAssertEqual(options.first?.width, 4032)
+        XCTAssertEqual(options.first?.height, 3024)
+        XCTAssertEqual(options.first?.frameRate, 30)
+        XCTAssertFalse(options.contains { $0.width == 4096 })
+        XCTAssertTrue(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: .default, updated: settings))
+    }
+
+    func testActionAndHorizonLockProducesUnsupportedStatusAndNoCombinations() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.lensID = "wide"
+        settings.videoStabilizationChoice = .action
+        settings.horizonLockMode = .lock360
+        XCTAssertEqual(VideoCombinationFormatPolicy.actionHorizonLockStatus(for: settings),
+                       VideoModeStabilizationPolicy.actionHorizonLockStatus(horizonLockEnabled: true))
+        XCTAssertTrue(VideoCombinationFormatPolicy.options(settings: settings, capability: CaptureCapability()).isEmpty)
+    }
+
+    func testActionDoesNotInventResolutionOrFPSLimitsBeyondHardwareSupport() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.lensID = "wide"
+        settings.videoStabilizationChoice = .action
+        var capability = CaptureCapability()
+        capability.formats = [format("hardware-action", 1280, 720, 480, modes: [5])]
+        let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+        XCTAssertEqual(options.first?.resolution, .hd720)
+        XCTAssertEqual(options.first?.frameRate, 480)
+        settings.videoStabilizationChoice = .high
+        XCTAssertTrue(VideoCombinationFormatPolicy.options(settings: settings, capability: capability).isEmpty)
+    }
+
+    func testLegacyChoiceMigrationUsesTheStoredFallbackExactly() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.videoStabilizationChoice = nil
+        settings.shakeStabilizationStrength = .off
+        for (fallback, choice): (CaptureStabilization, VideoStabilizationChoice) in [
+            (.off, .off), (.standard, .low), (.cinematic, .medium), (.auto, .auto)
+        ] {
+            settings.stabilization = fallback
+            XCTAssertEqual(settings.effectiveVideoStabilizationChoice, choice)
+        }
+        settings.stabilization = .off
+        settings.shakeStabilizationStrength = .high
+        XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .high)
+    }
+
     func testAutomaticDeviceDoesNotBorrowOtherLensFormatsAndUsesObservedSensorLabel() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
@@ -5000,5 +5268,28 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         capability.zoomReadback.activeLensName = nil
         capability.zoomReadback.activeLensKind = .wide
         XCTAssertEqual(VideoCombinationFormatPolicy.selectedPhysicalSensorID(settings: settings, capability: capability), "wide")
+    }
+}
+
+extension CameraFeatureModelsTests {
+    func testCNHZN27001CinematicUsesProcessedFramesOnlyWhenRequired() {
+        for mode in [CameraMode.video, .cinematic] {
+            XCTAssertEqual(SingleCameraPreviewRoutePolicy.resolve(mode: mode, hasPreviewLUT: false,
+                hasRegionalLUT: false, horizonLockEnabled: true, portraitLightingEnabled: false).route, .processedFrames)
+            XCTAssertEqual(SingleCameraPreviewRoutePolicy.resolve(mode: mode, hasPreviewLUT: false,
+                hasRegionalLUT: false, horizonLockEnabled: false, portraitLightingEnabled: false).route, .nativePreview)
+        }
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .cinematic
+        settings.horizonLockMode = .lock360
+        settings.hdrEnabled = true
+        let resolved = CameraCaptureController.settingsByEnforcingHorizonLockHDRCompatibility(settings)
+        XCTAssertFalse(resolved.hdrEnabled)
+        XCTAssertEqual(resolved.aspectRatio, .fourByThree)
+        XCTAssertTrue(CameraCaptureService.requiresStoppedHorizonTransition(previous: nil, next: resolved))
+        var ordinary = resolved
+        ordinary.horizonLockMode = .off
+        XCTAssertTrue(CameraCaptureService.requiresStoppedHorizonTransition(previous: resolved, next: ordinary))
+        XCTAssertFalse(CameraCaptureService.requiresStoppedHorizonTransition(previous: nil, next: ordinary))
     }
 }

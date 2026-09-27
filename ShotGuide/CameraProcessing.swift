@@ -2105,7 +2105,11 @@ actor DualAspectVideoProcessor {
     ) -> CGSize {
         let requested = preferred ?? crop.size
         let scale = preserveRequestedSize
-            ? 1
+            ? min(
+                1,
+                maximum.width / max(requested.width, 1),
+                maximum.height / max(requested.height, 1)
+            )
             : min(
                 1,
                 crop.width / max(requested.width, 1),
@@ -2962,7 +2966,9 @@ actor RideHUDVideoProcessor {
                     measurementSystem: measurementSystem,
                     sourceExtent: request.sourceImage.extent,
                     layout: layout,
-                    mapImage: mapSnapshots?.value(atMediaSeconds: mediaSeconds)
+                    mapImage: mapSnapshots?.value(
+                        atHostSeconds: commonStartSeconds + mediaSeconds
+                    )
                 )
             }
             let result = overlay.composited(over: source).cropped(to: request.sourceImage.extent)

@@ -1295,3 +1295,441 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - 이전 physical-rotation 시도가 셸 환경변수 비전달로 skip된 원인을 고치기 위해 `ShotGuideUITests/ShotGuideUITestsPhysicalRotation.xctestplan`에 실행 환경변수를 고정하고 공유 scheme에 등록했다. 이번 물리 회전 캡처 계획 자체는 PASS이나, 산출물은 회전 영상·원본 저장 검증을 증명할 뿐 사용자가 녹화 중 실제로 기기를 회전했는지는 증명하지 않는다. 사용자 확인을 요청한 상태이며, 회전 방향 변화·수평 유지 효율 및 흔들림 감소의 계량 검증은 미완료다.
 - 회전 재실행 명령: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuideUITests -testPlan ShotGuideUITestsPhysicalRotation -destination 'platform=iOS,id=00008160-000E195A1140000A' -derivedDataPath build/dd-device -parallel-testing-enabled NO -resultBundlePath build/validation/FULLV27001/iphone18-physical-rotation-retry.xcresult -only-testing:ShotGuideUITests/ShotGuideUITests/testALLTMP0002PhysicalRotationCapture`. 결과 및 첨부: `build/validation/FULLV27001/iphone18-physical-rotation-retry.xcresult`, `build/validation/FULLV27001/rotation-attachments18/`.
 - 최종 카메라 영상 판독 상세: `build/validation/FULLV27001/rotation-attachments18/55C37CDB-5248-4E9C-A424-6070B9A13ED6.txt`; 11 Pro 메뉴/저장 판독은 `build/validation/FULLV27001/iphone11-format-menu-final.xcresult`, `build/validation/FULLV27001/attachments11-original/19E6BE87-8CBE-4100-9569-2CDFDBA44EC0.txt`. 핵심 요약은 `build/validation/FULLV27001/report.md`에 후속 정리한다.
+
+## VIDENT2701 — 18 Pro Video 진입 실패 진단 (2026-09-27, 미완료)
+- iCloud Mac 폴더 최신은 02:51이며 최근 업로드는 아직 동기화되지 않음. `devicectl device copy from --domain-type appDataContainer --domain-identifier com.taption.shotguide --source 'Library/Application Support/ShotGuide/Diagnostics/camera-latest.jsonl'`로 해당 18 Pro 로그를 직접 수집. 14:33:55 로그 내보내기와 14:33:59~14:34:36 `is_uploading=true/is_uploaded=false` 확인.
+- 14:32~14:34 구간 Video 요청 19회가 기록되나 해당 구간 Video 진입/포맷 선택 완료는 없음. 주 실패 경로는 `dualCapture → video`. 동일 기기의 이후 자동화 Video 직접 시작 성공은 이 수동 전환 실패를 반증하지 않음. 원본 `build/validation/VIDENT2701/device18-latest.jsonl`, 관련 구간 `user-failure-window.jsonl`.
+- 최대 포맷 선택 실패 시 센서·위치·포맷 개수·기능 조합을 기록하도록 `video_combination_selection_failed` 진단 추가. 동작 수정이 아니라 원인 분리용 계측이며, 현 로그만으로 선택 실패 조건을 확정하지 않음.
+- 실기기 재현 테스트 추가. 첫 2회는 화면 밖 SwiftUI 모드 버튼의 비유한 좌표 접근으로 자동화 자체 실패. helper가 유한하고 비어 있지 않으며 모드 레일 안에 있는 버튼만 탭하도록 수정; 다른 경우 기존 스와이프 경로 사용. 타임아웃/성공 단언을 완화하지 않음.
+- `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'platform=iOS,id=00008160-000E195A1140000A' -derivedDataPath build/dd-device -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' -only-testing:ShotGuideUITests/ShotGuideUITests/testVIDENT2701VideoReentryAfterOtherCameraModes` 실행. 초광각에서 Spatial 경유 왕복(`baseline-r3.xcresult`) 및 Pano 경유 왕복(`baseline-pano.xcresult`) 각각 1/1 PASS. 따라서 제보 현상이 이 시나리오만으로 재현되지는 않음. 앱/테스트 타깃 빌드 통과, `git diff --check` 통과.
+- 18 Pro에 진단 빌드를 일반 실행했고 실제 실패 당시 조작 재현을 사용자에게 요청함. `manual-diagnostic.jsonl`은 15:05:24 Photo 준비까지 확인. 재현 응답 전에는 원인 수정·Video 진입 문제 해결로 닫지 않으며, commit/push/TestFlight 배포하지 않음.
+
+### VIDENT2701 사용자 재확인
+- 사용자가 Video 진입 정상이라고 확인. 이번 변경은 실패 계측 및 자동화 수정이며 과거 간헐 실패의 원인은 확정하지 않음.
+
+## MPHZN27001 — 멀티 포토 수평고정 공통 연결 (2026-09-27)
+- 사용자 확정: 각 카메라 미리보기와 저장 사진 모두 일반 사진과 동일한 보정.
+- 원인/수정: 저장은 기존 MultiPhotoCaptureService.horizonLevelled → CameraCore.HorizonLeveling 경로가 이미 존재. 미리보기 타일에 빠져 있던 PhotoHorizonPreviewLevel을 공유 연결. 사진과 동일한 잔여 roll·crop 보간 사용. 초점 터치/레티클은 영상과 함께 변환하고 센서 버튼/격자는 유지.
+- `swift test --package-path ShotGuideCameraKit --filter 'CameraCoreTests|HorizonLockAlgorithmTests' --jobs 2`: 42 PASS.
+- 고정 build/dd-device generic iOS 앱타깃 `xcodebuild build`: BUILD SUCCEEDED. 최종 테스트 타깃 컴파일 성공.
+- 18 Pro 최초 XCTest: automation mode 활성화 시간 초과로 runner 초기화 실패(실제 테스트 미실행). 기기 passcodeRequired=false. 실패는 앱 기능 통과로 계산하지 않음.
+- 실행 명령: build/validation/MPHZN27001/commands.txt. 산출물: app-build.log, package-tests.log, device18.xcresult/log, device18-diagnostic.jsonl.
+- 실제 회전·각 카메라 초점 위치·Photos 저장본의 수평 판독은 별도 미완료. temp.md 항목 유지.
+- 18 Pro 재시도 `test-without-building`도 동일 automation mode timeout으로 실행 불가. device18-r2.xcresult/log 보존.
+- 리뷰 보완: 회전한 영상이 타일의 레터박스 영역으로 넘치지 않도록 기존 센서 영상 사각형으로 마스킹.
+- 최종 마스크 포함 앱타깃 BUILD SUCCEEDED(app-build-final.log), 18 Pro 직접 설치·멀티 포토 실행 성공(install18-final.log, launch18.log). 자동화 실패로 기능 완료 처리하지 않으며 사용자 물리 회전/촬영 응답 대기.
+
+## MPROT27001 — 멀티 포토 전환 재회전 수정
+- 사용자 영상 14.016667초/1320×2868/60fps 확인. 2~3초 및 후속 가로 전환에서 카메라 영상 기준이 다시 변경됨. 원본은 Downloads에 보존하고 contact.png만 생성.
+- 18 Pro 로그 06:21:10Z/18Z: 세 센서 preview_target/residual 모두 90→0, buffer rotation=0. phone 캔버스는 고정인데 서비스가 물리 방향으로 다시 돌리는 경로 확인.
+- 수정: controller가 phone/automatic일 때 preview 전용90° 전달. MultiPhotoCaptureService에서 센서 수동 override 우선 유지하며 고정 preview basis 적용. captureRotationAngle/저장 회전은 별도 경로 유지. iPad와 명시적 orientation lock은 기존 정책.
+- 앱타깃 BUILD SUCCEEDED. 18 Pro 집중 테스트 3/3 PASS: 고정 캔버스 영상/초점 좌표 안정성, 기존 portrait 보정, focus inverse. 최종 코드 포함 test 빌드 및 설치 성공.
+- 명령: xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'platform=iOS,id=00008160-000E195A1140000A' -derivedDataPath build/dd-device -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' -only-testing:ShotGuideTests/CameraFeatureModelsTests/testMultiPhotoFixedCanvasKeepsDisplayAndFocusBasisAcrossPhysicalTurns -only-testing:ShotGuideTests/CameraFeatureModelsTests/testMultiPhotoPortraitPreviewRotationAppliesClockwiseCorrection -only-testing:ShotGuideTests/CameraFeatureModelsTests/testMultiPhotoFocusInversePreservesPointAcrossPortraitCorrection -resultBundlePath build/validation/MPROT27001/rotation-tests.xcresult
+- 산출물 build/validation/MPROT27001/: contact.png, device18-before.jsonl, build.log, rotation-tests.log/xcresult, launch18.log.
+- 실물 양쪽 가로 전환 확인은 사용자 응답 대기. 화면 녹화는 프리뷰 증거이며 Photos 저장본 검증으로 간주하지 않음.
+
+## MPUI270001 — 멀티 포토 화면 경계와 메뉴
+- 미리보기 surface 전체 화면 사용을 cameraLayout.previewTop~bottomControlsTop 범위로 제한하고 클립. Custom 배치도 같은 컨테이너 안에서 기존 정규화 좌표 유지.
+- 2×2를 선택 목록에서 제거. grid2x2/heroPlusThree 저장값은 rearThree로 호환. 중복 grid 구현 삭제.
+- Custom은 우선 레이아웃 옆 별도 버튼/팝오버로 분리(분리 위치 질문의 응답은 미수신, 기본안 안내 후 적용). 레이아웃 팝오버에서 Custom 편집 항목 제거.
+- 고정 build/dd-device 앱타깃 BUILD SUCCEEDED, 18 Pro 설치/멀티 포토 실행 성공. UI 회귀 실행 중.
+- 명령/산출물 build/validation/MPUI270001/commands.txt, build.log, install18.log, launch18.log, ui.xcresult/log. 실제 카메라 기능·회전/저장 게이트는 별도이며 이번 레이아웃 검증으로 통과 처리하지 않음.
+- UI 검증 결과: 메뉴 시나리오 PASS(4 레이아웃, 2×2 비노출, 별도 Custom 팝오버), 최초 geometry는 기존 전체화면 AX 컨테이너를 경계로 사용해 실패. 실제 clip 영역을 접근성 readback으로 추가하고 모든 타일의 상·하·좌·우 및 셔터 비침범을 검사한 geometry-r2 1/1 PASS. 단언/타임아웃을 제거하거나 늘리지 않고 변경된 화면 계약의 정확한 영역을 검증.
+- 시뮬레이터 UI 검증은 실제 센서 수평/저장 기능 검증과 구분. geometry-r2.xcresult 및 attachments/ 메뉴 스크린샷 보존.
+- 최종 device 앱타깃 BUILD SUCCEEDED 및 18 Pro 재설치·실행 성공(build-final/install18-final/launch18-final.log). MPUI270001 UI 범위 완료, temp.md에서 제거. 이전 수평보정/회전 실기기 확인 항목은 유지.
+
+## HZBAND2701 — 45도 전환 폭 절반
+- 공통 PhotoHorizonPreviewPolicy의 감쇠 시작을30도→37.5도로 변경. 45도 중심 전환 폭30도→15도(37.5~52.5). 사진/멀티 포토 동일 적용.
+- preview crop의30도 상한을 제거해 새 전환 구간의 실제 보정각으로 crop 계산. 기존 녹화/저장 정책은 변경하지 않음.
+- `swift test --package-path ShotGuideCameraKit --filter HorizonLockAlgorithmTests --jobs 2`: 5/5 PASS. 37.5/41.25/45/48.75/52.5/60도, 모든90도 회전 기준의 경계/연속성/좌우대칭 확인.
+- 명령/산출물 build/validation/HZBAND2701/commands.txt, tests.log, build.log. 실제 손회전의 체감 검증은 별도.
+- 앱타깃 BUILD SUCCEEDED, 18 Pro 설치·멀티 포토 실행 성공(install18.log/launch18.log). 기기 체감 응답 대기이므로 temp.md 유지.
+
+## MPFILL2701 — 멀티 포토 영상/조작줄 분리·가용영역 확대
+- 센서 버튼/선택/해상도 조작줄을 영상 ZStack에서 별도 하단 VStack 영역으로 이동. 초점 변환·격자는 영상 영역 안에 유지. 해상도 표시는 흰색으로 명시.
+- 상단 safeTop 중복과 실제 하단 컨트롤 offset을 반영. 402×874 시뮬레이터에서 preview 영역 y=180~725, 타일 합계높이541pt(종전408pt), 상단 메뉴/셔터 비침범 확인. 영상 aspect-fit 및 저장 구도 유지.
+- 최초 UI: geometry PASS, 메뉴 클릭은 XCTest hit point{-1,-1}로 실패. 타일 경계 전용 AX overlay를 실제 container로 대체. r2에서도 동일 클릭 문제 및 previewRegion 탐색 실패. 전체 previewRegion AX overlay도 제거하고 실제 container 범위 사용, 센서 메뉴는 화면 중앙좌표 터치로 검증(메뉴 표시/내용 단언 유지). r3 실행.
+- 명령/산출물 build/validation/MPFILL2701/commands.txt, build.log, ui*.log/xcresult, attachments*/, current.png. 실패 결과 보존.
+- r3: 실제좌표 터치도 메뉴 미표시. 기존 full-canvas 카메라 컨트롤 hit 영역과 멀티 포토의 레이어 우선순위 경로를 재진단. 테스트 종료 후 결과수집 정체로 해당 xcodebuild만 SIGTERM 종료(실패 로그 보존).
+- 수정: 멀티 포토 preview를 zIndex1로 올리고 Path contentShape를 실제 preview 영역에 제한. 상/하단 UI 동작은 유지. geometry는 실제 tileContainer 및 상단 레이아웃/하단 셔터 경계로 검사하며 전용 AX overlay 제거.
+- r4 최종 UI 3/3 PASS: 4개 레이아웃의 상단/센서 설정·Custom 접근, 타일 경계/가용영역 확대, 세 센서 영상-조작줄 비중첩 및 메뉴 열기/회전 선택. ui-r4.xcresult/log, attachments-r4 스크린샷.
+- 최종 앱타깃 BUILD SUCCEEDED 및18 Pro 설치/실행 성공(build-final.log, install18.log, launch18.log). UI 범위 완료로 temp.md의 MPFILL2701 제거. 실제 수평보정/저장 검증은 기존 미완료 항목 유지.
+
+## MCHZN27001 / CNHZN27001 — 적용 전 경로 조사
+- CameraControlsView horizonSupported는 video/isPhotoMode로 제한. CameraCaptureService resolveHorizonLockSupport/configureHorizonLockProcessor/waitForHorizonLockReadiness도 video 제한.
+- MultiCamCaptureService.startRecording은 DualCaptureRecordingCoordinator와 전후면 MultiCameraSampleBufferDelegate 사용. 원본별 timestamp/rotation/mirroring 및 합성 처리 범위를 먼저 확정해야 함.
+- Cinematic은 native movieOutput 및 cinematic capture focus metadata 경로. rendered-frame writer로의 단순 치환은 하지 않음. 사용자 출력/편집정보 보존 정책 질문 후 구현 예정.
+
+## MODEJSON01 — 모드별 JSON 설정 저장·복원 (2026-09-27)
+- 구현: Application Support/ShotGuide/Settings/mode-settings.json 버전 1. 모드별 capture settings·센서 회전·개별 사진 해상도·방향 정책·멀티카메라/멀티포토/Custom 레이아웃·LUT 저장. 마지막 모드 복원, 전환 전 저장, 200ms debounce, 백그라운드 flush. 초점 터치 좌표·수평고정 순간 방향은 제외; 기존 시작 시 수평 OFF 유지.
+- 복원 시 최대 해상도/초광각 자동선택으로 저장값을 덮지 않도록 분리. 지원 포맷/마이크/수평고정 검증 경로 유지. 미지원 버전은 쓰기 차단; 손상 JSON 별도 보존 후 새 문서 생성; 누락 필드는 현재 기본값 병합.
+- 앱 빌드: 아래 명령 BUILD SUCCEEDED. 최초 실패(Codable 누락, Xcode 소스 등록 누락)는 수정 후 재빌드; 로그 보존.
+  `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'`
+- 집중 회귀: 아래 명령 18 Pro Max 4/4 PASS (모드 격리/재읽기, 누락 필드, 손상 원본 보존, 미래 스키마 비파괴).
+  `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'platform=iOS,id=00008160-000E195A1140000A' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' -only-testing:ShotGuideTests/CameraModeSettingsStoreTests -parallel-testing-enabled NO -resultBundlePath build/validation/MODEJSON01/settings-tests.xcresult`
+- 산출물: build/validation/MODEJSON01/build-final-r2.log, settings-tests.log, settings-tests.xcresult. 테스트 뒤 컨트롤러 복원 경로 추가 검토 수정은 최종 앱 빌드로 컴파일 확인. 촬영 성능/기존 미완료 실기기 게이트를 이 테스트로 통과 처리하지 않음.
+- 18 Pro Max 일반 실행 설치/재실행: devicectl install app 및 process launch --terminate-existing (테스트 옵션 없음) 성공. device copy from --domain-type appDataContainer --domain-identifier com.taption.shotguide --source 'Library/Application Support/ShotGuide/Settings/mode-settings.json' 으로 재실행 전후 파일 확보. JSON 동등 비교 결과 relaunch-comparison.json. 이는 실파일 생성/유지를 증명하며, 모든 모드 UI 조작·카메라 적용 결과를 통과 처리하지 않음.
+
+## PHOTOUI001 — 사진 플로팅 메뉴 대비 (2026-09-27)
+- 공유 SensorPreviewMenuView popover의 ScrollView에 foregroundStyle(Color.primary) 지정. 카메라 화면 흰색 상속을 끊고 밝은/어두운 시스템 배경에 맞춰 본문·이전·선택 표시 색상을 해석. secondary 행은 기존 계층 유지. 버튼/메뉴 크기·동작 변경 없음.
+- 명령: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'` → BUILD SUCCEEDED. `git diff --check` 통과.
+- 산출물: build/validation/PHOTOUI001/build.log. 실화면 대비는 사용자 확인 대기이며 build/install만으로 완료 처리하지 않음.
+- 18 Pro Max devicectl install app 및 process launch --terminate-existing com.taption.shotguide 성공. install-18.log / launch-18.log 보존.
+
+## MPSENS0001 — 멀티포토 센서 변경 시 이전 영상 잔류 (2026-09-27)
+- 코드 원인: rearThree/filmstrip의 위치 기반 타일이 센서 교환 후 UIViewRepresentable.updateUIView로 재사용됨. surfaceCoordinator.register는 기존 WeakMetalView의 비율만 바꾸고 role은 최초 값으로 고정하여 draw(in:)에서 이전 센서 슬롯을 계속 읽음.
+- 수정: register의 stateLock 내에서 reference.role도 갱신. 새 역할 슬롯 needsDraw는 기존 경로로 설정. 영상 프레임 읽기도 동일 잠금 아래서 수행함을 확인. 센서 옵션/캡처 그래프/사진 저장/레이아웃 변경 없음.
+- 명령: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'` → BUILD SUCCEEDED; git diff --check 통과.
+- 산출물: build/validation/MPSENS0001/build.log. 실제 센서 교환 후 영상·선택 표시·터치 포커스 일치는 사용자 실기기 확인 대기. 빌드만으로 완료 처리하지 않음.
+- 18 Pro Max devicectl install app 및 process launch --terminate-existing 성공. install-18.log / launch-18.log 보존.
+
+## MPRES00001 / MPTELE0001 — 멀티포토 해상도·망원 선명도 (2026-09-27)
+- 18 Pro Max 및 11 Pro 앱 컨테이너 camera-latest.jsonl 확보: build/validation/MPRES00001/device-0.jsonl 및 device-1.jsonl. 18 Pro Max 07:28Z 망원 AF 완료 이벤트 약 369–371ms, hardware_cost 0.75. AF 이벤트는 정지 상태 판정이므로 실제 영상 선명도 증거로 간주하지 않음.
+- 확인한 원인: 멀티포토 addPreviewRoleOnQueue는 모든 센서에 preferLowestCost=true를 전달해 최저 픽셀 포맷을 선택. 사진 출력 해상도 선택은 별도 requestedPhotoDimensionsByRole 및 resizedPhotoData 경로라 프리뷰 선명도를 바꾸지 않음. 저장 크기 미적용이라는 재현 여부는 사용자 응답/실제 촬영본 대기.
+- 수정: 초기 미리보기는 지원 MultiCam 포맷 중 최대 1920×1080 픽셀 범위 우선 선택, 기존 15fps 유지. hardwareCost 초과 시 기존 최저비용 폴백 유지. 실제 role/width/height/fps/budget_fallback을 preview_format_applied로 기록. 메뉴 선택은 multi_photo_resolution_selected로 기록.
+- build: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'` → BUILD SUCCEEDED; build.log.
+- 집중 검증: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'platform=iOS,id=00008160-000E195A1140000A' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' -only-testing:ShotGuideTests/CameraFeatureModelsTests/testMPHRES0908PhotoOutputSizesPreserveNativeAndAspect -only-testing:ShotGuideTests/CameraFeatureModelsTests/testMPHRES0908EncodedPhotoResizesAndPreservesOrientation -only-testing:ShotGuideTests/CameraFeatureModelsTests/testMPHRES0910EncodedPhotoKeepsSourceAspectAndDoesNotUpscale -parallel-testing-enabled NO -resultBundlePath build/validation/MPRES00001/resolution-tests.xcresult` → 3/3 PASS. JPEG/HEIF 인코딩 크기/비율/방향/확대금지 검증이며 실제 Photos 저장본 검증은 아님.
+- 산출물 build/validation/MPRES00001/. 두 항목 모두 실제 촬영/선명도 게이트 대기로 temp.md 유지.
+- 18 Pro Max 수정 빌드 설치·일반 실행 성공(install-18.log, launch-18.log). 실행 후 로그 복사 두 차례 CoreDevice 소켓 종료 오류(7000/POSIX60): device-after*.jsonl은 불완전 파일로 적용 포맷 판정에 사용하지 않음. 현재 실제 1080p 적용/망원 선명도 개선은 미검증.
+
+## MPTELE0001 — 일반 Photo 4× 후속 확인 (2026-09-27)
+- 사용자 첨부 IMG_1586.PNG / IMG_1587.PNG 비교 후 가까운/먼 피사체 모두 현재 18 Pro 설치본에서 정상이라고 명시 확인.
+- 검토 중이던 Photo 줌 프리셋의 가상 카메라 전환 정책 및 해당 시험 코드는 기기 설치 전 철회. CameraControlsView.swift diff 없음 확인. 현재 11 Pro와 18 Pro 설치본 모두 변경하지 않음.
+- 검토 근거: Apple fallbackPrimaryConstituentDevices 문서는 망원 최소 초점거리/광량 제약 시 폴백 기능을 설명하지만, 이번 증상의 확정 원인으로 간주하지 않음. https://developer.apple.com/documentation/avfoundation/avcapturedevice/fallbackprimaryconstituentdevices
+- 사용자 정상 확인은 일반 Photo 4×에 한정. 기존 멀티포토 해상도/선명도 게이트는 열어 둠. build/validation/MPTELE0001/build.log는 철회된 검토 변경 빌드로 기기에 설치하지 않았으며, 후속 build-restored.log로 현재 소스 산출물 재생성.
+
+### MPTELE0001 — 멀티포토 AF 재현 후 수정
+- 사용자 16:36 첨부: 망원 타일의 초점 reticle에도 피사체가 흐림. 일반 Photo 정상 확인은 멀티포토 통과가 아님.
+- 코드 확인: 탭은 continuousAutoFocus만 재설정, 관측된 AF 조정 없이 350ms 경과하면 converged 보고. 동영상용 smoothAutoFocus=true도 설정. 따라서 이전 369–371ms 이벤트는 선명도 증거가 아님.
+- 변경: 멀티포토 탭에 지원 시 one-shot autoFocus 요청. smooth AF=false 및 rangeRestriction=.none을 모드 설정 전에 적용. one-shot이 OS .locked로 완료됐거나 연속 AF의 실제 조정 종료를 관측해야 완료. 고정초점 센서는 AE 안정 상태로 처리하여 11 Pro 초광각에 불가능한 AF를 요구하지 않음. 완료 후 기존 continuous AF 복귀. 시작/완료에 lensPosition·minimumFocusDistance·observedAdjustment 기록. 일반 사진 및 줌 렌즈 정책 변경 없음.
+- 근거: 설치된 iPhoneOS SDK AVCaptureDevice.h FocusMode 문서(단발 AF 후 Locked), smoothAutoFocus 문서(동영상용 느린 AF). 실제 광학 선명도/근접 한계는 별도 확인 필요.
+- 검증 명령: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'` → BUILD SUCCEEDED; git diff --check 통과.
+- 산출물: build/validation/MPTELE0001/build-focus-final.log. 실제 멀티포토 망원 탭 후 선명도는 사용자 확인 대기, 완료로 닫지 않음.
+- 18 Pro Max devicectl install app / process launch --terminate-existing 성공. install-focus-18.log, launch-focus-18.log. 11 Pro 설치본 유지.
+
+### MPTELE0001 — 제공 HEIC 원본 비교 (17:25 촬영)
+- 입력: /Users/u_mo_c/Downloads/IMG_1594.HEIC 및 /Users/u_mo_c/Downloads/ShotGuide-8AA79D4A-57E3-4BE5-A28F-D9695BF93619-backTelephoto.HEIC. 원본 변경 없음. ImageIO로 메타데이터 판독 및 방향을 반영한 미리보기 사본 생성.
+- IMG_1594: 4032×3024(12.19MP), EXIF orientation6, 6.93mm F1.8, back triple camera, 35mm환산101mm, DigitalZoomRatio2.1508, ISO100, 1/60초. 일반 4×는 물리 망원 대신 광각 확대를 사용한 것으로 판독.
+- MultiPhoto tele: 4224×2376(10.04MP), EXIF orientation6, 16.891mm F2.8 단일 back camera, 35mm환산104mm, ISO200, 1/60초. 실제 망원 센서. 7초 간격 촬영이며 구도/비율도 다름.
+- 시각 판독: MultiPhoto는 글자·케이블·책상 질감 전반이 크게 흐림. 차이는 실제 저장 파일에 존재하며 프리뷰만의 문제가 아님. 같은 배율 표시라도 광학 입력이 달라 수평고정만의 영향으로 단정할 수 없음. 동일 촬영의 수평 보정 전/후 쌍이 없어 수평 보정 기여도는 분리 불가.
+- 추가 코드 검토: captureReadinessCheck는 연결 및 PhotoOutput.ready만 검사하며 AF 수렴은 별도 게이트 없음. 최소초점거리 한계와 촬영 전 AF 상태를 구분해 검증해야 함. 이전 AF 수정만으로 해결됐다고 처리하지 않음.
+- 명령: swift build/validation/MPTELE0001/heic-comparison/inspect.swift. 산출물 metadata-0.json, metadata-1.json, preview-0.png, preview-1.png. 기본 동작을 광각 대체로 바꾸는 정책은 사용자 선택 대기; HW only 결과를 조용히 대체하지 않음.
+
+### MPTELE0001 / PHYSTEL001 — 물리 망원 유지 정책
+- 사용자 확정: 멀티포토 및 일반 Photo 모두 물리 망원 사용. 광각 확대 대체 금지.
+- 멀티포토: AF 스캔이 끝나도 망원이 기존 근접 끝단 기준(lensPosition≤0.05)에 있으면 converged/locked 대신 거리 안내. 해당 상태에서 성공 지연 측정 제외, 연속 AF는 유지. 렌즈 위치만으로 피사체 거리를 확정하지 않으므로 문구는 Near focus limit · Move farther away.
+- 일반 Photo: 줌 프리셋은 선택 배율 이하 최대 기본배율의 물리 센서 선택. 후면 자동/가상 센서 저장값도 시스템 표시 줌 배율에 맞는 물리 센서로 해석. 명시적으로 고른 물리 센서는 유지. 촬영 전 세션 재사용 판정도 해석된 센서 ID를 비교하여 가상 설정 복원 후 매번 세션 재구성되는 것을 방지. 탭 후 망원 근접 끝단이면 기존 상태 안내에 최소 초점거리 표시. Video/Portrait 센서 정책 변경 없음.
+- 검증 명령: xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'. build-near-limit.log 및 build-physical-photo.log BUILD SUCCEEDED. 최종 소스 빌드는 build-physical-photo-final.log.
+- 실제 4×/8× 저장본의 렌즈 메타데이터와 근접/원거리 안내 확인은 미완료. 빌드/설치로 광학 초점이나 화질 합격을 선언하지 않음.
+- PHYSTEL001 최종 빌드 확인: build-physical-photo-final.log BUILD SUCCEEDED 및 git diff --check 통과. 18 Pro Max 설치/일반 실행 성공: `xcrun devicectl device install app --device 00008160-000E195A1140000A build/dd-device/Build/Products/Debug-iphoneos/ShotGuide.app`, `xcrun devicectl device process launch --device 00008160-000E195A1140000A --terminate-existing com.taption.shotguide`. 산출물 install-physical-final-18.log / launch-physical-final-18.log. 11 Pro 설치본 유지. 실제 렌즈 저장본·근접/원거리 확인 대기.
+
+## ZOOMLABEL1 — 기기별 센서 배율 표시
+- 멀티포토의 고정 backUltraWide=0.5× / backTelephoto=3× 제거. 타일·자리 변경 메뉴·접근성 설명 모두 capability의 물리 센서 CameraLens.title 공유.
+- 공용 title은 FOV 기반 nativeZoomFactor 대신 minimumZoomFactor(기기 minAvailableVideoZoomFactor × displayVideoZoomFactorMultiplier)를 소수 첫째 자리로 반올림해 표시. 공용 센서 메뉴 및 CameraControlsView의 모든 CameraLens.title 사용처에 일괄 적용. 시스템 하단 줌 프리셋과 동일한 배율 기준이며 기종 이름/숫자 하드코딩 없음. 값 미확보 시 —. 가상 카메라는 기존 Auto 표기.
+- 정적 확인: ShotGuide 및 패키지 Sources에서 하드코딩된 0.5/0.6/3/4× 표기와 이전 zoomTitle/FOV 기반 제목 사용처 검색 결과 없음. 촬영 배율/포맷/렌즈 전환 변경 없음.
+- 명령: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'` → BUILD SUCCEEDED. 산출물 build/validation/ZOOMLABEL1/build.log.
+- 기기 UI readback은 별도 확인 대기. 빌드만으로 전 기종 표시 확인 완료하지 않음.
+- 18 Pro Max devicectl install app / process launch --terminate-existing 성공. install-18.log, launch-18.log. 11 Pro 설치본 유지.
+
+## CNHZN27001 — 시네마틱 회전 재현 영상 및 방향 수정
+- 입력: /Users/u_mo_c/Downloads/ScreenRecording_09-27-2026 17-36-23_1.MP4, 1320×2868, 8.716667초. 원본 보존. ffmpeg -vf 'fps=1,scale=264:-1,tile=5x2' -frames:v 1 로 rotation-contact.png 생성/시각 확인: 가로 전환 도중 픽셀이 재회전하는 현상.
+- 수정: singleCameraPreview native/processed 양쪽에서 Cinematic도 Video와 같이 추가 horizon-level orientation 요청 제외. controller.previewRotationAngle과 service.orientationResolution의 고정 portrait canvas 기준에 Cinematic 포함. 녹화 파일 방향/시네마틱 native metadata는 변경하지 않음.
+- 수평고정 저장은 미구현 게이트 유지. cinematic native 초점·심도 편집 정보 보존이 필요한지, 별도 수평 보정본 저장인지 사용자 정책 질문 대기. 프리뷰 회전 수정으로 수평고정 구현 완료를 선언하지 않음.
+- 빌드 명령: xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'. 산출물 build/validation/CNHZN27001/build-orientation.log.
+
+## CNHZN27001 — 2026-09-27 시네마틱 원본/수평 보정본 분리
+- 사용자 확정: 편집 가능한 native Cinematic 원본 + 수평 보정본 별도 저장. native 원본 aspect 재인코딩을 건너뛰고, cinematic data-output 프레임을 공통 Horizon writer로 기록해 deferred Photos 큐에 두 파일을 전달하도록 구현. 보정본 실패는 원본 보존 및 별도 오류로 표시.
+- 프리뷰 portrait canvas 및 활성화 방향 스냅샷을 Video와 동일하게 적용. 녹화 시작/종료 실패 및 native readback 실패 시 보정 writer 정리.
+- 정책 테스트 명령: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'platform=iOS,id=00008160-000E195A1140000A' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' -only-testing:ShotGuideTests/CameraFeatureModelsTests/testCNHZN27001CinematicUsesProcessedFramesOnlyWhenRequired -parallel-testing-enabled NO -resultBundlePath build/validation/CNHZN27001/policy-tests.xcresult` → TEST SUCCEEDED.
+- 최종 앱 빌드 명령: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'` → BUILD SUCCEEDED (`build/validation/CNHZN27001/build-final.log`).
+- 실기기 테스트: 위 test 명령에서 only-testing을 `ShotGuideUITests/ShotGuideUITests/testCNHZN27001CinematicHorizonRecordsOnRealDevice`, resultBundlePath를 `build/validation/CNHZN27001/device-recording.xcresult`로 변경. 기기 잠김 오류 `deviceprep Code=-3`로 실행 전 대기, 최종 코드 재빌드를 위해 중단. 기능 통과 아님.
+- 미검증: native 편집 정보, 실제 두 Photos 파일, 보정본 오디오/밝기/방향, 물리 회전 및 동시 인코딩 부하. 11 Pro 설치 변경 없음. 커밋/배포 미진행.
+
+### CNHZN27001 — 11 Pro 회귀 (2026-09-27 18:02 KST)
+- 사용자 요청으로 최신 빌드 설치 및 실기기 테스트 실행. `00008030-001628201AD2802E`, iPhone12,3, build90941.
+- 명령: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'platform=iOS,id=00008030-001628201AD2802E' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' -only-testing:ShotGuideUITests/ShotGuideUITests/testHZLENS0001PortraitHorizonAllowsUltraWide -only-testing:ShotGuideUITests/ShotGuideUITests/testVideoShutterCapturesValidatedMovieOnRealDevice -only-testing:ShotGuideUITests/ShotGuideUITests/testPHROT27001PhotoPreviewRotatesWhileHorizonRemainsEnabled -parallel-testing-enabled NO -resultBundlePath build/validation/CNHZN27001/iphone11/regression.xcresult`.
+- 3/3 PASS, skip0: 수평ON 초광각 단일 버튼 및 선택32.788초, 사진 수평ON 방향/viewport 전환24.994초, 일반Video 녹화/Photos 저장/트랙·디코드·오디오샘플·AV 시작차<=120ms·preview복구36.258초.
+- 현재 실행 로그의 `cinematic_status=supported=false;active=false` 확인. 11 Pro에서 native cinematic 원본+수평보정본 시나리오는 미지원, 통과로 계산하지 않음.
+- 산출물 `build/validation/CNHZN27001/iphone11/`: regression.log, regression.xcresult, summary.json, device-log.jsonl, device-final.jsonl.
+- 제한: UI 방향 전환 단언은 실제 손 회전/영상 수평 품질의 대체 증거가 아님. 일반Video 저장 테스트는 Horizon OFF; Horizon 녹화본 및 Photos 원본의 독립 픽셀 판독은 이번3건에 포함되지 않음. 시네마틱 검증은 지원 기기에서 계속 필요.
+
+## CODERV2701 — 다방면 에이전트 코드 리뷰·수정 (2026-09-27)
+- 네 Luna 에이전트 독립 리뷰 + 주 에이전트 통합/후속 리뷰. 기존 변경 보존. 상세 범위·발견·실행 명령: docs/code-review-CODERV2701.md.
+- 수정: 중첩 모드 JSON 복원, 미래 사진 manifest 쓰기 차단/보존, Cinematic Horizon 지원·복구·Video FPS 오염 및 직접 paired 저장, 기존 VideoModes HDR 정책 통합, GPS 내부 공백 유효기간, 성능 비교 중복·누락 거부, 패키지 감사 캐시 제외.
+- 호스트 패키지 555건 PASS(ShotGuideCameraKit406 + 6개 dependency149), Python6 PASS, boundary audit7 manifests/0cycles/0violations.
+- 11 Pro 집중 XCTest 218 total = 217PASS/1Simulator전용skip/0FAIL. 첫 실패의 fixture·기존 전환폭 테스트 기준 수정 후 재실행. 회전 알고리즘은 유지하고 미분 상한 유도 및360도 전체 sweep 유지.
+- 앱 build 명령: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'` → BUILD SUCCEEDED. git diff --check PASS.
+- 산출물: build/validation/CODERV2701/package-counts.json, package-audit.log, focused-device-r2.xcresult, focused-device-r2-summary.json, app-build.log. 전체 test 명령은 위 리뷰 문서에 기록.
+- 한계: 18 Pro Max는 사용자 외출 중이라 연결 불가. Cinematic 저장 원본/보정본·오디오/실제회전은 대기. Stop callback 경합·동적 성능 실행계획 누락은 미확정/미완료 항목으로 남김. build·합성 recorder test를 실제 저장 영상 통과로 대체하지 않음.
+
+## LASTMODE01 — 마지막 사용 모드 즉시 복원 (2026-09-27)
+- 원인: camera.launch.active가 프리뷰 준비 완료 후에도 foreground 전체 동안 true여서 정상 사용 후 강제 종료를 시작 실패로 오인하고 Photo 안전모드로 전환. 저널과 별개로 init 리소스 추정이 MultiPhoto/MultiCam 모드를 Photo로 덮었음. 모드 JSON은 200ms debounce여서 전환 직후 종료 시 구모드가 남을 수 있음.
+- 수정: 저널은 camera.launch.startPending 새 키로 실제 startCapture 수행 시점에만 시작, graph ready/활성 세션 재사용 시 clean. 기존 foreground active 키로부터 실패를 추정하지 않음. init 리소스 추정에 따른 모드 대체 제거, 실제 그래프 지원 판정·시작실패 복구 유지. 모드 commit 즉시 JSON 저장. 기존 처음 실행 기본값과 수평OFF 정책은 유지.
+- 집중 명령: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'platform=iOS,id=00008030-001628201AD2802E' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' -only-testing:ShotGuideTests/CameraFeatureModelsTests/testLASTMODE01ReadySessionRestoresLastModeAfterForegroundTermination -only-testing:ShotGuideTests/CameraFeatureModelsTests/testLASTMODE01LegacyForegroundFlagDoesNotOverrideSavedMode -only-testing:ShotGuideTests/CameraFeatureModelsTests/testLaunchJournalSafeBootsAfterUncleanAdvancedModeLaunch -only-testing:ShotGuideTests/CameraFeatureModelsTests/testLaunchJournalKeepsRecoveryUntilExplicitlyCleared -only-testing:ShotGuideTests/CameraModeSettingsStoreTests -only-testing:ShotGuideUITests/ShotGuideUITests/testLASTMODE01RelaunchOpensLastUsedMode -parallel-testing-enabled NO -resultBundlePath build/validation/LASTMODE01/relaunch.xcresult`.
+- 정책/JSON 테스트 9/9 PASS. UI runner는 enabling automation mode timeout으로 메서드 실행 전 실패. 이후 markActive 소유를 start/resume/retry 호출부에서 실제 startCapture 한 곳으로 모은 최종 코드로 UI-only 재시도(relaunch-ui-r2.xcresult), 동일 초기화 timeout. UI 통과 아님.
+- 최종 build 명령: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'` → BUILD SUCCEEDED. git diff --check PASS.
+- 대체 실기기 시도: build/validation/LASTMODE01/check-relaunch.py로 devicectl --terminate-existing 실행·모드 JSON/진단을 읽음. 첫 Photo seed는 JSON lastMode=photo이나 scene phase=inactive, capture_session_interrupted reason=1, No camera is available로 ready 도달 실패. 후속 Video/MultiPhoto 반복은 실행하지 않음. 저장본/화면 정상으로 계산하지 않음.
+- 산출물 build/validation/LASTMODE01/: relaunch.xcresult, relaunch-summary.json, relaunch-ui-r2.xcresult, app-build.log, photo-seed-settings.json, photo-seed-device.jsonl, direct-relaunch-results.json. 최종 빌드는 11 Pro 설치됨. 화면이 활성화되고 카메라가 사용 가능할 때 새 UI 재실행 테스트를 수행해야 완료.
+
+## CROPBOX001 — 가로 촬영 저장 영역·픽셀 해상도 (2026-09-27)
+- 첨부 Video 화면 기준으로 `촬영 방향: 가로`의 프리뷰 전체를 aspect-fit으로 유지하고, 실제 중앙 크롭만 노란 박스·외부 60% 검정 마스크로 표시. 외부 영역의 초점 탭 제외. 범위 선택 질문은 별도 답변 대기이며 현재 Video에 한정.
+- CameraCore.VideoFramingGeometry.cropRect/previewCropRect를 exporter·박스·상단 해상도에 공통 사용. 원본/수평보정 실제 raster 기준, 추가 확대나 업스케일 없음. 수평보정 Video 상단에 선택 센서 해상도 대신 실제 출력 픽셀 표시. 센서 메뉴에는 Saved 픽셀을 별도로 표시.
+- exporter의 aspect 차이 0.01 이내 무조건 원본 반환 제거: 실제 크롭 크기와 같을 때만 재인코딩 생략. 384×290 → 384×288 회귀로 표시/저장 2px 오차 방지. 기존 0/±90/180° 음수원점 정규화 보존.
+- `swift test --package-path ShotGuideCameraKit --disable-sandbox --filter HorizonLockAlgorithmTests`: 8/8 PASS (`build/validation/CROPBOX001/geometry-tests.log`). 3024×4032→3024×2268(4:3), 캔버스90° 교환, 홀수 픽셀·보정 후 축소 raster·중심·no-upscale 검증.
+- `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'`: BUILD SUCCEEDED (`build/validation/CROPBOX001/app-build.log`).
+- `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS,id=00008030-001628201AD2802E' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO -resultBundlePath build/validation/CROPBOX001/crop-tests11.xcresult -only-testing:ShotGuideTests/HorizonLockRecorderTests/testPRTLAN0001LandscapeCropPreservesPixelsWithoutUpscale -only-testing:ShotGuideTests/HorizonLockRecorderTests/testCROPBOX001NearMatchingAspectStillSavesTheDisplayedPixelDimensions -only-testing:ShotGuideTests/HorizonLockRecorderTests/testHZBLACK001AspectCropKeepsRotatedRecordedPixels -only-testing:ShotGuideTests/HorizonLockRecorderTests/testALLTMP0001PortraitAspectCropPreserves60FPS 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'`: 4/4 PASS. 생성 영상 기반 기기 XCTest이며 실제 카메라롤 촬영 검증과 구분.
+- 사용자 18 Pro Max 귀가 확인 후 최신 앱 설치 성공 (`install18.log`). Native/Horizon 각각 10초 실제 촬영·PhotoKit 원본 사본 export·UI 픽셀과 실제 파일 대조 시나리오 준비. 밝은 장면·세로 파지·기기 미조작 답변 대기. 단순 설치를 실기기 기능 통과로 기록하지 않음.
+- `xcodebuild build-for-testing -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS,id=00008160-000E195A1140000A' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'`: TEST BUILD SUCCEEDED (`build/validation/CROPBOX001/ui-build18.log`). Native/Horizon Photos 비교 2개 UI 시나리오 컴파일 확인, 실제 실행은 준비 답변 대기. `git diff --check` 통과.
+
+## ACTION2701 — 액션 모드 대비 안정화 부족 진단 (2026-09-27)
+- 기존 STAB270001/STABPAIR01 실기기 증거 재사용, 현재 소스 및 iPhoneOS27 SDK 공개 API 대조. 현재 Video High=cinematicExtended(3), 메뉴Off=fallbackAuto(이전18실측5), Horizon data stabilization=off 및 SW translation=false 확인. 최신 controller는 shakeStrength 변경 재구성을 포함하므로 과거 preview 적용 지연을 현재도 지속된다고 단정하지 않음.
+- `swift test --package-path ShotGuideCameraKit --disable-sandbox --filter VideoStabilizationPolicyTests` 실행. 현재 정책 단위검증이며 신규 개선 또는 실기기 효율 통과가 아님. 결과 `build/validation/ACTION2701/current-policy-tests.log`.
+- Apple 액션 모드는 최대2.8K·밝은 장면 권장; 공개 cinematicExtendedEnhanced API와 동일 알고리즘/효과라고 주장하지 않음. SDK 설명·공식링크·소스 경로 및 후속 검증 기준 `build/validation/ACTION2701/diagnosis.md`.
+- 강한 안정화 전용 옵션에서 추가 크롭·해상도·FPS 제한 허용 여부 답변 대기(기존 품질 유지 조건). 기능 정책 수정·촬영·배포 없음. CROPBOX001 포함 누적 변경 보존.
+
+## ALLTMP0003 — 통합 실행·첫 검증 (2026-09-27)
+- 사용자 승인된 Action/전체 크롭 표시/MultiCam 수평고정 및 기존 미완료 게이트를 실행 중. 시작 시 main의 기존 미커밋 변경은 `build/validation/ALLTMP0003/baseline.patch`, `baseline-status.txt`, `baseline-head.txt`에 기록했으며 버리거나 초기화하지 않았습니다.
+- 독립 Luna 에이전트: 안정화 정책/JSON, 크롭 UI·공통 픽셀 기하, MultiCam 프레임 처리, 저장·세션 리뷰. 기존 Horizon 알고리즘을 재사용하고 HW/SW translation을 임의 활성화하지 않음.
+- `swift test --package-path ShotGuideCameraKit --disable-sandbox > build/validation/ALLTMP0003/camera-kit-tests.log 2>&1`: exit 0, XCTest 415건 통과(개별 Test Case 합계), 실패 0. 실기기 테스트가 아닙니다.
+- `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'`: 최초 `debug-build.log` 실패(멀티카메라 initializer 순서·closure 타입), `debug-build-r2.log` 실패(legacy choice 계산 guard fallthrough). 원인 수정 후 재빌드 중이며 통과 선언하지 않음.
+- `xcrun devicectl device info lockState --device <UDID> --json-output build/validation/ALLTMP0003/lock11.json|lock18.json`: 두 기기 passcodeRequired=false, unlockedSinceBoot=true. 기기 기능·장면 준비 통과와는 별개입니다.
+- 상태: 실제 Photos 저장 크기/검은 프레임/PTS/오디오, 손 회전, High↔Action 두 묶음 20% 비교, IP11OPT001 전체 반복/열 조건, 3초 원본 저장, Release 및 최종 배포 게이트가 열려 있습니다. main push/TestFlight 실행하지 않음.
+
+### ALLTMP0003 — Debug/Release·집중 회귀 중간 결과
+- 같은 generic iOS build 명령의 `debug-build-r3.log`: BUILD SUCCEEDED, exit 0. `-configuration Release`를 추가한 `release-build.log`: BUILD SUCCEEDED, exit 0. 모두 고정 `build/dd-device`.
+- `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -destination 'platform=iOS,id=00008030-001628201AD2802E' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO -resultBundlePath build/validation/ALLTMP0003/focused-tests11.xcresult -only-testing:ShotGuideTests/VideoCombinationFormatPolicyTests -only-testing:ShotGuideTests/CameraModeSettingsStoreTests -only-testing:ShotGuideTests/DeferredCaptureProcessingTests -only-testing:ShotGuideTests/DeferredPhotoProcessingTests -only-testing:ShotGuideTests/HorizonLockRecorderTests 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'`: 47건 PASS, skip/failure 0, TEST SUCCEEDED. 로그 `focused-tests11.log`. 앱 호스트 XCTest이며 실제 촬영 결과 검증과 구분합니다.
+- 독립 리뷰 후 추가 보완: 비동기 큐 drain 중 reset/start 재진입 방지, MultiCam 수평 ON으로 강제된 SW+HW의 앱 재실행 복원, 물리 전면 여부에 따른 미러링, 사진 프리뷰의 확대 제거 및 실제 출력 픽셀 공통 계산. 이 후속 변경은 위 중간 빌드 결과에 자동 포함된 것으로 계산하지 않고 재검증합니다.
+
+### ALLTMP0003 — 통합 리뷰 후속 수정
+- 저장·세션: 녹화 시작/종료 콜백·타임아웃·취소를 recording generation에 연결하고, 큐 drain/비동기 종료 중 재진입한 새 녹화를 이전 콜백이 정리하지 않도록 보완했습니다. MultiCam 수평고정이 강제한 SW + HW는 시작 시 Horizon OFF 정책에 따라 이전 HW only로 복원합니다.
+- MultiCam: 센서별 원본을 우선 보존하고 실제 보정된 프레임만 보정 녹화기/프리뷰로 전달합니다. 각 보정 영상의 첫 입력 PTS와 원본 공통 시작 시각의 차이를 작업 기록에 저장해 PiP에서 실제 공통 구간을 합성합니다. 보정 시작 전 오디오 패킷은 0초로 밀지 않고 제외하며, 이후 오디오의 원래 시각 차이를 보존합니다. HUD/지도 시각도 보정본의 시작 시각에 맞춥니다.
+- 크롭: MultiCam 이미 크롭된 프레임을 원본 픽셀 비율에 맞는 박스에 배치하며 수평고정 중 추가 aspect-fill/PiP 확대를 제거했습니다. 사진 resize/회전·aspect crop, 영상 crop 및 표시 픽셀은 공통 CameraCore 계산을 사용합니다. Dual Aspect/PiP 출력은 실제 입력보다 확대되지 않도록 제한합니다.
+- Action: Off/Auto/Low/Medium/High/Action 선택, 구버전 Off+auto→Auto 복원, 실제 지원 포맷 기반 최고 해상도→최대 FPS, 수동 선택 유지 및 preferred/active 구분을 구현했습니다. Action 목록에 일반 Video의 1080p/240fps 인위적 필터를 적용하지 않습니다. Action+Horizon은 병용 미검증 이유를 표시하고 기존 설정을 유지합니다. 실제 효율 개선이나 Apple 액션 모드와의 동등함을 주장하지 않습니다.
+- 패키지 후속 `swift test --package-path ShotGuideCameraKit --disable-sandbox`: `camera-kit-final.log`, 418개 Test Case PASS, exit0. 표시명 정리 후 `--filter VideoStabilizationPolicyTests`: `stabilization-policy-final.log`, 7/7 PASS.
+- `zsh Scripts/audit_camera_package_boundaries.sh`: `package-boundaries-r3.log`, 7 manifests/0 cycles/0 violations. 앞선 bash 실행 및 비교식 `==`를 대입으로 오인한 감사 실패 로그는 보존하고, 감사 정규식을 실제 대입만 검사하도록 수정했습니다. `python3 -m unittest discover -s Scripts/tests -p test_performance_comparison.py`: 6/6 PASS, `performance-comparison-tests.log`.
+- 후속 Debug 첫 빌드 `debug-final.log` 실패: MultiCam 보정 녹화기 컬렉션의 프로토콜 타입에 readback이 없음. 해당 경로의 실제 HorizonLockRecorder 타입으로 수정 후 `debug-final-r2.log` 재검증. 초기 실패를 삭제하지 않았습니다.
+- 검증 분류: `docs/alltmp0003-validation-matrix.md`에 temp.md의 128개 ID를 연결했습니다. 범위가 끝난 과거 항목은 완료 근거로 표시하되 사진/영상 실파일·물리 회전·Action 두 묶음/성능·최종 배포 게이트는 별도 유지합니다.
+
+- `debug-final-r2.log`: BUILD SUCCEEDED, exit0. 이후 앱 XCTest 첫 시도 `focused-final11.log`는 새 모델 테스트의 HorizonLockMode import 및 @MainActor 누락으로 테스트 타깃 컴파일 실패(메서드 실행 전)했습니다. 테스트 선언을 수정하고 재실행합니다. 추가 HUD 지도 시각 리뷰 수정 이후의 통합 결과는 아래에 별도 기록합니다.
+
+### ALLTMP0003 — 11 Pro 최종 집중 회귀
+- 실행: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS,id=00008030-001628201AD2802E' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO -resultBundlePath build/validation/ALLTMP0003/focused-final11-r2.xcresult -only-testing:ShotGuideTests/CameraFeatureModelsTests -only-testing:ShotGuideTests/VideoCombinationFormatPolicyTests -only-testing:ShotGuideTests/CameraModeSettingsStoreTests -only-testing:ShotGuideTests/DeferredCaptureProcessingTests -only-testing:ShotGuideTests/DeferredPhotoProcessingTests -only-testing:ShotGuideTests/HorizonLockRecorderTests -only-testing:ShotGuideTests/CameraProcessingTests 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'`.
+- 최초 결과: 331건 중329PASS/1FAIL/1SKIP. 새 오디오 시각 테스트는 압축 AAC 패킷 PTS를 +20ms 오디오 시작점으로 가정해 실패했습니다. PCM 버퍼 PTS 역시 선행 무음을 포함할 수 있어 첫 디코딩 버퍼 시각만으로 판단한 재시도(`audio-map-regression11.xcresult`)도 실패했습니다. 실패 증거를 보존합니다.
+- 수정/검증: 실제 디코딩 PCM에서 440Hz 테스트 톤이 시작되는 샘플을 측정하고 기존 ±10ms 허용 오차를 유지했습니다. 녹화기의 retiming은 원래 개별 샘플 duration과 입력 timescale을 보존합니다(전체 PCM 버퍼 duration을 한 샘플 duration으로 사용하지 않음). AAC priming 배경은 [Apple 공식 문서](https://developer.apple.com/documentation/quicktime-file-format/background_aac_encoding)를 참고했으며, 최종 판정은 실제 생성 MOV 디코딩 결과로 수행했습니다.
+- 재실행 명령: 위 공통 test 명령에서 `-resultBundlePath build/validation/ALLTMP0003/audio-map-regression11-r2.xcresult -only-testing:ShotGuideTests/HorizonLockRecorderTests -only-testing:ShotGuideTests/RideHUDMapSnapshotProviderTests`만 지정. 16/16 PASS, skip0/failure0, TEST SUCCEEDED. 양/음 시작 offset, 공통 구간 PiP 실제 내보내기, 디코딩 오디오 +20ms, 저장 raster·60fps·검은 프레임, 지도 cache epoch·범위 밖 조회 회귀를 포함합니다.
+- 유효 결과를 테스트 ID로 합치면 **334PASS/0FAIL/1SKIP, 335개 고유 테스트**입니다. Simulator 전용 `testPHLUT9071ACancelledTransitionReleasesBusyBeforePhotoLUTAndControls` 1건은 통과로 계산하지 않습니다. `focused-valid-results.json`에 각 메서드와 마지막 유효 실행 로그를 연결했습니다. 앱 호스트/생성 미디어 회귀이며 실제 Photos 촬영·물리 회전/흔들림 효율의 대체 증거가 아닙니다.
+- 최종 Debug 앱 빌드: 공통 generic iOS build 명령에 `-configuration Debug`, 로그 `debug-verified.log` → BUILD SUCCEEDED, exit0. 이후 Release 빌드는 `release-verified.log`에 별도 기록합니다.
+
+- 최종 Release 앱 빌드: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'` → `release-verified.log` BUILD SUCCEEDED, exit0. 최종 Debug/Release 모두 성공했습니다.
+- 최종 기기 확인: `lock11-final-tests.json` 및 `lock18-after-code-validation.json`의 passcodeRequired=false. 잠금 상태 확인은 실제 촬영 장면·열 상태·물리 조작 검증과 별개입니다. 현재 촬영 준비 답변은 없으며 실제 Photos/Action 효율/IP11 전체 비교는 수행하지 않았습니다.
+- `git diff --check` PASS. 원래 미커밋 변경과 이번 변경을 모두 보존했으며 main 커밋/push/TestFlight를 수행하지 않았습니다. 실제 기능·성능 게이트가 남아 있으므로 temp.md의 해당 항목은 유지합니다. 최종 변경 스냅샷 `current-source.patch`와 `source-fingerprints.json`은 코드 재검증 기준이며 완료 증거가 아닙니다.
+
+## ALLTMP0003 / ACTION2701 — 준비 완료 후 18 Pro Max 실촬영 재개 (2026-09-27 21:12 KST)
+- 사용자 두 기기 촬영 준비 확인 뒤 18 Pro Max 직렬 실행. 기존 최종 Debug 바이너리이며 시작 시 source-fingerprints 대조 소스 차이 없음.
+- 명령: `xcodebuild test`/`test-without-building -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination platform=iOS,id=00008160-000E195A1140000A -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO -only-testing:ShotGuideUITests/ShotGuideUITests/testACTION2701{Action,High}ConnectionAndPhotosReadback` (Action build에는 `OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox`).
+- Action FAIL: 선택 3840×2160@120, 촬영 전 active format 3840×2160@30/preferred0/active0, 녹화 시작 시 Action 지원 불가 오류. 실패 증거 `build/validation/ALLTMP0003/action-photos18.{log,xcresult}`, `action-photos18-report/` 보존. 정상 열 상태(0), 녹화·Photos 생성 0건. 원인 진단 중, 미지원/실패를 통과로 계산하지 않음.
+- High PASS: `build/validation/ALLTMP0003/high-photos18.{log,xcresult}`, `high-photos18-readback.json`. 실제 녹화 3840×2160@120 preferred/active3, Photos original resource 2160×2880(4:3 크롭), 119.96021fps, 10.053333초, 1206/1206프레임 nonblack, PTS 역행0, 최대 간격8.75ms, 오디오1트랙/482560samples, A/V 시작차0. 열상태0. 이 10초 정지 촬영은 실제 모드 적용/저장 확인이며 흔들림20% 비교 성능 증거가 아님.
+- CROPBOX001 18 Pro Max 최초 UI 검증 2건은 촬영 중 픽셀 문자열 `1,972 × 1,478` / `3,024 × 2,268`의 숫자 그룹 구분자를 XCTest가 Int로 파싱하지 못해 중단. 타임아웃/기능 단언 완화 없이 테스트 숫자 파싱만 수정. 두 촬영은 종료·Photos 검증 전에 테스트가 중단됐으므로 크롭/저장 통과 아님. 증거 `build/validation/ALLTMP0003/crop-photos18.{log,xcresult}`; 수정된 테스트 재빌드 후 재검증 예정.
+
+### LASTMODE01 / ALLTMP0003 — 11 Pro 실제 재실행·사진 저장 통과
+- `xcodebuild test-without-building -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination platform=iOS,id=00008030-001628201AD2802E -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO -only-testing:ShotGuideUITests/ShotGuideUITests/testLASTMODE01RelaunchOpensLastUsedMode -only-testing:ShotGuideUITests/ShotGuideUITests/testPhotoShutterCapturesAndSavesOriginalOnRealDevice` → 2/2 PASS.
+- 산출물: `build/validation/ALLTMP0003/basic-photo-lastmode11.log`, `.xcresult`, `basic-photo-lastmode11-summary.json`. LASTMODE는 일반 영속 설정 경로에서 Video→Photo→Video 각각 변경 후 프로세스 종료·재실행을 수행하고 첫 모드 및 프리뷰 준비 후 모드가 일치함을 확인(60.339초). 기존 정책/JSON 회귀 9건과 합쳐 LASTMODE01 완료, temp.md 항목 제거. 과거 초기화 실패 2회는 기존 기록 보존.
+- 사진 저장 테스트(18.621초)는 셔터→원본 Photos 저장 성공·원본/사진 바이트>0·프리뷰 복귀·오류0을 확인. 이는 사진 원본 저장 경로 확인이며 전체 Photo 크롭/회전/화질 게이트를 대체하지 않음.
+
+### SAVE270001 / ALLTMP0003 — 11 Pro 저장 3초 게이트 실패·병목 확인
+- `xcodebuild test-without-building ... -destination platform=iOS,id=00008030-001628201AD2802E -derivedDataPath build/dd-device -parallel-testing-enabled NO -only-testing:ShotGuideUITests/ShotGuideUITests/testALLTMP0002OriginalFirstVideoPhotosReadback -only-testing:ShotGuideUITests/ShotGuideUITests/testALLTMP0002OriginalAndProcessedQueueReadback` → 2 FAIL (3초 제한 위반). 로그/xcresult: `build/validation/ALLTMP0003/original-queue11.*`; actual Photos 원본/보정본 사본·measurements/diagnostics는 `original-queue11-56C4F345-8981-491C-936D-EC30BE73987A/`, `original-queue11-97EAC4D0-C10B-44FA-A001-61618CBA1414/`.
+- 10초 Horizon 영상 원본 Photos까지6153.313ms(thermal0),6119.079ms(thermal1). 첫 회차 recorderfinish 약169ms, 후속 aspect crop 5281ms(1972×2630→1972×2628), Photos transaction422ms. 전체 보정본까지16685ms. 따라서 3초 미달 원인은 Photos API보다 2픽셀 재인코딩이 지배함.
+- 3개 Photos 영상 모두300/300프레임 nonblack/PTS역행0/오디오 포함. 첫 원본10.003333초29.990fps, 보정9.998333초30.005fps, 둘째원본9.998333초30.005fps, 실제1972×2628. 기능적 저장은 확인했으나 즉시저장/전체큐 게이트는 실패로 유지.
+- 해결 중: Horizon의 기존 단일 writer 인코딩에 최종 center crop을 반영하고, 실제 적용한 recorder만 후속 전체영상 재인코딩 생략. 원본·실패 증거 보존, 출력보다 작은 이미지를 확대하지 않음. 비대칭 패턴의 실제 디코드 회귀와 동일 11 Pro 시나리오 재측정 필요.
+- 같은 원본/보정 큐 시나리오의 18 Pro Max도4191.466/4195.619ms로3초목표FAIL. 1972×2628 Photos원본/보정본의 디코드·오디오·PTS는 정상이며, 보정완료8692.785ms. 증거 `build/validation/ALLTMP0003/original-queue18.{log,xcresult}` 및 `original-queue18-*.json`/사본. 두 기기에서 재인코딩 제거 후 다시 측정합니다.
+- IP11OPT001 전체 기준 측정 시작: 기존 검증된 Debug 바이너리(`ip11-baseline-binary.json`)와 xctestrun(`ip11-baseline.xctestrun`)을 고정하고 `xcodebuild test-without-building -xctestrun build/validation/ALLTMP0003/ip11-baseline.xctestrun -destination platform=iOS,id=00008030-001628201AD2802E -parallel-testing-enabled NO -resultBundlePath build/validation/ALLTMP0003/ip11-baseline-full.xcresult`. 새로운 소스 변경은 이 기준 측정에 포함되지 않습니다.
+
+### IP11OPT001 — 전체 측정 중단 및 지표 경계 재진단
+- 전체 시나리오 진행 중 앱 보고서 `ip11-baseline-progress.json`에서10장사진 완료, 첫일반10초영상 `record_stop_to_library=158306ms`, 다음수평영상원본까지Photos13개, thermal2(serious) 확인. 원본파일/작업 저널을 보존한 채 해당 xcodebuild PID63954에 SIGINT로 테스트 중단. 실패·중단을 통과 또는20%비교기준으로 사용하지 않음.
+- 진단: 전체 시나리오는 `video_saved`에서 `hasCompletedVideoJob`(보정 priority 완료)을 기다리므로 원본Photos 시간에 보정시간이 혼입됨. 또한 mode_ready/lens_ready는 access/session/configuration ready만 확인하고 새프레임/활성센서/안정화 구간을 확인하지 않음. 기존 비교기의 라벨만으로 유효한 새프리뷰 지연이라고 주장하지 않음.
+- 보존: `ip11-baseline-full.log`, `.xcresult`(중단 bundle의 무결성은 별도 확인), `ip11-baseline-progress.json`, `ip11-baseline-binary.json`, opt-in실행설정`ip11-baseline.xctestrun`. 원본저장과보정완료를 분리하고freshpreview계측이 가능한경로부터 재검증 후 성능20%판정을 진행해야 함.
+
+### SAVE270001 / CROPBOX001 / ALLTMP0003 — 인코딩 중 최종 크롭 회귀
+- 일반 단일 Video 수평고정의 `HorizonLockRecorder`에 실제 전달 프레임과 고정 track transform으로 계산한 최종 center crop을 전달합니다. `AVVideoScalingModeResizeAspectFill`과 처리된 프레임 이하 크기로 최초 인코딩하며, 실제 smaller raster 적용 여부를 확인한 recorder만 후속 전체영상 aspect 재인코딩을 생략합니다. Enhanced/Cinematic/MultiCam 등 다른 경로는 기존 후처리를 유지합니다.
+- 최초 통합 컴파일은 MultiCam 테스트 훅의 local 함수 `ready()`를 `self.ready()`로 잘못 참조해 FAIL(`writer-crop-regression18.log`); root가 해당 참조만 수정하고 재실행.
+- 명령: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination platform=iOS,id=00008160-000E195A1140000A -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO -only-testing:ShotGuideTests/HorizonLockRecorderTests -only-testing:ShotGuideTests/DeferredCaptureProcessingTests OTHER_SWIFT_FLAGS=$(inherited)\ -Xfrontend\ -disable-sandbox` →28/28 PASS,0skip, TEST SUCCEEDED. 산출물`build/validation/ALLTMP0003/writer-crop-regression18-r2.{log,xcresult}`, `writer-crop-regression18-r2-summary.json`.
+- 패턴검증은4:3/가로강제×0/±90/180도에서 실제인코더 디코드픽셀크기·색상경계제외·12프레임·30fps를 확인. 실제촬영 저장3초/프리뷰박스 일치는 이어지는실기기시나리오로 별도검증. 현재소스 fingerprint`source-fingerprints-physical-r2.json`; 기존기준 fingerprint보존.
+
+### ACTION2701 / SAVE270001 — 수정 후 18 Pro Max 실제 카메라롤 확인
+- `capture-crop-save18-r2.{log,xcresult}`에서 Action/원본+보정큐/원본우선3건PASS, 크롭2건은 숫자 그룹 구분자 비교로 FAIL. accessibility 원문은 상단 `1972 × 1478`/`3024 × 2268`, crop value `1,972 × 1,478`/`3,024 × 2,268`로 픽셀값 자체는 일치함. 크롭 테스트 상단 비교도 숫자·× 기준으로 정규화했고 실제 파일 비교 단언은 그대로 유지; Photos검증 전 중단됐으므로 크롭통과는아님.
+- Action 실제 녹화 preferred/active=5,4K120; Photos원본2160×2880/119.96021fps/10.053333초/1206모든프레임nonblack/PTS역행0/오디오482560샘플. 정상열0. 실패한 선행 Action오류는검사순서 수정후해결됐지만 흔들림20%비교는별도미완료.
+- 18 Pro Max 같은10초수평영상 실제원본Photos347.264ms,368.621ms(두회차thermal0), 이전4191.466/4195.619ms에서감소. 저장1972×2628/30fps/10.033333초,301/301프레임nonblack/PTS역행0/오디오정상. 원본+보정회차보정완료4641.576ms. 두회차3초목표통과; 다른포맷·Enhanced·11 Pro·전체성능회귀는미완료.
+- 실파일/측정/진단: `build/validation/ALLTMP0003/capture-r2-16A96022-A824-4F05-BDDA-C8B3F46AAC32/`(Action), `capture-r2-0BA7A862-5C10-495D-A812-CC9AA2B7B158/`(원본+보정), `capture-r2-888483E3-47C9-4DA3-9077-D14390F1F65A/`(원본). XCUITest첨부export/원문readback보존.
+
+### SAVE270001 / QUEUE27002 — 11 Pro 저장 개선·큐 회귀
+- 같은 명령의 수정 빌드 `original-queue11-r2.{log,xcresult}`: 원본+보정큐/원본우선 2/2 PASS. 원본 Photos 저장815.417ms(thermal0),811.731ms(thermal1); 대응 이전6153.313ms(thermal0),6119.079ms(thermal1) 대비약86.7% 단축. 포맷/장면 유지한10초영상 두회차이며 전체IP11모든지표20%개선을뜻하지 않음.
+- 실제 Photos 저장1972×2628,30fps,10.033333초,각301/301프레임nonblack,PTS역행0,오디오정상. 원본+보정 회차의 최종보정완료11114.933ms. Device Status 큐에서 완료항목 미노출 단언도통과.
+- 실파일/측정/진단: `build/validation/ALLTMP0003/original-queue11-r2-16509077-F30B-4803-ABD7-894A128A3E45/`, `original-queue11-r2-FE3E5F87-C5A4-41B2-8A04-109E49FCFB27/`; 두회차 xcresult첨부원문보존. 수평고정일반마이크 단일Video의3초목표만 확인했으며 Enhanced/Cinematic/MultiCam·권한거절·중복재시도/종료복구 등 미검증경로는유지합니다.
+
+### CNHZN27001 / MCHZN27001 — 최초 보강 테스트 실패 원인
+- `xcodebuild test-without-building -xctestrun build/validation/ALLTMP0003/cinematic-multicam18.xctestrun -destination platform=iOS,id=00008160-000E195A1140000A -parallel-testing-enabled NO` 실행. opt-in CNHZN Photos 환경값은 xctestrun에서 명시했습니다.
+- Cinematic 테스트는 앱 촬영 전에 비동기 XCTest에서 `XCUIDevice.orientation`을 메인 스레드 밖에서 호출해 테스트 러너 NSInternalInconsistencyException 발생. 앱 카메라 크래시로 판정하지 않으며 @MainActor를 테스트에 추가, 다음 빌드로 재검증 필요.
+- MultiCam은 실제 전후면 native preview가 표시됐으나 단일 카메라 전용 `probe.validPreviewing`에 MultiCam observer가 없어 `initial_preview`60초타임아웃. 실패스크린샷에서 두센서영상, 진단에서nativeconnection2/sessionstarted 확인. 시간연장/단언제거 대신 실제 MultiCam native layer readiness 전달을 추가중. 캡처0건이므로 기능통과아님.
+- 증거 `build/validation/ALLTMP0003/cinematic-multicam18.{log,xcresult}`, `cinematic-multicam18-attachments/`, `multicam18-initial-preview-failure/`.
+
+### MPRES00001 / MPHZN27001 — 18 Pro 멀티포토 실제 촬영 실패 분류
+- `xcodebuild test-without-building -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination platform=iOS,id=00008160-000E195A1140000A -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO -only-testing:ShotGuideUITests/ShotGuideUITests/testMPFIX0909ASelectedResolutionChangesSavedPhotoPixels -only-testing:ShotGuideUITests/ShotGuideUITests/testMPHZN27001MultiPhotoHorizonCaptureOnRealDevice -only-testing:ShotGuideUITests/ShotGuideUITests/testSENSEL9071MultiPhotoSensorSubmenuSwapsPreviewSensor`: 2 FAIL / 1 Simulator 전용 SKIP. 통과 항목 없음.
+- 해상도 테스트는 완료 readback 대기 실패, 수평고정 테스트는 짧은 busy 상태 관측 실패. 기기 진단에는 각각 1개/3개 센서 원본 획득과 스테이징·프리뷰 복귀가 기록되므로 촬영 불가나 앱 크래시로 단정하지 않습니다. 현재 비동기 원본/보정 큐의 상태와 Photos 자산을 별도 대조 중입니다.
+- 수평고정 뒤 세 타일에 `Output Pending · Awaiting Horizon angle`이 유지된 점은 별도 앱 표시/모션 경로로 검토합니다. 기록 `build/validation/ALLTMP0003/multiphoto18.{log,xcresult}`, `multiphoto18-attachments/`, `multiphoto18-diagnostics.jsonl`, `multiphoto18-last.png`. 저장 해상도·수평 보정 통과로 계산하지 않습니다.
+
+### HZDFLT2701 / FMTMIC2701 / ACTION2701 — 11 Pro 후속 회귀 및 표시 수정
+- `xcodebuild test-without-building ... -destination platform=iOS,id=00008030-001628201AD2802E -derivedDataPath build/dd-device -parallel-testing-enabled NO`의 `testHZDFLT2701FreshLaunchStartsOffAfterHorizonWasOn` PASS(41.875초): Off→수동 On→프로세스 종료·재실행 Off. 기존 완료 정책의 현재 빌드 회귀입니다.
+- 같은 실행의 Enhanced Mic Video 초기 진입은 Camera unavailable 상태로 idle 대기 FAIL. 동일 기기 일반 마이크 진입 뒤 Enhanced 활성화는 FMTMIC 조합에서 가능했으므로 cold-start 경로를 별도 재진단합니다. 후속 FMTMIC는 기존 5%/10%/15% 순환 조작을 사용해 새 선택 메뉴에서 FAIL; Off/Auto/Low/Medium/High 명시 선택으로 테스트를 갱신했습니다.
+- 리뷰에서 메뉴 applied 표기가 raw4를 Enhanced로 잘못 표시한 점을 확인. 설치된 iOS27 SDK `AVCaptureDevice.h`의 열거값에 맞춰 -1 Auto, 4 Preview Optimized, 5 Cinematic Extended Enhanced, 6 Low Latency를 표시하도록 수정. 실제 모드 적용 정책은 변경하지 않았습니다.
+- 산출물: `build/validation/ALLTMP0003/format-mic-default11.{log,xcresult}`, `format-mic-default11-attachments/`, `format-mic-default11-diagnostics.jsonl`. 첫 진단 사본 전송은120초 재시도로 성공했으며 부분 사본은 완료 근거로 사용하지 않습니다.
+
+### FMTMIC2701 / IP11OPT001 — 후속 수정과 컴파일 실패 보존
+- Enhanced Mic 초기 진입 단독 재현 `enhanced-cold11-repro.{log,xcresult}`도 동일 idle 대기 FAIL(47.700초). 해당 기기의 실제 Enhanced 지원 목록은 최대3840×2160@30이며4032×3024가 없습니다(`format-mic-default11-attachments/705AC42F-33C3-4B63-8163-6627F24827D6.txt`). 자동 최초 Video 포맷 선택에 기존 메뉴의 조합 지원 정책을 사용하도록 수정했고, 충돌 시 요청/지원 포맷 진단을 추가했습니다. 수동 복원 포맷의 충돌 선택 정책은 유지합니다.
+- 통합 `xcodebuild test`의 `startup-combination11-r3.log`는 MultiPhoto 새 metadata의 `String.init` 오버로드 타입 추론으로 컴파일 실패하여 테스트 본문은 실행되지 않았습니다. Optional Double 변환을 명시적 closure로 수정했고 후속 보강과 함께 재빌드합니다. parse만으로 통과를 보고하지 않습니다.
+- 성능 비교 스크립트는 10개 launch-only +1개 전체 보고서 형식을 검증하며, 40개 모드/렌즈 전환의 실제 새 프레임 증거가 하나라도 없으면 전체 성능 통과를 거부합니다. 원본 Photos 저장과 priority 후처리 지연도 별도 집계합니다. `python3 -m unittest discover -s Scripts/tests -p test_performance_comparison.py`:10PASS, 로그 `performance-comparison-boundaries-tests.log`. 실제 전체 성능 비교는 미완료입니다.
+
+### FMTMIC2701 / ENHMIC9201 / ALLTMP0003 — 초기 포맷 수정 실기기 결과
+- 명령: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination platform=iOS,id=00008030-001628201AD2802E -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO`에 `VideoCombinationFormatPolicyTests`, Enhanced Mic 실촬영, FMTMIC 조합 메뉴 테스트와 sandbox-disabled Swift 플래그 지정. 전체 명령은 `build/validation/ALLTMP0003/startup-combination11-r5.log` 첫 부분에 보존.
+- r4는 새 UI 테스트의 Optional String/Substring 타입 추론으로 컴파일 실패하여 테스트 본문 미실행. 명시적 변환 후 r5 앱/러너 컴파일 성공.
+- r5 유효 결과: 조합 정책 9건 + Enhanced Mic cold-launch/녹화/저장 UI 1건 = 10PASS. Enhanced 초기 진입은 이전 두 차례 Camera unavailable 실패 이후 33.234초에 전체 테스트 PASS. 최초 자동 포맷을 기존 조합 지원 목록으로 선택하는 수정 효과 확인.
+- FMTMIC는 Enhanced, 수평고정 조합 최대값, 수동1920×1080 메뉴 재오픈 유지, Low 전환까지 첨부 readback을 남겼으나 Medium 메뉴가 Not hittable로 멈춤. 앱 오디오/프리뷰 telemetry는 계속되며 thermal_state=serious. 반복 XCTest animation idle 대기를 중단(SIGINT)하여 1cancelled/FAIL로 보존; 조합 전체 통과 아님. 이후 11 Pro ShotGuide 프로세스 없음 확인하고 냉각.
+- 근거: `startup-combination11-r5.{log,xcresult}`, `startup-combination11-r5-summary.json`, `startup-combination11-r5-attachments/`, `startup-combination11-r5-progress-diagnostics.jsonl`, `startup-combination11-r5-interruption.json`. 실패 화면 녹화 첨부는 취소 시 종료되지 않아 ffmpeg 판독 불가이며 그대로 보존.
+- Native Photo exact resource를 xcresult에 첨부하도록 보강하고 MPFIX 두 해상도에도 테스트 전용 Photos 원본 리소스 export를 활성화. 아직 해당 실기기 판정 전.
+
+### CROPBOX001 / CNHZN27001 / MCHZN27001 — 18 Pro Max 권한창 자동화 복구
+- `physical-exports-r6-build.log`: TEST BUILD SUCCEEDED. `test-without-building -xctestrun build/validation/ALLTMP0003/physical-exports18-r6.xctestrun -destination platform=iOS,id=00008160-000E195A1140000A -parallel-testing-enabled NO` 실행 r6에서 5FAIL/0PASS.
+- 모두 실제 촬영 전, UITest Runner Photos 전체접근 버튼이 iOS27에서 같은 identifier의 부모/자식 Button으로 이중 노출되어 unique-query 실패. 권한 허용 helper의 scoped 버튼 조회를 firstMatch로 정정; 앱 권한 정책 변경 없음. r7 TEST BUILD SUCCEEDED 후 동일 테스트묶음 재실행 중.
+- `source-fingerprints-physical-r6.json`은 앱 소스/바이너리 지문이며 r7은 UI 권한 helper만 변경. 실제 Photos 원본 사본 검증 통과 전 항목은 계속 미완료.
+
+### CROPBOX001 / CNHZN27001 / MCHZN27001 / MPHZN27001 — 18 Pro Max r7 실제 결과
+- 권한창 helper 수정 뒤 `physical-exports18-r7.xcresult` 2PASS/3FAIL. 일반 가로 Video UI3024×2268 = Photos3024×2268,303/303nonblack,30fps,10.1초,PTS역행0,오디오484720samples; 수평 가로 Video UI1972×1478 = Photos1972×1478,301/301nonblack,30fps,10.033초,PTS역행0,오디오479733samples PASS. 실제기기물리회전/주관수평보정효과는 이 결과에 포함하지 않음. `physical-exports18-r7-attachments/`, `crop-native18-r7/`, `crop-horizon18-r7/`.
+- Native Photo 테스트는 crop AX가 없어서 FAIL. 초기 LivePhoto 기본값 추정은 후속 AX와 불일치: 실제 Live Photo off/HZ off/HEIF/Camera ready인데 Resolution=Pending. activePhotoResolution 공급 경로를 추가 진단 중이며 원인을 확정하지 않음. 테스트fixture는 `-camera.livePhoto NO`로 명시하여 조건을 고정(제품정책변경없음).
+- Cinematic은 ready motion/66 rendered frames/6 audio channels 상태에서 자동 AVAudioSessionModeSpatialCapture를 일반Video의videoRecording 전용 준비판정이 거부하여 HZ가꺼지고원본만1자산으로저장됨. `physical-exports18-r7-progress-diagnostics.jsonl` session2AF8A8C1 seq168/203; 실패보존. 실제자동오디오샘플수신을기준으로Cinematic준비판정보완예정. 테스트도준비후/녹화중HZ on을다시확인하도록강화.
+- MultiCam은 HW→HZ SW+HW, 양센서nativepreview준비, 원본2+보정2+PiP총5 Photos 저장까지도달. raw back AVAssetReader가300프레임중299nonblack로판정하여FAIL. 같은원본ffmpeg는299실프레임전부밝음,첫encodedPTS0.016667/audio0: 초기edit-list공백여부추적중. 원본/실패결과는 `multicam18-r7-5C6F6EAF/`에복사,판정조건완화하지않음.
+- `multiphoto18-r7.xcresult` 2FAIL: 모든사진은Photos에저장됐으나테스트export가원본과결과ID가같으면거부. 무보정/identity의유효중복방지경로를내보내기실패로오인한검증결함이며export는원본/결과별ID와separateDerivative표시로수정(제품저장정책변경없음). HZ 켠실촬영은gravity z=-0.9999/xy=0.014,reason=nearFlat로유효roll없음;기기를세워재검증필요. 실제보정완료로계산하지않음.
+
+### CNHZN27001 / ACTION2701 — 후속 리뷰와 검증 보강
+- Cine 준비는 네이티브 자동 오디오 소유+현재 세대의 최근1.5초 유효 PCM 파형 샘플을 요구하도록 수정. 채널/샘플레이트/보정프레임 조건은 유지하고 일반Video는videoRecording만허용. 미터reset시신선도초기화, Horizon audio delegate에도generation을전달. 공개SDK에선언되지않은SpatialCapture문자열/심볼에의존하지않음. 관련집중테스트+앱빌드r8실행중.
+- Action 오프라인분석은actual≥29.5Hz PTS의1–12Hz잔떨림,자이로정규화,6개의3–8초정지기준화각비교,품질변화>10%별도검토로보강. 이전5Hz분석alias/FFT RMS정규화/기준프레임재사용결함수정. 10합성테스트PASS(에이전트실행),실기기효율목표달성증거로대체하지않음.
+
+### ALLTMP0003 / MPFIX27001 / CNHZN27001 — r8 후속 실기기 판정
+- `cinematic-audio-policy18-r8.xcresult`: 준비 정책/AudioWaveformMeter freshness 2PASS + 멀티포토 해상도 실제 저장 1PASS, Native Photo 해상도 Pending 1FAIL. MultiPhoto HZ OFF/Wide 1920×1440 및2560×1920 JPEG 원본 리소스의 EXIF6(Photos표시1440×1920/1920×2560) 확인. 원본/결과 ID가 동일한 identity 저장은 별도보정으로 표시하지 않음. 파일: `multiphoto18-r8-1920/`, `multiphoto18-r8-2560/`, `multiphoto18-r8-host-readback.json`.
+- Native Photo Pending 원인: 초기 discoverCapabilities 결과가 photoOutput.maxPhotoDimensions를 반영하지 않아 activePhotoResolution이 비어 있음. 구성된 세션의 최초 반환에도 refreshedActiveCapability를 적용, 미확정일 때 nil을 유지하도록 수정. r9 Debug 앱/러너 TEST BUILD SUCCEEDED; 실제 사진 픽셀 재검증 진행.
+- `cinematic18-r8.xcresult` 1FAIL: 자동 오디오 준비/HZ ON 녹화는 복구됐지만 derivative finish가 HorizonLockRecorderError code0으로 실패, 편집원본1자산만 저장. code만으로원인확정하지않고 구체enum/수신·기록카운터를오류진단에추가. `cinematic18-r8-diagnostics.jsonl` sessionB7CE98F6, 실패증거보존.
+- MultiCam 추가판독: raw_back 299encoded실프레임은모두밝고 최초PTS16.667ms, 원본A/V시작차13.521ms. 공통시작시각을임의로변경하지않음. 보정front/back오디오시작차134.667/304.146ms가별도로확인돼동기검증미통과. decoded선두공백과actualencoded검정프레임을분리하는검증보강및오디오경로진단중.
+
+### CNHZN27001 / CROPBOX001 / MCHZN27001 — r9〜r11 원인 확인
+- r9 Native Photo Pending 수정은 실제 촬영까지 복구됐지만 UI5712×4284/EXIF6 upright4284×5712 축 불일치 FAIL. 원시 crop geometry는 유지하고 실제 still capture90°를 표시값에 한 번 반영하는 수정 추가; 다시 실파일 검증 예정.
+- r10 `horizon_lock_audio_append_failed`: 48kHz/4채널 lpcm/HOA_ACN_SN3D|4 입력이 stereo AAC append에서 AVFoundation-11800/underlying-12780 실패. r11은 Cinematic의 단일 AVCaptureAudioDataOutput을 공개지원 Stereo layout으로 변경하고 FOA input 및 native MovieFileOutput은 유지. 보정writer363frames/532audio 성공, native+corrected2 Photos자산생성. 그러나 기존 staging이둘모두originals로분류해 originalID2개가되는실기기FAIL확인. correctedVideoURLs기존계약으로1:1분리및실패시correctionFailureReason보존수정중; 통과로닫지않음.
+- 보정본이native원본보다약2초긴문제도확인. 네이티브didStart전보정writer일시정지,사용자stop시sink분리하여준비/종료검증프레임배제. 같은orientation/길이차≤0.25초실기기단언추가.
+- MultiCam보정A/V시작차134/304ms는audio drop이아니며,오디오연결전비디오callback이서로다른원점을확정한것으로PTS수치가일치. 원본coordinator공통epoch를보정writer에도사용하도록수정중. 실제프레임검정/초기gap/A-V구분검증보강; 조건무음완화없음.
+- 명령 및 실패산출물: `photo-cine18-r9.{log,xcresult}`, `cine-audio18-r10.{log,xcresult}`, `cine-stereo18-r11.{log,xcresult}`,각 `*-diagnostics.jsonl`;고정build/dd-device와직렬실행유지.
+
+### ALLTMP0003 — 통합 미디어 경로 집중 회귀 r12–r14
+- r12는 새 MCHZN UI판독 helper의 static 상수 참조 compile FAIL, 테스트본문미실행. `Self.timestampMatchTolerance`로정정. r13 `HorizonLockRecorderTests` + `DeferredCaptureProcessingTests`를11 Pro에서29PASS/0FAIL/0SKIP(8.812초).
+- 공통epoch확정후첫유효video전에audio가도착하면writer/audioInput이없을수있는경합을리뷰에서추가확인. writer생성전audioqueue유지및동일순서의회귀추가. r14 해당집중테스트1PASS. 기존normalVideo/Cinematic기본origin경로유지.
+- 명령: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination platform=iOS,id=00008030-001628201AD2802E -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO` + sandbox-disabled플래그/집중only-testing. 전체명령은 `media-timeline11-r13.log`, `shared-origin11-r14.log`; 각xcresult보존.
+- 같은빌드18 Pro Max actualPhotos재검증은 `test-without-building -xctestrun build/validation/ALLTMP0003/media18-r14.xctestrun -destination platform=iOS,id=00008160-000E195A1140000A -parallel-testing-enabled NO`,결과 `media18-r14.xcresult`에기록예정.
+
+### ALLTMP0003 — r14/r15 Photos 실제 저장 결과
+- r14 Cine실기기PASS: 원본Cinematic Photos1+보정1,원본2160×3840/305frames10.1667초,보정1230×1640/304frames10.1333초. 실제원본Cinematic subtype/3metadata트랙확인. 독립전체프레임호스트판독도모두nonblack/PTS단조/30fps,AAC실디코딩성공. `cine-r14-host-readback/{readback.md,video-audio-readback.json,commands.txt}`. APAC는호스트ffmpeg디코더미지원이라내용검증미완료;네이티브AAC호환트랙별도검증.
+- r14 Photo는UI upright4284×5712와PhotoKit원본5712×4284 EXIF6가일치했으나초기PHAsset스냅샷3024×4032여서추가메타데이터단언FAIL. 원본ImageIO실디코딩/ExifPixelX,Y는5712×4284로확인(`native-photo18-r14-host-decoded.txt`). resourceexport후동일ID재조회하는r15는표시/실파일/갱신Photos메타데이터모두PASS24.633초.
+- r14 MultiCam UI helper가async로바뀌면서MainActor지정누락으로orientation호출전에FAIL. r15@MainActor복구후실제4개원본/보정저장1479ms,그러나PiP첫프레임구성실패. 공통epoch적용뒤초기emptysegment를composition범위에넣는지실제staging으로진단중. `multicam18-r15-F3A8C590/`, `multicam18-r15-staging/` 원본보존.5출력게이트미완료.
+- Cine r14 보정파일이2차aspectexport에서H264로바뀐점발견. 기존Video처럼Horizonwriter에서최종crop하도록Cine에도재사용해중복재인코딩/코덱변경제거수정,아직새실기기검증전.
+- 11 Pro 현재소스의전체IP11참고측정묶음을 `performance11-current-r15.xctestrun`으로실행중. 과거유효하지않은baseline과20%개선비교로사용하지않음.
+
+### IP11OPT001 — 현재 전체 실행 묶음과 비교 부적합 판정
+- `performance11-current-r15.xcresult` 자동시나리오실행2PASS: 전체249.142초+재실행10회. 보고서11개는`performance11-current-r15-reports/`,원래xcresult첨부/전체명령보존. 오리지널Photos저장5회613/701/953/954/1026ms,사진10회중앙1230ms. 시작중앙1218ms는thermal0/2혼합이므로정상열기준값으로사용하지않음.
+- 모드20/렌즈20구성완료중앙755/540ms는graph-ready지표이고안정프리뷰성능으로주장하지않음. freshpreview는38개native경로미계측+2실측;40개완료게이트미충족. 전체열0→1→2,두조건일치묶음/20%개선비교없음. `performance11-current-r15-validity.json`이비교부적합기록;validator는현재단일ID와정상멀티역할ID표현차이도fallback으로거부하므로이판정원인을추가리뷰중.
+- xcresulttool export와summary를같은bundle에동시에실행하면내부database 이동충돌이발생함을확인. export완료후summary를직렬재실행해회복;이후같은bundle작업은직렬.
+
+## ALLTMP0003 — r16/r17 집중 회귀와 성능 판정 보강
+- r16 앱 테스트 컴파일은 PiP 수정의 중복 지역 변수 선언으로 실패했습니다. 중복 선언을 제거한 r17은 앱·테스트 컴파일에 성공했습니다. `pip-timeline11-r17.xcresult`: 92건 중 91PASS/1FAIL. 실제 leading-empty-edit PiP 생성 회귀와 HorizonLockRecorder 14건은 통과; 기존 품질 feature 순서 테스트 1건은 low-light recovery 누락으로 실패해 열/전원 의존성을 분석 중입니다. 전체 통과로 계산하지 않습니다.
+- 명령: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS,id=00008030-001628201AD2802E' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' -only-testing:ShotGuideTests/CameraProcessingTests -only-testing:ShotGuideTests/HorizonLockRecorderTests -resultBundlePath build/validation/ALLTMP0003/pip-timeline11-r17.xcresult`. 로그/실패는 같은 폴더의 `pip-timeline11-r16.log`, `pip-timeline11-r17.log`에 보존했습니다.
+- 성능 비교기는 MultiCam의 실제 front/back 센서 ID에 대한 요청 센서 일치를 검사하고 단일 카메라의 정확한 ID 비교는 유지합니다. Python 집중 테스트15PASS(`python3 Scripts/tests/test_performance_comparison.py`). r15 full11 결과는 정상 프리뷰0프레임 및 실제 프레임 전환38/40개 누락으로 계속 REJECTED입니다. `performance-validator-r17.log`; 자동화 실행2PASS와 성능20% 개선 판정은 분리합니다.
+
+## ALLTMP0003 — r18 실제 미디어 재검증
+- 18 Pro Max: `xcodebuild test-without-building -xctestrun build/validation/ALLTMP0003/cine-multi18-r18.xctestrun -destination 'platform=iOS,id=00008160-000E195A1140000A' -parallel-testing-enabled NO -resultBundlePath build/validation/ALLTMP0003/cine-multi18-r18.xcresult` 실행. Cinematic1PASS/MultiCam1FAIL.
+- CNHZN27001: 원본 Photos `05D46D5F-32A4-4E95-8064-CFB9E3FAF1F4/L0/001` / 보정본 `AD1B877B-0AD0-47DF-AB17-4B0544E732DD/L0/001`, job AC00F5F6-CF1C-4BF8-BE3E-D89D69F124D8. 원본 HEVC 306프레임/10.2초, 회전 표시2160×3840, Cinematic subtype+metadata3개 유지. 보정본 HEVC1230×1640/304프레임/10.1333초. 중복 인코딩 제거 후 선택 HEVC가 유지됩니다. Photos 원본 사본은 `cine-multi18-r18-attachments/`; 전 프레임/오디오/PTS·hash 검사는 `newcine-r18-host-readback/README.md` 및 JSON. AAC 양쪽 디코드, 원본 APAC는 트랙 보존만 확인(호스트 디코더 미지원). 보정 AAC 유효 끝이 영상보다 약82ms 짧은 관측값과 물리 회전/실제 소리 동기 확인은 분리해 남깁니다.
+- MCHZN27001: r18 run AF35F53D-C6D0-4DFD-95B8-90BBD854C842, job0EAE57D5-AD39-4B20-BE94-02B622C2D501, 정상 thermal0에서 센서 원본2+보정2 저장1426.65ms, PiP까지5개 Photos 저장. PiP 시작 빈 edit 오류는 해소됐지만 앱 테스트 판독기가 raw_back의 timeline-gap 출력1개를 검은 저장 프레임으로 오인하여 실패했습니다. 테스트를 통과 처리하지 않습니다. `multicam18-r18-files/`의 실제 Photos 사본5개는 독립 ffmpeg 전체디코드 각299프레임, 모든 프레임 밝기 존재, PTS회귀0; `host-readback/summary.json` 및 각 luma/probe/decode 로그. front 최대간격35ms는 time_base1/600의 한 tick 차이로, 실제 누락과 분리해 판정해야 합니다.
+- 11 Pro: `xcodebuild test-without-building -xctestrun build/validation/ALLTMP0003/regression11-r15.xctestrun -destination 'platform=iOS,id=00008030-001628201AD2802E' -parallel-testing-enabled NO -resultBundlePath build/validation/ALLTMP0003/regression11-r18.xcresult`: NativePhoto Photos 원본/표시 크기1PASS. FMTMIC 실행 중 remote XPC 연결 invalidated(CoreDevice3/Mercury1001) 후 진행 정지, SIGINT 후 진단 수집도 완료되지 않아 SIGTERM으로 종료(exit143). VIDENT 미실행, FMTMIC 미통과. 잠금 해제 상태는 유지됐지만 app container copy2회 및 process listing도 timeout; 앱 크래시로 확정하지 않습니다. 기존 자료 보존.
+- 열 상태에 따른 앱 품질 순서 테스트 기대값을 실제 effectiveQuality에 맞춰 수정했습니다. 명시maximum 전체필터 순서는 `swift test --package-path Packages/CameraQualityKit --filter CameraQualityRenderTests.testSharedQualityRendererReportsOnlyAppliedStages`로1PASS(`quality-stage-order-r19.log`). 앱 집중 재실행은 별도입니다.
+
+- r19 18 Pro Max 모드 순회: `xcodebuild test-without-building -xctestrun build/validation/ALLTMP0003/mode-smoke18-r19.xctestrun -destination 'platform=iOS,id=00008160-000E195A1140000A' -parallel-testing-enabled NO -resultBundlePath build/validation/ALLTMP0003/mode-smoke18-r19.xcresult` exit0/UI1PASS61.968s. attachment `mode-smoke18-r19-attachments/358B9144-5693-4B41-8013-7A2B05DE1BA0.txt`: cinematic,video,dualCapture,multiPhoto,creator,photo,portrait,spatialVideo,pano 9모드 모두ready. 이는 모드 진입만 확인하며 각모드 저장/화질 전체통과가 아닙니다.
+- r18 11Pro 결과 bundle은 연결실패/중단으로 Info.plist가 없어 xcresulttool attachment export도 실패했습니다(`regression11-r18-export.log`). NativePhoto PASS는 실행로그의 부분증거이며 완료된 결과번들의 증거로 바꾸어 부르지 않습니다.
+
+## RELCOORD01 — 배포 조율 승인과 작업 경계
+- 사용자 async답변 `1. 공유하고 계속 조율` 후 thread `01a0e343-4b9c-7011-9588-e2716cafaa96`에 현재미완료게이트·필수수정후보·증거경로·기기/Xcode 충돌방지 조건을 전달했습니다. 배포채팅은92701을담당하고 원본고정DerivedData인계전archive대기, 기기설치/캡처하지않음을회신했습니다.
+- YYY CAM iPhone전용/iOS27+ 배포정책은 해당채팅의최신사용자요구라고회신받았으며 이원본의11Pro/iOS26.7 검증이력을삭제하거나지원통과로바꾸지않습니다. AppStore계약등외부조건은배포채팅에서담당합니다. 이쪽최종배포게이트는여전히미완료입니다.
+
+## ALLTMP0003 — r20/r21 최종 미디어 집중 검증 및 판독 보완
+- r20은 CameraPerformanceProbe의 Optional.map closure 인수 생략1건으로 컴파일FAIL; `{ _ in }`로 수정한 r21은 앱·테스트 컴파일PASS. `final-media18-r21.xcresult`: PiP선두edit/내부edit거부/열상태품질순서/공통origin 오디오4PASS, MCHZN UI1FAIL. 내부edit 회귀는 실제passthrough구간 `[0,.1)`, `[.2,.3)`와중간빈edit을확인하고입력바이트보존까지검사합니다.
+- r21 MCHZN 앱계측 run D5350BA4-A1A4-4B35-B453-431E9CD04212 completed, Photos5개각298실프레임에원본/보정4개는선두emptyedit decoded출력1개가추가됨. 독립UI는 synthetic0시각 CMTime timescale1을 최대timestamp tick으로오인하여1초공차를만들고해당선두gap을구분하지못했습니다(299vs298단언실패). raw수평실파일을억지통과하지않고판독기와probe공차를track.naturalTimeScale기준으로정정했습니다. 실제 OutputPTS값, encoded↔decoded 대응,실프레임검정검사,내부누락/오디오시각단언은유지하며재검증합니다.
+- 명령은 `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS,id=00008160-000E195A1140000A' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'`에위4개단위test와`ShotGuideUITests/ShotGuideUITests/testMCHZN27001MultiCamHorizonOriginalCorrectedAndCompositePhotosReadback`만선택했습니다. 로그/실패/첨부는 `final-media18-r20*`, `final-media18-r21*`에보존합니다.
+- 사용자11Pro USB재연결후transport=wired/paired/connected확인됐으나로그복사15초timeout과r22테스트시작정지가계속됐습니다. 실행을중단하고사용자에게재시작·암호해제를요청했습니다. 이는앱기능FAIL로단정하지않으며실행도못한테스트를통과시키지않습니다.
+
+- r22 11Pro 미시작 실행은 SIGINT 후 Xcode 내부 destination/operation 진단을 남기고 exit75로 종료됐습니다. 뒤의 SIGTERM 시도 시점에는 이미 종료되어 추가 프로세스 종료가 없었습니다. 원본 로그/부분bundle은보존했습니다.
+
+## MCHZN27001 — r23 실제 Photos 5개 독립 판독 PASS
+- `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS,id=00008160-000E195A1140000A' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation -parallel-testing-enabled NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' -only-testing:ShotGuideUITests/ShotGuideUITests/testMCHZN27001MultiCamHorizonOriginalCorrectedAndCompositePhotosReadback -resultBundlePath build/validation/ALLTMP0003/multicam18-r23.xcresult` exit0, UI1PASS44.881s.
+- 정상thermal0, run0BC7D994-0430-4826-A1B3-7167C037D3D4, jobF1DC80DB-9EE9-4630-888D-89E9757AE269. 원본2+보정2 저장1429.72ms, 합성포함Photos5개. 원본·보정4파일 각298저장프레임, 독립decoder는선두빈edit에의한검정timeline샘플1개를증명/별도계수. 실제저장프레임검정0, PTS회귀0, 내부누락0, 첫A/V차이back29.8125ms/front8.1458ms. PiP298프레임/9.9333초,선두빈프레임0/검정0/PTS회귀0/A/V시작차이0.
+- 독립XCTest와앱probe가모두Photos원본resource를직접읽었으며,허용공차는video track1/600초와audio48000/44100Hz의실제timescale기준입니다. 단언삭제나임의timeout확대로통과시키지않았습니다. 상세첨부 `multicam18-r23-attachments/0171C9B5-E966-4189-BD07-406B6AAE5B06.txt`, 보고서 `D1299A56-E766-4306-B00B-90447DE7CFE4.txt`. 실파일사본 `multicam18-r23-files/`. 물리회전·센서미러링체감·다른포맷전체매트릭스는별도미완료입니다.
+
+## ALLTMP0003 — r24 추가 기능 검증
+- `remaining-media18-r24.xcresult`: Apple ProRAW UI FAIL(원본저장·DNG수신·리뷰화면은통과;이미지자식ID가부모ID로덮임), DualAspect UI FAIL(원본우선단계에서구식단일소스readback단언), Enhanced Mic Video 실제MOV/오디오/Photos저장 UI PASS. 실제사진·영상기능을각각통과로확장해보고하지않습니다.
+- 명령: `xcodebuild test` Debug/18ProMax/고정`build/dd-device`/동일sandbox-disabled옵션으로 `testAppleProRAWSelectionCapturesAndSavesOnSupportedRealDevice`, `testDualAspectShutterCapturesAndSavesBothVideosOnRealDevice`, `testEnhancedMicrophoneVideoShutterCapturesValidatedMovieOnRealDevice`3개실행. 리뷰스크린샷/AX계층은 `remaining-media18-r24-attachments/`, 관련로그는 `remaining-media18-r24-diagnostics.jsonl` UTC15:00:00~15:01:10.
+- 배포채팅이원본Info.plist·아이콘·yyy-cam-support가분리요청전사용자지시에따른변경임을확인했습니다. 이브랜딩/자료는보존하고기능수정의출시인계범위와구분합니다.
+
+## ALLTMP0003 — r25 최신 Release 앱타깃 빌드
+- 명령: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'`. `release-current-r25.log`에 BUILD SUCCEEDED, exit0. RAW 리뷰 자식 접근성 경계 수정까지 포함했습니다.
+- 산출물: `build/validation/ALLTMP0003/release-current-r25-build.json`에 실제 앱 번들/실행파일 SHA256 기록. 사용자 브랜딩 YYY CAM, 기존 원본 1.0.0/90941/iOS26.0이며 별도 배포본1.0.1/92701/iOS27+와 구분합니다. 빌드 통과는 실기기 전체기능이나 출시 승인이 아닙니다.
+
+## ALLTMP0003 / DUASAV0001 / DUAUI00001 — r26 RAW 통과 및 Dual Aspect 실패 분리
+- 명령: `xcodebuild test` Debug/18 Pro Max/고정`build/dd-device`, r24와같은옵션에서 RAW 및 DualAspect 두 테스트. 결과 `raw-dualaspect18-r26.xcresult`: 1PASS/1FAIL/0SKIP, exit65. RAW는실제원본DNG저장·리뷰자식AX를34.309초에통과했습니다.
+- DualAspect201.397초FAIL: 셔터idle180초조건실패. UTC15:20:46종료요청→47 writer종료36.388ms→48/49crop결과판독→49 Photos2자산241.282ms. 종료시각15:23:39 controllerbusy=false/recording=false/graphdualAspect/accessready이므로 writer교착으로확정하지않습니다.
+- 원본보존결함은소스확인: service가raw입력을cropprocessor에넘기고삭제한뒤파생URL만반환, 이후큐가이를원본으로분류. 이결함수정과셔다비활성가드진단을분리합니다. no-op priority 출력은원본PhotosID를재사용하므로기존4distinct전제도유효하지않았습니다. 원본보존후실제crop결과를별도로만드는수정경로로재검증합니다.
+- 산출물: `build/validation/ALLTMP0003/raw-dualaspect18-r26-summary.json`, `raw-dualaspect18-r26-attachments/`, `raw-dualaspect18-r26-current-session.jsonl`(실패세션FC81E89C…), full로그 및filecopy실패로그. 30초full로그복사는10MB에서실패하여부분자료표시를유지했고120초예산의두번째복사는20.95MB전체수신성공. Xcode실패후진단수집도지연됐지만최종bundle정상생성; SIGINT시도는이미프로세스가끝나적용되지않았습니다.
+
+## DUASAV0001 — 원본 선저장 구현 및 r27 컴파일 수정
+- 독립DualAspect Photos경로는 `stopRecording(deferPostProcessing:true)`로센서원본을받고,원본Photos선저장후priority에서최종crop을1회만처리합니다. 처리중scratch복사본만processor에넘겨native파일을유지합니다.
+- 작업기록에optional/defaultfalse `independentDualAspectSourcesAreNative`를추가해기존cropped-source작업을native로오인하지않고,기존PhotosID·단계기록·컨테이너이동복원을유지합니다. 원본file/backup/AppGroup경로변경없음. nativecrop일부만완료된checkpoint는sensor원본으로fallback하지않습니다.
+- r27 `xcodebuild test` 앱컴파일은존재하지않는 `DualAspectRuntimeTake.manifest`참조로FAIL(exit65),기기테스트0건. 이추가참조를제거하고타입이실제제공하는recording/audioRoutingPlan/stagingAudioFiles로native manifest를구성한뒤r28재실행합니다. 실패log/xcresult보존.
+
+## DUASAV0001 — r28 집중 회귀19PASS, 실촬영은열상태SKIP
+- 명령: `xcodebuild test` Debug/18ProMax/고정`build/dd-device`, `-only-testing:ShotGuideTests/DeferredCaptureProcessingTests`, `-only-testing:ShotGuideTests/CameraProcessingTests/testDeferredIndependentDualAspectCropConsumesCopiesAndPreservesNativeSources`, `-only-testing:ShotGuideUITests/ShotGuideUITests/testDualAspectShutterCapturesAndSavesBothVideosOnRealDevice`. 앱·테스트컴파일PASS, 집중19PASS/0FAIL, 실촬영1SKIP(thermal_fair/tierbalanced/expensiveProcessing불가). skip을실기기통과로계산하지않습니다.
+- 새회귀: 레거시필드없음false복원, native flag/PhotosID/완료crop/checkpoint컨테이너이동보존, partialcrop완료오인방지, 생성MOV에서crop입력복사본만삭제하고native원본byte동일·세로/가로출력디코드확인. 생성영상검증은Photos실파일대조를대신하지않습니다.
+- 증거 `build/validation/ALLTMP0003/dualaspect18-r28.{log,xcresult}`, `dualaspect18-r28-summary.json`, 코드해시 `source-state-r28.json`. UI테스트종료로앱을내린상태에서냉각후동일테스트재개;설정/화질/지원가드를낮추지않았습니다.
+
+## ALLTMP0003 — r29 최신 Release 앱타깃 BUILD SUCCEEDED
+- r25와같은 `xcodebuild build` Release/generic iOS/고정`build/dd-device`/sandbox-disabled명령. 원본우선DualAspect수정및test-only live readiness를포함해BUILD SUCCEEDED/exit0. `build/validation/ALLTMP0003/release-current-r29.log`, `release-current-r29-build.json`에번들및실행파일SHA256기록.
+- 코드/테스트49파일hash는 `source-state-r28.json`, 보존브랜딩제외기능인계archive `function-sources-r28.tar.gz`, 프로젝트수동병합diff `project-manual-merge-r28.patch`. 전체실기기/성능/배포게이트완료가아닌소스동결및컴파일증거입니다.
+
+## ALLTMP0003 / RELCOORD01 — r30 열 제한, r31 통신 및 소스 인계
+- `xcodebuild test-without-building -xctestrun build/validation/ALLTMP0003/dualaspect18-r30.xctestrun -destination 'platform=iOS,id=00008160-000E195A1140000A' -parallel-testing-enabled NO -only-testing:ShotGuideUITests/ShotGuideUITests/testDualAspectShutterCapturesAndSavesBothVideosOnRealDevice -resultBundlePath build/validation/ALLTMP0003/dualaspect18-r30.xcresult`: 0PASS/0FAIL/1SKIP, thermal_fair로expensiveProcessing지원없음. 냉각후재시도도동일하여반복테스트와가드완화없이보류.
+- `xcrun devicectl device info processes --device 00008030-001628201AD2802E --timeout 10`: r31 exit2/timeout. USB연결만으로개발서비스복구를확인할수없습니다. `processes11-r31.log`.
+- `release-handoff-r31.md`에49파일SHA재대조/최신코드archive/수동프로젝트patch/검증·미검증·브랜딩보존정책을정리했습니다. 검증된소스병합/컴파일인계와출시승인을구분합니다. rootXcode프로세스가끝난뒤빌드시간을인계하며추가원격push/TF는실행하지않습니다.
+
+- RELCOORD01 전달 완료: 사용자 승인된 `send_message_to_thread`로 배포 채팅 `01a0e343-4b9c-7011-9588-e2716cafaa96`에 r31 인계 문서·49개 파일 해시·원본보존 수정·미검증 게이트 및 공유 DerivedData 빌드 시간 인계를 전달했습니다. 병합 후 파일 해시/배포 설정/충돌 readback은 응답 대기이며, 이 전달은 출시 승인이나 업로드 완료가 아닙니다.
+- RELCOORD01 수신 확인: 배포 채팅이 최신 소스/검증 자료 수신과 브랜딩·버전·iPhone 전용 설정 보존 병합 시작을 확인했습니다. 파일별 병합 해시와 컴파일 결과는 아직 대기입니다.
+
+## REVIEW2801 — 저장·촬영·설정·프리뷰 코드 리뷰 및 수정 (2026-09-28)
+- 독립 Luna 리뷰 3개와 주 에이전트 기하/화면 검토. 확정 2건: 선택적 sync.json 쓰기 실패가 완료된 촬영 URL을 controller 저장 큐에 반환하지 못하는 경로(P1), 사진/멀티포토 크롭 박스가 원본 영상의 수평 회전과 함께 돌아 실제 저장 크롭과 어긋나는 순서(P2).
+- DualCaptureSyncManifest.writeSidecar(in:)를 멀티카메라/두 DualAspect 경로에 적용. 실패 진단을 남기고 메모리 manifest/미디어 URL 전달을 계속합니다. 실제 미디어 writer/readback 실패는 예외 유지. 공유 PhotoHorizonCropOverlay는 수평 회전 뒤에 그리며 CameraLevelMonitor를 직접 관찰합니다.
+- 설정 JSON 원자적 갱신/미래 스키마/손상 복구/모드 적용 순서에서 추가 확정 결함 없음. reset 경합은 controller/coordinator의 finalization 직렬화로 차단됨을 확인; iOS18 미만 Action 안내 후보는 최소 지원 OS보다 낮아 제외.
+- 18 Pro Max 연결/잠금 확인: `xcrun devicectl device info lockState --device 00008160-000E195A1140000A --timeout 10`, passcodeRequired=false/unlockedSinceBoot=true. 실카메라 촬영 대신 앱 hosted XCTest의 생성 미디어 회귀를 실행했습니다.
+- 공통 실행: `xcodebuild test -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS,id=00008160-000E195A1140000A' -derivedDataPath build/dd-device -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'`.
+- r1 선택: `-only-testing:ShotGuideTests/DeferredCaptureProcessingTests`, CameraProcessingTests의 `testDualCaptureSyncSidecarFailurePreservesGeneratedTakeAndSuccessReadsBack`, `testDeferredIndependentDualAspectCropConsumesCopiesAndPreservesNativeSources`, `testDualAspectProcessorExportsRealRasterOrientations`, `testMCROT913A1WriterPreviewRotationSurvivesDualAspectAndLUTDerivative`. 결과 경로 `build/validation/REVIEW2801/focused-r1.xcresult`, log 및 summary JSON.
+- r1: Debug 앱/테스트 컴파일 성공, 21 PASS/1 FAIL/0 SKIP, exit65. 신규 테스트의 성공 readback이 진단 JSON의 기존 URL [redacted] 정책과 달리 원본 URL을 기대한 오류였습니다. 제품 sanitizer는 그대로 유지하고 경로 비공개/프레임/시각/오디오 정보를 각각 검증하도록 테스트를 수정했습니다.
+- r2: 같은 명령에서 sidecar 신규 테스트만 재실행, `focused-r2.xcresult`: 1 PASS/0 FAIL/0 SKIP, exit0. 서로 다른 집중 22건의 최신 결과가 PASS이며 첫 실패 증거를 보존합니다. 실제 카메라 촬영/Photos 전체 실패복구 및 물리 회전 검증은 이 수치에 포함하지 않습니다.
+- 런타임 별도 관찰: focused 로그의 MDB_MAP_FULL 출력과 Debug의 MultiCameraRuntime 클래스 이중 구현 경고. 테스트 단언 실패 원인과는 구분하며 원인을 확인하지 않고 데이터/캐시를 삭제하지 않았습니다. 패키지 링크 경로를 추가 검토 중입니다.
+- Release 검증: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'`, exit0 및 BUILD SUCCEEDED. `build/validation/REVIEW2801/release-r1.log`, 실제 번들/실행파일 SHA256 `release-r1-build.json`. 최종 코드 4개 SHA256/기준 r31 대비 patch/tar는 `source-manifest-final.json`, `review-final.patch`, `review-sources-final.tar.gz`; 전달 SHA는 `transfer-checksums.json`.
+- 클래스 중복 확인 결과: Debug XCTest 번들의 `ShotGuide.debug.dylib`와 `MultiCameraRuntime_*_PackageProduct.framework` 양쪽에 coordinator 심볼, Release 번들의 Frameworks에는 해당 runtime 없음. 정확한 binary 경로/nm readback은 `package-link-readback.json`. Release 코드 결함으로 확대하지 않고 Debug 테스트 링크 경고로 남깁니다. MDB_MAP_FULL은 발생 주체 미확정으로 기록만 보존.
+- RELCOORD01: 배포 채팅에 REVIEW2801 최종4파일 patch/archive/해시와 Debug·Release·22건 검증 및 열린 게이트 전달 완료. 공유DD 슬롯 반환, 사용자 YYY CAM alert/브랜딩 보존을 명시. 병합 readback은 아직 대기이며 원본 main 커밋/push/TestFlight는 수행하지 않았습니다.
+- 배포채팅 readback: REVIEW2801 4파일 전달과 공유DD 반환 수신 확인. 현재 다른 사용자 작업 중이므로 다음 빌드 작업에서 해시/git apply --check/브랜딩보존 병합 예정으로 회신했습니다. 따라서 현재 상태는 수신 완료·병합 미완료입니다.
+
+## GITPUSH281 — 사용자 지시 main 커밋·push
+- 현재 source-state-r28.json의49개 파일에 REVIEW2801 최종4개 해시를 덮어쓴 기준과 실제 워킹트리49개가 모두 일치했습니다. Debug 집중22건 최신PASS/Release BUILD SUCCEEDED 증거를 재사용하며 빌드를 반복하지 않았습니다.
+- `git fetch origin`, `git rev-list --left-right --count HEAD...origin/main`: 0/0. 원격은 https://github.com/yongyeonyu/ShotGuide.git, 브랜치는 main입니다.
+- 앱/테스트/검증문서/기존 사용자 브랜딩 변경을 보존하여 커밋합니다. 독립 .git과 변경파일을 가진 yyy-cam-support는 삭제하거나 gitlink로 잘못 등록하지 않고 .gitignore에 정확한 경로를 추가했습니다. 별도 저장소 내용과 기존 Git 이력은 변경하지 않았습니다. temp.md와 build 검증자료도 기존 ignore 정책대로 로컬 보존합니다.
+- 실행 명령: `git add -A`, `git diff --cached --check`, `git commit`, `git push origin main`; push 후 `git ls-remote origin refs/heads/main` 및 `git status --porcelain=v1`로 확인합니다. 최종 SHA/원격 대조 결과는 build/validation/GITPUSH281/git-readback.json에 기록합니다.
+- 이번 명시적 Git 지시는 코드 보존/push 승인입니다. 실기기 미검증 항목을 완료 처리하거나 TestFlight 업로드하지 않습니다.

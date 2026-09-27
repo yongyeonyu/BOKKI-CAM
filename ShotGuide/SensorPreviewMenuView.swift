@@ -129,6 +129,7 @@ struct SensorPreviewMenuView: View {
                 menuPage
                     .padding(8)
             }
+            .foregroundStyle(Color.primary)
             .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).panel")
             .frame(width: Metrics.menuWidth, height: popoverHeight)
             .background(.regularMaterial)
@@ -481,6 +482,14 @@ final class CameraPreviewCustomization: ObservableObject {
         rectangles = defaults.data(forKey: "camera.preview.custom.rectangles")
             .flatMap { try? JSONDecoder().decode([String: CGRect].self, from: $0) } ?? [:]
         order = defaults.dictionary(forKey: "camera.preview.custom.order") as? [String: [String]] ?? [:]
+    }
+
+    func reload() {
+        enabled = Set(defaults.stringArray(forKey: "camera.preview.custom.enabled") ?? [])
+        rectangles = defaults.data(forKey: "camera.preview.custom.rectangles")
+            .flatMap { try? JSONDecoder().decode([String: CGRect].self, from: $0) } ?? [:]
+        order = defaults.dictionary(forKey: "camera.preview.custom.order") as? [String: [String]] ?? [:]
+        editing = false
     }
 
     func select(_ key: String, custom: Bool) {

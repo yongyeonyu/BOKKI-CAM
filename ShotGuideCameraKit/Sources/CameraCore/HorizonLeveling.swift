@@ -16,6 +16,27 @@ public enum HorizonLeveling {
     /// Within this residual tilt the image stays full resolution (no crop).
     public static let greenBandDegrees: Double = 2
 
+    /// Pixel window used by `level(_:rollRadians:outputFormat:)`. Kept here so
+    /// the live crop readout and the encoder use the same integral rounding.
+    public static func outputCropRect(width: Int, height: Int, rollRadians: Double) -> CGRect {
+        guard width > 1, height > 1, rollRadians.isFinite else { return .zero }
+        let w = CGFloat(width)
+        let h = CGFloat(height)
+        let center = CGPoint(x: w / 2, y: h / 2)
+        let excess = max(0, min(abs(rollRadians), maximumCorrectionDegrees * .pi / 180)
+                         - greenBandDegrees * .pi / 180)
+        let scale = CGFloat(boundingScale(
+            width: Double(width), height: Double(height), radians: excess
+        ))
+        return CGRect(x: center.x - (w / scale) / 2,
+                      y: center.y - (h / scale) / 2,
+                      width: w / scale, height: h / scale).integral
+    }
+
+    public static func outputDimensions(width: Int, height: Int, rollRadians: Double) -> CGSize {
+        outputCropRect(width: width, height: height, rollRadians: rollRadians).size
+    }
+
     public enum OutputFormat {
         case jpeg
         case heic
@@ -49,29 +70,13 @@ public enum HorizonLeveling {
         let height = CGFloat(image.height)
         guard width > 1, height > 1 else { return nil }
 
-        let maxRad = maximumCorrectionDegrees * .pi / 180
-        let greenBand = greenBandDegrees * .pi / 180
-        let excess = max(0, min(abs(rollRadians), maxRad) - greenBand)
-        let cropScale = CGFloat(boundingScale(
-            width: Double(image.width),
-            height: Double(image.height),
-            radians: excess
-        ))
-        let cropW = width / cropScale
-        let cropH = height / cropScale
-
         let ci = CIImage(cgImage: image)
         let center = CGPoint(x: width / 2, y: height / 2)
         let rotate = CGAffineTransform(translationX: center.x, y: center.y)
             .rotated(by: rollRadians)
             .translatedBy(x: -center.x, y: -center.y)
         let rotated = ci.transformed(by: rotate)
-        let cropRect = CGRect(
-            x: center.x - cropW / 2,
-            y: center.y - cropH / 2,
-            width: cropW,
-            height: cropH
-        ).integral
+        let cropRect = outputCropRect(width: image.width, height: image.height, rollRadians: rollRadians)
 
         let context = CIContext(options: [.useSoftwareRenderer: false])
         guard let outputCG = context.createCGImage(rotated, from: cropRect) else { return nil }

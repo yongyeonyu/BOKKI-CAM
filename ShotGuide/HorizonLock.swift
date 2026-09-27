@@ -55,10 +55,17 @@ struct HorizonLockFrame {
     let transform: HorizonLockTransform
 }
 
-protocol HorizonLockMediaSink: AnyObject {
+protocol HorizonLockMediaSink: AnyObject, Sendable {
     func appendVideo(_ sampleBuffer: CMSampleBuffer)
     func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String)
     func setPaused(_ paused: Bool)
     func finish() async throws -> URL
     func cancel()
+    /// True only when the writer emitted the requested final framing crop.
+    /// Other sinks keep the legacy post-recording crop path.
+    var didApplyFinalAspectCrop: Bool { get }
+}
+
+extension HorizonLockMediaSink {
+    var didApplyFinalAspectCrop: Bool { false }
 }

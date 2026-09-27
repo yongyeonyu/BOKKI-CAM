@@ -427,6 +427,52 @@ public protocol MultiCameraPreviewFrameSink: AnyObject, Sendable {
     )
 }
 
+/// A successful result means the returned buffer was actually rendered by the
+/// software processor. Passthrough frames must be reported as a failure so a
+/// downstream writer can never label an original frame as leveled.
+public enum MultiCameraHorizonFrameResult: @unchecked Sendable {
+    case corrected(CMSampleBuffer)
+    case pending(String)
+    case failed(String)
+}
+
+public enum MultiCameraHorizonRenderDisposition: Equatable, Sendable {
+    case corrected
+    case pending
+    case failed
+
+    /// Processor passthrough is never accepted as a corrected frame. Only an
+    /// observed render-counter advance proves that the output was leveled.
+    public static func resolve(didRender: Bool, motionIsStarting: Bool) -> Self {
+        if didRender { return .corrected }
+        return motionIsStarting ? .pending : .failed
+    }
+}
+
+public typealias MultiCameraHorizonFrameProcessor = @Sendable (
+    CMSampleBuffer,
+    DualCaptureCameraSide,
+    UInt64
+) -> MultiCameraHorizonFrameResult
+
+public typealias MultiCameraHorizonFrameSink = @Sendable (
+    CMSampleBuffer,
+    DualCaptureCameraSide,
+    UInt64
+) -> Void
+
+public typealias MultiCameraHorizonFrameStatusHandler = @Sendable (
+    DualCaptureCameraSide,
+    UInt64,
+    Bool,
+    String?
+) -> Void
+
+public typealias MultiCameraHorizonAudioSampleHandler = @Sendable (
+    CMSampleBuffer,
+    String
+) -> Void
+
 public struct MultiCameraModeDiagnostics: @unchecked Sendable {
     private let recordEvent: @Sendable (String, [String: String]) -> Void
     private let recordError: @Sendable (Error, String, [String: String]) -> Void

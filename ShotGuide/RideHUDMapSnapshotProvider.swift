@@ -100,14 +100,23 @@ struct RideHUDMapSnapshotProvider {
 
         private let entries: [Entry]
         private let cacheDirectory: URL
+        let commonStartSeconds: Double
+        let duration: Double
         private let lock = NSLock()
         private var memoryCache: [Int: CGImage] = [:]
         private var memoryOrder: [Int] = []
         private var storedReadbackFailure: SnapshotLookupError?
 
-        fileprivate init(entries: [Entry], cacheDirectory: URL) {
+        fileprivate init(
+            entries: [Entry],
+            cacheDirectory: URL,
+            commonStartSeconds: Double,
+            duration: Double
+        ) {
             self.entries = entries
             self.cacheDirectory = cacheDirectory
+            self.commonStartSeconds = commonStartSeconds
+            self.duration = duration
         }
 
         /// Set when a previously successful map render cannot be read back
@@ -165,6 +174,16 @@ struct RideHUDMapSnapshotProvider {
             }
             lock.unlock()
             return image
+        }
+
+        /// Resolves an absolute host/capture timestamp against this cache's
+        /// own epoch. Unlike media-time lookup, requests outside the cache's
+        /// covered interval return nil instead of clamping to an endpoint.
+        func value(atHostSeconds hostSeconds: Double) -> CGImage? {
+            guard hostSeconds.isFinite else { return nil }
+            let mediaSeconds = hostSeconds - commonStartSeconds
+            guard mediaSeconds >= 0, mediaSeconds <= duration else { return nil }
+            return value(atMediaSeconds: mediaSeconds)
         }
 
         private func index(atOrBefore mediaSeconds: Double) -> Int {
@@ -294,7 +313,12 @@ struct RideHUDMapSnapshotProvider {
             throw error
         }
 
-        return Snapshots(entries: entries, cacheDirectory: cacheDirectory)
+        return Snapshots(
+            entries: entries,
+            cacheDirectory: cacheDirectory,
+            commonStartSeconds: commonStartSeconds,
+            duration: duration
+        )
     }
 
     /// Loads only a complete, matching persistent cache. This path performs no
@@ -402,7 +426,12 @@ struct RideHUDMapSnapshotProvider {
             }
             entries.append(.init(mediaSeconds: sample.mediaSeconds, fileURL: fileURL))
         }
-        return Snapshots(entries: entries, cacheDirectory: cacheDirectory)
+        return Snapshots(
+            entries: entries,
+            cacheDirectory: cacheDirectory,
+            commonStartSeconds: commonStartSeconds,
+            duration: duration
+        )
     }
 
     /// Stable signature shared by the writer, validator, and the journal.

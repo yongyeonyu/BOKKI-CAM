@@ -85,6 +85,11 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
     private let recorder: DualCaptureRecordingCoordinator?
     private let frameTelemetry: MultiCameraFrameTelemetry?
     private let previewFrameSink: (any MultiCameraPreviewFrameSink)?
+    private let horizonFrameProcessor: MultiCameraHorizonFrameProcessor?
+    private let horizonFrameSink: MultiCameraHorizonFrameSink?
+    private let horizonFrameStatusHandler: MultiCameraHorizonFrameStatusHandler?
+    private let horizonAudioSampleHandler: MultiCameraHorizonAudioSampleHandler?
+    private let horizonGeneration: UInt64
     private let waveformSampleHandler: MultiCameraWaveformSampleHandler?
     private let waveformRouteID: String?
     private let waveformLabel: String?
@@ -92,6 +97,8 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
     private let waveformGeneration: UInt64
     private let recordDiagnostic: @Sendable (String, [String: String]) -> Void
     private var didRecordWaveformWriterBridge = false
+    private let callbackLock = NSLock()
+    private var acceptingVideoCallbacks = true
 
     public init(
         side: DualCaptureCameraSide?,
@@ -99,6 +106,11 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
         recorder: DualCaptureRecordingCoordinator? = nil,
         frameTelemetry: MultiCameraFrameTelemetry? = nil,
         previewFrameSink: (any MultiCameraPreviewFrameSink)? = nil,
+        horizonFrameProcessor: MultiCameraHorizonFrameProcessor? = nil,
+        horizonFrameSink: MultiCameraHorizonFrameSink? = nil,
+        horizonFrameStatusHandler: MultiCameraHorizonFrameStatusHandler? = nil,
+        horizonAudioSampleHandler: MultiCameraHorizonAudioSampleHandler? = nil,
+        horizonGeneration: UInt64 = 0,
         waveformSampleHandler: MultiCameraWaveformSampleHandler? = nil,
         waveformRouteID: String? = nil,
         waveformLabel: String? = nil,
@@ -111,6 +123,11 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
         self.recorder = recorder
         self.frameTelemetry = frameTelemetry
         self.previewFrameSink = previewFrameSink
+        self.horizonFrameProcessor = horizonFrameProcessor
+        self.horizonFrameSink = horizonFrameSink
+        self.horizonFrameStatusHandler = horizonFrameStatusHandler
+        self.horizonAudioSampleHandler = horizonAudioSampleHandler
+        self.horizonGeneration = horizonGeneration
         self.waveformSampleHandler = waveformSampleHandler
         self.waveformRouteID = waveformRouteID
         self.waveformLabel = waveformLabel
@@ -125,9 +142,29 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
         from connection: AVCaptureConnection
     ) {
         if let side {
-            previewFrameSink?.captureOutput(output, didOutput: sampleBuffer, from: connection)
-            frameTelemetry?.recordDelivered(side: side)
+            guard isAcceptingVideoCallbacks else { return }
+            // The original stream is committed first and stays independent of
+            // Horizon processing failures or delayed render work.
             recorder?.appendVideo(sampleBuffer, side: side)
+            frameTelemetry?.recordDelivered(side: side)
+            guard let horizonFrameProcessor else {
+                previewFrameSink?.captureOutput(output, didOutput: sampleBuffer, from: connection)
+                return
+            }
+            switch horizonFrameProcessor(sampleBuffer, side, horizonGeneration) {
+            case let .corrected(correctedBuffer):
+                horizonFrameSink?(correctedBuffer, side, horizonGeneration)
+                previewFrameSink?.captureOutput(output, didOutput: correctedBuffer, from: connection)
+                horizonFrameStatusHandler?(side, horizonGeneration, true, nil)
+            case let .pending(reason):
+                previewFrameSink?.captureOutput(output, didOutput: sampleBuffer, from: connection)
+                horizonFrameStatusHandler?(side, horizonGeneration, false, reason)
+            case let .failed(reason):
+                // Keep the viewfinder live with the original, while exposing
+                // that the corrected stream failed instead of calling it level.
+                previewFrameSink?.captureOutput(output, didOutput: sampleBuffer, from: connection)
+                horizonFrameStatusHandler?(side, horizonGeneration, false, reason)
+            }
         } else if let audioRouteID {
             if let waveformSampleHandler,
                let waveformRouteID,
@@ -141,6 +178,7 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
                 )
             }
             let appendResult = recorder?.appendAudio(sampleBuffer, routeID: audioRouteID)
+            horizonAudioSampleHandler?(sampleBuffer, audioRouteID)
             if !didRecordWaveformWriterBridge,
                waveformSampleHandler != nil,
                appendResult == .accepted {
@@ -166,7 +204,22 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
         from connection: AVCaptureConnection
     ) {
         guard let side else { return }
+        guard isAcceptingVideoCallbacks else { return }
         frameTelemetry?.recordDropped(side: side, reason: Self.droppedFrameReason(sampleBuffer))
+    }
+
+    /// Called before detaching this delegate. The capture queues are drained
+    /// by the owner afterward, so no late callback can append to a later take.
+    public func stopAcceptingVideoCallbacks() {
+        callbackLock.lock()
+        acceptingVideoCallbacks = false
+        callbackLock.unlock()
+    }
+
+    private var isAcceptingVideoCallbacks: Bool {
+        callbackLock.lock()
+        defer { callbackLock.unlock() }
+        return acceptingVideoCallbacks
     }
 
     private static func waveformDiagnosticRole(routeID: String?, isShared: Bool) -> String {

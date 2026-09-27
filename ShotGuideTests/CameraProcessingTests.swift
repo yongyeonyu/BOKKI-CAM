@@ -641,6 +641,46 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(circleFrame.width, circleFrame.height, accuracy: 0.0001)
     }
 
+    func testPiPBoundedCanvasShrinksWithoutUpscalingEitherInput() throws {
+        let main = CGSize(width: 1_920, height: 1_080)
+        let sub = CGSize(width: 600, height: 400)
+        let rect = MultiCamPreviewNormalizedRect(x: 0.1, y: 0.1, width: 0.4, height: 0.4)
+        let canvas = try XCTUnwrap(
+            DualCapturePiPVideoProcessor.boundedRenderSize(main: main, sub: sub, pipRect: rect)
+        )
+        let normalized = rect.clamped()
+
+        XCTAssertLessThanOrEqual(canvas.width, main.width)
+        XCTAssertLessThanOrEqual(canvas.height, main.height)
+        XCTAssertLessThanOrEqual(canvas.width * normalized.width, sub.width)
+        XCTAssertLessThanOrEqual(canvas.height * normalized.height, sub.height)
+        XCTAssertEqual(canvas.width / canvas.height, main.width / main.height, accuracy: 0.005)
+    }
+
+    func testFullViewDualAspectPreservesRequestedSizeOnlyWhenSourceCanSupplyIt() {
+        let requested = CGSize(width: 1_920, height: 1_080)
+        let smallSource = CGSize(width: 600, height: 338)
+        let bounded = DualAspectVideoProcessor.outputSize(
+            crop: CGRect(origin: .zero, size: smallSource),
+            preferred: requested,
+            maximum: smallSource,
+            preserveRequestedSize: true
+        )
+        XCTAssertLessThanOrEqual(bounded.width, smallSource.width)
+        XCTAssertLessThanOrEqual(bounded.height, smallSource.height)
+        XCTAssertEqual(bounded, CGSize(width: 600, height: 336))
+
+        let source = CGSize(width: 1_920, height: 1_080)
+        XCTAssertEqual(
+            DualAspectVideoProcessor.outputSize(
+                crop: CGRect(origin: .zero, size: source),
+                preferred: CGSize(width: 1_280, height: 720),
+                maximum: source,
+                preserveRequestedSize: true
+            ), CGSize(width: 1_280, height: 720)
+        )
+    }
+
     func testSensorRAWReviewRequiresAppleProRAWDNGResult() {
         XCTAssertTrue(SensorRAWReviewRenderer.shouldRender(
             codec: .raw,
@@ -687,6 +727,210 @@ final class CameraProcessingTests: XCTestCase {
         let duration = try await asset.load(.duration)
         XCTAssertEqual(tracks.count, 1)
         XCTAssertGreaterThan(duration.seconds, 0)
+
+        let correctedOutputURL = try await DualCapturePiPVideoProcessor().process(
+            frontURL: frontURL,
+            backURL: backURL,
+            configuration: configuration,
+            finalMixAudioURL: nil,
+            metadataSnapshot: nil,
+            correctedOffsetsFromCommonStart: [0, 1.0 / 30.0]
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: frontURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backURL.path))
+        let correctedAsset = AVURLAsset(url: correctedOutputURL)
+        let correctedTracks = try await correctedAsset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(correctedTracks.count, 1)
+        let correctedDuration = try await correctedAsset.load(.duration)
+        XCTAssertEqual(correctedDuration.seconds, 2.0 / 30.0, accuracy: 0.02)
+        let correctedFrame = try AVAssetImageGenerator(asset: correctedAsset)
+            .copyCGImage(at: .zero, actualTime: nil)
+        XCTAssertGreaterThan(correctedFrame.width, 0)
+        XCTAssertGreaterThan(correctedFrame.height, 0)
+    }
+
+    func testCorrectedPiPTimelineTrimsToSharedVideoAndAudioOverlap() {
+        let window = DualCapturePiPVideoProcessor.alignedTimelineWindow(
+            backOffset: -0.2,
+            backTrackStart: 0,
+            backDuration: 2,
+            frontOffset: 0.4,
+            frontTrackStart: 0,
+            frontDuration: 2,
+            audioOffset: 0,
+            audioTrackStart: 0,
+            audioDuration: 2
+        )
+
+        XCTAssertEqual(window?.commonStartSeconds ?? .nan, 0.4, accuracy: 0.0001)
+        XCTAssertEqual(window?.durationSeconds ?? .nan, 1.4, accuracy: 0.0001)
+        XCTAssertEqual(window?.backSourceStartSeconds ?? .nan, 0.6, accuracy: 0.0001)
+        XCTAssertEqual(window?.frontSourceStartSeconds ?? .nan, 0, accuracy: 0.0001)
+        XCTAssertEqual(window?.audioSourceStartSeconds ?? .nan, 0.4, accuracy: 0.0001)
+    }
+
+    func testCorrectedPiPStartsAtFirstRealSegmentAfterLeadingEmptyEdits() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PIPEDIT-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let frontURL = directory.appendingPathComponent("front-leading-edit.mov")
+        let backURL = directory.appendingPathComponent("back-leading-edit.mov")
+        try makeVideo(
+            at: frontURL,
+            width: 160,
+            height: 120,
+            transform: .identity,
+            firstPresentationTimeSeconds: 0.1,
+            frameCount: 6
+        )
+        try makeVideo(
+            at: backURL,
+            width: 160,
+            height: 120,
+            transform: .identity,
+            firstPresentationTimeSeconds: 0.2,
+            frameCount: 6
+        )
+        let configuration = MultiCamPreviewConfiguration(
+            mode: .pictureInPicture,
+            mainPane: .back,
+            pipRect: MultiCamPreviewNormalizedRect(x: 0.1, y: 0.1, width: 0.35, height: 0.35),
+            pipMask: .circle
+        )
+
+        let maybeWindow = try await DualCapturePiPVideoProcessor.correctedTimelineWindow(
+            frontURL: frontURL,
+            backURL: backURL,
+            finalMixAudioURL: nil,
+            configuration: configuration,
+            offsetsFromCommonStart: [0, 0]
+        )
+        let window = try XCTUnwrap(maybeWindow)
+        XCTAssertEqual(window.commonStartSeconds, 0.2, accuracy: 0.002)
+        XCTAssertEqual(window.durationSeconds, 0.1, accuracy: 0.005)
+        XCTAssertEqual(window.backSourceStartSeconds, 0.2, accuracy: 0.002)
+        XCTAssertEqual(window.frontSourceStartSeconds, 0.2, accuracy: 0.002)
+
+        let pipURL = try await DualCapturePiPVideoProcessor().process(
+            frontURL: frontURL,
+            backURL: backURL,
+            configuration: configuration,
+            finalMixAudioURL: nil,
+            metadataSnapshot: nil,
+            correctedOffsetsFromCommonStart: [0, 0]
+        )
+        let pipAsset = AVURLAsset(url: pipURL)
+        let image = try AVAssetImageGenerator(asset: pipAsset).copyCGImage(at: .zero, actualTime: nil)
+        XCTAssertGreaterThan(image.width, 0)
+        XCTAssertGreaterThan(image.height, 0)
+        let duration = try await pipAsset.load(.duration)
+        XCTAssertEqual(duration.seconds, 0.1, accuracy: 0.02)
+    }
+
+    func testCorrectedPiPRejectsInternalEmptyEditWithoutDiscardingLaterMedia() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PIPGAP-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sourceURL = directory.appendingPathComponent("source.mov")
+        let gappedURL = directory.appendingPathComponent("gapped.mov")
+        let backURL = directory.appendingPathComponent("back.mov")
+        try makeVideo(at: sourceURL, width: 160, height: 120, transform: .identity, frameCount: 12)
+        try makeVideo(at: backURL, width: 160, height: 120, transform: .identity, frameCount: 12)
+
+        let sourceAsset = AVURLAsset(url: sourceURL)
+        let sourceTracks = try await sourceAsset.loadTracks(withMediaType: .video)
+        let sourceTrack = try XCTUnwrap(sourceTracks.first)
+        let composition = AVMutableComposition()
+        let compositionTrack = try XCTUnwrap(composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ))
+        let firstRange = CMTimeRange(start: .zero, duration: CMTime(value: 3, timescale: 30))
+        let laterRange = CMTimeRange(
+            start: CMTime(value: 6, timescale: 30),
+            duration: CMTime(value: 3, timescale: 30)
+        )
+        try compositionTrack.insertTimeRange(firstRange, of: sourceTrack, at: .zero)
+        try compositionTrack.insertTimeRange(laterRange, of: sourceTrack, at: CMTime(value: 6, timescale: 30))
+        guard let exporter = AVAssetExportSession(
+            asset: composition,
+            presetName: AVAssetExportPresetPassthrough
+        ) else {
+            XCTFail("Passthrough exporter should be available for the internal-gap fixture")
+            return
+        }
+        try await exporter.export(to: gappedURL, as: .mov)
+
+        let gappedAsset = AVURLAsset(url: gappedURL)
+        let gappedTracks = try await gappedAsset.loadTracks(withMediaType: .video)
+        let gappedTrack = try XCTUnwrap(gappedTracks.first)
+        let segments = try await gappedTrack.load(.segments)
+        let mediaSegments = segments.filter { !$0.isEmpty }.sorted {
+            CMTimeCompare($0.timeMapping.target.start, $1.timeMapping.target.start) < 0
+        }
+        XCTAssertEqual(mediaSegments.count, 2, "Fixture must retain both sides of the internal gap")
+        guard mediaSegments.count == 2 else { return }
+        let firstMediaEnd = CMTimeRangeGetEnd(mediaSegments[0].timeMapping.target)
+        let secondMediaStart = mediaSegments[1].timeMapping.target.start
+        XCTAssertEqual(CMTimeGetSeconds(firstMediaEnd), 0.1, accuracy: 0.002)
+        XCTAssertEqual(CMTimeGetSeconds(secondMediaStart), 0.2, accuracy: 0.002)
+        XCTAssertTrue(segments.contains { segment in
+            segment.isEmpty
+                && segment.timeMapping.target.start.seconds <= 0.1
+                && CMTimeRangeGetEnd(segment.timeMapping.target).seconds >= 0.2
+        }, "Fixture must expose the edit gap as an empty track segment")
+
+        let configuration = MultiCamPreviewConfiguration(
+            mode: .pictureInPicture,
+            mainPane: .back,
+            pipRect: MultiCamPreviewNormalizedRect(x: 0.1, y: 0.1, width: 0.35, height: 0.35),
+            pipMask: .circle
+        )
+        let window = try await DualCapturePiPVideoProcessor.correctedTimelineWindow(
+            frontURL: gappedURL,
+            backURL: backURL,
+            finalMixAudioURL: nil,
+            configuration: configuration,
+            offsetsFromCommonStart: [0, 0]
+        )
+        XCTAssertNil(window, "A discontiguous role track must not be shortened to its first media island")
+
+        let originalBytes = try Data(contentsOf: gappedURL)
+        do {
+            _ = try await DualCapturePiPVideoProcessor().process(
+                frontURL: gappedURL,
+                backURL: backURL,
+                configuration: configuration,
+                finalMixAudioURL: nil,
+                metadataSnapshot: nil,
+                correctedOffsetsFromCommonStart: [0, 0]
+            )
+            XCTFail("PiP must fail closed when a required role has an internal media gap")
+        } catch {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: gappedURL.path))
+            XCTAssertEqual(try Data(contentsOf: gappedURL), originalBytes)
+        }
+    }
+
+    func testCorrectedPiPTimelineRejectsMissingOverlapAndNonfiniteOffsets() {
+        XCTAssertNil(DualCapturePiPVideoProcessor.alignedTimelineWindow(
+            backOffset: 0,
+            backTrackStart: 0,
+            backDuration: 1,
+            frontOffset: 2,
+            frontTrackStart: 0,
+            frontDuration: 1
+        ))
+        XCTAssertNil(DualCapturePiPVideoProcessor.alignedTimelineWindow(
+            backOffset: .infinity,
+            backTrackStart: 0,
+            backDuration: 1,
+            frontOffset: 0,
+            frontTrackStart: 0,
+            frontDuration: 1
+        ))
     }
 
     func testDenoisedVideoProcessorExportsDerivativeAndPreservesOriginal() async throws {
@@ -1264,12 +1508,20 @@ final class CameraProcessingTests: XCTestCase {
             )
         )
 
-        XCTAssertEqual(result.metadata.appliedFeatures, [
-            "shotguide_auto_adjustment",
-            "shotguide_hdr_like_tone",
-            "shotguide_low_light_recovery",
-            "shotguide_style_warm"
-        ])
+        // FrameProcessor is deliberately thermal-aware. Expensive low-light
+        // recovery is available only when the effective tier remains
+        // enhanced/maximum; assert the feature order for the tier actually
+        // used instead of assuming a cool host regardless of system state.
+        var expectedFeatures = ["shotguide_auto_adjustment"]
+        if result.metadata.effectiveQuality != .economy {
+            expectedFeatures.append("shotguide_hdr_like_tone")
+        }
+        if result.metadata.effectiveQuality == .enhanced
+            || result.metadata.effectiveQuality == .maximum {
+            expectedFeatures.append("shotguide_low_light_recovery")
+        }
+        expectedFeatures.append("shotguide_style_warm")
+        XCTAssertEqual(result.metadata.appliedFeatures, expectedFeatures)
     }
 
     func testAppLUTBridgeUsesSharedPreparedCubeAndIntensity() throws {
@@ -1904,6 +2156,92 @@ final class CameraProcessingTests: XCTestCase {
         }
     }
 
+    func testDualCaptureSyncSidecarFailurePreservesGeneratedTakeAndSuccessReadsBack() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideSyncSidecarTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+
+        let pixelBuffer = try makeAsymmetricNativeFixture()
+        let baseManifest = try await makeDualCaptureWriterFixture(
+            rootURL: rootURL,
+            pixelBuffer: pixelBuffer,
+            frontRotation: 90,
+            backRotation: 90
+        )
+        let audioURL = rootURL.appendingPathComponent("route.wav")
+        try makeWAV(at: audioURL, duration: 0.2)
+        let audioStem = DualCaptureAudioStem(
+            routeID: "fixture-route",
+            role: .unused,
+            sourcePosition: "fixture",
+            firstSampleSeconds: 12.5,
+            sampleCount: 9_600,
+            fileURL: audioURL
+        )
+        let manifest = DualCaptureSyncManifest(
+            commonStartSeconds: baseManifest.commonStartSeconds,
+            frontFirstSampleSeconds: baseManifest.frontFirstSampleSeconds,
+            backFirstSampleSeconds: baseManifest.backFirstSampleSeconds,
+            audioFirstSampleSeconds: 12.5,
+            frontFrameCount: baseManifest.frontFrameCount,
+            backFrameCount: baseManifest.backFrameCount,
+            audioSampleCount: 9_600,
+            frontVideoURL: baseManifest.frontVideoURL,
+            backVideoURL: baseManifest.backVideoURL,
+            audioURL: audioURL,
+            audioStems: [audioStem],
+            recordingConfiguration: baseManifest.recordingConfiguration,
+            audioRoutingPlan: baseManifest.audioRoutingPlan,
+            commonEpoch: baseManifest.commonEpoch,
+            sourcePolicy: baseManifest.sourcePolicy,
+            resultRoles: ["vertical", "horizontal"],
+            appliedConfiguration: baseManifest.appliedConfiguration
+        )
+        let originalFrontBytes = try Data(contentsOf: manifest.frontVideoURL)
+        let originalBackBytes = try Data(contentsOf: manifest.backVideoURL)
+        let originalAudioBytes = try Data(contentsOf: audioURL)
+        let sidecarURL = rootURL.appendingPathComponent("sync.json")
+        try FileManager.default.createDirectory(at: sidecarURL, withIntermediateDirectories: false)
+
+        XCTAssertFalse(manifest.writeSidecar(in: rootURL))
+        XCTAssertEqual(try Data(contentsOf: manifest.frontVideoURL), originalFrontBytes)
+        XCTAssertEqual(try Data(contentsOf: manifest.backVideoURL), originalBackBytes)
+        XCTAssertEqual(try Data(contentsOf: audioURL), originalAudioBytes)
+        XCTAssertEqual(manifest.audioURL, audioURL)
+        XCTAssertEqual(manifest.audioStems, [audioStem])
+        XCTAssertEqual(manifest.audioSampleCount, 9_600)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manifest.frontVideoURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manifest.backVideoURL.path))
+
+        try FileManager.default.removeItem(at: sidecarURL)
+        XCTAssertTrue(manifest.writeSidecar(in: rootURL))
+        let sidecarData = try Data(contentsOf: sidecarURL)
+        let restored = try JSONDecoder().decode(DualCaptureSyncManifest.self, from: sidecarData)
+        // The diagnostic sidecar intentionally redacts filesystem paths; the
+        // in-memory manifest is what carries usable URLs into the save queue.
+        XCTAssertFalse(String(decoding: sidecarData, as: UTF8.self).contains(rootURL.path))
+        for url in [restored.frontVideoURL, restored.backVideoURL,
+                    try XCTUnwrap(restored.audioURL), try XCTUnwrap(restored.audioStems.first?.fileURL)] {
+            XCTAssertEqual(url.absoluteString.removingPercentEncoding, "[redacted]")
+        }
+        XCTAssertEqual(restored.commonStartSeconds, manifest.commonStartSeconds)
+        XCTAssertEqual(restored.frontFirstSampleSeconds, manifest.frontFirstSampleSeconds)
+        XCTAssertEqual(restored.backFirstSampleSeconds, manifest.backFirstSampleSeconds)
+        XCTAssertEqual(restored.frontFrameCount, 3)
+        XCTAssertEqual(restored.backFrameCount, 3)
+        XCTAssertEqual(restored.audioFirstSampleSeconds, 12.5)
+        XCTAssertEqual(restored.audioSampleCount, 9_600)
+        XCTAssertEqual(restored.resultRoles, ["vertical", "horizontal"])
+        XCTAssertEqual(restored.audioStems.count, 1)
+        XCTAssertEqual(restored.audioStems.first?.routeID, audioStem.routeID)
+        XCTAssertEqual(restored.audioStems.first?.role, audioStem.role)
+        XCTAssertEqual(restored.audioStems.first?.firstSampleSeconds, audioStem.firstSampleSeconds)
+        XCTAssertEqual(restored.audioStems.first?.sampleCount, audioStem.sampleCount)
+        XCTAssertEqual(manifest.audioURL, audioURL)
+        XCTAssertEqual(manifest.audioStems, [audioStem])
+    }
+
     func testRideHUDVideoProcessorUsesCaptureEpochAndPreservesSourceMovie() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideRideHUDTests-\(UUID().uuidString)", isDirectory: true)
@@ -1990,6 +2328,59 @@ final class CameraProcessingTests: XCTestCase {
             at: result.horizontal.fileURL,
             expectedWidth: result.horizontal.outputWidth,
             expectedHeight: result.horizontal.outputHeight
+        )
+    }
+
+    func testDeferredIndependentDualAspectCropConsumesCopiesAndPreservesNativeSources() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideDeferredDualAspectSources-\(UUID().uuidString)", isDirectory: true)
+        let sourceDirectory = rootURL.appendingPathComponent("native", isDirectory: true)
+        let scratchDirectory = rootURL.appendingPathComponent("crop-inputs", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: scratchDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+
+        let backURL = sourceDirectory.appendingPathComponent("back.mov")
+        let frontURL = sourceDirectory.appendingPathComponent("front.mov")
+        try makeVideo(at: backURL, width: 320, height: 180, transform: .identity, frameCount: 6)
+        try makeVideo(at: frontURL, width: 320, height: 180, transform: .identity, frameCount: 6)
+        let backBytes = try Data(contentsOf: backURL)
+        let frontBytes = try Data(contentsOf: frontURL)
+
+        // DualAspectVideoProcessor owns and removes its input URLs. Deferred
+        // processing must therefore pass scratch copies, never the originals
+        // that were already saved to Photos.
+        let backCopy = scratchDirectory.appendingPathComponent("back.mov")
+        let frontCopy = scratchDirectory.appendingPathComponent("front.mov")
+        try FileManager.default.copyItem(at: backURL, to: backCopy)
+        try FileManager.default.copyItem(at: frontURL, to: frontCopy)
+        let derivatives = try await DualAspectVideoProcessor(usesSoftwareRenderer: true).process(
+            verticalSourceURL: frontCopy,
+            horizontalSourceURL: backCopy,
+            verticalResolution: CaptureVideoResolution(width: 90, height: 160),
+            horizontalResolution: CaptureVideoResolution(width: 160, height: 90)
+        )
+        defer {
+            try? FileManager.default.removeItem(at: derivatives.vertical.fileURL.deletingLastPathComponent())
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: frontURL.path))
+        XCTAssertEqual(try Data(contentsOf: backURL), backBytes)
+        XCTAssertEqual(try Data(contentsOf: frontURL), frontBytes)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backCopy.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: frontCopy.path))
+        XCTAssertLessThan(derivatives.vertical.outputWidth, derivatives.vertical.outputHeight)
+        XCTAssertGreaterThan(derivatives.horizontal.outputWidth, derivatives.horizontal.outputHeight)
+        try await assertIdentityVideo(
+            at: derivatives.vertical.fileURL,
+            expectedWidth: derivatives.vertical.outputWidth,
+            expectedHeight: derivatives.vertical.outputHeight
+        )
+        try await assertIdentityVideo(
+            at: derivatives.horizontal.fileURL,
+            expectedWidth: derivatives.horizontal.outputWidth,
+            expectedHeight: derivatives.horizontal.outputHeight
         )
     }
 
@@ -2896,7 +3287,9 @@ final class CameraProcessingTests: XCTestCase {
         width: Int,
         height: Int,
         transform: CGAffineTransform,
-        pixelBuffer: CVPixelBuffer? = nil
+        pixelBuffer: CVPixelBuffer? = nil,
+        firstPresentationTimeSeconds: Double = 0,
+        frameCount: Int = 3
     ) throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(
@@ -2928,13 +3321,16 @@ final class CameraProcessingTests: XCTestCase {
         guard let formatDescription = makeFormatDescription(for: frame) else {
             throw CaptureError.captureFailed("fixture video format을 만들 수 없습니다.")
         }
-        for index in 0..<3 {
+        for index in 0..<frameCount {
             while !input.isReadyForMoreMediaData {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.01))
             }
             var timing = CMSampleTimingInfo(
                 duration: CMTime(value: 1, timescale: 30),
-                presentationTimeStamp: CMTime(value: CMTimeValue(index), timescale: 30),
+                presentationTimeStamp: CMTime(
+                    seconds: firstPresentationTimeSeconds + Double(index) / 30,
+                    preferredTimescale: 60_000
+                ),
                 decodeTimeStamp: .invalid
             )
             var sampleBuffer: CMSampleBuffer?

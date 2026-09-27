@@ -12,18 +12,25 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var assetIDs: Set<String> = []
     private var completedVideoJobs: Set<String> = []
+    private var completedOriginalVideoJobs: Set<String> = []
+    private var originalVideoIdentifiersByJob: [String: [String]] = [:]
+    private var completedIdleVideoJobs: Set<String> = []
     private let runStartedAt = Date()
     private var frameTimes: [Double] = []
     private var collecting = false
     private var previewing = false
+    private var previewingByRoute: [String: Bool] = [:]
     private var processedPreviewUptime: Double?
     private var launchUptime = ProcessInfo.processInfo.systemUptime
     func markAppStart() { lock.withLock { launchUptime = ProcessInfo.processInfo.systemUptime } }
     var appStartUptime: Double { lock.withLock { launchUptime } }
 
-    func setPreviewing(_ value: Bool) {
+    func setPreviewing(_ value: Bool, route: String = "single") {
         guard Self.enabled else { return }
-        lock.withLock { previewing = value }
+        lock.withLock {
+            if route == "single" { previewing = value }
+            else { previewingByRoute[route] = value }
+        }
     }
     var nativePreviewing: Bool { lock.withLock { previewing } }
     func processedPreviewCompleted() {
@@ -33,6 +40,20 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     var validPreviewing: Bool {
         lock.withLock {
             previewing || processedPreviewUptime.map { ProcessInfo.processInfo.systemUptime - $0 < 1 } == true
+        }
+    }
+    var validMultiCameraPreviewing: Bool {
+        lock.withLock {
+            previewingByRoute["multicam.front"] == true
+                && previewingByRoute["multicam.back"] == true
+        }
+    }
+    var multiCameraPreviewReadback: [String: Bool] {
+        lock.withLock {
+            [
+                "multicam_front_layer_is_previewing": previewingByRoute["multicam.front"] == true,
+                "multicam_back_layer_is_previewing": previewingByRoute["multicam.back"] == true
+            ]
         }
     }
     func saved(_ identifiers: [String]) {
@@ -58,6 +79,36 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     }
     func hasCompletedVideoJob(_ jobID: String) -> Bool {
         lock.withLock { completedVideoJobs.contains(jobID) }
+    }
+    /// The originals callback fires only after the original Photos transaction
+    /// completed. Keep that stage separate from the later graded-output job.
+    func videoOriginalsCompleted(_ jobID: UUID, identifiers: [String]) {
+        guard Self.enabled, !identifiers.isEmpty else { return }
+        lock.withLock {
+            assetIDs.formUnion(identifiers)
+            originalVideoIdentifiersByJob[jobID.uuidString] = identifiers
+            completedOriginalVideoJobs.insert(jobID.uuidString)
+        }
+    }
+    func hasCompletedOriginalVideoJob(_ jobID: String) -> Bool {
+        lock.withLock { completedOriginalVideoJobs.contains(jobID) }
+    }
+    func originalVideoIdentifiers(for jobID: String) -> [String] {
+        lock.withLock { originalVideoIdentifiersByJob[jobID] ?? [] }
+    }
+    /// Distinguishes final composition completion from the earlier sensor
+    /// stage so opt-in readback can wait for PiP/HUD assets as well.
+    func videoJobIdleCompleted(_ jobID: UUID, identifiers: [String]) {
+        guard Self.enabled else { return }
+        saved(identifiers)
+        lock.withLock {
+            if !identifiers.isEmpty && identifiers.allSatisfy({ assetIDs.contains($0) }) {
+                completedIdleVideoJobs.insert(jobID.uuidString)
+            }
+        }
+    }
+    func hasCompletedIdleVideoJob(_ jobID: String) -> Bool {
+        lock.withLock { completedIdleVideoJobs.contains(jobID) }
     }
     func frame(_ buffer: CMSampleBuffer) {
         guard Self.enabled else { return }
@@ -133,11 +184,68 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                 let tracks = try await movie.loadTracks(withMediaType: .video)
                 guard let track = tracks.first else { throw NSError(domain: "IP11OPT001.noVideo", code: 1) }
                 row["fps"] = String(try await track.load(.nominalFrameRate))
+                let nominalFPS = Double(try await track.load(.nominalFrameRate))
+                let frameDuration = nominalFPS > 0 ? 1 / nominalFPS : 0
+                let videoNaturalTimeScale = try await track.load(.naturalTimeScale)
+                guard videoNaturalTimeScale > 0 else {
+                    throw NSError(domain: "IP11OPT001.videoTimebase", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "Video track has no positive natural time scale"])
+                }
+                let encodedOutputPTSQuantum = 1 / Double(videoNaturalTimeScale)
                 row["duration"] = String(try await movie.load(.duration).seconds)
                 let audioTracks = try await movie.loadTracks(withMediaType: .audio)
                 guard !expectsAudio || !audioTracks.isEmpty else { throw NSError(domain: "IP11OPT001.missingAudio", code: 1) }
                 row["audio_tracks"] = String(audioTracks.count)
                 row["preferred_transform"] = String(describing: try await track.load(.preferredTransform))
+                let segments = try await track.load(.segments)
+                let leadingEmptySegment = segments.first?.isEmpty == true ? segments.first : nil
+                let leadingEmptyStart = leadingEmptySegment?.timeMapping.target.start.seconds ?? .nan
+                let leadingEmptyEnd = leadingEmptySegment.map {
+                    $0.timeMapping.target.start.seconds + $0.timeMapping.target.duration.seconds
+                } ?? .nan
+                let leadingEmptyDuration = leadingEmptySegment?.timeMapping.target.duration.seconds ?? 0
+                let compressedReader = try AVAssetReader(asset: movie)
+                let compressedOutput = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+                compressedOutput.alwaysCopiesSampleData = false
+                compressedReader.add(compressedOutput)
+                guard compressedReader.startReading() else {
+                    throw compressedReader.error ?? NSError(domain: "IP11OPT001.compressedRead", code: 1)
+                }
+                var encodedOutputPTS: [Double] = []
+                var compressedSampleBuffers = 0
+                var compressedSamples = 0
+                var compressedZeroSampleBuffers = 0
+                var compressedEmptyMediaBuffers = 0
+                var compressedEditBoundaryBuffers = 0
+                var compressedMultiSampleBuffers = 0
+                while let sample = compressedOutput.copyNextSampleBuffer() {
+                    let sampleCount = CMSampleBufferGetNumSamples(sample)
+                    if sampleCount == 0 {
+                        compressedZeroSampleBuffers += 1
+                        let attachments = (CMCopyDictionaryOfAttachments(
+                            allocator: kCFAllocatorDefault,
+                            target: sample,
+                            attachmentMode: kCMAttachmentMode_ShouldPropagate
+                        ) as? [String: Any]) ?? [:]
+                        if attachments["EmptyMedia"] != nil { compressedEmptyMediaBuffers += 1 }
+                        if attachments["EditBoundary"] != nil { compressedEditBoundaryBuffers += 1 }
+                        continue
+                    }
+                    let outputPresentationTime = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+                    let outputPTS = outputPresentationTime.seconds
+                    guard outputPTS.isFinite else {
+                        throw NSError(domain: "IP11OPT001.compressedRead", code: 2,
+                                      userInfo: [NSLocalizedDescriptionKey: "Compressed sample has invalid output PTS"])
+                    }
+                    compressedSampleBuffers += 1
+                    compressedSamples += sampleCount
+                    if sampleCount != 1 { compressedMultiSampleBuffers += 1 }
+                    encodedOutputPTS.append(outputPTS)
+                }
+                guard compressedReader.status == .completed, !encodedOutputPTS.isEmpty else {
+                    throw compressedReader.error ?? NSError(domain: "IP11OPT001.compressedRead", code: 3)
+                }
+                encodedOutputPTS.sort()
                 let reader = try AVAssetReader(asset: movie)
                 let output = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
                 output.alwaysCopiesSampleData = false
@@ -147,17 +255,24 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                 var nonBlack = 0
                 var firstPTS: Double?
                 var lastPTS: Double?
+                var decodedFrames: [(pts: Double, isBlack: Bool)] = []
                 var ptsRegressions = 0
                 var maximumFrameGap = 0.0
                 while let sample = output.copyNextSampleBuffer() {
-                    frames += 1
-                    let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                    guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
+                    frames += CMSampleBufferGetNumSamples(sample)
+                    let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample).seconds
+                    guard pts.isFinite else {
+                        throw NSError(domain: "IP11OPT001.decode", code: 2,
+                                      userInfo: [NSLocalizedDescriptionKey: "Decoded frame has invalid output PTS"])
+                    }
                     if firstPTS == nil { firstPTS = pts }
                     if let lastPTS {
                         if pts <= lastPTS { ptsRegressions += 1 }
                         maximumFrameGap = max(maximumFrameGap, pts - lastPTS)
                     }
                     lastPTS = pts
+                    var isBlack = true
                     if let buffer = CMSampleBufferGetImageBuffer(sample) {
                         CVPixelBufferLockBaseAddress(buffer, .readOnly)
                         if let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) {
@@ -169,40 +284,134 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                             for y in Swift.stride(from: 0, to: height, by: max(1, height / 32)) {
                                 for x in Swift.stride(from: 0, to: width, by: max(1, width / 32)) { maximum = max(maximum, bytes[y * stride + x]) }
                             }
-                            if maximum > 20 { nonBlack += 1 }
+                            isBlack = maximum <= 20
+                            if !isBlack { nonBlack += 1 }
                         }
                         CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
                     }
+                    decodedFrames.append((pts, isBlack))
                 }
-                guard reader.status == .completed, frames > 0, nonBlack > 0 else {
+                guard reader.status == .completed, frames > 0, nonBlack > 0,
+                      decodedFrames.count == frames else {
                     throw reader.error ?? NSError(domain: "IP11OPT001.blackOrUndecodableMovie", code: 1)
                 }
                 row["video_first_pts"] = firstPTS.map(String.init(describing:)) ?? "unavailable"
                 row["pts_regressions"] = String(ptsRegressions)
                 row["maximum_frame_gap_seconds"] = String(maximumFrameGap)
+                row["compressed_sample_buffers"] = String(compressedSampleBuffers)
+                row["compressed_samples"] = String(compressedSamples)
+                row["compressed_zero_sample_buffers"] = String(compressedZeroSampleBuffers)
+                row["compressed_empty_media_buffers"] = String(compressedEmptyMediaBuffers)
+                row["compressed_edit_boundary_buffers"] = String(compressedEditBoundaryBuffers)
+                row["compressed_multi_sample_buffers"] = String(compressedMultiSampleBuffers)
+                row["encoded_video_first_output_pts"] = String(encodedOutputPTS[0])
+                row["encoded_video_output_pts_quantum_seconds"] = String(encodedOutputPTSQuantum)
+                row["leading_empty_segment_start_seconds"] = leadingEmptyStart.isFinite ? String(leadingEmptyStart) : "unavailable"
+                row["leading_empty_segment_end_seconds"] = leadingEmptyEnd.isFinite ? String(leadingEmptyEnd) : "unavailable"
+                row["leading_empty_segment_duration_seconds"] = String(leadingEmptyDuration)
                 row["audio_expected"] = String(expectsAudio)
                 row["audio_samples"] = "0"
+                row["audio_zero_sample_buffers"] = "0"
+                row["audio_empty_media_buffers"] = "0"
+                row["audio_edit_boundary_buffers"] = "0"
+                row["audio_output_pts_quantum_seconds"] = "unavailable"
                 if let audioTrack = audioTracks.first {
+                    let audioNaturalTimeScale = try await audioTrack.load(.naturalTimeScale)
+                    guard audioNaturalTimeScale > 0 else {
+                        throw NSError(domain: "IP11OPT001.audioTimebase", code: 1,
+                                      userInfo: [NSLocalizedDescriptionKey: "Audio track has no positive natural time scale"])
+                    }
+                    let audioOutputPTSQuantum = 1 / Double(audioNaturalTimeScale)
+                    row["audio_output_pts_quantum_seconds"] = String(audioOutputPTSQuantum)
                     let audioReader = try AVAssetReader(asset: movie)
                     let audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
                     audioReader.add(audioOutput)
                     guard audioReader.startReading() else { throw audioReader.error ?? NSError(domain: "IP11OPT001.audioDecode", code: 1) }
                     var audioSamples = 0
+                    var audioZeroSampleBuffers = 0
+                    var audioEmptyMediaBuffers = 0
+                    var audioEditBoundaryBuffers = 0
                     while let sample = audioOutput.copyNextSampleBuffer() {
-                        if audioSamples == 0 {
-                            let audioStart = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-                            row["audio_first_pts"] = String(audioStart)
-                            if let firstPTS { row["av_start_skew_seconds"] = String(audioStart - firstPTS) }
+                        let sampleCount = CMSampleBufferGetNumSamples(sample)
+                        if sampleCount == 0 {
+                            audioZeroSampleBuffers += 1
+                            let attachments = (CMCopyDictionaryOfAttachments(
+                                allocator: kCFAllocatorDefault,
+                                target: sample,
+                                attachmentMode: kCMAttachmentMode_ShouldPropagate
+                            ) as? [String: Any]) ?? [:]
+                            if attachments["EmptyMedia"] != nil { audioEmptyMediaBuffers += 1 }
+                            if attachments["EditBoundary"] != nil { audioEditBoundaryBuffers += 1 }
+                            continue
                         }
-                        audioSamples += CMSampleBufferGetNumSamples(sample)
+                        if audioSamples == 0 {
+                            let audioStartTime = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+                            let audioStart = audioStartTime.seconds
+                            guard audioStart.isFinite else {
+                                throw NSError(domain: "IP11OPT001.audioDecode", code: 2,
+                                              userInfo: [NSLocalizedDescriptionKey: "Audio sample has invalid output PTS"])
+                            }
+                            row["audio_first_pts"] = String(audioStart)
+                            if let firstEncodedPTS = encodedOutputPTS.first {
+                                row["av_start_skew_seconds"] = String(audioStart - firstEncodedPTS)
+                                row["audio_video_first_sample_skew_seconds"] = String(audioStart - firstEncodedPTS)
+                            }
+                        }
+                        audioSamples += sampleCount
                     }
                     guard audioReader.status == .completed, audioSamples > 0 else {
                         throw audioReader.error ?? NSError(domain: "IP11OPT001.emptyAudio", code: 1)
                     }
                     row["audio_samples"] = String(audioSamples)
+                    row["audio_zero_sample_buffers"] = String(audioZeroSampleBuffers)
+                    row["audio_empty_media_buffers"] = String(audioEmptyMediaBuffers)
+                    row["audio_edit_boundary_buffers"] = String(audioEditBoundaryBuffers)
                 }
                 row["decoded_frames"] = String(frames)
                 row["nonblack_frames_sampled_luma"] = String(nonBlack)
+                let frameGapTolerance = frameDuration > 0
+                    ? frameDuration + encodedOutputPTSQuantum + 0.0001
+                    : encodedOutputPTSQuantum + 0.0001
+                let timestampMatchTolerance = encodedOutputPTSQuantum + 0.00001
+                let encodedFirstPTS = encodedOutputPTS[0]
+                let leadingDecoded = decodedFrames.prefix {
+                    $0.pts < encodedFirstPTS - timestampMatchTolerance
+                }
+                let firstMediaSegment = segments.first(where: { !$0.isEmpty })
+                let firstMediaStart = firstMediaSegment?.timeMapping.target.start.seconds ?? .nan
+                let leadingSegmentIsProven = leadingEmptySegment.map { _ in
+                    leadingEmptyStart.isFinite && leadingEmptyEnd.isFinite
+                        && abs(leadingEmptyStart) <= timestampMatchTolerance
+                        && leadingEmptyDuration > 0
+                        && leadingEmptyDuration <= frameGapTolerance
+                        && abs(firstMediaStart - leadingEmptyEnd) <= timestampMatchTolerance
+                        && abs(encodedFirstPTS - leadingEmptyEnd) <= timestampMatchTolerance
+                } ?? false
+                let decodedAfterLead = Array(decodedFrames.dropFirst(leadingDecoded.count))
+                let timestampPairsMatch = decodedAfterLead.count == encodedOutputPTS.count
+                    && zip(decodedAfterLead, encodedOutputPTS).allSatisfy { pair in
+                        abs(pair.0.pts - pair.1) <= timestampMatchTolerance
+                    }
+                let leadingBlackMatchesSegment = leadingDecoded.count == 1
+                    && leadingDecoded[0].isBlack
+                    && leadingSegmentIsProven
+                    && leadingDecoded[0].pts >= leadingEmptyStart - timestampMatchTolerance
+                    && leadingDecoded[0].pts < leadingEmptyEnd + timestampMatchTolerance
+                let noActualBlackFrames = decodedAfterLead.allSatisfy { !$0.isBlack }
+                let leadingGapValid = timestampPairsMatch && noActualBlackFrames
+                    && compressedMultiSampleBuffers == 0
+                    && (leadingDecoded.isEmpty || leadingBlackMatchesSegment)
+                row["verified_leading_gap_decoded_frames"] = leadingGapValid ? String(leadingDecoded.count) : "0"
+                row["leading_gap_status"] = leadingDecoded.isEmpty
+                    ? (leadingGapValid ? "none" : "invalid")
+                    : (leadingGapValid ? "verified" : "invalid")
+                row["leading_gap_output_pts_start"] = leadingDecoded.first.map { String($0.pts) } ?? "unavailable"
+                row["leading_gap_output_pts_end"] = leadingDecoded.last.map { String($0.pts) } ?? "unavailable"
+                row["leading_gap_duration_seconds"] = leadingDecoded.first.map {
+                    String(max(0, encodedFirstPTS - $0.pts))
+                } ?? "0"
+                row["decoded_encoded_output_pts_match"] = String(timestampPairsMatch)
+                row["decoded_actual_black_frames"] = String(decodedAfterLead.filter(\.isBlack).count)
             } else {
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                       CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else {

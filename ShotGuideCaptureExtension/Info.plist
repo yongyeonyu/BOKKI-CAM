@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>ShotGuide Camera</string>
+	<string>YYY CAM Camera</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -24,8 +24,8 @@
         <string>com.apple.securecapture</string>
     </dict>
     <key>NSCameraUsageDescription</key>
-    <string>ShotGuide uses the camera to capture photos and videos from the Lock Screen.</string>
+    <string>YYY CAM uses the camera to capture photos and videos from the Lock Screen.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>ShotGuide uses the microphone when recording video from the Lock Screen.</string>
+    <string>YYY CAM uses the microphone when recording video from the Lock Screen.</string>
 </dict>
 </plist>

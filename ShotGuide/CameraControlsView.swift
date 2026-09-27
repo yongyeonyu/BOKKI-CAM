@@ -10,6 +10,7 @@ import MultiCameraModes
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
+import VideoModes
 import Foundation
 import PhotosUI
 import SwiftUI
@@ -83,7 +84,9 @@ extension CameraMode {
 extension CameraLens {
     var title: String {
         if isVirtualDevice { return cameraUIString("camera.lens.auto") }
-        return "\(nativeZoomFactor.formatted(.number.precision(.fractionLength(nativeZoomFactor < 1 ? 1 : 0))))x"
+        let factor = (minimumZoomFactor * 10).rounded() / 10
+        guard factor.isFinite, factor > 0 else { return "—" }
+        return "\(factor.formatted(.number.precision(.fractionLength(factor.rounded() == factor ? 0 : 1))))x"
     }
 
     var accessibilityTitle: String {
@@ -354,7 +357,9 @@ struct CameraControlsView: View {
     let onOverlayGridPhotoRemoved: (CameraOverlayGridSlot) -> Void
     let onSettingsChanged: (ShotGuideCaptureSettings) -> Void
     let onMultiPhotoCompositionFOVChanged: (MultiPhotoCompositionFOV) -> Void
-    let processedPreviewRaster: CGSize
+    let videoCaptureCropSize: CGSize?
+    let photoCaptureCropSize: CGSize?
+    let multiVideoCapturePixelSizes: [MultiCamPreviewPane: CGSize]
     let orientationLock: CameraOrientationLock
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
 
@@ -438,7 +443,9 @@ struct CameraControlsView: View {
         onMultiPhotoCompositionFOVChanged: @escaping (MultiPhotoCompositionFOV) -> Void = { _ in },
         orientationLock: CameraOrientationLock = .automatic,
         onOrientationLockChanged: @escaping (CameraOrientationLock) -> Void = { _ in },
-        processedPreviewRaster: CGSize = .zero
+        videoCaptureCropSize: CGSize? = nil,
+        photoCaptureCropSize: CGSize? = nil,
+        multiVideoCapturePixelSizes: [MultiCamPreviewPane: CGSize] = [:]
     ) {
         _mode = mode
         _settings = settings
@@ -487,7 +494,9 @@ struct CameraControlsView: View {
         self.onOverlayGridPhotoRemoved = onOverlayGridPhotoRemoved
         self.onSettingsChanged = onSettingsChanged
         self.onMultiPhotoCompositionFOVChanged = onMultiPhotoCompositionFOVChanged
-        self.processedPreviewRaster = processedPreviewRaster
+        self.videoCaptureCropSize = videoCaptureCropSize
+        self.photoCaptureCropSize = photoCaptureCropSize
+        self.multiVideoCapturePixelSizes = multiVideoCapturePixelSizes
         self.orientationLock = orientationLock
         self.onOrientationLockChanged = onOrientationLockChanged
     }
@@ -715,13 +724,28 @@ struct CameraControlsView: View {
         .accessibilityValue(resourceHealth.accessibilityValue)
     }
 
-    /// White (off) → green (5%) → yellow (10%) → red (15%).
-    private var shakeStabilizationColor: Color {
-        switch settings.shakeStabilizationStrength {
-        case .off: return .white
-        case .low: return .green
-        case .medium: return .yellow
-        case .high: return .red
+    private func stabilizationChoiceTitle(_ choice: VideoStabilizationChoice) -> String {
+        switch choice {
+        case .off: "Off"
+        case .auto: "Auto"
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        case .action: settings.horizonLockMode.isEnabled ? "Action · Unavailable with Horizon Lock" : "Action"
+        }
+    }
+
+    private func stabilizationModeTitle(_ rawValue: Int) -> String {
+        switch rawValue {
+        case -1: "Auto"
+        case 0: "Off"
+        case 1: "Standard"
+        case 2: "Cinematic"
+        case 3: "Cinematic Extended"
+        case 4: "Preview Optimized"
+        case 5: "Cinematic Extended Enhanced"
+        case 6: "Low Latency"
+        default: "Unknown"
         }
     }
 
@@ -829,6 +853,13 @@ struct CameraControlsView: View {
     private func dualVideoSummaryLine(for side: DualCaptureCameraSide) -> String {
         // Short F / R labels so the summary fits beside the Dynamic Island.
         let title = side == .front ? "F" : "R"
+        let pane: MultiCamPreviewPane = side == .front ? .front : .back
+        if mode.usesMultiCamSession {
+            guard let size = multiVideoCapturePixelSizes[pane], size.width > 0, size.height > 0 else {
+                return "\(title) Pending · \(dualFrameRateTitle(for: side))"
+            }
+            return "\(title) \(Int(size.width)) × \(Int(size.height)) · \(dualFrameRateTitle(for: side))"
+        }
         return "\(title) \(dualResolutionTitle(for: side)) · \(dualFrameRateTitle(for: side))"
     }
 
@@ -934,7 +965,8 @@ struct CameraControlsView: View {
         // uses the per-frame pipeline; photo modes level the still post-capture
         // (rotate + crop by the shutter-time roll). Shake stabilization stays
         // video-only (it needs the live capture connection).
-        let horizonSupported = mode == .video || mode.isPhotoMode
+        let horizonSupported = mode == .video || mode == .cinematic
+            || mode.usesMultiCamSession || mode.isPhotoMode
         let shakeSupported = mode == .video
         let micSupported = enhancedMicrophoneModeSupported
 
@@ -1003,19 +1035,43 @@ struct CameraControlsView: View {
             .disabled(!horizonSupported || isRecording)
             .opacity(horizonSupported ? 1 : 0.3)
 
-            // 5. Shake Stabilization — tap cycles Off → 5% → 10% → 15% → Off,
-            // shown white(off)/green(5%)/yellow(10%)/red(15%).
-            Button {
-                settings.shakeStabilizationStrength = settings.shakeStabilizationStrength.next()
-                notifySettingsChanged()
+            // 5. Video stabilization choices use the hand menu so the selected
+            // hardware mode and its applied readback stay explicit.
+            Menu {
+                ForEach(VideoStabilizationChoice.allCases, id: \.self) { choice in
+                    Button {
+                        guard choice != .action || !settings.horizonLockMode.isEnabled else { return }
+                        settings.videoStabilizationChoice = choice
+                        notifySettingsChanged()
+                    } label: {
+                        if settings.effectiveVideoStabilizationChoice == choice {
+                            Label(stabilizationChoiceTitle(choice), systemImage: "checkmark")
+                        } else {
+                            Text(stabilizationChoiceTitle(choice))
+                        }
+                    }
+                    .disabled(choice == .action && settings.horizonLockMode.isEnabled)
+                    .accessibilityIdentifier("shotguide.camera.stabilizationChoice.\(choice.rawValue)")
+                }
+                if let preferred = capability.preferredVideoStabilizationModeRawValue {
+                    Divider()
+                    Text("Preferred · \(stabilizationModeTitle(preferred))")
+                }
+                if let applied = capability.activeVideoStabilizationModeRawValue {
+                    Divider()
+                    Text("Applied · \(stabilizationModeTitle(applied))")
+                } else {
+                    Divider()
+                    Text("Applied · Pending")
+                }
             } label: {
-                Image(systemName: settings.shakeStabilizationStrength.isEnabled
-                    ? "hand.raised.fill" : "hand.raised")
-                    .foregroundStyle(shakeStabilizationColor)
+                Image(systemName: settings.effectiveVideoStabilizationChoice == .off
+                    ? "hand.raised" : "hand.raised.fill")
+                    .foregroundStyle(settings.effectiveVideoStabilizationChoice == .off ? .white : .yellow)
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
-            .accessibilityLabel("Shake Stabilization")
-            .accessibilityValue(settings.shakeStabilizationStrength.displayName)
+            .accessibilityLabel("Video Stabilization")
+            .accessibilityValue(stabilizationChoiceTitle(settings.effectiveVideoStabilizationChoice))
             .accessibilityIdentifier("shotguide.camera.shakeStabilization")
             .disabled(!shakeSupported || isRecording)
             .opacity(shakeSupported ? 1 : 0.3)
@@ -1315,7 +1371,13 @@ struct CameraControlsView: View {
                 ForEach(lensStripPresets) { preset in
                     Button {
                         var updated = settings
-                        if mode == .video || mode.isPhotoMode,
+                        if mode == .photo,
+                           let lens = availableLenses.filter({
+                               !$0.isVirtualDevice && $0.position == settings.position
+                                   && $0.minimumZoomFactor <= preset.factor + 0.01
+                           }).max(by: { $0.minimumZoomFactor < $1.minimumZoomFactor }) {
+                            updated.lensID = lens.id
+                        } else if mode == .video || mode.isPhotoMode,
                            let lens = availableLenses.first(where: {
                                !$0.isVirtualDevice && $0.position == settings.position
                                    && ($0.minimumZoomFactor * 10).rounded() / 10 == preset.factor
@@ -3075,9 +3137,13 @@ struct CameraControlsView: View {
     }
 
     private var photoResolutionTitle: String {
-        mode == .multiPhoto
-            ? "Per Sensor"
-            : Self.resolutionOnly(settings.photoResolution.displayLabel(portrait: outputIsPortrait))
+        if mode == .multiPhoto { return "Per Sensor" }
+        if mode == .photo || mode == .portrait {
+            guard let size = photoCaptureCropSize else { return "Pending" }
+            return "\(Int(size.width)) × \(Int(size.height))"
+        }
+        if mode.isPhotoMode { return "Pending" }
+        return Self.resolutionOnly(settings.photoResolution.displayLabel(portrait: outputIsPortrait))
     }
 
     /// Drops the " · A:B" aspect suffix that displayLabel appends, so the
@@ -3094,20 +3160,16 @@ struct CameraControlsView: View {
     }
 
     private var currentVideoResolutionTitle: String {
-        if mode == .video, settings.videoCaptureFraming == .landscape {
-            let resolution = capability.activeVideoResolution ?? settings.videoResolution
-            let width = settings.horizonLockMode.isEnabled && processedPreviewRaster.width > 0
-                ? processedPreviewRaster.width : CGFloat(resolution.width)
-            let height = settings.horizonLockMode.isEnabled && processedPreviewRaster.height > 0
-                ? processedPreviewRaster.height : CGFloat(resolution.height)
-            let source = CGSize(width: outputIsPortrait ? min(width, height) : max(width, height),
-                                height: outputIsPortrait ? max(width, height) : min(width, height))
-            let cropped = VideoFramingGeometry.croppedSize(source: source, ratio: VideoFramingGeometry.landscapeRatio(settings.aspectRatio))
-            return "\(Int(cropped.width)) × \(Int(cropped.height))"
+        if mode == .spatialVideo { return "Pending" }
+        let isFramedSingleVideo = ([.video, .cinematic, .slowMotion, .timeLapse].contains(mode))
+            && (settings.horizonLockMode.isEnabled
+                || settings.aspectRatio == .fourByThree
+                || settings.aspectRatio == .oneByOne
+                || (mode == .video && settings.videoCaptureFraming == .landscape))
+        if isFramedSingleVideo {
+            guard let size = videoCaptureCropSize else { return "—" }
+            return "\(Int(size.width)) × \(Int(size.height))"
         }
-        // Horizon Lock records at the source (full) resolution, so the top-bar
-        // readout shows that actual saved resolution rather than a crop-reduced
-        // estimate — the earlier "… · Crop" value disagreed with the saved file.
         let requested = videoResolutionLabel(settings.videoResolution)
         guard !mode.usesMultiCamSession,
               let applied = capability.activeVideoResolution,

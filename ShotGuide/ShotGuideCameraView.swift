@@ -86,6 +86,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var dualAspectMenuLayout: DualAspectPreviewLayout?
     @State private var dualMenuFrames: [MultiCamPreviewPane: CGRect] = [:]
     @State private var multiPhotoRoleOrder = MultiPhotoProductionResultPolicy.allowedRoles
+    @State private var showingMultiPhotoCustomMenu = false
     @State private var presentedSensorMenuID: String?
     @State private var sensorMenuPages: [String: SensorPreviewMenuPage] = [:]
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
@@ -206,6 +207,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .onChange(of: showingResourceStatus) { _, isPresented in
                 recordCameraPresentation("resource_status", isPresented: isPresented)
             }
+            .onChange(of: camera.settings.mode) { _, _ in
+                previewCustomization.reload()
+                restoreMultiPhotoRoleOrder()
+            }
+            .onChange(of: multiPhotoRoleOrder) { _, roles in
+                guard CameraCaptureController.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
+                UserDefaults.standard.set(roles.map(\.rawValue), forKey: "camera.multiPhoto.roleOrder")
+            }
             .onChange(of: camera.lastError) { _, error in
                 guard let error else { return }
                 recordCameraScreenEvent("camera_ui_error_presented", fields: [
@@ -298,6 +307,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     : 0,
                 bottomControlsHeight: activeBottomControlsHeight
             )
+            let multiPhotoPreviewTop = max(0, cameraLayout.previewTop - safeTop)
+            let multiPhotoPreviewBottom = min(proxy.size.height,
+                cameraLayout.bottomControlsTop + CameraUIControlMetrics.bottomControlsVerticalOffset + 14)
             let sensorMenuMaximumY = min(
                 proxy.size.height,
                 cameraLayout.bottomControlsTop
@@ -353,6 +365,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     if camera.activeCaptureGraph == .multiPhoto {
                         MultiPhotoPreview(
                             service: camera.multiPhotoCaptureService,
+                            levelMonitor: camera.levelMonitor,
+                            horizonLockEnabled: camera.settings.horizonLockMode.isEnabled,
                             roles: camera.multiPhotoRoles,
                             roleOrder: $multiPhotoRoleOrder,
                             layout: camera.multiPhotoPreviewLayout,
@@ -360,6 +374,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             compositionPreviewImage: camera.multiPhotoCompositionPreviewImage,
                             compositionPreviewState: camera.multiPhotoCompositionPreviewState,
                             compositionFOV: camera.multiPhotoCompositionFOV,
+                            zoomLabels: Dictionary(uniqueKeysWithValues: camera.multiPhotoRoles.map { role in
+                                (role, camera.capability.lenses.first {
+                                    !$0.isVirtualDevice && multiPhotoRole(for: $0) == role
+                                }?.title ?? "—")
+                            }),
                             photoResolutionLabels: Dictionary(uniqueKeysWithValues: camera.multiPhotoRoles.map { role in
                                 (role, camera.multiPhotoResolution(for: role).displayLabel(
                                     portrait: Int(camera.previewRotationAngle(for: role).rounded()) % 180 != 0
@@ -368,6 +387,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             photoResolutions: Dictionary(uniqueKeysWithValues: camera.multiPhotoRoles.map {
                                 ($0, camera.multiPhotoResolution(for: $0))
                             }),
+                            appliedCaptureResolutions: camera.multiPhotoAppliedResolutions,
+                            allowsRenderedDownsize: camera.settings.photoCodec != .raw,
                             previewPlan: camera.multiPhotoPreviewPlan,
                             selectedRoles: camera.selectedMultiPhotoRoles,
                             focusStates: camera.multiPhotoFocusStates,
@@ -385,10 +406,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 ($0, AnyView(sensorMenu(for: $0)))
                             })
                         )
-                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .frame(
+                            width: safeWidth,
+                            height: max(1, multiPhotoPreviewBottom - multiPhotoPreviewTop)
+                        )
+                        .clipped()
                         .position(
-                            x: proxy.size.width / 2,
-                            y: proxy.size.height / 2
+                            x: safeLeading + safeWidth / 2,
+                            y: (multiPhotoPreviewTop + multiPhotoPreviewBottom) / 2
                         )
                     } else if camera.activeCaptureGraph == .dualAspect {
                         DualAspectPreview(
@@ -427,6 +452,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             graphGeneration: camera.dualPreviewGeneration,
                             rotationAngle: camera.videoRotationAngle,
                             usesHorizonLevelRotation: camera.orientationLock == .automatic,
+                            horizonLockMode: camera.settings.horizonLockMode,
                             processingMode: camera.settings.multiCamProcessingMode,
                             previewService: camera.dualPreviewService,
                             configuration: camera.dualPreviewConfiguration.applyingGridPreset(camera.settings.gridPreset),
@@ -435,8 +461,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             overlayPhoto: editingOverlayGridSlot == nil ? activeOverlayPhoto : nil,
                             frontSensorDriver: camera.dualFrontSensorDriver,
                             backSensorDriver: camera.dualBackSensorDriver,
-                            frontOutputSize: camera.dualPaneOutputSize(for: .front),
-                            backOutputSize: camera.dualPaneOutputSize(for: .back),
+                            frontOutputSize: camera.settings.horizonLockMode.isEnabled
+                                && camera.appliedDualVideoConfiguration == nil
+                                ? nil : camera.dualPaneOutputSize(for: .front),
+                            backOutputSize: camera.settings.horizonLockMode.isEnabled
+                                && camera.appliedDualVideoConfiguration == nil
+                                ? nil : camera.dualPaneOutputSize(for: .back),
                             frontOutputRotation: camera.dualPaneRotation(for: .front).videoRotationAngle.map {
                                 CGFloat($0)
                             },
@@ -456,6 +486,50 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 }
                             }
                         )
+                        .overlay {
+                            if camera.settings.horizonLockMode.isEnabled {
+                                GeometryReader { _ in
+                                    ForEach([MultiCamPreviewPane.front, .back], id: \.self) { pane in
+                                        if let paneBounds = dualMenuFrames[pane], !paneBounds.isEmpty,
+                                           let cropBox = multiCamHorizonCropBox(
+                                                for: pane,
+                                                paneBounds: multiCamHorizonPreviewFrame(paneBounds, pane: pane)
+                                           ) {
+                                            Path { path in
+                                                path.addRect(paneBounds)
+                                                path.addRect(cropBox)
+                                            }
+                                            .fill(.black.opacity(0.6), style: FillStyle(eoFill: true))
+                                            .allowsHitTesting(false)
+                                            Rectangle()
+                                                .strokeBorder(.yellow, lineWidth: 1)
+                                                .frame(width: cropBox.width, height: cropBox.height)
+                                                .position(x: cropBox.midX, y: cropBox.midY)
+                                                .allowsHitTesting(false)
+                                                .accessibilityIdentifier("shotguide.multicam.crop.\(pane.rawValue)")
+                                                .accessibilityLabel("Saved Horizon Lock crop")
+                                                .accessibilityValue(cropBox.size == .zero ? "Pending" : "Centered crop")
+                                        } else if camera.settings.horizonLockMode.isEnabled,
+                                                  let paneBounds = dualMenuFrames[pane], !paneBounds.isEmpty {
+                                            Rectangle()
+                                                .strokeBorder(.yellow, lineWidth: 1)
+                                                .frame(width: paneBounds.width, height: paneBounds.height)
+                                                .position(x: paneBounds.midX, y: paneBounds.midY)
+                                                .allowsHitTesting(false)
+                                            Text("Output crop geometry · Pending applied format")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 5)
+                                                .background(.black.opacity(0.72), in: Capsule())
+                                                .position(x: paneBounds.midX, y: paneBounds.midY)
+                                                .allowsHitTesting(false)
+                                        }
+                                    }
+                                }
+                                .allowsHitTesting(false)
+                            }
+                        }
                     } else if camera.activeCaptureGraph == .single {
                         singleCameraPreview()
                     } else {
@@ -473,7 +547,13 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     ) { event in
                         await cameraCaptureEvent(event)
                     }
-                    .contentShape(Rectangle())
+                    .contentShape(Path(CGRect(
+                        x: camera.activeCaptureGraph == .multiPhoto ? safeLeading : 0,
+                        y: camera.activeCaptureGraph == .multiPhoto ? multiPhotoPreviewTop : 0,
+                        width: camera.activeCaptureGraph == .multiPhoto ? safeWidth : proxy.size.width,
+                        height: camera.activeCaptureGraph == .multiPhoto
+                            ? max(1, multiPhotoPreviewBottom - multiPhotoPreviewTop) : proxy.size.height
+                    )))
                     .frame(
                         width: camera.settings.mode == .creator
                             ? creatorCameraFrame.width : proxy.size.width,
@@ -487,8 +567,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         y: camera.settings.mode == .creator
                             ? creatorCameraFrame.midY : proxy.size.height / 2
                     )
+                    .zIndex(camera.activeCaptureGraph == .multiPhoto ? 1 : 0)
 
 
+                // Keep the camera controls' full-canvas gesture surface below
+                // multi-photo interactions, restricted to the visible preview.
                 if camera.settings.frontScreenLightEnabled
                     && (camera.settings.position == .front || camera.settings.mode.usesMultiCamSession) {
                     Rectangle()
@@ -913,6 +996,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         Text("multi-photo capture readback")
                             .accessibilityIdentifier("shotguide.multi-photo.captureReadback")
                             .accessibilityValue(camera.multiPhotoCaptureReadbackValue)
+                        Text("multi-photo Horizon angle readback")
+                            .accessibilityIdentifier("shotguide.multi-photo.horizonAngleReadback")
+                            .accessibilityValue(camera.multiPhotoHorizonAngleReadbackValue)
                     }
                     .font(.system(size: 1))
                     .foregroundStyle(.clear)
@@ -923,7 +1009,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestCaptureReliability") {
                     Text("capture reliability readback")
                         .accessibilityIdentifier("shotguide.capture.reliabilityReadback")
-                        .accessibilityValue(camera.captureReliabilityReadbackValue)
+                        .accessibilityValue(camera.captureReliabilityAccessibilityValue)
                         .font(.system(size: 1))
                         .foregroundStyle(.clear)
                         .frame(width: 1, height: 1)
@@ -1027,6 +1113,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         GeometryReader { proxy in
             let viewport = singlePreviewViewport(in: proxy.size)
             let routeDecision = singleCameraPreviewRouteDecision
+            let previewBounds = CGRect(origin: .zero, size: viewport.size)
+            let captureBox = videoCaptureBox(in: previewBounds) ?? photoCaptureBox(in: previewBounds)
+            let preservesSourceBounds = showsVideoCaptureCropBox
+                || ((camera.settings.mode == .photo || camera.settings.mode == .portrait)
+                    && photoCaptureSourceRaster != nil)
             let displayRotation = singlePreviewDisplayRotation
             let isQuarterTurn = Int(abs(displayRotation.rounded())) % 180 == 90
             let sourceSize = isQuarterTurn
@@ -1042,13 +1133,13 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         intensity: camera.previewLUTIntensity,
                         usesVideoColorProfile: !camera.settings.mode.isPhotoMode,
                         rotationAngle: singleSensorPreviewRotation,
-                        usesHorizonLevelRotation: camera.settings.mode != .video
+                        usesHorizonLevelRotation: camera.settings.mode != .video && camera.settings.mode != .cinematic
                             && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
                             .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
                         mirrored: false,
                         backgroundOnly: false,
                         regionalLUT: camera.activeRegionalLUT,
-                        fillsBounds: true,
+                        fillsBounds: !preservesSourceBounds,
                         coordinateConverter: camera.previewCoordinateConverter,
                         onRendererFailure: camera.reportLUTPreviewFailure
                     )
@@ -1057,9 +1148,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         session: camera.previewSession,
                         sensorDriver: camera.sensorDriver,
                         connectionGeneration: camera.singlePreviewGeneration,
+                        fillsBounds: !preservesSourceBounds,
                         mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                         rotationAngle: singleSensorPreviewRotation,
-                        usesHorizonLevelRotation: camera.settings.mode != .video && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
+                        usesHorizonLevelRotation: camera.settings.mode != .video && camera.settings.mode != .cinematic && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
                             .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
                         coordinateConverter: camera.previewCoordinateConverter
                     )
@@ -1068,18 +1160,24 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             // PHZLOCK91E preview: in a photo mode with Horizon Lock on, level
             // the LIVE preview by the same shutter-time roll convention used for
             // the saved still, so what you see matches what you get. Applied as
-            // a view transform (rotate about centre + crop-scale to hide the
-            // exposed corners) BEFORE .clipped(), so it works on either preview
+            // a view transform (rotate about centre at the native fit)
+            // BEFORE .clipped(), so it works on either preview
             // path (hardware layer or MTKView) without rerouting. Video keeps
             // its per-frame pipeline and is excluded here.
             .modifier(
                 PhotoHorizonPreviewLevel(
                     monitor: camera.levelMonitor,
                     active: camera.settings.mode.isPhotoMode
-                        && camera.settings.horizonLockMode.isEnabled,
-                    viewport: viewport
+                        && camera.settings.horizonLockMode.isEnabled
+                        && camera.settings.photoCodec != .raw
+                        && !camera.settings.livePhotoEnabled
                 )
             )
+            // The save path rotates the source first, then crops an aligned
+            // rectangle. Keep that rectangle out of the leveling transform.
+            .overlay {
+                photoHorizonCropOverlay(in: CGRect(origin: .zero, size: sourceSize))
+            }
             .frame(width: sourceSize.width, height: sourceSize.height)
             .rotationEffect(.degrees(displayRotation))
             .frame(width: viewport.width, height: viewport.height)
@@ -1097,6 +1195,65 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .contentShape(Rectangle())
             .overlay {
                 ZStack {
+                    if let captureBox {
+                        Path { path in
+                            path.addRect(CGRect(origin: .zero, size: viewport.size))
+                            path.addRect(captureBox)
+                        }
+                        .fill(.black.opacity(0.6), style: FillStyle(eoFill: true))
+                        .allowsHitTesting(false)
+                        Rectangle()
+                            .strokeBorder(.yellow, lineWidth: 1)
+                            .frame(width: captureBox.width, height: captureBox.height)
+                            .position(x: captureBox.midX, y: captureBox.midY)
+                            .allowsHitTesting(false)
+                            .accessibilityIdentifier("shotguide.camera.capture.crop")
+                            .accessibilityLabel("Saved capture area")
+                            .accessibilityValue((videoCaptureCropSize ?? uprightPhotoCaptureOutputSize).map { "\(Int($0.width)) × \(Int($0.height))" } ?? "")
+                    }
+                    if camera.settings.mode == .portrait {
+                        if let size = uprightPhotoCaptureOutputSize {
+                            let portraitOutputTitle = camera.settings.horizonLockMode.isEnabled
+                                && camera.settings.photoCodec != .raw
+                                && !camera.settings.livePhotoEnabled
+                                ? "Leveled output · \(Int(size.width)) × \(Int(size.height))"
+                                : "Native output · \(Int(size.width)) × \(Int(size.height)) · crop loss unknown"
+                            Rectangle()
+                                .strokeBorder(.yellow, lineWidth: 1)
+                                .allowsHitTesting(false)
+                                .accessibilityLabel("Native portrait output boundary")
+                                .accessibilityValue("\(Int(size.width)) × \(Int(size.height))")
+                            Text(portraitOutputTitle)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(.black.opacity(0.72), in: Capsule())
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                                .allowsHitTesting(false)
+                                .accessibilityIdentifier("shotguide.camera.crop.nativePortrait")
+                        } else {
+                            nativeCropPendingLabel
+                        }
+                    } else if camera.settings.mode == .photo,
+                              camera.settings.photoCodec == .raw || camera.settings.livePhotoEnabled {
+                        Rectangle()
+                            .strokeBorder(.yellow, lineWidth: 1)
+                            .allowsHitTesting(false)
+                        Text(camera.settings.photoCodec == .raw
+                            ? "Original RAW · \(Int(camera.capability.activePhotoResolution?.width ?? 0)) × \(Int(camera.capability.activePhotoResolution?.height ?? 0)) · crop unknown"
+                            : "Live Photo · native output boundary · crop unknown")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(.black.opacity(0.72), in: Capsule())
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                            .allowsHitTesting(false)
+                            .accessibilityIdentifier("shotguide.camera.crop.original")
+                    } else if nativeCaptureCropBoundaryPending {
+                        nativeCropPendingLabel
+                    }
                     Color.clear
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .allowsHitTesting(false)
@@ -1113,6 +1270,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { location in
+                    guard captureBox?.contains(location) != false else { return }
                     let sourcePoint = singlePreviewSourcePoint(
                         from: location,
                         viewport: viewport,
@@ -1159,7 +1317,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             return UIDevice.current.userInterfaceIdiom == .phone && camera.orientationLock == .automatic
                 ? 0 : cameraContentRotationDegrees
         }
-        guard camera.settings.mode == .video,
+        guard (camera.settings.mode == .video || camera.settings.mode == .cinematic),
               camera.settings.horizonLockMode.isEnabled,
               singleCameraPreviewRouteDecision.route == .processedFrames else {
             return 0
@@ -1295,6 +1453,52 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         return AVMakeRect(aspectRatio: CGSize(width: portrait ? min(ratio, 1 / ratio) : max(ratio, 1 / ratio), height: 1), insideRect: frame)
     }
 
+    private func multiVideoOutputPixelSize(for pane: MultiCamPreviewPane) -> CGSize? {
+        guard camera.appliedDualVideoConfiguration != nil else { return nil }
+        let source = camera.dualPaneOutputSize(for: pane)
+        guard source.width > 0, source.height > 0 else { return nil }
+        let output: CGSize
+        if camera.settings.horizonLockMode.isEnabled {
+            let dimensions = HorizonLockGeometry.outputDimensions(
+                width: Int(source.width),
+                height: Int(source.height),
+                maximumCorrectionDegrees: camera.settings.horizonLockMode.fixedCropMaximumDegrees
+            )
+            output = CGSize(width: dimensions.width, height: dimensions.height)
+        } else {
+            output = source
+        }
+        let angle = camera.dualPaneRotationAngle(for: pane)
+        return Int(angle.rounded()) % 180 == 90
+            ? CGSize(width: output.height, height: output.width) : output
+    }
+
+    private func multiCamHorizonCropBox(
+        for pane: MultiCamPreviewPane,
+        paneBounds: CGRect
+    ) -> CGRect? {
+        guard camera.appliedDualVideoConfiguration != nil else { return nil }
+        let source = camera.dualPaneOutputSize(for: pane)
+        guard source.width > 0, source.height > 0,
+              paneBounds.width > 0, paneBounds.height > 0 else { return nil }
+        let crop = HorizonLockGeometry.outputCropRect(
+            width: Int(source.width),
+            height: Int(source.height),
+            maximumCorrectionDegrees: camera.settings.horizonLockMode.fixedCropMaximumDegrees
+        )
+        let quarterTurn = Int(camera.dualPaneRotationAngle(for: pane).rounded()) % 180 == 90
+        return VideoFramingGeometry.previewCropRect(
+            source: source, crop: crop, preview: paneBounds, quarterTurn: quarterTurn
+        )
+    }
+
+    private func multiCamHorizonPreviewFrame(_ paneBounds: CGRect, pane: MultiCamPreviewPane) -> CGRect {
+        // The processed raster is placed at source scale, so both the content
+        // and its crop mask use the full source's aspect-fit canvas even when
+        // the ordinary preview route uses aspect-fill or PiP circle zoom.
+        dualMenuFrame(paneBounds, pane: pane)
+    }
+
     private var singleSensorPreviewRotation: CGFloat {
         camera.previewRotationAngle(for: singleSensorRole)
     }
@@ -1341,7 +1545,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             notices.append("Horizon Lock active · Hardware shake stabilization off")
         }
         if camera.settings.videoCaptureFraming == .landscape {
-            notices.append("가로 구도 · 확대 없음 · 센서 회전보다 우선")
+            notices.append("Landscape crop · No upscale · Overrides sensor rotation")
+        }
+        if let size = videoCaptureCropSize {
+            notices.append("Saved: \(Int(size.width)) × \(Int(size.height))")
         }
         return notices.isEmpty ? nil : notices.joined(separator: "\n")
     }
@@ -1376,6 +1583,72 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 : camera.settings.frameRate)
         let photoResolution = multiPhoto ? camera.multiPhotoResolution(for: role) : camera.settings.photoResolution
         let photoResolutions = multiPhoto ? camera.supportedMultiPhotoResolutions(for: role) : camera.capability.supportedPhotoResolutions
+        let captureGeometryStatus: String? = {
+            if multiPhoto {
+                if let size = camera.multiPhotoAppliedResolutions[role], size.width > 0, size.height > 0 {
+                    let requestedSize = camera.settings.photoCodec == .raw
+                        ? nil : CGSize(width: photoResolution.width, height: photoResolution.height)
+                    let resized = PhotoRasterGeometry.resizedSize(source: size, requested: requestedSize)
+                    if camera.settings.horizonLockMode.isEnabled, camera.settings.photoCodec != .raw {
+                        guard let roll = camera.levelMonitor.gravityRollRadians, roll.isFinite else {
+                            return "Output size · Pending shutter roll\nCrop boundary · Centered Horizon crop"
+                        }
+                        let output = abs(roll) > 0.5 * .pi / 180
+                            ? HorizonLeveling.outputDimensions(
+                                width: Int(resized.width), height: Int(resized.height), rollRadians: roll
+                            ) : resized
+                        return "Estimated leveled output · \(Int(output.width)) × \(Int(output.height))"
+                    }
+                    return "Estimated output · \(Int(resized.width)) × \(Int(resized.height))\nCrop boundary · Pending native output geometry"
+                }
+                return "Applied capture size · Pending\nRequested · \(photoResolution.displayLabel(portrait: portrait))"
+            }
+            if camera.settings.mode == .photo {
+                if let size = uprightPhotoCaptureOutputSize {
+                    if camera.settings.photoCodec == .raw {
+                        return "Original RAW · \(Int(size.width)) × \(Int(size.height))\nCrop boundary · Unknown"
+                    }
+                    if camera.settings.livePhotoEnabled {
+                        return "Live Photo native output · \(Int(size.width)) × \(Int(size.height))\nCrop boundary · Unknown"
+                    }
+                    return "Prepared output · \(Int(size.width)) × \(Int(size.height))"
+                }
+                return "Current output · Pending photo dimensions"
+            }
+            if camera.settings.mode == .pano || camera.settings.mode == .spatialPhoto {
+                return "Output dimensions · Pending native capture geometry"
+            }
+            if let multiPane {
+                let label = multiPane == .front ? "Front" : "Back"
+                guard let size = multiVideoOutputPixelSize(for: multiPane) else {
+                    return "\(label) output · Pending applied format"
+                }
+                return camera.settings.horizonLockMode.isEnabled
+                    ? "\(label) corrected output · \(Int(size.width)) × \(Int(size.height))"
+                    : "\(label) applied output · \(Int(size.width)) × \(Int(size.height))"
+            }
+            if camera.settings.mode == .spatialVideo {
+                return "Spatial video output · Pending native crop boundary"
+            }
+            if camera.settings.mode == .portrait {
+                if let size = uprightPhotoCaptureOutputSize {
+                    if camera.settings.horizonLockMode.isEnabled,
+                       camera.settings.photoCodec != .raw,
+                       !camera.settings.livePhotoEnabled {
+                        return "Portrait leveled output · \(Int(size.width)) × \(Int(size.height))"
+                    }
+                    return "Portrait native output · \(Int(size.width)) × \(Int(size.height))\nCrop loss · Unknown"
+                }
+                return "Portrait output · Pending native capture dimensions"
+            }
+            return nil
+        }()
+        let combinedAppliedStatus = [
+            pane.flatMap { camera.dualAspectAppliedStatus(for: $0) },
+            multiPane.flatMap { camera.dualAppliedStatus(for: $0) },
+            videoSensorAppliedStatus,
+            captureGeometryStatus
+        ].compactMap { $0 }.joined(separator: "\n")
         let resolutionGroups = Dictionary(grouping: options) { option in
             "\(max(option.resolution.width, option.resolution.height))x\(min(option.resolution.width, option.resolution.height))"
         }
@@ -1411,9 +1684,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             selectedFrameRateID: String(frameRate),
             rotationOptions: CameraSensorRotation.allCases.map { .init(id: $0.rawValue, title: $0.title) },
             selectedRotationID: (multiPane.map { camera.dualPaneRotation(for: $0) } ?? pane.map { camera.dualAspectPaneRotation(for: $0) } ?? camera.sensorRotation(for: role)).rawValue,
-            appliedStatus: pane.flatMap { camera.dualAspectAppliedStatus(for: $0) }
-                ?? multiPane.flatMap { camera.dualAppliedStatus(for: $0) }
-                ?? videoSensorAppliedStatus,
+            appliedStatus: combinedAppliedStatus.isEmpty ? nil : combinedAppliedStatus,
             showsFrameRate: !photo,
             showsRotation: showsRotationMenu,
             onSensorSelected: { id in
@@ -1761,7 +2032,19 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
     }
 
+    private func restoreMultiPhotoRoleOrder() {
+        let allowed = MultiPhotoProductionResultPolicy.allowedRoles
+        let saved = UserDefaults.standard.stringArray(forKey: "camera.multiPhoto.roleOrder")?
+            .compactMap(MultiCameraRole.init(rawValue:)) ?? []
+        var restored: [MultiCameraRole] = []
+        for role in saved + allowed where allowed.contains(role) && !restored.contains(role) { restored.append(role) }
+        multiPhotoRoleOrder = restored
+    }
+
     private func handleCameraAppear() {
+        previewCustomization.reload()
+        restoreMultiPhotoRoleOrder()
+
         uiScreenInstanceID = UUID()
         recordCameraScreenEvent("camera_ui_screen_appeared")
         reconcileOverlayGridSelection()
@@ -1842,7 +2125,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onMultiPhotoCompositionFOVChanged: camera.setMultiPhotoCompositionFOV,
             orientationLock: camera.orientationLock,
             onOrientationLockChanged: camera.setOrientationLock,
-            processedPreviewRaster: camera.processedPreviewRaster
+            videoCaptureCropSize: videoCaptureCropSize,
+            photoCaptureCropSize: uprightPhotoCaptureOutputSize,
+            multiVideoCapturePixelSizes: [
+                .front: multiVideoOutputPixelSize(for: .front) ?? .zero,
+                .back: multiVideoOutputPixelSize(for: .back) ?? .zero
+            ]
         )
         .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1987,12 +2275,206 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         return overlayGridLibrary.document(for: slot)
     }
 
+    private var photoCaptureSourceRaster: CGSize? {
+        guard camera.settings.mode == .photo || camera.settings.mode == .portrait,
+              let resolution = camera.capability.activePhotoResolution else { return nil }
+        return CGSize(width: resolution.width, height: resolution.height)
+    }
+
+    /// Matches the shutter-time leveling first, then the rendered-photo
+    /// aspect crop. RAW keeps its native mosaic and skips both transforms.
+    private var photoCaptureCropSize: CGSize? {
+        guard var raster = photoCaptureSourceRaster else { return nil }
+        guard camera.settings.photoCodec != .raw,
+              !camera.settings.livePhotoEnabled else { return raster }
+        if camera.settings.horizonLockMode.isEnabled,
+           let roll = camera.levelMonitor.gravityRollRadians, roll.isFinite,
+           abs(roll) > 0.5 * .pi / 180 {
+            raster = HorizonLeveling.outputDimensions(
+                width: Int(raster.width), height: Int(raster.height), rollRadians: roll
+            )
+        }
+        guard camera.settings.mode == .photo,
+              camera.settings.aspectRatio != .fourByThree else { return raster }
+        let ratio: CGFloat = switch camera.settings.aspectRatio {
+        case .fourByThree: 4.0 / 3.0
+        case .sixteenByNine: 16.0 / 9.0
+        case .oneByOne: 1
+        case .nineBySixteen: 9.0 / 16.0
+        }
+        let orientedRatio = raster.width >= raster.height ? ratio : 1 / ratio
+        return VideoFramingGeometry.photoAspectCropRect(source: raster, ratio: orientedRatio).size
+    }
+
+    /// `photoCaptureCropSize` stays in the encoded source-raster coordinate
+    /// system because that is the geometry used by the save path and crop
+    /// overlay. Still-photo files retain the capture connection's EXIF
+    /// orientation, including after HorizonLeveling, so user-facing output
+    /// dimensions must use the resolved capture rotation to report upright
+    /// pixels. Never infer this from the preview/interface orientation.
+    private var uprightPhotoCaptureOutputSize: CGSize? {
+        guard let size = photoCaptureCropSize,
+              let resolution = camera.sensorDriver.previewOrientationTargetSnapshot,
+              resolution.sensor.source != .unavailable,
+              resolution.captureRotationDegrees.isFinite else { return nil }
+
+        let normalized = (resolution.captureRotationDegrees.truncatingRemainder(dividingBy: 360) + 360)
+            .truncatingRemainder(dividingBy: 360)
+        let quarterTurn = [90.0, 270.0].contains { abs(normalized - $0) < 0.5 }
+        let noTurn = abs(normalized) < 0.5 || abs(normalized - 180) < 0.5
+        guard quarterTurn || noTurn else { return nil }
+        return quarterTurn ? CGSize(width: size.height, height: size.width) : size
+    }
+
+    private func photoCaptureBox(in preview: CGRect) -> CGRect? {
+        guard camera.settings.mode == .photo,
+              camera.settings.photoCodec != .raw,
+              !camera.settings.livePhotoEnabled,
+              let raster = photoCaptureSourceRaster else { return nil }
+        if camera.settings.aspectRatio == .fourByThree {
+            // Horizon's exact crop outline is drawn in source-raster space by
+            // photoHorizonCropOverlay; do not cover it with a full-frame box.
+            guard !camera.settings.horizonLockMode.isEnabled else { return nil }
+            return preview
+        }
+        guard showsPhotoCaptureCropBox else { return nil }
+        var leveledRaster = raster
+        if camera.settings.horizonLockMode.isEnabled,
+           let roll = camera.levelMonitor.gravityRollRadians, roll.isFinite,
+           abs(roll) > 0.5 * .pi / 180 {
+            leveledRaster = HorizonLeveling.outputDimensions(
+                width: Int(raster.width), height: Int(raster.height), rollRadians: roll
+            )
+        }
+        let ratio: CGFloat = switch camera.settings.aspectRatio {
+        case .fourByThree: 4.0 / 3.0
+        case .sixteenByNine: 16.0 / 9.0
+        case .oneByOne: 1
+        case .nineBySixteen: 9.0 / 16.0
+        }
+        let orientedRatio = leveledRaster.width >= leveledRaster.height ? ratio : 1 / ratio
+        let crop = VideoFramingGeometry.photoAspectCropRect(source: leveledRaster, ratio: orientedRatio)
+        let quarterTurn = Int(abs(singlePreviewDisplayRotation.rounded())) % 180 == 90
+        return VideoFramingGeometry.previewCropRect(
+            source: leveledRaster, crop: crop, preview: preview, quarterTurn: quarterTurn
+        )
+    }
+
+    private var showsPhotoCaptureCropBox: Bool {
+        (camera.settings.mode == .photo || camera.settings.mode == .portrait)
+            && camera.settings.photoCodec != .raw
+            && ((camera.settings.mode == .photo && camera.settings.aspectRatio != .fourByThree)
+                || camera.settings.horizonLockMode.isEnabled)
+    }
+
+    private var nativeCropPendingLabel: some View {
+        Text("Output crop boundary · Pending native capture geometry")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(.black.opacity(0.72), in: Capsule())
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("shotguide.camera.crop.pending")
+    }
+
+    private var nativeCaptureCropBoundaryPending: Bool {
+        [.pano, .spatialPhoto, .spatialVideo].contains(camera.settings.mode)
+    }
+
+    @ViewBuilder
+    private func photoHorizonCropOverlay(in preview: CGRect) -> some View {
+        if camera.settings.mode == .photo || camera.settings.mode == .portrait,
+           camera.settings.photoCodec != .raw,
+           !camera.settings.livePhotoEnabled,
+           camera.settings.horizonLockMode.isEnabled,
+           let source = photoCaptureSourceRaster {
+            PhotoHorizonCropOverlay(
+                monitor: camera.levelMonitor,
+                source: source,
+                preview: preview,
+                quarterTurn: Int(singleSensorPreviewRotation.rounded()) % 180 != 0,
+                accessibilityID: "shotguide.camera.horizon.crop"
+            )
+        }
+    }
+
+    private var showsVideoCaptureCropBox: Bool {
+        guard [.video, .cinematic, .slowMotion, .timeLapse].contains(camera.settings.mode) else { return false }
+        let forceLandscape = camera.settings.mode == .video
+            && camera.settings.videoCaptureFraming == .landscape
+        return forceLandscape
+            || camera.settings.aspectRatio == .fourByThree
+            || camera.settings.aspectRatio == .oneByOne
+    }
+
+    private var videoCaptureIsPortrait: Bool {
+        !(camera.horizonLockActivationOrientation ?? camera.cameraOrientationState.interfaceOrientation).isLandscape
+    }
+
+    // Horizon preview and the writer receive the very same reduced raster.
+    // Native previews may be small proxies, so use the applied capture format
+    // for that route rather than mistaking the proxy for the saved resolution.
+    private var videoCaptureSourceSize: CGSize? {
+        guard [.video, .cinematic, .slowMotion, .timeLapse].contains(camera.settings.mode) else { return nil }
+        let raster: CGSize
+        if camera.settings.horizonLockMode.isEnabled {
+            raster = camera.processedPreviewRaster
+        } else if let applied = camera.capability.activeVideoResolution {
+            raster = CGSize(width: applied.width, height: applied.height)
+        } else {
+            return nil
+        }
+        guard raster.width > 0, raster.height > 0 else { return nil }
+        return CGSize(width: videoCaptureIsPortrait ? min(raster.width, raster.height) : max(raster.width, raster.height),
+                      height: videoCaptureIsPortrait ? max(raster.width, raster.height) : min(raster.width, raster.height))
+    }
+
+    private var videoCaptureCropRatio: CGFloat {
+        let forceLandscape = camera.settings.mode == .video
+            && camera.settings.videoCaptureFraming == .landscape
+        let ratio = VideoFramingGeometry.landscapeRatio(camera.settings.aspectRatio)
+        return videoCaptureIsPortrait && !forceLandscape
+            ? 1 / ratio : ratio
+    }
+
+    private var videoCaptureCropSize: CGSize? {
+        guard showsVideoCaptureCropBox || ([.video, .cinematic, .slowMotion, .timeLapse].contains(camera.settings.mode)
+                                          && camera.settings.horizonLockMode.isEnabled),
+              let source = videoCaptureSourceSize else { return nil }
+        if !showsVideoCaptureCropBox,
+           camera.settings.aspectRatio == .sixteenByNine || camera.settings.aspectRatio == .nineBySixteen {
+            return source // The automatic 16:9 exporter preserves the native raster.
+        }
+        return VideoFramingGeometry.cropRect(source: source, ratio: videoCaptureCropRatio).size
+    }
+
+    private var landscapeCapturePreviewIsQuarterTurn: Bool {
+        // The preview stays in the portrait phone canvas; Horizon Lock can
+        // rotate that canvas to retain its activation-time orientation.
+        let previewIsPortrait = Int(abs(singlePreviewDisplayRotation.rounded())) % 180 != 90
+        return videoCaptureIsPortrait != previewIsPortrait
+    }
+
+    private func videoCaptureBox(in preview: CGRect) -> CGRect? {
+        guard showsVideoCaptureCropBox, let source = videoCaptureSourceSize else { return nil }
+        return VideoFramingGeometry.previewCropRect(
+            source: source, ratio: videoCaptureCropRatio, preview: preview,
+            quarterTurn: landscapeCapturePreviewIsQuarterTurn
+        )
+    }
+
     private var activeSinglePreviewAspectRatio: CGFloat? {
-        if camera.settings.mode == .video, camera.settings.videoCaptureFraming == .landscape {
-            return VideoFramingGeometry.landscapeRatio(camera.settings.aspectRatio)
+        if showsVideoCaptureCropBox, let source = videoCaptureSourceSize {
+            let ratio = source.width / source.height
+            return landscapeCapturePreviewIsQuarterTurn ? 1 / ratio : ratio
         }
         let sourceRatio: CGFloat
-        if camera.settings.mode.isPhotoMode {
+        if (camera.settings.mode == .photo || camera.settings.mode == .portrait),
+           let source = photoCaptureSourceRaster {
+            sourceRatio = source.width / source.height
+        } else if camera.settings.mode.isPhotoMode {
             sourceRatio = switch camera.settings.aspectRatio {
             case .fourByThree: 4.0 / 3.0
             case .sixteenByNine: 16.0 / 9.0
@@ -2194,23 +2676,43 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         isCreatorPromptEditing: Bool
     ) -> some View {
         if camera.settings.mode == .multiPhoto && !isCreatorPromptEditing {
-            CameraTopLayoutMenu(
-                title: "Preview Layout",
-                selected: camera.multiPhotoPreviewLayout,
-                options: MultiPhotoPreviewLayout.allCases,
-                optionTitle: { $0.localizedTitle },
-                optionSymbol: { $0.symbol },
-                optionIdentifier: { $0.rawValue },
-                onSelect: { layout in
-                    previewCustomization.select("photo", custom: false)
-                    camera.setMultiPhotoPreviewLayout(layout)
-                },
-                accessibilityIdentifier: "shotguide.camera.multiPhotoLayout",
-                presetSelectionEnabled: !previewCustomization.editing,
-                customLayoutMenu: { close in
-                    AnyView(customPreviewLayoutMenu(close: close).disabled(camera.isRecording))
+            HStack(spacing: 8) {
+                CameraTopLayoutMenu(
+                    title: "Preview Layout",
+                    selected: camera.multiPhotoPreviewLayout,
+                    options: MultiPhotoPreviewLayout.allCases,
+                    optionTitle: { $0.localizedTitle },
+                    optionSymbol: { $0.symbol },
+                    optionIdentifier: { $0.rawValue },
+                    onSelect: { layout in
+                        previewCustomization.select("photo", custom: false)
+                        camera.setMultiPhotoPreviewLayout(layout)
+                    },
+                    accessibilityIdentifier: "shotguide.camera.multiPhotoLayout",
+                    presetSelectionEnabled: !previewCustomization.editing
+                )
+                Button {
+                    showingMultiPhotoCustomMenu.toggle()
+                } label: {
+                    Label("Custom", systemImage: "slider.horizontal.3")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: CameraSettingsUIStyle.rowMinimumHeight)
                 }
-            )
+                .buttonStyle(.plain)
+                .foregroundStyle(previewCustomization.enabled.contains("photo") ? .yellow : .white)
+                .accessibilityIdentifier("shotguide.camera.multiPhotoCustom")
+                .popover(isPresented: $showingMultiPhotoCustomMenu, arrowEdge: .top) {
+                    CameraBoundedScrollContent(maxHeight: CameraSettingsUIStyle.boundedPopoverMaximumHeight) {
+                        customPreviewLayoutMenu { showingMultiPhotoCustomMenu = false }
+                    }
+                    .frame(minWidth: 220, maxWidth: 340)
+                    .foregroundStyle(.white)
+                    .background(Color.black.opacity(0.92))
+                    .presentationCompactAdaptation(.popover)
+                }
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(.top, max(0, cameraLayout.contextBarTop - safeTop))
             .padding(.horizontal, 18)
@@ -2648,6 +3150,7 @@ private struct SensorRAWReviewView: View {
             .foregroundStyle(.white)
             .background(.black.opacity(0.82))
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.sensorRAW.review")
     }
 }
@@ -5385,92 +5888,59 @@ private struct RideSpeedometerHUD: View {
     }
 }
 
-/// PHZLOCK91E preview: levels the photo-mode preview live by the device roll,
-/// matching the saved still. Rotates the preview about its centre by the same
-/// roll and scales up by the 30°-budget crop factor so the rotation never
-/// exposes an empty corner inside the clipped viewport.
-/// Runs crop changes at display cadence, independent of motion/UI update cadence.
-@MainActor
-private final class PhotoPreviewCropDriver: NSObject, ObservableObject {
-    @Published private(set) var scale: CGFloat = 1
-    private var target: CGFloat = 1
-    private var displayLink: CADisplayLink?
-    private var lastTimestamp: CFTimeInterval?
+/// Observes the same motion source as the leveling transform without
+/// invalidating the full camera screen on every sensor update.
+struct PhotoHorizonCropOverlay: View {
+    @ObservedObject var monitor: CameraLevelMonitor
+    let source: CGSize
+    let preview: CGRect
+    let quarterTurn: Bool
+    let accessibilityID: String
 
-    func start(target: CGFloat) {
-        self.target = target
-        guard displayLink == nil else { return }
-        lastTimestamp = nil
-        let link = CADisplayLink(target: self, selector: #selector(refresh(_:)))
-        link.preferredFramesPerSecond = 60
-        link.add(to: .main, forMode: .common)
-        displayLink = link
-    }
-
-    func setTarget(_ value: CGFloat) { target = value }
-
-    func stop() {
-        displayLink?.invalidate()
-        displayLink = nil
-        lastTimestamp = nil
-        target = 1
-        scale = 1
-    }
-
-    @objc private func refresh(_ link: CADisplayLink) {
-        defer { lastTimestamp = link.timestamp }
-        let elapsed = lastTimestamp.map { link.timestamp - $0 } ?? link.duration
-        let next = CGFloat(PhotoHorizonPreviewPolicy.nextScale(
-            current: Double(scale), target: Double(target), elapsed: elapsed
-        ))
-        if abs(next - scale) > 0.00001 { scale = next }
+    var body: some View {
+        if let roll = monitor.gravityRollRadians,
+           roll.isFinite, abs(roll) > 0.5 * .pi / 180 {
+            let crop = HorizonLeveling.outputCropRect(
+                width: Int(source.width), height: Int(source.height), rollRadians: roll
+            )
+            let box = VideoFramingGeometry.previewCropRect(
+                source: source, crop: crop, preview: preview, quarterTurn: quarterTurn
+            )
+            ZStack {
+                Path { path in
+                    path.addRect(preview)
+                    path.addRect(box)
+                }
+                .fill(.black.opacity(0.6), style: FillStyle(eoFill: true))
+                Rectangle()
+                    .strokeBorder(.yellow, lineWidth: 1)
+                    .frame(width: box.width, height: box.height)
+                    .position(x: box.midX, y: box.midY)
+                    .accessibilityIdentifier(accessibilityID)
+                    .accessibilityLabel("Saved Horizon Lock crop")
+                    .accessibilityValue("\(Int(crop.width)) × \(Int(crop.height))")
+            }
+            .allowsHitTesting(false)
+        }
     }
 }
 
-private struct PhotoHorizonPreviewLevel: ViewModifier {
+struct PhotoHorizonPreviewLevel: ViewModifier {
     @ObservedObject var monitor: CameraLevelMonitor
-    @StateObject private var cropDriver = PhotoPreviewCropDriver()
     let active: Bool
-    let viewport: CGRect
 
     func body(content: Content) -> some View {
-        // Continuous levelling — NO hard green/yellow switch (that caused a jump
-        // when the correction snapped from 0 to the full residual at the
-        // boundary). Rotation always follows the (small near level) residual
-        // roll. Crop stays at 1.0 across the green band (|roll| ≤ alignedMax)
-        // so a level shot is full-resolution, then ramps up smoothly beyond it,
-        // so there is no discontinuity as the indicator flips colour.
+        // Keep the full camera raster at native fit. The crop is shown as an
+        // overlay from the same pixel geometry used by the saved image.
         let roll = active ? PhotoHorizonPreviewPolicy.correctionRadians(
             residual: monitor.gravityRollRadians ?? 0
         ) : 0
-        let maxRad = HorizonLockMode.lock360.fixedCropMaximumDegrees * .pi / 180
-        // Green band half-width in radians (matches CameraLevelMonitor's ~2°
-        // aligned engage). Within it, no crop; beyond it, crop for the excess.
-        let greenBand = 2.0 * .pi / 180
-        let excess = max(0, min(abs(roll), maxRad) - greenBand)
-        let cropScale = active
-            ? CGFloat(HorizonLeveling.boundingScale(
-                width: Double(max(1, viewport.width)),
-                height: Double(max(1, viewport.height)),
-                radians: excess
-            ))
-            : 1
         content
-            .scaleEffect(cropDriver.scale)
             .rotationEffect(.radians(-roll))
             .transaction { transaction in
                 transaction.animation = nil
                 transaction.disablesAnimations = true
             }
-            .onAppear {
-                if active { cropDriver.start(target: cropScale) }
-            }
-            .onChange(of: active) { _, enabled in
-                if enabled { cropDriver.start(target: cropScale) }
-                else { cropDriver.stop() }
-            }
-            .onChange(of: cropScale) { _, scale in cropDriver.setTarget(scale) }
-            .onDisappear { cropDriver.stop() }
     }
 }
 

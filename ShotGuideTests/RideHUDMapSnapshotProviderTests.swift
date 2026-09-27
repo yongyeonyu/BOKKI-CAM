@@ -102,6 +102,11 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
             duration: 0,
             size: size
         ))
+        XCTAssertEqual(snapshots.commonStartSeconds, 10)
+        XCTAssertEqual(snapshots.duration, 0)
+        XCTAssertNil(snapshots.value(atHostSeconds: 9.99))
+        XCTAssertNotNil(snapshots.value(atHostSeconds: 10))
+        XCTAssertNil(snapshots.value(atHostSeconds: 10.01))
         XCTAssertNotNil(snapshots.value(atMediaSeconds: 0))
         XCTAssertFalse(snapshots.hasReadbackFailure)
 

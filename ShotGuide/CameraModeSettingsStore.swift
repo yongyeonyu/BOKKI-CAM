@@ -1,0 +1,134 @@
+import Foundation
+import CameraCore
+
+struct CameraModeSettingsProfile: Codable {
+    var settings: ShotGuideCaptureSettings
+    var sensorRotations: [String: CameraSensorRotation] = [:]
+    var photoResolutions: [String: CapturePhotoResolution] = [:]
+    var orientationLock: CameraOrientationLock = .automatic
+    var dualPaneRotations: [String: CameraSensorRotation] = [:]
+    var dualPreview: MultiCamPreviewConfiguration = .backMain
+    var dualAspect: DualAspectPreviewConfiguration = .init()
+    var multiCameraLayout: MultiCameraLayout = .pictureInPicture
+    var multiPhotoLayout: String = "rearThree"
+    var selectedPhotoRoles: [String] = []
+    var lutIdentifier: String = "identity"
+    var lutIntensity: Double = 1
+    var regionalLUT: RegionalLUTPreference = .init()
+    var customLayoutEnabled = false
+    var customRectangles: [String: CGRect] = [:]
+    var customOrder: [String] = []
+    var multiPhotoRoleOrder: [String] = []
+    var customLayoutKey: String {
+        settings.mode == .multiPhoto ? "photo" : (settings.mode == .dualAspect ? "aspect" : "multi")
+    }
+
+    init(settings: ShotGuideCaptureSettings) {
+        self.settings = settings
+        // These are shutter/session state, not a persistent sensor preference.
+        self.settings.focusPoint = nil
+        self.settings.exposurePoint = nil
+        self.settings.horizonLockCaptureOrientation = nil
+    }
+}
+
+/// One local document. Failed/unknown documents are never silently overwritten.
+@MainActor
+final class CameraModeSettingsStore {
+    struct Document: Codable {
+        var version = 1
+        var lastMode: String?
+        var modes: [String: CameraModeSettingsProfile] = [:]
+    }
+    static let shared = CameraModeSettingsStore(url: FileManager.default.urls(
+        for: .applicationSupportDirectory, in: .userDomainMask
+    )[0].appendingPathComponent("ShotGuide/Settings/mode-settings.json"))
+    let url: URL
+    private(set) var document = Document()
+    private(set) var loadError: Error?
+    private var writable = true
+    private var lastWrittenData: Data?
+    enum StoreError: Error { case unsupportedVersion }
+
+    init(url: URL) {
+        self.url = url
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            // Merge missing fields with current defaults so added settings do not
+            // invalidate all older profiles. Explicit stored values still win.
+            guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  var modes = root["modes"] as? [String: Any] else {
+                throw CocoaError(.coderReadCorrupt)
+            }
+            guard root["version"] as? Int == 1 else { throw StoreError.unsupportedVersion }
+            let encoder = JSONEncoder()
+            let defaults = try JSONSerialization.jsonObject(with: encoder.encode(
+                CameraModeSettingsProfile(settings: .default))) as! [String: Any]
+            for (key, value) in modes {
+                guard let profile = value as? [String: Any],
+                      profile["settings"] is [String: Any] else {
+                    throw CocoaError(.coderReadCorrupt)
+                }
+                modes[key] = Self.mergingDefaults(defaults, with: profile)
+            }
+            root["modes"] = modes
+            document = try JSONDecoder().decode(Document.self, from: JSONSerialization.data(withJSONObject: root))
+            guard document.modes.allSatisfy({ $0.key == $0.value.settings.mode.rawValue }) else {
+                throw CocoaError(.coderReadCorrupt)
+            }
+        } catch {
+            loadError = error
+            writable = false
+            document = Document()
+            if !(error is StoreError) {
+                let preserved = url.deletingLastPathComponent().appendingPathComponent(
+                    "mode-settings.corrupt-" + UUID().uuidString + ".json")
+                do {
+                    try FileManager.default.copyItem(at: url, to: preserved)
+                    writable = true
+                } catch { /* Keep the source untouched if preservation failed. */ }
+            }
+        }
+    }
+
+    /// Recursively adds fields introduced by newer app versions while keeping
+    /// every explicitly stored value, including nulls and empty collections.
+    private static func mergingDefaults(_ defaults: Any, with stored: Any) -> Any {
+        guard let defaultObject = defaults as? [String: Any],
+              let storedObject = stored as? [String: Any] else {
+            return stored
+        }
+
+        var result = defaultObject
+        for (key, storedValue) in storedObject {
+            if let defaultValue = defaultObject[key] {
+                result[key] = mergingDefaults(defaultValue, with: storedValue)
+            } else {
+                result[key] = storedValue
+            }
+        }
+        return result
+    }
+
+    func profile(for mode: CameraMode) -> CameraModeSettingsProfile? {
+        document.modes[mode.rawValue]
+    }
+    var lastProfile: CameraModeSettingsProfile? {
+        document.lastMode.flatMap { document.modes[$0] }
+    }
+    func save(_ profile: CameraModeSettingsProfile) throws {
+        guard writable else { throw loadError ?? CocoaError(.fileWriteUnknown) }
+        var next = document
+        next.lastMode = profile.settings.mode.rawValue
+        next.modes[profile.settings.mode.rawValue] = profile
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(next)
+        guard data != lastWrittenData else { return }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        document = next
+        lastWrittenData = data
+    }
+}

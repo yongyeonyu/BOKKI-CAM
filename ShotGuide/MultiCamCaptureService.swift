@@ -13,6 +13,7 @@ import MultiCameraModeRuntime
 import DualAspectModeRuntime
 import Foundation
 import Metal
+import SensorEngine
 import VideoToolbox
 
 extension CameraSensorDriver: MultiCameraPreviewFrameSink {}
@@ -188,6 +189,29 @@ struct DualCaptureSyncManifest: Codable, Equatable, Sendable {
         backFirstSampleSeconds - commonStartSeconds
     }
 
+    /// Writes the optional per-take sidecar. Capture results remain usable when
+    /// this diagnostic file cannot be persisted; the returned manifest and
+    /// media URLs are held independently of this write.
+    @discardableResult
+    func writeSidecar(in directory: URL) -> Bool {
+        let sidecarURL = directory.appendingPathComponent("sync.json")
+        do {
+            let data = try CameraPrivacySanitizer.sanitizedJSONData(self)
+            try data.write(to: sidecarURL, options: .atomic)
+            return true
+        } catch {
+            CameraDiagnostics.shared.record(
+                error: error,
+                event: "dual_capture_sync_manifest_sidecar_write_failed",
+                fields: [
+                    "sidecar": sidecarURL.lastPathComponent,
+                    "media_urls_retained": "true"
+                ]
+            )
+            return false
+        }
+    }
+
     func includingAudioOutputs(
         _ audioOutputs: DualCaptureAudioOutputManifest
     ) -> DualCaptureSyncManifest {
@@ -241,6 +265,14 @@ struct DualCaptureTake: Equatable, Sendable {
     let stagingAudioFilesByRouteID: [String: URL]
     let manifest: DualCaptureSyncManifest
     let readback: DualCaptureTakeReadback?
+    var frontHorizonVideoURL: URL? = nil
+    var backHorizonVideoURL: URL? = nil
+    /// Source capture-clock PTS corresponding to time zero in each corrected
+    /// role movie. Retain these offsets when composing role outputs so
+    /// differing motion-readiness times do not shift the cameras out of sync.
+    var frontHorizonFirstSourceSeconds: Double? = nil
+    var backHorizonFirstSourceSeconds: Double? = nil
+    var horizonOutputErrors: [String: String] = [:]
 }
 
 struct DualCaptureAudioOutputSource: Codable, Equatable, Sendable {
@@ -260,6 +292,22 @@ struct DualCaptureAudioRenderPlan: Codable, Equatable, Sendable {
 }
 
 extension DualCaptureTake {
+    /// Time-zero location for each corrected role movie on the raw take's
+    /// common capture timeline. PiP composition should insert each corrected
+    /// movie at this offset instead of placing both at zero.
+    var horizonTimelineOffsetsFromCommonStart: [DualCaptureCameraSide: Double] {
+        var offsets: [DualCaptureCameraSide: Double] = [:]
+        if let sourcePTS = frontHorizonFirstSourceSeconds {
+            let offset = sourcePTS - manifest.commonStartSeconds
+            if offset.isFinite { offsets[.front] = offset }
+        }
+        if let sourcePTS = backHorizonFirstSourceSeconds {
+            let offset = sourcePTS - manifest.commonStartSeconds
+            if offset.isFinite { offsets[.back] = offset }
+        }
+        return offsets
+    }
+
     var finalMixAudioSources: [DualCaptureAudioOutputSource] {
         let configuredRouteIDs = manifest.recordingConfiguration?.audio.finalMixRouteIDs ?? []
         let desiredRouteIDs = configuredRouteIDs.isEmpty
@@ -709,6 +757,26 @@ private func dualCaptureMetadataItems(
 
 private typealias ConfiguredDualCaptureAudioRoute = MultiCameraConfiguredAudioRoute
 
+private final class MultiCamHorizonOutputState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedFailure: String?
+
+    var failure: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedFailure
+    }
+
+    @discardableResult
+    func fail(_ reason: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard storedFailure == nil else { return false }
+        storedFailure = reason
+        return true
+    }
+}
+
 /// Public-API front/rear capture service. It is intentionally separate from
 /// CameraCaptureService so single-camera mode keeps its existing graph and
 /// lifecycle. The UI can opt into this service only after checking the report.
@@ -732,7 +800,18 @@ actor MultiCamCaptureService {
     private var backAudioRouteID: String? { graph.backAudioRouteID }
     private var audioWaveformMeter: AudioWaveformMeter?
     private var delegates: [NSObject] = []
+    private var frontVideoDelegate: MultiCameraSampleBufferDelegate?
+    private var backVideoDelegate: MultiCameraSampleBufferDelegate?
     private var recorder: DualCaptureRecordingCoordinator?
+    private var horizonProcessors: [DualCaptureCameraSide: HorizonLockFrameProcessor] = [:]
+    private var horizonRecorders: [DualCaptureCameraSide: HorizonLockRecorder] = [:]
+    private var horizonOutputStates: [DualCaptureCameraSide: MultiCamHorizonOutputState] = [:]
+    private var horizonGeneration: UInt64 = 0
+    private var horizonMode: HorizonLockMode = .off
+    private var horizonMirroredBySide: [DualCaptureCameraSide: Bool] = [:]
+    private var horizonCaptureRotationDegrees: Double?
+    private var finishedHorizonURLs: [DualCaptureCameraSide: URL] = [:]
+    private var horizonOutputErrors: [String: String] = [:]
     private var configured: Bool { graph.isConfigured }
     private var isRecording = false
     private var requestedVideoConfiguration = DualCaptureVideoConfiguration.default1080p30
@@ -761,6 +840,164 @@ actor MultiCamCaptureService {
         }
         self.graph = graph
         session = graph.session
+    }
+
+    /// Starts or stops one software Horizon Lock processor per live sensor.
+    /// Hardware-only remains the capture default; callers invoke this only for
+    /// an explicit software-plus-hardware request.
+    @discardableResult
+    func configureHorizonLock(
+        settings: ShotGuideCaptureSettings,
+        activationHostSeconds: Double? = nil
+    ) throws -> [DualCaptureCameraSide: HorizonLockMotionReadiness] {
+        guard !isRecording else { throw CaptureError.alreadyRecording }
+        horizonGeneration &+= 1
+        stopHorizonProcessors()
+        horizonMode = settings.horizonLockMode
+        horizonMirroredBySide = [
+            .front: frontInput?.device.position == .front && settings.mirrorFrontCamera,
+            .back: backInput?.device.position == .front && settings.mirrorFrontCamera
+        ]
+        horizonCaptureRotationDegrees = settings.horizonLockCaptureOrientation.map {
+            Double($0.videoRotationAngle)
+        }
+        guard settings.horizonLockMode.isEnabled else {
+            installHorizonPreviewDelegatesIfNeeded()
+            return [:]
+        }
+        guard configured else {
+            horizonMode = .off
+            horizonCaptureRotationDegrees = nil
+            throw CaptureError.notConfigured
+        }
+
+        let timestamp = activationHostSeconds
+            ?? CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+        let front = HorizonLockFrameProcessor(
+            mode: settings.horizonLockMode,
+            responsiveness: settings.horizonLockResponsiveness,
+            translationEnabled: false,
+            rollEnabled: true
+        )
+        let back = HorizonLockFrameProcessor(
+            mode: settings.horizonLockMode,
+            responsiveness: settings.horizonLockResponsiveness,
+            translationEnabled: false,
+            rollEnabled: true
+        )
+        do {
+            try front.start()
+            try back.start()
+            let frontRotation = resolvedHorizonCaptureRotationDegrees(for: .front)
+            let backRotation = resolvedHorizonCaptureRotationDegrees(for: .back)
+            front.setOrientation(
+                baseRotationDegrees: 90 - frontRotation,
+                mirrored: horizonMirroredBySide[.front] ?? false,
+                effectiveHostTimestamp: timestamp
+            )
+            back.setOrientation(
+                baseRotationDegrees: 90 - backRotation,
+                mirrored: horizonMirroredBySide[.back] ?? false,
+                effectiveHostTimestamp: timestamp
+            )
+            horizonProcessors = [.front: front, .back: back]
+            installHorizonPreviewDelegatesIfNeeded()
+        } catch {
+            front.stop()
+            back.stop()
+            horizonMode = .off
+            installHorizonPreviewDelegatesIfNeeded()
+            throw error
+        }
+        CameraDiagnostics.shared.record("multicam_horizon_processors_started", fields: [
+            "mode": settings.horizonLockMode.rawValue,
+            "front_rotation": String(frontSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees ?? 90),
+            "back_rotation": String(backSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees ?? 90),
+            "front_mirrored": String(horizonMirroredBySide[.front] ?? false),
+            "back_mirrored": String(horizonMirroredBySide[.back] ?? false),
+            "front_readiness": front.readiness.rawValue,
+            "back_readiness": back.readiness.rawValue,
+            "generation": String(horizonGeneration)
+        ])
+        return [.front: front.readiness, .back: back.readiness]
+    }
+
+    func horizonLockReadiness() -> [DualCaptureCameraSide: HorizonLockMotionReadiness] {
+        Dictionary(uniqueKeysWithValues: horizonProcessors.map { ($0.key, $0.value.readiness) })
+    }
+
+    private func stopHorizonProcessors() {
+        horizonProcessors.values.forEach { $0.stop() }
+        horizonProcessors.removeAll(keepingCapacity: false)
+    }
+
+    private func installHorizonPreviewDelegatesIfNeeded() {
+        guard configured, !isRecording else { return }
+        frontVideoDelegate?.stopAcceptingVideoCallbacks()
+        backVideoDelegate?.stopAcceptingVideoCallbacks()
+        let processors = horizonProcessors
+        let generation = horizonGeneration
+        if horizonMode.isEnabled,
+           let frontProcessor = processors[.front],
+           let backProcessor = processors[.back] {
+            let processorForSide: (DualCaptureCameraSide) -> MultiCameraHorizonFrameProcessor = { side in
+                let processor = side == .front ? frontProcessor : backProcessor
+                return { sampleBuffer, callbackSide, callbackGeneration in
+                    guard callbackSide == side, callbackGeneration == generation else {
+                        return .failed("stale_horizon_generation")
+                    }
+                    let previousRenderedCount = processor.renderedFrameCount
+                    guard let frame = processor.process(sampleBuffer),
+                          processor.renderedFrameCount > previousRenderedCount else {
+                        return .failed("frame_not_leveled_\(processor.readiness.rawValue)")
+                    }
+                    return .corrected(frame.sampleBuffer)
+                }
+            }
+            let statusHandler: MultiCameraHorizonFrameStatusHandler = { side, callbackGeneration, corrected, reason in
+                guard callbackGeneration == generation else { return }
+                CameraDiagnostics.shared.record("multicam_horizon_preview_frame", fields: [
+                    "side": side.rawValue,
+                    "generation": String(callbackGeneration),
+                    "corrected": String(corrected),
+                    "reason": reason ?? "rendered"
+                ])
+            }
+            let frontDelegate = MultiCameraSampleBufferDelegate(
+                side: .front,
+                frameTelemetry: frameTelemetry,
+                previewFrameSink: frontSensorDriver,
+                horizonFrameProcessor: processorForSide(.front),
+                horizonFrameStatusHandler: statusHandler,
+                horizonGeneration: generation,
+                recordDiagnostic: { event, fields in
+                    CameraDiagnostics.shared.record(event, fields: fields)
+                }
+            )
+            let backDelegate = MultiCameraSampleBufferDelegate(
+                side: .back,
+                frameTelemetry: frameTelemetry,
+                previewFrameSink: backSensorDriver,
+                horizonFrameProcessor: processorForSide(.back),
+                horizonFrameStatusHandler: statusHandler,
+                horizonGeneration: generation,
+                recordDiagnostic: { event, fields in
+                    CameraDiagnostics.shared.record(event, fields: fields)
+                }
+            )
+            frontVideoDelegate = frontDelegate
+            backVideoDelegate = backDelegate
+            frontOutput.setSampleBufferDelegate(frontDelegate, queue: frontQueue)
+            backOutput.setSampleBufferDelegate(backDelegate, queue: backQueue)
+        } else {
+            frontVideoDelegate = nil
+            backVideoDelegate = nil
+            frontOutput.setSampleBufferDelegate(frontSensorDriver, queue: frontQueue)
+            backOutput.setSampleBufferDelegate(backSensorDriver, queue: backQueue)
+        }
+        frontQueue.sync {}
+        backQueue.sync {}
+        installAudioWaveformDelegates()
     }
 
     func attachPreviewConnections(
@@ -1102,6 +1339,13 @@ actor MultiCamCaptureService {
         appliedVideoConfiguration
     }
 
+    func currentInputDeviceIDs() -> [String: String] {
+        [
+            "front": frontInput?.device.uniqueID ?? "unavailable",
+            "back": backInput?.device.uniqueID ?? "unavailable"
+        ]
+    }
+
     func handleResourcePressure(memoryWarning: Bool = false) -> ResourceDecision {
         if memoryWarning { receivedMemoryWarning = true }
         let decision = resourceDecision()
@@ -1239,7 +1483,14 @@ actor MultiCamCaptureService {
                 )
             }
         }
+        frontVideoDelegate?.stopAcceptingVideoCallbacks()
+        backVideoDelegate?.stopAcceptingVideoCallbacks()
         graph.stopRunning()
+        frontQueue.sync {}
+        backQueue.sync {}
+        stopHorizonProcessors()
+        horizonMode = .off
+        horizonCaptureRotationDegrees = nil
         receivedMemoryWarning = false
         CameraDiagnostics.shared.record("multicam_session_stopped")
         if let recordingError { throw recordingError }
@@ -1401,7 +1652,13 @@ actor MultiCamCaptureService {
         previewFrameDelivery: Bool = true,
         storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
         savePerRouteWAV: Bool = false
-    ) throws -> (frontVideoURL: URL, backVideoURL: URL, audioURL: URL?) {
+    ) throws -> (
+        frontVideoURL: URL,
+        backVideoURL: URL,
+        audioURL: URL?,
+        frontHorizonURL: URL?,
+        backHorizonURL: URL?
+    ) {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
         guard !isRecording, recorder == nil else { throw CaptureError.alreadyRecording }
         guard let appliedVideoConfiguration else { throw CaptureError.notConfigured }
@@ -1429,6 +1686,7 @@ actor MultiCamCaptureService {
         let writerCodec: AVVideoCodecType = appliedVideoConfiguration.applied.codec == .h264
             ? .h264
             : .hevc
+        let hasAssignedHorizonAudio = frontAudioRouteID != nil || backAudioRouteID != nil
         let recordingConfiguration = appliedVideoConfiguration.captureContract(
             assignedAudioRouteIDs: audioStoragePlan.assignedRouteIDs,
             finalMixRouteIDs: audioStoragePlan.finalMixRouteIDs,
@@ -1477,13 +1735,128 @@ actor MultiCamCaptureService {
             storageBudget: currentStorageBudget(),
             synchronizationClock: session.synchronizationClock
         )
+        var horizonOutputs: [DualCaptureCameraSide: HorizonLockRecorder] = [:]
+        let outputStates: [DualCaptureCameraSide: MultiCamHorizonOutputState] = [
+            .front: MultiCamHorizonOutputState(),
+            .back: MultiCamHorizonOutputState()
+        ]
+        var frontHorizonURL: URL?
+        var backHorizonURL: URL?
+        if horizonMode.isEnabled {
+            do {
+                for side in [DualCaptureCameraSide.front, .back] {
+                    guard horizonProcessors[side] != nil else {
+                        throw CaptureError.configurationFailed("MultiCam Horizon Lock processor for \(side.rawValue)")
+                    }
+                    let dimensions = side == .front
+                        ? (appliedVideoConfiguration.frontWidth, appliedVideoConfiguration.frontHeight)
+                        : (appliedVideoConfiguration.backWidth, appliedVideoConfiguration.backHeight)
+                    let frameRate = appliedVideoConfiguration.applied.frameRate(for: side)
+                    let url = takeDirectory.appendingPathComponent("\(side.rawValue)-horizon.mov")
+                    let videoSettings: [String: Any] = [
+                        AVVideoCodecKey: writerCodec,
+                        AVVideoWidthKey: dimensions.0,
+                        AVVideoHeightKey: dimensions.1,
+                        AVVideoCompressionPropertiesKey: [
+                            AVVideoExpectedSourceFrameRateKey: Int(frameRate.rounded()),
+                            AVVideoMaxKeyFrameIntervalKey: max(1, Int(frameRate.rounded()))
+                        ]
+                    ]
+                    let sideFields = publicCameraMetadataFields(
+                        for: side == .front ? frontInput?.device : backInput?.device
+                    )
+                    let trackRotation = CGFloat(resolvedHorizonCaptureRotationDegrees(for: side))
+                    horizonOutputs[side] = try HorizonLockRecorder(
+                        outputURL: url,
+                        videoSettings: videoSettings,
+                        metadata: dualCaptureMetadataItems(
+                            snapshot: metadataSnapshot,
+                            cameraFields: sideFields,
+                            role: side.rawValue
+                        )(["horizon_lock": "software_rendered"]),
+                        includeAudio: hasAssignedHorizonAudio,
+                        trackTransform: CGAffineTransform(rotationAngle: trackRotation * .pi / 180),
+                        sourceTimelineOriginProvider: { recorder.commonStartSeconds }
+                    )
+                    if side == .front { frontHorizonURL = url } else { backHorizonURL = url }
+                }
+            } catch {
+                horizonOutputs.values.forEach { $0.cancel() }
+                throw error
+            }
+        }
+        horizonRecorders = horizonOutputs
+        self.horizonOutputStates = outputStates
         self.recorder = recorder
         frameTelemetry.reset()
+        let generation = horizonGeneration
+        let frameProcessorForSide: (DualCaptureCameraSide) -> MultiCameraHorizonFrameProcessor? = { [horizonProcessors, outputStates] side in
+            guard let processor = horizonProcessors[side] else { return nil }
+            guard let outputState = outputStates[side] else { return nil }
+            return { sampleBuffer, callbackSide, callbackGeneration in
+                guard callbackSide == side, callbackGeneration == generation else {
+                    return .failed("stale_horizon_generation")
+                }
+                if let failure = outputState.failure {
+                    return .failed(failure)
+                }
+                let previousRenderedCount = processor.renderedFrameCount
+                let frame = processor.process(sampleBuffer)
+                let didRender = processor.renderedFrameCount > previousRenderedCount
+                let readiness = processor.readiness
+                let reason = "frame_not_leveled_\(readiness.rawValue)"
+                switch MultiCameraHorizonRenderDisposition.resolve(
+                    didRender: didRender,
+                    motionIsStarting: readiness == .starting
+                ) {
+                case .corrected:
+                    guard let frame else { return .failed("render_result_missing") }
+                    return .corrected(frame.sampleBuffer)
+                case .pending:
+                    return .pending(reason)
+                case .failed:
+                    return .failed(reason)
+                }
+            }
+        }
+        let frameSinkForSide: (DualCaptureCameraSide) -> MultiCameraHorizonFrameSink? = { [horizonOutputs, outputStates] side in
+            guard let sink = horizonOutputs[side] else { return nil }
+            guard let outputState = outputStates[side] else { return nil }
+            return { sampleBuffer, callbackSide, callbackGeneration in
+                guard callbackSide == side,
+                      callbackGeneration == generation,
+                      outputState.failure == nil else { return }
+                sink.appendVideo(sampleBuffer)
+            }
+        }
+        let frameStatusHandler: MultiCameraHorizonFrameStatusHandler?
+        if horizonMode.isEnabled {
+            frameStatusHandler = { [outputStates] side, callbackGeneration, corrected, reason in
+                guard callbackGeneration == generation else { return }
+                guard !corrected,
+                      let reason,
+                      reason != "frame_not_leveled_starting",
+                      let state = outputStates[side],
+                      state.fail(reason) else { return }
+                CameraDiagnostics.shared.record("multicam_horizon_processing_failed", fields: [
+                    "side": side.rawValue,
+                    "generation": String(callbackGeneration),
+                    "reason": reason,
+                    "original_preserved": "true"
+                ])
+            }
+        } else {
+            frameStatusHandler = nil
+        }
         let frontDelegate = MultiCameraSampleBufferDelegate(
             side: .front,
             recorder: recorder,
             frameTelemetry: frameTelemetry,
             previewFrameSink: previewFrameDelivery ? frontSensorDriver : nil,
+            horizonFrameProcessor: frameProcessorForSide(.front),
+            horizonFrameSink: frameSinkForSide(.front),
+            horizonFrameStatusHandler: frameStatusHandler,
+            horizonGeneration: generation,
             recordDiagnostic: { event, fields in
                 CameraDiagnostics.shared.record(event, fields: fields)
             }
@@ -1493,16 +1866,38 @@ actor MultiCamCaptureService {
             recorder: recorder,
             frameTelemetry: frameTelemetry,
             previewFrameSink: previewFrameDelivery ? backSensorDriver : nil,
+            horizonFrameProcessor: frameProcessorForSide(.back),
+            horizonFrameSink: frameSinkForSide(.back),
+            horizonFrameStatusHandler: frameStatusHandler,
+            horizonGeneration: generation,
             recordDiagnostic: { event, fields in
                 CameraDiagnostics.shared.record(event, fields: fields)
             }
         )
         let waveformGeneration = audioWaveformMeter?.currentGeneration() ?? 0
-        let audioDelegates = audioRoutes.map { route in
-            MultiCameraSampleBufferDelegate(
+        let assignedFrontAudioRouteID = frontAudioRouteID
+        let assignedBackAudioRouteID = backAudioRouteID
+        let audioDelegates = audioRoutes.map { route -> MultiCameraSampleBufferDelegate in
+            let routeID = route.descriptor.routeID
+            let horizonAudioHandler: MultiCameraHorizonAudioSampleHandler?
+            if horizonMode.isEnabled {
+                horizonAudioHandler = { sampleBuffer, callbackRouteID in
+                    guard callbackRouteID == routeID else { return }
+                    if assignedFrontAudioRouteID == callbackRouteID {
+                        horizonOutputs[.front]?.appendAudio(sampleBuffer, routeID: callbackRouteID)
+                    }
+                    if assignedBackAudioRouteID == callbackRouteID {
+                        horizonOutputs[.back]?.appendAudio(sampleBuffer, routeID: callbackRouteID)
+                    }
+                }
+            } else {
+                horizonAudioHandler = nil
+            }
+            return MultiCameraSampleBufferDelegate(
                 side: nil,
                 audioRouteID: route.descriptor.routeID,
                 recorder: recorder,
+                horizonAudioSampleHandler: horizonAudioHandler,
                 waveformSampleHandler: audioWaveformMeter.map {
                     makeWaveformSampleHandler(for: $0)
                 },
@@ -1517,13 +1912,24 @@ actor MultiCamCaptureService {
         }
         delegates = [frontDelegate, backDelegate].map { $0 as NSObject }
             + audioDelegates.map { $0 as NSObject }
+        // Build every take delegate before swapping any output. Old video
+        // callbacks are stopped, then each output is switched exactly once;
+        // draining the queues below closes the old generation before start
+        // returns and before these delegates can feed a later take.
+        frontVideoDelegate?.stopAcceptingVideoCallbacks()
+        backVideoDelegate?.stopAcceptingVideoCallbacks()
         frontOutput.alwaysDiscardsLateVideoFrames = false
         backOutput.alwaysDiscardsLateVideoFrames = false
-        frontOutput.setSampleBufferDelegate(frontDelegate, queue: frontQueue)
-        backOutput.setSampleBufferDelegate(backDelegate, queue: backQueue)
         for (route, delegate) in zip(audioRoutes, audioDelegates) {
             route.output.setSampleBufferDelegate(delegate, queue: route.queue)
         }
+        frontOutput.setSampleBufferDelegate(frontDelegate, queue: frontQueue)
+        backOutput.setSampleBufferDelegate(backDelegate, queue: backQueue)
+        audioRoutes.forEach { $0.queue.sync {} }
+        frontQueue.sync {}
+        backQueue.sync {}
+        frontVideoDelegate = frontDelegate
+        backVideoDelegate = backDelegate
         isRecording = true
         let startedFields: [String: String] = [
             "audio_enabled": String(!audioRoutes.isEmpty),
@@ -1541,6 +1947,8 @@ actor MultiCamCaptureService {
             "codec": appliedVideoConfiguration.applied.codec.rawValue,
             "output_storage_policy": storagePolicy.rawValue,
             "recording_contract": "DualRecordingConfiguration",
+            "horizon_lock_mode": horizonMode.rawValue,
+            "horizon_generation": String(generation),
             "video_sink": "direct_append",
             "preview_frame_delivery": String(previewFrameDelivery),
             "rotation_angle": String(describing: recordingRotationAngle)
@@ -1549,13 +1957,14 @@ actor MultiCamCaptureService {
         let exportedAudioURL = savePerRouteWAV
             ? stemURLs.values.sorted { $0.lastPathComponent < $1.lastPathComponent }.first
             : nil
-        return (frontURL, backURL, exportedAudioURL)
+        return (frontURL, backURL, exportedAudioURL, frontHorizonURL, backHorizonURL)
     }
 
     func stopRecording(validateReadback: Bool = false) async throws -> DualCaptureTake {
         guard isRecording, let recorder else { throw CaptureError.notRecording }
         isRecording = false
-        recorder.stopAcceptingSamples()
+        frontVideoDelegate?.stopAcceptingVideoCallbacks()
+        backVideoDelegate?.stopAcceptingVideoCallbacks()
         frontOutput.setSampleBufferDelegate(frontSensorDriver, queue: frontQueue)
         backOutput.setSampleBufferDelegate(backSensorDriver, queue: backQueue)
         frontOutput.alwaysDiscardsLateVideoFrames = true
@@ -1564,37 +1973,82 @@ actor MultiCamCaptureService {
         frontQueue.sync {}
         backQueue.sync {}
         audioRoutes.forEach { $0.queue.sync {} }
+        recorder.stopAcceptingSamples()
         defer {
             self.recorder = nil
             installAudioWaveformDelegates()
         }
         let frameTotals = frameTelemetry.totals()
         let stagingAudioFilesByRouteID = recorder.stagingAudioFilesByRouteID()
-        let manifest = try await recorder.finish().syncManifest
-        let takeDirectory = manifest.frontVideoURL.deletingLastPathComponent()
+        let manifest: DualCaptureSyncManifest
         do {
-            let manifestData = try CameraPrivacySanitizer.sanitizedJSONData(manifest)
-            try manifestData.write(
-                to: takeDirectory.appendingPathComponent("sync.json"),
-                options: .atomic
-            )
-            let durableTake = DualCaptureTake(
-                frontVideoURL: manifest.frontVideoURL,
-                backVideoURL: manifest.backVideoURL,
-                audioURL: manifest.audioURL,
-                audioStemURLs: manifest.audioStems.compactMap(\.fileURL),
-                stagingAudioFilesByRouteID: stagingAudioFilesByRouteID,
-                manifest: manifest,
-                readback: nil
-            )
-            guard validateReadback else {
-                CameraDiagnostics.shared.record("multicam_recording_readback_deferred", fields: [
-                    "delivered_frames": String(frameTotals.delivered),
-                    "dropped_frames": String(frameTotals.dropped),
-                    "reason": "durable_save_priority"
-                ])
-                return durableTake
+            manifest = try await recorder.finish().syncManifest
+        } catch {
+            horizonRecorders.values.forEach { $0.cancel() }
+            horizonRecorders.removeAll()
+            horizonOutputStates.removeAll()
+            installHorizonPreviewDelegatesIfNeeded()
+            throw error
+        }
+        finishedHorizonURLs.removeAll()
+        horizonOutputErrors.removeAll()
+        var finishedHorizonOrigins: [DualCaptureCameraSide: Double] = [:]
+        for (side, horizonRecorder) in horizonRecorders {
+            if let failure = horizonOutputStates[side]?.failure {
+                horizonRecorder.cancel()
+                horizonOutputErrors[side.rawValue] = failure
+                continue
             }
+            do {
+                let finishedURL = try await horizonRecorder.finish()
+                if let origin = horizonRecorder.readback.videoTimelineOriginSeconds,
+                   origin.isFinite {
+                    finishedHorizonURLs[side] = finishedURL
+                    finishedHorizonOrigins[side] = origin
+                } else {
+                    horizonOutputErrors[side.rawValue] =
+                        "Horizon Lock output is missing its source timeline origin."
+                    finishedHorizonURLs[side] = nil
+                    try? FileManager.default.removeItem(at: finishedURL)
+                }
+            } catch {
+                horizonRecorder.cancel()
+                horizonOutputErrors[side.rawValue] = error.localizedDescription
+                CameraDiagnostics.shared.record(error: error, event: "multicam_horizon_output_failed", fields: [
+                    "side": side.rawValue,
+                    "generation": String(horizonGeneration),
+                    "original_preserved": "true"
+                ])
+            }
+        }
+        horizonRecorders.removeAll()
+        horizonOutputStates.removeAll()
+        installHorizonPreviewDelegatesIfNeeded()
+        let takeDirectory = manifest.frontVideoURL.deletingLastPathComponent()
+        manifest.writeSidecar(in: takeDirectory)
+        let durableTake = DualCaptureTake(
+            frontVideoURL: manifest.frontVideoURL,
+            backVideoURL: manifest.backVideoURL,
+            audioURL: manifest.audioURL,
+            audioStemURLs: manifest.audioStems.compactMap(\.fileURL),
+            stagingAudioFilesByRouteID: stagingAudioFilesByRouteID,
+            manifest: manifest,
+            readback: nil,
+            frontHorizonVideoURL: finishedHorizonURLs[.front],
+            backHorizonVideoURL: finishedHorizonURLs[.back],
+            frontHorizonFirstSourceSeconds: finishedHorizonOrigins[.front],
+            backHorizonFirstSourceSeconds: finishedHorizonOrigins[.back],
+            horizonOutputErrors: horizonOutputErrors
+        )
+        guard validateReadback else {
+            CameraDiagnostics.shared.record("multicam_recording_readback_deferred", fields: [
+                "delivered_frames": String(frameTotals.delivered),
+                "dropped_frames": String(frameTotals.dropped),
+                "reason": "durable_save_priority"
+            ])
+            return durableTake
+        }
+        do {
             let hasSharedAudio = manifest.audioStems.contains { $0.role == .aggregate }
             let expectsFrontAudio = hasSharedAudio
                 || manifest.audioStems.contains { $0.role == .frontCamera }
@@ -1688,12 +2142,17 @@ actor MultiCamCaptureService {
                 audioStemURLs: manifest.audioStems.compactMap(\.fileURL),
                 stagingAudioFilesByRouteID: stagingAudioFilesByRouteID,
                 manifest: manifest,
-                readback: takeReadback
+                readback: takeReadback,
+                frontHorizonVideoURL: finishedHorizonURLs[.front],
+                backHorizonVideoURL: finishedHorizonURLs[.back],
+                frontHorizonFirstSourceSeconds: finishedHorizonOrigins[.front],
+                backHorizonFirstSourceSeconds: finishedHorizonOrigins[.back],
+                horizonOutputErrors: horizonOutputErrors
             )
         } catch {
             CameraDiagnostics.shared.record("multicam_failed_staging_preserved", fields: [
                 "exists_after": String(FileManager.default.fileExists(atPath: takeDirectory.path)),
-                "reason": "readback_or_manifest"
+                "reason": "readback"
             ])
             CameraMediaReadbackAdapter.recordSkewFailure(error)
             throw CameraMediaReadbackAdapter.captureError(error)
@@ -1951,7 +2410,7 @@ actor MultiCamCaptureService {
     private func installAudioWaveformDelegates() {
         guard let audioWaveformMeter, !audioRoutes.isEmpty else {
             audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
-            delegates.removeAll()
+            delegates = [frontVideoDelegate, backVideoDelegate].compactMap { $0 as NSObject? }
             return
         }
         let waveformSampleHandler = makeWaveformSampleHandler(for: audioWaveformMeter)
@@ -1970,7 +2429,8 @@ actor MultiCamCaptureService {
                 }
             )
         }
-        delegates = audioDelegates.map { $0 as NSObject }
+        delegates = [frontVideoDelegate, backVideoDelegate].compactMap { $0 as NSObject? }
+            + audioDelegates.map { $0 as NSObject }
         for (route, delegate) in zip(audioRoutes, audioDelegates) {
             route.output.setSampleBufferDelegate(delegate, queue: route.queue)
         }
@@ -2082,6 +2542,31 @@ actor MultiCamCaptureService {
                 "physical_orientation": physicalOrientation.rawValue
             ])
         }
+        updateHorizonProcessorOrientations()
+    }
+
+    private func updateHorizonProcessorOrientations() {
+        guard horizonMode.isEnabled, !horizonProcessors.isEmpty else { return }
+        let now = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+        horizonProcessors[.front]?.setOrientation(
+            baseRotationDegrees: 90 - resolvedHorizonCaptureRotationDegrees(for: .front),
+            mirrored: horizonMirroredBySide[.front] ?? false,
+            effectiveHostTimestamp: now
+        )
+        horizonProcessors[.back]?.setOrientation(
+            baseRotationDegrees: 90 - resolvedHorizonCaptureRotationDegrees(for: .back),
+            mirrored: horizonMirroredBySide[.back] ?? false,
+            effectiveHostTimestamp: now
+        )
+    }
+
+    private func resolvedHorizonCaptureRotationDegrees(for side: DualCaptureCameraSide) -> Double {
+        let resolvedBySensor = side == .front
+            ? frontSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees
+            : backSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees
+        return resolvedBySensor
+            ?? horizonCaptureRotationDegrees
+            ?? Double(recordingRotationAngle)
     }
 
     private func sensorRole(for device: AVCaptureDevice) -> MultiCameraRole {
@@ -3218,10 +3703,43 @@ actor DualAspectLensCaptureService {
         }
     }
 
-    func stopRecording() async throws -> DualCaptureTake {
+    func stopRecording(deferPostProcessing: Bool = false) async throws -> DualCaptureTake {
         do {
             let raw = try await runtime.stopRecording()
             let recording = raw.recording
+            if deferPostProcessing {
+                let appliedConfiguration = raw.appliedConfiguration.map(Self.appReadback(from:))
+                let manifest = DualCaptureSyncManifest(
+                    commonStartSeconds: recording.commonStartSeconds,
+                    frontFirstSampleSeconds: recording.frontFirstSampleSeconds,
+                    backFirstSampleSeconds: recording.backFirstSampleSeconds,
+                    audioFirstSampleSeconds: recording.audioFirstSampleSeconds,
+                    frontFrameCount: recording.frontFrameCount,
+                    backFrameCount: recording.backFrameCount,
+                    audioSampleCount: recording.audioSampleCount,
+                    frontVideoURL: recording.frontVideoURL,
+                    backVideoURL: recording.backVideoURL,
+                    audioURL: recording.audioURL,
+                    audioStems: recording.audioStems,
+                    recordingConfiguration: recording.recordingConfiguration,
+                    audioRoutingPlan: raw.audioRoutingPlan,
+                    commonEpoch: raw.commonEpoch,
+                    sourcePolicy: raw.sourcePolicy,
+                    resultRoles: ["vertical", "horizontal"],
+                    appliedConfiguration: appliedConfiguration
+                )
+                manifest.writeSidecar(in: recording.frontVideoURL.deletingLastPathComponent())
+                recordingMetadataSnapshot = nil
+                return DualCaptureTake(
+                    frontVideoURL: recording.frontVideoURL,
+                    backVideoURL: recording.backVideoURL,
+                    audioURL: recording.audioURL,
+                    audioStemURLs: recording.audioStems.compactMap(\.fileURL),
+                    stagingAudioFilesByRouteID: raw.stagingAudioFilesByRouteID,
+                    manifest: manifest,
+                    readback: nil
+                )
+            }
             let derivatives = try await videoProcessor.process(
                 verticalSourceURL: recording.frontVideoURL,
                 horizontalSourceURL: recording.backVideoURL,
@@ -3252,13 +3770,7 @@ actor DualAspectLensCaptureService {
                 resultRoles: ["vertical", "horizontal"],
                 appliedConfiguration: appliedConfiguration
             )
-            let manifestURL = derivatives.vertical.fileURL
-                .deletingLastPathComponent()
-                .appendingPathComponent("sync.json")
-            try CameraPrivacySanitizer.sanitizedJSONData(manifest).write(
-                to: manifestURL,
-                options: .atomic
-            )
+            manifest.writeSidecar(in: derivatives.vertical.fileURL.deletingLastPathComponent())
             return DualCaptureTake(
                 frontVideoURL: derivatives.vertical.fileURL,
                 backVideoURL: derivatives.horizontal.fileURL,

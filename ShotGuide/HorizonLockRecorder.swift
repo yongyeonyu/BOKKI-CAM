@@ -30,6 +30,10 @@ struct HorizonLockRecordingReadback: Sendable {
     let writtenAudioSamples: Int
     let droppedVideoFrames: Int
     let droppedAudioSamples: Int
+    /// Original capture-clock PTS used as this movie's local zero. MultiCam
+    /// derivatives share the original recording epoch; standalone recordings
+    /// continue to use their first corrected video frame.
+    let videoTimelineOriginSeconds: Double?
 }
 
 /// A real-time writer for normal Video + audio. Video samples have already
@@ -50,6 +54,11 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     /// take is stored upright. Fixed at start from the capture orientation, so
     /// the video stays locked to the orientation recording began in.
     private let trackTransform: CGAffineTransform
+    /// Target aspect in the upright/displayed movie coordinate space. Nil
+    /// preserves the full processed Horizon raster.
+    private let finalDisplayAspectRatio: CGFloat?
+    private let forceLandscape: Bool
+    private let sourceTimelineOriginProvider: (() -> Double?)?
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
@@ -70,13 +79,17 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     private var failure: Error?
     private var paused = false
     private var didFinish = false
+    private var writerAppliedFinalAspectCrop = false
 
     init(
         outputURL: URL,
         videoSettings: [String: Any],
         metadata: [AVMetadataItem],
         includeAudio: Bool = true,
-        trackTransform: CGAffineTransform = .identity
+        trackTransform: CGAffineTransform = .identity,
+        finalDisplayAspectRatio: CGFloat? = nil,
+        forceLandscape: Bool = false,
+        sourceTimelineOriginProvider: (() -> Double?)? = nil
     ) throws {
         guard !FileManager.default.fileExists(atPath: outputURL.path) else {
             throw HorizonLockRecorderError.writer("Horizon Lock output URL already exists.")
@@ -86,6 +99,9 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         self.metadata = metadata
         self.includeAudio = includeAudio
         self.trackTransform = trackTransform
+        self.finalDisplayAspectRatio = finalDisplayAspectRatio
+        self.forceLandscape = forceLandscape
+        self.sourceTimelineOriginProvider = sourceTimelineOriginProvider
     }
 
     func appendVideo(_ sampleBuffer: CMSampleBuffer) {
@@ -99,7 +115,23 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             return
         }
         receivedVideoFrames += 1
-        if originSourceSeconds == nil { originSourceSeconds = sourceSeconds }
+        if originSourceSeconds == nil {
+            if let sourceTimelineOriginProvider {
+                guard let commonOrigin = sourceTimelineOriginProvider(), commonOrigin.isFinite else {
+                    // The synchronized recording epoch has not been chosen.
+                    // Ignore preview/preroll frames rather than letting one
+                    // camera establish an earlier, role-specific zero.
+                    return
+                }
+                originSourceSeconds = commonOrigin
+            } else {
+                originSourceSeconds = sourceSeconds
+            }
+        }
+        guard !isBeforeTimelineOrigin(sourceSeconds) else {
+            droppedVideoFrames += 1
+            return
+        }
         let outputSeconds = rebasedSeconds(for: sourceSeconds)
         if let lastVideoOutputSeconds, outputSeconds <= lastVideoOutputSeconds + 0.000_001 {
             droppedVideoFrames += 1
@@ -133,12 +165,18 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         }
         _ = routeID
         receivedAudioSamples += 1
-        guard originSourceSeconds != nil else {
+        guard originSourceSeconds != nil, writer != nil, audioInput != nil else {
             guard pendingAudio.count < 96 else {
                 droppedAudioSamples += 1
                 return
             }
             pendingAudio.append(PendingAudio(sampleBuffer: sampleBuffer, sourceSeconds: sourceSeconds))
+            return
+        }
+        guard !isBeforeTimelineOrigin(sourceSeconds) else {
+            // Keep audio on the selected source-clock origin instead of
+            // clamping earlier samples to zero and shifting them ahead.
+            droppedAudioSamples += 1
             return
         }
         do {
@@ -261,7 +299,8 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             "received_audio_samples": String(receivedAudioSamples),
             "written_audio_samples": String(writtenAudioSamples),
             "dropped_video_frames": String(droppedVideoFrames),
-            "dropped_audio_samples": String(droppedAudioSamples)
+            "dropped_audio_samples": String(droppedAudioSamples),
+            "writer_final_aspect_crop_applied": String(didApplyFinalAspectCrop)
         ])
         return outputURL
     }
@@ -274,9 +313,14 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
                 receivedAudioSamples: receivedAudioSamples,
                 writtenAudioSamples: writtenAudioSamples,
                 droppedVideoFrames: droppedVideoFrames,
-                droppedAudioSamples: droppedAudioSamples
+                droppedAudioSamples: droppedAudioSamples,
+                videoTimelineOriginSeconds: originSourceSeconds
             )
         }
+    }
+
+    var didApplyFinalAspectCrop: Bool {
+        lock.withLock { writerAppliedFinalAspectCrop }
     }
 
     private func startWriter(format: CMFormatDescription, sampleBuffer: CMSampleBuffer) throws {
@@ -294,11 +338,30 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             throw HorizonLockRecorderError.invalidSample
         }
         var settings = requestedVideoSettings
+        var writerDimensions = CGSize(
+            width: CGFloat(outputDimensions.width),
+            height: CGFloat(outputDimensions.height)
+        )
+        if let finalDisplayAspectRatio,
+           let cropDimensions = finalCropDimensions(
+               source: CGSize(
+                   width: CGFloat(outputDimensions.width),
+                   height: CGFloat(outputDimensions.height)
+               ),
+               displayAspectRatio: finalDisplayAspectRatio
+           ), cropDimensions.width <= CGFloat(outputDimensions.width),
+           cropDimensions.height <= CGFloat(outputDimensions.height),
+           (cropDimensions.width < CGFloat(outputDimensions.width)
+                || cropDimensions.height < CGFloat(outputDimensions.height)) {
+            writerDimensions = cropDimensions
+            settings[AVVideoScalingModeKey] = AVVideoScalingModeResizeAspectFill
+            writerAppliedFinalAspectCrop = true
+        }
         // The frame processor has already applied the fixed crop. Preserve
         // that reduced native raster even when callers requested larger
         // settings; never upscale it in the writer.
-        settings[AVVideoWidthKey] = outputDimensions.width
-        settings[AVVideoHeightKey] = outputDimensions.height
+        settings[AVVideoWidthKey] = Int(writerDimensions.width)
+        settings[AVVideoHeightKey] = Int(writerDimensions.height)
         if settings[AVVideoCodecKey] == nil { settings[AVVideoCodecKey] = AVVideoCodecType.h264 }
         let videoInput = AVAssetWriterInput(
             mediaType: .video,
@@ -343,10 +406,41 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         self.audioInput = audioInput
     }
 
+    /// Maps the same upright center-crop decision used by the movie exporter
+    /// back to the unrotated sample-buffer raster. AVAssetWriter's aspect-fill
+    /// scaling then crops at encode time, avoiding a second movie re-encode.
+    private func finalCropDimensions(
+        source: CGSize,
+        displayAspectRatio: CGFloat
+    ) -> CGSize? {
+        guard displayAspectRatio.isFinite, displayAspectRatio > 0,
+              source.width > 0, source.height > 0 else { return nil }
+        let displayed = CGRect(origin: .zero, size: source)
+            .applying(trackTransform).standardized
+        guard displayed.width > 0, displayed.height > 0 else { return nil }
+        let displayRatio = forceLandscape
+            ? displayAspectRatio
+            : (displayed.height > displayed.width ? 1 / displayAspectRatio : displayAspectRatio)
+        let displayedCrop = VideoFramingGeometry.cropRect(
+            source: displayed.size,
+            ratio: displayRatio
+        )
+        guard displayedCrop.width > 0, displayedCrop.height > 0 else { return nil }
+        let quarterTurn = abs(trackTransform.b) > abs(trackTransform.a)
+        let rasterCrop = quarterTurn
+            ? CGSize(width: displayedCrop.height, height: displayedCrop.width)
+            : displayedCrop.size
+        guard rasterCrop.width <= source.width, rasterCrop.height <= source.height else { return nil }
+        return rasterCrop
+    }
+
     private func appendAudioSample(_ sampleBuffer: CMSampleBuffer, sourceSeconds: Double) throws {
-        guard let input = audioInput,
+        guard !isBeforeTimelineOrigin(sourceSeconds),
+              let input = audioInput,
               let retimed = retimedSampleBuffer(sampleBuffer, outputSeconds: rebasedSeconds(for: sourceSeconds)) else {
-            throw HorizonLockRecorderError.invalidSample
+            if isBeforeTimelineOrigin(sourceSeconds) { droppedAudioSamples += 1 }
+            else { throw HorizonLockRecorderError.invalidSample }
+            return
         }
         guard input.isReadyForMoreMediaData else {
             guard pendingAudio.count < 96 else {
@@ -357,6 +451,22 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             return
         }
         guard input.append(retimed) else {
+            var fields: [String: String] = [:]
+            if let format = CMSampleBufferGetFormatDescription(sampleBuffer),
+               let description = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee {
+                fields["source_channels"] = String(description.mChannelsPerFrame)
+                fields["source_sample_rate"] = String(description.mSampleRate)
+                fields["source_format_id"] = String(description.mFormatID)
+                fields["source_format_flags"] = String(description.mFormatFlags)
+                var layoutSize = 0
+                if let layout = CMAudioFormatDescriptionGetChannelLayout(format, sizeOut: &layoutSize) {
+                    fields["source_channel_layout"] = String(layout.pointee.mChannelLayoutTag)
+                }
+            }
+            if let error = writer?.error {
+                CameraDiagnostics.shared.record(error: error,
+                    event: "horizon_lock_audio_append_failed", fields: fields)
+            }
             throw HorizonLockRecorderError.writer(
                 writer?.error?.localizedDescription ?? "Horizon Lock audio could not be appended."
             )
@@ -385,6 +495,11 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         guard originSourceSeconds != nil, !pendingAudio.isEmpty else { return }
         while !pendingAudio.isEmpty {
             let pending = pendingAudio[0]
+            if isBeforeTimelineOrigin(pending.sourceSeconds) {
+                pendingAudio.removeFirst()
+                droppedAudioSamples += 1
+                continue
+            }
             let before = writtenAudioSamples
             do {
                 try appendAudioSample(pending.sampleBuffer, sourceSeconds: pending.sourceSeconds)
@@ -404,7 +519,15 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             self.pauseAnchorSourceSeconds = nil
         }
         let origin = originSourceSeconds ?? sourceSeconds
-        return max(0, sourceSeconds - origin - pauseOffsetSeconds)
+        return sourceSeconds - origin - pauseOffsetSeconds
+    }
+
+    /// Media before the chosen source-clock origin is not shifted forward.
+    /// A straddling audio packet is dropped whole; AVCapture audio packets are
+    /// short, and dropping one preserves subsequent source-clock offsets.
+    private func isBeforeTimelineOrigin(_ sourceSeconds: Double) -> Bool {
+        guard let originSourceSeconds else { return false }
+        return sourceSeconds < originSourceSeconds - 0.000_001
     }
 
     private func updateAcceptedSourceEnd(_ sourceEnd: Double) {
@@ -422,12 +545,18 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         _ sampleBuffer: CMSampleBuffer,
         outputSeconds: Double
     ) -> CMSampleBuffer? {
-        guard outputSeconds.isFinite else { return nil }
-        var timing = CMSampleTimingInfo(
-            duration: CMSampleBufferGetDuration(sampleBuffer),
-            presentationTimeStamp: CMTime(seconds: max(0, outputSeconds), preferredTimescale: 600),
-            decodeTimeStamp: .invalid
+        guard outputSeconds.isFinite, outputSeconds >= 0 else { return nil }
+        var timing = CMSampleTimingInfo()
+        guard CMSampleBufferGetSampleTimingInfo(
+            sampleBuffer, at: 0, timingInfoOut: &timing
+        ) == noErr else { return nil }
+        // The duration belongs to one sample (one PCM frame for audio), not
+        // to the whole buffer. Preserve it while moving the presentation time.
+        timing.presentationTimeStamp = CMTime(
+            seconds: outputSeconds,
+            preferredTimescale: max(600, timing.presentationTimeStamp.timescale)
         )
+        timing.decodeTimeStamp = .invalid
         var result: CMSampleBuffer?
         let status = CMSampleBufferCreateCopyWithNewTiming(
             allocator: kCFAllocatorDefault,
@@ -493,6 +622,7 @@ final class HorizonLockEnhancedRecorder: HorizonLockMediaSink, @unchecked Sendab
 
 final class HorizonLockAudioSampleBufferDelegate: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     private let meter: AudioWaveformMeter?
+    private let meterGeneration: AudioWaveformMeter.Generation?
     private let routeID: String
     private let label: String
     private let isShared: Bool
@@ -507,6 +637,7 @@ final class HorizonLockAudioSampleBufferDelegate: NSObject, AVCaptureAudioDataOu
         sink: HorizonLockMediaSink
     ) {
         self.meter = meter
+        meterGeneration = meter?.currentGeneration()
         self.routeID = routeID
         self.label = label
         self.isShared = isShared
@@ -529,7 +660,8 @@ final class HorizonLockAudioSampleBufferDelegate: NSObject, AVCaptureAudioDataOu
             sampleBuffer,
             routeID: routeID,
             label: label,
-            isShared: isShared
+            isShared: isShared,
+            generation: meterGeneration
         )
         lock.withLock { sink }?.appendAudio(sampleBuffer, routeID: routeID)
     }

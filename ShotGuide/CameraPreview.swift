@@ -9,6 +9,9 @@ import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CameraOrientationResolution
 import enum CameraCore.MultiPhotoFocusPointMapper
 import struct CameraCore.OverlayVectorDocument
+import enum CameraCore.HorizonLockMode
+import enum CameraCore.HorizonLockGeometry
+import enum CameraCore.VideoFramingGeometry
 import CameraOverlayKit
 import CameraMediaProcessing
 import CameraUI
@@ -191,6 +194,7 @@ final class AudioWaveformMeter: @unchecked Sendable {
     private var routes: [String: RouteState] = [:]
     private var observer: (([AudioWaveformSnapshot]) -> Void)?
     private var lastPublishedUptime = 0.0
+    private var lastValidSampleUptime = 0.0
     private var generation: Generation = 0
     private let pointLimit = 48
     private let routeLimit = 8
@@ -250,6 +254,7 @@ final class AudioWaveformMeter: @unchecked Sendable {
         state.presentationTime = timestamp.isFinite ? timestamp : 0
         state.updateSequence &+= 1
         routes[routeID] = state
+        lastValidSampleUptime = uptime
         let shouldPublish = uptime - lastPublishedUptime >= publishInterval
         if shouldPublish {
             lastPublishedUptime = uptime
@@ -276,11 +281,23 @@ final class AudioWaveformMeter: @unchecked Sendable {
         }
     }
 
+    func hasRecentValidSample(
+        within interval: TimeInterval,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Bool {
+        guard interval.isFinite, interval >= 0, now.isFinite else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        let age = now - lastValidSampleUptime
+        return lastValidSampleUptime > 0 && age >= 0 && age <= interval
+    }
+
     func reset() {
         lock.lock()
         generation &+= 1
         routes.removeAll()
         lastPublishedUptime = 0
+        lastValidSampleUptime = 0
         let callback = observer
         let resetGeneration = generation
         lock.unlock()
@@ -1163,6 +1180,8 @@ final class CameraSensorDriver: NSObject,
     struct FrameProgress: Sendable {
         let sequence: UInt64
         let presentationTimestamp: CMTime?
+        let deliveryUptime: TimeInterval?
+        let generation: UInt64
     }
 
     struct FrameSnapshot: @unchecked Sendable {
@@ -1197,6 +1216,8 @@ final class CameraSensorDriver: NSObject,
     private var previewOrientationTarget: CameraOrientationResolution?
     private var previewOrientationObservers: [UUID: () -> Void] = [:]
     private var recentBuffers: [CVPixelBuffer] = []
+    private var recentFrameProgress: [FrameProgress] = []
+    private let frameProgressHistoryLimit = 256
     private var liveFrameHandlers: [UUID: (CVPixelBuffer, CMTime) -> Void] = [:]
     private var frameSequence: UInt64 = 0
     private var frameDeliveryEnabled = true
@@ -1330,6 +1351,7 @@ final class CameraSensorDriver: NSObject,
             latestDepthFrame = nil
             lastDepthNormalizationUptime = 0
             frameSequence = 0
+            recentFrameProgress.removeAll(keepingCapacity: true)
             activeCopyCadence = nil
             nextEligibleCopyUptime = nil
             inputFrameCount = 0
@@ -1584,6 +1606,17 @@ final class CameraSensorDriver: NSObject,
         latestBuffer = pixelBuffer
         latestPresentationTimestamp = timestamp
         frameSequence &+= 1
+        if CameraPerformanceProbe.enabled {
+            recentFrameProgress.append(FrameProgress(
+                sequence: frameSequence,
+                presentationTimestamp: timestamp,
+                deliveryUptime: now,
+                generation: frameDeliveryGeneration
+            ))
+            if recentFrameProgress.count > frameProgressHistoryLimit {
+                recentFrameProgress.removeFirst(recentFrameProgress.count - frameProgressHistoryLimit)
+            }
+        }
         recentBuffers.append(pixelBuffer)
         if recentBuffers.count > recentBufferLimit {
             recentBuffers.removeFirst(recentBuffers.count - recentBufferLimit)
@@ -1906,10 +1939,25 @@ final class CameraSensorDriver: NSObject,
         lock.lock()
         let progress = FrameProgress(
             sequence: frameSequence,
-            presentationTimestamp: latestPresentationTimestamp
+            presentationTimestamp: latestPresentationTimestamp,
+            deliveryUptime: recentFrameProgress.last?.deliveryUptime,
+            generation: frameDeliveryGeneration
         )
         lock.unlock()
         return progress
+    }
+
+    /// Returns only frames delivered after the probe's pre-transition
+    /// snapshot. This observes an existing sensor-frame route and never
+    /// attaches a new AVCaptureVideoDataOutput consumer.
+    func frameProgressWindow(after baseline: FrameProgress, limit: Int = 256) -> [FrameProgress] {
+        lock.lock()
+        defer { lock.unlock() }
+        let later = recentFrameProgress.filter {
+            $0.generation > baseline.generation
+                || ($0.generation == baseline.generation && $0.sequence > baseline.sequence)
+        }
+        return Array(later.suffix(max(1, min(limit, frameProgressHistoryLimit))))
     }
 
     @discardableResult
@@ -1934,6 +1982,10 @@ final class CameraSensorDriver: NSObject,
         latestDepthFrame = nil
         lastDepthNormalizationUptime = 0
         frameSequence = 0
+        if CameraPerformanceProbe.enabled {
+            frameDeliveryGeneration &+= 1
+            recentFrameProgress.removeAll(keepingCapacity: false)
+        }
         recentBuffers.removeAll(keepingCapacity: false)
         lock.unlock()
     }
@@ -1958,6 +2010,7 @@ struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
     let sensorDriver: CameraSensorDriver?
     let connectionGeneration: Int
+    let fillsBounds: Bool
     let mirrored: Bool
     let rotationAngle: CGFloat
     let usesHorizonLevelRotation: Bool
@@ -1967,6 +2020,7 @@ struct CameraPreview: UIViewRepresentable {
         session: AVCaptureSession,
         sensorDriver: CameraSensorDriver? = nil,
         connectionGeneration: Int = 0,
+        fillsBounds: Bool = true,
         mirrored: Bool = false,
         rotationAngle: CGFloat = 90,
         usesHorizonLevelRotation: Bool = true,
@@ -1975,6 +2029,7 @@ struct CameraPreview: UIViewRepresentable {
         self.session = session
         self.sensorDriver = sensorDriver
         self.connectionGeneration = connectionGeneration
+        self.fillsBounds = fillsBounds
         self.mirrored = mirrored
         self.rotationAngle = rotationAngle
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
@@ -1983,6 +2038,7 @@ struct CameraPreview: UIViewRepresentable {
 
     func makeUIView(context: Context) -> CameraPreviewView {
         let view = CameraPreviewView(frame: .zero)
+        view.setFillsBounds(fillsBounds)
         view.configure(
             session: session,
             sensorDriver: sensorDriver,
@@ -1997,6 +2053,7 @@ struct CameraPreview: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: CameraPreviewView, context: Context) {
+        uiView.setFillsBounds(fillsBounds)
         uiView.configure(
             session: session,
             sensorDriver: sensorDriver,
@@ -2072,6 +2129,10 @@ final class CameraPreviewView: UIView {
     private weak var sensorDriver: CameraSensorDriver?
     private var sensorOrientationObserverID: UUID?
     private weak var coordinateConverter: CameraPreviewCoordinateConverter?
+
+    func setFillsBounds(_ fillsBounds: Bool) {
+        previewLayer.videoGravity = fillsBounds ? .resizeAspectFill : .resizeAspect
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -6306,6 +6367,7 @@ struct MultiCamPreview: UIViewRepresentable {
     let graphGeneration: Int
     let rotationAngle: CGFloat
     let usesHorizonLevelRotation: Bool
+    let horizonLockMode: HorizonLockMode
     let processingMode: MultiCamProcessingMode
     let configuration: MultiCamPreviewConfiguration
     let gridLayers: [CameraGridLayer]
@@ -6333,6 +6395,7 @@ struct MultiCamPreview: UIViewRepresentable {
         graphGeneration: Int = 0,
         rotationAngle: CGFloat = 90,
         usesHorizonLevelRotation: Bool = true,
+        horizonLockMode: HorizonLockMode = .off,
         processingMode: MultiCamProcessingMode = .hardwareOnly,
         previewService: MultiCamCaptureService,
         configuration: MultiCamPreviewConfiguration,
@@ -6361,6 +6424,7 @@ struct MultiCamPreview: UIViewRepresentable {
         self.graphGeneration = graphGeneration
         self.rotationAngle = rotationAngle
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
+        self.horizonLockMode = horizonLockMode
         self.processingMode = processingMode
         self.configuration = configuration
         self.gridLayers = gridLayers
@@ -6394,6 +6458,7 @@ struct MultiCamPreview: UIViewRepresentable {
             graphGeneration: graphGeneration,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
+            horizonLockMode: horizonLockMode,
             processingMode: processingMode,
             fillsPreviewBounds: fillsPreviewBounds,
             configuration: configuration,
@@ -6426,6 +6491,7 @@ struct MultiCamPreview: UIViewRepresentable {
             graphGeneration: graphGeneration,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
+            horizonLockMode: horizonLockMode,
             processingMode: processingMode,
             fillsPreviewBounds: fillsPreviewBounds,
             configuration: configuration,
@@ -6458,6 +6524,8 @@ final class MultiCamPreviewView: UIView {
 
     private let frontLayer: AVCaptureVideoPreviewLayer
     private let backLayer: AVCaptureVideoPreviewLayer
+    private var frontPerformancePreviewObservation: NSKeyValueObservation?
+    private var backPerformancePreviewObservation: NSKeyValueObservation?
     private weak var session: AVCaptureMultiCamSession?
     private let previewService: MultiCamCaptureService
     private var captureSessionCoordinator: CaptureSessionCoordinator?
@@ -6467,6 +6535,7 @@ final class MultiCamPreviewView: UIView {
     private var previewConnectionAttachmentID: UUID?
     private var rotationAngle: CGFloat = 90
     private var usesHorizonLevelRotation = true
+    private var horizonLockMode: HorizonLockMode = .off
     private var processingMode: MultiCamProcessingMode = .hardwareOnly
     private var fillsPreviewBounds = false
     private var configuration = MultiCamPreviewConfiguration.backMain
@@ -6505,6 +6574,26 @@ final class MultiCamPreviewView: UIView {
         backLayer = AVCaptureVideoPreviewLayer()
         super.init(frame: frame)
         setupLayers()
+        if CameraPerformanceProbe.enabled {
+            frontPerformancePreviewObservation = frontLayer.observe(
+                \.isPreviewing,
+                options: [.initial, .new]
+            ) { layer, _ in
+                CameraPerformanceProbe.shared.setPreviewing(
+                    layer.isPreviewing,
+                    route: "multicam.front"
+                )
+            }
+            backPerformancePreviewObservation = backLayer.observe(
+                \.isPreviewing,
+                options: [.initial, .new]
+            ) { layer, _ in
+                CameraPerformanceProbe.shared.setPreviewing(
+                    layer.isPreviewing,
+                    route: "multicam.back"
+                )
+            }
+        }
         setupGestures()
     }
 
@@ -6519,6 +6608,7 @@ final class MultiCamPreviewView: UIView {
         graphGeneration: Int = 0,
         rotationAngle: CGFloat = 90,
         usesHorizonLevelRotation: Bool = true,
+        horizonLockMode: HorizonLockMode = .off,
         processingMode: MultiCamProcessingMode = .hardwareOnly,
         fillsPreviewBounds: Bool = false,
         configuration: MultiCamPreviewConfiguration,
@@ -6543,6 +6633,7 @@ final class MultiCamPreviewView: UIView {
         }
         self.rotationAngle = rotationAngle
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
+        self.horizonLockMode = horizonLockMode
         self.processingMode = processingMode
         self.fillsPreviewBounds = fillsPreviewBounds
         bindSensorDrivers(front: frontSensorDriver, back: backSensorDriver)
@@ -6697,12 +6788,9 @@ final class MultiCamPreviewView: UIView {
             item: item,
             intensity: intensity,
             usesVideoColorProfile: true,
-            rotationAngle: CGFloat(
-                frontSensorDriver.previewOrientationTargetSnapshot?.previewRotationDegrees
-                    ?? Double(rotationAngle)
-            ),
+            rotationAngle: resolvedPreviewRotation(for: .front),
             mirrored: frontSensorDriver.previewOrientationTargetSnapshot?.mirror ?? true,
-            fillsBounds: Self.fillsPreviewBounds(
+            fillsBounds: !horizonLockMode.isEnabled && Self.fillsPreviewBounds(
                 for: .front,
                 configuration: configuration,
                 fillsAllPanes: fillsPreviewBounds
@@ -6713,11 +6801,8 @@ final class MultiCamPreviewView: UIView {
             item: item,
             intensity: intensity,
             usesVideoColorProfile: true,
-            rotationAngle: CGFloat(
-                backSensorDriver.previewOrientationTargetSnapshot?.previewRotationDegrees
-                    ?? Double(rotationAngle)
-            ),
-            fillsBounds: Self.fillsPreviewBounds(
+            rotationAngle: resolvedPreviewRotation(for: .back),
+            fillsBounds: !horizonLockMode.isEnabled && Self.fillsPreviewBounds(
                 for: .back,
                 configuration: configuration,
                 fillsAllPanes: fillsPreviewBounds
@@ -6747,6 +6832,12 @@ final class MultiCamPreviewView: UIView {
         let frames = paneFrames(in: bounds)
         frontLayerView.frame = frames[.front] ?? .zero
         backLayerView.frame = frames[.back] ?? .zero
+        let frontHorizonFrame = horizonProcessedFrame(for: .front)
+        let backHorizonFrame = horizonProcessedFrame(for: .back)
+        frontLayerView.contentOverlayFrame = frontHorizonFrame
+        backLayerView.contentOverlayFrame = backHorizonFrame
+        frontLUTView?.isHidden = horizonLockMode.isEnabled && frontHorizonFrame == nil
+        backLUTView?.isHidden = horizonLockMode.isEnabled && backHorizonFrame == nil
         frontLayer.frame = frontLayerView.bounds
         backLayer.frame = backLayerView.bounds
         let pipPane = configuration.mode == .pictureInPicture ? configuration.mainPane.opposite : nil
@@ -6774,12 +6865,12 @@ final class MultiCamPreviewView: UIView {
             y: pipPane == .back ? circleScale : 1
         ))
         frontLUTView?.transform = CGAffineTransform(
-            scaleX: pipPane == .front ? circleScale : 1,
-            y: pipPane == .front ? circleScale : 1
+            scaleX: pipPane == .front && !horizonLockMode.isEnabled ? circleScale : 1,
+            y: pipPane == .front && !horizonLockMode.isEnabled ? circleScale : 1
         )
         backLUTView?.transform = CGAffineTransform(
-            scaleX: pipPane == .back ? circleScale : 1,
-            y: pipPane == .back ? circleScale : 1
+            scaleX: pipPane == .back && !horizonLockMode.isEnabled ? circleScale : 1,
+            y: pipPane == .back && !horizonLockMode.isEnabled ? circleScale : 1
         )
         frontLayerView.layer.cornerRadius = configuration.mode == .pictureInPicture
             && configuration.mainPane == .back ? pipCornerRadius(for: frontLayerView.bounds) : 0
@@ -6838,6 +6929,37 @@ final class MultiCamPreviewView: UIView {
             bringSubviewToFront(container(for: frontFirst ? .front : .back))
         }
         onPaneFramesChanged?(frames)
+    }
+
+    /// Horizon Lock's MultiCam renderer already emits the fixed, centered crop.
+    /// Place that raster in the corresponding crop window of the uncropped
+    /// sensor preview so its on-screen pixel scale remains unchanged.
+    private func horizonProcessedFrame(for pane: MultiCamPreviewPane) -> CGRect? {
+        guard horizonLockMode.isEnabled else { return nil }
+        let source: CGSize?
+        switch pane {
+        case .front: source = frontOutputSize
+        case .back: source = backOutputSize
+        }
+        guard let source, source.width > 1, source.height > 1 else { return nil }
+        let rotation = resolvedPreviewRotation(for: pane == .front ? .front : .back)
+        let rotated = Int(rotation.rounded()) % 180 != 0
+        let aspect = rotated ? source.height / source.width : source.width / source.height
+        let contentBounds = AVMakeRect(
+            aspectRatio: CGSize(width: aspect, height: 1),
+            insideRect: container(for: pane).bounds
+        )
+        let crop = HorizonLockGeometry.outputCropRect(
+            width: Int(source.width),
+            height: Int(source.height),
+            maximumCorrectionDegrees: horizonLockMode.fixedCropMaximumDegrees
+        )
+        return VideoFramingGeometry.previewCropRect(
+            source: source,
+            crop: crop,
+            preview: contentBounds,
+            quarterTurn: rotated
+        )
     }
 
     private lazy var frontLayerView = PreviewLayerContainer(layer: frontLayer)
@@ -6900,7 +7022,7 @@ final class MultiCamPreviewView: UIView {
             let pipFrame = configuration.pipRect.resolvedPiP(
                 in: bounds,
                 mask: configuration.pipMask ?? .roundedRectangle,
-                presentationScale: configuration.pipMask == .circle ? 1.12 : 1,
+                presentationScale: configuration.pipMask == .circle && !horizonLockMode.isEnabled ? 1.12 : 1,
                 outputAspectRatio: outputAspectRatio(for: configuration.mainPane.opposite)
             )
             return [
@@ -7167,6 +7289,10 @@ final class MultiCamPreviewView: UIView {
 
     func disconnect() {
         disconnectPreviewLayers()
+        frontPerformancePreviewObservation = nil
+        backPerformancePreviewObservation = nil
+        CameraPerformanceProbe.shared.setPreviewing(false, route: "multicam.front")
+        CameraPerformanceProbe.shared.setPreviewing(false, route: "multicam.back")
         invalidateRotationCoordinators()
         bindSensorDrivers(front: nil, back: nil)
         frontLUTView?.disconnect()
@@ -7331,6 +7457,9 @@ final class MultiCamPreviewView: UIView {
         private let overlayLayer = CAShapeLayer()
         private let focusLayer = CAShapeLayer()
         private weak var contentOverlay: UIView?
+        var contentOverlayFrame: CGRect? {
+            didSet { setNeedsLayout() }
+        }
         var gridPreset = CameraGridPreset.off {
             didSet {
                 gridLayer.isHidden = gridLayers.isEmpty && !gridPreset.isVisible
@@ -7390,7 +7519,7 @@ final class MultiCamPreviewView: UIView {
         override func layoutSubviews() {
             super.layoutSubviews()
             layer.sublayers?.first?.frame = bounds
-            contentOverlay?.frame = bounds
+            contentOverlay?.frame = contentOverlayFrame ?? bounds
             photoLayer.frame = bounds
             gridLayer.frame = bounds
             gridLayer.path = gridLayers.isEmpty

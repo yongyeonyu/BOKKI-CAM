@@ -1,6 +1,27 @@
 import Foundation
 import CoreGraphics
 
+/// Aspect-preserving still-image downsize dimensions shared by the live
+/// output readout and MultiPhoto's pre-Horizon render step.
+public enum PhotoRasterGeometry {
+    public static func resizedSize(source: CGSize, requested: CGSize?) -> CGSize {
+        guard source.width.isFinite, source.height.isFinite,
+              source.width > 0, source.height > 0,
+              let requested,
+              requested.width.isFinite, requested.height.isFinite,
+              requested.width > 0, requested.height > 0,
+              requested.width <= source.width, requested.height <= source.height,
+              requested.width < source.width || requested.height < source.height else {
+            return source.width > 0 && source.height > 0 ? source : .zero
+        }
+        let scale = min(1, max(requested.width, requested.height) / max(source.width, source.height))
+        return CGSize(
+            width: min(source.width, max(1, (source.width * scale).rounded())),
+            height: min(source.height, max(1, (source.height * scale).rounded()))
+        )
+    }
+}
+
 /// Pixel geometry shared by live framing readback and saved-video cropping.
 public enum VideoFramingGeometry {
     /// Returns an even-sized center crop inside the source raster; it never upscales.
@@ -11,6 +32,52 @@ public enum VideoFramingGeometry {
         let height = min(source.height, source.width / ratio)
         func even(_ value: CGFloat) -> CGFloat { CGFloat(Int(value / 2) * 2) }
         return CGSize(width: even(width), height: even(height))
+    }
+
+    /// The exact pixel window used by the exporter, before moving it to (0, 0).
+    public static func cropRect(source: CGSize, ratio: CGFloat) -> CGRect {
+        let size = croppedSize(source: source, ratio: ratio)
+        guard size.width > 0, size.height > 0 else { return .zero }
+        return CGRect(x: (source.width - size.width) / 2,
+                      y: (source.height - size.height) / 2,
+                      width: size.width, height: size.height)
+    }
+
+    /// The center aspect crop used for rendered still images. This preserves
+    /// the existing Core Graphics `.integral` behavior of the photo exporter.
+    public static func photoAspectCropRect(source: CGSize, ratio: CGFloat) -> CGRect {
+        guard source.width.isFinite, source.height.isFinite, ratio.isFinite,
+              source.width > 0, source.height > 0, ratio > 0 else { return .zero }
+        if source.width / source.height > ratio {
+            let width = source.height * ratio
+            return CGRect(x: (source.width - width) / 2, y: 0,
+                          width: width, height: source.height).integral
+        }
+        let height = source.width / ratio
+        return CGRect(x: 0, y: (source.height - height) / 2,
+                      width: source.width, height: height).integral
+    }
+
+    public static func previewCropRect(source: CGSize, crop: CGRect, preview: CGRect,
+                                       quarterTurn: Bool = false) -> CGRect {
+        guard source.width > 0, source.height > 0,
+              crop.width > 0, crop.height > 0,
+              preview.width > 0, preview.height > 0 else { return .zero }
+        let widthFraction = crop.width / source.width
+        let heightFraction = crop.height / source.height
+        let width = preview.width * (quarterTurn ? heightFraction : widthFraction)
+        let height = preview.height * (quarterTurn ? widthFraction : heightFraction)
+        return CGRect(x: preview.midX - width / 2, y: preview.midY - height / 2,
+                      width: width, height: height)
+    }
+
+    /// Projects an output crop onto an aspect-fit preview of the whole source.
+    /// Quarter-turn canvases exchange the crop fractions, not the pixel count.
+    public static func previewCropRect(
+        source: CGSize, ratio: CGFloat, preview: CGRect, quarterTurn: Bool = false
+    ) -> CGRect {
+        previewCropRect(source: source, crop: cropRect(source: source, ratio: ratio),
+                        preview: preview, quarterTurn: quarterTurn)
     }
 }
 
@@ -26,8 +93,9 @@ public enum PhotoHorizonPreviewPolicy {
         guard residual.isFinite else { return 0 }
         let quarter = Double.pi / 2
         let wrapped = residual - (residual / quarter).rounded() * quarter
-        let fullCorrectionLimit = Double.pi / 6
         let boundary = Double.pi / 4
+        // Half the former ±15° transition around each diagonal: 37.5...52.5°.
+        let fullCorrectionLimit = boundary - 7.5 * .pi / 180
         let magnitude = abs(wrapped)
         guard magnitude > fullCorrectionLimit else { return wrapped }
         let t = min(1, (magnitude - fullCorrectionLimit) / (boundary - fullCorrectionLimit))

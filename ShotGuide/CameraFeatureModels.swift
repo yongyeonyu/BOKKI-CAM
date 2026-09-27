@@ -175,7 +175,7 @@ struct CameraFeaturePolicy: Equatable, Sendable {
     )
 }
 
-enum CameraLensPosition: String, CaseIterable, Sendable {
+enum CameraLensPosition: String, Codable, CaseIterable, Sendable {
     case front
     case back
 }
@@ -221,7 +221,7 @@ enum CameraSensorRotation: String, CaseIterable, Codable, Identifiable, Sendable
 /// Controls whether the saved media follows the device or stays in a fixed
 /// capture orientation. The capture controller maps this value to the same
 /// rotation used by its preview connections.
-enum VideoCaptureFraming: String, CaseIterable, Sendable {
+enum VideoCaptureFraming: String, Codable, CaseIterable, Sendable {
     case automatic
     case landscape
 
@@ -238,7 +238,7 @@ extension VideoFramingGeometry {
     }
 }
 
-enum CameraOrientationLock: String, CaseIterable, Identifiable, Sendable {
+enum CameraOrientationLock: String, Codable, CaseIterable, Identifiable, Sendable {
     case automatic
     case portrait
     case landscape
@@ -258,7 +258,7 @@ enum CameraOrientationLock: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum CameraInterfaceOrientation: String, CaseIterable, Sendable {
+enum CameraInterfaceOrientation: String, Codable, CaseIterable, Sendable {
     case portrait
     case portraitUpsideDown
     case landscapeLeft
@@ -390,16 +390,28 @@ struct CameraFormat: Identifiable, Hashable, Sendable {
 
 /// One capability contract for the Video picker and combination defaults.
 enum VideoCombinationFormatPolicy {
+    static func actionHorizonLockStatus(for settings: ShotGuideCaptureSettings) -> ActionHorizonLockStatus {
+        guard settings.mode == .video,
+              settings.effectiveVideoStabilizationChoice == .action else { return .available }
+        return VideoModeStabilizationPolicy.actionHorizonLockStatus(
+            horizonLockEnabled: settings.horizonLockMode.isEnabled
+        )
+    }
+
     static func stabilizationMode(for settings: ShotGuideCaptureSettings) -> AVCaptureVideoStabilizationMode? {
         switch VideoModeStabilizationPolicy.movieOutputPreference(
             for: settings.mode, horizonLockEnabled: settings.horizonLockMode.isEnabled,
-            shakeStrength: settings.shakeStabilizationStrength, fallback: settings.stabilization
+            shakeStrength: settings.shakeStabilizationStrength, fallback: settings.stabilization,
+            choice: settings.effectiveVideoStabilizationChoice
         ) {
         case .off: return nil
         case .automatic: return nil
         case .standard: return .standard
         case .cinematic: return .cinematic
         case .cinematicExtended: return .cinematicExtended
+        case .cinematicExtendedEnhanced:
+            if #available(iOS 18.0, *) { return .cinematicExtendedEnhanced }
+            return nil
         }
     }
 
@@ -408,22 +420,27 @@ enum VideoCombinationFormatPolicy {
             || previous.position != updated.position || previous.lensID != updated.lensID
             || previous.horizonLockMode != updated.horizonLockMode
             || previous.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled
+            || previous.videoStabilizationChoice != updated.videoStabilizationChoice
             || previous.shakeStabilizationStrength != updated.shakeStabilizationStrength
             || previous.stabilization != updated.stabilization || previous.hdrEnabled != updated.hdrEnabled)
     }
 
     static func options(settings: ShotGuideCaptureSettings, capability: CaptureCapability) -> [DualCaptureVideoOption] {
+        guard actionHorizonLockStatus(for: settings) == .available else { return [] }
+        if settings.mode == .video, settings.effectiveVideoStabilizationChoice == .action,
+           #unavailable(iOS 18.0) { return [] }
         guard let deviceID = settings.lensID ?? capability.activeVideoDeviceID else { return [] }
         let stabilization = stabilizationMode(for: settings)
+        let isAction = settings.mode == .video && settings.effectiveVideoStabilizationChoice == .action
         var result = Set<DualCaptureVideoOption>()
         for format in capability.formats where format.deviceID == deviceID && format.position == settings.position {
             guard format.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled),
                   !settings.enhancedMicrophoneEnabled || format.supportsMultiCam,
                   stabilization.map({ format.supportedStabilizationModes.contains($0.rawValue) }) ?? true else { continue }
             let resolution = CaptureVideoResolution(width: format.width, height: format.height)
-            guard resolution.atLeastHD1080 else { continue }
+            guard isAction || resolution.atLeastHD1080 else { continue }
             let rates = [24.0, 25, 30, 48, 50, 60, 120, 240, format.maximumFrameRate]
-            for fps in rates where fps.isFinite && fps > 0 && fps <= 240.01
+            for fps in rates where fps.isFinite && fps > 0 && (isAction || fps <= 240.01)
                 && fps >= format.minimumFrameRate - 0.01 && fps <= format.maximumFrameRate + 0.01 {
                 if settings.horizonLockMode.isEnabled,
                    CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
@@ -551,6 +568,10 @@ struct CaptureCapability: Equatable, Sendable {
     var supportsTorch = false
     var supportsFlash = false
     var supportsVideoStabilization = false
+    /// Last connection preference requested by AVFoundation, when observed.
+    var preferredVideoStabilizationModeRawValue: Int? = nil
+    /// Actual connection mode currently active; it can differ from preference.
+    var activeVideoStabilizationModeRawValue: Int? = nil
     var supportsAudio = false
     var supportsPauseResume = false
     var supportsPhotoDuringRecording = false
@@ -624,13 +645,13 @@ struct CaptureCapability: Equatable, Sendable {
     }
 }
 
-enum CaptureFlashMode: String, CaseIterable, Hashable, Sendable {
+enum CaptureFlashMode: String, Codable, CaseIterable, Hashable, Sendable {
     case off
     case auto
     case on
 }
 
-enum CapturePhotoCodec: String, CaseIterable, Hashable, Sendable {
+enum CapturePhotoCodec: String, Codable, CaseIterable, Hashable, Sendable {
     case heif
     case jpeg
     case raw
@@ -746,7 +767,7 @@ enum CaptureVideoCodec: String, Codable, CaseIterable, Hashable, Sendable {
     }
 }
 
-enum CameraAspectRatio: String, CaseIterable, Identifiable, Sendable {
+enum CameraAspectRatio: String, Codable, CaseIterable, Identifiable, Sendable {
     case fourByThree = "4:3"
     case sixteenByNine = "16:9"
     case oneByOne = "1:1"
@@ -907,7 +928,7 @@ struct CaptureVideoResolution: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
-enum CaptureCinematicFocusBehavior: String, CaseIterable, Hashable, Sendable {
+enum CaptureCinematicFocusBehavior: String, Codable, CaseIterable, Hashable, Sendable {
     case automatic
     case tracking
     case fixed
@@ -952,17 +973,17 @@ struct CinematicCapabilityStatus: Codable, Equatable, Sendable {
     }
 }
 
-enum CaptureExposureControlMode: String, CaseIterable, Hashable, Sendable {
+enum CaptureExposureControlMode: String, Codable, CaseIterable, Hashable, Sendable {
     case automatic
     case manual
 }
 
-enum CaptureFocusControlMode: String, CaseIterable, Hashable, Sendable {
+enum CaptureFocusControlMode: String, Codable, CaseIterable, Hashable, Sendable {
     case automatic
     case manual
 }
 
-enum CaptureWhiteBalanceControlMode: String, CaseIterable, Hashable, Sendable {
+enum CaptureWhiteBalanceControlMode: String, Codable, CaseIterable, Hashable, Sendable {
     case automatic
     case locked
     case manual
@@ -1495,7 +1516,10 @@ struct RideTelemetryTimeline: Codable, Equatable, Sendable {
         let lhs = samples[lower]
         let rhs = samples[upper]
         let duration = rhs.hostTimeSeconds - lhs.hostTimeSeconds
-        guard duration > 0, duration <= 10 else { return lhs.state }
+        guard duration > 0 else { return lhs.state }
+        if duration > 10 {
+            return target - lhs.hostTimeSeconds <= 10 ? lhs.state : nil
+        }
         let progress = min(max((target - lhs.hostTimeSeconds) / duration, 0), 1)
         return Self.interpolate(lhs.state, rhs.state, progress: progress)
     }
@@ -1633,7 +1657,7 @@ struct RideTelemetryReducer: Sendable {
     }
 }
 
-struct ShotGuideCaptureSettings: Equatable, Sendable {
+struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var mode: CameraMode
     var position: CameraLensPosition
     var lensID: String?
@@ -1683,6 +1707,8 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     var videoEncodingQuality: VideoEncodingQualityFloor
     var dualEncoderTopology: DualEncoderTopology
     var multiCamProcessingMode: MultiCamProcessingMode
+    /// The user's pre-Horizon processing choice when Horizon temporarily forces SW + HW.
+    var multiCamProcessingModeBeforeHorizon: MultiCamProcessingMode? = nil
     var stabilization: CaptureStabilization
     var simulatedAperture: Float
     var portraitLightingEffect: PortraitLightingEffect = .natural
@@ -1710,6 +1736,23 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
     /// AVFoundation hardware-stabilization mode; Horizon Lock takes precedence
     /// and disables connection stabilization while the roll renderer runs.
     var shakeStabilizationStrength: ShakeStabilizationStrength = .off
+    /// Canonical user choice. `nil` means decode the pre-choice settings below.
+    var videoStabilizationChoice: VideoStabilizationChoice? = nil
+    var effectiveVideoStabilizationChoice: VideoStabilizationChoice {
+        if let videoStabilizationChoice { return videoStabilizationChoice }
+        switch shakeStabilizationStrength {
+        case .off: break
+        case .low: return .low
+        case .medium: return .medium
+        case .high: return .high
+        }
+        switch stabilization {
+        case .off: return .off
+        case .standard: return .low
+        case .cinematic: return .medium
+        case .auto: return .auto
+        }
+    }
     /// Compatibility accessor for persisted settings and existing controls.
     var shakeStabilizationEnabled: Bool {
         get { shakeStabilizationStrength != .off }
@@ -1825,6 +1868,18 @@ struct ShotGuideCaptureSettings: Equatable, Sendable {
 }
 
 extension ShotGuideCaptureSettings {
+    mutating func resetHorizonForLaunch() {
+        if horizonLockMode.isEnabled,
+           mode.usesMultiCamSession,
+           multiCamProcessingMode == .softwareAndHardware,
+           let previous = multiCamProcessingModeBeforeHorizon {
+            multiCamProcessingMode = previous
+        }
+        multiCamProcessingModeBeforeHorizon = nil
+        horizonLockMode = .off
+        horizonLockCaptureOrientation = nil
+    }
+
     mutating func enforcePortraitColorAdaptation() {
         guard mode == .portrait else { return }
         exposureControlMode = .automatic

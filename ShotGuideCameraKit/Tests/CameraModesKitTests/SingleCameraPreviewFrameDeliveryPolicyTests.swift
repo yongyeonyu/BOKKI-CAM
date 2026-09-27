@@ -29,15 +29,15 @@ final class SingleCameraPreviewFrameDeliveryPolicyTests: XCTestCase {
         XCTAssertTrue(requiresFrames(.pano))
     }
 
-    func testHorizonLockRequestsFramesForVideoAndPhotoFamilies() {
-        let photoAndVideoModes: [CameraMode] = [.video, .photo, .portrait, .spatialPhoto, .pano]
+    func testHorizonLockRequestsFramesForVideoCinematicAndPhotoFamilies() {
+        let photoAndVideoModes: [CameraMode] = [.video, .cinematic, .photo, .portrait, .spatialPhoto, .pano]
         for mode in photoAndVideoModes {
             XCTAssertTrue(
                 requiresFrames(mode, horizonLock: true),
                 "Missing Horizon Lock demand for \(mode)"
             )
         }
-        let otherVideoModes: [CameraMode] = [.cinematic, .slowMotion, .timeLapse, .spatialVideo]
+        let otherVideoModes: [CameraMode] = [.slowMotion, .timeLapse, .spatialVideo]
         for mode in otherVideoModes {
             XCTAssertFalse(
                 requiresFrames(mode, horizonLock: true),

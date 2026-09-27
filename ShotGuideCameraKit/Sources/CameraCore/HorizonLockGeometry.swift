@@ -2,6 +2,24 @@ import Foundation
 
 /// Fixed crop geometry shared by Horizon Lock preview and recording.
 public enum HorizonLockGeometry {
+    /// Centered source-pixel window delivered by the fixed-crop renderer.
+    /// The dimensions use the same even-floor rule as the pixel-buffer path.
+    public static func outputCropRect(
+        width: Int,
+        height: Int,
+        maximumCorrectionDegrees: Double
+    ) -> CGRect {
+        let output = outputDimensions(
+            width: width,
+            height: height,
+            maximumCorrectionDegrees: maximumCorrectionDegrees
+        )
+        guard width > 0, height > 0, output.width > 0, output.height > 0 else { return .zero }
+        return CGRect(x: (width - output.width) / 2,
+                      y: (height - output.height) / 2,
+                      width: output.width, height: output.height)
+    }
+
     /// Returns the even, reduced pixel dimensions delivered after the fixed crop.
     public static func outputDimensions(
         width: Int,

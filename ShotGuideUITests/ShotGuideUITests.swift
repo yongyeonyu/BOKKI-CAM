@@ -1,4 +1,10 @@
 import XCTest
+import AVFoundation
+import CoreGraphics
+import CoreMedia
+import CoreVideo
+import ImageIO
+import Photos
 
 final class ShotGuideUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -40,6 +46,31 @@ final class ShotGuideUITests: XCTestCase {
                 XCTAssertFalse(menu.exists)
             }
             app.terminate()
+        }
+    }
+
+    func testLASTMODE01RelaunchOpensLastUsedMode() throws {
+        try XCTSkipIf(isSimulator, "Verify real launch persistence on a device")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        // Use the normal preference path: no demo or no-persistence arguments.
+        app.launchArguments = ["-ShotGuideControlsExpanded"]
+        launchAndAssertSurface()
+        let picker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker").firstMatch
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        for target in ["video", "photo", "video"] {
+            moveCameraModeOnRail(from: picker.value as? String ?? "photo", to: target, picker: picker)
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+            app.terminate()
+            app.launchArguments = []
+            app.launch()
+            XCTAssertTrue(picker.waitForExistence(timeout: 15))
+            XCTAssertEqual(picker.value as? String, target, "First mode on relaunch must be the saved mode")
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+            XCTAssertEqual(picker.value as? String, target)
+            keepScreenshot("LASTMODE01-relaunch-\(target)")
         }
     }
 
@@ -1034,9 +1065,10 @@ final class ShotGuideUITests: XCTestCase {
         if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
-        for layout in ["grid2x2", "verticalFilmstrip", "horizontalFilmstrip", "carousel", "rearThree"] {
+        for layout in ["verticalFilmstrip", "horizontalFilmstrip", "carousel", "rearThree"] {
             let layoutMenu = app.buttons["shotguide.camera.multiPhotoLayout"]
             layoutMenu.tap()
+            XCTAssertFalse(app.buttons["shotguide.camera.multiPhotoLayout.option.grid2x2"].exists)
             let option = app.buttons["shotguide.camera.multiPhotoLayout.option.\(layout)"]
             XCTAssertTrue(option.waitForExistence(timeout: 5))
             option.tap()
@@ -1059,6 +1091,11 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertTrue(auto.waitForExistence(timeout: 5))
             auto.tap()
         }
+        let custom = app.buttons["shotguide.camera.multiPhotoCustom"]
+        XCTAssertTrue(custom.exists)
+        custom.tap()
+        XCTAssertTrue(app.buttons["Edit Layout"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["shotguide.camera.multiPhotoLayout.option.rearThree"].exists)
         keepScreenshot("MPHMENU909-layout-settings")
     }
 
@@ -1618,7 +1655,7 @@ final class ShotGuideUITests: XCTestCase {
         dismissDeviceStatusAlertIfNeeded()
 
         let roles = ["backUltraWide", "backWide", "backTelephoto"]
-        for (index, role) in roles.enumerated() {
+        for role in roles {
             let tile = app.descendants(matching: .any)
                 .matching(identifier: "shotguide.multi-photo.tile.\(role)").firstMatch
             let row = app.descendants(matching: .any)
@@ -1633,14 +1670,13 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertTrue(selection.waitForExistence(timeout: 10))
             XCTAssertTrue(settings.waitForExistence(timeout: 10))
             XCTAssertTrue(resolutionBadge.waitForExistence(timeout: 10))
-            XCTAssertTrue(tile.frame.insetBy(dx: -1, dy: -1).contains(row.frame))
+            XCTAssertGreaterThanOrEqual(row.frame.minY, tile.frame.maxY - 1)
             XCTAssertTrue(row.frame.insetBy(dx: -1, dy: -1).contains(resolutionBadge.frame))
-            XCTAssertEqual(index < 2, row.frame.midY > tile.frame.midY)
             for control in [position, selection, settings] {
                 XCTAssertGreaterThanOrEqual(control.frame.height, 43)
                 XCTAssertTrue(row.frame.insetBy(dx: -1, dy: -1).contains(control.frame))
             }
-            settings.tap()
+            settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             let panel = app.scrollViews["shotguide.sensorMenu.\(role).panel"]
             XCTAssertTrue(panel.waitForExistence(timeout: 5))
             let resolution = app.buttons["shotguide.sensorMenu.\(role).resolution"]
@@ -3187,6 +3223,213 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("ALLTMP0001-240fps-saved")
     }
 
+    func testCROPBOX001NativeLandscapeBoxMatchesPhotosPixels() throws {
+        try verifyLandscapeCropPhotos(horizon: false)
+    }
+
+    func testACTION2701HighConnectionAndPhotosReadback() throws {
+        try verifyStabilizationPhotos(choice: "high", expectedMode: "3")
+    }
+
+    func testACTION2701ActionConnectionAndPhotosReadback() throws {
+        try verifyStabilizationPhotos(choice: "action", expectedMode: "5")
+    }
+
+    func testACTION2701Matched01High1() throws {
+        try verifyActionHighMatchedArm("high1", expectedMode: "3")
+    }
+
+    func testACTION2701Matched02Action1() throws {
+        try verifyActionHighMatchedArm("action1", expectedMode: "5")
+    }
+
+    func testACTION2701Matched03Action2() throws {
+        try verifyActionHighMatchedArm("action2", expectedMode: "5")
+    }
+
+    func testACTION2701Matched04High2() throws {
+        try verifyActionHighMatchedArm("high2", expectedMode: "3")
+    }
+
+    private func verifyActionHighMatchedArm(_ arm: String, expectedMode: String) throws {
+        try XCTSkipIf(isSimulator, "Matched physical stabilization motion capture requires an iPhone")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "video",
+            "-ShotGuideUITestPerformance",
+            "-ShotGuideUITestActionHighMatchedArm", arm,
+            "-ShotGuideUITestPerformanceStabilization",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestCaptureReliability",
+            "-camera.video.horizonLockMode", "off",
+            "-camera.hdr", "NO",
+            "-camera.video.captureFraming", "automatic",
+            "-camera.audio.enhancedMicrophoneEnabled", "NO"
+        ]
+        launchAndAssertSurface()
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.performance.readback").firstMatch
+        XCTAssertTrue(readback.waitForExistence(timeout: 30))
+        let deadline = Date().addingTimeInterval(420)
+        var value = readback.value as? String ?? ""
+        while !value.hasPrefix("state=completed"),
+              !value.hasPrefix("state=failed"),
+              Date() < deadline {
+            allowPhotoLibraryPromptIfNeeded(timeout: 0.2)
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            value = readback.value as? String ?? ""
+        }
+        let attachment = XCTAttachment(string: value)
+        attachment.name = "ACTION2701-matched-\(arm)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        keepScreenshot("ACTION2701-matched-\(arm)")
+        XCTAssertTrue(value.hasPrefix("state=completed"), value)
+        let marker = try XCTUnwrap(value.range(of: "report="))
+        let report = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(value[marker.upperBound...].utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(report["arm"] as? String, arm)
+        let rows = try XCTUnwrap(report["measurements"] as? [[String: String]])
+        let recording = try XCTUnwrap(rows.first { $0["metric"] == "matched_recording_start" })
+        XCTAssertEqual(recording["requested_active_mode"], expectedMode)
+        XCTAssertEqual(recording["movie_preferred"], expectedMode)
+        XCTAssertEqual(recording["movie_active"], expectedMode)
+        XCTAssertEqual(recording["device_format"],
+                       "\(recording["common_requested_width"] ?? "")x\(recording["common_requested_height"] ?? "")")
+        XCTAssertEqual(Double(recording["device_fps"] ?? "") ?? 0,
+                       Double(recording["common_requested_fps"] ?? "") ?? -1,
+                       accuracy: 0.5)
+        let motion = try XCTUnwrap(rows.first { $0["metric"] == "matched_motion_window" })
+        XCTAssertGreaterThanOrEqual(Int(motion["sample_count"] ?? "") ?? 0, 1_000)
+        XCTAssertEqual(motion["effective_action_crop_fov_readback"], "unavailable_from_AVFoundation")
+        let asset = try XCTUnwrap(rows.first { $0["metric"] == "saved_asset" })
+        XCTAssertEqual(asset["source"], "PhotoKit_original_resource")
+        XCTAssertGreaterThanOrEqual(Double(asset["duration"] ?? "") ?? 0, 59)
+        XCTAssertEqual(asset["pts_regressions"], "0")
+        XCTAssertEqual(asset["decoded_frames"], asset["nonblack_frames_sampled_luma"])
+        XCTAssertGreaterThan(Int(asset["audio_samples"] ?? "0") ?? 0, 0)
+    }
+
+    private func verifyStabilizationPhotos(choice: String, expectedMode: String) throws {
+        try XCTSkipIf(isSimulator, "Actual stabilization connection and Photos resources required")
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestPerformance",
+            "-ShotGuideUITestPerformanceStabilization", "-ShotGuideUITestStabilizationChoice", choice,
+            "-ShotGuideUITestNoPreferencePersistence", "-ShotGuideUITestCaptureReliability",
+            "-camera.video.horizonLockMode", "off", "-camera.hdr", "NO",
+            "-camera.video.captureFraming", "automatic", "-camera.audio.enhancedMicrophoneEnabled", "NO"]
+        launchAndAssertSurface()
+        let readback = app.descendants(matching: .any).matching(identifier: "shotguide.performance.readback").firstMatch
+        XCTAssertTrue(readback.waitForExistence(timeout: 30))
+        let deadline = Date().addingTimeInterval(240)
+        var value = readback.value as? String ?? ""
+        while !value.hasPrefix("state=completed"), !value.hasPrefix("state=failed"), Date() < deadline {
+            allowPhotoLibraryPromptIfNeeded(timeout: 0.2)
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            value = readback.value as? String ?? ""
+        }
+        let attachment = XCTAttachment(string: value)
+        attachment.name = "ACTION2701-\(choice)-connection-and-Photos"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        keepScreenshot("ACTION2701-\(choice)-result")
+        XCTAssertTrue(value.hasPrefix("state=completed"), value)
+        let marker = try XCTUnwrap(value.range(of: "report="))
+        let report = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(value[marker.upperBound...].utf8)) as? [String: Any])
+        let rows = try XCTUnwrap(report["measurements"] as? [[String: String]])
+        let recording = try XCTUnwrap(rows.first { $0["metric"] == "stabilization_recording" })
+        XCTAssertEqual(recording["requested_choice"], choice)
+        XCTAssertEqual(recording["movie_preferred"], expectedMode)
+        XCTAssertEqual(recording["movie_active"], expectedMode)
+        let assets = rows.filter { $0["metric"] == "saved_asset" }
+        XCTAssertFalse(assets.isEmpty)
+        for asset in assets {
+            XCTAssertEqual(asset["source"], "PhotoKit_original_resource")
+            XCTAssertGreaterThan(Double(asset["duration"] ?? "") ?? 0, 9)
+            XCTAssertEqual(asset["pts_regressions"], "0")
+            XCTAssertGreaterThan(Int(asset["audio_samples"] ?? "") ?? 0, 0)
+            XCTAssertEqual(asset["decoded_frames"], asset["nonblack_frames_sampled_luma"])
+        }
+    }
+
+    func testCROPBOX001HorizonLandscapeBoxMatchesPhotosPixels() throws {
+        try verifyLandscapeCropPhotos(horizon: true)
+    }
+
+    private func verifyLandscapeCropPhotos(horizon: Bool) throws {
+        try XCTSkipIf(isSimulator, "Requires real camera and original PhotoKit resources")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestPerformance",
+            "-ShotGuideUITestNoPreferencePersistence", "-ShotGuideUITestCaptureReliability",
+            horizon ? "-ShotGuideUITestPerformanceHorizonOnly" : "-ShotGuideUITestPerformanceVideoOnly",
+            "-camera.video.captureFraming", "landscape", "-camera.video.horizonLockMode", "off",
+            "-camera.hdr", "NO", "-camera.timeLapse.interval", "0",
+            "-camera.audio.enhancedMicrophoneEnabled", "NO"]
+        launchAndAssertSurface()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 90))
+        let viewport = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.single.viewport").firstMatch
+        let crop = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.capture.crop").firstMatch
+        XCTAssertTrue(crop.waitForExistence(timeout: 5))
+        let pixelLabel = try XCTUnwrap(crop.value as? String)
+        let dimensions = pixelLabel.components(separatedBy: " × ").compactMap {
+            Int($0.filter(\.isNumber))
+        }
+        XCTAssertEqual(dimensions.count, 2, pixelLabel)
+        guard dimensions.count == 2 else { return }
+        XCTAssertGreaterThan(dimensions[0], dimensions[1])
+        XCTAssertGreaterThan(viewport.frame.height, viewport.frame.width)
+        XCTAssertGreaterThan(crop.frame.width, crop.frame.height)
+        XCTAssertTrue(viewport.frame.insetBy(dx: -1, dy: -1).contains(crop.frame))
+        XCTAssertLessThan(crop.frame.height, viewport.frame.height)
+        XCTAssertEqual(crop.frame.width / crop.frame.height,
+                       CGFloat(dimensions[0]) / CGFloat(dimensions[1]), accuracy: 0.01)
+        let chipLabel = app.staticTexts["shotguide.camera.resolutionChip"].label
+        let pixelPair = try NSRegularExpression(pattern: #"([0-9][0-9,]*)\s*×\s*([0-9][0-9,]*)"#)
+        let match = try XCTUnwrap(pixelPair.matches(
+            in: chipLabel, range: NSRange(chipLabel.startIndex..., in: chipLabel)
+        ).last, chipLabel)
+        let chipDimensions = (1...2).compactMap { index -> Int? in
+            guard let range = Range(match.range(at: index), in: chipLabel) else { return nil }
+            return Int(chipLabel[range].filter(\.isNumber))
+        }
+        XCTAssertEqual(chipDimensions, dimensions,
+                       "Chip \(chipLabel) must show the crop pixels \(pixelLabel)")
+        keepScreenshot("CROPBOX001-\(horizon ? "horizon" : "native")-recording")
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.performance.readback").firstMatch
+        let deadline = Date().addingTimeInterval(180)
+        var value = readback.value as? String ?? ""
+        while !value.hasPrefix("state=completed"), !value.hasPrefix("state=failed"), Date() < deadline {
+            allowPhotoLibraryPromptIfNeeded(timeout: 0.2)
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            value = readback.value as? String ?? ""
+        }
+        let attachment = XCTAttachment(string: "displayed_pixels=\(pixelLabel);\n" + value)
+        attachment.name = "CROPBOX001-\(horizon ? "horizon" : "native")-Photos"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertTrue(value.hasPrefix("state=completed"), value)
+        let marker = try XCTUnwrap(value.range(of: "report="))
+        let data = Data(value[marker.upperBound...].utf8)
+        let report = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let measurements = try XCTUnwrap(report["measurements"] as? [[String: String]])
+        let assets = measurements.filter { $0["metric"] == "saved_asset" }
+        XCTAssertFalse(assets.isEmpty)
+        for asset in assets {
+            XCTAssertEqual(asset["source"], "PhotoKit_original_resource")
+            XCTAssertEqual(Int(asset["width"] ?? ""), dimensions[0], asset.description)
+            XCTAssertEqual(Int(asset["height"] ?? ""), dimensions[1], asset.description)
+            XCTAssertEqual(asset["pts_regressions"], "0")
+            XCTAssertGreaterThan(Int(asset["nonblack_frames_sampled_luma"] ?? "") ?? 0, 0)
+        }
+    }
+
     func testALLTMP0001VideoFramingAndIntervalMenu() throws {
         try XCTSkipIf(isSimulator, "Actual camera capabilities required")
         XCUIDevice.shared.orientation = .portrait
@@ -3203,8 +3446,15 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(landscape.waitForExistence(timeout: 5))
         landscape.tap()
         let viewport = app.otherElements["shotguide.camera.single.viewport"]
-        expectation(for: NSPredicate { _, _ in viewport.exists && viewport.frame.width > viewport.frame.height }, evaluatedWith: viewport)
+        let crop = app.descendants(matching: .any).matching(identifier: "shotguide.camera.capture.crop").firstMatch
+        expectation(for: NSPredicate { _, _ in
+            viewport.exists && crop.exists && viewport.frame.height > viewport.frame.width
+                && crop.frame.width > crop.frame.height
+                && viewport.frame.contains(crop.frame)
+        }, evaluatedWith: viewport)
         waitForExpectations(timeout: 15)
+        XCTAssertGreaterThan(viewport.frame.height, crop.frame.height, "Excluded context must remain visible around the capture box")
+        XCTAssertTrue((crop.value as? String)?.contains(" × ") == true)
         keepScreenshot("ALLTMP0001-landscape-framing")
         menu.tap()
         app.buttons["shotguide.sensorMenu.backWide.interval"].tap()
@@ -3420,6 +3670,106 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(captureField("nativeOriginalSavedToPhotos", in: value), "true")
         XCTAssertEqual(captureField("previewRestored", in: value), "true")
         XCTAssertEqual(captureField("errorCount", in: value), "0")
+    }
+
+    @MainActor
+    func testCROPBOX001NativePhotoOffBoxMatchesExactPhotoKitResource() async throws {
+        try XCTSkipIf(isSimulator, "Requires a native photo capture and its exact PhotoKit original resource")
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        XCUIDevice.shared.orientation = .portrait
+        try authorizeCinematicPhotosReadback()
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "photo",
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestCaptureReliability",
+            "-camera.livePhoto", "NO",
+            "-camera.video.horizonLockMode", "off"
+        ]
+        launchAndAssertSurface()
+
+        let capture = app.buttons["shotguide.capture"]
+        let viewport = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.single.viewport").firstMatch
+        let crop = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.capture.crop").firstMatch
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback").firstMatch
+        XCTAssertTrue(capture.waitForExistence(timeout: 15))
+        XCTAssertTrue(viewport.waitForExistence(timeout: 10))
+        XCTAssertTrue(crop.waitForExistence(timeout: 10))
+        XCTAssertTrue(readback.waitForExistence(timeout: 5))
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        if horizon.exists {
+            XCTAssertEqual(horizon.value as? String, "off", "This readback covers the native HZ-off photo path")
+        }
+        XCTAssertTrue(waitForAccessibilityValue("state=idle", in: readback, timeout: 10))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+        XCTAssertEqual(crop.frame.minX, viewport.frame.minX, accuracy: 2)
+        XCTAssertEqual(crop.frame.minY, viewport.frame.minY, accuracy: 2)
+        XCTAssertEqual(crop.frame.width, viewport.frame.width, accuracy: 2,
+                       "4:3 HZ-off photo displays the full native output boundary")
+        XCTAssertEqual(crop.frame.height, viewport.frame.height, accuracy: 2)
+
+        capture.tap()
+        guard let value = waitForAccessibilityValuePrefix(
+            "state=completed;kind=photo",
+            in: readback,
+            timeout: 45,
+            allowingPhotoLibraryPrompt: true
+        ) else {
+            XCTFail("Photo capture did not complete: \(readback.value as? String ?? "missing")")
+            return
+        }
+        XCTAssertEqual(captureField("savedToPhotos", in: value), "true", value)
+        let identifierValue = captureField("photoLibraryIdentifier", in: value) ?? ""
+        let identifier: String = try XCTUnwrap(
+            identifierValue.isEmpty || identifierValue == "missing" || identifierValue == "redacted"
+                ? nil : identifierValue,
+            "Capture readback must identify this shutter's exact Photos asset: \(value)"
+        )
+        let asset = try XCTUnwrap(
+            PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject,
+            "The exact Photos asset reported by this shutter must be fetchable"
+        )
+        XCTAssertEqual(asset.mediaType, .image)
+        let exportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CROPBOX001-native-photo-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+        let originalURL = try await exportOriginalPhotoResource(asset, to: exportDirectory)
+        let resourceAttachment = XCTAttachment(contentsOfFile: originalURL)
+        resourceAttachment.name = "CROPBOX001-native-photo-original-resource"
+        resourceAttachment.lifetime = .keepAlways
+        add(resourceAttachment)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(originalURL as CFURL, nil))
+        XCTAssertNotNil(CGImageSourceCreateImageAtIndex(source, 0, nil),
+                        "The unmodified PhotoKit original resource must decode as an image")
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        let rawWidth = try XCTUnwrap((properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue)
+        let rawHeight = try XCTUnwrap((properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue)
+        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        let swapsAxes = (5...8).contains(orientation)
+        let outputWidth = swapsAxes ? rawHeight : rawWidth
+        let outputHeight = swapsAxes ? rawWidth : rawHeight
+
+        let displayed = try XCTUnwrap(crop.value as? String)
+        let displayedDimensions = displayed.components(separatedBy: " × ").compactMap {
+            Int($0.filter(\.isNumber))
+        }
+        XCTAssertEqual(displayedDimensions, [outputWidth, outputHeight],
+                       "UI's saved-output pixel label must match the orientation-normalized original PhotoKit resource; resource=\(rawWidth)x\(rawHeight), EXIF=\(orientation)")
+        let refreshedAsset = try XCTUnwrap(
+            PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject
+        )
+        let attachment = XCTAttachment(string: "assetID=\(identifier);resource=\(originalURL.lastPathComponent);raw=\(rawWidth)x\(rawHeight);exifOrientation=\(orientation);display=\(outputWidth)x\(outputHeight);ui=\(displayed);initialPhotosPixels=\(asset.pixelWidth)x\(asset.pixelHeight);refreshedPhotosPixels=\(refreshedAsset.pixelWidth)x\(refreshedAsset.pixelHeight)")
+        attachment.name = "CROPBOX001-native-photo-PhotoKit-original"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertEqual(refreshedAsset.pixelWidth, outputWidth)
+        XCTAssertEqual(refreshedAsset.pixelHeight, outputHeight)
+        keepScreenshot("CROPBOX001-native-photo-full-output-boundary")
     }
 
     func testPhotoModePickerSwipeKeepsLabelsClearOfCenteredShutterOnSimulatorPreview() throws {
@@ -4534,7 +4884,8 @@ final class ShotGuideUITests: XCTestCase {
     func testAppleProRAWSelectionCapturesAndSavesOnSupportedRealDevice() throws {
         try XCTSkipIf(isSimulator, "Apple ProRAW 촬영은 실기기에서 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
-        app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestCaptureReliability"]
+        app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestCaptureReliability",
+                               "-ShotGuideUITestNoPreferencePersistence"]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
         let capture = app.buttons["shotguide.capture"]
@@ -4839,6 +5190,413 @@ final class ShotGuideUITests: XCTestCase {
         assertShortRecording(modeName: "비디오", minimumWaveformCount: 1)
     }
 
+    @MainActor
+    func testCNHZN27001CinematicHorizonPhotosKeepEditableOriginalAndCorrectedCopy() async throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_CNHZN_PHOTOS"] == "1",
+            "Run only on a supported Cinematic device with SHOTGUIDE_RUN_CNHZN_PHOTOS=1"
+        )
+        try XCTSkipIf(isSimulator, "Requires native cinematic hardware")
+        XCUIDevice.shared.orientation = .portrait
+        try authorizeCinematicPhotosReadback()
+        let baselineIdentifiers = cinematicVideoAssetIdentifiers()
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "cinematic",
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestCaptureReliability"
+        ]
+        launchAndAssertSurface()
+        allowPhotoLibraryPromptIfNeeded(timeout: 5)
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(horizon.waitForExistence(timeout: 10))
+        if horizon.value as? String != "on" { horizon.tap() }
+        XCTAssertEqual(horizon.value as? String, "on")
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+        XCTAssertEqual(horizon.value as? String, "on", "Horizon must remain enabled after Cinematic preparation")
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 30))
+        XCTAssertEqual(horizon.value as? String, "on", "A native fallback is not a Horizon recording")
+        XCTAssertTrue(app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.live").firstMatch
+            .waitForExistence(timeout: 20))
+        RunLoop.current.run(until: Date().addingTimeInterval(8))
+        XCTAssertEqual(capture.value as? String, "recording")
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 180))
+
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback").firstMatch
+        let saveDeadline = Date().addingTimeInterval(180)
+        var readbackValue = readback.value as? String ?? "state=checking"
+        while Date() < saveDeadline,
+              !readbackValue.contains("originalSavedToPhotos=true")
+                || cinematicReadbackField("photoLibraryVideoIdentifiers", in: readbackValue).isEmpty
+                || cinematicReadbackField("photoLibraryVideoIdentifiers", in: readbackValue) == "missing" {
+            allowPhotoLibraryPromptIfNeeded(timeout: 0.2)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            readbackValue = readback.value as? String ?? "state=checking"
+        }
+        XCTAssertTrue(readbackValue.contains("originalSavedToPhotos=true"), readbackValue)
+
+        let processingJobID = cinematicReadbackField("processingJobID", in: readbackValue)
+        XCTAssertFalse(processingJobID.isEmpty, "The saved capture must identify its own deferred-processing job: \(readbackValue)")
+        let originalIdentifiers = cinematicReadbackField("originalPhotoLibraryIdentifiers", in: readbackValue)
+            .split(separator: ",")
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        let correctedIdentifiers = cinematicReadbackField("photoLibraryVideoIdentifiers", in: readbackValue)
+            .split(separator: ",")
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        XCTAssertEqual(originalIdentifiers.count, 1,
+                       "This Cinematic job must report its one native original Photos asset ID: \(readbackValue)")
+        XCTAssertEqual(correctedIdentifiers.count, 1,
+                       "This Cinematic job must report its one processed Photos asset ID: \(readbackValue)")
+        let jobAssetIdentifiers = Array(Set(originalIdentifiers + correctedIdentifiers)).sorted()
+        XCTAssertEqual(jobAssetIdentifiers.count, 2,
+                       "Native original and corrected output should be separate Photos assets for this job: \(readbackValue)")
+        let newAssets = try waitForCinematicPhotoAssets(identifiers: jobAssetIdentifiers, timeout: 180)
+        XCTAssertTrue(jobAssetIdentifiers.allSatisfy { !baselineIdentifiers.contains($0) },
+                      "The current job's Photos IDs must be new to this test run: \(jobAssetIdentifiers)")
+        XCTAssertEqual(newAssets.count, 2,
+                       "Expected the native Cinematic original and one corrected Photos asset; ids=\(newAssets.map(\.localIdentifier))")
+        let cinematicAssets = newAssets.filter { $0.mediaSubtypes.contains(.videoCinematic) }
+        XCTAssertEqual(cinematicAssets.count, 1,
+                       "Photos must retain one asset identified as Cinematic; ids=\(newAssets.map(\.localIdentifier))")
+        let original = try XCTUnwrap(cinematicAssets.first)
+        let corrected = try XCTUnwrap(newAssets.first { $0.localIdentifier != original.localIdentifier })
+
+        let exportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CNHZN27001-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+        let originalURL = try await exportCinematicPhotoAsset(original, to: exportDirectory, name: "native-original")
+        let correctedURL = try await exportCinematicPhotoAsset(corrected, to: exportDirectory, name: "horizon-corrected")
+        let originalReadback = try await inspectCinematicExport(originalURL, photosCinematicSubtype: true)
+        let correctedReadback = try await inspectCinematicExport(
+            correctedURL,
+            photosCinematicSubtype: corrected.mediaSubtypes.contains(.videoCinematic)
+        )
+
+        XCTAssertTrue(originalReadback.photosCinematicSubtype,
+                      "Photos must preserve the native asset's Cinematic subtype on the original: \(originalReadback)")
+        XCTAssertTrue(originalReadback.hasVideo && originalReadback.hasAudio,
+                      "Native Cinematic Photos original must contain decoded video and audio: \(originalReadback)")
+        XCTAssertGreaterThan(originalReadback.width, 0)
+        XCTAssertGreaterThan(originalReadback.height, 0)
+        XCTAssertTrue(originalReadback.videoPTSMonotonic)
+        let originalFirstPTS = try XCTUnwrap(originalReadback.firstVideoPTSSeconds, "Native original needs a decodable first video presentation timestamp")
+        let originalLastPTS = try XCTUnwrap(originalReadback.lastVideoPTSSeconds, "Native original needs a decodable last video presentation timestamp")
+        XCTAssertGreaterThan(originalLastPTS, originalFirstPTS)
+        XCTAssertGreaterThan(originalReadback.audioSampleCount, 0)
+        XCTAssertGreaterThan(originalReadback.midpointLuma, 4,
+                             "Native Cinematic Photos original appears black: \(originalReadback)")
+        XCTAssertTrue(correctedReadback.hasVideo && correctedReadback.hasAudio,
+                      "Corrected Photos asset must contain decoded video and audio: \(correctedReadback)")
+        XCTAssertGreaterThan(correctedReadback.width, 0)
+        XCTAssertGreaterThan(correctedReadback.height, 0)
+        XCTAssertGreaterThan(correctedReadback.durationSeconds, 1)
+        XCTAssertEqual(correctedReadback.durationSeconds, originalReadback.durationSeconds, accuracy: 0.25,
+                       "Cinematic preparation and native finalization frames must not extend the corrected take")
+        XCTAssertEqual(correctedReadback.displayOrientation, originalReadback.displayOrientation,
+                       "Native and corrected Cinematic assets must keep the same capture orientation")
+        XCTAssertTrue(correctedReadback.videoPTSMonotonic)
+        let correctedFirstPTS = try XCTUnwrap(correctedReadback.firstVideoPTSSeconds, "Corrected output needs a decodable first video presentation timestamp")
+        let correctedLastPTS = try XCTUnwrap(correctedReadback.lastVideoPTSSeconds, "Corrected output needs a decodable last video presentation timestamp")
+        XCTAssertGreaterThan(correctedLastPTS, correctedFirstPTS)
+        XCTAssertGreaterThan(correctedReadback.videoSampleCount, 10)
+        XCTAssertGreaterThan(correctedReadback.audioSampleCount, 0)
+        XCTAssertGreaterThan(correctedReadback.midpointLuma, 4,
+                             "Corrected exported video appears black: \(correctedReadback)")
+        XCTAssertTrue(["portrait", "landscape"].contains(originalReadback.displayOrientation))
+        XCTAssertTrue(["portrait", "landscape"].contains(correctedReadback.displayOrientation))
+
+        let details = XCTAttachment(string: [
+            "processing_job_id=\(processingJobID)",
+            "original_asset_id=\(original.localIdentifier)",
+            "original_is_cinematic=\(original.mediaSubtypes.contains(.videoCinematic))",
+            "original=\(originalReadback)",
+            "corrected_asset_id=\(corrected.localIdentifier)",
+            "corrected=\(correctedReadback)"
+        ].joined(separator: "\n"))
+        details.name = "CNHZN27001-Photos-export-readback"
+        details.lifetime = .keepAlways
+        add(details)
+        for (name, url) in [("CNHZN27001 native original export", originalURL),
+                            ("CNHZN27001 corrected Photos export", correctedURL)] {
+            let attachment = XCTAttachment(contentsOfFile: url)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        keepScreenshot("CNHZN27001 native Cinematic and corrected Photos assets")
+    }
+
+    private struct CinematicExportReadback: CustomStringConvertible {
+        let width: Int
+        let height: Int
+        let durationSeconds: Double
+        let firstVideoPTSSeconds: Double?
+        let lastVideoPTSSeconds: Double?
+        let displayRotationDegrees: Int
+        let displayOrientation: String
+        let videoSampleCount: Int
+        let audioSampleCount: Int
+        let hasVideo: Bool
+        let hasAudio: Bool
+        let videoPTSMonotonic: Bool
+        let cinematicMetadataPresent: Bool
+        let photosCinematicSubtype: Bool
+        let metadataTrackCount: Int
+        let metadataIdentifiers: [String]
+        let midpointLuma: Double
+
+        var description: String {
+            "size=\(width)x\(height);orientation=\(displayOrientation);rotationDegrees=\(displayRotationDegrees);"
+                + "duration=\(durationSeconds);firstVideoPTS=\(String(describing: firstVideoPTSSeconds));"
+                + "lastVideoPTS=\(String(describing: lastVideoPTSSeconds));videoSamples=\(videoSampleCount);"
+                + "audioSamples=\(audioSampleCount);hasVideo=\(hasVideo);hasAudio=\(hasAudio);"
+                + "ptsMonotonic=\(videoPTSMonotonic);photosCinematicSubtype=\(photosCinematicSubtype);"
+                + "timedCinematicMetadata=\(cinematicMetadataPresent);"
+                + "metadataTracks=\(metadataTrackCount);metadataIdentifiers=\(metadataIdentifiers);"
+                + "midpointLuma=\(midpointLuma)"
+        }
+    }
+
+    private final class CinematicPhotosAuthorizationState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storedStatus: PHAuthorizationStatus?
+
+        var status: PHAuthorizationStatus? {
+            get { lock.withLock { storedStatus } }
+            set { lock.withLock { storedStatus = newValue } }
+        }
+    }
+
+    private func authorizeCinematicPhotosReadback() throws {
+        var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .notDetermined {
+            let resolution = CinematicPhotosAuthorizationState()
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { value in
+                resolution.status = value
+            }
+            let deadline = Date().addingTimeInterval(60)
+            while resolution.status == nil && Date() < deadline {
+                allowPhotoLibraryPromptIfNeeded(timeout: 0.2)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            }
+            XCTAssertNotNil(resolution.status,
+                            "Timed out waiting for Photos access; the UI test pumps the run loop while resolving the runner-bundle prompt.")
+            if let resolved = resolution.status { status = resolved }
+        }
+        XCTAssertTrue(status == .authorized || status == .limited,
+                      "UITest runner needs Photos read access to export and inspect saved assets: \(status.rawValue)")
+    }
+
+    private func cinematicVideoAssetIdentifiers() -> Set<String> {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        let assets = PHAsset.fetchAssets(with: .video, options: options)
+        var identifiers = Set<String>()
+        assets.enumerateObjects { asset, _, _ in identifiers.insert(asset.localIdentifier) }
+        return identifiers
+    }
+
+    private func waitForCinematicPhotoAssets(
+        identifiers: [String],
+        timeout: TimeInterval
+    ) throws -> [PHAsset] {
+        let deadline = Date().addingTimeInterval(timeout)
+        var found: [PHAsset] = []
+        while Date() < deadline {
+            allowPhotoLibraryPromptIfNeeded(timeout: 0.2)
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
+            found = []
+            assets.enumerateObjects { asset, _, _ in found.append(asset) }
+            if found.count == identifiers.count { return found }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        XCTFail("Photos did not expose the current Cinematic job's original and corrected video IDs before timeout; requested=\(identifiers); found=\(found.map(\.localIdentifier))")
+        return found
+    }
+
+    private func cinematicReadbackField(_ key: String, in value: String) -> String {
+        value.split(separator: ";").first(where: { $0.hasPrefix(key + "=") })
+            .map { String($0.dropFirst(key.count + 1)) } ?? ""
+    }
+
+    private func exportCinematicPhotoAsset(_ asset: PHAsset, to directory: URL, name: String) async throws -> URL {
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let resource = resources.first(where: { $0.type == .video })
+                ?? resources.first(where: { $0.type == .fullSizeVideo }) else {
+            throw NSError(domain: "CNHZN27001.PhotosExport", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "No original video resource for Photos asset \(asset.localIdentifier)"
+            ])
+        }
+        let destination = directory.appendingPathComponent("\(name).mov")
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = false
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(
+                for: resource,
+                toFile: destination,
+                options: options
+            ) { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+        }
+        return destination
+    }
+
+    private func exportOriginalPhotoResource(_ asset: PHAsset, to directory: URL) async throws -> URL {
+        guard let resource = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .photo }) else {
+            throw NSError(domain: "CROPBOX001.PhotoExport", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Exact Photos asset has no original .photo resource: \(asset.localIdentifier)"
+            ])
+        }
+        let ext = URL(fileURLWithPath: resource.originalFilename).pathExtension
+        let destination = directory.appendingPathComponent("native-original\(ext.isEmpty ? ".image" : ".\(ext)")")
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = false
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(
+                for: resource,
+                toFile: destination,
+                options: options
+            ) { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+        }
+        return destination
+    }
+
+    private func inspectCinematicExport(
+        _ url: URL,
+        photosCinematicSubtype: Bool
+    ) async throws -> CinematicExportReadback {
+        let asset = AVURLAsset(url: url)
+        let duration = CMTimeGetSeconds(try await asset.load(.duration))
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let metadataTracks = try await asset.loadTracks(withMediaType: .metadata)
+        let metadataIdentifiers = try await asset.load(.metadata).compactMap { $0.identifier?.rawValue }
+        let cinematicMetadataPresent = !metadataTracks.isEmpty
+            && metadataIdentifiers.contains { $0.localizedCaseInsensitiveContains("cinematic") }
+
+        guard let videoTrack = videoTracks.first else {
+            return CinematicExportReadback(
+                width: 0, height: 0, durationSeconds: duration,
+                firstVideoPTSSeconds: nil, lastVideoPTSSeconds: nil,
+                displayRotationDegrees: 0, displayOrientation: "unknown",
+                videoSampleCount: 0, audioSampleCount: 0, hasVideo: false, hasAudio: false,
+                videoPTSMonotonic: false, cinematicMetadataPresent: cinematicMetadataPresent,
+                photosCinematicSubtype: photosCinematicSubtype,
+                metadataTrackCount: metadataTracks.count, metadataIdentifiers: metadataIdentifiers,
+                midpointLuma: 0
+            )
+        }
+        let naturalSize = try await videoTrack.load(.naturalSize)
+        let transform = try await videoTrack.load(.preferredTransform)
+        let displayedSize = naturalSize.applying(transform)
+        let reader = try AVAssetReader(asset: asset)
+        let videoOutput = AVAssetReaderTrackOutput(
+            track: videoTrack,
+            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        )
+        videoOutput.alwaysCopiesSampleData = false
+        reader.add(videoOutput)
+        var audioOutputs: [AVAssetReaderTrackOutput] = []
+        for track in audioTracks {
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            output.alwaysCopiesSampleData = false
+            reader.add(output)
+            audioOutputs.append(output)
+        }
+        guard reader.startReading() else {
+            throw reader.error ?? NSError(domain: "CNHZN27001.AVAssetRead", code: 2)
+        }
+        var videoSampleCount = 0
+        var audioSampleCount = 0
+        var ptsMonotonic = true
+        var previousPTS = CMTime.invalid
+        var firstVideoPTSSeconds: Double?
+        var lastVideoPTSSeconds: Double?
+        while let sample = videoOutput.copyNextSampleBuffer() {
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if pts.isNumeric {
+                if previousPTS.isValid && CMTimeCompare(pts, previousPTS) < 0 { ptsMonotonic = false }
+                if firstVideoPTSSeconds == nil { firstVideoPTSSeconds = CMTimeGetSeconds(pts) }
+                lastVideoPTSSeconds = CMTimeGetSeconds(pts)
+                previousPTS = pts
+            }
+            videoSampleCount += 1
+        }
+        for output in audioOutputs {
+            while output.copyNextSampleBuffer() != nil { audioSampleCount += 1 }
+        }
+        if reader.status == .failed { throw reader.error ?? NSError(domain: "CNHZN27001.AVAssetRead", code: 3) }
+        let midpoint = max(0.1, min(duration * 0.5, duration - 0.1))
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        let frame = try generator.copyCGImage(
+            at: CMTime(seconds: midpoint, preferredTimescale: 600),
+            actualTime: nil
+        )
+        let luma = cinematicMidpointLuma(frame)
+        let result = CinematicExportReadback(
+            width: Int(abs(displayedSize.width).rounded()),
+            height: Int(abs(displayedSize.height).rounded()),
+            durationSeconds: duration,
+            firstVideoPTSSeconds: firstVideoPTSSeconds,
+            lastVideoPTSSeconds: lastVideoPTSSeconds,
+            displayRotationDegrees: Int((atan2(transform.b, transform.a) * 180 / .pi).rounded()),
+            displayOrientation: abs(displayedSize.width) >= abs(displayedSize.height) ? "landscape" : "portrait",
+            videoSampleCount: videoSampleCount,
+            audioSampleCount: audioSampleCount,
+            hasVideo: videoSampleCount > 0,
+            hasAudio: !audioTracks.isEmpty && audioSampleCount > 0,
+            videoPTSMonotonic: ptsMonotonic,
+            cinematicMetadataPresent: cinematicMetadataPresent,
+            photosCinematicSubtype: photosCinematicSubtype,
+            metadataTrackCount: metadataTracks.count,
+            metadataIdentifiers: metadataIdentifiers,
+            midpointLuma: luma
+        )
+        return result
+    }
+
+    private func cinematicMidpointLuma(_ image: CGImage) -> Double {
+        let side = 32
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let average = pixels.withUnsafeMutableBytes { storage -> Double in
+            guard let context = CGContext(
+                data: storage.baseAddress,
+                width: side,
+                height: side,
+                bitsPerComponent: 8,
+                bytesPerRow: side * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.union(
+                    CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+                ).rawValue
+            ) else { return 0 }
+            context.interpolationQuality = .low
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            let bytes = storage.bindMemory(to: UInt8.self)
+            var total = 0.0
+            for index in stride(from: 0, to: bytes.count, by: 4) {
+                total += 0.299 * Double(bytes[index])
+                    + 0.587 * Double(bytes[index + 1])
+                    + 0.114 * Double(bytes[index + 2])
+            }
+            return total / Double(side * side)
+        }
+        return average
+    }
+
     func testCinematicRecordingKeepsAppRunningOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "시네마틱 캡처 그래프는 실기기에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
@@ -4857,6 +5615,39 @@ final class ShotGuideUITests: XCTestCase {
 
     func testEnhancedMicrophoneVideoShutterCapturesValidatedMovieOnRealDevice() throws {
         try assertValidatedVideoSave(enhancedMicrophoneEnabled: true)
+    }
+
+    func testVIDENT2701VideoReentryAfterOtherCameraModes() throws {
+        try XCTSkipIf(isSimulator, "Requires physical camera mode transitions")
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideControlsExpanded",
+            "-ShotGuideUITestCameraCapabilityProbe", "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.horizonLockMode", "off", "-camera.audio.enhancedMicrophoneEnabled", "NO"]
+        launchAndAssertSurface()
+        let picker = app.descendants(matching: .any).matching(identifier: "shotguide.camera.modePicker").firstMatch
+        let capture = app.buttons["shotguide.capture"]
+        let readback = app.descendants(matching: .any).matching(identifier: "shotguide.camera.capabilityReadback").firstMatch
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        let ultraWide = app.buttons["shotguide.camera.zoom.0.5"]
+        XCTAssertTrue(ultraWide.waitForExistence(timeout: 5))
+        ultraWide.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        for target in ["pano", "dualCapture", "video"] {
+            moveCameraModeOnRail(from: picker.value as? String ?? "video", to: target, picker: picker)
+            let ready = NSPredicate { _, _ in
+                (readback.value as? String ?? "").contains("mode=\(target);")
+                    && capture.value as? String == "idle"
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)],
+                                          timeout: 45), .completed)
+            let attachment = XCTAttachment(string: readback.value as? String ?? "unavailable")
+            attachment.name = "VIDENT2701-\(target)-capability"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            XCTAssertEqual(picker.value as? String, target)
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        }
+        XCTAssertTrue(app.buttons["shotguide.capture"].isEnabled)
     }
 
     func testFMTMIC2701CombinationMenuOnRealDevice() throws {
@@ -4887,6 +5678,12 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "exists == false"),
                 object: app.otherElements["PopoverDismissRegion"])], timeout: 5), .completed)
+            let panels = app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier MATCHES %@", "shotguide[.]sensorMenu[.][^.]+[.]panel"
+            ))
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in panels.count == 0 }, object: app
+            )], timeout: 5), .completed, "The sensor settings panel must close before the next menu opens")
         }
         func verifyMaximum(_ label: String) {
             let ready = NSPredicate { _, _ in
@@ -4957,13 +5754,25 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
         verifyMaximum("enhanced-unlocked")
         let shake = app.buttons["shotguide.camera.shakeStabilization"]
-        for strength in ["5%", "10%", "15%", "Off"] {
+        for strength in ["Low", "Medium", "High", "Off", "Auto"] {
             shake.tap()
+            let choice = app.buttons["shotguide.camera.stabilizationChoice." + strength.lowercased()]
+            XCTAssertTrue(choice.waitForExistence(timeout: 5))
+            XCTAssertTrue(choice.isEnabled)
+            if !choice.isHittable {
+                keepScreenshot("FMTMIC2701-unhittable-" + strength)
+                let hierarchy = XCTAttachment(string: app.debugDescription)
+                hierarchy.name = "FMTMIC2701-unhittable-" + strength + "-hierarchy"
+                hierarchy.lifetime = .keepAlways
+                add(hierarchy)
+            }
+            XCTAssertTrue(choice.isHittable, "The enabled stabilization menu choice must accept a tap")
+            choice.tap()
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "value == %@", strength), object: shake)], timeout: 15), .completed)
             XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
             verifyMaximum("enhanced-shake-" + strength)
-            if strength == "15%" {
+            if strength == "High" {
                 horizon.tap()
                 XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'on'"), object: horizon)], timeout: 30), .completed)
                 XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
@@ -5081,7 +5890,8 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(captureField("errorCount", in: value), "0")
     }
 
-    func testDualAspectShutterCapturesAndSavesBothVideosOnRealDevice() throws {
+    @MainActor
+    func testDualAspectShutterCapturesAndSavesBothVideosOnRealDevice() async throws {
         try XCTSkipIf(isSimulator, "세로·가로 영상과 Photos 저장은 iPhone에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
@@ -5090,6 +5900,7 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideInitialMode",
             "dualAspect",
             "-ShotGuideUITestCaptureReliability",
+            "-ShotGuideUITestNoPreferencePersistence",
             "-ShotGuideUITestResourceCapability",
             "-camera.lut.identifier",
             "identity",
@@ -5105,7 +5916,7 @@ final class ShotGuideUITests: XCTestCase {
         let resourceDeadline = Date().addingTimeInterval(30)
         var resourceValue = resourceReadback.value as? String ?? "state=unavailable"
         while resourceValue == "state=unavailable", Date() < resourceDeadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            try await Task.sleep(for: .milliseconds(100))
             resourceValue = resourceReadback.value as? String ?? "state=unavailable"
         }
         try XCTSkipUnless(
@@ -5121,33 +5932,207 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(readback.waitForExistence(timeout: 5))
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
 
+        let previousJobID = captureField("processingJobID", in: readback.value as? String ?? "") ?? ""
         capture.tap()
         XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 15))
-        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        try await Task.sleep(for: .seconds(2))
+        let processingDeadline = Date().addingTimeInterval(180)
         capture.tap()
-        allowPhotoLibraryPromptIfNeeded()
-        XCTAssertTrue(
-            waitForCaptureState("idle", capture: capture, timeout: 180),
-            "세로·가로 파생 영상 저장 후 셔터가 idle로 복귀하지 않았습니다."
-        )
-
-        guard let value = waitForAccessibilityValuePrefix(
-            "state=completed;kind=video",
-            in: readback,
-            timeout: 15
-        ) else {
-            XCTFail("세로·가로 capture readback이 완료되지 않았습니다: \(readback.value as? String ?? "missing")")
-            return
+        var value = ""
+        var currentJobID = ""
+        while Date() < processingDeadline {
+            allowPhotoLibraryPromptIfNeeded(timeout: 0.2)
+            value = readback.value as? String ?? ""
+            if let jobID = captureField("processingJobID", in: value),
+               !jobID.isEmpty, jobID != "missing", jobID != "redacted", jobID != previousJobID {
+                if currentJobID.isEmpty { currentJobID = jobID }
+                if jobID != currentJobID {
+                    XCTFail("Dual Aspect readback switched processing jobs during this shutter: \(value)")
+                    break
+                }
+            }
+            let originals = (captureField("originalPhotoLibraryIdentifiers", in: value) ?? "")
+                .split(separator: ",").map(String.init)
+            let derivatives = (captureField("photoLibraryVideoIdentifiers", in: value) ?? "")
+                .split(separator: ",").map(String.init)
+            let jobFinished = captureField("processingState", in: value) == "sensors_saved"
+                && originals.count == 2 && derivatives.count == 2
+                && Set(originals + derivatives).count == originals.count + derivatives.count
+            if (capture.value as? String) == "idle", jobFinished {
+                break
+            }
+            if value.hasPrefix("state=failed")
+                || captureField("processingState", in: value) == "failed" {
+                XCTFail("Dual Aspect priority processing failed before Photos derivatives were ready: \(value)")
+                break
+            }
+            try await Task.sleep(for: .milliseconds(200))
         }
+        let finalReadbackAttachment = XCTAttachment(string: value)
+        finalReadbackAttachment.name = "DUALASPECT-final-processing-readback"
+        finalReadbackAttachment.lifetime = .keepAlways
+        add(finalReadbackAttachment)
+        XCTAssertEqual(capture.value as? String, "idle",
+                       "셔터가 원래 180초 처리 예산 안에 idle로 복귀하지 않았습니다: \(value)")
+        let currentJob = captureField("processingJobID", in: value) ?? ""
+        XCTAssertEqual(currentJob, currentJobID, "Final readback must belong to the shutter's processing job: \(value)")
+        XCTAssertEqual(captureField("processingState", in: value), "sensors_saved",
+                       "Wait for the current job's processed-video stage, not the earlier originals_saved state: \(value)")
+        let originalIDs = (captureField("originalPhotoLibraryIdentifiers", in: value) ?? "")
+            .split(separator: ",").map(String.init)
+        let derivativeIDs = (captureField("photoLibraryVideoIdentifiers", in: value) ?? "")
+            .split(separator: ",").map(String.init)
+        XCTAssertEqual(originalIDs.count, 2, "This take must retain both exact original Photos IDs: \(value)")
+        XCTAssertEqual(derivativeIDs.count, 2, "This take must publish both processed Photos IDs: \(value)")
+        XCTAssertEqual(Set(originalIDs + derivativeIDs).count, originalIDs.count + derivativeIDs.count,
+                       "Original and processed Photos IDs must identify distinct resources: \(value)")
+        XCTAssertGreaterThanOrEqual(Set(originalIDs + derivativeIDs).count, 3, value)
         XCTAssertEqual(captureField("mode", in: value), "dualAspect")
         XCTAssertEqual(captureField("savedToPhotos", in: value), "true")
-        XCTAssertEqual(captureField("trackReadback", in: value), "valid")
-        XCTAssertEqual(captureField("videoDecode", in: value), "true")
         XCTAssertEqual(captureIntegerField("dualAspectRoleCount", in: value), 2)
-        XCTAssertGreaterThanOrEqual(captureIntegerField("photoLibraryVideoCount", in: value) ?? 0, 3)
+        XCTAssertEqual(captureIntegerField("photoLibraryVideoCount", in: value), 2,
+                       "The processed-video ID field should contain the two role outputs: \(value)")
         XCTAssertEqual(captureIntegerField("photoLibraryFailureCount", in: value), 0)
         XCTAssertEqual(captureField("previewRestored", in: value), "true")
         XCTAssertEqual(captureField("errorCount", in: value), "0")
+
+        try authorizeCinematicPhotosReadback()
+        let allIDs = originalIDs + derivativeIDs
+        let photos = PHAsset.fetchAssets(withLocalIdentifiers: allIDs, options: nil)
+        var assetsByID: [String: PHAsset] = [:]
+        photos.enumerateObjects { asset, _, _ in assetsByID[asset.localIdentifier] = asset }
+        XCTAssertEqual(assetsByID.count, allIDs.count,
+                       "Every exact original and processed ID from this job must still resolve in Photos.")
+        let exportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DUALASPECT-Photos-\(currentJobID)", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: exportDirectory) }
+        var evidence: [[String: Any]] = []
+        var processedOrientations: [String] = []
+        for (kind, identifiers) in [("original", originalIDs), ("processed", derivativeIDs)] {
+            for (index, identifier) in identifiers.enumerated() {
+                guard let photo = assetsByID[identifier] else {
+                    XCTFail("The exact \(kind) Photos ID is missing: \(identifier)")
+                    continue
+                }
+                let name = "\(kind)-\(index + 1).mov"
+                let url = try await exportMCHZNPhotosVideo(photo, to: exportDirectory, name: name)
+                let fileAttributes = try FileManager.default.attributesOfItem(atPath: url.path)
+                let exportedBytes = (fileAttributes[.size] as? NSNumber)?.intValue ?? 0
+                XCTAssertGreaterThan(exportedBytes, 0, "Exported Photos resource must be nonempty: \(identifier)")
+                let media = try await inspectMCHZNPhotosVideo(url)
+                let asset = AVURLAsset(url: url)
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                let track = try XCTUnwrap(tracks.first, "\(kind) resource has no video track")
+                let naturalSize = try await track.load(.naturalSize)
+                let transform = try await track.load(.preferredTransform)
+                let displaySize = naturalSize.applying(transform)
+                let orientation = abs(displaySize.height) > abs(displaySize.width) ? "portrait" : "landscape"
+                if kind == "processed" { processedOrientations.append(orientation) }
+
+                XCTAssertGreaterThan(media.encodedVideoFrameCount, 0, "\(name) has no compressed video samples")
+                XCTAssertGreaterThan(media.decodedVideoFrameCount, 0, "\(name) has no decoded video frames")
+                XCTAssertEqual(media.videoPTSRegressions, 0, "\(name) decoded video PTS regressed")
+                XCTAssertEqual(media.nonIncreasingDecodedPTSCount, 0,
+                               "\(name) decoded video PTS is duplicated or non-increasing")
+                XCTAssertLessThanOrEqual(media.leadingDecodedFrameCount, 1,
+                                         "\(name) has more than one leading decoded-only timeline sample")
+                XCTAssertEqual(media.unmatchedDecodedFrameCount, media.leadingDecodedFrameCount,
+                               "\(name) contains decoded frames without matching encoded media")
+                XCTAssertEqual(media.missingDecodedFrameCount, 0,
+                               "\(name) has encoded frames missing from decoded output")
+                XCTAssertEqual(media.decodedVideoFrameCount - media.leadingDecodedFrameCount,
+                               media.encodedVideoFrameCount,
+                               "\(name) actual encoded and decoded frame counts disagree")
+                XCTAssertEqual(media.verifiedLeadingBlackFrameCount, media.leadingDecodedFrameCount,
+                               "\(name) leading decoded-only samples are not verified empty timeline frames")
+                XCTAssertLessThanOrEqual(media.maximumEncodedFrameGapSeconds,
+                                          media.frameDurationSeconds + media.videoTimestampQuantumSeconds + 0.0001,
+                                          "\(name) has an internal compressed-video PTS gap")
+                XCTAssertLessThanOrEqual(media.maximumDecodedFrameGapSeconds,
+                                          media.frameDurationSeconds + media.videoTimestampQuantumSeconds + 0.0001,
+                                          "\(name) has an internal decoded-video PTS gap")
+                XCTAssertGreaterThan(media.audioPTS.count, 0, "\(name) has no audio samples")
+                XCTAssertTrue(media.audioPTS.allSatisfy(\.isFinite), "\(name) has invalid audio PTS")
+                XCTAssertEqual(zip(media.audioPTS, media.audioPTS.dropFirst()).filter { $0.1 < $0.0 }.count,
+                               0, "\(name) audio PTS regressed")
+                XCTAssertGreaterThan(media.audioPTS.last ?? -.infinity,
+                                     media.audioPTS.first ?? .infinity,
+                                     "\(name) audio track has no positive span")
+                XCTAssertEqual(media.blackDecodedFrameCount, 0, "\(name) contains black decoded frames")
+                XCTAssertTrue(media.leadingDecodedFrameCount == 0 || media.leadingEmptyTrackSegmentVerified,
+                              "\(name) has an unexplained leading decoded timeline gap")
+                let actualVideoLumas = media.decodedFrameLumas.dropFirst(media.leadingDecodedFrameCount)
+                XCTAssertGreaterThan(actualVideoLumas.min() ?? 0, 8,
+                                     "\(name) contains a near-black frame aligned with encoded media")
+                XCTAssertGreaterThan(media.durationSeconds, 1, "\(name) is unexpectedly short")
+
+                var decodedAudioBufferCount = 0
+                var decodedAudioPayloadBytes = 0
+                if kind == "processed" {
+                    let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+                    let reader = try AVAssetReader(asset: asset)
+                    let decodedAudio = try XCTUnwrap(audioTracks.first, "\(name) has no audio track")
+                    let audioOutput = AVAssetReaderTrackOutput(
+                        track: decodedAudio,
+                        outputSettings: [
+                            AVFormatIDKey: kAudioFormatLinearPCM,
+                            AVSampleRateKey: 48_000,
+                            AVNumberOfChannelsKey: 2
+                        ]
+                    )
+                    XCTAssertTrue(reader.canAdd(audioOutput))
+                    reader.add(audioOutput)
+                    XCTAssertTrue(reader.startReading(), reader.error?.localizedDescription ?? "Audio reader did not start")
+                    while let sample = audioOutput.copyNextSampleBuffer() {
+                        decodedAudioBufferCount += 1
+                        decodedAudioPayloadBytes += CMSampleBufferGetTotalSampleSize(sample)
+                    }
+                    XCTAssertEqual(reader.status, .completed, reader.error?.localizedDescription ?? "Audio decode failed")
+                    XCTAssertGreaterThan(decodedAudioBufferCount, 0, "\(name) did not decode audio to PCM")
+                    XCTAssertGreaterThan(decodedAudioPayloadBytes, 0, "\(name) decoded no PCM audio payload")
+                }
+
+                let attachment = XCTAttachment(contentsOfFile: url)
+                attachment.name = "DUALASPECT-\(kind)-Photos-resource-\(index + 1)-\(currentJobID)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                evidence.append([
+                    "kind": kind, "id": identifier, "filename": name,
+                    "displayWidth": abs(displaySize.width), "displayHeight": abs(displaySize.height),
+                    "orientation": orientation, "duration": media.durationSeconds,
+                    "frameDuration": media.frameDurationSeconds,
+                    "encodedFrames": media.encodedVideoFrameCount,
+                    "decodedFrames": media.decodedVideoFrameCount,
+                    "videoPTSMonotonic": media.videoPTSRegressions == 0
+                        && media.nonIncreasingDecodedPTSCount == 0,
+                    "audioSamples": media.audioPTS.count,
+                    "audioDecodePCM": kind == "processed",
+                    "decodedAudioBuffers": decodedAudioBufferCount,
+                    "decodedAudioPayloadBytes": decodedAudioPayloadBytes,
+                    "minimumEncodedAlignedDecodedLuma": actualVideoLumas.min() ?? 0,
+                    "leadingDecodedFrames": media.leadingDecodedFrameCount,
+                    "leadingEmptyTrackSegmentVerified": media.leadingEmptyTrackSegmentVerified,
+                    "blackDecodedFrames": media.blackDecodedFrameCount
+                ])
+            }
+        }
+        XCTAssertEqual(processedOrientations.filter { $0 == "portrait" }.count, 1,
+                       "The two processed Photos outputs must include one portrait asset.")
+        XCTAssertEqual(processedOrientations.filter { $0 == "landscape" }.count, 1,
+                       "The two processed Photos outputs must include one landscape asset.")
+        let evidenceJSON = try JSONSerialization.data(withJSONObject: [
+            "processingJobID": currentJobID,
+            "originalPhotoLibraryIdentifiers": originalIDs,
+            "processedPhotoLibraryIdentifiers": derivativeIDs,
+            "allPhotoLibraryIdentifiers": allIDs,
+            "media": evidence
+        ], options: [.prettyPrinted, .sortedKeys])
+        let evidenceAttachment = XCTAttachment(string: String(decoding: evidenceJSON, as: UTF8.self))
+        evidenceAttachment.name = "DUALASPECT-Photos-resource-readback-\(currentJobID)"
+        evidenceAttachment.lifetime = .keepAlways
+        add(evidenceAttachment)
+        keepScreenshot("Dual Aspect original and processed Photos resource readback")
     }
 
     func testMultiCamPhotoDuringRecordingIsExplicitlyDisabledOnRealDevice() throws {
@@ -5534,7 +6519,10 @@ final class ShotGuideUITests: XCTestCase {
         try XCTSkipIf(isSimulator, "Requires a physical sensor and Photos readback.")
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-ShotGuideInitialMode", "multiPhoto",
-            "-ShotGuideSelectAllMultiPhotoRoles", "-ShotGuideUITestMultiPhotoReliability"]
+            "-ShotGuideSelectAllMultiPhotoRoles", "-ShotGuideUITestMultiPhotoReliability",
+            "-ShotGuideUITestMultiPhotoHorizonPhotosExport",
+            "-ShotGuideUITestNoPreferencePersistence", "-camera.video.horizonLockMode", "off",
+            "-camera.lut.identifier", "identity"]
         launchAndAssertSurface()
         try skipUnsupportedMultiPhotoIfNeeded()
         for role in ["backUltraWide", "backTelephoto"] {
@@ -5556,11 +6544,24 @@ final class ShotGuideUITests: XCTestCase {
             let previous = readback.value as? String ?? ""
             capture.tap()
             XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
-            guard let value = waitForMultiPhotoCaptureReadback(in: readback, previousValue: previous, timeout: 60) else {
-                XCTFail("No completed capture for \(size)")
+            guard let value = waitForMultiPhotoSavedReadback(
+                in: readback,
+                previousValue: previous,
+                timeout: 60
+            ) else {
+                XCTFail("No final per-take Photos result for \(size)")
                 continue
             }
+            XCTAssertEqual(multiPhotoField("state", in: value), "saved", value)
+            XCTAssertFalse(multiPhotoField("take_id", in: value)?.isEmpty ?? true, value)
+            XCTAssertEqual(multiPhotoIntegerField("photos", in: value), 1, value)
+            XCTAssertEqual(multiPhotoIntegerField("expectedPhotos", in: value), 1, value)
             XCTAssertEqual(multiPhotoIntegerField("failures", in: value), 0)
+            let savedReadback = XCTAttachment(string: value)
+            savedReadback.name = "MPFIX0909A-Photos-resource-\(size)"
+            savedReadback.lifetime = .keepAlways
+            add(savedReadback)
+            XCTAssertFalse(multiPhotoField("artifactPath", in: value)?.isEmpty ?? true, value)
             let pixels = multiPhotoCSVField("photoAssets", in: value)
                 .filter { $0.hasPrefix("backWide:") }
             XCTAssertEqual(pixels.count, 1, "Missing Photos asset: \(value)")
@@ -5572,6 +6573,93 @@ final class ShotGuideUITests: XCTestCase {
             }
             keepScreenshot("MPFIX0909A-saved-\(size)")
         }
+    }
+
+    func testMPHZN27001MultiPhotoHorizonCaptureOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "Requires physical camera inputs.")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded", "-ShotGuideInitialMode", "multiPhoto",
+            "-ShotGuideSelectAllMultiPhotoRoles", "-ShotGuideUITestMultiPhotoReliability",
+            "-ShotGuideUITestMultiPhotoHorizonPhotosExport",
+            "-ShotGuideUITestNoPreferencePersistence"
+        ]
+        launchAndAssertSurface()
+        try skipUnsupportedMultiPhotoIfNeeded()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        let angleReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.multi-photo.horizonAngleReadback").firstMatch
+        let captureReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.multi-photo.captureReadback").firstMatch
+        XCTAssertTrue(angleReadback.waitForExistence(timeout: 10))
+        XCTAssertTrue(captureReadback.waitForExistence(timeout: 10))
+        XCTAssertTrue(horizon.waitForExistence(timeout: 10))
+        if horizon.value as? String != "on" { horizon.tap() }
+        XCTAssertEqual(horizon.value as? String, "on")
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        let previousReadback = captureReadback.value as? String ?? ""
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        guard let value = waitForMultiPhotoSavedReadback(
+            in: captureReadback,
+            previousValue: previousReadback,
+            timeout: 60
+        ) else {
+            XCTFail("No final Photos readback for the current MultiPhoto take")
+            return
+        }
+        XCTAssertEqual(multiPhotoField("state", in: value), "saved", value)
+        XCTAssertEqual(multiPhotoIntegerField("failures", in: value), 0, value)
+        XCTAssertEqual(multiPhotoIntegerField("photos", in: value), 3, value)
+        XCTAssertEqual(multiPhotoIntegerField("expectedPhotos", in: value), 3, value)
+        XCTAssertEqual(
+            Set(multiPhotoCSVField("saved", in: value)),
+            Set(["backUltraWide", "backWide", "backTelephoto"]),
+            value
+        )
+        let photoAssets = multiPhotoCSVField("photoAssets", in: value)
+        XCTAssertEqual(photoAssets.count, 3, value)
+        for role in ["backUltraWide", "backWide", "backTelephoto"] {
+            let assets = photoAssets.filter { $0.hasPrefix(role + ":") }
+            XCTAssertEqual(assets.count, 1, value)
+            guard let asset = assets.first else { continue }
+            let parts = asset.split(separator: ":")
+            let dimensions = parts.dropFirst().first?.split(separator: "x").compactMap { Int(String($0)) } ?? []
+            XCTAssertEqual(dimensions.count, 2, asset)
+            XCTAssertGreaterThan(dimensions.first ?? 0, 0, asset)
+            XCTAssertGreaterThan(dimensions.last ?? 0, 0, asset)
+            XCTAssertTrue(asset.contains(":bytes="), asset)
+            XCTAssertFalse(asset.contains(":missing"), asset)
+        }
+        let angle = try XCTUnwrap(angleReadback.value as? String)
+        XCTAssertTrue(angle.contains("horizonEnabled=true"), angle)
+        XCTAssertTrue(angle.contains("reason=available"), angle)
+        let shutterRoll = try XCTUnwrap(multiPhotoDoubleField("rollRadians", in: angle), angle)
+        XCTAssertTrue(shutterRoll.isFinite, angle)
+        let savedRoll = try XCTUnwrap(multiPhotoDoubleField("horizonRollRadians", in: value), value)
+        XCTAssertTrue(savedRoll.isFinite, value)
+        XCTAssertEqual(savedRoll, shutterRoll, accuracy: 1e-9, value)
+        let takeID = try XCTUnwrap(multiPhotoField("take_id", in: value), value)
+        let artifactPath = try XCTUnwrap(multiPhotoField("artifactPath", in: value), value)
+        XCTAssertEqual(artifactPath, "MPHZN27001/\(takeID)", value)
+        let artifactManifest = try XCTUnwrap(multiPhotoField("artifactManifest", in: value), value)
+        XCTAssertEqual(artifactManifest, "\(artifactPath)/manifest.json", value)
+        let photoResourceAttachment = XCTAttachment(string: [
+            "take_id=\(takeID)",
+            "app_documents_relative_path=\(artifactPath)",
+            "app_documents_manifest=\(artifactManifest)",
+            "per_role_photos_readback=\(multiPhotoField("photoAssets", in: value) ?? "")",
+            "capture_time_horizon_angle=\(angle)",
+            "exact_resource_filenames=\(["backUltraWide", "backWide", "backTelephoto"].flatMap { ["\($0)-original", "\($0)-corrected"] }.joined(separator: ","))"
+        ].joined(separator: "\n"))
+        photoResourceAttachment.name = "MPHZN27001-Photos-resource-export-paths"
+        photoResourceAttachment.lifetime = .keepAlways
+        add(photoResourceAttachment)
+        XCTAssertEqual(horizon.value as? String, "on")
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
     }
 
     func testMultiPhotoCaptureReturnsToReadyOnRealDevice() throws {
@@ -5696,7 +6784,7 @@ final class ShotGuideUITests: XCTestCase {
         let roles = ["backUltraWide", "backWide", "backTelephoto"]
         let tiles = roles.map { role in
             app.descendants(matching: .any)
-                .matching(identifier: "shotguide.multi-photo.tile.\(role)")
+                .matching(identifier: "shotguide.multi-photo.tileContainer.\(role)")
                 .firstMatch
         }
         for tile in tiles {
@@ -5712,13 +6800,13 @@ final class ShotGuideUITests: XCTestCase {
         frameAttachment.name = "MultiPhoto geometry"
         frameAttachment.lifetime = .keepAlways
         add(frameAttachment)
-        XCTAssertEqual(tileUnion.minY, preview.frame.minY + 2, accuracy: 3)
-        XCTAssertGreaterThan(tileUnion.maxY, topBar.frame.maxY)
-        XCTAssertGreaterThanOrEqual(tileUnion.height, app.frame.height * 0.5)
+        XCTAssertGreaterThanOrEqual(tileUnion.minY, app.buttons["shotguide.camera.multiPhotoLayout"].frame.maxY)
+        XCTAssertGreaterThanOrEqual(tileUnion.minY, topBar.frame.maxY)
+        XCTAssertGreaterThanOrEqual(tileUnion.height, app.frame.height * 0.6)
         XCTAssertEqual(tileUnion.minX, preview.frame.minX + 2, accuracy: 3)
         XCTAssertEqual(tileUnion.maxX, preview.frame.maxX - 2, accuracy: 3)
-        XCTAssertEqual(tileUnion.maxY, preview.frame.maxY - 2, accuracy: 3)
-        XCTAssertLessThan(capture.frame.minY, tileUnion.maxY)
+        XCTAssertLessThanOrEqual(tileUnion.maxY, capture.frame.minY - 4)
+        XCTAssertLessThanOrEqual(tileUnion.maxY, capture.frame.minY)
         XCTAssertEqual(tiles[0].frame.minY, tiles[1].frame.minY, accuracy: 1)
         XCTAssertGreaterThanOrEqual(tiles[2].frame.minY, tiles[0].frame.maxY)
         XCTAssertFalse(
@@ -6634,6 +7722,597 @@ final class ShotGuideUITests: XCTestCase {
         try runALLTMP0002OriginalFirstVideo(waitForProcessing: true, physicalRotation: true)
     }
 
+    private struct MCHZNPhotosVideoReadback {
+        let durationSeconds: Double
+        let frameDurationSeconds: Double
+        let videoTimestampQuantumSeconds: Double
+        let audioTimestampQuantumSeconds: Double
+        let encodedVideoPTS: [Double]
+        let encodedVideoPresentationPTS: [Double]
+        let decodedVideoPTS: [Double]
+        let decodedVideoPresentationPTS: [Double]
+        let decodedFrameLumas: [Double]
+        let audioPTS: [Double]
+        let audioPresentationPTS: [Double]
+        let encodedVideoEmptyMediaBuffers: Int
+        let encodedVideoEditBoundaryBuffers: Int
+        let decodedVideoZeroSampleBuffers: Int
+        let audioEmptyMediaBuffers: Int
+        let audioEditBoundaryBuffers: Int
+        let leadingEmptyTrackSegmentVerified: Bool
+
+        var videoPTSRegressions: Int { Self.regressions(decodedVideoPTS) }
+        var nonIncreasingDecodedPTSCount: Int { Self.nonIncreasingCount(decodedVideoPTS) }
+        var encodedVideoPTSInPresentationOrder: [Double] { encodedVideoPTS.sorted() }
+        var maximumEncodedFrameGapSeconds: Double { Self.maximumGap(encodedVideoPTSInPresentationOrder) }
+        var maximumDecodedFrameGapSeconds: Double {
+            let realDecoded = decodedVideoPTS.dropFirst(leadingDecodedFrameCount)
+            return Self.maximumGap(Array(realDecoded))
+        }
+        var leadingDecodedFrameCount: Int {
+            guard let firstEncoded = encodedVideoPTSInPresentationOrder.first else { return decodedVideoPTS.count }
+            return decodedVideoPTS.prefix {
+                $0 < firstEncoded - videoTimestampQuantumSeconds - 0.00001
+            }.count
+        }
+        var leadingDecodedTimelineGapSeconds: Double {
+            guard leadingDecodedFrameCount > 0,
+                  let firstDecoded = decodedVideoPTS.first,
+                  let firstEncoded = encodedVideoPTSInPresentationOrder.first else { return 0 }
+            return max(0, firstEncoded - firstDecoded)
+        }
+        var unmatchedDecodedFrameCount: Int {
+            decodedVideoPTS.filter { decoded in
+                !encodedVideoPTSInPresentationOrder.contains {
+                    abs($0 - decoded) <= videoTimestampQuantumSeconds + 0.00001
+                }
+            }.count
+        }
+        var missingDecodedFrameCount: Int {
+            encodedVideoPTSInPresentationOrder.filter { encoded in
+                !decodedVideoPTS.contains { abs($0 - encoded) <= videoTimestampQuantumSeconds + 0.00001 }
+            }.count
+        }
+        var verifiedLeadingBlackFrameCount: Int {
+            decodedFrameLumas.prefix(leadingDecodedFrameCount).filter { $0 < 8 }.count
+        }
+        var blackDecodedFrameCount: Int {
+            decodedFrameLumas.enumerated().filter { index, luma in
+                !(index < leadingDecodedFrameCount) && luma < 8
+            }.count
+        }
+        var audioPTSInPresentationOrder: [Double] { audioPTS.sorted() }
+        var audioFirstPTSSeconds: Double? { audioPTSInPresentationOrder.first }
+        var audioVideoFirstSampleSkewSeconds: Double? {
+            guard let firstAudio = audioPTSInPresentationOrder.first,
+                  let firstVideo = encodedVideoPTSInPresentationOrder.first else { return nil }
+            return abs(firstAudio - firstVideo)
+        }
+        var minimumAudioVideoSampleSkewSeconds: Double? {
+            let videoPTS = encodedVideoPTSInPresentationOrder
+            let orderedAudioPTS = audioPTSInPresentationOrder
+            guard !orderedAudioPTS.isEmpty, !videoPTS.isEmpty else { return nil }
+            var videoIndex = 0
+            var minimum = Double.infinity
+            for audioTime in orderedAudioPTS {
+                while videoIndex + 1 < videoPTS.count,
+                      abs(videoPTS[videoIndex + 1] - audioTime)
+                        < abs(videoPTS[videoIndex] - audioTime) {
+                    videoIndex += 1
+                }
+                minimum = min(minimum, abs(videoPTS[videoIndex] - audioTime))
+            }
+            return minimum.isFinite ? minimum : nil
+        }
+        var encodedVideoFirstPTSSeconds: Double? { encodedVideoPTSInPresentationOrder.first }
+        var encodedVideoLastPTSSeconds: Double? { encodedVideoPTSInPresentationOrder.last }
+        var decodedVideoFirstPTSSeconds: Double? { decodedVideoPTS.first }
+        var decodedVideoFrameCount: Int { decodedVideoPTS.count }
+        var encodedVideoFrameCount: Int { encodedVideoPTS.count }
+        var maximumEncodedOutputToPresentationPTSDeltaSeconds: Double {
+            Self.maximumAbsoluteDelta(encodedVideoPTS, encodedVideoPresentationPTS)
+        }
+        var maximumDecodedOutputToPresentationPTSDeltaSeconds: Double {
+            Self.maximumAbsoluteDelta(decodedVideoPTS, decodedVideoPresentationPTS)
+        }
+        var maximumAudioOutputToPresentationPTSDeltaSeconds: Double {
+            Self.maximumAbsoluteDelta(audioPTS, audioPresentationPTS)
+        }
+
+        private static func regressions(_ values: [Double]) -> Int {
+            zip(values, values.dropFirst()).filter {
+                $0.1 < $0.0
+            }.count
+        }
+
+        private static func nonIncreasingCount(_ values: [Double]) -> Int {
+            zip(values, values.dropFirst()).filter { $0.1 <= $0.0 }.count
+        }
+
+        private static func maximumGap(_ values: [Double]) -> Double {
+            zip(values, values.dropFirst()).map { $0.1 - $0.0 }.filter { $0 >= 0 }.max() ?? 0
+        }
+
+        private static func maximumAbsoluteDelta(_ lhs: [Double], _ rhs: [Double]) -> Double {
+            zip(lhs, rhs).map { abs($0.0 - $0.1) }.max() ?? 0
+        }
+    }
+
+    private func exportMCHZNPhotosVideo(_ asset: PHAsset, to directory: URL, name: String) async throws -> URL {
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let resource = resources.first(where: { $0.type == .video })
+                ?? resources.first(where: { $0.type == .fullSizeVideo }) else {
+            throw NSError(domain: "MCHZN27001.PhotosExport", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "No original video resource for Photos asset \(asset.localIdentifier)"
+            ])
+        }
+        let destination = directory.appendingPathComponent(name)
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = false
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(
+                for: resource,
+                toFile: destination,
+                options: options
+            ) { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+        }
+        return destination
+    }
+
+    private func findMCHZNPhotosVideo(named filename: String) throws -> PHAsset {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        let assets = PHAsset.fetchAssets(with: .video, options: options)
+        var matches: [PHAsset] = []
+        assets.enumerateObjects { asset, _, stop in
+            if PHAssetResource.assetResources(for: asset).contains(where: { $0.originalFilename == filename }) {
+                matches.append(asset)
+                if matches.count > 1 { stop.pointee = true }
+            }
+        }
+        guard matches.count == 1, let asset = matches.first else {
+            throw NSError(domain: "MCHZN27001.PhotosLookup", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Expected exactly one saved Photos video named \(filename); matches=\(matches.count)"
+            ])
+        }
+        return asset
+    }
+
+    private func inspectMCHZNPhotosVideo(_ url: URL) async throws -> MCHZNPhotosVideoReadback {
+        let asset = AVURLAsset(url: url)
+        let duration = CMTimeGetSeconds(try await asset.load(.duration))
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        guard let videoTrack = videoTracks.first else {
+            throw NSError(domain: "MCHZN27001.PhotosReadback", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Photos resource has no video track: \(url.lastPathComponent)"
+            ])
+        }
+        let nominalFPS = Double(try await videoTrack.load(.nominalFrameRate))
+        let frameDuration = nominalFPS > 0 ? 1 / nominalFPS : 0
+        let videoNaturalTimeScale = try await videoTrack.load(.naturalTimeScale)
+        guard videoNaturalTimeScale > 0 else {
+            throw NSError(domain: "MCHZN27001.PhotosReadback", code: 14, userInfo: [
+                NSLocalizedDescriptionKey: "Photos video track has no positive natural time scale"
+            ])
+        }
+        let videoTimestampQuantum = 1 / Double(videoNaturalTimeScale)
+        guard frameDuration.isFinite, frameDuration > 0 else {
+            throw NSError(domain: "MCHZN27001.PhotosReadback", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Photos resource has no finite nominal frame rate: \(url.lastPathComponent)"
+            ])
+        }
+        let trackSegments = try await videoTrack.load(.segments)
+        let leadingEmptySegment = trackSegments.first?.isEmpty == true ? trackSegments.first : nil
+        let leadingEmptyStart = leadingEmptySegment?.timeMapping.target.start.seconds ?? .nan
+        let leadingEmptyEnd = leadingEmptySegment.map {
+            $0.timeMapping.target.start.seconds + $0.timeMapping.target.duration.seconds
+        } ?? .nan
+        let leadingEmptyDuration = leadingEmptySegment?.timeMapping.target.duration.seconds ?? 0
+        let firstMediaSegmentStart = trackSegments.first(where: { !$0.isEmpty })?.timeMapping.target.start.seconds ?? .nan
+
+        let encodedReader = try AVAssetReader(asset: asset)
+        let encodedOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
+        encodedOutput.alwaysCopiesSampleData = false
+        encodedReader.add(encodedOutput)
+        guard encodedReader.startReading() else {
+            throw encodedReader.error ?? NSError(domain: "MCHZN27001.PhotosReadback", code: 3)
+        }
+        var encodedPTS: [Double] = []
+        var encodedPresentationPTS: [Double] = []
+        var encodedEmptyMediaBuffers = 0
+        var encodedEditBoundaryBuffers = 0
+        while let sample = encodedOutput.copyNextSampleBuffer() {
+            guard CMSampleBufferGetNumSamples(sample) > 0 else {
+                let kinds = mchznEditBoundaryKinds(sample)
+                if kinds.emptyMedia { encodedEmptyMediaBuffers += 1 }
+                if kinds.editBoundary { encodedEditBoundaryBuffers += 1 }
+                continue
+            }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            let outputPTS = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            guard pts.isNumeric, outputPTS.isNumeric,
+                  CMSampleBufferGetTotalSampleSize(sample) > 0 else {
+                throw NSError(domain: "MCHZN27001.PhotosReadback", code: 4, userInfo: [
+                    NSLocalizedDescriptionKey: "Compressed video sample has no payload or valid presentation/output timestamp"
+                ])
+            }
+            encodedPresentationPTS.append(CMTimeGetSeconds(pts))
+            encodedPTS.append(CMTimeGetSeconds(outputPTS))
+        }
+        if encodedReader.status == .failed { throw encodedReader.error ?? NSError(domain: "MCHZN27001.PhotosReadback", code: 5) }
+
+        let decodedReader = try AVAssetReader(asset: asset)
+        let decodedOutput = AVAssetReaderTrackOutput(
+            track: videoTrack,
+            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        )
+        decodedOutput.alwaysCopiesSampleData = false
+        decodedReader.add(decodedOutput)
+        guard decodedReader.startReading() else {
+            throw decodedReader.error ?? NSError(domain: "MCHZN27001.PhotosReadback", code: 6)
+        }
+        var decodedPTS: [Double] = []
+        var decodedPresentationPTS: [Double] = []
+        var decodedLumas: [Double] = []
+        var decodedZeroSampleBuffers = 0
+        while let sample = decodedOutput.copyNextSampleBuffer() {
+            guard CMSampleBufferGetNumSamples(sample) > 0 else {
+                decodedZeroSampleBuffers += 1
+                continue
+            }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            let outputPTS = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            guard pts.isNumeric, outputPTS.isNumeric,
+                  let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else {
+                throw NSError(domain: "MCHZN27001.PhotosReadback", code: 7, userInfo: [
+                    NSLocalizedDescriptionKey: "Decoded video frame is missing a timestamp or pixel buffer"
+                ])
+            }
+            decodedPresentationPTS.append(CMTimeGetSeconds(pts))
+            decodedPTS.append(CMTimeGetSeconds(outputPTS))
+            decodedLumas.append(try mchznSampledLuma(pixelBuffer))
+        }
+        if decodedReader.status == .failed { throw decodedReader.error ?? NSError(domain: "MCHZN27001.PhotosReadback", code: 8) }
+
+        var audioPTS: [Double] = []
+        var audioPresentationPTS: [Double] = []
+        var audioTimestampQuantum = 0.0
+        var audioEmptyMediaBuffers = 0
+        var audioEditBoundaryBuffers = 0
+        for track in audioTracks {
+            let audioNaturalTimeScale = try await track.load(.naturalTimeScale)
+            guard audioNaturalTimeScale > 0 else {
+                throw NSError(domain: "MCHZN27001.PhotosReadback", code: 15, userInfo: [
+                    NSLocalizedDescriptionKey: "Photos audio track has no positive natural time scale"
+                ])
+            }
+            audioTimestampQuantum = max(audioTimestampQuantum, 1 / Double(audioNaturalTimeScale))
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            output.alwaysCopiesSampleData = false
+            reader.add(output)
+            guard reader.startReading() else {
+                throw reader.error ?? NSError(domain: "MCHZN27001.PhotosReadback", code: 9)
+            }
+            while let sample = output.copyNextSampleBuffer() {
+                guard CMSampleBufferGetNumSamples(sample) > 0 else {
+                    let kinds = mchznEditBoundaryKinds(sample)
+                    if kinds.emptyMedia { audioEmptyMediaBuffers += 1 }
+                    if kinds.editBoundary { audioEditBoundaryBuffers += 1 }
+                    continue
+                }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                let outputPTS = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+                guard pts.isNumeric, outputPTS.isNumeric,
+                      CMSampleBufferGetTotalSampleSize(sample) > 0 else {
+                    throw NSError(domain: "MCHZN27001.PhotosReadback", code: 11, userInfo: [
+                        NSLocalizedDescriptionKey: "Audio sample has no payload or valid presentation/output timestamp"
+                    ])
+                }
+                audioPresentationPTS.append(CMTimeGetSeconds(pts))
+                audioPTS.append(CMTimeGetSeconds(outputPTS))
+            }
+            if reader.status == .failed { throw reader.error ?? NSError(domain: "MCHZN27001.PhotosReadback", code: 10) }
+        }
+        let timestampTolerance = videoTimestampQuantum + 0.00001
+        let trackGapTolerance = frameDuration + videoTimestampQuantum + 0.0001
+        let leadingEmptyTrackSegmentVerified = leadingEmptyStart.isFinite && leadingEmptyEnd.isFinite
+            && abs(leadingEmptyStart) <= timestampTolerance
+            && leadingEmptyDuration > 0 && leadingEmptyDuration <= trackGapTolerance
+            && abs(firstMediaSegmentStart - leadingEmptyEnd) <= timestampTolerance
+            && encodedPTS.min().map { abs($0 - leadingEmptyEnd) <= timestampTolerance } == true
+        return MCHZNPhotosVideoReadback(
+            durationSeconds: duration,
+            frameDurationSeconds: frameDuration,
+            videoTimestampQuantumSeconds: videoTimestampQuantum,
+            audioTimestampQuantumSeconds: audioTimestampQuantum,
+            encodedVideoPTS: encodedPTS,
+            encodedVideoPresentationPTS: encodedPresentationPTS,
+            decodedVideoPTS: decodedPTS,
+            decodedVideoPresentationPTS: decodedPresentationPTS,
+            decodedFrameLumas: decodedLumas,
+            audioPTS: audioPTS,
+            audioPresentationPTS: audioPresentationPTS,
+            encodedVideoEmptyMediaBuffers: encodedEmptyMediaBuffers,
+            encodedVideoEditBoundaryBuffers: encodedEditBoundaryBuffers,
+            decodedVideoZeroSampleBuffers: decodedZeroSampleBuffers,
+            audioEmptyMediaBuffers: audioEmptyMediaBuffers,
+            audioEditBoundaryBuffers: audioEditBoundaryBuffers,
+            leadingEmptyTrackSegmentVerified: leadingEmptyTrackSegmentVerified
+        )
+    }
+
+    private func mchznEditBoundaryKinds(_ sample: CMSampleBuffer) -> (emptyMedia: Bool, editBoundary: Bool) {
+        let attachments = (CMCopyDictionaryOfAttachments(
+            allocator: kCFAllocatorDefault,
+            target: sample,
+            attachmentMode: kCMAttachmentMode_ShouldPropagate
+        ) as? [String: Any]) ?? [:]
+        let keys = Set(attachments.keys)
+        return (keys.contains("EmptyMedia"), keys.contains("EditBoundary"))
+    }
+
+    private func mchznSampledLuma(_ pixelBuffer: CVPixelBuffer) throws -> Double {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            throw NSError(domain: "MCHZN27001.PhotosReadback", code: 11, userInfo: [
+                NSLocalizedDescriptionKey: "Decoded frame is not BGRA"
+            ])
+        }
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer)?.assumingMemoryBound(to: UInt8.self) else {
+            throw NSError(domain: "MCHZN27001.PhotosReadback", code: 12)
+        }
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let rowBytes = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let xStep = max(1, width / 24)
+        let yStep = max(1, height / 24)
+        var total = 0.0
+        var count = 0
+        for y in stride(from: yStep / 2, to: height, by: yStep) {
+            for x in stride(from: xStep / 2, to: width, by: xStep) {
+                let offset = y * rowBytes + x * 4
+                total += 0.114 * Double(base[offset])
+                    + 0.587 * Double(base[offset + 1])
+                    + 0.299 * Double(base[offset + 2])
+                count += 1
+            }
+        }
+        guard count > 0 else { throw NSError(domain: "MCHZN27001.PhotosReadback", code: 13) }
+        return total / Double(count)
+    }
+
+    @MainActor
+    func testMCHZN27001MultiCamHorizonOriginalCorrectedAndCompositePhotosReadback() async throws {
+        try XCTSkipIf(isSimulator, "Requires both physical MultiCam sensors and Photos access")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "dualCapture",
+            "-ShotGuideUITestPerformance",
+            "-ShotGuideUITestPerformanceMultiCamHorizon",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestCaptureReliability",
+            "-camera.hdr", "NO",
+            "-camera.audio.enhancedMicrophoneEnabled", "NO"
+        ]
+        launchAndAssertSurface()
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.performance.readback")
+            .firstMatch
+        XCTAssertTrue(readback.waitForExistence(timeout: 30))
+        let deadline = Date().addingTimeInterval(600)
+        var value = readback.value as? String ?? ""
+        while !value.hasPrefix("state=completed"), !value.hasPrefix("state=failed"), Date() < deadline {
+            allowPhotoLibraryPromptIfNeeded(timeout: 0.2)
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            value = readback.value as? String ?? ""
+        }
+        let attachment = XCTAttachment(string: value)
+        attachment.name = "MCHZN27001-MultiCam-Horizon-Photos-readback"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        keepScreenshot("MCHZN27001-MultiCam-Horizon-result")
+        XCTAssertTrue(value.hasPrefix("state=completed"), value)
+        let marker = try XCTUnwrap(value.range(of: "report="))
+        let report = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(value[marker.upperBound...].utf8)
+        ) as? [String: Any])
+        XCTAssertEqual(report["request_id"] as? String, "MCHZN27001")
+        XCTAssertNotNil(report["artifact_directory"] as? String)
+        let measurements = try XCTUnwrap(report["measurements"] as? [[String: String]])
+        let ready = try XCTUnwrap(measurements.first { $0["metric"] == "multicam_horizon_ready" })
+        XCTAssertEqual(ready["mode"], "dualCapture")
+        XCTAssertEqual(ready["horizon_mode"], "360_lock")
+        XCTAssertEqual(ready["processing_mode"], "softwareAndHardware")
+        XCTAssertEqual(ready["native_front_preview_layer_is_previewing"], "true")
+        XCTAssertEqual(ready["native_back_preview_layer_is_previewing"], "true")
+        XCTAssertEqual(ready["front_motion_readiness"], "ready")
+        XCTAssertEqual(ready["back_motion_readiness"], "ready")
+        let outputPaths = try XCTUnwrap(measurements.first {
+            $0["metric"] == "multicam_horizon_photos_readback"
+        })
+        for key in [
+            "raw_back_path", "raw_front_path", "corrected_back_path",
+            "corrected_front_path", "sync_manifest_path"
+        ] {
+            XCTAssertTrue(outputPaths[key]?.contains("/ShotGuide/DualCaptures/Take-") == true, "\(key): \(String(describing: outputPaths[key]))")
+        }
+        XCTAssertEqual(outputPaths["horizon_output_errors"], "none")
+
+        let assets = measurements.filter { $0["metric"] == "saved_asset" }
+        let expected: [(String, String)] = [
+            ("raw_back", "-back.mov"),
+            ("raw_front", "-front.mov"),
+            ("corrected_back", "-back-horizon.mov"),
+            ("corrected_front", "-front-horizon.mov"),
+            ("corrected_pip", "-pip.mov")
+        ]
+        var roles: [String: [String: String]] = [:]
+        for (role, suffix) in expected {
+            let matches = assets.filter { $0["original_filename"]?.hasSuffix(suffix) == true }
+            XCTAssertEqual(matches.count, 1, "Expected one \(role) Photos video ending \(suffix): \(assets)")
+            guard let asset = matches.first else { continue }
+            XCTAssertEqual(asset["source"], "PhotoKit_original_resource")
+            XCTAssertEqual(asset["pts_regressions"], "0")
+            XCTAssertGreaterThan(Int(asset["audio_samples"] ?? "0") ?? 0, 0)
+            XCTAssertGreaterThan(Int(asset["width"] ?? "0") ?? 0, 0)
+            XCTAssertGreaterThan(Int(asset["height"] ?? "0") ?? 0, 0)
+            XCTAssertGreaterThan(Double(asset["duration"] ?? "0") ?? 0, 8)
+            XCTAssertTrue(Double(asset["video_first_pts"] ?? "")?.isFinite == true)
+            roles[role] = asset
+        }
+        guard let rawBack = roles["raw_back"], let correctedBack = roles["corrected_back"],
+              let rawFront = roles["raw_front"], let correctedFront = roles["corrected_front"] else {
+            XCTFail("Raw and corrected per-role assets were not all read back")
+            return
+        }
+        for (role, raw, corrected) in [
+            ("back", rawBack, correctedBack), ("front", rawFront, correctedFront)
+        ] {
+            let rawWidth = try XCTUnwrap(Int(raw["width"] ?? ""))
+            let rawHeight = try XCTUnwrap(Int(raw["height"] ?? ""))
+            let correctedWidth = try XCTUnwrap(Int(corrected["width"] ?? ""))
+            let correctedHeight = try XCTUnwrap(Int(corrected["height"] ?? ""))
+            XCTAssertLessThanOrEqual(correctedWidth, rawWidth, "\(role) Horizon output must not upscale")
+            XCTAssertLessThanOrEqual(correctedHeight, rawHeight, "\(role) Horizon output must not upscale")
+            XCTAssertTrue(correctedWidth < rawWidth || correctedHeight < rawHeight,
+                          "\(role) Horizon output should retain its fixed crop: \(rawWidth)x\(rawHeight) -> \(correctedWidth)x\(correctedHeight)")
+        }
+        let pip = try XCTUnwrap(roles["corrected_pip"])
+        XCTAssertGreaterThan(try XCTUnwrap(Int(pip["decoded_frames"] ?? "0")), 0)
+        XCTAssertTrue(outputPaths["expected_roles"]?.contains("corrected_pip") == true)
+
+        try authorizeCinematicPhotosReadback()
+        let exportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MCHZN27001-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: exportDirectory) }
+        var independentReadbacks: [[String: Any]] = []
+        for (role, _) in expected {
+            guard let row = roles[role],
+                  let filename = row["original_filename"], !filename.isEmpty else {
+                XCTFail("Photos report did not identify the original filename for \(role)")
+                continue
+            }
+            let photoAsset = try findMCHZNPhotosVideo(named: filename)
+            let exportURL = try await exportMCHZNPhotosVideo(
+                photoAsset,
+                to: exportDirectory,
+                name: "\(role).mov"
+            )
+            let readback = try await inspectMCHZNPhotosVideo(exportURL)
+            let frameTolerance = readback.frameDurationSeconds
+                + max(readback.videoTimestampQuantumSeconds, readback.audioTimestampQuantumSeconds) + 0.0001
+
+            // AVAssetReader's decoded output can expose one leading timeline sample for
+            // a gap before the first compressed packet. Only this independently verified
+            // decoded-only black frame may be counted separately from saved bright frames.
+            XCTAssertGreaterThan(readback.encodedVideoFrameCount, 0, "\(role) has no encoded video samples")
+            XCTAssertGreaterThan(readback.decodedVideoFrameCount, 0, "\(role) has no decoded video frames")
+            XCTAssertGreaterThan(readback.videoTimestampQuantumSeconds, 0,
+                                 "\(role) video sample PTS has no measurable timebase quantum")
+            XCTAssertEqual(readback.videoPTSRegressions, 0, "\(role) video PTS regressed")
+            XCTAssertEqual(readback.nonIncreasingDecodedPTSCount, 0,
+                           "\(role) decoded presentation PTS contains duplicates or is non-increasing")
+            XCTAssertLessThanOrEqual(readback.leadingDecodedFrameCount, 1, "\(role) has more than one leading decoded-only frame")
+            XCTAssertLessThanOrEqual(readback.leadingDecodedTimelineGapSeconds, frameTolerance,
+                                     "\(role) leading timeline gap exceeds one frame")
+            XCTAssertEqual(readback.unmatchedDecodedFrameCount, readback.leadingDecodedFrameCount,
+                           "\(role) decoded samples are missing from encoded PTS outside the allowed leading gap")
+            XCTAssertEqual(readback.missingDecodedFrameCount, 0,
+                           "\(role) encoded samples are missing from decoded output")
+            XCTAssertEqual(readback.decodedVideoFrameCount - readback.leadingDecodedFrameCount,
+                           readback.encodedVideoFrameCount,
+                           "\(role) actual encoded/decoded video sample counts disagree")
+            XCTAssertLessThanOrEqual(readback.maximumEncodedFrameGapSeconds, frameTolerance,
+                                     "\(role) encoded video stream has an internal sample gap")
+            XCTAssertLessThanOrEqual(readback.maximumDecodedFrameGapSeconds, frameTolerance,
+                                     "\(role) decoded video stream has an internal sample gap")
+            guard readback.leadingDecodedFrameCount < readback.decodedFrameLumas.count else {
+                XCTFail("\(role) has no decoded actual encoded frame after its leading gap")
+                continue
+            }
+            XCTAssertGreaterThanOrEqual(readback.decodedFrameLumas[readback.leadingDecodedFrameCount], 8,
+                                        "\(role) first actual encoded frame is black")
+            XCTAssertEqual(readback.verifiedLeadingBlackFrameCount, readback.leadingDecodedFrameCount,
+                           "\(role) leading decoded-only frames were not all verified black timeline-gap samples")
+            XCTAssertTrue(readback.leadingDecodedFrameCount == 0 || readback.leadingEmptyTrackSegmentVerified,
+                           "\(role) leading decoded-only black frame is not bounded by a matching empty track segment")
+            XCTAssertEqual(readback.blackDecodedFrameCount, 0,
+                           "\(role) has a black decoded frame after any leading timeline gap")
+            XCTAssertGreaterThan(readback.durationSeconds, 8, "\(role) Photos movie is unexpectedly short")
+
+            guard let row = roles[role] else { continue }
+            XCTAssertEqual(Int(row["decoded_frames"] ?? ""), readback.decodedVideoFrameCount,
+                           "\(role) report's total decoded sample count differs from the Photos resource")
+            XCTAssertEqual(
+                Int(row["nonblack_frames_sampled_luma"] ?? ""),
+                readback.decodedVideoFrameCount - readback.verifiedLeadingBlackFrameCount,
+                "\(role) saved nonblack-frame count must exclude only independently verified leading black timeline-gap samples"
+            )
+
+            guard let videoFirst = readback.encodedVideoFirstPTSSeconds,
+                  let videoLast = readback.encodedVideoLastPTSSeconds,
+                  let decodedFirst = readback.decodedVideoFirstPTSSeconds,
+                  let audioFirst = readback.audioFirstPTSSeconds,
+                  let firstSkew = readback.audioVideoFirstSampleSkewSeconds,
+                  let minimumSkew = readback.minimumAudioVideoSampleSkewSeconds else {
+                XCTFail("\(role) is missing encoded/decoded video or audio PTS")
+                continue
+            }
+            XCTAssertLessThanOrEqual(firstSkew, frameTolerance,
+                                     "\(role) audio/video first-sample skew exceeds one frame")
+            XCTAssertLessThanOrEqual(minimumSkew, frameTolerance,
+                                     "\(role) audio/video minimum sample skew exceeds one frame")
+            independentReadbacks.append([
+                "role": role,
+                "duration_seconds": readback.durationSeconds,
+                "frame_duration_seconds": readback.frameDurationSeconds,
+                "video_timestamp_quantum_seconds": readback.videoTimestampQuantumSeconds,
+                "audio_timestamp_quantum_seconds": readback.audioTimestampQuantumSeconds,
+                "encoded_video_samples": readback.encodedVideoFrameCount,
+                "decoded_video_samples": readback.decodedVideoFrameCount,
+                "decoded_only_leading_samples": readback.leadingDecodedFrameCount,
+                "decoded_only_leading_gap_seconds": readback.leadingDecodedTimelineGapSeconds,
+                "leading_empty_track_segment_verified": readback.leadingEmptyTrackSegmentVerified,
+                "video_first_encoded_pts_seconds": videoFirst,
+                "video_last_encoded_pts_seconds": videoLast,
+                "video_first_decoded_pts_seconds": decodedFirst,
+                "compressed_output_vs_presentation_pts_max_delta_seconds": readback.maximumEncodedOutputToPresentationPTSDeltaSeconds,
+                "decoded_output_vs_presentation_pts_max_delta_seconds": readback.maximumDecodedOutputToPresentationPTSDeltaSeconds,
+                "audio_output_vs_presentation_pts_max_delta_seconds": readback.maximumAudioOutputToPresentationPTSDeltaSeconds,
+                "video_max_internal_encoded_gap_seconds": readback.maximumEncodedFrameGapSeconds,
+                "video_max_internal_decoded_gap_seconds": readback.maximumDecodedFrameGapSeconds,
+                "compressed_empty_media_buffers": readback.encodedVideoEmptyMediaBuffers,
+                "compressed_edit_boundary_buffers": readback.encodedVideoEditBoundaryBuffers,
+                "decoded_zero_sample_buffers": readback.decodedVideoZeroSampleBuffers,
+                "audio_empty_media_buffers": readback.audioEmptyMediaBuffers,
+                "audio_edit_boundary_buffers": readback.audioEditBoundaryBuffers,
+                "video_pts_regressions": readback.videoPTSRegressions,
+                "video_non_increasing_decoded_pts_count": readback.nonIncreasingDecodedPTSCount,
+                "verified_leading_black_samples": readback.verifiedLeadingBlackFrameCount,
+                "black_actual_decoded_frames": readback.blackDecodedFrameCount,
+                "audio_first_pts_seconds": audioFirst,
+                "audio_video_first_sample_skew_seconds": firstSkew,
+                "audio_video_minimum_sample_skew_seconds": minimumSkew
+            ])
+        }
+        let independentAttachmentData = try JSONSerialization.data(
+            withJSONObject: independentReadbacks,
+            options: [.prettyPrinted, .sortedKeys]
+        )
+        let independentAttachment = XCTAttachment(string: String(decoding: independentAttachmentData, as: UTF8.self))
+        independentAttachment.name = "MCHZN27001-independent-PhotoKit-PTS-and-frame-readback"
+        independentAttachment.lifetime = .keepAlways
+        add(independentAttachment)
+    }
+
     private func runALLTMP0002OriginalFirstVideo(waitForProcessing: Bool, physicalRotation: Bool = false) throws {
         try XCTSkipIf(isSimulator, "Actual camera and Photos resources required")
         app = XCUIApplication()
@@ -6664,8 +8343,10 @@ final class ShotGuideUITests: XCTestCase {
         let data = try XCTUnwrap(String(value[payload.upperBound...]).data(using: .utf8))
         let report = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let rows = try XCTUnwrap(report["measurements"] as? [[String: String]])
-        let stop = try XCTUnwrap(rows.first { $0["metric"] == "record_stop_to_library" })
+        let stop = try XCTUnwrap(rows.first { $0["metric"] == "record_stop_to_originals_saved" })
         XCTAssertTrue(stop["readback"]?.contains("originalSavedToPhotos=true") == true)
+        XCTAssertEqual(stop["stage"], "originals_saved_before_priority_processing")
+        XCTAssertFalse(stop["original_asset_ids"]?.isEmpty ?? true)
         if !physicalRotation {
             XCTAssertLessThanOrEqual(try XCTUnwrap(Double(stop["milliseconds"] ?? "")), 3000, "Original Photos save target for a 10-second recording")
         }
@@ -6673,7 +8354,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertFalse(assets.isEmpty)
         if waitForProcessing {
             XCTAssertGreaterThanOrEqual(assets.count, 2, "Original and corrected Photos resources must be separate")
-            XCTAssertNotNil(rows.first { $0["metric"] == "record_stop_to_processed_library" })
+            XCTAssertNotNil(rows.first { $0["metric"] == "record_stop_to_priority_processed_library" })
         }
         for asset in assets {
             XCTAssertEqual(asset["source"], "PhotoKit_original_resource")
@@ -7075,7 +8756,9 @@ final class ShotGuideUITests: XCTestCase {
         let alert = springboard.alerts.firstMatch
         guard alert.waitForExistence(timeout: timeout) else { return }
         for label in ["전체 접근 허용", "Allow Full Access", "Allow Access to All Photos"] {
-            let button = alert.buttons[label]
+            // iOS 27 exposes an outer button and its nested button with the
+            // same Photos permission identifier/label. Select one match.
+            let button = alert.buttons.matching(identifier: label).firstMatch
             if button.exists {
                 button.tap()
                 Thread.sleep(forTimeInterval: 0.5)
@@ -7116,7 +8799,7 @@ final class ShotGuideUITests: XCTestCase {
                     "Allow Full Access",
                     "Allow Access to All Photos"
                 ] {
-                    let button = alert.buttons[label]
+                    let button = alert.buttons.matching(identifier: label).firstMatch
                     if button.exists {
                         button.tap()
                         handled = true
@@ -7256,6 +8939,25 @@ final class ShotGuideUITests: XCTestCase {
         return nil
     }
 
+    private func waitForMultiPhotoSavedReadback(
+        in element: XCUIElement,
+        previousValue: String,
+        timeout: TimeInterval
+    ) -> String? {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let current = element.value as? String,
+               current != previousValue,
+               (current.hasPrefix("state=saved;") || current.hasPrefix("state=failed;")),
+               current.contains("take_id="),
+               current.contains("photoAssets=") {
+                return current
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        } while Date() < deadline
+        return nil
+    }
+
     private var soakDurationSeconds: TimeInterval {
         let arguments = ProcessInfo.processInfo.arguments
         let argumentValue = arguments.firstIndex(of: "-ShotGuideUITestSoakDuration").flatMap {
@@ -7323,6 +9025,9 @@ final class ShotGuideUITests: XCTestCase {
         let expected = target
         let targetButton = app.buttons["shotguide.camera.mode.\(target)"]
         if targetButton.waitForExistence(timeout: 2),
+           !targetButton.frame.isEmpty,
+           targetButton.frame.origin.x.isFinite, targetButton.frame.origin.y.isFinite,
+           targetButton.frame.width.isFinite, targetButton.frame.height.isFinite,
            picker.frame.contains(targetButton.frame), targetButton.isEnabled {
             targetButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             XCTAssertTrue(

@@ -28,6 +28,7 @@ enum DeferredPhotoProcessingError: Error, LocalizedError, Sendable {
     case unsupportedRawLUT
     case compositionUnavailable(String)
     case livePhotoPairUnavailable(String)
+    case unsupportedSchemaVersion(Int)
 
     var errorDescription: String? {
         switch self {
@@ -53,6 +54,8 @@ enum DeferredPhotoProcessingError: Error, LocalizedError, Sendable {
             return "멀티사진 합성 결과를 만들 수 없습니다: \(detail)"
         case .livePhotoPairUnavailable(let detail):
             return "Live Photo 쌍을 보존할 수 없습니다: \(detail)"
+        case .unsupportedSchemaVersion(let version):
+            return "지원하지 않는 사진 처리 작업 버전입니다: \(version)"
         }
     }
 }
@@ -244,6 +247,9 @@ actor DeferredPhotoProcessing {
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             schemaVersion = try values.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+            guard schemaVersion <= Self.currentSchemaVersion else {
+                throw DeferredPhotoProcessingError.unsupportedSchemaVersion(schemaVersion)
+            }
             kind = try values.decode(JobKind.self, forKey: .kind)
             takeID = try values.decode(String.self, forKey: .takeID)
             multiPhotoTake = try values.decodeIfPresent(MultiPhotoTake.self, forKey: .multiPhotoTake)
@@ -693,7 +699,15 @@ actor DeferredPhotoProcessing {
         guard let directories = jobDirectories() else { return true }
         var complete = true
         for directory in directories {
-            guard let job = try? Self.loadJob(at: directory) else { continue }
+            let job: DeferredPhotoJob
+            do {
+                job = try Self.loadJob(at: directory)
+            } catch DeferredPhotoProcessingError.unsupportedSchemaVersion(_) {
+                complete = false
+                continue
+            } catch {
+                continue
+            }
             guard job.stage != .completed else { continue }
             if !(await savePendingOriginals(for: job.takeID, at: directory)) {
                 complete = false
@@ -1429,7 +1443,8 @@ actor DeferredPhotoProcessing {
         guard let validatedID = try? validatedTakeID(jobID) else { return false }
         await acquireTakeLock(validatedID)
         defer { releaseTakeLock(validatedID) }
-        guard var job = try? Self.loadJob(at: directory), job.isRunnable else { return true }
+        guard var job = try? Self.loadJob(at: directory) else { return false }
+        guard job.isRunnable else { return true }
         do {
             try Task.checkCancellation()
             if job.saveToPhotos {
@@ -1474,9 +1489,25 @@ actor DeferredPhotoProcessing {
     }
 
     func queueSnapshot() -> [CaptureProcessingQueueItem] {
-        (jobDirectories() ?? []).compactMap { try? Self.loadJob(at: $0) }
-            .filter { $0.stage != .completed }
-            .map { queueItem(for: $0) }
+        (jobDirectories() ?? []).flatMap { directory -> [CaptureProcessingQueueItem] in
+            do {
+                let job = try Self.loadJob(at: directory)
+                return job.stage == .completed ? [] : [queueItem(for: job)]
+            } catch DeferredPhotoProcessingError.unsupportedSchemaVersion(let version) {
+                return [CaptureProcessingQueueItem(
+                    id: "photo:" + directory.lastPathComponent,
+                    kind: "Photo",
+                    capturedAt: .distantPast,
+                    originalsSaved: false,
+                    stage: "Unsupported Version",
+                    reason: DeferredPhotoProcessingError.unsupportedSchemaVersion(version).localizedDescription,
+                    canRetry: false,
+                    completed: false
+                )]
+            } catch {
+                return []
+            }
+        }
     }
 
     func retryQueueJob(_ takeID: String) async throws {

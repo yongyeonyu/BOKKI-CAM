@@ -21,7 +21,7 @@ enum MultiPhotoPreviewLayout: String, CaseIterable, Hashable, Sendable {
     case carousel
 
     static var allCases: [MultiPhotoPreviewLayout] {
-        [.grid2x2, .rearThree, .verticalFilmstrip, .horizontalFilmstrip, .carousel]
+        [.rearThree, .verticalFilmstrip, .horizontalFilmstrip, .carousel]
     }
 }
 
@@ -31,10 +31,10 @@ enum MultiPhotoPreviewLayout: String, CaseIterable, Hashable, Sendable {
 struct MultiPhotoPreview: View {
     @EnvironmentObject private var customization: CameraPreviewCustomization
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.sensorPreviewMenuMaximumY) private var sensorPreviewMenuMaximumY
-    @Environment(\.sensorPreviewMenuMinimumY) private var sensorPreviewMenuMinimumY
 
     let service: MultiPhotoCaptureService
+    let levelMonitor: CameraLevelMonitor
+    let horizonLockEnabled: Bool
     let roles: [MultiCameraRole]
     @Binding var roleOrder: [MultiCameraRole]
     let layout: MultiPhotoPreviewLayout
@@ -42,8 +42,11 @@ struct MultiPhotoPreview: View {
     let compositionPreviewImage: UIImage?
     let compositionPreviewState: String
     let compositionFOV: MultiPhotoCompositionFOV
+    let zoomLabels: [MultiCameraRole: String]
     let photoResolutionLabels: [MultiCameraRole: String]
     let photoResolutions: [MultiCameraRole: CapturePhotoResolution]
+    let appliedCaptureResolutions: [MultiCameraRole: CGSize]
+    let allowsRenderedDownsize: Bool
     let previewPlan: MultiPhotoPreviewPlan?
     let selectedRoles: Set<MultiCameraRole>
     let focusStates: [MultiCameraRole: MultiPhotoFocusState]
@@ -65,6 +68,8 @@ struct MultiPhotoPreview: View {
 
     init(
         service: MultiPhotoCaptureService,
+        levelMonitor: CameraLevelMonitor,
+        horizonLockEnabled: Bool,
         roles: [MultiCameraRole] = MultiCameraRole.allCases,
         roleOrder: Binding<[MultiCameraRole]>,
         layout: MultiPhotoPreviewLayout = .rearThree,
@@ -72,8 +77,11 @@ struct MultiPhotoPreview: View {
         compositionPreviewImage: UIImage? = nil,
         compositionPreviewState: String = "disabled",
         compositionFOV: MultiPhotoCompositionFOV = .ultraWide,
+        zoomLabels: [MultiCameraRole: String] = [:],
         photoResolutionLabels: [MultiCameraRole: String] = [:],
         photoResolutions: [MultiCameraRole: CapturePhotoResolution] = [:],
+        appliedCaptureResolutions: [MultiCameraRole: CGSize] = [:],
+        allowsRenderedDownsize: Bool = true,
         previewPlan: MultiPhotoPreviewPlan? = nil,
         selectedRoles: Set<MultiCameraRole> = Set(MultiPhotoProductionResultPolicy.allowedRoles),
         focusStates: [MultiCameraRole: MultiPhotoFocusState] = [:],
@@ -90,6 +98,8 @@ struct MultiPhotoPreview: View {
         sensorMenus: [MultiCameraRole: AnyView] = [:]
     ) {
         self.service = service
+        self.levelMonitor = levelMonitor
+        self.horizonLockEnabled = horizonLockEnabled
         self.roles = Self.orderedUnique(roles).filter {
             MultiPhotoProductionResultPolicy.allowedRoles.contains($0)
         }
@@ -99,8 +109,11 @@ struct MultiPhotoPreview: View {
         self.compositionPreviewImage = compositionPreviewImage
         self.compositionPreviewState = compositionPreviewState
         self.compositionFOV = compositionFOV
+        self.zoomLabels = zoomLabels
         self.photoResolutionLabels = photoResolutionLabels
         self.photoResolutions = photoResolutions
+        self.appliedCaptureResolutions = appliedCaptureResolutions
+        self.allowsRenderedDownsize = allowsRenderedDownsize
         self.previewPlan = previewPlan
         self.selectedRoles = selectedRoles.intersection(
             Set(MultiPhotoProductionResultPolicy.allowedRoles)
@@ -128,7 +141,7 @@ struct MultiPhotoPreview: View {
             if let source = repositioningRole {
                 ForEach(Array(displayedRoles.enumerated()), id: \.element) { index, destination in
                     if destination != source {
-                        Button("Slot \(index + 1) · \(destination.zoomTitle) \(destination.displayName)") {
+                        Button("Slot \(index + 1) · \(zoomLabels[destination] ?? "—") \(destination.displayName)") {
                             var order = displayedRoles
                             if let sourceIndex = order.firstIndex(of: source) {
                                 order.swapAt(sourceIndex, index)
@@ -193,7 +206,7 @@ struct MultiPhotoPreview: View {
             } else {
             switch layout {
             case .grid2x2:
-                grid2x2
+                rearThree
             case .rearThree:
                 rearThree
             case .heroPlusThree:
@@ -238,29 +251,6 @@ struct MultiPhotoPreview: View {
 
     private var displayedRoles: [MultiCameraRole] {
         Array(Self.orderedUnique(roleOrder + roles).filter(roles.contains).prefix(3))
-    }
-
-    private var grid2x2: some View {
-        GeometryReader { proxy in
-            let spacing: CGFloat = 2
-            let rowHeight = max(1, (proxy.size.height - spacing) / 2)
-            let columnWidth = max(1, (proxy.size.width - spacing) / 2)
-            VStack(spacing: spacing) {
-                HStack(spacing: spacing) {
-                    ForEach(Array(displayedRoles.prefix(2)), id: \.self) { role in
-                        tile(for: role, controlPlacement: .bottomLeading)
-                            .frame(width: columnWidth, height: rowHeight)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                if displayedRoles.count > 2 {
-                    tile(for: displayedRoles[2], controlPlacement: .topLeading)
-                        .frame(maxWidth: .infinity, maxHeight: rowHeight)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .padding(2)
     }
 
     private var rearThree: some View {
@@ -427,24 +417,69 @@ struct MultiPhotoPreview: View {
         let selectionStroke = isSelected ? Color.yellow : Color.white.opacity(0.74)
 
         GeometryReader { tileProxy in
-            let tileFrame = tileProxy.frame(in: .named(SensorPreviewMenuLayout.coordinateSpace))
-            let bottomInset = sensorPreviewMenuMaximumY.map { max(0, tileFrame.maxY - $0) } ?? 0
-            let topInset = sensorPreviewMenuMinimumY.map {
-                max(0, $0 - tileFrame.minY)
-            } ?? 0
-
+            VStack(spacing: 0) {
+            GeometryReader { mediaProxy in
             ZStack(alignment: controlPlacement.alignment) {
-            MultiPhotoTextureView(
-                role: role,
-                coordinator: surfaces,
-                targetAspectRatio: targetAspectRatio
-            )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .opacity(hasSurface ? 1 : 0)
+            ZStack {
+                MultiPhotoTextureView(
+                    role: role,
+                    coordinator: surfaces,
+                    targetAspectRatio: targetAspectRatio
+                )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity(hasSurface ? 1 : 0)
 
-            fallbackContent(for: role, availability: availability)
-                .opacity(hasSurface ? 0 : 1)
-                .allowsHitTesting(false)
+                fallbackContent(for: role, availability: availability)
+                    .opacity(hasSurface ? 0 : 1)
+                    .allowsHitTesting(false)
+
+                MultiPhotoInteractionView(
+                    sourceAspectRatio: sourceAspectRatio,
+                    targetAspectRatio: targetAspectRatio,
+                    onTap: { point in
+                        recordRoleInteraction("focus_tap", role: role, point: point)
+                        onFocus(role, point)
+                    },
+                    onLongPress: { point in
+                        recordRoleInteraction("focus_lock_long_press", role: role, point: point)
+                        onToggleFocusExposureLock(role, point)
+                    }
+                )
+
+                if let focusState = focusStates[role], focusState.phase != .idle {
+                    MultiPhotoFocusReticleOverlay(
+                        state: focusState,
+                        sourceAspectRatio: sourceAspectRatio,
+                        targetAspectRatio: targetAspectRatio
+                    )
+                    .allowsHitTesting(false)
+                }
+
+            }
+            .modifier(PhotoHorizonPreviewLevel(
+                monitor: levelMonitor,
+                active: horizonLockEnabled
+            ))
+            // Only the source is leveled; the saved output crop remains
+            // aligned to the corrected image's canvas.
+            .overlay {
+                horizonCropOverlay(
+                    for: role,
+                    sourceAspectRatio: sourceAspectRatio,
+                    targetAspectRatio: targetAspectRatio,
+                    in: CGRect(origin: .zero, size: mediaProxy.size)
+                )
+            }
+            .mask {
+                let content = multiPhotoContentRect(
+                    sourceAspectRatio: sourceAspectRatio,
+                    targetAspectRatio: targetAspectRatio,
+                    in: CGRect(origin: .zero, size: mediaProxy.size)
+                )
+                Rectangle()
+                    .frame(width: content.width, height: content.height)
+                    .position(x: content.midX, y: content.midY)
+            }
 
             GeometryReader { proxy in
                 let content = multiPhotoContentRect(
@@ -462,19 +497,6 @@ struct MultiPhotoPreview: View {
                 .position(x: content.midX, y: content.midY)
             }
             .allowsHitTesting(false)
-
-            MultiPhotoInteractionView(
-                sourceAspectRatio: sourceAspectRatio,
-                targetAspectRatio: targetAspectRatio,
-                onTap: { point in
-                    recordRoleInteraction("focus_tap", role: role, point: point)
-                    onFocus(role, point)
-                },
-                onLongPress: { point in
-                    recordRoleInteraction("focus_lock_long_press", role: role, point: point)
-                    onToggleFocusExposureLock(role, point)
-                }
-            )
 
             Color.clear
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -497,28 +519,6 @@ struct MultiPhotoPreview: View {
                 }
                 .zIndex(1)
 
-            if let focusState = focusStates[role], focusState.phase != .idle {
-                MultiPhotoFocusReticleOverlay(
-                    state: focusState,
-                    sourceAspectRatio: sourceAspectRatio,
-                    targetAspectRatio: targetAspectRatio
-                )
-                .allowsHitTesting(false)
-            }
-
-            tileControlRow(
-                for: role,
-                isSelected: isSelected,
-                selectionFill: selectionFill,
-                selectionStroke: selectionStroke,
-                sensorMenu: sensorMenus[role],
-                resolutionLabel: photoResolutionLabels[role],
-                compact: tileProxy.size.width < 164
-            )
-            .padding(6)
-            .offset(y: controlPlacement == .topLeading ? topInset : -bottomInset)
-            .zIndex(2)
-
             if availability.showsStatus {
                 Text(availability.localizedValue)
                     .font(.caption2.weight(.semibold))
@@ -535,6 +535,22 @@ struct MultiPhotoPreview: View {
                     .allowsHitTesting(false)
             }
             }
+            .clipped()
+            }
+            tileControlRow(
+                for: role,
+                isSelected: isSelected,
+                selectionFill: selectionFill,
+                selectionStroke: selectionStroke,
+                sensorMenu: sensorMenus[role],
+                resolutionLabel: savedPhotoResolutionTitle(for: role),
+                compact: tileProxy.size.width < 164
+            )
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+
+            .background(Color.black)
+            }
             .background(Color(white: 0.08))
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay {
@@ -547,6 +563,7 @@ struct MultiPhotoPreview: View {
             }
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("shotguide.multi-photo.tileContainer.\(role.rawValue)")
             .animation(.easeOut(duration: 0.12), value: availability)
         }
     }
@@ -565,6 +582,74 @@ struct MultiPhotoPreview: View {
             ? max(resolution.width, resolution.height)
             : min(resolution.width, resolution.height)
         return CGFloat(width) / CGFloat(height)
+    }
+
+    private func savedPhotoResolutionTitle(for role: MultiCameraRole) -> String? {
+        if let size = appliedCaptureResolutions[role], size.width > 0, size.height > 0 {
+            let requested = photoResolutions[role].map {
+                CGSize(width: $0.width, height: $0.height)
+            }
+            let resized = PhotoRasterGeometry.resizedSize(source: size, requested: requested)
+            guard allowsRenderedDownsize || resized == size else {
+                return "Output Pending · Photo encoding readback"
+            }
+            if horizonLockEnabled {
+                guard let roll = levelMonitor.gravityRollRadians, roll.isFinite else {
+                    return "Output Pending · Awaiting Horizon angle"
+                }
+                let output: CGSize
+                if abs(roll) > 0.5 * .pi / 180 {
+                    output = HorizonLeveling.outputDimensions(
+                        width: Int(resized.width), height: Int(resized.height), rollRadians: roll
+                    )
+                } else {
+                    output = resized
+                }
+                return "Estimated leveled · \(Int(output.width)) × \(Int(output.height))"
+            }
+            return "Estimated output · \(Int(resized.width)) × \(Int(resized.height)) · Crop unknown"
+        }
+        guard let requested = photoResolutionLabels[role] else { return "Saved Pending" }
+        return "Pending · Requested \(requested)"
+    }
+
+    @ViewBuilder
+    private func horizonCropOverlay(
+        for role: MultiCameraRole,
+        sourceAspectRatio: CGFloat?,
+        targetAspectRatio: CGFloat?,
+        in bounds: CGRect
+    ) -> some View {
+        if horizonLockEnabled,
+           let size = appliedCaptureResolutions[role],
+           size.width > 0, size.height > 0 {
+            let requested = photoResolutions[role].map {
+                CGSize(width: $0.width, height: $0.height)
+            }
+            let resized = PhotoRasterGeometry.resizedSize(source: size, requested: requested)
+            if !allowsRenderedDownsize && resized != size {
+                Text("Crop geometry pending")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(5)
+                    .background(.black.opacity(0.7), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .allowsHitTesting(false)
+            } else {
+                PhotoHorizonCropOverlay(
+                    monitor: levelMonitor,
+                    source: resized,
+                    preview: multiPhotoContentRect(
+                        sourceAspectRatio: sourceAspectRatio,
+                        targetAspectRatio: targetAspectRatio,
+                        in: bounds
+                    ),
+                    quarterTurn: Int((surfaces.orientationResolutions[role]?.previewRotationDegrees
+                        ?? videoRotationAngle).rounded()) % 180 != 0,
+                    accessibilityID: "shotguide.multi-photo.crop.\(role.rawValue)"
+                )
+            }
+        }
     }
 
     @ViewBuilder
@@ -594,7 +679,7 @@ struct MultiPhotoPreview: View {
                     repositioningRole = role
                 } label: {
                     VStack(spacing: 0) {
-                        Text(role.zoomTitle)
+                        Text(zoomLabels[role] ?? "—")
                             .font(.caption2.weight(.bold).monospacedDigit())
                         Text(role.displayName)
                             .font(.caption2.weight(.medium))
@@ -607,7 +692,7 @@ struct MultiPhotoPreview: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("shotguide.multi-photo.position.\(role.rawValue)")
-                .accessibilityLabel("Change \(role.zoomTitle) \(role.displayName) position")
+                .accessibilityLabel("Change \(zoomLabels[role] ?? "—") \(role.displayName) position")
 
                 Button {
                     recordRoleInteraction("selection_toggle", role: role)
@@ -638,6 +723,7 @@ struct MultiPhotoPreview: View {
             }
         }
         .padding(.horizontal, 4)
+        .foregroundStyle(.white)
         .background(.black.opacity(0.68), in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.multi-photo.controls.\(role.rawValue)")
@@ -906,7 +992,7 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
 
     private final class WeakMetalView {
         weak var view: MTKView?
-        let role: MultiCameraRole
+        var role: MultiCameraRole
         var targetAspectRatio: CGFloat?
 
         init(view: MTKView, role: MultiCameraRole, targetAspectRatio: CGFloat?) {
@@ -1091,6 +1177,8 @@ private final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObj
         view.backgroundColor = .black
         stateLock.withLock {
             if let reference = views[ObjectIdentifier(view)] {
+                // SwiftUI reuses a tile view when the user swaps its sensor.
+                reference.role = role
                 reference.targetAspectRatio = targetAspectRatio
             } else {
                 views[ObjectIdentifier(view)] = WeakMetalView(
@@ -1694,7 +1782,7 @@ private struct MultiPhotoFocusReticleOverlay: View {
                     }
                 }
                 if state.phase == .tooClose {
-                    Text("Too close")
+                    Text("Near focus limit · Move farther away")
                         .font(.caption2.bold())
                         .foregroundStyle(.yellow)
                         .padding(.horizontal, 5)
@@ -1746,15 +1834,6 @@ private func multiPhotoContentRect(
 }
 
 private extension MultiCameraRole {
-    var zoomTitle: String {
-        switch self {
-        case .backUltraWide: "0.5×"
-        case .backWide: "1×"
-        case .backTelephoto: "3×"
-        case .front: "Front"
-        }
-    }
-
     var displayName: String {
         switch self {
         case .backUltraWide: cameraUIString("camera.multiPhoto.role.ultraWide")

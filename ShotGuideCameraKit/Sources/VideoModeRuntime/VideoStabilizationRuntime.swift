@@ -24,6 +24,9 @@ public enum VideoStabilizationConnectionRuntime {
         case .standard: connection.preferredVideoStabilizationMode = .standard
         case .cinematic: connection.preferredVideoStabilizationMode = .cinematic
         case .cinematicExtended: connection.preferredVideoStabilizationMode = .cinematicExtended
+        case .cinematicExtendedEnhanced:
+            guard #available(iOS 18.0, tvOS 18.0, macCatalyst 18.0, *) else { return nil }
+            connection.preferredVideoStabilizationMode = .cinematicExtendedEnhanced
         case .automatic: connection.preferredVideoStabilizationMode = .auto
         }
         return VideoStabilizationConnectionReadback(

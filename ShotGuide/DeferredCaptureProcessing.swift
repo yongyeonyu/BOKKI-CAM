@@ -45,6 +45,17 @@ struct DeferredCaptureJob: Codable, Sendable {
     let id: UUID
     let directory: URL
     let originalVideoURLs: [URL]
+    /// Optional per-sensor corrected inputs in the same stable order as the
+    /// originals (for multicamera captures: back, then front).
+    let correctedVideoURLs: [URL]?
+    /// Each corrected movie's time-zero offset on the raw common timeline,
+    /// in the same [back, front] order as `correctedVideoURLs`.
+    let correctedVideoOffsetsFromCommonStart: [Double]?
+    /// Time origin of the corrected PiP derivative on the raw HUD timeline.
+    var correctedPiPCommonStartOffsetSeconds: Double?
+    /// Populated when correction was requested but did not produce a complete
+    /// corrected input set. The original capture remains available for retry.
+    let correctionFailureReason: String?
     let metadataSnapshot: CaptureMetadataSnapshot?
     let audioPlan: DualCaptureAudioRenderPlan?
     let lutCube: CubeLUT?
@@ -57,6 +68,9 @@ struct DeferredCaptureJob: Codable, Sendable {
     let dualAspectPlan: PendingDualAspectProcessingPlan?
     let lutScope: DeferredCaptureLUTScope
     let independentDualAspectConfiguration: DualAspectPreviewConfiguration?
+    /// New journals can identify the sources as native sensor movies. Missing
+    /// this key means a legacy job whose source URLs were already cropped.
+    let independentDualAspectSourcesAreNative: Bool
     let slowMotion: Bool
     let timeLapse: Bool
     var completedOutputs: [String: URL]
@@ -75,6 +89,10 @@ struct DeferredCaptureJob: Codable, Sendable {
     init(
         directory: URL,
         originalVideoURLs: [URL],
+        correctedVideoURLs: [URL]? = nil,
+        correctedVideoOffsetsFromCommonStart: [Double]? = nil,
+        correctedPiPCommonStartOffsetSeconds: Double? = nil,
+        correctionFailureReason: String? = nil,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
         audioPlan: DualCaptureAudioRenderPlan? = nil,
         lutCube: CubeLUT? = nil,
@@ -88,6 +106,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         lutBackgroundOnly: Bool = false,
         lutScope: DeferredCaptureLUTScope? = nil,
         independentDualAspectConfiguration: DualAspectPreviewConfiguration? = nil,
+        independentDualAspectSourcesAreNative: Bool = false,
         slowMotion: Bool = false,
         timeLapse: Bool = false,
         completedOutputs: [String: URL] = [:],
@@ -100,6 +119,10 @@ struct DeferredCaptureJob: Codable, Sendable {
         self.id = id
         self.directory = directory
         self.originalVideoURLs = Self.unique(originalVideoURLs)
+        self.correctedVideoURLs = correctedVideoURLs.map(Self.unique)
+        self.correctedVideoOffsetsFromCommonStart = correctedVideoOffsetsFromCommonStart
+        self.correctedPiPCommonStartOffsetSeconds = correctedPiPCommonStartOffsetSeconds
+        self.correctionFailureReason = correctionFailureReason
         self.metadataSnapshot = metadataSnapshot
         self.audioPlan = audioPlan
         self.lutCube = lutCube
@@ -112,6 +135,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         self.dualAspectPlan = dualAspectPlan
         self.lutScope = lutScope ?? (lutBackgroundOnly ? .background : .fullFrame)
         self.independentDualAspectConfiguration = independentDualAspectConfiguration
+        self.independentDualAspectSourcesAreNative = independentDualAspectSourcesAreNative
         self.slowMotion = slowMotion
         self.timeLapse = timeLapse
         self.completedOutputs = completedOutputs
@@ -132,6 +156,7 @@ struct DeferredCaptureJob: Codable, Sendable {
     }
 
     var lutBackgroundOnly: Bool { lutScope == .background }
+    var processingVideoURLs: [URL] { correctedVideoURLs ?? originalVideoURLs }
     var priorityRetimeRequired: Bool { slowMotion && !timeLapse }
     var priorityDenoiseRequired: Bool { denoise }
     var idleCompositionRequired: Bool {
@@ -139,13 +164,23 @@ struct DeferredCaptureJob: Codable, Sendable {
             || hud != nil
             || audioPlan != nil
             || dualAspectPlan != nil
-            || independentDualAspectConfiguration != nil
+            || (independentDualAspectConfiguration != nil
+                && !independentDualAspectPriorityOutputsAreComplete)
+    }
+
+    var independentDualAspectPriorityOutputsAreComplete: Bool {
+        completedOutputs["dual.independent.vertical.final"] != nil
+            && completedOutputs["dual.independent.horizontal.final"] != nil
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, directory, originalVideoURLs, metadataSnapshot, audioPlan, lutCube
+        case id, directory, originalVideoURLs, correctedVideoURLs
+        case correctedVideoOffsetsFromCommonStart, correctedPiPCommonStartOffsetSeconds
+        case correctionFailureReason
+        case metadataSnapshot, audioPlan, lutCube
         case lutIntensity, storagePolicy, regionalLUT, pipConfiguration, hud, denoise
         case dualAspectPlan, lutBackgroundOnly, lutScope, independentDualAspectConfiguration
+        case independentDualAspectSourcesAreNative
         case slowMotion, timeLapse, completedOutputs, photoIdentifiers, priorityCompleted
         case idleCompleted, mapCacheState, mapCacheError, legacyState, blockedReason, lastError
     }
@@ -155,6 +190,15 @@ struct DeferredCaptureJob: Codable, Sendable {
         id = try values.decode(UUID.self, forKey: .id)
         directory = try values.decode(URL.self, forKey: .directory)
         originalVideoURLs = Self.unique(try values.decode([URL].self, forKey: .originalVideoURLs))
+        correctedVideoURLs = try values.decodeIfPresent([URL].self, forKey: .correctedVideoURLs)
+            .map(Self.unique)
+        correctedVideoOffsetsFromCommonStart = try values.decodeIfPresent(
+            [Double].self, forKey: .correctedVideoOffsetsFromCommonStart
+        )
+        correctedPiPCommonStartOffsetSeconds = try values.decodeIfPresent(
+            Double.self, forKey: .correctedPiPCommonStartOffsetSeconds
+        )
+        correctionFailureReason = try values.decodeIfPresent(String.self, forKey: .correctionFailureReason)
         metadataSnapshot = try values.decodeIfPresent(
             CaptureMetadataSnapshot.self,
             forKey: .metadataSnapshot
@@ -195,6 +239,10 @@ struct DeferredCaptureJob: Codable, Sendable {
             DualAspectPreviewConfiguration.self,
             forKey: .independentDualAspectConfiguration
         )
+        independentDualAspectSourcesAreNative = try values.decodeIfPresent(
+            Bool.self,
+            forKey: .independentDualAspectSourcesAreNative
+        ) ?? false
         slowMotion = try values.decodeIfPresent(Bool.self, forKey: .slowMotion) ?? false
         timeLapse = try values.decodeIfPresent(Bool.self, forKey: .timeLapse) ?? false
         completedOutputs = try values.decodeIfPresent(
@@ -228,6 +276,14 @@ struct DeferredCaptureJob: Codable, Sendable {
         try values.encode(id, forKey: .id)
         try values.encode(directory, forKey: .directory)
         try values.encode(originalVideoURLs, forKey: .originalVideoURLs)
+        try values.encodeIfPresent(correctedVideoURLs, forKey: .correctedVideoURLs)
+        try values.encodeIfPresent(
+            correctedVideoOffsetsFromCommonStart, forKey: .correctedVideoOffsetsFromCommonStart
+        )
+        try values.encodeIfPresent(
+            correctedPiPCommonStartOffsetSeconds, forKey: .correctedPiPCommonStartOffsetSeconds
+        )
+        try values.encodeIfPresent(correctionFailureReason, forKey: .correctionFailureReason)
         try values.encodeIfPresent(metadataSnapshot, forKey: .metadataSnapshot)
         try values.encodeIfPresent(audioPlan, forKey: .audioPlan)
         try values.encodeIfPresent(lutCube, forKey: .lutCube)
@@ -243,6 +299,10 @@ struct DeferredCaptureJob: Codable, Sendable {
         try values.encodeIfPresent(
             independentDualAspectConfiguration,
             forKey: .independentDualAspectConfiguration
+        )
+        try values.encode(
+            independentDualAspectSourcesAreNative,
+            forKey: .independentDualAspectSourcesAreNative
         )
         try values.encode(slowMotion, forKey: .slowMotion)
         try values.encode(timeLapse, forKey: .timeLapse)
@@ -421,7 +481,7 @@ actor DeferredCaptureProcessing {
     func processPriority(
         jobID: UUID,
         originalsSaved: (@Sendable ([String]) async -> Void)? = nil
-    ) async throws -> [URL] {
+    ) async throws -> (urls: [URL], photoLibraryIdentifiers: [String]) {
         guard priorityQueueJobs.insert(jobID).inserted else { throw ProcessingError.invalidJob("Already processing") }
         defer { priorityQueueJobs.remove(jobID) }
         guard let job = loadNewJob(withID: jobID) else {
@@ -440,13 +500,16 @@ actor DeferredCaptureProcessing {
             if !Task.isCancelled, !result.job.idleCompleted {
                 startMapPreparationIfNeeded(
                     for: result.job,
-                    sourceURL: result.targets.first?.url
+                    sourceURLs: result.targets.map(\.url)
                 )
             }
             if result.job.idleCompleted {
                 try retireCompletedJob(result.job)
             }
-            return result.savedURLs
+            return (
+                urls: result.savedURLs,
+                photoLibraryIdentifiers: result.targets.compactMap { result.job.photoIdentifiers[$0.url.path] }
+            )
         } catch {
             if Task.isCancelled { throw error }
             persistFailure(at: journalURL(for: job), error: error)
@@ -535,7 +598,7 @@ actor DeferredCaptureProcessing {
                 if !Task.isCancelled, !result.job.idleCompleted {
                     startMapPreparationIfNeeded(
                         for: result.job,
-                        sourceURL: result.targets.first?.url
+                        sourceURLs: result.targets.map(\.url)
                     )
                 }
                 if result.job.idleCompleted {
@@ -559,7 +622,7 @@ actor DeferredCaptureProcessing {
                 if !Task.isCancelled, !result.job.idleCompleted {
                     startMapPreparationIfNeeded(
                         for: result.job,
-                        sourceURL: result.targets.first?.url
+                        sourceURLs: result.targets.map(\.url)
                     )
                 }
                 if result.job.idleCompleted {
@@ -679,6 +742,13 @@ actor DeferredCaptureProcessing {
         defer { activeQueueJob = nil }
         try Task.checkCancellation()
 
+        if let reason = await correctionInputFailureReason(for: job) {
+            job.lastError = reason
+            job.blockedReason = reason
+            try writeJournal(job)
+            throw ProcessingError.permanent(reason)
+        }
+
         if job.priorityCompleted {
             let targets = completedPriorityTargets(for: job)
             if targets.count == job.originalVideoURLs.count,
@@ -704,10 +774,11 @@ actor DeferredCaptureProcessing {
         }
         job = try await saveLegacyDerivedAssets(job)
 
-        // Sensor files are the priority output. Composition crops (Dual
-        // Aspect), PiP, HUD and audio stay out of this pass and consume these
-        // graded sensor targets during the idle pass.
-        let sensorTargets = job.originalVideoURLs.enumerated().map {
+        // The default path publishes graded sensor files first; composition
+        // work stays in the idle pass. Native independent Dual Aspect is the
+        // exception: preserve both sensor originals, then create and publish
+        // its two role crops in this priority pass.
+        let sensorTargets = job.processingVideoURLs.enumerated().map {
             VideoTarget(key: "video.\($0.offset)", url: $0.element)
         }
         let gradedResult = try await processVideoStages(
@@ -720,13 +791,26 @@ actor DeferredCaptureProcessing {
         )
         job = gradedResult.job
 
-        let idleRequired = needsIdleCompletion(job)
+        let priorityTargets: [VideoTarget]
+        if job.independentDualAspectSourcesAreNative,
+           job.independentDualAspectConfiguration != nil {
+            let result = try await processBaseVideos(
+                job,
+                sourceTargets: gradedResult.targets
+            )
+            job = result.job
+            priorityTargets = result.targets
+        } else {
+            priorityTargets = gradedResult.targets
+        }
+
         // Save distinct corrected outputs after the originals. If no stage
         // changed a sensor file, the existing Photos identifier is reused.
         activeQueueStage = "Saving Processed Video"
-        job = try await saveFinalTargets(gradedResult.targets, job: job)
+        job = try await saveFinalTargets(priorityTargets, job: job)
 
         job.priorityCompleted = true
+        let idleRequired = needsIdleCompletion(job)
         if !idleRequired {
             job.idleCompleted = true
         }
@@ -734,12 +818,40 @@ actor DeferredCaptureProcessing {
         job.blockedReason = nil
         try writeJournal(job)
         CameraPerformanceProbe.shared.videoJobCompleted(job.id,
-            identifiers: gradedResult.targets.compactMap { job.photoIdentifiers[$0.url.path] })
+            identifiers: priorityTargets.compactMap { job.photoIdentifiers[$0.url.path] })
         return PriorityRunResult(
             job: job,
-            targets: gradedResult.targets,
-            savedURLs: gradedResult.targets.map(\.url)
+            targets: priorityTargets,
+            savedURLs: priorityTargets.map(\.url)
         )
+    }
+
+    private func correctionInputFailureReason(for job: DeferredCaptureJob) async -> String? {
+        if let reason = job.correctionFailureReason?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !reason.isEmpty {
+            return reason
+        }
+        guard let corrected = job.correctedVideoURLs else { return nil }
+        guard !corrected.isEmpty, corrected.count == job.originalVideoURLs.count else {
+            return "Corrected video inputs are incomplete; original videos were preserved."
+        }
+        if job.hud != nil {
+            guard let offsets = job.correctedVideoOffsetsFromCommonStart,
+                  offsets.count == corrected.count,
+                  offsets.allSatisfy(\.isFinite) else {
+                return "Corrected Ride HUD timeline offsets are missing or invalid; original videos were preserved."
+            }
+        }
+        let originalPaths = Set(job.originalVideoURLs.map { $0.standardizedFileURL })
+        for input in corrected {
+            guard !originalPaths.contains(input.standardizedFileURL) else {
+                return "Corrected video input points to an original; original videos were preserved."
+            }
+            guard fileManager.fileExists(atPath: input.path), await usableVideo(at: input) else {
+                return "Corrected video input is missing or invalid: \(input.lastPathComponent); original videos were preserved."
+            }
+        }
+        return nil
     }
 
     private func runIdleStage(
@@ -782,7 +894,7 @@ actor DeferredCaptureProcessing {
             do {
                 mapSnapshots = try await loadMapSnapshots(
                     for: job,
-                    sourceURL: priority.targets.first?.url
+                    sourceURLs: priority.targets.map(\.url)
                 )
                 job.mapCacheState = .ready
                 job.mapCacheError = nil
@@ -827,17 +939,21 @@ actor DeferredCaptureProcessing {
         job.lastError = nil
         job.blockedReason = nil
         try writeJournal(job)
+        CameraPerformanceProbe.shared.videoJobIdleCompleted(
+            job.id,
+            identifiers: finalTargets.compactMap { job.photoIdentifiers[$0.url.path] }
+        )
         return (job, finalTargets)
     }
 
     private func startMapPreparationIfNeeded(
         for initialJob: DeferredCaptureJob,
-        sourceURL: URL?
+        sourceURLs: [URL]
     ) {
         guard let hud = initialJob.hud,
               hud.requiresMapSnapshots,
               !initialJob.idleCompleted,
-              let sourceURL else { return }
+              !sourceURLs.isEmpty else { return }
         guard mapPreparationTasks[initialJob.id] == nil else { return }
 
         var job = loadNewJob(withID: initialJob.id) ?? initialJob
@@ -849,23 +965,24 @@ actor DeferredCaptureProcessing {
         let jobID = job.id
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.prepareMapSnapshots(jobID: jobID, sourceURL: sourceURL)
+            await self.prepareMapSnapshots(jobID: jobID, sourceURLs: sourceURLs)
         }
         mapPreparationTasks[jobID] = task
     }
 
-    private func prepareMapSnapshots(jobID: UUID, sourceURL: URL) async {
+    private func prepareMapSnapshots(jobID: UUID, sourceURLs: [URL]) async {
         defer { mapPreparationTasks.removeValue(forKey: jobID) }
         guard let job = loadNewJob(withID: jobID),
               let hud = job.hud,
               hud.requiresMapSnapshots,
-              !job.idleCompleted else { return }
+              !job.idleCompleted,
+              let sourceURL = sourceURLs.first else { return }
 
         do {
             try Task.checkCancellation()
             if let existing = try await loadMapSnapshotsIfPresent(
                 for: job,
-                sourceURL: sourceURL
+                sourceURLs: sourceURLs
             ) {
                 _ = existing
                 guard var latestJob = loadNewJob(withID: jobID),
@@ -889,6 +1006,11 @@ actor DeferredCaptureProcessing {
                 )
             }
             let duration = try await videoDuration(for: sourceURL)
+            let mapTimeline = try await hudMapTimeline(
+                for: job,
+                sourceURLs: sourceURLs,
+                fallbackDuration: duration
+            )
             let cacheDirectory = Self.mapCacheDirectory(for: job)
             // A missing or mismatched manifest may leave stale PNGs behind
             // after an interrupted build. This directory is job-owned, so a
@@ -896,8 +1018,8 @@ actor DeferredCaptureProcessing {
             try? fileManager.removeItem(at: cacheDirectory)
             _ = try await RideHUDMapSnapshotProvider.build(
                 timeline: hud.timeline,
-                commonStartSeconds: hud.commonStartSeconds,
-                duration: duration,
+                commonStartSeconds: mapTimeline.commonStartSeconds,
+                duration: mapTimeline.duration,
                 size: size,
                 cacheDirectory: cacheDirectory
             )
@@ -905,8 +1027,8 @@ actor DeferredCaptureProcessing {
             guard try RideHUDMapSnapshotProvider.loadValidated(
                 cacheDirectory: cacheDirectory,
                 timeline: hud.timeline,
-                commonStartSeconds: hud.commonStartSeconds,
-                duration: duration,
+                commonStartSeconds: mapTimeline.commonStartSeconds,
+                duration: mapTimeline.duration,
                 size: size
             ) != nil else {
                 throw ProcessingError.mapCacheUnavailable(
@@ -934,9 +1056,9 @@ actor DeferredCaptureProcessing {
 
     private func loadMapSnapshots(
         for job: DeferredCaptureJob,
-        sourceURL: URL?
+        sourceURLs: [URL]
     ) async throws -> RideHUDMapSnapshotProvider.Snapshots {
-        guard let sourceURL else {
+        guard !sourceURLs.isEmpty else {
             throw ProcessingError.mapCacheUnavailable(
                 "Ride HUD map source video is unavailable"
             )
@@ -944,7 +1066,7 @@ actor DeferredCaptureProcessing {
         do {
             guard let snapshots = try await loadMapSnapshotsIfPresent(
                 for: job,
-                sourceURL: sourceURL
+                sourceURLs: sourceURLs
             ) else {
                 throw ProcessingError.mapCacheUnavailable(
                     "Ride HUD map snapshots are not ready; retry in the foreground"
@@ -971,19 +1093,25 @@ actor DeferredCaptureProcessing {
 
     private func loadMapSnapshotsIfPresent(
         for job: DeferredCaptureJob,
-        sourceURL: URL
+        sourceURLs: [URL]
     ) async throws -> RideHUDMapSnapshotProvider.Snapshots? {
         guard let hud = job.hud, hud.requiresMapSnapshots else { return nil }
+        guard let sourceURL = sourceURLs.first else { return nil }
         guard let size = try await RideHUDVideoProcessor.mapSnapshotSize(
             sourceURL: sourceURL,
             layout: hud.layout
         ) else { return nil }
         let duration = try await videoDuration(for: sourceURL)
+        let mapTimeline = try await hudMapTimeline(
+            for: job,
+            sourceURLs: sourceURLs,
+            fallbackDuration: duration
+        )
         return try RideHUDMapSnapshotProvider.loadValidated(
             cacheDirectory: Self.mapCacheDirectory(for: job),
             timeline: hud.timeline,
-            commonStartSeconds: hud.commonStartSeconds,
-            duration: duration,
+            commonStartSeconds: mapTimeline.commonStartSeconds,
+            duration: mapTimeline.duration,
             size: size
         )
     }
@@ -996,6 +1124,89 @@ actor DeferredCaptureProcessing {
             )
         }
         return duration.seconds
+    }
+
+    private func hudCommonStartSeconds(
+        for targetKey: String,
+        job: DeferredCaptureJob,
+        hud: DeferredCaptureHUD
+    ) -> Double {
+        guard job.correctedVideoURLs != nil else { return hud.commonStartSeconds }
+        let offset: Double?
+        if targetKey == "pip" {
+            offset = job.correctedPiPCommonStartOffsetSeconds
+        } else {
+            if let index = correctedRoleIndex(in: targetKey),
+               let offsets = job.correctedVideoOffsetsFromCommonStart,
+               offsets.indices.contains(index) {
+                offset = offsets[index]
+            } else {
+                offset = nil
+            }
+        }
+        guard let offset, offset.isFinite else { return hud.commonStartSeconds }
+        return hud.commonStartSeconds + offset
+    }
+
+    private func hudMapTimeline(
+        for job: DeferredCaptureJob,
+        sourceURLs: [URL],
+        fallbackDuration: Double
+    ) async throws -> (commonStartSeconds: Double, duration: Double) {
+        guard let hud = job.hud, !sourceURLs.isEmpty else {
+            throw ProcessingError.mapCacheUnavailable("Ride HUD map source videos are unavailable")
+        }
+        guard job.correctedVideoURLs != nil else {
+            return (hud.commonStartSeconds, fallbackDuration)
+        }
+        guard let offsets = job.correctedVideoOffsetsFromCommonStart,
+              offsets.count == sourceURLs.count,
+              offsets.allSatisfy(\.isFinite) else {
+            throw ProcessingError.mapCacheUnavailable(
+                "Corrected Ride HUD timeline offsets are missing or invalid"
+            )
+        }
+
+        var commonStart = Double.infinity
+        var commonEnd = -Double.infinity
+        for (sourceURL, offset) in zip(sourceURLs, offsets) {
+            let asset = AVURLAsset(url: sourceURL)
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                throw ProcessingError.mapCacheUnavailable(
+                    "Corrected Ride HUD map source has no video track: \(sourceURL.lastPathComponent)"
+                )
+            }
+            let range = try await track.load(.timeRange)
+            let trackStart = range.start.seconds
+            let trackDuration = range.duration.seconds
+            guard trackStart.isFinite, trackDuration.isFinite, trackDuration > 0 else {
+                throw ProcessingError.mapCacheUnavailable(
+                    "Corrected Ride HUD map source has an invalid timeline"
+                )
+            }
+            let start = offset + trackStart
+            let end = start + trackDuration
+            guard start.isFinite, end.isFinite, end > start else {
+                throw ProcessingError.mapCacheUnavailable(
+                    "Corrected Ride HUD map source timeline is invalid"
+                )
+            }
+            commonStart = min(commonStart, start)
+            commonEnd = max(commonEnd, end)
+        }
+        let duration = commonEnd - commonStart
+        guard commonStart.isFinite, duration.isFinite, duration > 0 else {
+            throw ProcessingError.mapCacheUnavailable(
+                "Corrected Ride HUD map sources have no valid common timeline"
+            )
+        }
+        return (hud.commonStartSeconds + commonStart, duration)
+    }
+
+    private func correctedRoleIndex(in key: String) -> Int? {
+        let parts = key.split(separator: ".")
+        guard parts.count >= 2, parts[0] == "video" else { return nil }
+        return Int(parts[1])
     }
 
     private func isForegroundForMapPreparation() async -> Bool {
@@ -1032,7 +1243,22 @@ actor DeferredCaptureProcessing {
     }
 
     private func completedPriorityTargets(for job: DeferredCaptureJob) -> [VideoTarget] {
-        job.completedOutputs
+        if job.independentDualAspectSourcesAreNative,
+           job.independentDualAspectConfiguration != nil {
+            let dualAspectTargets = job.completedOutputs
+                .filter { key, _ in
+                    key.hasPrefix("dual.independent.") && key.hasSuffix(".final")
+                }
+                .sorted { $0.key < $1.key }
+                .map { key, url in
+                    VideoTarget(key: String(key.dropLast(".final".count)), url: url)
+                }
+            // A partial pair must not fall back to sensor finals: they are
+            // originals, not completed role crops. Returning the partial set
+            // makes the caller reject the checkpoint and rerun/reuse crop stages.
+            return dualAspectTargets
+        }
+        return job.completedOutputs
             .filter { key, _ in
                 key.hasPrefix("video.") && key.hasSuffix(".final")
             }
@@ -1248,6 +1474,12 @@ actor DeferredCaptureProcessing {
             job = result.job
             targets.append(contentsOf: result.targets)
         }
+        if job.independentDualAspectSourcesAreNative,
+           job.independentDualAspectPriorityOutputsAreComplete,
+           sourceTargets?.allSatisfy({ $0.key.hasPrefix("dual.independent.") }) == true {
+            targets = sourceTargets ?? []
+            return (job, targets)
+        }
         if let configuration = job.independentDualAspectConfiguration {
             let result = try await processIndependentDualAspect(
                 configuration,
@@ -1372,7 +1604,11 @@ actor DeferredCaptureProcessing {
         )
         job = horizontal?.job ?? job
         if vertical == nil || horizontal == nil {
-            try checkIdleResources()
+            if job.independentDualAspectSourcesAreNative {
+                try checkPriorityResources()
+            } else {
+                try checkIdleResources()
+            }
             let scratch = try makeScratchDirectory(job: job, label: "dual.independent")
             defer { try? fileManager.removeItem(at: scratch) }
             // originalVideoURLs is always [back, front]; the processor's
@@ -1457,12 +1693,39 @@ actor DeferredCaptureProcessing {
         )
         let finalMixURL = job.completedOutputs["audio.finalMix"]
             .flatMap { fileManager.fileExists(atPath: $0.path) ? $0 : nil }
+        let correctedOffsets: [Double]?
+        if job.correctedVideoURLs != nil {
+            guard let offsets = job.correctedVideoOffsetsFromCommonStart,
+                  offsets.count == 2, offsets.allSatisfy(\.isFinite) else {
+                throw ProcessingError.permanent(
+                    "Corrected PiP timeline offsets are unavailable; original and per-sensor outputs were preserved."
+                )
+            }
+            correctedOffsets = offsets
+        } else {
+            correctedOffsets = nil
+        }
+        if let correctedOffsets {
+            guard let window = try await DualCapturePiPVideoProcessor.correctedTimelineWindow(
+                frontURL: frontCopy,
+                backURL: backCopy,
+                finalMixAudioURL: finalMixURL,
+                configuration: configuration,
+                offsetsFromCommonStart: correctedOffsets
+            ) else {
+                throw ProcessingError.permanent(
+                    "Corrected PiP media has no shared synchronized window; original and per-sensor outputs were preserved."
+                )
+            }
+            job.correctedPiPCommonStartOffsetSeconds = window.commonStartSeconds
+        }
         let output = try await pipProcessor.process(
             frontURL: frontCopy,
             backURL: backCopy,
             configuration: configuration,
             finalMixAudioURL: finalMixURL,
-            metadataSnapshot: job.metadataSnapshot
+            metadataSnapshot: job.metadataSnapshot,
+            correctedOffsetsFromCommonStart: correctedOffsets
         )
         try Task.checkCancellation()
         let saved = try checkpointGeneratedStage(
@@ -1656,7 +1919,11 @@ actor DeferredCaptureProcessing {
                         style: hud.style,
                         measurementSystem: hud.measurementSystem,
                         timeline: hud.timeline,
-                        commonStartSeconds: hud.commonStartSeconds,
+                        commonStartSeconds: hudCommonStartSeconds(
+                            for: target.key,
+                            job: job,
+                            hud: hud
+                        ),
                         layout: hud.layout,
                         mapSnapshots: mapSnapshots,
                         metadataSnapshot: job.metadataSnapshot

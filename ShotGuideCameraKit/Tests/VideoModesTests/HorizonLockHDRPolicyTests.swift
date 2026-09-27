@@ -14,6 +14,15 @@ final class HorizonLockHDRPolicyTests: XCTestCase {
         XCTAssertTrue(resolution.didDisableHDR)
     }
 
+    func testCinematicHorizonLockDisablesHDRAndReportsTheChange() {
+        let enabled = HorizonLockHDRPolicy.resolve(mode: .cinematic, horizonLockEnabled: true, hdrEnabled: true)
+        XCTAssertFalse(enabled.hdrEnabled)
+        XCTAssertTrue(enabled.didDisableHDR)
+        let disabled = HorizonLockHDRPolicy.resolve(mode: .cinematic, horizonLockEnabled: false, hdrEnabled: true)
+        XCTAssertTrue(disabled.hdrEnabled)
+        XCTAssertFalse(disabled.didDisableHDR)
+    }
+
     func testDisabledHorizonLockPreservesHDR() {
         let resolution = HorizonLockHDRPolicy.resolve(
             mode: .video,

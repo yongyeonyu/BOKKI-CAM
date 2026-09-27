@@ -17,7 +17,8 @@ public enum HorizonLockHDRPolicy {
         horizonLockEnabled: Bool,
         hdrEnabled: Bool
     ) -> HorizonLockHDRResolution {
-        let mustDisableHDR = mode == .video && horizonLockEnabled && hdrEnabled
+        let mustDisableHDR = (mode == .video || mode == .cinematic)
+            && horizonLockEnabled && hdrEnabled
         return HorizonLockHDRResolution(
             hdrEnabled: mustDisableHDR ? false : hdrEnabled,
             didDisableHDR: mustDisableHDR

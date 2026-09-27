@@ -7,7 +7,11 @@ cd "$repository_dir"
 typeset -a package_manifests
 while IFS= read -r manifest; do
   package_manifests+=("$manifest")
-done < <(find Packages ShotGuideCameraKit -name Package.swift -type f -print | sort)
+done < <(
+  find Packages ShotGuideCameraKit \
+    \( -type d \( -name .build -o -name .git -o -name build \) -prune \) -o \
+    \( -name Package.swift -type f -print \) | sort
+)
 
 if (( ${#package_manifests[@]} == 0 )); then
   print -u2 'No camera package manifests were found.'
@@ -213,7 +217,7 @@ check_sources \
 
 check_sources \
   'AVFoundation stabilization mode writes must be owned by VideoModeRuntime' \
-  'preferredVideoStabilizationMode[[:space:]]*=' \
+  'preferredVideoStabilizationMode[[:space:]]*=([^=]|$)' \
   ShotGuide
 
 check_sources \

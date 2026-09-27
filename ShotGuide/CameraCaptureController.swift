@@ -165,7 +165,9 @@ enum CameraReliabilitySoakProfile: String, CaseIterable {
 }
 
 struct CameraLaunchJournal {
-    private static let activeKey = "camera.launch.active"
+    // The legacy active flag covered the whole foreground lifetime, so a
+    // normal force-quit was indistinguishable from a failed cold start.
+    private static let activeKey = "camera.launch.startPending"
     private static let recoveryModeKey = "camera.launch.recovery.mode"
     private static let recoveryPositionKey = "camera.launch.recovery.position"
     private static let recoveryLensKey = "camera.launch.recovery.lens"
@@ -713,6 +715,17 @@ final class CameraCaptureController: ObservableObject {
         didSet { scheduleDeferredCameraControlIfReady() }
     }
     @Published private(set) var capability = CaptureCapability.unavailable
+    private var modePreferencesSubscription: AnyCancellable?
+    private var modeDefaultsSubscription: AnyCancellable?
+    private var restoringModePreferences = false
+    private var pendingModeProfile: CameraModeSettingsProfile?
+    private var modePreferencesEnabled: Bool {
+        Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments)
+            && !ProcessInfo.processInfo.arguments.contains(where: {
+                $0.hasPrefix("-ShotGuideUITest") || $0 == "-ShotGuideCameraDemo"
+            })
+    }
+
     @Published var settings: ShotGuideCaptureSettings
     @Published private(set) var isRecording = false {
         didSet { scheduleDeferredCameraControlIfReady() }
@@ -977,6 +990,7 @@ final class CameraCaptureController: ObservableObject {
     }
     @Published private(set) var multiPhotoPlan: MultiPhotoCapturePlan?
     @Published private(set) var multiPhotoPreviewPlan: MultiPhotoPreviewPlan?
+    @Published private(set) var multiPhotoAppliedResolutions: [MultiCameraRole: CGSize] = [:]
     @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
     @Published private(set) var multiPhotoCompositionPreviewImage: UIImage? = nil
     @Published private(set) var multiPhotoCompositionPreviewState = "disabled"
@@ -990,6 +1004,7 @@ final class CameraCaptureController: ObservableObject {
     ]
     @Published private(set) var multiPhotoFocusStates: [MultiCameraRole: MultiPhotoFocusState] = [:]
     @Published private(set) var multiPhotoCaptureReadbackValue = "state=idle"
+    @Published private(set) var multiPhotoHorizonAngleReadbackValue = "state=idle"
     @Published private(set) var multiPhotoTransitionReadbackValue = "state=idle"
     private var modeVideoFormatMemory: [String: CameraModeVideoFormatMemory] = [:]
     private var needsInitialVideoDefaults = true
@@ -1313,6 +1328,8 @@ final class CameraCaptureController: ObservableObject {
                 "dataBytes=\(result.data?.count ?? 0)",
                 "nativeOriginalBytes=\(result.photoPayload?.imageData.count ?? 0)",
                 "nativeOriginalSavedToPhotos=\(nativeOriginalSaved)",
+                "photoLibraryIdentifier=\(captureReliabilityReadbackRequested ? (result.metadata["photoLibraryIdentifier"] ?? "missing") : "redacted")",
+                "nativeOriginalPhotoLibraryIdentifier=\(captureReliabilityReadbackRequested ? (result.metadata["nativeOriginalPhotoLibraryIdentifier"] ?? "missing") : "redacted")",
                 "bayerRAW=\(result.metadata["bayerRAW"] ?? "false")",
                 "appleProRAW=\(result.metadata["appleProRAW"] ?? "false")",
                 "rawPhotoDimensions=\(result.metadata["rawPhotoDimensions"] ?? "0x0")",
@@ -1365,9 +1382,28 @@ final class CameraCaptureController: ObservableObject {
             "dualAspectRoleCount=\(dualAspectRoleCount)",
             "photoLibraryVideoCount=\(photoLibraryVideoCount)",
             "photoLibraryFailureCount=\(photoLibraryFailureCount)",
+            "processingJobID=\(captureReliabilityReadbackRequested ? metadata("processingJobID") : "redacted")",
+            "originalPhotoLibraryIdentifiers=\(captureReliabilityReadbackRequested ? metadata("originalPhotoLibraryIdentifiers").replacingOccurrences(of: ";", with: ",") : "redacted")",
+            "photoLibraryVideoIdentifiers=\(captureReliabilityReadbackRequested ? metadata("photoLibraryVideoIdentifiers").replacingOccurrences(of: ";", with: ",") : "redacted")",
             "previewRestored=\(previewRestored)",
             "errorCount=\(processingFailed ? 1 : 0)"
         ].joined(separator: ";")
+    }
+
+    // Only exposed by the opt-in capture reliability accessibility surface.
+    // The shutter's "busy" value also includes readiness guards, so keep
+    // live readiness separate from the last saved capture's metadata.
+    var captureReliabilityAccessibilityValue: String {
+        let readiness = [
+            "controllerBusy=\(isBusy)",
+            "modeTransitioning=\(isModeTransitioning)",
+            "recording=\(isRecording)",
+            "dualAspectCaptureEnabled=\(dualAspectLensCaptureEnabled)",
+            "dualAspectSupported=\(dualAspectLensSupport.isSupported)",
+            "dualAspectSourcePolicy=\(dualAspectPreviewConfiguration.lensConfiguration.sourcePolicy.rawValue)",
+            "dualAspectSupportReason=\((dualAspectLensSupport.reason ?? "none").replacingOccurrences(of: ";", with: ","))"
+        ]
+        return ([captureReliabilityReadbackValue] + readiness).joined(separator: ";")
     }
 
     var multiPhotoCapabilityReadbackValue: String {
@@ -1451,7 +1487,16 @@ final class CameraCaptureController: ObservableObject {
 
     init(capability: CaptureCapability = .unavailable) {
         self.capability = capability
-        let loadedSettings = Self.loadSettings()
+        var loadedSettings = Self.loadSettings()
+        let restoresModeJSON = Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments)
+            && !ProcessInfo.processInfo.arguments.contains(where: {
+                $0.hasPrefix("-ShotGuideUITest") || $0 == "-ShotGuideCameraDemo"
+            })
+        if restoresModeJSON, let profile = CameraModeSettingsStore.shared.lastProfile {
+            loadedSettings = profile.settings
+            loadedSettings.resetHorizonForLaunch()
+            loadedSettings.enforceAudioPolicy()
+        }
         let launchArguments = ProcessInfo.processInfo.arguments
         Self.purgeUITestCaptureStagingIfRequested(arguments: launchArguments)
         let testInitialMode = launchArguments.firstIndex(of: "-ShotGuideInitialMode").flatMap {
@@ -1461,30 +1506,18 @@ final class CameraCaptureController: ObservableObject {
         }
         let launchRecovery = CameraLaunchJournal.recoveryState(loadedSettings: loadedSettings)
         settings = launchRecovery.settings
-        // WHTSCR926B: on a device whose resource plan cannot sustain the
-        // multicam/multiPhoto session, do NOT restore that heavy mode on cold
-        // launch — it fails preview-render allocation and hangs on a white
-        // screen. Downgrade to Photo so the surface comes up; the user can
-        // reselect the heavy mode, which is then gated by its own support path.
-        if settings.mode.usesMultiCamSession || settings.mode == .multiPhoto {
-            let feature: ResourceFeature = settings.mode == .multiPhoto
-                ? .multiPhotoCapture
-                : .multiCameraCapture
-            if !resourceAllows(feature) {
-                CameraDiagnostics.shared.record("camera_launch_heavy_mode_downgraded", fields: [
-                    "from_mode": settings.mode.rawValue,
-                    "reason": resourceBlockReason(feature)
-                ])
-                settings.mode = .photo
-                settings.position = .back
-                settings.lensID = nil
-                settings.livePhotoEnabled = false
-            }
-        }
+        // Restore the last mode before publishing the first UI frame. Runtime
+        // graph preparation still checks hardware/resources and handles failures.
         modeVideoFormatMemory = Self.loadModeVideoFormatMemory()
         // Applied after `loadSettings` because it collapses an automatic
         // resolution to 1080p, which is not the device maximum.
-        settings.applyLaunchDefaults { capability.supports($0) }
+        if !restoresModeJSON || (CameraModeSettingsStore.shared.lastProfile == nil
+            && UserDefaults.standard.object(forKey: "camera.mode") == nil) {
+            settings.applyLaunchDefaults { capability.supports($0) }
+        }
+        if restoresModeJSON, CameraModeSettingsStore.shared.profile(for: .video) != nil {
+            needsInitialVideoDefaults = false
+        }
         settings.enforceAudioPolicy()
         pendingRecoverySettings = launchRecovery.pendingSettings
         recoveryModeAvailable = launchRecovery.pendingSettings?.mode
@@ -1578,6 +1611,7 @@ final class CameraCaptureController: ObservableObject {
             verticalFirst: dualAspectPreviewConfiguration.verticalPaneFirst
         )
         if testInitialMode == nil,
+           (!restoresModeJSON || CameraModeSettingsStore.shared.profile(for: settings.mode) == nil),
            settings.mode == .dualCapture,
            multiCameraLayout.engineMode == .dualAspect {
             settings.mode = .dualAspect
@@ -1585,7 +1619,7 @@ final class CameraCaptureController: ObservableObject {
         }
         if let storedLayout = UserDefaults.standard.string(forKey: "camera.multiPhoto.previewLayout"),
            let layout = MultiPhotoPreviewLayout(rawValue: storedLayout) {
-            multiPhotoPreviewLayout = layout.rawValue == "heroPlusThree" ? .rearThree : layout
+            multiPhotoPreviewLayout = [.grid2x2, .heroPlusThree].contains(layout) ? .rearThree : layout
         }
         let storedRoles = UserDefaults.standard.stringArray(forKey: "camera.multiPhoto.selectedRoles")?
             .compactMap(MultiCameraRole.init(rawValue:)) ?? []
@@ -1595,10 +1629,10 @@ final class CameraCaptureController: ObservableObject {
         if launchArguments.contains("-ShotGuideSelectAllMultiPhotoRoles") {
             selectedMultiPhotoRoles = rearRoles
         }
-        // Every launch starts on the Apple default look. "identity" is that
-        // look: no cube is applied and the frame keeps the camera's own
-        // rendering. The persisted choice is deliberately not restored.
-        selectedLUTIdentifier = "identity"
+        // Existing preferences seed the first JSON profile.
+        selectedLUTIdentifier = restoresModeJSON
+            ? (UserDefaults.standard.string(forKey: "camera.lut.identifier") ?? "identity")
+            : "identity"
         lutIntensity = UserDefaults.standard.object(forKey: "camera.lut.intensity") as? Double ?? 1
         if Self.shouldPersistCapturePreferences(arguments: launchArguments) {
             var migrated = RegionalLUTPreference()
@@ -1614,6 +1648,9 @@ final class CameraCaptureController: ObservableObject {
                     }
                 }
             }
+        }
+        if restoresModeJSON, let profile = CameraModeSettingsStore.shared.profile(for: settings.mode) {
+            restoreModeProfileExtras(profile)
         }
         locationTaggingStatus = locationService.statusText
         rideLocationAuthorization = locationService.authorizationStatus
@@ -1635,6 +1672,14 @@ final class CameraCaptureController: ObservableObject {
         }
         multiPhotoCaptureService.eventHandler = { [weak self] event, fields in
             CameraDiagnostics.shared.record("multi_photo_service_" + event, fields: fields)
+            if event == "photo_dimensions_applied",
+               let rawRole = fields["role"], let role = MultiCameraRole(rawValue: rawRole),
+               let width = fields["width"].flatMap(Int.init),
+               let height = fields["height"].flatMap(Int.init), width > 0, height > 0 {
+                Task { @MainActor [weak self] in
+                    self?.multiPhotoAppliedResolutions[role] = CGSize(width: width, height: height)
+                }
+            }
             if event == "preview_phase_advanced" {
                 let keys = [
                     "phase", "roles", "preserved_roles", "exiting_roles", "entering_roles",
@@ -1756,6 +1801,7 @@ final class CameraCaptureController: ObservableObject {
             "microphone_authorization": CameraHardwareDiscovery
                 .authorizationState(for: .audio).rawValue
         ])
+        observeModePreferences()
         CameraDiagnostics.shared.startReliabilitySoakIfRequested()
     }
 
@@ -2249,11 +2295,11 @@ final class CameraCaptureController: ObservableObject {
         countdown = nil
         multiPhotoProgress = nil
         multiPhotoCaptureReadbackValue = "state=idle"
+        multiPhotoHorizonAngleReadbackValue = "state=idle"
     }
 
     func start() {
         beginDeviceOrientationNotifications()
-        CameraLaunchJournal.markActive()
         endRecordingFinalizationBackgroundTask()
         endSensorShutdownBackgroundTask()
         if !isLifecycleActive { runtimeRecoveryAttempts = 0; hasAttemptedSafeModeFallback = false }
@@ -2265,7 +2311,6 @@ final class CameraCaptureController: ObservableObject {
 
     func resumePreview() {
         beginDeviceOrientationNotifications()
-        CameraLaunchJournal.markActive()
         endRecordingFinalizationBackgroundTask()
         endSensorShutdownBackgroundTask()
         if !isLifecycleActive { runtimeRecoveryAttempts = 0; hasAttemptedSafeModeFallback = false }
@@ -2273,6 +2318,7 @@ final class CameraCaptureController: ObservableObject {
         updateLocationService(active: true)
         retryPendingDualCapturePhotoSavesIfNeeded()
         if hasActiveCaptureSession {
+            CameraLaunchJournal.markClean()
             levelMonitor.start()
             CameraDiagnostics.shared.record("camera_preview_resumed_after_interruption", fields: [
                 "graph": activeCaptureGraph.rawValue,
@@ -2284,6 +2330,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func suspendForBackground() {
+        persistModeProfile()
         performanceTask?.cancel()
         let shutdownBackgroundGeneration = beginSensorShutdownBackgroundTask()
         endDeviceOrientationNotifications()
@@ -2364,6 +2411,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func stop() {
+        persistModeProfile()
         performanceTask?.cancel()
         let shutdownBackgroundGeneration = UIApplication.shared.applicationState == .active
             ? nil
@@ -2652,7 +2700,18 @@ final class CameraCaptureController: ObservableObject {
             "from": settings.mode.rawValue,
             "to": resolvedMode.rawValue
         ])
+        persistModeProfile()
+        pendingModeProfile = nil
         clearPendingLaunchRecovery()
+        if modePreferencesEnabled, let profile = CameraModeSettingsStore.shared.profile(for: resolvedMode) {
+            pendingModeProfile = profile
+            var restored = profile.settings
+            restored.horizonLockCaptureOrientation = nil
+            restored.enforceAudioPolicy()
+            applySettings(restored, restoringModePreferences: true)
+            audioWaveformMeter.reset()
+            return
+        }
         var updated = settings
         updated.mode = resolvedMode
         updated.histogramEnabled = false
@@ -2713,8 +2772,14 @@ final class CameraCaptureController: ObservableObject {
         audioWaveformMeter.reset()
     }
 
-    func applySettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool = false) {
-        let selectMaximum = VideoCombinationFormatPolicy.shouldSelectMaximum(previous: settings, updated: updated)
+    func applySettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool = false,
+                       restoringModePreferences: Bool = false) {
+        if case .unsupported(let reason) = VideoCombinationFormatPolicy.actionHorizonLockStatus(for: updated) {
+            publishDiagnosticsStatus(reason)
+            return
+        }
+        let selectMaximum = !restoringModePreferences
+            && VideoCombinationFormatPolicy.shouldSelectMaximum(previous: settings, updated: updated)
         guard !isRecording || !selectMaximum else { return }
         if updated.mode == .video, updated.horizonLockMode.isEnabled,
            !settings.horizonLockMode.isEnabled || updated.videoCaptureFraming != settings.videoCaptureFraming {
@@ -2725,13 +2790,32 @@ final class CameraCaptureController: ObservableObject {
         // whenever the device supports it. The old toggle was disabled on
         // unsupported hardware, so this only ever repairs a stale `false`.
         var updated = updated
+        if updated.mode.usesMultiCamSession {
+            if updated.horizonLockMode.isEnabled {
+                if settings.mode == updated.mode, settings.horizonLockMode.isEnabled,
+                   updated.multiCamProcessingMode == .hardwareOnly {
+                    publishDiagnosticsStatus("Horizon Lock requires SW + HW. Turn Horizon Lock off to use HW only.")
+                    return
+                }
+                if !settings.horizonLockMode.isEnabled || settings.mode != updated.mode {
+                    updated.multiCamProcessingModeBeforeHorizon = updated.multiCamProcessingMode
+                }
+                updated.multiCamProcessingMode = .softwareAndHardware
+            } else if settings.mode == updated.mode, settings.horizonLockMode.isEnabled {
+                if updated.multiCamProcessingMode == settings.multiCamProcessingMode,
+                   let previous = settings.multiCamProcessingModeBeforeHorizon {
+                    updated.multiCamProcessingMode = previous
+                }
+                updated.multiCamProcessingModeBeforeHorizon = nil
+            }
+        }
         if !updated.autoMacroEnabled, capability.supportsAutoMacro {
             updated.autoMacroEnabled = true
         }
         let requestedSettings = updated
         updated = Self.settingsByEnforcingHorizonLockHDRCompatibility(updated)
         let didAutoDisableHorizonLockHDR = requestedSettings.hdrEnabled && !updated.hdrEnabled
-        if updated.mode.isPhotoMode, updated.horizonLockMode.isEnabled,
+        if !restoringModePreferences, updated.mode.isPhotoMode, updated.horizonLockMode.isEnabled,
            !settings.horizonLockMode.isEnabled,
            let largest = capability.supportedPhotoResolutions.max(by: {
                Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
@@ -2741,7 +2825,7 @@ final class CameraCaptureController: ObservableObject {
         invalidateHorizonLockPreflight()
         if updated.mode == .video, updated.horizonLockMode.isEnabled, updated != settings {
             let previous = settings
-            let wasHorizonActive = previous.mode == .video && previous.horizonLockMode.isEnabled
+            let wasHorizonActive = restoringModePreferences || (previous.mode == .video && previous.horizonLockMode.isEnabled)
             let generation = horizonLockPreflightGeneration
             horizonLockPreflightTask = Task { [weak self] in
                 defer {
@@ -2755,7 +2839,7 @@ final class CameraCaptureController: ObservableObject {
                 // then select its highest supported Horizon Lock format.
                 // Later combination/lens changes use the same capability list
                 // as the floating menu. Manual format picks remain unchanged.
-                let formatLens: CameraLens? = !wasHorizonActive
+                let formatLens: CameraLens? = restoringModePreferences ? nil : !wasHorizonActive
                     ? (self.capability.lenses.first(where: {
                         $0.position == .back && $0.kind == .ultraWide && !$0.isVirtualDevice
                     }) ?? self.capability.lenses.first(where: {
@@ -2845,7 +2929,8 @@ final class CameraCaptureController: ObservableObject {
             if selectMaximum {
                 guard selectMaximumCombinationFormat(&resolved) else { return }
                 if !resolved.horizonLockMode.isEnabled { horizonUnlockedVideoFormat = nil }
-            } else if settings.horizonLockMode.isEnabled, !updated.horizonLockMode.isEnabled {
+            } else if settings.mode == .video, updated.mode == .video,
+                      settings.horizonLockMode.isEnabled, !updated.horizonLockMode.isEnabled {
                 if let unlocked = horizonUnlockedVideoFormat {
                     resolved.videoResolution = unlocked.resolution
                     resolved.frameRate = unlocked.frameRate
@@ -2870,6 +2955,16 @@ final class CameraCaptureController: ObservableObject {
             options = VideoCombinationFormatPolicy.options(settings: candidate, capability: capability)
         }
         guard let maximum = options.first else {
+            CameraDiagnostics.shared.record("video_combination_selection_failed", fields: [
+                "request_id": "VIDENT2701", "from_mode": settings.mode.rawValue,
+                "requested_lens": candidate.lensID ?? "automatic",
+                "active_device": capability.activeVideoDeviceID ?? "unavailable",
+                "position": candidate.position.rawValue, "format_count": String(capability.formats.count),
+                "horizon": candidate.horizonLockMode.rawValue,
+                "enhanced_mic": String(candidate.enhancedMicrophoneEnabled),
+                "stabilization": String(describing: candidate.stabilization),
+                "shake_strength": candidate.shakeStabilizationStrength.rawValue
+            ])
             publishDiagnosticsStatus("No supported resolution for this sensor and camera combination.")
             return false
         }
@@ -2908,7 +3003,8 @@ final class CameraCaptureController: ObservableObject {
     ) -> ShotGuideCaptureSettings {
         var resolved = settings
         resolved.horizonLockMode = .off
-        if let unlockedFrameRate, unlockedFrameRate.isFinite, unlockedFrameRate > 0 {
+        if settings.mode == .video, let unlockedFrameRate,
+           unlockedFrameRate.isFinite, unlockedFrameRate > 0 {
             resolved.frameRate = unlockedFrameRate
         }
         return resolved
@@ -2916,7 +3012,7 @@ final class CameraCaptureController: ObservableObject {
 
     private func handleHorizonLockRuntimeFailure(_ message: String) {
         guard isLifecycleActive,
-              settings.mode == .video,
+              (settings.mode == .video || settings.mode == .cinematic),
               settings.horizonLockMode.isEnabled,
               horizonLockRuntimeRecoveryTask == nil else { return }
         let error = CaptureError.captureFailed(message)
@@ -2942,7 +3038,7 @@ final class CameraCaptureController: ObservableObject {
             guard let self else { return }
             defer { horizonLockRuntimeRecoveryTask = nil }
             guard isLifecycleActive,
-                  settings.mode == .video,
+                  (settings.mode == .video || settings.mode == .cinematic),
                   settings.horizonLockMode.isEnabled else { return }
             let storedRate = UserDefaults.standard.object(
                 forKey: "camera.video.horizonUnlockedFrameRate"
@@ -3001,6 +3097,7 @@ final class CameraCaptureController: ObservableObject {
             || previous.videoCodec != updated.videoCodec
             || previous.stabilization != updated.stabilization
             || previous.shakeStabilizationStrength != updated.shakeStabilizationStrength
+            || previous.videoStabilizationChoice != updated.videoStabilizationChoice
             || previous.includeAudio != updated.includeAudio
             || previous.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled
             || previous.horizonLockMode != updated.horizonLockMode
@@ -3383,7 +3480,7 @@ final class CameraCaptureController: ObservableObject {
 
     func setMultiPhotoPreviewLayout(_ layout: MultiPhotoPreviewLayout) {
         guard !isBusy else { return }
-        multiPhotoPreviewLayout = layout.rawValue == "heroPlusThree" ? .rearThree : layout
+        multiPhotoPreviewLayout = [.grid2x2, .heroPlusThree].contains(layout) ? .rearThree : layout
     }
 
     func setMultiPhotoCompositionFOV(_ fov: MultiPhotoCompositionFOV) {
@@ -4032,6 +4129,9 @@ final class CameraCaptureController: ObservableObject {
             do {
                 try await captureService.focus(at: devicePoint)
                 try await captureService.expose(at: devicePoint)
+                if let minimumDistance = await captureService.photoTelephotoNearFocusLimit() {
+                    publishDiagnosticsStatus("Telephoto near focus limit · Move farther away (minimum \(minimumDistance) mm)")
+                }
                 if settings.mode == .cinematic {
                     try await Task.sleep(for: .milliseconds(120))
                     capability = await captureService.currentCapability()
@@ -4375,6 +4475,7 @@ final class CameraCaptureController: ObservableObject {
         captureOrientationState = orientationState
         multiPhotoCaptureReadbackValue = "state=busy;selected="
             + captureRoles.map(\.rawValue).joined(separator: ",")
+        multiPhotoHorizonAngleReadbackValue = "state=pending"
         CameraDiagnostics.shared.record("multi_photo_orientation_snapshot", fields: [
             "interface_orientation": orientationState.interfaceOrientation.rawValue,
             "rotation_angle": String(orientationState.videoRotationAngle),
@@ -4417,10 +4518,6 @@ final class CameraCaptureController: ObservableObject {
                         : 0
                 )
                 let outputFormat: MultiPhotoOutputFormat = settings.photoCodec == .jpeg ? .jpeg : .heif
-                CameraDiagnostics.shared.record("multi_photo_capture_started", fields: [
-                    "requested_roles": captureRoles.map(\.rawValue).joined(separator: ","),
-                    "planned_strategy": selectedPlan.strategy?.rawValue ?? "unknown"
-                ])
                 await applyMultiPhotoResolutionOverrides()
                 // Horizon Lock in multi-photo: level every sensor's image by the
                 // roll at shutter time (skip RAW, same as the single path).
@@ -4428,6 +4525,58 @@ final class CameraCaptureController: ObservableObject {
                     && settings.photoCodec != .raw)
                     ? levelMonitor.gravityRollRadians
                     : nil
+                let motionSampleAvailable = levelMonitor.hasDeviceMotionSample
+                let gravity = motionSampleAvailable ? levelMonitor.levelGravity : nil
+                let gravityProjection = gravity.map {
+                    sqrt($0.x * $0.x + $0.y * $0.y)
+                }
+                let horizonAngleReason: String
+                if !settings.horizonLockMode.isEnabled {
+                    horizonAngleReason = "off"
+                } else if settings.photoCodec == .raw {
+                    horizonAngleReason = "rawPreserved"
+                } else if !levelMonitor.isAvailable {
+                    horizonAngleReason = "motionUnavailable"
+                } else if !motionSampleAvailable {
+                    horizonAngleReason = "awaitingMotionSample"
+                } else if (gravityProjection ?? 0) < 0.25 {
+                    horizonAngleReason = "nearFlat"
+                } else if multiPhotoHorizonRoll == nil {
+                    horizonAngleReason = "rollUnavailable"
+                } else {
+                    horizonAngleReason = "available"
+                }
+                var horizonAngleFields: [String: String] = [
+                    "state": "recorded",
+                    "horizon_enabled": String(settings.horizonLockMode.isEnabled),
+                    "horizon_mode": settings.horizonLockMode.rawValue,
+                    "photo_codec": settings.photoCodec.rawValue,
+                    "motion_available": String(levelMonitor.isAvailable),
+                    "motion_sample_available": String(motionSampleAvailable),
+                    "gravity_x": gravity.map { String($0.x) } ?? "unavailable",
+                    "gravity_y": gravity.map { String($0.y) } ?? "unavailable",
+                    "gravity_z": gravity.map { String($0.z) } ?? "unavailable",
+                    "gravity_xy_projection": gravityProjection.map { String($0) } ?? "unavailable",
+                    "shutter_roll_radians": multiPhotoHorizonRoll.map { String($0) } ?? "none",
+                    "reason": horizonAngleReason
+                ]
+                horizonAngleFields["requested_roles"] = captureRoles.map(\.rawValue).joined(separator: ",")
+                horizonAngleFields["planned_strategy"] = selectedPlan.strategy?.rawValue ?? "unknown"
+                multiPhotoHorizonAngleReadbackValue = [
+                    "state=recorded",
+                    "horizonEnabled=\(horizonAngleFields["horizon_enabled"] ?? "false")",
+                    "mode=\(settings.horizonLockMode.rawValue)",
+                    "photoCodec=\(settings.photoCodec.rawValue)",
+                    "motionAvailable=\(horizonAngleFields["motion_available"] ?? "false")",
+                    "motionSampleAvailable=\(horizonAngleFields["motion_sample_available"] ?? "false")",
+                    "gravityX=\(horizonAngleFields["gravity_x"] ?? "unavailable")",
+                    "gravityY=\(horizonAngleFields["gravity_y"] ?? "unavailable")",
+                    "gravityZ=\(horizonAngleFields["gravity_z"] ?? "unavailable")",
+                    "projection=\(horizonAngleFields["gravity_xy_projection"] ?? "unavailable")",
+                    "rollRadians=\(horizonAngleFields["shutter_roll_radians"] ?? "none")",
+                    "reason=\(horizonAngleReason)"
+                ].joined(separator: ";")
+                CameraDiagnostics.shared.record("multi_photo_capture_started", fields: horizonAngleFields)
                 let staged = try await multiPhotoCaptureService.captureOriginals(
                     roles: captureRoles,
                     requestedPhotoDimensions: multiPhotoRequestedPhotoDimensions,
@@ -4477,15 +4626,23 @@ final class CameraCaptureController: ObservableObject {
                         throw error
                     }
                     CaptureIdleScheduler.schedule()
+                    var processingMetadata = [
+                        "processingJobID": takeID,
+                        "processingState": "processing_lut",
+                        "takeID": takeID,
+                        "assetCount": String(staged.take.assets.count)
+                    ]
+                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestMultiPhotoReliability") {
+                        processingMetadata["photoRoleOrder"] = staged.take.assets
+                            .sorted { $0.id < $1.id }
+                            .map { $0.role.rawValue }
+                            .joined(separator: ",")
+                        processingMetadata["horizonRollRadians"] = multiPhotoHorizonRoll.map { String($0) } ?? "unavailable"
+                    }
                     recentResult = CaptureResult(
                         kind: .photo, mode: .multiPhoto,
                         capturedAt: metadataSnapshot.capturedAt,
-                        metadata: [
-                            "processingJobID": takeID,
-                            "processingState": "processing_lut",
-                            "takeID": takeID,
-                            "assetCount": String(staged.take.assets.count)
-                        ], savedToPhotos: false
+                        metadata: processingMetadata, savedToPhotos: false
                     )
                     multiPhotoCaptureReadbackValue = "state=processing_lut;take_id=" + takeID
                     schedulePriorityPhotoProcessing(takeID: takeID)
@@ -4972,10 +5129,116 @@ final class CameraCaptureController: ObservableObject {
                 let identifiers = try await DeferredPhotoProcessing.shared.processPriority(takeID: takeID)
                 guard let self else { return }
                 photoLibrarySync.refresh()
-                if multiPhotoCaptureReadbackValue.contains("take_id=" + takeID) {
-                    multiPhotoCaptureReadbackValue = "state=saved;take_id=" + takeID
-                }
                 guard let pending, recentResult?.metadata["processingJobID"] == takeID else { return }
+                if pending.mode == .multiPhoto {
+                    let reliabilityProbe = ProcessInfo.processInfo.arguments
+                        .contains("-ShotGuideUITestMultiPhotoReliability")
+                    let exportPhotosProbe = ProcessInfo.processInfo.arguments
+                        .contains("-ShotGuideUITestMultiPhotoHorizonPhotosExport")
+                    guard recentResult?.metadata["processingJobID"] == takeID,
+                          multiPhotoCaptureReadbackValue.contains("take_id=" + takeID) else { return }
+                    if !reliabilityProbe {
+                        multiPhotoCaptureReadbackValue = "state=saved;take_id=\(takeID)"
+                    } else {
+                        guard let roles = pending.metadata["photoRoleOrder"]?.split(separator: ",").map({ String($0) }) else {
+                            multiPhotoCaptureReadbackValue = Self.multiPhotoReadbackFailure(
+                                takeID: takeID,
+                                roles: [],
+                                photoCount: identifiers.count,
+                                originalCount: originalIDs.count,
+                                horizonRoll: pending.metadata["horizonRollRadians"] ?? "unavailable"
+                            )
+                            return
+                        }
+                    guard roles.count == identifiers.count else {
+                        guard recentResult?.metadata["processingJobID"] == takeID,
+                              multiPhotoCaptureReadbackValue.contains("take_id=" + takeID) else { return }
+                        multiPhotoCaptureReadbackValue = [
+                            "state=failed",
+                            "take_id=\(takeID)",
+                            "selected=\(roles.joined(separator: ","))",
+                            "staged=\(roles.joined(separator: ","))",
+                            "saved=",
+                            "savedCount=0",
+                            "photos=\(identifiers.count)",
+                            "expectedPhotos=\(roles.count)",
+                            "photoAssets=",
+                            "horizonRollRadians=\(pending.metadata["horizonRollRadians"] ?? "unavailable")",
+                            "failures=1"
+                        ].joined(separator: ";")
+                        return
+                    }
+                    let expectedRoles = pending.metadata["photoRoleOrder"] ?? ""
+                    guard recentResult?.metadata["processingJobID"] == takeID,
+                          multiPhotoCaptureReadbackValue.contains("take_id=" + takeID) else { return }
+                    let actualRoles = roles.joined(separator: ",")
+                        guard !exportPhotosProbe || roles.count == originalIDs.count else {
+                            multiPhotoCaptureReadbackValue = Self.multiPhotoReadbackFailure(
+                                takeID: takeID,
+                                roles: roles,
+                                photoCount: identifiers.count,
+                                originalCount: originalIDs.count,
+                                horizonRoll: pending.metadata["horizonRollRadians"] ?? "unavailable"
+                            )
+                            return
+                        }
+                        let originalRoleIdentifiers = Dictionary(uniqueKeysWithValues: zip(roles, originalIDs))
+                        let correctedRoleIdentifiers = Dictionary(uniqueKeysWithValues: zip(roles, identifiers))
+                        let rolesByAssetID = Dictionary(uniqueKeysWithValues: roles.map { ($0, $0) })
+                        do {
+                            let photoAssetReadback = await readMultiPhotoPhotoLibraryAssets(
+                                identifiers: correctedRoleIdentifiers,
+                                rolesByAssetID: rolesByAssetID
+                            )
+                            try Self.validateMultiPhotoAssetReadback(
+                                photoAssetReadback,
+                                expectedRoles: roles
+                            )
+                            let artifactRelativePath: String?
+                            if exportPhotosProbe {
+                                artifactRelativePath = try await exportMultiPhotoPhotoResources(
+                                    takeID: takeID,
+                                    originalIdentifiers: originalRoleIdentifiers,
+                                    correctedIdentifiers: correctedRoleIdentifiers
+                                )
+                            } else {
+                                artifactRelativePath = nil
+                            }
+                            guard recentResult?.metadata["processingJobID"] == takeID,
+                                  multiPhotoCaptureReadbackValue.contains("take_id=" + takeID) else { return }
+                            var readbackFields = [
+                                "state=saved",
+                                "take_id=\(takeID)",
+                                "selected=\(expectedRoles)",
+                                "staged=\(expectedRoles)",
+                                "saved=\(actualRoles)",
+                                "savedCount=\(identifiers.count)",
+                                "photos=\(identifiers.count)",
+                                "expectedPhotos=\(roles.count)",
+                                "photoAssets=\(photoAssetReadback)",
+                                "horizonRollRadians=\(pending.metadata["horizonRollRadians"] ?? "unavailable")",
+                                "failures=0"
+                            ]
+                            if let artifactRelativePath {
+                                readbackFields.append("artifactPath=\(artifactRelativePath)")
+                                readbackFields.append("artifactManifest=\(artifactRelativePath)/manifest.json")
+                            }
+                            multiPhotoCaptureReadbackValue = readbackFields.joined(separator: ";")
+                        } catch {
+                            CameraDiagnostics.shared.record(error: error, event: "multi_photo_probe_readback_failed", fields: [
+                                "take_id": takeID,
+                                "roles": expectedRoles
+                            ])
+                            multiPhotoCaptureReadbackValue = Self.multiPhotoReadbackFailure(
+                                takeID: takeID,
+                                roles: roles,
+                                photoCount: identifiers.count,
+                                originalCount: originalIDs.count,
+                                horizonRoll: pending.metadata["horizonRollRadians"] ?? "unavailable"
+                            )
+                        }
+                    }
+                }
                 let data: Data?
                 if let identifier = identifiers.first,
                    let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject {
@@ -5002,6 +5265,23 @@ final class CameraCaptureController: ObservableObject {
             } catch {
                 guard !Task.isCancelled else { return }
                 CameraDiagnostics.shared.record(error: error, event: "priority_photo_processing_failed")
+                if let self, let pending,
+                   pending.mode == .multiPhoto,
+                   self.recentResult?.metadata["processingJobID"] == takeID,
+                   self.multiPhotoCaptureReadbackValue.contains("take_id=" + takeID) {
+                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestMultiPhotoReliability") {
+                        let roles = pending.metadata["photoRoleOrder"] ?? ""
+                        self.multiPhotoCaptureReadbackValue = Self.multiPhotoReadbackFailure(
+                            takeID: takeID,
+                            roles: roles.split(separator: ",").map { String($0) },
+                            photoCount: 0,
+                            originalCount: 0,
+                            horizonRoll: pending.metadata["horizonRollRadians"] ?? "unavailable"
+                        )
+                    } else {
+                        self.multiPhotoCaptureReadbackValue = "state=failed;take_id=\(takeID)"
+                    }
+                }
                 self?.publishError(error)
             }
         }
@@ -5017,7 +5297,7 @@ final class CameraCaptureController: ObservableObject {
             }
             do {
                 try await Self.requestPhotoLibrarySaveAuthorization()
-                let urls = try await DeferredCaptureProcessing.shared.processPriority(jobID: jobID) {
+                let processed = try await DeferredCaptureProcessing.shared.processPriority(jobID: jobID) {
                     @MainActor [weak self] identifiers in
                     guard let self, let pending, !identifiers.isEmpty,
                           recentResult?.metadata["processingJobID"] == jobID.uuidString else { return }
@@ -5034,7 +5314,9 @@ final class CameraCaptureController: ObservableObject {
                     if pending.mode == .creator { creatorCaptureSet = result }
                     photoLibrarySync.refresh()
                     updateCaptureReliabilityReadback(for: result)
+                    CameraPerformanceProbe.shared.videoOriginalsCompleted(jobID, identifiers: identifiers)
                 }
+                let urls = processed.urls
                 guard let self else { return }
                 photoLibrarySync.refresh()
                 guard let pending, let url = urls.first,
@@ -5046,6 +5328,7 @@ final class CameraCaptureController: ObservableObject {
                     mode: pending.mode, capturedAt: pending.capturedAt,
                     metadata: (recentResult?.metadata ?? pending.metadata).merging([
                         "processingState": "sensors_saved",
+                        "photoLibraryVideoIdentifiers": processed.photoLibraryIdentifiers.joined(separator: ";"),
                         "backVideoURL": url.path,
                         "frontVideoURL": urls.dropFirst().first?.path ?? ""
                     ]) { _, new in new }, savedToPhotos: true
@@ -5640,6 +5923,7 @@ final class CameraCaptureController: ObservableObject {
         }
         let generation = lifecycleGeneration
         let captureGeneration = CaptureGeneration(rawValue: UInt64(max(0, generation)))
+        CameraLaunchJournal.markActive()
         if !isModeTransitioning { activeCaptureGraph = .none }
         CameraDiagnostics.shared.record("camera_start_requested", fields: [
             "mode": settings.mode.rawValue,
@@ -5811,6 +6095,7 @@ final class CameraCaptureController: ObservableObject {
                     guard isLifecycleActive, lifecycleGeneration == generation else { return }
                     isModeTransitioning = false
                     accessState = .ready
+                    CameraLaunchJournal.markClean()
                     hasActiveCaptureSession = true
                     if previewsMultiPhoto && settings.mode == .multiPhoto {
                         activeCaptureGraph = .multiPhoto
@@ -5912,16 +6197,24 @@ final class CameraCaptureController: ObservableObject {
                         guard isLifecycleActive, lifecycleGeneration == generation else { return }
                     }
                     if let selection = Self.preferredDefaultVideoFormat(in: capability, hdrEnabled: settings.hdrEnabled) {
-                        settings.position = .back
-                        settings.lensID = selection.lensID
-                        settings.zoomFactor = 1
-                        settings.videoResolution = selection.resolution
-                        settings.frameRate = selection.frameRate
+                        var initialSettings = settings
+                        initialSettings.position = .back
+                        initialSettings.lensID = selection.lensID
+                        initialSettings.zoomFactor = 1
+                        // Automatic startup must use the same combination
+                        // support as the menu. The sensor's unconstrained
+                        // maximum can be invalid for Enhanced Microphone.
+                        guard selectMaximumCombinationFormat(&initialSettings) else {
+                            throw CaptureError.unsupported("No supported initial video format for this camera combination.")
+                        }
+                        settings = initialSettings
                         needsInitialVideoDefaults = false
                         Self.saveSettings(settings)
                         CameraDiagnostics.shared.record("video_initial_format_selected", fields: [
-                            "resolution": selection.resolution.rawValue,
-                            "frame_rate": String(selection.frameRate),
+                            "resolution": settings.videoResolution.rawValue,
+                            "frame_rate": String(settings.frameRate),
+                            "enhanced_mic": String(settings.enhancedMicrophoneEnabled),
+                            "stabilization_choice": settings.effectiveVideoStabilizationChoice.rawValue,
                             "lens_kind": "wide",
                             "zoom": "1"
                         ])
@@ -6238,6 +6531,7 @@ final class CameraCaptureController: ObservableObject {
                         )
                     }
                     await reconcileDualVideoConfiguration()
+                    try await multiCamService.configureHorizonLock(settings: settings)
                     dualPreviewGeneration += 1
                     try await finishStartup(graph: .multiCam, plan: plan)
                     return
@@ -6471,6 +6765,7 @@ final class CameraCaptureController: ObservableObject {
         isModeTransitioning = false
         if completedGraphRecovery { isBusy = false }
         accessState = .ready
+        CameraLaunchJournal.markClean()
         lastError = nil
         levelMonitor.start()
         updateVideoRotation()
@@ -6587,6 +6882,7 @@ final class CameraCaptureController: ObservableObject {
             reason: "capture_resources_reset"
         )
         multiPhotoPreviewPlan = nil
+        multiPhotoAppliedResolutions = [:]
         multiPhotoTransitionReadbackValue = "state=idle"
         cinematicSubjects = []
         audioWaveformMeter.reset()
@@ -6632,7 +6928,7 @@ final class CameraCaptureController: ObservableObject {
             startCapture(resourcesAlreadyReset: true)
             return
         }
-        if settings.mode == .video, settings.horizonLockMode.isEnabled {
+        if (settings.mode == .video || settings.mode == .cinematic), settings.horizonLockMode.isEnabled {
             invalidateHorizonLockPreflight()
             await resetAllCaptureResources(reason: "horizon_lock_start_failed")
             guard isLifecycleActive, lifecycleGeneration == generation else { return }
@@ -6643,7 +6939,7 @@ final class CameraCaptureController: ObservableObject {
                 settings,
                 unlockedFrameRate: storedRate
             )
-            if let unlocked = horizonUnlockedVideoFormat {
+            if settings.mode == .video, let unlocked = horizonUnlockedVideoFormat {
                 recovered.videoResolution = unlocked.resolution
                 recovered.frameRate = unlocked.frameRate
                 horizonUnlockedVideoFormat = nil
@@ -6729,7 +7025,6 @@ final class CameraCaptureController: ObservableObject {
         hasAttemptedSafeModeFallback = false
         stop()
         isLifecycleActive = true
-        CameraLaunchJournal.markActive()
         startCapture()
     }
 
@@ -6793,6 +7088,14 @@ final class CameraCaptureController: ObservableObject {
             "Enhanced Microphone supports \($0.videoResolution.rawValue) at \(Int($0.frameRate)) fps."
         } ?? "Enhanced Microphone is unavailable for this lens."
         microphoneFormatConflict = "The selected resolution / FPS cannot be used with Enhanced Microphone. " + alternative
+        CameraDiagnostics.shared.record("enhanced_microphone_format_conflict", fields: [
+            "requested_resolution": candidate.videoResolution.rawValue,
+            "requested_fps": String(candidate.frameRate),
+            "lens": lens ?? "automatic",
+            "supported_resolution": pendingMicrophoneSupportedSettings?.videoResolution.rawValue ?? "unavailable",
+            "supported_fps": pendingMicrophoneSupportedSettings.map { String($0.frameRate) } ?? "unavailable",
+            "active_session": String(hasActiveCaptureSession)
+        ])
         return true
     }
 
@@ -6817,6 +7120,10 @@ final class CameraCaptureController: ObservableObject {
         var updated = updated.enforcingAudioPolicy()
         guard !(isBusy && requiresReconfiguration) else { return }
         if presentMicrophoneFormatConflictIfNeeded(updated) { return }
+        if let profile = pendingModeProfile, profile.settings.mode == updated.mode {
+            pendingModeProfile = nil
+            restoreModeProfileExtras(profile)
+        }
         if requiresReconfiguration { clearLUTPreviewFailure() }
         let previousSettings = settings
         let modeFormatChanged = previousSettings.mode != updated.mode
@@ -6866,8 +7173,8 @@ final class CameraCaptureController: ObservableObject {
             simulatedApertureTask?.cancel()
             simulatedApertureTask = nil
         }
-        if updated.mode == .video, updated.horizonLockMode.isEnabled {
-            if !previousSettings.horizonLockMode.isEnabled || previousSettings.mode != .video
+        if (updated.mode == .video || updated.mode == .cinematic || updated.mode.usesMultiCamSession), updated.horizonLockMode.isEnabled {
+            if !previousSettings.horizonLockMode.isEnabled || previousSettings.mode != updated.mode
                 || previousSettings.videoCaptureFraming != updated.videoCaptureFraming {
                 horizonLockActivationOrientation = requestedHorizonActivationOrientation
                     ?? Self.cameraInterfaceOrientation(from: physicalDeviceOrientation)
@@ -6887,6 +7194,7 @@ final class CameraCaptureController: ObservableObject {
             audioWaveforms = []
         }
         Self.saveSettings(updated)
+        if previousSettings.mode != updated.mode { persistModeProfile() }
         refreshPreviewFrameDeliveryAfterControlChange()
         if previousSettings.mode != updated.mode
             || previousSettings.locationTaggingEnabled != updated.locationTaggingEnabled
@@ -7137,6 +7445,7 @@ final class CameraCaptureController: ObservableObject {
                     systemPressureCost: report.systemPressureCost
                 )
                 await reconcileDualVideoConfiguration()
+                try await multiCamService.configureHorizonLock(settings: settings)
                 dualPreviewGeneration &+= 1
                 try await finishStartup(graph: .multiCam, plan: plan)
                 CameraDiagnostics.shared.record("multicam_warm_reconfiguration_ready", fields: [
@@ -7182,6 +7491,7 @@ final class CameraCaptureController: ObservableObject {
                     capability.supportsDualCapture = report.isSupported
                     capability.supportsCreator = report.isSupported
                     await reconcileDualVideoConfiguration()
+                    try await multiCamService.configureHorizonLock(settings: settings)
                     dualPreviewGeneration &+= 1
                     try await finishStartup(graph: .multiCam, plan: plan)
                     CameraDiagnostics.shared.record(
@@ -7233,6 +7543,7 @@ final class CameraCaptureController: ObservableObject {
         using activeCapability: CaptureCapability? = nil
     ) async {
         let activeCapability = activeCapability ?? capability
+        capability = activeCapability
         let settingsSnapshot = settings
         let generation = lifecycleGeneration
         let appliedFrameRate: Double?
@@ -7796,6 +8107,7 @@ final class CameraCaptureController: ObservableObject {
     ) -> Task<Void, Never> {
         if let recordingFinalizeTask { return recordingFinalizeTask }
         let recordingMode = settings.mode
+        let multiCamHorizonRequested = recordingMode.usesMultiCamSession && settings.horizonLockMode.isEnabled
         recordingEpoch &+= 1
         let commonEpoch = recordingEpoch
         isBusy = true
@@ -7867,10 +8179,13 @@ final class CameraCaptureController: ObservableObject {
                     let originals: [URL]
                     let directory: URL
                     var audioPlan: DualCaptureAudioRenderPlan?
+                    var correctedVideoURLs: [URL]?
+                    var correctedVideoOffsetsFromCommonStart: [Double]?
+                    var correctionFailureReason: String?
                     var commonStartSeconds = 0.0
                     var captureFields: [String: String] = [:]
                     if usesIndependentDualAspect {
-                        let take = try await dualAspectLensService.stopRecording()
+                        let take = try await dualAspectLensService.stopRecording(deferPostProcessing: true)
                         backendRecordingStopped = true
                         originals = [take.backVideoURL, take.frontVideoURL]
                         directory = take.frontVideoURL.deletingLastPathComponent()
@@ -7886,6 +8201,39 @@ final class CameraCaptureController: ObservableObject {
                         directory = take.frontVideoURL.deletingLastPathComponent()
                         audioPlan = take.audioRenderPlan
                         commonStartSeconds = take.manifest.commonStartSeconds
+                        if ProcessInfo.processInfo.arguments.contains(
+                            "-ShotGuideUITestPerformanceMultiCamHorizon"
+                        ) {
+                            captureFields["multicamSyncManifestPath"] = directory
+                                .appendingPathComponent("sync.json").path
+                            captureFields["backHorizonVideoURL"] = take.backHorizonVideoURL?.path ?? ""
+                            captureFields["frontHorizonVideoURL"] = take.frontHorizonVideoURL?.path ?? ""
+                            captureFields["backHorizonStartOffsetSeconds"] = take.horizonTimelineOffsetsFromCommonStart[.back]
+                                .map { String($0) } ?? "unavailable"
+                            captureFields["frontHorizonStartOffsetSeconds"] = take.horizonTimelineOffsetsFromCommonStart[.front]
+                                .map { String($0) } ?? "unavailable"
+                            captureFields["horizonOutputErrors"] = take.horizonOutputErrors
+                                .sorted { $0.key < $1.key }
+                                .map { "\($0.key):\($0.value)" }
+                                .joined(separator: "|")
+                        }
+                        if multiCamHorizonRequested {
+                            let offsets = take.horizonTimelineOffsetsFromCommonStart
+                            if let back = take.backHorizonVideoURL, let front = take.frontHorizonVideoURL,
+                               let backOffset = offsets[.back], let frontOffset = offsets[.front],
+                               take.horizonOutputErrors.isEmpty {
+                                correctedVideoURLs = [back, front]
+                                correctedVideoOffsetsFromCommonStart = [backOffset, frontOffset]
+                            } else {
+                                let failures = take.horizonOutputErrors.sorted(by: { $0.key < $1.key })
+                                    .map { "\($0.key): \($0.value)" }.joined(separator: "; ")
+                                let reason = failures.isEmpty
+                                    ? "Horizon copy is incomplete; original sensor recordings are preserved."
+                                    : failures
+                                correctionFailureReason = reason
+                                publishDiagnosticsStatus(reason)
+                            }
+                        }
                         refreshResourceHealth()
                         if requestedReliabilitySoakProfile != nil {
                             let applied = await multiCamService.currentVideoConfiguration()
@@ -7902,9 +8250,24 @@ final class CameraCaptureController: ObservableObject {
                             throw CaptureError.saveFailed("녹화 원본 파일이 없습니다.")
                         }
                         let staged = try stageSingleVideoForDeferredSave(source, moveSource: true)
-                        originals = [staged.url]
                         directory = staged.directory
                         captureFields = native.metadata
+                        if let message = native.metadata["cinematicHorizonError"] {
+                            publishDiagnosticsStatus("Cinematic original preserved. Horizon copy failed: " + message)
+                            correctionFailureReason = message
+                        }
+                        originals = [staged.url]
+                        if native.mode == .cinematic, let derivative = native.pairedVideoURL {
+                            let destination = staged.directory.appendingPathComponent("cinematic-horizon.mov")
+                            do {
+                                try FileManager.default.moveItem(at: derivative, to: destination)
+                                correctedVideoURLs = [destination]
+                            } catch {
+                                captureFields["cinematicHorizonError"] = error.localizedDescription
+                                correctionFailureReason = error.localizedDescription
+                                CameraDiagnostics.shared.record(error: error, event: "cinematic_horizon_staging_failed")
+                            }
+                        }
                     }
                     stagingDirectories.insert(directory)
                     canDeleteStaging = false
@@ -7936,22 +8299,26 @@ final class CameraCaptureController: ObservableObject {
                     } else { hud = nil }
                     let job = DeferredCaptureJob(
                         directory: directory, originalVideoURLs: originals,
+                        correctedVideoURLs: correctedVideoURLs,
+                        correctedVideoOffsetsFromCommonStart: correctedVideoOffsetsFromCommonStart,
+                        correctionFailureReason: correctionFailureReason,
                         metadataSnapshot: metadataSnapshot,
                         audioPlan: audioPlan,
                         lutCube: colorEffectSnapshot.item?.cube,
                         lutIntensity: colorEffectSnapshot.intensity,
-                        storagePolicy: outputStoragePolicySnapshot,
+                        storagePolicy: recordingMode == .cinematic ? .originalAndProcessed : outputStoragePolicySnapshot,
                         regionalLUT: regionalLUTSnapshot,
                         pipConfiguration: dualPreviewConfigurationSnapshot?.mode == .pictureInPicture
                             ? dualPreviewConfigurationSnapshot : nil,
                         hud: hud,
                         denoise: !recordingMode.usesMultiCamSession
-                            && recordingMode != .dualAspect && recordingMode != .timeLapse
+                            && recordingMode != .dualAspect && recordingMode != .timeLapse && recordingMode != .cinematic
                             && !(recordingMode == .video && settings.enhancedMicrophoneEnabled),
                         dualAspectPlan: sharedPlan,
                         lutBackgroundOnly: regionalLUTSnapshot != nil,
                         independentDualAspectConfiguration: usesIndependentDualAspect
                             ? dualAspectConfigurationSnapshot : nil,
+                        independentDualAspectSourcesAreNative: usesIndependentDualAspect,
                         slowMotion: recordingMode == .slowMotion,
                         timeLapse: recordingMode == .timeLapse
                     )
@@ -9588,6 +9955,129 @@ final class CameraCaptureController: ObservableObject {
         let isJPEG = data.count >= 2 && data[data.startIndex] == 0xFF
             && data[data.index(after: data.startIndex)] == 0xD8
         return "ShotGuide-\(assetID).\(isJPEG ? "jpg" : "heic")"
+    }
+
+    private static func multiPhotoReadbackFailure(
+        takeID: String,
+        roles: [String],
+        photoCount: Int,
+        originalCount: Int,
+        horizonRoll: String
+    ) -> String {
+        [
+            "state=failed",
+            "take_id=\(takeID)",
+            "selected=\(roles.joined(separator: ","))",
+            "staged=\(roles.joined(separator: ","))",
+            "saved=",
+            "savedCount=0",
+            "photos=\(photoCount)",
+            "expectedPhotos=\(roles.count)",
+            "originalPhotos=\(originalCount)",
+            "photoAssets=",
+            "artifactPath=unavailable",
+            "artifactManifest=unavailable",
+            "horizonRollRadians=\(horizonRoll)",
+            "failures=1"
+        ].joined(separator: ";")
+    }
+
+    private static func validateMultiPhotoAssetReadback(
+        _ value: String,
+        expectedRoles: [String]
+    ) throws {
+        let entries = value.split(separator: ",").map(String.init)
+        guard entries.count == expectedRoles.count else {
+            throw CaptureError.saveFailed("Photos did not return every captured MultiPhoto role.")
+        }
+        for role in expectedRoles {
+            guard let entry = entries.first(where: { $0.hasPrefix(role + ":") }),
+                  !entry.contains(":missing"),
+                  let dimensions = entry.split(separator: ":").dropFirst().first?.split(separator: "x"),
+                  dimensions.count == 2,
+                  let width = Int(dimensions[0]), width > 0,
+                  let height = Int(dimensions[1]), height > 0,
+                  let bytesField = entry.split(separator: ":").first(where: { $0.hasPrefix("bytes=") }),
+                  let bytes = Int(bytesField.dropFirst("bytes=".count)), bytes > 0 else {
+                throw CaptureError.saveFailed("Photos returned an incomplete pixel or image-data readback for \(role).")
+            }
+        }
+    }
+
+    private func exportMultiPhotoPhotoResources(
+        takeID: String,
+        originalIdentifiers: [String: String],
+        correctedIdentifiers: [String: String]
+    ) async throws -> String {
+        guard Set(originalIdentifiers.keys) == Set(correctedIdentifiers.keys),
+              !originalIdentifiers.isEmpty,
+              Set(originalIdentifiers.values).count == originalIdentifiers.count,
+              Set(correctedIdentifiers.values).count == correctedIdentifiers.count else {
+            throw CaptureError.saveFailed("The current MultiPhoto take is missing original or corrected Photos identifiers.")
+        }
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let relativeDirectory = "MPHZN27001/\(takeID)"
+        let outputDirectory = documents.appendingPathComponent(relativeDirectory, isDirectory: true)
+        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        var resourceRows: [[String: String]] = []
+
+        for role in originalIdentifiers.keys.sorted() {
+            for (kind, name, identifier) in [
+                ("original", "\(role)-original", originalIdentifiers[role]),
+                ("result", "\(role)-result", correctedIdentifiers[role])
+            ] {
+                guard let identifier,
+                      let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject,
+                      let resource = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .photo }) else {
+                    throw CaptureError.saveFailed("Photos is missing the \(name) resource for this take.")
+                }
+                let ext = URL(fileURLWithPath: resource.originalFilename).pathExtension
+                guard !ext.isEmpty else {
+                    throw CaptureError.saveFailed("Photos returned a resource without a file extension for \(name).")
+                }
+                let destination = outputDirectory.appendingPathComponent("\(name).\(ext)")
+                let options = PHAssetResourceRequestOptions()
+                options.isNetworkAccessAllowed = false
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    PHAssetResourceManager.default().writeData(
+                        for: resource,
+                        toFile: destination,
+                        options: options
+                    ) { error in
+                        if let error { continuation.resume(throwing: error) }
+                        else { continuation.resume() }
+                    }
+                }
+                let attributes = try FileManager.default.attributesOfItem(atPath: destination.path)
+                guard let byteCount = attributes[.size] as? NSNumber, byteCount.intValue > 0 else {
+                    throw CaptureError.saveFailed("Photos exported an empty resource for \(name).")
+                }
+                resourceRows.append([
+                    "role": role,
+                    "kind": kind,
+                    "separateDerivative": String(kind == "result"
+                        && identifier != originalIdentifiers[role]),
+                    "photoLibraryIdentifier": identifier,
+                    "file": destination.lastPathComponent,
+                    "photosOriginalFilename": resource.originalFilename,
+                    "pixelWidth": String(asset.pixelWidth),
+                    "pixelHeight": String(asset.pixelHeight),
+                    "bytes": String(byteCount.intValue)
+                ])
+            }
+        }
+        let manifest: [String: Any] = [
+            "schema_version": 1,
+            "take_id": takeID,
+            "resource_count": resourceRows.count,
+            "resources": resourceRows
+        ]
+        guard resourceRows.count == originalIdentifiers.count * 2 else {
+            throw CaptureError.saveFailed("Photos resource export was incomplete for this take.")
+        }
+        let manifestData = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+        try manifestData.write(to: outputDirectory.appendingPathComponent("manifest.json"), options: .atomic)
+        return relativeDirectory
     }
 
     private func readMultiPhotoPhotoLibraryAssets(
@@ -11311,6 +11801,9 @@ final class CameraCaptureController: ObservableObject {
             angle,
             physicalOrientation: physicalOrientation,
             usesHorizonLevelRotation: !state.isLocked,
+            fixedCanvasPreviewRotation: UIDevice.current.userInterfaceIdiom == .phone
+                && orientationLock == .automatic
+                ? CGFloat(CameraCaptureService.portraitCanvasVideoPreviewAngle) : nil,
             sensorRotationOverrides: rotationOverrides
         )
     }
@@ -11368,7 +11861,7 @@ final class CameraCaptureController: ObservableObject {
 
     private func updateVideoRotation(preferredOrientation: CameraInterfaceOrientation? = nil) {
         let orientation = effectiveInterfaceOrientation(preferredOrientation: preferredOrientation)
-        let isLocked = orientationLock != .automatic || (settings.mode == .video && settings.horizonLockMode.isEnabled)
+        let isLocked = orientationLock != .automatic || ((settings.mode == .video || settings.mode == .cinematic) && settings.horizonLockMode.isEnabled)
         guard !isRecording, recordingStartTask == nil, recordingFinalizeTask == nil, captureTask == nil else {
             CameraDiagnostics.shared.record("camera_orientation_deferred_during_capture", fields: [
                 "interface_orientation": orientation.rawValue,
@@ -11597,7 +12090,7 @@ final class CameraCaptureController: ObservableObject {
     func previewRotationAngle(for role: MultiCameraRole) -> CGFloat {
         let fixedPhotoCanvas = settings.mode.isPhotoMode && orientationLock == .automatic
             && UIDevice.current.userInterfaceIdiom == .phone
-        let automaticAngle = settings.mode == .video || fixedPhotoCanvas
+        let automaticAngle = settings.mode == .video || settings.mode == .cinematic || fixedPhotoCanvas
             ? CameraCaptureService.portraitCanvasVideoPreviewAngle
             : Double(videoRotationAngle)
         return CGFloat(sensorRotation(for: role).videoRotationAngle ?? automaticAngle)
@@ -11657,6 +12150,9 @@ final class CameraCaptureController: ObservableObject {
         var updated = multiPhotoResolutions
         updated[role] = resolution
         multiPhotoResolutions = updated
+        CameraDiagnostics.shared.record("multi_photo_resolution_selected", fields: [
+            "role": role.rawValue, "resolution": resolution.rawValue
+        ])
         UserDefaults.standard.set(
             resolution.rawValue,
             forKey: Self.multiPhotoResolutionDefaultsKey(for: role)
@@ -11718,7 +12214,7 @@ final class CameraCaptureController: ObservableObject {
             lastValidInterfaceOrientation = deviceOrientation
         }
 
-        if settings.mode == .video, settings.horizonLockMode.isEnabled {
+        if (settings.mode == .video || settings.mode == .cinematic || settings.mode.usesMultiCamSession), settings.horizonLockMode.isEnabled {
             if horizonLockActivationOrientation == nil { horizonLockActivationOrientation = lastValidInterfaceOrientation }
             settings.horizonLockCaptureOrientation = horizonLockActivationOrientation
             return horizonLockActivationOrientation ?? lastValidInterfaceOrientation
@@ -11887,8 +12383,115 @@ final class CameraCaptureController: ObservableObject {
         })
     }
 
+    private func observeModePreferences() {
+        guard modePreferencesEnabled else { return }
+        if let error = CameraModeSettingsStore.shared.loadError {
+            CameraDiagnostics.shared.record(error: error, event: "mode_settings_json_load_failed")
+        }
+        let changes: [AnyPublisher<Void, Never>] = [
+            $settings.map { _ in () }.eraseToAnyPublisher(),
+            $sensorRotations.map { _ in () }.eraseToAnyPublisher(),
+            $multiPhotoResolutions.map { _ in () }.eraseToAnyPublisher(),
+            $orientationLock.map { _ in () }.eraseToAnyPublisher(),
+            $dualPaneRotations.map { _ in () }.eraseToAnyPublisher(),
+            $dualPreviewConfiguration.map { _ in () }.eraseToAnyPublisher(),
+            $dualAspectPreviewConfiguration.map { _ in () }.eraseToAnyPublisher(),
+            $multiCameraLayout.map { _ in () }.eraseToAnyPublisher(),
+            $multiPhotoPreviewLayout.map { _ in () }.eraseToAnyPublisher(),
+            $selectedMultiPhotoRoles.map { _ in () }.eraseToAnyPublisher(),
+            $selectedLUTIdentifier.map { _ in () }.eraseToAnyPublisher(),
+            $lutIntensity.map { _ in () }.eraseToAnyPublisher(),
+            $regionalLUTRevision.map { _ in () }.eraseToAnyPublisher()
+        ]
+        modePreferencesSubscription = Publishers.MergeMany(changes)
+            .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
+            .sink { [weak self] in self?.persistModeProfile() }
+        modeDefaultsSubscription = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.persistModeProfile() }
+
+    }
+
+    private func persistModeProfile() {
+        guard modePreferencesEnabled, !restoringModePreferences else { return }
+        var profile = CameraModeSettingsProfile(settings: settings)
+        profile.sensorRotations = Dictionary(uniqueKeysWithValues: sensorRotations.map { ($0.key.rawValue, $0.value) })
+        profile.photoResolutions = Dictionary(uniqueKeysWithValues: multiPhotoResolutions.map { ($0.key.rawValue, $0.value) })
+        profile.orientationLock = orientationLock
+        profile.dualPaneRotations = Dictionary(uniqueKeysWithValues: dualPaneRotations.map { ($0.key.rawValue, $0.value) })
+        profile.dualPreview = dualPreviewConfiguration
+        profile.dualAspect = dualAspectPreviewConfiguration
+        profile.multiCameraLayout = multiCameraLayout
+        profile.multiPhotoLayout = multiPhotoPreviewLayout.rawValue
+        profile.selectedPhotoRoles = selectedMultiPhotoRoles.map(\.rawValue).sorted()
+        profile.lutIdentifier = selectedLUTIdentifier
+        profile.lutIntensity = lutIntensity
+        profile.regionalLUT = regionalLUTPreference
+        let defaults = UserDefaults.standard
+        let key = profile.customLayoutKey
+        profile.customLayoutEnabled = (defaults.stringArray(forKey: "camera.preview.custom.enabled") ?? []).contains(key)
+        profile.customRectangles = defaults.data(forKey: "camera.preview.custom.rectangles")
+            .flatMap { try? JSONDecoder().decode([String: CGRect].self, from: $0) }?
+            .filter { $0.key.hasPrefix(key + ".") } ?? [:]
+        profile.customOrder = (defaults.dictionary(forKey: "camera.preview.custom.order") as? [String: [String]])?[key] ?? []
+        profile.multiPhotoRoleOrder = defaults.stringArray(forKey: "camera.multiPhoto.roleOrder") ?? []
+        do { try CameraModeSettingsStore.shared.save(profile) }
+        catch { CameraDiagnostics.shared.record(error: error, event: "mode_settings_json_save_failed") }
+    }
+
+    private func restoreModeProfileExtras(_ profile: CameraModeSettingsProfile) {
+        restoringModePreferences = true
+        defer { restoringModePreferences = false }
+        sensorRotations = Dictionary(uniqueKeysWithValues: profile.sensorRotations.compactMap {
+            guard let role = MultiCameraRole(rawValue: $0.key) else { return nil }
+            return (role, $0.value)
+        })
+        multiPhotoResolutions = Dictionary(uniqueKeysWithValues: profile.photoResolutions.compactMap {
+            guard let role = MultiCameraRole(rawValue: $0.key) else { return nil }
+            return (role, $0.value)
+        })
+        orientationLock = profile.orientationLock
+        dualPaneRotations = Dictionary(uniqueKeysWithValues: profile.dualPaneRotations.compactMap {
+            guard let pane = MultiCamPreviewPane(rawValue: $0.key) else { return nil }
+            return (pane, $0.value)
+        })
+        dualPreviewConfiguration = profile.dualPreview
+        dualAspectPreviewConfiguration = profile.dualAspect
+        multiCameraLayout = profile.multiCameraLayout
+        let layout = MultiPhotoPreviewLayout(rawValue: profile.multiPhotoLayout) ?? .rearThree
+        multiPhotoPreviewLayout = [.grid2x2, .heroPlusThree].contains(layout) ? .rearThree : layout
+        let allowed = Set(MultiPhotoProductionResultPolicy.allowedRoles)
+        let selected = Set(profile.selectedPhotoRoles.compactMap(MultiCameraRole.init(rawValue:))).intersection(allowed)
+        if !selected.isEmpty { selectedMultiPhotoRoles = selected }
+        let defaults = UserDefaults.standard
+        let key = profile.customLayoutKey
+        var enabled = Set(defaults.stringArray(forKey: "camera.preview.custom.enabled") ?? [])
+        if profile.customLayoutEnabled { enabled.insert(key) } else { enabled.remove(key) }
+        defaults.set(Array(enabled), forKey: "camera.preview.custom.enabled")
+        var rectangles = defaults.data(forKey: "camera.preview.custom.rectangles")
+            .flatMap { try? JSONDecoder().decode([String: CGRect].self, from: $0) } ?? [:]
+        rectangles = rectangles.filter { !$0.key.hasPrefix(key + ".") }
+            .merging(profile.customRectangles) { _, restored in restored }
+        defaults.set(try? JSONEncoder().encode(rectangles), forKey: "camera.preview.custom.rectangles")
+        var order = defaults.dictionary(forKey: "camera.preview.custom.order") as? [String: [String]] ?? [:]
+        order[key] = profile.customOrder
+        defaults.set(order, forKey: "camera.preview.custom.order")
+        if profile.settings.mode == .multiPhoto {
+            defaults.set(profile.multiPhotoRoleOrder, forKey: "camera.multiPhoto.roleOrder")
+        }
+        selectedLUTIdentifier = profile.lutIdentifier
+        lutIntensity = profile.lutIntensity
+        if let data = try? JSONEncoder().encode(profile.regionalLUT) {
+            UserDefaults.standard.set(data, forKey: "camera.lut.regions.\(profile.settings.mode.rawValue)")
+        }
+    }
+
     static func loadSettings(defaults: UserDefaults = .standard) -> ShotGuideCaptureSettings {
         var settings = ShotGuideCaptureSettings.default
+        settings.multiCamProcessingModeBeforeHorizon = defaults.string(forKey: "camera.video.processingModeBeforeHorizon")
+            .flatMap(MultiCamProcessingMode.init(rawValue:))
+        settings.videoStabilizationChoice = defaults.string(forKey: "camera.video.stabilizationChoice")
+            .flatMap(VideoStabilizationChoice.init(rawValue:))
         if let mode = defaults.string(forKey: "camera.mode").flatMap(CameraMode.init(rawValue:)) {
             settings.mode = mode
         }
@@ -12040,7 +12643,11 @@ final class CameraCaptureController: ObservableObject {
             )
         }
         // HZDFLT2701: Horizon Lock is opt-in for each fresh app launch.
-        settings.horizonLockMode = .off
+        // Read the previous activation only to restore the processing mode it
+        // temporarily forced. No observer ever receives an enabled launch value.
+        settings.horizonLockMode = defaults.string(forKey: "camera.video.horizonLockMode")
+            .flatMap(HorizonLockMode.init(rawValue:)) ?? .off
+        settings.resetHorizonForLaunch()
         settings.aspectRatio = .fourByThree
         // Save to Photos and location tagging are no longer user-toggleable
         // (removed from Advanced Settings): captures always save to the album
@@ -12061,6 +12668,8 @@ final class CameraCaptureController: ObservableObject {
         defaults.removeObject(forKey: "camera.includeAudio")
         defaults.set(settings.mode.rawValue, forKey: "camera.mode")
         defaults.set(settings.position.rawValue, forKey: "camera.position")
+        defaults.set(settings.videoStabilizationChoice?.rawValue, forKey: "camera.video.stabilizationChoice")
+        defaults.set(settings.multiCamProcessingModeBeforeHorizon?.rawValue, forKey: "camera.video.processingModeBeforeHorizon")
         defaults.set(settings.gridEnabled, forKey: "camera.grid")
         defaults.set(settings.gridPreset.rawValue, forKey: "camera.gridPreset")
         if let overlayGridSlot = settings.overlayGridSlot {
@@ -12750,6 +13359,7 @@ final class CameraLevelMonitor: ObservableObject {
     @Published private(set) var angle: Angle = .zero
     @Published private(set) var yaw: Double = 0
     @Published private(set) var isAvailable = false
+    private(set) var hasDeviceMotionSample = false
     @Published private(set) var userAccelerationG: Double = 0
     /// Gravity components used to drive the bubble level. `bubbleX` is the
     /// left/right roll component (gravity.x), `bubbleY` the front/back pitch
@@ -12819,12 +13429,24 @@ final class CameraLevelMonitor: ObservableObject {
     }
 
     func start() {
-        guard motionManager.isDeviceMotionAvailable, !motionManager.isDeviceMotionActive else { return }
+        guard motionManager.isDeviceMotionAvailable else {
+            isAvailable = false
+            hasDeviceMotionSample = false
+            gravityRollRadians = nil
+            return
+        }
+        guard !motionManager.isDeviceMotionActive else {
+            isAvailable = true
+            return
+        }
         isAvailable = true
+        hasDeviceMotionSample = false
+        gravityRollRadians = nil
         motionManager.deviceMotionUpdateInterval = 1.0 / 30.0
         motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
             guard let motion else { return }
             let gravity = motion.gravity
+            self?.hasDeviceMotionSample = true
             self?.levelGravity = SIMD3<Double>(gravity.x, gravity.y, gravity.z)
             let acceleration = motion.userAcceleration
             // ONE roll signal for everything: the crosshair rotation, the
@@ -12881,6 +13503,7 @@ final class CameraLevelMonitor: ObservableObject {
     func stop() {
         motionManager.stopDeviceMotionUpdates()
         isAvailable = false
+        hasDeviceMotionSample = false
         userAccelerationG = 0
         gravityRollRadians = nil
         alignment = .off
@@ -12901,23 +13524,90 @@ extension CameraCaptureController {
             defer { UIDevice.current.isBatteryMonitoringEnabled = wasBatteryMonitoringEnabled }
             let horizonOnly = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceHorizonOnly")
             let recordingOnly = horizonOnly || ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceVideoOnly")
+            let launchOnly = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceLaunchOnly")
+            let multiCamHorizonReadback = ProcessInfo.processInfo.arguments.contains(
+                "-ShotGuideUITestPerformanceMultiCamHorizon"
+            )
             let probe = CameraPerformanceProbe.shared
             let runID = UUID().uuidString
             let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("IP11OPT001/\(runID)", isDirectory: true)
+                .appendingPathComponent("\(multiCamHorizonReadback ? "MCHZN27001" : "IP11OPT001")/\(runID)", isDirectory: true)
+            let requestID = multiCamHorizonReadback ? "MCHZN27001" : "IP11OPT001"
             var rows: [[String: String]] = []
             @MainActor func save(_ status: String, error: String? = nil, phase: String? = nil) {
                 var environment = CameraPerformanceProbe.environment()
                 environment["battery_state"] = String(UIDevice.current.batteryState.rawValue)
                 environment["battery_level"] = String(UIDevice.current.batteryLevel)
                 environment["build_configuration"] = Bundle.main.object(forInfoDictionaryKey: "ShotGuideBuildConfiguration") as? String ?? "unavailable"
-                var report: [String: Any] = ["request_id": "IP11OPT001", "run_id": runID,
+                let modeGraphRows = rows.filter { $0["metric"] == "mode_graph_ready" }
+                let lensGraphRows = rows.filter { $0["metric"] == "lens_graph_ready" }
+                func stableKey(_ row: [String: String]) -> String? {
+                    guard let iteration = row["iteration"] else { return nil }
+                    if row["metric"] == "mode_stable_preview", let target = row["target"] {
+                        return "mode:\(iteration):\(target)"
+                    }
+                    if row["metric"] == "lens_stable_preview", let lens = row["requested_lens_id"] {
+                        return "lens:\(iteration):\(lens)"
+                    }
+                    return nil
+                }
+                let stableKeys = Set(rows.compactMap(stableKey))
+                let requiredStableKeys = Set((modeGraphRows + lensGraphRows).compactMap { row -> String? in
+                    guard let iteration = row["iteration"] else { return nil }
+                    if row["metric"] == "mode_graph_ready", let target = row["target"] {
+                        return "mode:\(iteration):\(target)"
+                    }
+                    if row["metric"] == "lens_graph_ready", let lens = row["requested_lens_id"] {
+                        return "lens:\(iteration):\(lens)"
+                    }
+                    return nil
+                })
+                let routesAccounted = (modeGraphRows + lensGraphRows).allSatisfy {
+                    $0["fresh_preview_route"] == "existing_sensor_sample_route"
+                        || $0["fresh_preview_route"] == "unavailable_no_existing_sensor_sample_route"
+                }
+                let stableRowsValid = rows.filter {
+                    $0["metric"] == "mode_stable_preview" || $0["metric"] == "lens_stable_preview"
+                }.allSatisfy {
+                    $0["fresh_preview_window_valid"] == "true"
+                        && $0["fresh_preview_frames_per_driver"] == "3"
+                }
+                let originalSaveRows = rows.filter { $0["metric"] == "record_stop_to_originals_saved" }
+                let expectedStableCount = !launchOnly && !recordingOnly && !multiCamHorizonReadback ? 40 : 0
+                let measurementValidity: [String: Any] = [
+                    "mode_graph_ready_count": modeGraphRows.count,
+                    "lens_graph_ready_count": lensGraphRows.count,
+                    "original_save_stage_count": originalSaveRows.count,
+                    "mode_graph_readiness_complete": modeGraphRows.count == 20,
+                    "lens_graph_readiness_complete": lensGraphRows.count == 20,
+                    "original_save_stage_complete": originalSaveRows.count == 5,
+                    "mode_lens_graph_metrics_are_stable_preview": false,
+                    "fresh_preview_routes_accounted": routesAccounted,
+                    "fresh_preview_required_count": expectedStableCount,
+                    "fresh_preview_supported_route_count": (modeGraphRows + lensGraphRows).filter {
+                        $0["fresh_preview_route"] == "existing_sensor_sample_route"
+                    }.count,
+                    "fresh_preview_measured_count": stableKeys.intersection(requiredStableKeys).count,
+                    "fresh_preview_complete": routesAccounted
+                        && requiredStableKeys.count == expectedStableCount
+                        && requiredStableKeys.isSubset(of: stableKeys)
+                        && stableRowsValid
+                ]
+                var report: [String: Any] = ["request_id": requestID, "run_id": runID,
+                    "artifact_directory": directory.path,
                     "status": status, "measurements": rows, "environment": environment,
                     "settings": String(describing: self.settings), "resource_plan": self.resourceAllocationPlanReadbackValue,
-                    "scenario": horizonOnly ? "horizon_video_diagnostic" : (recordingOnly ? "video_diagnostic" : "full_or_launch"),
+                    "scenario": multiCamHorizonReadback ? "multicam_horizon_photos_readback"
+                        : (launchOnly ? "launch_only"
+                            : (horizonOnly ? "horizon_video_diagnostic"
+                                : (recordingOnly ? "video_diagnostic" : "full_camera_matrix"))),
+                    "measurement_validity": measurementValidity,
                     "phase": phase ?? rows.last?["metric"] ?? "starting",
                     "capture_state": ["busy": self.isBusy, "recording": self.isRecording,
                         "transitioning": self.isModeTransitioning, "active_session": self.hasActiveCaptureSession],
+                    "native_preview_routes": probe.multiCameraPreviewReadback.merging([
+                        "single_layer_is_previewing": probe.nativePreviewing
+                    ]) { _, new in new },
                     "saved_asset_count": probe.savedCount, "capture_readback": self.captureReliabilityReadbackValue]
                 if let error { report["error"] = error }
                 if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
@@ -12945,10 +13635,39 @@ extension CameraCaptureController {
                 }
             }
             @MainActor func ready() -> Bool { self.accessState == .ready && !self.isBusy && !self.isModeTransitioning && self.hasActiveCaptureSession }
-            @MainActor func add(_ name: String, _ start: Double, fields: [String: String] = [:]) {
+            @MainActor func nativePreviewReady() -> Bool {
+                self.activeCaptureGraph == .multiCam
+                    ? probe.validMultiCameraPreviewing
+                    : probe.validPreviewing
+            }
+            @MainActor func activeVideoInputReadback() async -> [String: String] {
+                if settings.mode.usesMultiCamSession {
+                    let ids = await multiCamService.currentInputDeviceIDs()
+                    return [
+                        "active_input_route": "multicam",
+                        "actual_active_video_device_id": "front=\(ids["front"] ?? "unavailable"),back=\(ids["back"] ?? "unavailable")",
+                        "actual_front_camera_id": ids["front"] ?? "unavailable",
+                        "actual_back_camera_id": ids["back"] ?? "unavailable"
+                    ]
+                }
+                let id = capability.activeVideoDeviceID ?? "unavailable"
+                return [
+                    "active_input_route": "single_camera",
+                    "actual_active_video_device_id": id,
+                    "actual_front_camera_id": "not_applicable",
+                    "actual_back_camera_id": "not_applicable"
+                ]
+            }
+            @MainActor func add(
+                _ name: String,
+                _ start: Double,
+                fields: [String: String] = [:],
+                elapsedMilliseconds: Double? = nil
+            ) {
                 var row = fields
                 row["metric"] = name
-                row["milliseconds"] = String((ProcessInfo.processInfo.systemUptime - start) * 1_000)
+                row["milliseconds"] = String(elapsedMilliseconds
+                    ?? (ProcessInfo.processInfo.systemUptime - start) * 1_000)
                 row["mode"] = self.settings.mode.rawValue
                 row["requested_format"] = String(describing: self.settings.videoResolution) + "@" + String(self.settings.frameRate)
                 row["format"] = self.capability.activeVideoResolution.map { String(describing: $0) } ?? "unavailable"
@@ -12958,15 +13677,311 @@ extension CameraCaptureController {
                 rows.append(row)
                 save("running")
             }
+            @MainActor func frameDrivers(for configuration: ShotGuideCaptureSettings) -> [CameraSensorDriver]? {
+                switch configuration.mode {
+                case .dualCapture:
+                    guard multiCamPreviewFrameDeliveryRequired(for: configuration) else { return nil }
+                    return [dualFrontSensorDriver, dualBackSensorDriver]
+                case .dualAspect:
+                    guard singlePreviewFrameDeliveryRequired(for: configuration) else { return nil }
+                    if Self.dualAspectReadinessUsesIndependentDrivers(
+                        configuration: dualAspectPreviewConfiguration.lensConfiguration,
+                        support: dualAspectLensSupport
+                    ) {
+                        return [dualAspectLensService.verticalSensorDriver,
+                                dualAspectLensService.horizontalSensorDriver]
+                    }
+                    return [sensorDriver]
+                case .multiPhoto:
+                    // MultiPhoto uses a separate still-preview route; this
+                    // sample-buffer probe does not alter or instrument it.
+                    return nil
+                default:
+                    guard singlePreviewFrameDeliveryRequired(for: configuration) else { return nil }
+                    return [sensorDriver]
+                }
+            }
+            @MainActor func waitForStablePreviewWindow(
+                drivers: [CameraSensorDriver],
+                baselines: [CameraSensorDriver.FrameProgress],
+                startedAt: Double,
+                expectedFPS: Double?,
+                timeout: Double = 3
+            ) async throws -> [String: String] {
+                guard !drivers.isEmpty, drivers.count == baselines.count else {
+                    throw NSError(domain: "IP11OPT001.invalidPreviewRoute", code: 1)
+                }
+                let deadline = ProcessInfo.processInfo.systemUptime + timeout
+                let intervalLimit = max(0.5, 5 / max(expectedFPS ?? 30, 1))
+                while ProcessInfo.processInfo.systemUptime < deadline {
+                    try Task.checkCancellation()
+                    let windows = zip(drivers, baselines).map { pair in
+                        pair.0.frameProgressWindow(after: pair.1, limit: 256)
+                    }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let stable = windows.allSatisfy { window in
+                        guard window.count >= 3 else { return false }
+                        let lastThree = Array(window.suffix(3))
+                        for pair in zip(lastThree, lastThree.dropFirst()) {
+                            guard pair.0.sequence + 1 == pair.1.sequence,
+                                  pair.0.generation == pair.1.generation,
+                                  let left = pair.0.presentationTimestamp,
+                                  let right = pair.1.presentationTimestamp,
+                                  left.isNumeric, right.isNumeric,
+                                  right.seconds > left.seconds,
+                                  right.seconds - left.seconds <= intervalLimit,
+                                  let leftUptime = pair.0.deliveryUptime,
+                                  let rightUptime = pair.1.deliveryUptime,
+                                  rightUptime > leftUptime,
+                                  rightUptime - leftUptime <= intervalLimit else { return false }
+                        }
+                        guard let last = lastThree.last?.deliveryUptime else { return false }
+                        return now - last <= intervalLimit
+                    }
+                    if stable {
+                        let firstDelivery = windows.compactMap { $0.first?.deliveryUptime }.max()!
+                        let stableWindowStart = windows.compactMap { $0.suffix(3).first?.deliveryUptime }.max()!
+                        let thirdDelivery = windows.compactMap { $0.suffix(3).last?.deliveryUptime }.max()!
+                        let maximumPTSInterval = windows.flatMap { window in
+                            zip(window.suffix(3), window.suffix(3).dropFirst()).compactMap { pair in
+                                guard let leftPTS = pair.0.presentationTimestamp?.seconds,
+                                      let rightPTS = pair.1.presentationTimestamp?.seconds else { return nil }
+                                return rightPTS - leftPTS
+                            }
+                        }.max() ?? 0
+                        return [
+                            "fresh_preview_evidence": "measured_existing_route",
+                            "fresh_preview_driver_count": String(drivers.count),
+                            "fresh_preview_frames_per_driver": "3",
+                            "fresh_preview_window_valid": "true",
+                            "fresh_preview_first_frame_ms": String((firstDelivery - startedAt) * 1_000),
+                            "fresh_preview_stable_window_start_ms": String((stableWindowStart - startedAt) * 1_000),
+                            "fresh_preview_stable_window_ms": String((thirdDelivery - startedAt) * 1_000),
+                            "fresh_preview_max_pts_gap_seconds": String(maximumPTSInterval)
+                        ]
+                    }
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                throw NSError(domain: "IP11OPT001.freshPreviewTimeout", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Existing preview route did not deliver three stable post-transition frames."])
+            }
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 performanceReadbackValue = "state=running;run=\(runID)"
                 let began = probe.appStartUptime
-                try await wait("initial_preview", timeout: 60) { ready() && probe.validPreviewing }
-                add("camera_start_to_valid_preview", began)
+                try await wait("initial_preview", timeout: 60) { ready() && nativePreviewReady() }
+                add("camera_start_to_valid_preview", began, fields: [
+                    "preview_evidence": activeCaptureGraph == .multiCam
+                        ? "native_front_and_back_preview_layer_kvo"
+                        : (probe.nativePreviewing ? "native_single_preview_layer_kvo" : "processed_preview_callback"),
+                    "multicam_front_layer_is_previewing": String(probe.multiCameraPreviewReadback["multicam_front_layer_is_previewing"] ?? false),
+                    "multicam_back_layer_is_previewing": String(probe.multiCameraPreviewReadback["multicam_back_layer_is_previewing"] ?? false)
+                ])
                 try await wait("built_in_luts", timeout: 60) { self.availableLUTs.count >= 6 }
                 add("launch_to_lut_ready", began)
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceLaunchOnly") {
+                    save("completed")
+                    return
+                }
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestActionHighMatchedArm") {
+                    try await runActionHighMotionComparisonProbe()
+                    return
+                }
+                if multiCamHorizonReadback {
+                    // Keep the readback focused on sensor originals and the
+                    // Horizon outputs. A restored creative LUT would create
+                    // additional per-sensor derivative variants and make the
+                    // required Photos resource roles ambiguous.
+                    selectLUT("identity")
+                    setMultiCameraLayout(.pictureInPicture)
+                    try await wait("multicam_pip_mode", timeout: 90) {
+                        ready() && self.settings.mode == .dualCapture
+                            && self.multiCameraLayout == .pictureInPicture
+                    }
+
+                    var baseline = settings
+                    baseline.horizonLockMode = .off
+                    baseline.multiCamProcessingMode = .hardwareOnly
+                    baseline.outputStoragePolicy = .originalAndProcessed
+                    baseline.shakeStabilizationStrength = .off
+                    baseline.videoStabilizationChoice = nil
+                    baseline.stabilization = .off
+                    baseline.hdrEnabled = false
+                    baseline.timeLapseIntervalSeconds = 0
+                    applySettings(baseline)
+                    try await wait("multicam_hw_only_baseline", timeout: 60) {
+                        ready() && self.settings.mode == .dualCapture
+                            && self.settings.multiCamProcessingMode == .hardwareOnly
+                            && !self.settings.horizonLockMode.isEnabled
+                    }
+
+                    var horizonSettings = settings
+                    horizonSettings.horizonLockMode = .lock360
+                    horizonSettings.shakeStabilizationStrength = .off
+                    horizonSettings.videoStabilizationChoice = nil
+                    horizonSettings.stabilization = .off
+                    applySettings(horizonSettings)
+                    try await wait("multicam_horizon_preflight", timeout: 90) {
+                        ready() && self.settings.horizonLockMode == .lock360
+                            && self.settings.multiCamProcessingMode == .softwareAndHardware
+                            && self.horizonLockPreflightTask == nil
+                    }
+
+                    let readinessStart = ProcessInfo.processInfo.systemUptime
+                    let readinessDeadline = readinessStart + 45
+                    var motionReadiness = await multiCamService.horizonLockReadiness()
+                    while (motionReadiness[.front] != .ready || motionReadiness[.back] != .ready),
+                          ProcessInfo.processInfo.systemUptime < readinessDeadline {
+                        try Task.checkCancellation()
+                        try await Task.sleep(for: .milliseconds(250))
+                        motionReadiness = await multiCamService.horizonLockReadiness()
+                    }
+                    guard motionReadiness[.front] == .ready,
+                          motionReadiness[.back] == .ready else {
+                        throw NSError(domain: "MCHZN27001.motionNotReady", code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "MultiCam Horizon motion readiness: \(motionReadiness)"])
+                    }
+                    add("multicam_horizon_ready", readinessStart, fields: [
+                        "horizon_mode": settings.horizonLockMode.rawValue,
+                        "processing_mode": settings.multiCamProcessingMode.rawValue,
+                        "storage_policy": settings.outputStoragePolicy.rawValue,
+                        "native_front_preview_layer_is_previewing": String(
+                            probe.multiCameraPreviewReadback["multicam_front_layer_is_previewing"] ?? false
+                        ),
+                        "native_back_preview_layer_is_previewing": String(
+                            probe.multiCameraPreviewReadback["multicam_back_layer_is_previewing"] ?? false
+                        ),
+                        "front_motion_readiness": motionReadiness[.front]?.rawValue ?? "missing",
+                        "back_motion_readiness": motionReadiness[.back]?.rawValue ?? "missing",
+                        "pip_mode": dualPreviewConfiguration.mode.rawValue
+                    ])
+
+                    let initialAssetCount = probe.savedCount
+                    let recordingStart = ProcessInfo.processInfo.systemUptime
+                    capture()
+                    try await wait("multicam_recording_started", timeout: 45) {
+                        self.isRecording && self.settings.mode == .dualCapture
+                    }
+                    let capturedEpoch = recordingEpoch
+                    try await Task.sleep(for: .seconds(10))
+                    guard isRecording, recordingEpoch == capturedEpoch else {
+                        throw NSError(domain: "MCHZN27001.recordingEndedEarly", code: 1)
+                    }
+                    let recordingStop = ProcessInfo.processInfo.systemUptime
+                    capture()
+                    try await wait("multicam_sensor_outputs_saved", timeout: 240) {
+                        guard !self.isRecording, ready(),
+                              let jobID = self.recentResult?.metadata["processingJobID"] else {
+                            return false
+                        }
+                        return self.captureReliabilityReadbackValue.contains("originalSavedToPhotos=true")
+                            && probe.hasCompletedVideoJob(jobID)
+                    }
+                    guard let rawJobID = recentResult?.metadata["processingJobID"],
+                          let jobID = UUID(uuidString: rawJobID) else {
+                        throw NSError(domain: "MCHZN27001.missingJobID", code: 1)
+                    }
+                    add("multicam_record_stop_to_sensor_outputs", recordingStop, fields: [
+                        "job_id": rawJobID,
+                        "originals_saved": String(captureReliabilityReadbackValue.contains("originalSavedToPhotos=true")),
+                        "individual_outputs_saved": "true",
+                        "asset_count": String(probe.savedCount)
+                    ])
+
+                    // Foreground opt-in readback explicitly advances the same
+                    // deferred job through its idle composition stage.
+                    _ = try await DeferredCaptureProcessing.shared.processIdle(jobID: jobID)
+                    try await wait("multicam_pip_output_saved", timeout: 240) {
+                        probe.hasCompletedIdleVideoJob(rawJobID)
+                    }
+                    let assets = try await probe.exportSavedAssets(to: directory, expectsAudio: true)
+                    func assetEnding(_ suffix: String) -> [String: String]? {
+                        assets.first { $0["original_filename"]?.hasSuffix(suffix) == true }
+                    }
+                    let roles: [(String, String)] = [
+                        ("raw_back", "-back.mov"),
+                        ("raw_front", "-front.mov"),
+                        ("corrected_back", "-back-horizon.mov"),
+                        ("corrected_front", "-front-horizon.mov"),
+                        ("corrected_pip", "-pip.mov")
+                    ]
+                    var roleRows: [String: [String: String]] = [:]
+                    for (role, suffix) in roles {
+                        guard let row = assetEnding(suffix) else {
+                            throw NSError(domain: "MCHZN27001.missingAsset.\(role)", code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "Missing Photos resource ending in \(suffix); rows=\(assets)"])
+                        }
+                        let decodedFrames = Int(row["decoded_frames"] ?? "") ?? -1
+                        let nonblackFrames = Int(row["nonblack_frames_sampled_luma"] ?? "") ?? -1
+                        let verifiedLeadingGapFrames = Int(row["verified_leading_gap_decoded_frames"] ?? "") ?? -1
+                        let encodedSamples = Int(row["compressed_samples"] ?? "") ?? -1
+                        let frameDuration = 1 / (Double(row["fps"] ?? "") ?? 0)
+                        let videoPTSQuantum = Double(row["encoded_video_output_pts_quantum_seconds"] ?? "") ?? .infinity
+                        let audioPTSQuantum = Double(row["audio_output_pts_quantum_seconds"] ?? "") ?? .infinity
+                        let avStartSkew = Double(row["audio_video_first_sample_skew_seconds"] ?? "")
+                        let gapStatus = row["leading_gap_status"] ?? "missing"
+                        let verifiedGapCount = gapStatus == "none"
+                            ? verifiedLeadingGapFrames == 0
+                            : (gapStatus == "verified" && verifiedLeadingGapFrames == 1)
+                        let audioStartIsSynchronized = frameDuration.isFinite && frameDuration > 0
+                            && videoPTSQuantum.isFinite && videoPTSQuantum > 0
+                            && audioPTSQuantum.isFinite && audioPTSQuantum > 0
+                            && avStartSkew?.isFinite == true
+                            && abs(avStartSkew ?? .infinity)
+                                <= frameDuration + max(videoPTSQuantum, audioPTSQuantum) + 0.0001
+                        guard row["pts_regressions"] == "0",
+                              verifiedGapCount,
+                              row["decoded_encoded_output_pts_match"] == "true",
+                              row["compressed_multi_sample_buffers"] == "0",
+                              decodedFrames > 0,
+                              nonblackFrames + verifiedLeadingGapFrames == decodedFrames,
+                              encodedSamples + verifiedLeadingGapFrames == decodedFrames,
+                              audioStartIsSynchronized,
+                              (Int(row["audio_samples"] ?? "0") ?? 0) > 0,
+                              (Int(row["width"] ?? "0") ?? 0) > 0,
+                              (Int(row["height"] ?? "0") ?? 0) > 0 else {
+                            throw NSError(domain: "MCHZN27001.invalidAsset.\(role)", code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "Invalid Photos readback for \(role): \(row)"])
+                        }
+                        roleRows[role] = row
+                    }
+                    guard assets.count >= 5,
+                          let rawBack = roleRows["raw_back"], let correctedBack = roleRows["corrected_back"],
+                          let rawFront = roleRows["raw_front"], let correctedFront = roleRows["corrected_front"] else {
+                        throw NSError(domain: "MCHZN27001.incompleteAssetSet", code: 1)
+                    }
+                    for (raw, corrected, role) in [
+                        (rawBack, correctedBack, "back"), (rawFront, correctedFront, "front")
+                    ] {
+                        let rawWidth = Int(raw["width"] ?? "0") ?? 0
+                        let rawHeight = Int(raw["height"] ?? "0") ?? 0
+                        let correctedWidth = Int(corrected["width"] ?? "0") ?? 0
+                        let correctedHeight = Int(corrected["height"] ?? "0") ?? 0
+                        guard correctedWidth <= rawWidth, correctedHeight <= rawHeight,
+                              correctedWidth < rawWidth || correctedHeight < rawHeight else {
+                            throw NSError(domain: "MCHZN27001.correctedRasterNotCropped.\(role)", code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "Raw/corrected dimensions for \(role): \(rawWidth)x\(rawHeight) -> \(correctedWidth)x\(correctedHeight)"])
+                        }
+                    }
+                    rows.append(contentsOf: assets.map { $0.merging(["metric": "saved_asset"]) { _, new in new } })
+                    let captureMetadata = recentResult?.metadata ?? [:]
+                    let pathFields = [
+                        "raw_back_path": captureMetadata["backVideoURL"] ?? "unavailable",
+                        "raw_front_path": captureMetadata["frontVideoURL"] ?? "unavailable",
+                        "corrected_back_path": captureMetadata["backHorizonVideoURL"] ?? "unavailable",
+                        "corrected_front_path": captureMetadata["frontHorizonVideoURL"] ?? "unavailable",
+                        "sync_manifest_path": captureMetadata["multicamSyncManifestPath"] ?? "unavailable",
+                        "back_corrected_offset_seconds": captureMetadata["backHorizonStartOffsetSeconds"] ?? "unavailable",
+                        "front_corrected_offset_seconds": captureMetadata["frontHorizonStartOffsetSeconds"] ?? "unavailable",
+                        "horizon_output_errors": captureMetadata["horizonOutputErrors"].flatMap {
+                            $0.isEmpty ? nil : $0
+                        } ?? "none",
+                        "asset_count": String(assets.count),
+                        "expected_roles": roles.map(\.0).joined(separator: ","),
+                        "minimum_initial_asset_count": String(initialAssetCount)
+                    ]
+                    add("multicam_horizon_photos_readback", recordingStart, fields: pathFields)
+                    try probe.exportProcessDiagnostics(to: directory)
                     save("completed")
                     return
                 }
@@ -12989,6 +14004,14 @@ extension CameraCaptureController {
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceStabilization") {
                     let arguments = ProcessInfo.processInfo.arguments
                     let physicalShake = arguments.contains("-ShotGuideUITestPerformanceStabilizationPhysical")
+                    let selectedChoice: VideoStabilizationChoice?
+                    if let index = arguments.firstIndex(of: "-ShotGuideUITestStabilizationChoice") {
+                        guard arguments.indices.contains(index + 1),
+                              let choice = VideoStabilizationChoice(rawValue: arguments[index + 1]) else {
+                            throw NSError(domain: "ACTION2701.invalidChoice", code: 1)
+                        }
+                        selectedChoice = choice
+                    } else { selectedChoice = nil }
                     let pairStrengthIndex = arguments.firstIndex(of: "-ShotGuideUITestStabilizationPairStrength")
                     var pairStrength: ShakeStabilizationStrength?
                     var pairStart: TimeInterval?
@@ -13009,12 +14032,13 @@ extension CameraCaptureController {
                     var baseline = settings
                     baseline.horizonLockMode = .off
                     baseline.shakeStabilizationStrength = .off
+                    baseline.videoStabilizationChoice = nil
                     baseline.stabilization = physicalShake ? .off : .auto
                     baseline.enhancedMicrophoneEnabled = false
                     baseline.timeLapseIntervalSeconds = 0
                     baseline.videoResolution = .hd1080
                     baseline.frameRate = 30
-                    if pairStrength != nil {
+                    if pairStrength != nil || selectedChoice != nil {
                         guard let wide = availableLenses.first(where: { $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice }) else {
                             throw NSError(domain: "STABPAIR01.physicalWideUnavailable", code: 1)
                         }
@@ -13024,7 +14048,7 @@ extension CameraCaptureController {
                     }
                     applySettings(baseline)
                     try await wait("stabilization_baseline") { ready() && self.settings.horizonLockMode == .off }
-                    for horizon in (physicalShake ? [false] : [false, true]) {
+                    for horizon in (physicalShake || selectedChoice != nil ? [false] : [false, true]) {
                         var mode = settings
                         mode.horizonLockMode = horizon ? .lock360 : .off
                         applySettings(mode)
@@ -13032,19 +14056,22 @@ extension CameraCaptureController {
                             ready() && self.horizonLockPreflightTask == nil
                                 && self.settings.horizonLockMode.isEnabled == horizon
                         }
-                        let strengths: [ShakeStabilizationStrength] = pairStrength.map { [$0] }
+                        let strengths: [ShakeStabilizationStrength] = selectedChoice.map { _ in [.off] } ?? pairStrength.map { [$0] }
                             ?? (physicalShake ? [.off, .high] : ShakeStabilizationStrength.allCases)
                         for strength in strengths {
                             var requested = settings
                             requested.shakeStabilizationStrength = strength
+                            requested.videoStabilizationChoice = selectedChoice
                             applySettings(requested)
                             try await wait("stabilization_strength") {
                                 ready() && self.horizonLockPreflightTask == nil
                                     && self.settings.shakeStabilizationStrength == strength
+                                    && (selectedChoice == nil || self.settings.videoStabilizationChoice == selectedChoice)
                             }
                             try await Task.sleep(for: .seconds(2))
                             var fields = await captureService.stabilizationProbeReadback()
                             fields["requested_strength"] = strength.rawValue
+                            fields["requested_choice"] = selectedChoice?.rawValue ?? "legacy"
                             add("stabilization_preview", ProcessInfo.processInfo.systemUptime, fields: fields)
                             let countBefore = probe.savedCount
                             if let pairStart {
@@ -13073,15 +14100,25 @@ extension CameraCaptureController {
                                              "requested_strength": strength.rawValue])
                             }
                             save("running", phase: "physical_recording_" + strength.rawValue)
-                            try await Task.sleep(for: .seconds(pairStart != nil ? 60 : (physicalShake ? 15 : 3)))
+                            try await Task.sleep(for: .seconds(pairStart != nil ? 60 : (physicalShake ? 15 : (selectedChoice != nil ? 10 : 3))))
                             guard isRecording, recordingEpoch == epoch else {
                                 throw NSError(domain: "STAB270001.recordingEndedEarly", code: 1)
                             }
                             fields = await captureService.stabilizationProbeReadback()
                             fields["requested_strength"] = strength.rawValue
+                            fields["requested_choice"] = selectedChoice?.rawValue ?? "legacy"
                             fields["physical_comparison"] = String(physicalShake)
-                            if physicalShake {
-                                let expectedActive = strength == .off ? "0" : "3"
+                            if physicalShake || selectedChoice != nil {
+                                let expectedActive: String
+                                switch selectedChoice {
+                                case .off: expectedActive = "0"
+                                case .low: expectedActive = "1"
+                                case .medium: expectedActive = "2"
+                                case .high: expectedActive = "3"
+                                case .action: expectedActive = "5"
+                                case .auto: expectedActive = fields["movie_active"] ?? "unavailable"
+                                case nil: expectedActive = strength == .off ? "0" : "3"
+                                }
                                 guard fields["movie_recording"] == "true", fields["movie_active"] == expectedActive else {
                                     capture()
                                     throw NSError(domain: "STAB270001.unexpectedActiveStabilization", code: 1,
@@ -13099,7 +14136,7 @@ extension CameraCaptureController {
                         }
                     }
                     let assets = try await probe.exportSavedAssets(to: directory, expectsAudio: settings.includeAudio)
-                    guard assets.count >= (pairStrength != nil ? 1 : (physicalShake ? 2 : 8)) else { throw NSError(domain: "STAB270001.insufficientSavedAssets", code: 1) }
+                    guard assets.count >= (pairStrength != nil || selectedChoice != nil ? 1 : (physicalShake ? 2 : 8)) else { throw NSError(domain: "STAB270001.insufficientSavedAssets", code: 1) }
                     rows.append(contentsOf: assets.map { $0.merging(["metric": "saved_asset"]) { _, new in new } })
                     try probe.exportProcessDiagnostics(to: directory)
                     save("completed")
@@ -13111,10 +14148,50 @@ extension CameraCaptureController {
                     for index in 0..<20 {
                         let requested = index.isMultiple(of: 2) ? modes[(index / 2) % modes.count] : .photo
                         let target = requested == .dualCapture ? multiCameraLayout.engineMode : requested
+                        var targetSettings = settings
+                        targetSettings.mode = target
+                        let drivers = frameDrivers(for: targetSettings)
+                        let baselines = drivers?.map { $0.frameProgress() } ?? []
                         let start = ProcessInfo.processInfo.systemUptime
                         setMode(target)
                         try await wait("mode_\(target.rawValue)") { ready() && self.settings.mode == target }
-                        add("mode_ready", start, fields: ["iteration": String(index), "target": target.rawValue])
+                        guard settings.mode == target else {
+                            throw NSError(domain: "IP11OPT001.modeFallback", code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "Requested \(target.rawValue), applied \(settings.mode.rawValue)"])
+                        }
+                        let inputReadback = await activeVideoInputReadback()
+                        let activeLensID = inputReadback["actual_active_video_device_id"] ?? "unavailable"
+                        if !settings.mode.usesMultiCamSession,
+                           let selectedLensID = settings.lensID,
+                           activeLensID != selectedLensID {
+                            throw NSError(domain: "IP11OPT001.modeLensFallback", code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "Mode \(target.rawValue) requested lens \(selectedLensID), active input is \(activeLensID)"])
+                        }
+                        var fields = inputReadback.merging([
+                            "iteration": String(index),
+                            "target": target.rawValue,
+                            "resolved_mode": settings.mode.rawValue,
+                            "measurement_boundary": "graph_ready",
+                            "requested_lens_id": settings.lensID ?? "automatic",
+                            "fresh_preview_route": drivers == nil
+                                ? "unavailable_no_existing_sensor_sample_route"
+                                : "existing_sensor_sample_route"
+                        ]) { _, new in new }
+                        add("mode_graph_ready", start, fields: fields)
+                        if let drivers {
+                            let windowFields = try await waitForStablePreviewWindow(
+                                drivers: drivers,
+                                baselines: baselines,
+                                startedAt: start,
+                                expectedFPS: capability.activeVideoFrameRate ?? settings.frameRate
+                            )
+                            fields.merge(windowFields) { _, new in new }
+                            fields["iteration"] = String(index)
+                            fields["target"] = target.rawValue
+                            fields["actual_active_video_device_id"] = activeLensID
+                            add("mode_stable_preview", start, fields: fields,
+                                elapsedMilliseconds: Double(windowFields["fresh_preview_stable_window_ms"] ?? ""))
+                        }
                     }
                     let lenses = availableLenses.filter { !$0.isVirtualDevice }
                     guard lenses.count >= 2 else { throw NSError(domain: "IP11OPT001.insufficientLenses", code: 1) }
@@ -13124,10 +14201,45 @@ extension CameraCaptureController {
                         var updated = settings
                         updated.lensID = lens.id
                         updated.zoomFactor = lens.minimumZoomFactor
+                        let drivers = frameDrivers(for: updated)
+                        let baselines = drivers?.map { $0.frameProgress() } ?? []
                         let start = ProcessInfo.processInfo.systemUptime
                         applySettings(updated)
                         try await wait("lens") { ready() && self.settings.lensID == lens.id }
-                        add("lens_ready", start, fields: ["iteration": String(index), "lens": lens.kind.rawValue])
+                        let inputReadback = await activeVideoInputReadback()
+                        let activeLensID = settings.mode.usesMultiCamSession
+                            ? inputReadback["actual_back_camera_id"] ?? "unavailable"
+                            : inputReadback["actual_active_video_device_id"] ?? "unavailable"
+                        guard activeLensID == lens.id else {
+                            throw NSError(domain: "IP11OPT001.lensFallback", code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "Requested lens \(lens.id), active input is \(activeLensID)"])
+                        }
+                        var fields = inputReadback.merging([
+                            "iteration": String(index),
+                            "lens": lens.kind.rawValue,
+                            "requested_lens_id": lens.id,
+                            "measurement_boundary": "graph_ready",
+                            "fresh_preview_route": drivers == nil
+                                ? "unavailable_no_existing_sensor_sample_route"
+                                : "existing_sensor_sample_route"
+                        ]) { _, new in new }
+                        fields["actual_active_video_device_id"] = activeLensID
+                        add("lens_graph_ready", start, fields: fields)
+                        if let drivers {
+                            let windowFields = try await waitForStablePreviewWindow(
+                                drivers: drivers,
+                                baselines: baselines,
+                                startedAt: start,
+                                expectedFPS: capability.activeVideoFrameRate ?? settings.frameRate
+                            )
+                            fields.merge(windowFields) { _, new in new }
+                            fields["iteration"] = String(index)
+                            fields["lens"] = lens.kind.rawValue
+                            fields["requested_lens_id"] = lens.id
+                            fields["actual_active_video_device_id"] = activeLensID
+                            add("lens_stable_preview", start, fields: fields,
+                                elapsedMilliseconds: Double(windowFields["fresh_preview_stable_window_ms"] ?? ""))
+                        }
                     }
                     for horizon in [false, true] {
                         setMode(.video)
@@ -13203,21 +14315,38 @@ extension CameraCaptureController {
                     }
                     let stop = ProcessInfo.processInfo.systemUptime
                     capture()
-                    try await wait("video_saved", timeout: 180) {
-                        guard !self.isRecording, ready(), probe.savedCount > oldCount else { return false }
-                        if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceOriginalsOnly") {
-                            return self.captureReliabilityReadbackValue.contains("originalSavedToPhotos=true")
-                        }
-                        if let jobID = self.recentResult?.metadata["processingJobID"] {
-                            return probe.hasCompletedVideoJob(jobID)
-                        }
-                        return self.captureReliabilityReadbackValue.contains("savedToPhotos=true")
+                    guard settings.outputStoragePolicy == .originalAndProcessed else {
+                        throw NSError(domain: "IP11OPT001.originalSaveUnavailable", code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "Original Photos latency requires originalAndProcessed storage policy; applied \(settings.outputStoragePolicy.rawValue)."])
                     }
-                    add("record_stop_to_library", stop, fields: ["iteration": String(index), "readback": captureReliabilityReadbackValue])
+                    try await wait("video_originals_saved", timeout: 180) {
+                        guard !self.isRecording, ready(),
+                              let jobID = self.recentResult?.metadata["processingJobID"] else { return false }
+                        return probe.hasCompletedOriginalVideoJob(jobID)
+                    }
+                    guard let originalJobID = recentResult?.metadata["processingJobID"] else {
+                        throw NSError(domain: "IP11OPT001.missingOriginalJobID", code: 1)
+                    }
+                    let originalIdentifiers = probe.originalVideoIdentifiers(for: originalJobID)
+                    guard !originalIdentifiers.isEmpty else {
+                        throw NSError(domain: "IP11OPT001.missingOriginalAssetIDs", code: 1)
+                    }
+                    add("record_stop_to_originals_saved", stop, fields: [
+                        "iteration": String(index),
+                        "stage": "originals_saved_before_priority_processing",
+                        "storage_policy": settings.outputStoragePolicy.rawValue,
+                        "processing_job_id": originalJobID,
+                        "original_asset_ids": originalIdentifiers.joined(separator: ","),
+                        "readback": captureReliabilityReadbackValue
+                    ])
                     if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceWaitForProcessing"),
                        let jobID = self.recentResult?.metadata["processingJobID"] {
                         try await wait("video_processed", timeout: 180) { probe.hasCompletedVideoJob(jobID) }
-                        add("record_stop_to_processed_library", stop, fields: ["iteration": String(index)])
+                        add("record_stop_to_priority_processed_library", stop, fields: [
+                            "iteration": String(index),
+                            "stage": "priority_processed_assets_saved",
+                            "processing_job_id": jobID
+                        ])
                     }
                 }
                 let assets = try await probe.exportSavedAssets(to: directory,
@@ -13229,6 +14358,381 @@ extension CameraCaptureController {
                 save("failed", error: String(describing: error))
                 try? probe.exportProcessDiagnostics(to: directory)
             }
+        }
+    }
+}
+
+/// Test-only CoreMotion sampling; samples never feed capture or preview behavior.
+private final class ActionHighMotionSampleCapture: @unchecked Sendable {
+    struct Sample: Codable, Sendable {
+        let callbackUptime: Double
+        let coreMotionTimestamp: Double
+        let rotationRate: [Double]
+        let userAcceleration: [Double]
+        let attitude: [Double]
+    }
+
+    private let manager = CMMotionManager()
+    private let queue: OperationQueue = {
+        let value = OperationQueue()
+        value.name = "ShotGuide.ACTION2701.motion"
+        value.maxConcurrentOperationCount = 1
+        value.qualityOfService = .userInitiated
+        return value
+    }()
+    private let lock = NSLock()
+    private var samples: [Sample] = []
+    private var callbackError: String?
+    private let capacity = 6_500
+
+    func start() throws {
+        guard manager.isDeviceMotionAvailable else {
+            throw NSError(domain: "ACTION2701.motionUnavailable", code: 1)
+        }
+        manager.deviceMotionUpdateInterval = 0.01
+        manager.startDeviceMotionUpdates(to: queue) { [weak self] motion, error in
+            guard let self else { return }
+            if let error {
+                self.lock.lock()
+                if self.callbackError == nil { self.callbackError = String(describing: error) }
+                self.lock.unlock()
+                return
+            }
+            guard let motion else { return }
+            let rate = motion.rotationRate
+            let acceleration = motion.userAcceleration
+            let attitude = motion.attitude
+            let sample = Sample(
+                callbackUptime: ProcessInfo.processInfo.systemUptime,
+                coreMotionTimestamp: motion.timestamp,
+                rotationRate: [rate.x, rate.y, rate.z],
+                userAcceleration: [acceleration.x, acceleration.y, acceleration.z],
+                attitude: [attitude.roll, attitude.pitch, attitude.yaw]
+            )
+            self.lock.lock()
+            if self.samples.count < self.capacity { self.samples.append(sample) }
+            self.lock.unlock()
+        }
+    }
+
+    func stop() -> (samples: [Sample], error: String?) {
+        manager.stopDeviceMotionUpdates()
+        lock.lock()
+        defer { lock.unlock() }
+        return (samples, callbackError)
+    }
+}
+
+extension CameraCaptureController {
+    /// Runs one arm of the four-run matched Action/High physical comparison.
+    /// CameraPerformanceProbe dispatches this only for an explicit UI-test arm.
+    @MainActor
+    func runActionHighMotionComparisonProbe() async {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let armIndex = arguments.firstIndex(of: "-ShotGuideUITestActionHighMatchedArm"),
+              arguments.indices.contains(armIndex + 1) else { return }
+        let arm = arguments[armIndex + 1]
+        guard ["high1", "action1", "action2", "high2"].contains(arm) else {
+            performanceReadbackValue = "state=failed;error=invalid_matched_arm_\(arm)"
+            return
+        }
+        let choice: VideoStabilizationChoice = arm.hasPrefix("action") ? .action : .high
+        let expectedMode = choice == .action ? "5" : "3"
+        let runID = UUID().uuidString
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ACTION2701/Matched/\(arm)-\(runID)", isDirectory: true)
+        let probe = CameraPerformanceProbe.shared
+        var rows: [[String: String]] = []
+        var report: [String: Any] = [
+            "request_id": "ACTION2701-MATCHED",
+            "run_id": runID,
+            "arm": arm,
+            "choice": choice.rawValue,
+            "expected_mode": expectedMode,
+            "artifact_directory": directory.path,
+            "status": "running",
+            "measurements": rows,
+            "environment": CameraPerformanceProbe.environment()
+        ]
+
+        func publish(_ status: String, error: String? = nil, phase: String? = nil) {
+            report["status"] = status
+            report["phase"] = phase ?? rows.last?["metric"] ?? "starting"
+            report["measurements"] = rows
+            report["settings"] = String(describing: settings)
+            report["capture_state"] = [
+                "busy": isBusy,
+                "recording": isRecording,
+                "transitioning": isModeTransitioning,
+                "active_session": hasActiveCaptureSession
+            ]
+            report["saved_asset_count"] = probe.savedCount
+            report["capture_readback"] = captureReliabilityReadbackValue
+            if let error { report["error"] = error }
+            if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: directory.appendingPathComponent("measurements.json"), options: .atomic)
+                performanceReadbackValue = "state=\(status);run=\(runID);report=" + (String(data: data, encoding: .utf8) ?? "{}")
+            }
+        }
+
+        @MainActor func wait(
+            _ name: String,
+            timeout: TimeInterval = 90,
+            until predicate: @MainActor () -> Bool
+        ) async throws {
+            let deadline = ProcessInfo.processInfo.systemUptime + timeout
+            var nextStatus = ProcessInfo.processInfo.systemUptime + 5
+            while !predicate() {
+                try Task.checkCancellation()
+                let now = ProcessInfo.processInfo.systemUptime
+                if now >= nextStatus {
+                    publish("running", phase: name)
+                    nextStatus = now + 5
+                }
+                guard now < deadline else {
+                    throw NSError(domain: "ACTION2701.timeout.\(name)", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for \(name); lastError=\(lastError ?? "none")"])
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            performanceReadbackValue = "state=running;run=\(runID)"
+            try await wait("initial_ready", timeout: 60) {
+                accessState == .ready && !isBusy && !isModeTransitioning && hasActiveCaptureSession
+            }
+            if settings.mode != .video {
+                setMode(.video)
+                try await wait("video_mode") {
+                    accessState == .ready && !isBusy && !isModeTransitioning && settings.mode == .video
+                }
+            }
+            guard let wide = availableLenses.first(where: {
+                $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice
+            }) else {
+                throw NSError(domain: "ACTION2701.physicalWideUnavailable", code: 1)
+            }
+
+            var baseline = settings
+            baseline.mode = .video
+            baseline.position = .back
+            baseline.lensID = wide.id
+            baseline.zoomFactor = wide.minimumZoomFactor
+            baseline.horizonLockMode = .off
+            baseline.enhancedMicrophoneEnabled = false
+            baseline.timeLapseIntervalSeconds = 0
+            baseline.hdrEnabled = false
+            baseline.videoCodec = .hevc
+            baseline.videoCaptureFraming = .automatic
+            baseline.shakeStabilizationStrength = .off
+            baseline.videoStabilizationChoice = nil
+            baseline.stabilization = .off
+            applySettings(baseline)
+            try await wait("common_baseline") {
+                accessState == .ready && !isBusy && !isModeTransitioning
+                    && settings.mode == .video && settings.position == .back
+                    && settings.lensID == wide.id && !settings.horizonLockMode.isEnabled
+            }
+
+            var highSettings = baseline
+            highSettings.videoStabilizationChoice = .high
+            var actionSettings = baseline
+            actionSettings.videoStabilizationChoice = .action
+            let highOptions = VideoCombinationFormatPolicy.options(settings: highSettings, capability: capability)
+            let actionOptions = VideoCombinationFormatPolicy.options(settings: actionSettings, capability: capability)
+            let actionKeys = Set(actionOptions.map { "\($0.width)x\($0.height)@\($0.frameRate)" })
+            guard let commonOption = highOptions.first(where: {
+                actionKeys.contains("\($0.width)x\($0.height)@\($0.frameRate)")
+            }) else {
+                throw NSError(domain: "ACTION2701.noCommonModeFormat", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "High and Action have no common supported format/FPS on the physical wide camera."])
+            }
+            let formatFields = [
+                "common_physical_lens_id": wide.id,
+                "common_requested_width": String(commonOption.width),
+                "common_requested_height": String(commonOption.height),
+                "common_requested_fps": String(commonOption.frameRate),
+                "format_selection_policy": "highest_common_resolution_then_fps"
+            ]
+
+            var requested = settings
+            requested.shakeStabilizationStrength = .off
+            requested.videoStabilizationChoice = choice
+            applySettings(requested)
+            try await wait("choice_applied") {
+                accessState == .ready && !isBusy && !isModeTransitioning
+                    && settings.effectiveVideoStabilizationChoice == choice
+            }
+
+            // Pin the intersection after choice-driven max selection. A
+            // resolution/FPS-only change does not run the max selector again.
+            requested = settings
+            requested.videoResolution = commonOption.resolution
+            requested.frameRate = commonOption.frameRate
+            applySettings(requested)
+            try await wait("common_format_pinned") {
+                accessState == .ready && !isBusy && !isModeTransitioning
+                    && settings.videoResolution == commonOption.resolution
+                    && abs(settings.frameRate - commonOption.frameRate) < 0.01
+            }
+            var previewReadback = await captureService.stabilizationProbeReadback()
+            previewReadback.merge(formatFields) { _, new in new }
+            previewReadback["requested_choice"] = choice.rawValue
+            previewReadback["requested_strength"] = "off"
+            rows.append(["metric": "matched_preview_readback"].merging(previewReadback) { _, new in new })
+            publish("running", phase: "matched_preview_readback")
+
+            publishDiagnosticsStatus("Matched \(choice.rawValue.uppercased()): repeat the same handheld path from 00:10 to 00:40. Recording starts in 15 seconds and lasts 60 seconds.")
+            try await Task.sleep(for: .seconds(15))
+            let oldAssetCount = probe.savedCount
+            let motion = ActionHighMotionSampleCapture()
+            try motion.start()
+            defer { _ = motion.stop() }
+            let captureRequestUptime = ProcessInfo.processInfo.systemUptime
+            capture()
+            try await wait("recording_started", timeout: 45) { isRecording }
+            let activeRecordingEpoch = recordingEpoch
+            let recordingStartUptime = ProcessInfo.processInfo.systemUptime
+            let recordingStartThermalState = ProcessInfo.processInfo.thermalState.rawValue
+            let readbackDeadline = ProcessInfo.processInfo.systemUptime + 2
+            var startFields = await captureService.stabilizationProbeReadback()
+            while ProcessInfo.processInfo.systemUptime < readbackDeadline,
+                  startFields["movie_recording"] != "true"
+                    || startFields["movie_supported"] != "true"
+                    || startFields["movie_preferred"] != expectedMode
+                    || startFields["movie_active"] != expectedMode
+                    || startFields["device_format"] != "\(commonOption.width)x\(commonOption.height)"
+                    || Double(startFields["device_fps"] ?? "").map({ abs($0 - commonOption.frameRate) < 0.5 }) != true {
+                try await Task.sleep(for: .milliseconds(100))
+                startFields = await captureService.stabilizationProbeReadback()
+            }
+            var startRow = formatFields
+            startRow.merge(startFields) { _, new in new }
+            startRow["metric"] = "matched_recording_start"
+            startRow["choice"] = choice.rawValue
+            startRow["recording_epoch"] = String(activeRecordingEpoch)
+            startRow["capture_request_uptime"] = String(captureRequestUptime)
+            startRow["recording_start_observed_uptime"] = String(recordingStartUptime)
+            startRow["recording_start_thermal_state"] = String(recordingStartThermalState)
+            startRow["requested_active_mode"] = expectedMode
+            let actualFPS = Double(startFields["device_fps"] ?? "")
+            guard startFields["movie_recording"] == "true",
+                  startFields["movie_supported"] == "true",
+                  startFields["movie_preferred"] == expectedMode,
+                  startFields["movie_active"] == expectedMode,
+                  startFields["device_format"] == "\(commonOption.width)x\(commonOption.height)",
+                  actualFPS.map({ abs($0 - commonOption.frameRate) < 0.5 }) == true else {
+                capture()
+                _ = motion.stop()
+                throw NSError(domain: "ACTION2701.actualFormatOrModeMismatch", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "Matched output readback mismatch: \(startRow)"])
+            }
+            rows.append(startRow)
+            publish("running", phase: "matched_recording_started")
+            try await Task.sleep(for: .seconds(60))
+            guard isRecording, recordingEpoch == activeRecordingEpoch else {
+                _ = motion.stop()
+                throw NSError(domain: "ACTION2701.recordingEndedEarly", code: 1)
+            }
+            let stopRequestUptime = ProcessInfo.processInfo.systemUptime
+            capture()
+            try await wait("recording_stopped", timeout: 60) { !isRecording }
+            let recordingStopObservedUptime = ProcessInfo.processInfo.systemUptime
+            let recordingStopThermalState = ProcessInfo.processInfo.thermalState.rawValue
+            let motionResult = motion.stop()
+            let motionURL = directory.appendingPathComponent("motion-samples.json")
+            try JSONEncoder().encode(motionResult.samples).write(to: motionURL, options: .atomic)
+            try await wait("originals_saved", timeout: 90) {
+                probe.savedCount > oldAssetCount
+                    && captureReliabilityReadbackValue.contains("originalSavedToPhotos=true")
+            }
+            rows.append([
+                "metric": "matched_photo_save",
+                "saved_count": String(probe.savedCount),
+                "stop_to_original_saved_seconds": String(ProcessInfo.processInfo.systemUptime - recordingStopObservedUptime)
+            ])
+            guard motionResult.error == nil else {
+                throw NSError(domain: "ACTION2701.motionSamplingFailed", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: motionResult.error ?? "Motion sampling failed."])
+            }
+            let motionStart = recordingStartUptime + 10
+            let motionEnd = recordingStartUptime + 40
+            let window = motionResult.samples.filter {
+                $0.callbackUptime >= motionStart && $0.callbackUptime <= motionEnd
+            }
+            guard window.count >= 1_000 else {
+                throw NSError(domain: "ACTION2701.insufficientMotionSamples", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "Only \(window.count) CoreMotion samples cover the 00:10–00:40 movement window."])
+            }
+            let angularMagnitudes = window.map {
+                sqrt($0.rotationRate.reduce(0) { $0 + $1 * $1 })
+            }
+            let accelerationMagnitudes = window.map {
+                sqrt($0.userAcceleration.reduce(0) { $0 + $1 * $1 })
+            }
+            let angularRMS = sqrt(angularMagnitudes.reduce(0) { $0 + $1 * $1 } / Double(angularMagnitudes.count))
+            let accelerationRMS = sqrt(accelerationMagnitudes.reduce(0) { $0 + $1 * $1 } / Double(accelerationMagnitudes.count))
+            var angularIntegral = 0.0
+            for index in 1..<window.count {
+                let dt = window[index].callbackUptime - window[index - 1].callbackUptime
+                if dt.isFinite, dt > 0, dt < 0.1 {
+                    angularIntegral += (angularMagnitudes[index] + angularMagnitudes[index - 1]) * 0.5 * dt
+                }
+            }
+            rows.append([
+                "metric": "matched_motion_window",
+                "window_start_uptime": String(motionStart),
+                "window_end_uptime": String(motionEnd),
+                "sample_count": String(window.count),
+                "sample_file": motionURL.lastPathComponent,
+                "gyro_angular_rate_rms_rad_per_sec": String(angularRMS),
+                "gyro_angular_path_rad": String(angularIntegral),
+                "user_acceleration_rms_g": String(accelerationRMS),
+                "recording_start_observed_uptime": String(recordingStartUptime),
+                "stop_request_uptime": String(stopRequestUptime),
+                "recording_stop_observed_uptime": String(recordingStopObservedUptime),
+                "recording_start_thermal_state": String(recordingStartThermalState),
+                "recording_stop_thermal_state": String(recordingStopThermalState),
+                "core_motion_to_uptime_offset_start_s": window.first.map {
+                    String($0.callbackUptime - $0.coreMotionTimestamp)
+                } ?? "unavailable",
+                "core_motion_to_uptime_offset_end_s": window.last.map {
+                    String($0.callbackUptime - $0.coreMotionTimestamp)
+                } ?? "unavailable",
+                "format_fov_degrees": startFields["device_format_fov_degrees"] ?? "unavailable",
+                "format_fov_source": startFields["device_format_fov_source"] ?? "unavailable",
+                "effective_action_crop_fov_readback": "unavailable_from_AVFoundation"
+            ])
+            var recordingReadback = await captureService.stabilizationProbeReadback()
+            recordingReadback.merge(formatFields) { _, new in new }
+            recordingReadback["requested_choice"] = choice.rawValue
+            recordingReadback["requested_strength"] = "off"
+            recordingReadback["requested_active_mode"] = expectedMode
+            recordingReadback["recording_start_thermal_state"] = String(recordingStartThermalState)
+            recordingReadback["recording_stop_thermal_state"] = String(recordingStopThermalState)
+            rows.append(["metric": "matched_recording_end"].merging(recordingReadback) { _, new in new })
+            guard recordingStopThermalState == recordingStartThermalState else {
+                throw NSError(domain: "ACTION2701.thermalStateChanged", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "Thermal state changed during recording (\(recordingStartThermalState) to \(recordingStopThermalState)); cool and rerun this arm."])
+            }
+            let assets = try await probe.exportSavedAssets(to: directory, expectsAudio: true)
+            guard let asset = assets.first(where: { $0["source"] == "PhotoKit_original_resource" }),
+                  (Double(asset["duration"] ?? "") ?? 0) >= 59,
+                  asset["pts_regressions"] == "0",
+                  asset["decoded_frames"] == asset["nonblack_frames_sampled_luma"],
+                  (Int(asset["audio_samples"] ?? "0") ?? 0) > 0 else {
+                throw NSError(domain: "ACTION2701.invalidPhotoKitOriginal", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "PhotoKit readback did not contain a valid 60-second original: \(assets)"])
+            }
+            rows.append(["metric": "saved_asset", "arm": arm].merging(asset) { _, new in new })
+            try probe.exportProcessDiagnostics(to: directory)
+            publish("completed", phase: "matched_photos_readback")
+        } catch {
+            if isRecording { capture() }
+            publish("failed", error: String(describing: error), phase: "matched_failure")
+            try? probe.exportProcessDiagnostics(to: directory)
         }
     }
 }

@@ -20,7 +20,7 @@ public enum SingleCameraPreviewFrameDeliveryPolicy {
             return true
         }
 
-        if horizonLockEnabled && (mode == .video || mode.isPhotoMode) {
+        if horizonLockEnabled && (mode == .video || mode == .cinematic || mode.isPhotoMode) {
             return true
         }
 

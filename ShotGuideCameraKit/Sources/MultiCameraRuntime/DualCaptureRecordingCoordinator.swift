@@ -182,6 +182,18 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         stemURLs
     }
 
+    /// The synchronized writer epoch once both video routes and the eligible
+    /// audio routes have established the recording start. A nil value means
+    /// incoming samples are still preroll and must not establish a derivative
+    /// movie's timeline origin.
+    public var commonStartSeconds: Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let commonStart, commonStart.isNumeric else { return nil }
+        let seconds = commonStart.seconds
+        return seconds.isFinite ? seconds : nil
+    }
+
     public func appendVideo(_ sampleBuffer: CMSampleBuffer, side: DualCaptureCameraSide) {
         lock.lock()
         guard acceptsSamples, !didFinish, startupError == nil,

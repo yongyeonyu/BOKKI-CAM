@@ -226,6 +226,9 @@ actor CameraCaptureService {
     private var didInjectConfigurationFailure = false
     private var capability = CaptureCapability.unavailable
     private var lifecycle: CaptureLifecycle = .idle
+    /// Invalidates stop continuations when a reset or a newer recording takes
+    /// ownership while an actor-isolated stop is suspended at an await.
+    private var recordingLifecycleGeneration: UInt64 = 0
     private var activeGraph: CaptureGraphDescriptor?
     private var hardwareSupportsLivePhoto = false
     private var isConfigured = false
@@ -497,7 +500,7 @@ actor CameraCaptureService {
                             supportsCinematicVideo: format.supportsCinematicVideo,
                             supportsSpatialVideo: format.supportsSpatialVideo,
                             supportedColorSpaceRawValues: format.supportedColorSpaceRawValues,
-                            supportedStabilizationModes: [AVCaptureVideoStabilizationMode.standard, .cinematic, .cinematicExtended]
+                            supportedStabilizationModes: [AVCaptureVideoStabilizationMode.standard, .cinematic, .cinematicExtended, .cinematicExtendedEnhanced]
                                 .filter { nativeFormats.indices.contains(format.deviceOrder)
                                     && nativeFormats[format.deviceOrder].isVideoStabilizationModeSupported($0) }
                                 .map(\.rawValue)
@@ -645,7 +648,9 @@ actor CameraCaptureService {
             "physical_sensor_count": String(sensorRegistrySnapshot?.physicalDescriptors.count ?? 0),
             "multicam_set_count": String(supportedSets.count)
         ])
-        return result
+        // Discovery describes supported formats. Once the graph is configured,
+        // publish the output's applied raster as well, including the first start.
+        return isConfigured ? refreshedActiveCapability() : result
     }
 
     func sensorRegistryReadback() -> String {
@@ -815,6 +820,7 @@ actor CameraCaptureService {
     /// transition. The next `start` rebuilds every connection on the actor's
     /// serialized executor, so an old renderer cannot keep receiving frames.
     func reset() {
+        recordingLifecycleGeneration &+= 1
         zoomOperationGeneration &+= 1
         if movieContinuation != nil {
             CameraDiagnostics.shared.record("recording_stop_cancelled_for_graph_reset")
@@ -893,12 +899,21 @@ actor CameraCaptureService {
     private func refreshedActiveCapability() -> CaptureCapability {
         guard capability != .unavailable else { return capability }
         var result = capability
+        let usesDataRecording = currentSettings.mode == .timeLapse
+            || (currentSettings.mode == .video && (currentSettings.horizonLockMode.isEnabled
+                || currentSettings.enhancedMicrophoneEnabled || currentSettings.timeLapseIntervalSeconds > 0))
+        let recordingOutput: AVCaptureOutput = usesDataRecording ? videoDataOutput : movieOutput
+        let stabilizationConnection = recordingOutput.connection(with: .video)
+        result.preferredVideoStabilizationModeRawValue = stabilizationConnection?.preferredVideoStabilizationMode.rawValue
+        result.activeVideoStabilizationModeRawValue = stabilizationConnection?.activeVideoStabilizationMode.rawValue
         result.supportsRAW = photoOutput.isAppleProRAWSupported
         let photoDimensions = photoOutput.maxPhotoDimensions
         if photoDimensions.width > 0, photoDimensions.height > 0 {
             result.activePhotoResolution = CapturePhotoResolution(
                 width: Int(photoDimensions.width), height: Int(photoDimensions.height)
             )
+        } else {
+            result.activePhotoResolution = nil
         }
         if let activeDevice = currentVideoInput?.device {
             let dimensions = CMVideoFormatDescriptionGetDimensions(activeDevice.activeFormat.formatDescription)
@@ -1131,7 +1146,14 @@ actor CameraCaptureService {
         resolvedDevice: ResolvedCameraDevice?
     ) -> HorizonLockSupportResolution {
         let requested = settings.enforcingAudioPolicy()
-        let mode = requested.mode == .video ? requested.horizonLockMode : .off
+        if case .unsupported(let reason) = VideoCombinationFormatPolicy.actionHorizonLockStatus(for: requested) {
+            return HorizonLockSupportResolution(
+                support: .unsupported(requested.horizonLockMode, reason: reason),
+                videoFormatSelection: nil
+            )
+        }
+        let mode = (requested.mode == .video || requested.mode == .cinematic)
+            ? requested.horizonLockMode : .off
         guard mode != .off else {
             return HorizonLockSupportResolution(
                 support: .supported(mode: .off),
@@ -1165,13 +1187,24 @@ actor CameraCaptureService {
         // format matches, inspect the active format before deciding support.
         // The per-frame pipeline uses the dimensions the camera delivers.
         let formatRequest = Self.horizonLockFormatRequest(requested)
-        let formatSelection = resolvedDevice.videoFormatInventory.map { inventory in
-            preferredVideoFormatSelection(
-                settings: formatRequest,
-                nativeFormats: inventory.nativeFormats,
-                formatFacts: inventory.formatFacts
-            )
-        } ?? preferredVideoFormatSelection(for: device, settings: formatRequest)
+        let formatSelection: NativeVideoFormatSelection
+        if requested.mode == .cinematic {
+            // Validate the native Cinematic format, never a generic video
+            // candidate with different depth, frame-rate, or zoom support.
+            guard let format = preferredCinematicFormat(for: device, settings: requested) else {
+                return HorizonLockSupportResolution(
+                    support: .unsupported(mode, reason: "The requested Cinematic format is unavailable."))
+            }
+            formatSelection = NativeVideoFormatSelection(selectedFormat: format, formatFacts: [])
+        } else {
+            formatSelection = resolvedDevice.videoFormatInventory.map { inventory in
+                preferredVideoFormatSelection(
+                    settings: formatRequest,
+                    nativeFormats: inventory.nativeFormats,
+                    formatFacts: inventory.formatFacts
+                )
+            } ?? preferredVideoFormatSelection(for: device, settings: formatRequest)
+        }
         if requested.enhancedMicrophoneEnabled, formatSelection.selectedFormat == nil {
             return HorizonLockSupportResolution(
                 support: .unsupported(mode, reason: "Enhanced Microphone and Horizon Lock do not support this format."),
@@ -1188,8 +1221,11 @@ actor CameraCaptureService {
                 "selected_format_present": String(formatSelection.selectedFormat != nil)
             ])
         }
+        let supportedFrameRateRanges = requested.mode == .cinematic
+            ? format.videoFrameRateRangeForCinematicVideo.map { [$0] } ?? []
+            : format.videoSupportedFrameRateRanges
         guard requestedFrameRate.isFinite, requestedFrameRate > 0,
-              format.videoSupportedFrameRateRanges.contains(where: {
+              supportedFrameRateRanges.contains(where: {
                   requestedFrameRate >= $0.minFrameRate - 0.01
                       && requestedFrameRate <= $0.maxFrameRate + 0.01
               }) else {
@@ -1251,7 +1287,7 @@ actor CameraCaptureService {
     nonisolated static func horizonLockFormatRequest(
         _ requested: ShotGuideCaptureSettings
     ) -> ShotGuideCaptureSettings {
-        guard requested.videoResolution.isAutomatic else { return requested }
+        guard requested.mode == .video, requested.videoResolution.isAutomatic else { return requested }
         // Auto normally prefers the largest sensor raster, including the
         // full-sensor format that cannot run Horizon Lock on this device.
         // Use 1080p for Auto + Horizon; Off restores normal Auto selection.
@@ -1288,10 +1324,16 @@ actor CameraCaptureService {
 
     nonisolated static func horizonPipelineReady(
         renderedFrames: Int, audioRequired: Bool, inputChannels: Int,
-        sampleRate: Double, recordingAudioMode: Bool, nativePassthroughFrames: Int = 0
+        sampleRate: Double, recordingAudioMode: Bool,
+        cinematicMode: Bool = false,
+        automaticAudioSession: Bool = false,
+        recentValidAudioSample: Bool = false,
+        nativePassthroughFrames: Int = 0
     ) -> Bool {
         max(renderedFrames, nativePassthroughFrames) >= 3 && (!audioRequired
-            || (inputChannels > 0 && sampleRate.isFinite && sampleRate > 0 && recordingAudioMode))
+            || (inputChannels > 0 && sampleRate.isFinite && sampleRate > 0
+                && (recordingAudioMode
+                    || (cinematicMode && automaticAudioSession && recentValidAudioSample))))
     }
 
     private func configureHorizonAudioSession(for settings: ShotGuideCaptureSettings) throws {
@@ -1347,7 +1389,7 @@ actor CameraCaptureService {
     }
 
     private func waitForHorizonLockReadiness() async throws {
-        guard currentSettings.mode == .video, currentSettings.horizonLockMode.isEnabled,
+        guard (currentSettings.mode == .video || currentSettings.mode == .cinematic), currentSettings.horizonLockMode.isEnabled,
               let processor = horizonLockProcessor else { return }
         for _ in 0..<200 {
             try Task.checkCancellation()
@@ -1363,6 +1405,10 @@ actor CameraCaptureService {
                     inputChannels: audio.inputNumberOfChannels,
                     sampleRate: audio.sampleRate,
                     recordingAudioMode: audio.mode == .videoRecording,
+                    cinematicMode: currentSettings.mode == .cinematic,
+                    automaticAudioSession: session.usesApplicationAudioSession
+                        && session.automaticallyConfiguresApplicationAudioSession,
+                    recentValidAudioSample: audioWaveformMeter?.hasRecentValidSample(within: 1.5) ?? false,
                     nativePassthroughFrames: processor.nativePassthroughFrameCount
                 ) {
                     CameraDiagnostics.shared.record("horizon_lock_pipeline_ready", fields: [
@@ -1371,6 +1417,9 @@ actor CameraCaptureService {
                         "native_passthrough_frames": String(processor.nativePassthroughFrameCount),
                         "audio_channels": String(audio.inputNumberOfChannels),
                         "audio_sample_rate": String(audio.sampleRate),
+                        "automatic_audio_session": String(session.usesApplicationAudioSession
+                            && session.automaticallyConfiguresApplicationAudioSession),
+                        "recent_valid_audio_sample": String(audioWaveformMeter?.hasRecentValidSample(within: 1.5) ?? false),
                         "audio_owned": String(ownsHorizonAudioSession)
                     ])
                     return
@@ -1383,12 +1432,20 @@ actor CameraCaptureService {
             try await Task.sleep(for: .milliseconds(10))
         }
         let audio = AVAudioSession.sharedInstance()
+        let automaticAudioSession = session.usesApplicationAudioSession
+            && session.automaticallyConfiguresApplicationAudioSession
+        let recentValidAudioSample = audioWaveformMeter?.hasRecentValidSample(within: 1.5) ?? false
         CameraDiagnostics.shared.record("horizon_lock_pipeline_not_ready", fields: [
             "motion": String(describing: processor.readiness),
             "rendered_frames": String(processor.renderedFrameCount),
             "native_passthrough_frames": String(processor.nativePassthroughFrameCount),
             "audio_channels": String(audio.inputNumberOfChannels),
-            "audio_mode": audio.mode.rawValue
+            "audio_mode": audio.mode.rawValue,
+            "capture_mode": currentSettings.mode.rawValue,
+            "audio_required": String(currentSettings.includeAudio && currentAudioInput != nil),
+            "automatic_audio_session": String(automaticAudioSession),
+            "recent_valid_audio_sample": String(recentValidAudioSample),
+            "audio_owned": String(ownsHorizonAudioSession)
         ])
         throw CaptureError.captureFailed("Horizon Lock video/audio pipeline did not become ready.")
     }
@@ -1485,8 +1542,10 @@ actor CameraCaptureService {
             }
         }
         let graphMatches = activeGraph == CaptureGraphDescriptor.forSettings(requested)
+        let requestedDeviceID = requested.mode == .photo
+            ? resolveDevice(for: requested)?.device.uniqueID : requested.lensID
         let inputMatches = currentVideoInput?.device.position == (requested.position == .front ? .front : .back)
-            && (requested.lensID == nil || currentVideoInput?.device.uniqueID == requested.lensID)
+            && (requestedDeviceID == nil || currentVideoInput?.device.uniqueID == requestedDeviceID)
         let needsConfiguration = !isConfigured
             || !graphMatches
             || !inputMatches
@@ -1541,7 +1600,7 @@ actor CameraCaptureService {
            hasProcessedDerivative,
            let nativeData = result.photoPayload?.imageData,
            nativeData != data {
-            let nativeSaved = try await savePhotoToLibrary(
+            let nativeSave = try await savePhotoToLibraryWithIdentifier(
                 metadataSnapshot.embeddingImageMetadata(
                     in: nativeData,
                     codec: requested.photoCodec
@@ -1551,7 +1610,10 @@ actor CameraCaptureService {
                 metadataSnapshot: metadataSnapshot
             )
             var metadata = result.metadata
-            metadata["nativeOriginalSavedToPhotos"] = String(nativeSaved)
+            metadata["nativeOriginalSavedToPhotos"] = String(nativeSave.saved)
+            if let identifier = nativeSave.identifier {
+                metadata["nativeOriginalPhotoLibraryIdentifier"] = identifier
+            }
             savedResult = CaptureResult(
                 kind: result.kind,
                 data: result.data,
@@ -1564,12 +1626,28 @@ actor CameraCaptureService {
                 savedToPhotos: result.savedToPhotos
             )
         }
-        savedResult.savedToPhotos = try await savePhotoToLibrary(
+        let photoSave = try await savePhotoToLibraryWithIdentifier(
             data,
             pairedVideoURL: result.pairedVideoURL,
             isDeferredProxy: result.metadata["resourceType"] == "photoProxy",
             metadataSnapshot: metadataSnapshot
         )
+        savedResult.savedToPhotos = photoSave.saved
+        if let identifier = photoSave.identifier {
+            var metadata = savedResult.metadata
+            metadata["photoLibraryIdentifier"] = identifier
+            savedResult = CaptureResult(
+                kind: savedResult.kind,
+                data: savedResult.data,
+                fileURL: savedResult.fileURL,
+                pairedVideoURL: savedResult.pairedVideoURL,
+                mode: savedResult.mode,
+                capturedAt: savedResult.capturedAt,
+                metadata: metadata,
+                photoPayload: savedResult.photoPayload,
+                savedToPhotos: savedResult.savedToPhotos
+            )
+        }
         return savedResult
     }
 
@@ -2236,16 +2314,10 @@ actor CameraCaptureService {
         case .nineBySixteen: 9 / 16
         }
         let targetRatio = image.width >= image.height ? requestedRatio : 1 / requestedRatio
-        let currentRatio = CGFloat(image.width) / CGFloat(image.height)
-        let cropRect: CGRect
-        if currentRatio > targetRatio {
-            let width = CGFloat(image.height) * targetRatio
-            cropRect = CGRect(x: (CGFloat(image.width) - width) / 2, y: 0, width: width, height: CGFloat(image.height))
-        } else {
-            let height = CGFloat(image.width) / targetRatio
-            cropRect = CGRect(x: 0, y: (CGFloat(image.height) - height) / 2, width: CGFloat(image.width), height: height)
-        }
-        guard let cropped = image.cropping(to: cropRect.integral) else { return nil }
+        let cropRect = VideoFramingGeometry.photoAspectCropRect(
+            source: CGSize(width: image.width, height: image.height), ratio: targetRatio
+        )
+        guard let cropped = image.cropping(to: cropRect) else { return nil }
         let output = NSMutableData()
         let type = settings.photoCodec == .jpeg ? UTType.jpeg.identifier : UTType.heic.identifier
         guard let destination = CGImageDestinationCreateWithData(output, type as CFString, 1, nil) else { return nil }
@@ -2307,6 +2379,46 @@ actor CameraCaptureService {
             try addAudioInputIfNeeded()
         }
         guard session.isRunning else { throw CaptureError.notConfigured }
+        var movieOutputConfiguredForRecording = false
+        if requested.mode == .video, requested.effectiveVideoStabilizationChoice == .action {
+            let usesDataOutput = requested.enhancedMicrophoneEnabled || requested.timeLapseIntervalSeconds > 0
+            let output: AVCaptureOutput = usesDataOutput ? videoDataOutput : movieOutput
+            if !usesDataOutput {
+                // The ordinary movie connection does not receive its requested
+                // stabilization preference during preview graph setup. Apply
+                // it against the final recording format before checking its
+                // preferred-mode readback; otherwise Action is rejected while
+                // the movie connection still reports the default `.off`.
+                configureMovieOutput(for: requested)
+                movieOutputConfiguredForRecording = true
+            }
+            let actionDevice = currentVideoInput?.device
+            let actionConnection = output.connection(with: .video)
+            let actionFormatSupportsMode = actionDevice?.activeFormat
+                .isVideoStabilizationModeSupported(.cinematicExtendedEnhanced) == true
+            let actionConnectionSupportsStabilization = actionConnection?.isVideoStabilizationSupported == true
+            let actionPreferredMode = actionConnection?.preferredVideoStabilizationMode.rawValue
+            guard actionDevice != nil,
+                  actionFormatSupportsMode,
+                  actionConnectionSupportsStabilization,
+                  actionPreferredMode == AVCaptureVideoStabilizationMode.cinematicExtendedEnhanced.rawValue else {
+                let dimensions = actionDevice.map {
+                    CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription)
+                }
+                CameraDiagnostics.shared.record("action_stabilization_output_rejected", fields: [
+                    "output": usesDataOutput ? "videoDataOutput" : "movieOutput",
+                    "format_supports_mode5": String(actionFormatSupportsMode),
+                    "connection_supports_stabilization": String(actionConnectionSupportsStabilization),
+                    "preferred_mode": actionPreferredMode.map { String($0) } ?? "unavailable",
+                    "active_mode": actionConnection.map {
+                        String($0.activeVideoStabilizationMode.rawValue)
+                    } ?? "unavailable",
+                    "format": dimensions.map { "\($0.width)x\($0.height)" } ?? "unavailable",
+                    "fps": actionDevice.map { String(1 / $0.activeVideoMinFrameDuration.seconds) } ?? "unavailable"
+                ])
+                throw CaptureError.unsupported("Action stabilization is unavailable for this active sensor, format and recording output.")
+            }
+        }
         if requested.mode == .video && requested.enhancedMicrophoneEnabled
             && requested.timeLapseIntervalSeconds == 0 {
             try await waitForEnhancedMicrophoneReadiness()
@@ -2329,8 +2441,10 @@ actor CameraCaptureService {
         // "Could not prepare the camera: Horizon Lock processor". Match the
         // processor's own gate: the custom pipeline runs for roll only, and a
         // shake-only take goes down the plain hardware-stabilized path.
-        let horizon = requested.mode == .video && requested.horizonLockMode.isEnabled
+        let horizon = (requested.mode == .video || requested.mode == .cinematic) && requested.horizonLockMode.isEnabled
         if horizon {
+            let renderedURL = requested.mode == .cinematic
+                ? url.deletingPathExtension().appendingPathExtension("horizon.mov") : url
             try await waitForHorizonLockReadiness()
             guard let processor = horizonLockProcessor else {
                 throw CaptureError.configurationFailed("Horizon Lock processor")
@@ -2350,9 +2464,9 @@ actor CameraCaptureService {
                 "mode": requested.horizonLockMode.rawValue,
                 "selected_fps": String(horizonSupport.frameRate)
             ])
-            if requested.timeLapseIntervalSeconds > 0 {
+            if requested.mode == .video, requested.timeLapseIntervalSeconds > 0 {
                 let recorder = TimeLapseRecordingCoordinator(
-                    outputURL: url, playbackFrameRate: 30,
+                    outputURL: renderedURL, playbackFrameRate: 30,
                     captureIntervalSeconds: requested.timeLapseIntervalSeconds,
                     videoCodec: requested.videoCodec.avCodec, hdrEnabled: requested.hdrEnabled,
                     rotationAngle: effectiveCaptureRotationAngle(),
@@ -2361,6 +2475,7 @@ actor CameraCaptureService {
                 timeLapseRecorder = recorder
                 videoDataMultiplexer.attach(recorder)
                 updateVideoDataDelegate()
+                recordingLifecycleGeneration &+= 1
                 recordingSettings = requested
                 recordingURL = url
                 lifecycle = .recording
@@ -2378,12 +2493,19 @@ actor CameraCaptureService {
                 recommendedVideoSettings, codec: requested.videoCodec, settings: requested
             )
             let recorder: HorizonLockMediaSink
-            if requested.enhancedMicrophoneEnabled {
+            // This writer creates only the Horizon derivative in Cinematic;
+            // the editable native movie is separate. Crop during its existing
+            // encode as in Video, retaining the selected codec and audio.
+            let finalAspectCrop = requested.videoCaptureFraming == .landscape
+                ? VideoFramingGeometry.landscapeRatio(requested.aspectRatio)
+                : Self.aspectCropRatio(for: requested.aspectRatio)
+            let forceLandscapeAspect = requested.videoCaptureFraming == .landscape
+            if requested.mode == .video && requested.enhancedMicrophoneEnabled {
                 guard !enhancedAudioDelegates.isEmpty else {
                     throw CaptureError.configurationFailed("Enhanced microphone input")
                 }
                 let enhanced = try HorizonLockEnhancedRecorder(
-                    outputURL: url,
+                    outputURL: renderedURL,
                     videoSettings: videoSettings,
                     metadata: metadataSnapshot.quickTimeMetadataItems,
                     trackTransform: CGAffineTransform(
@@ -2398,16 +2520,23 @@ actor CameraCaptureService {
                 }
             } else {
                 let direct = try HorizonLockRecorder(
-                    outputURL: url,
+                    outputURL: renderedURL,
                     videoSettings: videoSettings,
                     metadata: metadataSnapshot.quickTimeMetadataItems,
                     includeAudio: requested.includeAudio,
                     trackTransform: CGAffineTransform(
                         rotationAngle: effectiveCaptureRotationAngle() * .pi / 180
-                    )
+                    ),
+                    finalDisplayAspectRatio: finalAspectCrop,
+                    forceLandscape: forceLandscapeAspect
                 )
                 recorder = direct
                 horizonLockRecorder = direct
+                if requested.mode == .cinematic {
+                    // Native capture is not recording until its didStart callback.
+                    // Keep preparation frames out of the corrected take.
+                    direct.setPaused(true)
+                }
                 configureAudioWaveformDelegate()
             }
             videoDataMultiplexer.setHorizonLock(
@@ -2415,10 +2544,13 @@ actor CameraCaptureService {
                 sink: recorder,
                 transformObserver: horizonLockTransformObserver
             )
+            recordingLifecycleGeneration &+= 1
             recordingSettings = requested
             recordingURL = url
-            lifecycle = .recording
-            return
+            if requested.mode != .cinematic {
+                lifecycle = .recording
+                return
+            }
         }
         if requested.mode == .video && requested.enhancedMicrophoneEnabled
             && requested.timeLapseIntervalSeconds == 0 {
@@ -2499,6 +2631,7 @@ actor CameraCaptureService {
             enhancedRecorder = recorder
             for delegate in enhancedAudioDelegates { delegate.setRecorder(recorder) }
             videoDataMultiplexer.setEnhancedRecorder(recorder)
+            recordingLifecycleGeneration &+= 1
             recordingSettings = requested
             recordingURL = url
             lifecycle = .recording
@@ -2519,25 +2652,30 @@ actor CameraCaptureService {
             timeLapseRecorder = recorder
             videoDataMultiplexer.attach(recorder)
             updateVideoDataDelegate()
+            recordingLifecycleGeneration &+= 1
             recordingSettings = requested
             recordingURL = url
             lifecycle = .recording
             return
         }
+        recordingLifecycleGeneration &+= 1
+        let startGeneration = recordingLifecycleGeneration
         let delegate = MovieRecordingDelegate(
             didStart: { [weak self] in
-                Task { await self?.completeMovieStart(.success(())) }
+                Task { await self?.completeMovieStart(.success(()), generation: startGeneration) }
             },
             didFinish: { [weak self] url, error in
                 Task { [weak self] in
-                    await self?.finishRecording(url: url, error: error)
+                    await self?.finishRecording(url: url, error: error, generation: startGeneration)
                 }
             }
         )
         movieDelegate = delegate
         recordingSettings = currentSettings
         recordingURL = url
-        configureMovieOutput(for: requested)
+        if !movieOutputConfiguredForRecording {
+            configureMovieOutput(for: requested)
+        }
         movieOutput.metadata = metadataSnapshot.quickTimeMetadataItems
         do {
             try await withTaskCancellationHandler(operation: {
@@ -2550,14 +2688,28 @@ actor CameraCaptureService {
                             return
                         }
                         guard !Task.isCancelled else { return }
-                        await self?.movieRecordingStartTimedOut()
+                        await self?.movieRecordingStartTimedOut(generation: startGeneration)
                     }
                     movieOutput.startRecording(to: url, recordingDelegate: delegate)
                 }
             }, onCancel: { [weak self] in
-                Task { await self?.cancelMovieStart() }
+                Task { await self?.cancelMovieStart(generation: startGeneration) }
             })
+            guard recordingLifecycleGeneration == startGeneration else {
+                throw CaptureError.cancelled
+            }
+            if requested.mode == .cinematic { horizonLockRecorder?.setPaused(false) }
         } catch {
+            guard recordingLifecycleGeneration == startGeneration else {
+                throw CaptureError.cancelled
+            }
+            if requested.mode == .cinematic {
+                horizonLockRecorder?.cancel()
+                horizonLockRecorder = nil
+                videoDataMultiplexer.setHorizonLock(processor: horizonLockProcessor, sink: nil,
+                                                   transformObserver: horizonLockTransformObserver)
+                configureAudioWaveformDelegate()
+            }
             if movieOutput.isRecording {
                 movieOutput.stopRecording()
             } else {
@@ -2570,42 +2722,79 @@ actor CameraCaptureService {
         lifecycle = .recording
     }
 
+    private func drainCaptureCallbackQueue(_ queue: DispatchQueue) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                continuation.resume()
+            }
+        }
+    }
+
     func stopRecording(deferPostProcessing: Bool = false) async throws -> CaptureResult {
-        if let recorder = horizonLockRecorder, let settings = recordingSettings {
+        let stopGeneration = recordingLifecycleGeneration
+        if let recorder = horizonLockRecorder, let settings = recordingSettings,
+           settings.mode != .cinematic {
             let snapshot = recordingMetadataSnapshot
+            let processor = horizonLockProcessor
+            let recorderGeneration = stopGeneration
             lifecycle = .processing
+            let videoCallbackQueue = videoFrameQueue ?? frameQueue
             videoDataMultiplexer.setHorizonLock(
                 processor: nil,
                 sink: nil,
                 transformObserver: nil
             )
-            horizonLockProcessor?.stop()
             for delegate in enhancedAudioDelegates {
                 delegate.setHorizonLockSink(nil)
                 delegate.setRecorder(nil)
             }
+            horizonLockAudioDelegate?.setSink(nil)
+            // A callback can hold a snapshot of the old processor/sink even
+            // after the multiplexer has been detached. Drain both serial
+            // AVFoundation callback queues before stopping the processor or
+            // finishing its writer, so every already-dispatched sample reaches
+            // the recorder.
+            await drainCaptureCallbackQueue(videoCallbackQueue)
+            await drainCaptureCallbackQueue(audioWaveformQueue)
+            guard recordingLifecycleGeneration == recorderGeneration,
+                  horizonLockRecorder === recorder,
+                  horizonLockProcessor === processor else {
+                throw CaptureError.cancelled
+            }
+            processor?.stop()
             horizonLockAudioDelegate = nil
             horizonLockRecorder = nil
             recordingSettings = nil
             recordingURL = nil
             recordingMetadataSnapshot = nil
             defer {
-                restoreIdlePreviewConfiguration(for: settings)
-                if currentSettings.mode == .video,
-                   currentSettings.horizonLockMode.isEnabled,
-                   isConfigured {
-                    try? configureHorizonLockProcessor(for: currentSettings)
-                    updateVideoDataDelegate()
+                if recordingLifecycleGeneration == recorderGeneration {
+                    restoreIdlePreviewConfiguration(for: settings)
+                    if currentSettings.mode == .video,
+                       currentSettings.horizonLockMode.isEnabled,
+                       isConfigured {
+                        try? configureHorizonLockProcessor(for: currentSettings)
+                        updateVideoDataDelegate()
+                    }
+                    configureAudioWaveformDelegate()
                 }
-                configureAudioWaveformDelegate()
             }
             do {
                 let rawURL = try await recorder.finish()
-                let url = try await Self.applyVideoAspectCropIfNeeded(at: rawURL, aspect: settings.aspectRatio, forceLandscape: settings.mode == .video && settings.videoCaptureFraming == .landscape)
+                guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
+                let url = recorder.didApplyFinalAspectCrop
+                    ? rawURL
+                    : try await Self.applyVideoAspectCropIfNeeded(
+                        at: rawURL,
+                        aspect: settings.aspectRatio,
+                        forceLandscape: settings.mode == .video && settings.videoCaptureFraming == .landscape
+                    )
+                guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 var metadata = try await Self.validateRecordingTrackReadback(
                     at: url,
                     expectsAudio: settings.includeAudio
                 )
+                guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 metadata["horizonLockMode"] = settings.horizonLockMode.rawValue
                 metadata["horizonLockPerFrame"] = "true"
                 var result = CaptureResult(
@@ -2620,11 +2809,12 @@ actor CameraCaptureService {
                         url,
                         metadataSnapshot: snapshot
                     )
+                    guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 }
                 lifecycle = .ready
                 return result
             } catch {
-                lifecycle = .failed
+                if recordingLifecycleGeneration == recorderGeneration { lifecycle = .failed }
                 throw error
             }
         }
@@ -2724,7 +2914,18 @@ actor CameraCaptureService {
         let metadataSnapshot = recordingMetadataSnapshot
         let pendingURL = recordingURL
         let stoppedSettings = recordingSettings ?? currentSettings
-        defer { recordingMetadataSnapshot = nil }
+        if stoppedSettings.mode == .cinematic, horizonLockRecorder != nil {
+            // Native finalization and metadata validation can take seconds.
+            // Stop collecting the derivative at the user's stop boundary.
+            videoDataMultiplexer.setHorizonLock(processor: horizonLockProcessor, sink: nil,
+                                               transformObserver: horizonLockTransformObserver)
+            horizonLockAudioDelegate?.setSink(nil)
+        }
+        defer {
+            if recordingLifecycleGeneration == stopGeneration {
+                recordingMetadataSnapshot = nil
+            }
+        }
         lifecycle = .processing
         var result: CaptureResult
         do {
@@ -2738,15 +2939,28 @@ actor CameraCaptureService {
                         return
                     }
                     guard !Task.isCancelled else { return }
-                    await self?.movieRecordingStopTimedOut()
+                    await self?.movieRecordingStopTimedOut(generation: stopGeneration)
                 }
                 movieOutput.stopRecording()
             }
         } catch {
+            guard recordingLifecycleGeneration == stopGeneration else {
+                throw CaptureError.cancelled
+            }
+            if stoppedSettings.mode == .cinematic {
+                horizonLockRecorder?.cancel()
+                horizonLockRecorder = nil
+                videoDataMultiplexer.setHorizonLock(processor: horizonLockProcessor, sink: nil,
+                                                   transformObserver: horizonLockTransformObserver)
+                configureAudioWaveformDelegate()
+            }
             if let pendingURL { Self.removeFailedRecording(at: pendingURL, stage: "writer") }
             restoreIdlePreviewConfiguration(for: stoppedSettings)
             lifecycle = .failed
             throw error
+        }
+        guard recordingLifecycleGeneration == stopGeneration else {
+            throw CaptureError.cancelled
         }
         restoreIdlePreviewConfiguration(for: stoppedSettings)
         if let url = result.fileURL {
@@ -2755,6 +2969,9 @@ actor CameraCaptureService {
                     at: url,
                     expectsAudio: expectsAudio
                 )
+                guard recordingLifecycleGeneration == stopGeneration else {
+                    throw CaptureError.cancelled
+                }
                 var metadata = result.metadata
                 metadata.merge(readbackMetadata) { _, new in new }
                 result = CaptureResult(
@@ -2769,13 +2986,24 @@ actor CameraCaptureService {
                     savedToPhotos: result.savedToPhotos
                 )
             } catch {
+                guard recordingLifecycleGeneration == stopGeneration else {
+                    throw CaptureError.cancelled
+                }
+                if stoppedSettings.mode == .cinematic {
+                    horizonLockRecorder?.cancel()
+                    horizonLockRecorder = nil
+                    videoDataMultiplexer.setHorizonLock(processor: horizonLockProcessor, sink: nil,
+                                                       transformObserver: horizonLockTransformObserver)
+                    configureAudioWaveformDelegate()
+                    restoreIdlePreviewConfiguration(for: stoppedSettings)
+                }
                 Self.removeFailedRecording(at: url, stage: "readback")
                 lifecycle = .failed
                 throw error
             }
         }
         do {
-            if let url = result.fileURL {
+            if let url = result.fileURL, result.mode != .cinematic {
                 let cropped = try await Self.applyVideoAspectCropIfNeeded(
                     at: url,
                     aspect: stoppedSettings.aspectRatio,
@@ -2800,17 +3028,88 @@ actor CameraCaptureService {
             }
             if result.mode == .cinematic {
                 result = await cinematicValidatedResult(result)
+                guard recordingLifecycleGeneration == stopGeneration else {
+                    throw CaptureError.cancelled
+                }
+                if let recorder = horizonLockRecorder {
+                    let videoCallbackQueue = videoFrameQueue ?? frameQueue
+                    horizonLockRecorder = nil
+                    videoDataMultiplexer.setHorizonLock(processor: horizonLockProcessor, sink: nil,
+                                                       transformObserver: horizonLockTransformObserver)
+                    horizonLockAudioDelegate?.setSink(nil)
+                    configureAudioWaveformDelegate()
+                    // Keep the processor running for the cinematic preview,
+                    // but wait for callbacks that already captured the old
+                    // recording sink before finishing its writer.
+                    await drainCaptureCallbackQueue(videoCallbackQueue)
+                    await drainCaptureCallbackQueue(audioWaveformQueue)
+                    guard recordingLifecycleGeneration == stopGeneration else {
+                        throw CaptureError.cancelled
+                    }
+                    var fields = result.metadata
+                    var derivative: URL?
+                    do {
+                        let rendered = try await recorder.finish()
+                        guard recordingLifecycleGeneration == stopGeneration else {
+                            throw CaptureError.cancelled
+                        }
+                        _ = try await Self.validateRecordingTrackReadback(at: rendered, expectsAudio: expectsAudio)
+                        guard recordingLifecycleGeneration == stopGeneration else {
+                            throw CaptureError.cancelled
+                        }
+                        if let directRecorder = recorder as? HorizonLockRecorder,
+                           directRecorder.didApplyFinalAspectCrop {
+                            derivative = rendered
+                        } else {
+                            derivative = try await Self.applyVideoAspectCropIfNeeded(at: rendered,
+                                aspect: stoppedSettings.aspectRatio,
+                                forceLandscape: stoppedSettings.videoCaptureFraming == .landscape)
+                        }
+                        guard recordingLifecycleGeneration == stopGeneration else {
+                            throw CaptureError.cancelled
+                        }
+                        fields["cinematicHorizonDerivative"] = "completed"
+                    } catch {
+                        guard recordingLifecycleGeneration == stopGeneration else {
+                            throw CaptureError.cancelled
+                        }
+                        fields["cinematicHorizonDerivative"] = "failed"
+                        fields["cinematicHorizonError"] = error.localizedDescription
+                        var failureFields = ["recorder_error": String(describing: error)]
+                        if let directRecorder = recorder as? HorizonLockRecorder {
+                            let readback = directRecorder.readback
+                            failureFields["received_video_frames"] = String(readback.receivedVideoFrames)
+                            failureFields["written_video_frames"] = String(readback.writtenVideoFrames)
+                            failureFields["received_audio_samples"] = String(readback.receivedAudioSamples)
+                            failureFields["written_audio_samples"] = String(readback.writtenAudioSamples)
+                        }
+                        CameraDiagnostics.shared.record(error: error,
+                            event: "cinematic_horizon_derivative_failed", fields: failureFields)
+                    }
+                    if recordingLifecycleGeneration == stopGeneration {
+                        restoreIdlePreviewConfiguration(for: stoppedSettings)
+                    }
+                    result = CaptureResult(kind: result.kind, fileURL: result.fileURL,
+                        pairedVideoURL: derivative, mode: result.mode, capturedAt: result.capturedAt,
+                        metadata: fields, savedToPhotos: result.savedToPhotos)
+                }
             }
             if shouldSave, let url = result.fileURL {
-                result.savedToPhotos = try await saveVideoToLibrary(
-                    url,
-                    metadataSnapshot: metadataSnapshot
-                )
+                let originalSaved = try await saveVideoToLibrary(url, metadataSnapshot: metadataSnapshot)
+                guard recordingLifecycleGeneration == stopGeneration else { throw CaptureError.cancelled }
+                if result.mode == .cinematic, let derivative = result.pairedVideoURL {
+                    let derivativeSaved = try await saveVideoToLibrary(derivative, metadataSnapshot: metadataSnapshot)
+                    guard recordingLifecycleGeneration == stopGeneration else { throw CaptureError.cancelled }
+                    result.savedToPhotos = originalSaved && derivativeSaved
+                } else {
+                    result.savedToPhotos = originalSaved
+                }
             }
+            guard recordingLifecycleGeneration == stopGeneration else { throw CaptureError.cancelled }
             lifecycle = .ready
             return result
         } catch {
-            lifecycle = .failed
+            if recordingLifecycleGeneration == stopGeneration { lifecycle = .failed }
             throw error
         }
     }
@@ -2855,12 +3154,13 @@ actor CameraCaptureService {
         // reciprocal so 4:3 stays 3:4 tall, 1:1 stays square.
         let targetRatio = isPortrait && !forceLandscape ? 1.0 / targetLandscapeRatio : targetLandscapeRatio
 
-        let sourceRatio = displayW / displayH
-        // Already at (or wider-than-needed matching) the target — skip re-encode.
-        if abs(sourceRatio - targetRatio) < 0.01 { return url }
-
-        let renderSize = VideoFramingGeometry.croppedSize(
+        let cropRect = VideoFramingGeometry.cropRect(
             source: CGSize(width: displayW, height: displayH), ratio: targetRatio)
+        let renderSize = cropRect.size
+        guard renderSize.width > 0, renderSize.height > 0 else { return try originalOrFailure() }
+        // Use the same integer-pixel decision as the on-screen readout. A loose
+        // aspect tolerance can otherwise retain pixels outside the shown box.
+        if renderSize == CGSize(width: displayW, height: displayH) { return url }
 
         let composition = AVMutableVideoComposition()
         composition.renderSize = renderSize
@@ -2875,8 +3175,8 @@ actor CameraCaptureService {
         // A pure 90/180-degree track rotation puts pixels at negative origins.
         // Normalize the transformed bounds before centering the crop; otherwise
         // export can succeed while sampling entirely outside the image.
-        let tx = -displayedBounds.minX - (displayW - renderSize.width) / 2
-        let ty = -displayedBounds.minY - (displayH - renderSize.height) / 2
+        let tx = -displayedBounds.minX - cropRect.minX
+        let ty = -displayedBounds.minY - cropRect.minY
         let transform = preferredTransform.concatenating(
             CGAffineTransform(translationX: tx, y: ty)
         )
@@ -3172,6 +3472,7 @@ actor CameraCaptureService {
     func pauseRecording() throws {
         if let horizonLockRecorder {
             horizonLockRecorder.setPaused(true)
+            if recordingSettings?.mode == .cinematic, movieOutput.isRecording { movieOutput.pauseRecording() }
             lifecycle = .paused
             return
         }
@@ -3192,6 +3493,7 @@ actor CameraCaptureService {
     func resumeRecording() throws {
         if let horizonLockRecorder {
             horizonLockRecorder.setPaused(false)
+            if recordingSettings?.mode == .cinematic, movieOutput.isRecordingPaused { movieOutput.resumeRecording() }
             lifecycle = .recording
             return
         }
@@ -3337,6 +3639,16 @@ actor CameraCaptureService {
             }
             device.unlockForConfiguration()
         }
+    }
+
+    func photoTelephotoNearFocusLimit() -> Int? {
+        guard currentSettings.mode == .photo,
+              currentSettings.focusControlMode == .automatic,
+              let device = currentVideoInput?.device,
+              device.deviceType == .builtInTelephotoCamera,
+              !device.isAdjustingFocus,
+              device.minimumFocusDistance >= 0, device.lensPosition <= 0.05 else { return nil }
+        return device.minimumFocusDistance
     }
 
     func expose(at point: CGPoint) throws {
@@ -3566,7 +3878,7 @@ actor CameraCaptureService {
         // horizon stopped holding. While Horizon Lock is active in video mode,
         // hold the cardinal rotation fixed and do not disturb the processor's
         // orientation; the roll correction already covers every device angle.
-        if currentSettings.mode == .video,
+        if (currentSettings.mode == .video || currentSettings.mode == .cinematic),
            currentSettings.horizonLockMode.isEnabled,
            horizonLockProcessor != nil {
             self.physicalOrientation = physicalOrientation
@@ -3798,7 +4110,7 @@ actor CameraCaptureService {
             throw CaptureError.unsupported(horizonSupport.reason ?? "Horizon Lock")
         }
         try configureHorizonAudioSession(for: settings)
-        if settings.mode == .video, settings.horizonLockMode.isEnabled,
+        if (settings.mode == .video || settings.mode == .cinematic), settings.horizonLockMode.isEnabled,
            let locked = settings.horizonLockCaptureOrientation {
             videoRotationAngle = CGFloat(locked.videoRotationAngle)
             usesHorizonLevelRotation = false
@@ -3908,7 +4220,9 @@ actor CameraCaptureService {
         // mode makes -[AVCaptureSession _validateAudioConfiguration:] throw on
         // video entry (input is forced to .none there).
         audioDataOutput.spatialAudioChannelLayoutTag = currentAudioInput?.multichannelAudioMode == .firstOrderAmbisonics
-            ? kAudioChannelLayoutTag_HOA_ACN_SN3D | 4
+            ? (settings.mode == .cinematic
+                ? kAudioChannelLayoutTag_Stereo
+                : kAudioChannelLayoutTag_HOA_ACN_SN3D | 4)
             : kAudioChannelLayoutTag_Unknown
         try configureOutput(
             audioDataOutput,
@@ -4102,8 +4416,8 @@ actor CameraCaptureService {
                 for: device,
                 previewSized: hasVideoDataConsumer && videoFrameSink != nil && timeLapseRecorder == nil
                     && !(currentSettings.mode == .video && currentSettings.enhancedMicrophoneEnabled)
-                    && !(currentSettings.mode == .video && currentSettings.horizonLockMode.isEnabled),
-                horizonLocked: currentSettings.mode == .video
+                    && !((currentSettings.mode == .video || currentSettings.mode == .cinematic) && currentSettings.horizonLockMode.isEnabled),
+                horizonLocked: (currentSettings.mode == .video || currentSettings.mode == .cinematic)
                     && currentSettings.horizonLockMode.isEnabled
             )
         }
@@ -4124,7 +4438,7 @@ actor CameraCaptureService {
     private func requiresVideoDataOutput(for settings: ShotGuideCaptureSettings) -> Bool {
         videoFrameSink != nil || timeLapseRecorder != nil
             || (settings.mode == .video && settings.enhancedMicrophoneEnabled)
-            || (settings.mode == .video && settings.horizonLockMode.isEnabled)
+            || ((settings.mode == .video || settings.mode == .cinematic) && settings.horizonLockMode.isEnabled)
             || (settings.mode.isPhotoMode && settings.horizonLockMode.isEnabled)
     }
 
@@ -5555,7 +5869,8 @@ actor CameraCaptureService {
             for: settings.mode,
             horizonLockEnabled: settings.horizonLockMode.isEnabled,
             shakeStrength: settings.shakeStabilizationStrength,
-            fallback: settings.stabilization
+            fallback: settings.stabilization,
+            choice: settings.effectiveVideoStabilizationChoice
         )
         if let readback = VideoMovieOutputRuntime.configure(
             to: movieOutput,
@@ -5573,10 +5888,10 @@ actor CameraCaptureService {
             }
         ),
            settings.mode == .video,
-           !settings.horizonLockMode.isEnabled,
-           settings.shakeStabilizationStrength.isEnabled {
+           !settings.horizonLockMode.isEnabled {
             CameraDiagnostics.shared.record("shake_stabilization_applied", fields: [
                 "strength": settings.shakeStabilizationStrength.rawValue,
+                "choice": settings.effectiveVideoStabilizationChoice.rawValue,
                 "supported": "true",
                 "preferred_mode": String(readback.preferredModeRawValue),
                 "active_mode": String(readback.activeModeRawValue),
@@ -5611,6 +5926,8 @@ actor CameraCaptureService {
             fields["device_format"] = "\(size.width)x\(size.height)"
             fields["device_fps"] = String(1 / device.activeVideoMinFrameDuration.seconds)
             fields["device_lens"] = device.deviceType.rawValue
+            fields["device_format_fov_degrees"] = String(device.activeFormat.videoFieldOfView)
+            fields["device_format_fov_source"] = "AVCaptureDevice.activeFormat.videoFieldOfView"
             fields["iso"] = String(device.iso)
             fields["exposure_seconds"] = String(device.exposureDuration.seconds)
         }
@@ -5668,7 +5985,8 @@ actor CameraCaptureService {
                     for: currentSettings.mode,
                     horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
                     shakeStrength: currentSettings.shakeStabilizationStrength,
-                    configured: stabilization
+                    configured: stabilization,
+                    choice: currentSettings.effectiveVideoStabilizationChoice
                 )
                 : nil
             let readback = VideoCaptureConnectionRuntime.apply(
@@ -5681,10 +5999,10 @@ actor CameraCaptureService {
             )
             guard isVideoDataOutput, let readback else { continue }
             if currentSettings.mode == .video,
-               !currentSettings.horizonLockMode.isEnabled,
-               currentSettings.shakeStabilizationStrength.isEnabled {
+               !currentSettings.horizonLockMode.isEnabled {
                 CameraDiagnostics.shared.record("shake_stabilization_applied", fields: [
                     "strength": currentSettings.shakeStabilizationStrength.rawValue,
+                    "choice": currentSettings.effectiveVideoStabilizationChoice.rawValue,
                     "supported": "true",
                     "preferred_mode": String(readback.preferredModeRawValue),
                     "active_mode": String(readback.activeModeRawValue),
@@ -5721,12 +6039,12 @@ actor CameraCaptureService {
     ) -> CameraOrientationResolution {
         let override = currentSettings.mode == .video && currentSettings.videoCaptureFraming == .landscape
             ? nil : sensorRotationOverrides[sensorRole]
-        let lockedCaptureAngle = currentSettings.mode == .video && currentSettings.horizonLockMode.isEnabled
+        let lockedCaptureAngle = (currentSettings.mode == .video || currentSettings.mode == .cinematic) && currentSettings.horizonLockMode.isEnabled
             ? currentSettings.horizonLockCaptureOrientation?.videoRotationAngle : nil
         // Preview uses a fixed sensor-to-portrait transform. Capture orientation
         // remains independent so movie metadata can still follow the handset.
         let normalVideoPreviewAngle: Double? = portraitLockedPreviewCanvas
-            && currentSettings.mode == .video
+            && (currentSettings.mode == .video || currentSettings.mode == .cinematic)
             ? Self.portraitCanvasVideoPreviewAngle
             : nil
         // PHROT27001: capture follows the controller's cardinal direction;
@@ -5758,8 +6076,8 @@ actor CameraCaptureService {
     nonisolated static func requiresStoppedHorizonTransition(
         previous: ShotGuideCaptureSettings?, next: ShotGuideCaptureSettings
     ) -> Bool {
-        (previous?.mode == .video && previous?.horizonLockMode.isEnabled == true)
-            || (next.mode == .video && next.horizonLockMode.isEnabled)
+        ((previous?.mode == .video || previous?.mode == .cinematic) && previous?.horizonLockMode.isEnabled == true)
+            || ((next.mode == .video || next.mode == .cinematic) && next.horizonLockMode.isEnabled)
     }
 
     private var sensorRole: MultiCameraRole {
@@ -5791,7 +6109,7 @@ actor CameraCaptureService {
     ) throws {
         // Horizon Lock roll uses the per-frame renderer. Shake stabilization is
         // delegated to AVFoundation on the capture connections, outside this path.
-        let rollOn = settings.mode == .video && settings.horizonLockMode.isEnabled
+        let rollOn = (settings.mode == .video || settings.mode == .cinematic) && settings.horizonLockMode.isEnabled
         // Shake stabilization is now handled by iOS HARDWARE video
         // stabilization on the capture connection (see configureVideoConnections),
         // NOT the custom crop/shift pipeline. So the custom processor runs for
@@ -5869,7 +6187,7 @@ actor CameraCaptureService {
         from processor: HorizonLockFrameProcessor
     ) {
         guard horizonLockProcessor === processor,
-              currentSettings.mode == .video,
+              (currentSettings.mode == .video || currentSettings.mode == .cinematic),
               currentSettings.horizonLockMode.isEnabled else { return }
         let message = "Horizon Lock motion updates stopped during capture."
         CameraDiagnostics.shared.record("horizon_lock_runtime_failed", fields: [
@@ -5880,7 +6198,7 @@ actor CameraCaptureService {
     }
 
     private func prepareHorizonLockVideoDataOutput() throws {
-        guard currentSettings.mode == .video,
+        guard (currentSettings.mode == .video || currentSettings.mode == .cinematic),
               currentSettings.horizonLockMode.isEnabled,
               let device = currentVideoInput?.device else {
             throw CaptureError.notConfigured
@@ -6135,10 +6453,13 @@ actor CameraCaptureService {
         if currentSettings.mode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
             input.multichannelAudioMode = .firstOrderAmbisonics
         }
-        // Match the output layout to the input mode (see reconfigure above):
-        // non-FOA inputs accept only kAudioChannelLayoutTag_Unknown.
+        // A Cinematic derivative encodes stereo AAC. Ask this data output for
+        // the system's stereo render of FOA; retain FOA input/native movie
+        // capture and its spatial tracks. Non-FOA input requires Unknown.
         audioDataOutput.spatialAudioChannelLayoutTag = input.multichannelAudioMode == .firstOrderAmbisonics
-            ? kAudioChannelLayoutTag_HOA_ACN_SN3D | 4
+            ? (currentSettings.mode == .cinematic
+                ? kAudioChannelLayoutTag_Stereo
+                : kAudioChannelLayoutTag_HOA_ACN_SN3D | 4)
             : kAudioChannelLayoutTag_Unknown
         session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = true
         if !enhanced, !session.outputs.contains(where: { $0 === audioDataOutput }),
@@ -6379,7 +6700,7 @@ actor CameraCaptureService {
             audioWaveformMeter?.reset()
             audioWaveformRouteID = route.id
         }
-        if currentSettings.mode == .video,
+        if (currentSettings.mode == .video || currentSettings.mode == .cinematic),
            currentSettings.horizonLockMode.isEnabled,
            let horizonLockRecorder {
             let delegate = HorizonLockAudioSampleBufferDelegate(
@@ -6470,6 +6791,21 @@ actor CameraCaptureService {
         isDeferredProxy: Bool,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> Bool {
+        let result = try await savePhotoToLibraryWithIdentifier(
+            data,
+            pairedVideoURL: pairedVideoURL,
+            isDeferredProxy: isDeferredProxy,
+            metadataSnapshot: metadataSnapshot
+        )
+        return result.saved
+    }
+
+    private func savePhotoToLibraryWithIdentifier(
+        _ data: Data,
+        pairedVideoURL: URL?,
+        isDeferredProxy: Bool,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws -> (saved: Bool, identifier: String?) {
         let pending = try stagePendingPhoto(
             data: data,
             pairedVideoURL: pairedVideoURL,
@@ -6480,10 +6816,11 @@ actor CameraCaptureService {
         try Task.checkCancellation()
         guard status == .authorized || status == .limited else {
             recordPendingPhotoLibraryMedia(pending, reason: "authorization_\(status.rawValue)")
-            return false
+            return (false, nil)
         }
+        let identifier: String
         do {
-            _ = try await savePendingPhotoLibraryMedia(
+            identifier = try await savePendingPhotoLibraryMedia(
                 pending.job,
                 directory: pending.directory
             )
@@ -6492,7 +6829,7 @@ actor CameraCaptureService {
             recordPendingPhotoLibraryMedia(pending, reason: "save_failed")
             throw error
         }
-        return true
+        return (true, identifier)
     }
 
     private func saveVideoToLibrary(
@@ -6787,12 +7124,13 @@ actor CameraCaptureService {
         ])
     }
 
-    private func finishRecording(url: URL?, error: Error?) {
+    private func finishRecording(url: URL?, error: Error?, generation: UInt64) {
+        guard recordingLifecycleGeneration == generation else { return }
         if movieStartContinuation != nil {
             let startError = error.map {
                 CaptureError.captureFailed($0.localizedDescription)
             } ?? CaptureError.captureFailed("녹화가 시작되기 전에 종료되었습니다.")
-            completeMovieStart(.failure(startError))
+            completeMovieStart(.failure(startError), generation: generation)
         }
         guard movieContinuation != nil else {
             if let recordingURL {
@@ -6832,7 +7170,8 @@ actor CameraCaptureService {
         completeMovieRecording(result)
     }
 
-    private func movieRecordingStopTimedOut() {
+    private func movieRecordingStopTimedOut(generation: UInt64) {
+        guard recordingLifecycleGeneration == generation else { return }
         guard movieContinuation != nil else { return }
         CameraDiagnostics.shared.record("recording_stop_timed_out", fields: [
             "timeout_seconds": "30",
@@ -6843,23 +7182,27 @@ actor CameraCaptureService {
         )
     }
 
-    private func movieRecordingStartTimedOut() {
+    private func movieRecordingStartTimedOut(generation: UInt64) {
+        guard recordingLifecycleGeneration == generation else { return }
         guard movieStartContinuation != nil else { return }
         CameraDiagnostics.shared.record("recording_start_timed_out", fields: [
             "timeout_seconds": "10"
         ])
         completeMovieStart(
-            .failure(CaptureError.captureFailed("동영상 녹화 시작 시간이 초과되었습니다."))
+            .failure(CaptureError.captureFailed("동영상 녹화 시작 시간이 초과되었습니다.")),
+            generation: generation
         )
     }
 
-    private func cancelMovieStart() {
+    private func cancelMovieStart(generation: UInt64) {
+        guard recordingLifecycleGeneration == generation else { return }
         guard movieStartContinuation != nil else { return }
         CameraDiagnostics.shared.record("recording_start_cancelled")
-        completeMovieStart(.failure(CaptureError.cancelled))
+        completeMovieStart(.failure(CaptureError.cancelled), generation: generation)
     }
 
-    private func completeMovieStart(_ result: Result<Void, Error>) {
+    private func completeMovieStart(_ result: Result<Void, Error>, generation: UInt64? = nil) {
+        if let generation, recordingLifecycleGeneration != generation { return }
         guard let continuation = movieStartContinuation else { return }
         movieStartContinuation = nil
         movieStartTimeoutTask?.cancel()
@@ -7032,6 +7375,19 @@ actor CameraCaptureService {
             }
         }
 
+        if settings.mode == .photo, position == .back,
+           settings.lensID == nil || devices.first(where: { $0.uniqueID == settings.lensID })?.isVirtualDevice == true {
+            let physical = devices.filter {
+                !$0.isVirtualDevice && [.builtInWideAngleCamera, .builtInUltraWideCamera,
+                                       .builtInTelephotoCamera].contains($0.deviceType)
+            }.sorted { $0.displayVideoZoomFactorMultiplier < $1.displayVideoZoomFactorMultiplier }
+            if let selected = physical.last(where: {
+                Double($0.minAvailableVideoZoomFactor * $0.displayVideoZoomFactorMultiplier)
+                    <= settings.zoomFactor + 0.01
+            }) ?? physical.first {
+                return ResolvedCameraDevice(device: selected)
+            }
+        }
         if let lensID = settings.lensID,
            let lens = devices.first(where: { $0.uniqueID == lensID }) {
             return ResolvedCameraDevice(device: lens)

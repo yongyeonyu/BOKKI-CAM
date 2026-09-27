@@ -10,8 +10,18 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         let current = URL(fileURLWithPath: "/new-container/Library/Application Support/ShotGuide/DualCaptures/take")
         let source = old.appendingPathComponent("source.mov")
         let output = old.appendingPathComponent("DeferredOutputs/video.0.denoise.mov")
+        let vertical = old.appendingPathComponent("DeferredOutputs/dual.vertical.mov")
+        let horizontal = old.appendingPathComponent("DeferredOutputs/dual.horizontal.mov")
+        var independentConfiguration = DualAspectPreviewConfiguration()
+        independentConfiguration.lensConfiguration.sourcePolicy = .independentSensors
         let job = DeferredCaptureJob(directory: old, originalVideoURLs: [source], denoise: true,
-            completedOutputs: ["video.0.denoise": output], photoIdentifiers: [source.path: "already-in-photos"])
+            independentDualAspectConfiguration: independentConfiguration,
+            independentDualAspectSourcesAreNative: true,
+            completedOutputs: [
+                "video.0.denoise": output,
+                "dual.independent.vertical.final": vertical,
+                "dual.independent.horizontal.final": horizontal
+            ], photoIdentifiers: [source.path: "already-in-photos"])
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(job)
@@ -24,6 +34,11 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         XCTAssertEqual(result.originalVideoURLs, [current.appendingPathComponent("source.mov")])
         XCTAssertEqual(result.photoIdentifiers[current.appendingPathComponent("source.mov").path], "already-in-photos")
         XCTAssertEqual(result.completedOutputs["video.0.denoise"], current.appendingPathComponent("DeferredOutputs/video.0.denoise.mov"))
+        XCTAssertEqual(result.completedOutputs["dual.independent.vertical.final"], current.appendingPathComponent("DeferredOutputs/dual.vertical.mov"))
+        XCTAssertTrue(result.independentDualAspectSourcesAreNative)
+        XCTAssertTrue(result.independentDualAspectPriorityOutputsAreComplete)
+        XCTAssertFalse(result.idleCompositionRequired,
+                       "Relocation must retain priority crop completion and must not repeat the crop in the idle stage.")
         XCTAssertEqual(try DeferredCaptureProcessing.rebasedJournalData(relocated,
             storedDirectory: current, actualDirectory: current), relocated)
     }
@@ -41,6 +56,153 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         XCTAssertEqual(object["unrelated"], "/old-other/path")
         XCTAssertEqual(try DeferredCaptureProcessing.rebasedJournalData(data, storedDirectory: old,
             actualDirectory: current.deletingLastPathComponent().appendingPathComponent("different-take")), data)
+    }
+
+    func testCorrectedVideoInputsRoundTripAndRemainSeparateFromOriginals() throws {
+        let directory = URL(fileURLWithPath: "/captures/take-corrected", isDirectory: true)
+        let originals = ["back.mov", "front.mov"].map { directory.appendingPathComponent($0) }
+        let corrected = ["back-horizon.mov", "front-horizon.mov"].map {
+            directory.appendingPathComponent($0)
+        }
+        let job = DeferredCaptureJob(
+            directory: directory,
+            originalVideoURLs: originals,
+            correctedVideoURLs: corrected,
+            storagePolicy: .processedOnly
+        )
+        let data = try JSONEncoder().encode(job)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual((object["correctedVideoURLs"] as? [String])?.count, 2)
+
+        let decoded = try JSONDecoder().decode(DeferredCaptureJob.self, from: data)
+        XCTAssertEqual(decoded.originalVideoURLs, originals)
+        XCTAssertEqual(decoded.correctedVideoURLs, corrected)
+        XCTAssertEqual(decoded.processingVideoURLs, corrected, "Derivatives consume the corrected [back, front] inputs.")
+        XCTAssertEqual(decoded.storagePolicy, .processedOnly)
+    }
+
+    func testLegacyIndependentDualAspectJournalKeepsItsIdleCropRecoveryPath() throws {
+        let directory = URL(fileURLWithPath: "/captures/take-legacy-dual-aspect", isDirectory: true)
+        let originals = ["back.mov", "front.mov"].map { directory.appendingPathComponent($0) }
+        let oldVertical = directory.appendingPathComponent("DeferredOutputs/video-0-final.mov")
+        let oldHorizontal = directory.appendingPathComponent("DeferredOutputs/video-1-final.mov")
+        var configuration = DualAspectPreviewConfiguration()
+        configuration.lensConfiguration.sourcePolicy = .independentSensors
+        let job = DeferredCaptureJob(
+            directory: directory,
+            originalVideoURLs: originals,
+            independentDualAspectConfiguration: configuration,
+            completedOutputs: [
+                "video.0.final": oldHorizontal,
+                "video.1.final": oldVertical
+            ],
+            priorityCompleted: true,
+            idleCompleted: false
+        )
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(job)) as? [String: Any])
+        object.removeValue(forKey: "independentDualAspectSourcesAreNative")
+        let legacyData = try JSONSerialization.data(withJSONObject: object)
+        let restored = try JSONDecoder().decode(DeferredCaptureJob.self, from: legacyData)
+
+        XCTAssertFalse(restored.independentDualAspectSourcesAreNative)
+        XCTAssertFalse(restored.independentDualAspectPriorityOutputsAreComplete)
+        XCTAssertTrue(restored.idleCompositionRequired,
+                      "Old jobs must keep their pre-existing idle crop recovery until retired.")
+        XCTAssertEqual(restored.completedOutputs["video.0.final"], oldHorizontal)
+        XCTAssertEqual(restored.originalVideoURLs, originals)
+    }
+
+    func testNativeIndependentDualAspectPriorityOutputsSkipASecondCropInIdle() throws {
+        let directory = URL(fileURLWithPath: "/captures/take-native-dual-aspect", isDirectory: true)
+        let originals = ["back.mov", "front.mov"].map { directory.appendingPathComponent($0) }
+        var configuration = DualAspectPreviewConfiguration()
+        configuration.lensConfiguration.sourcePolicy = .independentSensors
+        let job = DeferredCaptureJob(
+            directory: directory,
+            originalVideoURLs: originals,
+            storagePolicy: .originalAndProcessed,
+            independentDualAspectConfiguration: configuration,
+            independentDualAspectSourcesAreNative: true,
+            completedOutputs: [
+                "dual.independent.vertical.final": directory.appendingPathComponent("vertical.mov"),
+                "dual.independent.horizontal.final": directory.appendingPathComponent("horizontal.mov")
+            ],
+            photoIdentifiers: [
+                originals[0].path: "native-back",
+                originals[1].path: "native-front",
+                directory.appendingPathComponent("vertical.mov").path: "processed-vertical",
+                directory.appendingPathComponent("horizontal.mov").path: "processed-horizontal"
+            ],
+            priorityCompleted: true,
+            idleCompleted: false
+        )
+
+        XCTAssertTrue(job.independentDualAspectPriorityOutputsAreComplete)
+        XCTAssertFalse(job.idleCompositionRequired)
+        let restored = try JSONDecoder().decode(DeferredCaptureJob.self, from: JSONEncoder().encode(job))
+        XCTAssertTrue(restored.independentDualAspectSourcesAreNative)
+        XCTAssertEqual(restored.photoIdentifiers[originals[0].path], "native-back")
+        XCTAssertEqual(restored.photoIdentifiers[originals[1].path], "native-front")
+        XCTAssertEqual(restored.photoIdentifiers[directory.appendingPathComponent("vertical.mov").path], "processed-vertical")
+        XCTAssertEqual(restored.photoIdentifiers[directory.appendingPathComponent("horizontal.mov").path], "processed-horizontal")
+        XCTAssertFalse(restored.idleCompositionRequired)
+    }
+
+    func testPartialNativeIndependentDualAspectCheckpointNeverCountsAsCropComplete() {
+        let directory = URL(fileURLWithPath: "/captures/take-native-dual-aspect-partial", isDirectory: true)
+        let originals = ["back.mov", "front.mov"].map { directory.appendingPathComponent($0) }
+        var configuration = DualAspectPreviewConfiguration()
+        configuration.lensConfiguration.sourcePolicy = .independentSensors
+        let job = DeferredCaptureJob(
+            directory: directory,
+            originalVideoURLs: originals,
+            independentDualAspectConfiguration: configuration,
+            independentDualAspectSourcesAreNative: true,
+            completedOutputs: [
+                "dual.independent.vertical.final": directory.appendingPathComponent("vertical.mov"),
+                "video.0.final": originals[0],
+                "video.1.final": originals[1]
+            ],
+            priorityCompleted: true,
+            idleCompleted: false
+        )
+
+        XCTAssertFalse(job.independentDualAspectPriorityOutputsAreComplete)
+        XCTAssertTrue(job.idleCompositionRequired)
+        XCTAssertEqual(job.originalVideoURLs, originals,
+                       "A sensor original cannot substitute for the missing horizontal crop output.")
+    }
+
+    func testLegacyJournalWithoutCorrectionFieldsDecodesAndRelocatesCorrectionFieldsWhenPresent() throws {
+        let old = URL(fileURLWithPath: "/old/Library/Application Support/ShotGuide/DualCaptures/take")
+        let current = URL(fileURLWithPath: "/new/Library/Application Support/ShotGuide/DualCaptures/take")
+        let originals = ["back.mov", "front.mov"].map { old.appendingPathComponent($0) }
+        let corrected = ["back-horizon.mov", "front-horizon.mov"].map {
+            old.appendingPathComponent($0)
+        }
+        let job = DeferredCaptureJob(
+            directory: old,
+            originalVideoURLs: originals,
+            correctedVideoURLs: corrected,
+            correctionFailureReason: "front correction failed"
+        )
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(job)) as? [String: Any])
+        object.removeValue(forKey: "correctedVideoURLs")
+        object.removeValue(forKey: "correctionFailureReason")
+        let legacy = try JSONSerialization.data(withJSONObject: object)
+        let oldJob = try JSONDecoder().decode(DeferredCaptureJob.self, from: legacy)
+        XCTAssertNil(oldJob.correctedVideoURLs)
+        XCTAssertNil(oldJob.correctionFailureReason)
+        XCTAssertEqual(oldJob.processingVideoURLs, oldJob.originalVideoURLs)
+
+        let fullData = try JSONEncoder().encode(job)
+        let relocated = try DeferredCaptureProcessing.rebasedJournalData(
+            fullData, storedDirectory: old, actualDirectory: current
+        )
+        let relocatedJob = try JSONDecoder().decode(DeferredCaptureJob.self, from: relocated)
+        XCTAssertEqual(relocatedJob.originalVideoURLs, originals.map { current.appendingPathComponent($0.lastPathComponent) })
+        XCTAssertEqual(relocatedJob.correctedVideoURLs, corrected.map { current.appendingPathComponent($0.lastPathComponent) })
+        XCTAssertEqual(relocatedJob.correctionFailureReason, "front correction failed")
     }
 
     func testSAVE270001PendingOriginalFailurePreservesSourceAndProcessingState() async throws {
@@ -205,6 +367,8 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         object.removeValue(forKey: "timeLapse")
         object.removeValue(forKey: "priorityCompleted")
         object.removeValue(forKey: "idleCompleted")
+        object.removeValue(forKey: "correctedVideoOffsetsFromCommonStart")
+        object.removeValue(forKey: "correctedPiPCommonStartOffsetSeconds")
         let legacyData = try JSONSerialization.data(withJSONObject: object)
 
         let decoded = try JSONDecoder().decode(DeferredCaptureJob.self, from: legacyData)
@@ -214,6 +378,47 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         XCTAssertFalse(decoded.timeLapse)
         XCTAssertFalse(decoded.priorityCompleted)
         XCTAssertFalse(decoded.idleCompleted)
+        XCTAssertNil(decoded.correctedVideoOffsetsFromCommonStart)
+        XCTAssertNil(decoded.correctedPiPCommonStartOffsetSeconds)
+    }
+
+    func testCorrectedTimelineOffsetsAndPiPOriginPersistAcrossJournalRelocation() throws {
+        let oldDirectory = URL(fileURLWithPath:
+            "/old/Library/Application Support/ShotGuide/DualCaptures/take", isDirectory: true)
+        let newDirectory = URL(fileURLWithPath:
+            "/new/Library/Application Support/ShotGuide/DualCaptures/take", isDirectory: true)
+        let original = oldDirectory.appendingPathComponent("back.mov")
+        let originalFront = oldDirectory.appendingPathComponent("front.mov")
+        let corrected = oldDirectory.appendingPathComponent("corrected-back.mov")
+        let correctedFront = oldDirectory.appendingPathComponent("corrected-front.mov")
+        let job = DeferredCaptureJob(
+            directory: oldDirectory,
+            originalVideoURLs: [original, originalFront],
+            correctedVideoURLs: [corrected, correctedFront],
+            correctedVideoOffsetsFromCommonStart: [-0.2, 0.4],
+            correctedPiPCommonStartOffsetSeconds: 0.4
+        )
+
+        let decoded = try JSONDecoder().decode(
+            DeferredCaptureJob.self,
+            from: JSONEncoder().encode(job)
+        )
+        let relocatedData = try DeferredCaptureProcessing.rebasedJournalData(
+            JSONEncoder().encode(decoded),
+            storedDirectory: oldDirectory,
+            actualDirectory: newDirectory
+        )
+        let relocated = try JSONDecoder().decode(DeferredCaptureJob.self, from: relocatedData)
+
+        XCTAssertEqual(relocated.correctedVideoOffsetsFromCommonStart, [-0.2, 0.4])
+        XCTAssertEqual(relocated.correctedPiPCommonStartOffsetSeconds, 0.4)
+        XCTAssertEqual(
+            relocated.correctedVideoURLs,
+            [
+                newDirectory.appendingPathComponent("corrected-back.mov"),
+                newDirectory.appendingPathComponent("corrected-front.mov")
+            ]
+        )
     }
 
     func testTMPEX913ARegionalLUTSnapshotRoundTripAndEffectContract() throws {

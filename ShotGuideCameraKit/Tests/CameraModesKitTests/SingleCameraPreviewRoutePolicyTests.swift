@@ -16,11 +16,11 @@ final class SingleCameraPreviewRoutePolicyTests: XCTestCase {
         XCTAssertEqual(resolve(.photo, regionalLUT: true).route, .processedFrames)
     }
 
-    func testHorizonLockOnlyAppliesToVideoAndPhotoFamilies() {
-        for mode in [CameraMode.video, .photo, .portrait, .spatialPhoto] {
+    func testHorizonLockAppliesToVideoCinematicAndPhotoFamilies() {
+        for mode in [CameraMode.video, .cinematic, .photo, .portrait, .spatialPhoto] {
             XCTAssertEqual(resolve(mode, horizonLock: true).route, .processedFrames)
         }
-        for mode in [CameraMode.cinematic, .slowMotion, .timeLapse, .spatialVideo] {
+        for mode in [CameraMode.slowMotion, .timeLapse, .spatialVideo] {
             XCTAssertEqual(resolve(mode, horizonLock: true).route, .nativePreview)
         }
     }

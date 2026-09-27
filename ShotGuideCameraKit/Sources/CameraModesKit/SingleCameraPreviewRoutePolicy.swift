@@ -50,7 +50,7 @@ public enum SingleCameraPreviewRoutePolicy {
     ) -> SingleCameraPreviewRouteDecision {
         let usesProcessedFrames = hasPreviewLUT
             || hasRegionalLUT
-            || ((mode == .video || mode.isPhotoMode) && horizonLockEnabled)
+            || ((mode == .video || mode == .cinematic || mode.isPhotoMode) && horizonLockEnabled)
             || (mode == .portrait && portraitLightingEnabled)
         return SingleCameraPreviewRouteDecision(
             route: usesProcessedFrames ? .processedFrames : .nativePreview,

@@ -111,6 +111,63 @@ final class DeferredPhotoProcessingTests: XCTestCase {
         }
     }
 
+    func testFutureManifestVersionIsVisibleReadOnlyAndCannotBeRetried() async throws {
+        let processing = DeferredPhotoProcessing()
+        let takeID = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(
+                kind: .photo,
+                data: makeTestImageData(),
+                mode: .photo
+            ),
+            lutCube: LUTCatalog.identity3D(size: 2),
+            intensity: 0,
+            codec: .jpeg,
+            backgroundOnly: false,
+            metadataSnapshot: nil,
+            saveToPhotos: false
+        )
+        defer { removeJobDirectory(takeID) }
+
+        let manifestURL = try jobDirectory(takeID).appendingPathComponent("manifest.json")
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(contentsOf: manifestURL)
+        ) as? [String: Any])
+        manifest["schemaVersion"] = 99
+        let futureData = try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
+        try futureData.write(to: manifestURL, options: .atomic)
+
+        let hasPending = await processing.hasPendingJobs()
+        XCTAssertTrue(hasPending)
+        let snapshot = await processing.queueSnapshot()
+        let queueItem = try XCTUnwrap(snapshot.first { $0.id == "photo:" + takeID })
+        XCTAssertEqual(queueItem.stage, "Unsupported Version")
+        XCTAssertFalse(queueItem.canRetry)
+        let originalsComplete = await processing.savePendingOriginals()
+        let allComplete = await processing.processPending()
+        let priorityComplete = await processing.processPendingPriority()
+        XCTAssertFalse(originalsComplete)
+        XCTAssertFalse(allComplete)
+        XCTAssertFalse(priorityComplete)
+
+        do {
+            _ = try await processing.processPriority(takeID: takeID)
+            XCTFail("A future schema must be rejected")
+        } catch let error as DeferredPhotoProcessingError {
+            guard case .unsupportedSchemaVersion(99) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+        do {
+            try await processing.retryQueueJob(takeID)
+            XCTFail("A future schema must not be retried")
+        } catch let error as DeferredPhotoProcessingError {
+            guard case .unsupportedSchemaVersion(99) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: manifestURL), futureData)
+    }
+
     @MainActor
     func testTMPEX913B3LegacyMigrationPreservesExplicitProcessedOnlyPolicy() async throws {
         let takeID = "TMPEX913B3-legacy-\(UUID().uuidString)"

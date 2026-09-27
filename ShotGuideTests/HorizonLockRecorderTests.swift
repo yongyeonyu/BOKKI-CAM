@@ -8,6 +8,72 @@ import XCTest
 @testable import ShotGuide
 
 final class HorizonLockRecorderTests: XCTestCase {
+    func testCROPBOX001WriterAspectCropIsCenterOnlyAcrossRotations() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        for forceLandscape in [false, true] {
+            for degrees in [0.0, 90.0, -90.0, 180.0] {
+                let url = directory.appendingPathComponent("writer-crop-\(forceLandscape)-\(degrees).mov")
+                let transform = CGAffineTransform(rotationAngle: degrees * .pi / 180)
+                let recorder = try HorizonLockRecorder(
+                    outputURL: url,
+                    videoSettings: [
+                        AVVideoCodecKey: AVVideoCodecType.h264,
+                        AVVideoWidthKey: 1_920,
+                        AVVideoHeightKey: 1_080
+                    ],
+                    metadata: [],
+                    includeAudio: false,
+                    trackTransform: transform,
+                    finalDisplayAspectRatio: 4.0 / 3.0,
+                    forceLandscape: forceLandscape
+                )
+                let buffer = try makeAspectCropPatternPixelBuffer(width: 384, height: 216)
+                for index in 0..<12 {
+                    recorder.appendVideo(try makeVideoSample(
+                        pixelBuffer: buffer,
+                        presentationTimeStamp: CMTime(value: Int64(index), timescale: 30)
+                    ))
+                }
+                _ = try await recorder.finish()
+                XCTAssertTrue(recorder.didApplyFinalAspectCrop)
+
+                let asset = AVURLAsset(url: url)
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                let track = try XCTUnwrap(tracks.first)
+                let frameRate = try await track.load(.nominalFrameRate)
+                XCTAssertEqual(frameRate, 30, accuracy: 1)
+                let reader = try AVAssetReader(asset: asset)
+                let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ])
+                reader.add(output)
+                XCTAssertTrue(reader.startReading())
+                var decodedFrames = 0
+                while let sample = output.copyNextSampleBuffer() {
+                    let pixel = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+                    let expected = forceLandscape && (degrees == 90.0 || degrees == -90.0)
+                        ? CGSize(width: 162, height: 216)
+                        : CGSize(width: 288, height: 216)
+                    XCTAssertEqual(CVPixelBufferGetWidth(pixel), Int(expected.width))
+                    XCTAssertEqual(CVPixelBufferGetHeight(pixel), Int(expected.height))
+                    assertGreenPixel(atX: 1, y: 1, in: pixel, file: #filePath, line: #line)
+                    assertGreenPixel(
+                        atX: CVPixelBufferGetWidth(pixel) - 2,
+                        y: CVPixelBufferGetHeight(pixel) - 2,
+                        in: pixel,
+                        file: #filePath,
+                        line: #line
+                    )
+                    decodedFrames += 1
+                }
+                XCTAssertEqual(reader.status, .completed)
+                XCTAssertEqual(decodedFrames, 12)
+            }
+        }
+    }
+
     func testHZBLACK001AspectCropKeepsRotatedRecordedPixels() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -99,6 +165,8 @@ final class HorizonLockRecorderTests: XCTestCase {
             let tracks = try await asset.loadTracks(withMediaType: .video)
             let track = try XCTUnwrap(tracks.first)
             let dimensions = try await track.load(.naturalSize)
+            XCTAssertEqual(dimensions, degrees == 90 || degrees == -90
+                ? CGSize(width: 108, height: 80) : CGSize(width: 144, height: 108))
             XCTAssertGreaterThan(dimensions.width, dimensions.height)
             XCTAssertLessThanOrEqual(dimensions.width, degrees == 90 || degrees == -90 ? 108 : 192)
             XCTAssertEqual(dimensions.width / dimensions.height, 4.0 / 3.0, accuracy: 0.025)
@@ -121,6 +189,26 @@ final class HorizonLockRecorderTests: XCTestCase {
             XCTAssertEqual(reader.status, .completed)
             XCTAssertEqual(count, 12)
         }
+    }
+
+    func testCROPBOX001NearMatchingAspectStillSavesTheDisplayedPixelDimensions() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("near-four-thirds.mov")
+        let recorder = try HorizonLockRecorder(outputURL: url,
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264], metadata: [], includeAudio: false)
+        let buffer = try makePixelBuffer(width: 384, height: 290)
+        for index in 0..<12 {
+            recorder.appendVideo(try makeVideoSample(pixelBuffer: buffer,
+                presentationTimeStamp: CMTime(value: Int64(index), timescale: 30)))
+        }
+        _ = try await recorder.finish()
+        let cropped = try await CameraCaptureService.applyVideoAspectCropIfNeeded(
+            at: url, aspect: .fourByThree, forceLandscape: true)
+        let tracks = try await AVURLAsset(url: cropped).loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let size = try await track.load(.naturalSize)
+        XCTAssertEqual(size, CGSize(width: 384, height: 288))
     }
 
     func testVIDHZ913A1IncludeAudioOffUsesProcessedCropDimensionsWithoutUpscale() async throws {
@@ -237,6 +325,190 @@ final class HorizonLockRecorderTests: XCTestCase {
             abs(videoRange.duration.seconds - audioRange.duration.seconds),
             0.06,
             "synthetic A/V tracks should have comparable durations"
+        )
+    }
+
+    func testMCHZN27001RecorderReadsBackNonzeroSourceOriginAndRetimesVideoToZero() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("nonzero-origin.mov")
+        let recorder = try HorizonLockRecorder(
+            outputURL: url,
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264],
+            metadata: [],
+            includeAudio: false
+        )
+        let pixelBuffer = try makePixelBuffer(width: 160, height: 120)
+        let origin = CMTime(value: 10_125, timescale: 1_000)
+        recorder.appendVideo(try makeVideoSample(pixelBuffer: pixelBuffer, presentationTimeStamp: origin))
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: origin + CMTime(value: 1, timescale: 30)
+        ))
+
+        _ = try await recorder.finish()
+
+        XCTAssertEqual(
+            try XCTUnwrap(recorder.readback.videoTimelineOriginSeconds),
+            origin.seconds,
+            accuracy: 0.000_001
+        )
+        let outputPTS = try await readVideoTiming(from: url)
+        XCTAssertEqual(outputPTS.count, 2)
+        XCTAssertEqual(outputPTS[0].seconds, 0, accuracy: 0.002)
+        XCTAssertEqual(outputPTS[1].seconds, 1.0 / 30.0, accuracy: 0.003)
+    }
+
+    func testMCHZN27001SharedTimelineOriginSkipsPrerollAndPreservesAVOffset() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("shared-origin.mov")
+        let sharedOrigin = 10.0
+        var availableOrigin: Double?
+        let recorder = try HorizonLockRecorder(
+            outputURL: url,
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264],
+            metadata: [],
+            includeAudio: true,
+            sourceTimelineOriginProvider: { availableOrigin }
+        )
+        let pixelBuffer = try makePixelBuffer(width: 160, height: 120)
+
+        // Audio may reach its route delegate before both raw video routes
+        // have selected the common writer epoch. It stays queued until video
+        // establishes the provider's common origin.
+        recorder.appendAudio(
+            try makeStereoAudioSample(
+                presentationTimeStamp: CMTime(seconds: sharedOrigin + 0.02, preferredTimescale: 48_000),
+                frameCount: 960
+            ),
+            routeID: "front"
+        )
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: CMTime(seconds: sharedOrigin - 0.5, preferredTimescale: 30)
+        ))
+
+        // Preview/preroll samples before the coordinator epoch is known must
+        // not start this derivative writer or define a camera-specific zero.
+        availableOrigin = sharedOrigin
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: CMTime(seconds: sharedOrigin - 1.0 / 30.0, preferredTimescale: 30)
+        ))
+        // The shared origin is known now, but the first post-origin-video
+        // candidate was preroll and did not create the writer. Audio arriving
+        // in this window must remain queued until a valid video starts it.
+        recorder.appendAudio(
+            try makeStereoAudioSample(
+                presentationTimeStamp: CMTime(seconds: sharedOrigin + 0.04, preferredTimescale: 48_000),
+                frameCount: 960
+            ),
+            routeID: "front"
+        )
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: CMTime(seconds: sharedOrigin, preferredTimescale: 30)
+        ))
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: CMTime(seconds: sharedOrigin + 1.0 / 30.0, preferredTimescale: 30)
+        ))
+
+        _ = try await recorder.finish()
+
+        XCTAssertEqual(
+            try XCTUnwrap(recorder.readback.videoTimelineOriginSeconds),
+            sharedOrigin,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(recorder.readback.writtenVideoFrames, 2)
+        XCTAssertEqual(recorder.readback.writtenAudioSamples, 2)
+        let videoPTS = try await readVideoTiming(from: url)
+        XCTAssertEqual(videoPTS.count, 2)
+        XCTAssertEqual(videoPTS[0].seconds, 0, accuracy: 0.002)
+        XCTAssertEqual(videoPTS[1].seconds - videoPTS[0].seconds, 1.0 / 30.0, accuracy: 0.003)
+        let audioTime = try await firstAudibleAudioTime(from: url)
+        let firstAudioTime = try XCTUnwrap(audioTime)
+        XCTAssertEqual(firstAudioTime.seconds - videoPTS[0].seconds, 0.02, accuracy: 0.01)
+    }
+
+    func testMCHZN27001DropsAudioBeforeVideoOriginAndRetimesLaterAudioWithoutClamping() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("origin-audio.mov")
+        let recorder = try HorizonLockRecorder(
+            outputURL: url,
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264],
+            metadata: [],
+            includeAudio: true
+        )
+        let pixelBuffer = try makePixelBuffer(width: 160, height: 120)
+        // This packet is queued before the first corrected video frame arrives.
+        recorder.appendAudio(
+            try makeStereoAudioSample(presentationTimeStamp: CMTime(seconds: 9.98, preferredTimescale: 48_000), frameCount: 960),
+            routeID: "front"
+        )
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: CMTime(seconds: 10, preferredTimescale: 30)
+        ))
+        recorder.appendAudio(
+            try makeStereoAudioSample(presentationTimeStamp: CMTime(seconds: 10.02, preferredTimescale: 48_000), frameCount: 960),
+            routeID: "front"
+        )
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer,
+            presentationTimeStamp: CMTime(seconds: 10 + 1.0 / 30.0, preferredTimescale: 48_000)
+        ))
+
+        _ = try await recorder.finish()
+
+        XCTAssertEqual(recorder.readback.receivedAudioSamples, 2)
+        XCTAssertEqual(recorder.readback.droppedAudioSamples, 1)
+        XCTAssertEqual(recorder.readback.writtenAudioSamples, 1)
+        let audioStart = try await firstAudibleAudioTime(from: url)
+        let videoPTS = try await readVideoTiming(from: url)
+        let firstAudioTime = try XCTUnwrap(audioStart)
+        let firstVideoPTS = try XCTUnwrap(videoPTS.first)
+        XCTAssertEqual(firstVideoPTS.seconds, 0, accuracy: 0.002)
+        XCTAssertEqual(firstAudioTime.seconds - firstVideoPTS.seconds, 0.02, accuracy: 0.01)
+    }
+
+    func testMCHZN27001CorrectedRoleOffsetsPreservePositiveAndNegativeOrigins() {
+        let manifest = DualCaptureSyncManifest(
+            commonStartSeconds: 40,
+            frontFirstSampleSeconds: 40.03,
+            backFirstSampleSeconds: 40.02,
+            audioFirstSampleSeconds: 40.01,
+            frontFrameCount: 2,
+            backFrameCount: 2,
+            audioSampleCount: 2,
+            frontVideoURL: URL(fileURLWithPath: "/tmp/front.mov"),
+            backVideoURL: URL(fileURLWithPath: "/tmp/back.mov"),
+            audioURL: nil
+        )
+        let take = DualCaptureTake(
+            frontVideoURL: manifest.frontVideoURL,
+            backVideoURL: manifest.backVideoURL,
+            audioURL: nil,
+            audioStemURLs: [],
+            stagingAudioFilesByRouteID: [:],
+            manifest: manifest,
+            readback: nil,
+            frontHorizonFirstSourceSeconds: 40.125,
+            backHorizonFirstSourceSeconds: 39.75
+        )
+
+        XCTAssertEqual(
+            try XCTUnwrap(take.horizonTimelineOffsetsFromCommonStart[.front]),
+            0.125,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(take.horizonTimelineOffsetsFromCommonStart[.back]),
+            -0.25,
+            accuracy: 0.000_001
         )
     }
 
@@ -361,6 +633,49 @@ final class HorizonLockRecorderTests: XCTestCase {
         return pixelBuffer
     }
 
+    private func makeAspectCropPatternPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
+        let pixelBuffer = try makePixelBuffer(width: width, height: height)
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixelBuffer))
+            .assumingMemoryBound(to: UInt8.self)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        for y in 0..<height {
+            for x in 0..<width {
+                let pixel = base.advanced(by: y * bytesPerRow + x * 4)
+                if x < 40 {
+                    pixel[0] = 0; pixel[1] = 0; pixel[2] = 220
+                } else if x >= width - 40 {
+                    pixel[0] = 220; pixel[1] = 0; pixel[2] = 0
+                } else {
+                    pixel[0] = 0; pixel[1] = 210; pixel[2] = 0
+                }
+                pixel[3] = 255
+            }
+        }
+        return pixelBuffer
+    }
+
+    private func assertGreenPixel(
+        atX x: Int,
+        y: Int,
+        in pixelBuffer: CVPixelBuffer,
+        file: StaticString,
+        line: UInt
+    ) {
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+            XCTFail("Missing decoded pixel buffer base address", file: file, line: line)
+            return
+        }
+        let base = baseAddress.assumingMemoryBound(to: UInt8.self)
+        let offset = y * CVPixelBufferGetBytesPerRow(pixelBuffer) + x * 4
+        XCTAssertGreaterThan(Int(base[offset + 1]), 100, "Crop should retain center green", file: file, line: line)
+        XCTAssertLessThan(Int(base[offset]), 80, "Crop should exclude right blue edge", file: file, line: line)
+        XCTAssertLessThan(Int(base[offset + 2]), 80, "Crop should exclude left red edge", file: file, line: line)
+    }
+
     private func makeVideoSample(
         pixelBuffer: CVPixelBuffer,
         presentationTimeStamp: CMTime
@@ -423,6 +738,56 @@ final class HorizonLockRecorderTests: XCTestCase {
             )
         }
         return samples
+    }
+
+    private func firstAudibleAudioTime(from url: URL) async throws -> CMTime? {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsNonInterleaved: false
+        ])
+        guard reader.canAdd(output) else {
+            throw HorizonLockRecorderTestError.reader("audio reader output")
+        }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw HorizonLockRecorderTestError.reader(
+                reader.error?.localizedDescription ?? "audio reader start"
+            )
+        }
+        var firstAudibleTime: CMTime?
+        while let sample = output.copyNextSampleBuffer() {
+            guard firstAudibleTime == nil,
+                  let description = CMSampleBufferGetFormatDescription(sample),
+                  let format = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
+                  let data = CMSampleBufferGetDataBuffer(sample),
+                  format.mSampleRate > 0, format.mChannelsPerFrame > 0 else { continue }
+            var values = [Float](repeating: 0, count: CMBlockBufferGetDataLength(data) / MemoryLayout<Float>.size)
+            let status = values.withUnsafeMutableBytes { destination in
+                CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: destination.count,
+                                           destination: destination.baseAddress!)
+            }
+            guard status == kCMBlockBufferNoErr else { throw HorizonLockRecorderTestError.audioBuffer }
+            // Decoder output may contain leading silence even when its buffer
+            // PTS is zero. Measure the audible fixture, not AAC packet padding.
+            if let index = values.firstIndex(where: { abs($0) > 0.02 }) {
+                let frame = index / Int(format.mChannelsPerFrame)
+                firstAudibleTime = CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(sample),
+                    CMTime(seconds: Double(frame) / format.mSampleRate,
+                           preferredTimescale: CMTimeScale(format.mSampleRate)))
+            }
+        }
+        guard reader.status == .completed else {
+            throw HorizonLockRecorderTestError.reader(
+                reader.error?.localizedDescription ?? "audio reader did not complete"
+            )
+        }
+        return firstAudibleTime
     }
 
     private func makeStereoAudioSample(
