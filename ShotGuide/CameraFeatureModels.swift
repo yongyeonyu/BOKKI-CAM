@@ -438,7 +438,7 @@ enum VideoCombinationFormatPolicy {
                   !settings.enhancedMicrophoneEnabled || format.supportsMultiCam,
                   stabilization.map({ format.supportedStabilizationModes.contains($0.rawValue) }) ?? true else { continue }
             let resolution = CaptureVideoResolution(width: format.width, height: format.height)
-            guard isAction || resolution.atLeastHD1080 else { continue }
+            guard isAction || resolution.atLeastHD720 else { continue }
             let rates = [24.0, 25, 30, 48, 50, 60, 120, 240, format.maximumFrameRate]
             for fps in rates where fps.isFinite && fps > 0 && (isAction || fps <= 240.01)
                 && fps >= format.minimumFrameRate - 0.01 && fps <= format.maximumFrameRate + 0.01 {

@@ -5123,6 +5123,26 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
                      supportsSpatialVideo: false, supportedStabilizationModes: modes)
     }
 
+    func testVideoRetainsSupported720pWithoutChangingMaximumCombinationDefault() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.lensID = "wide"
+        settings.videoStabilizationChoice = .off
+        settings.enhancedMicrophoneEnabled = true
+        var capability = CaptureCapability()
+        capability.formats = [
+            format("4k", 3840, 2160, 30),
+            format("hd", 1280, 720, 60),
+            format("sub-hd", 960, 540, 60),
+            format("unsupported-mic", 1920, 1080, 240, multiCam: false)
+        ]
+        let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+        XCTAssertEqual(options.first?.resolution, .uhd4K)
+        XCTAssertEqual(options.first?.frameRate, 30)
+        XCTAssertEqual(Set(options.map(\.resolution)), Set([.uhd4K, .hd720]))
+        XCTAssertTrue(options.contains { $0.resolution == .hd720 && $0.frameRate == 60 })
+    }
+
     func testCombinationIntersectionAndResolutionBeforeFPS() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video

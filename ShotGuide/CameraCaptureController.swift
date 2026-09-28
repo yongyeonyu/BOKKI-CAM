@@ -1528,6 +1528,14 @@ final class CameraCaptureController: ObservableObject {
             pendingRecoverySettings = nil
             recoveryModeAvailable = nil
         }
+        if let index = launchArguments.firstIndex(of: "-ShotGuideUITestCameraPosition"),
+           launchArguments.indices.contains(index + 1),
+           let position = CameraLensPosition(rawValue: launchArguments[index + 1]) {
+            settings.position = position
+            settings.lensID = nil
+            settings.zoomFactor = 1
+            needsInitialVideoDefaults = false
+        }
 #if targetEnvironment(simulator)
         if launchArguments.contains("-ShotGuideUITestEnhancedMicrophone") {
             settings.mode = .video
@@ -2836,15 +2844,15 @@ final class CameraCaptureController: ObservableObject {
                 }
                 guard let self else { return }
                 var candidate = updated
-                // HZUWDF0001: start on the physical ultra-wide when available,
+                // HZUWDF0001: start on this side's physical ultra-wide when available,
                 // then select its highest supported Horizon Lock format.
                 // Later combination/lens changes use the same capability list
                 // as the floating menu. Manual format picks remain unchanged.
                 let formatLens: CameraLens? = restoringModePreferences ? nil : !wasHorizonActive
                     ? (self.capability.lenses.first(where: {
-                        $0.position == .back && $0.kind == .ultraWide && !$0.isVirtualDevice
+                        $0.position == candidate.position && $0.kind == .ultraWide && !$0.isVirtualDevice
                     }) ?? self.capability.lenses.first(where: {
-                        $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice
+                        $0.position == candidate.position && $0.kind == .wide && !$0.isVirtualDevice
                             && abs($0.nativeZoomFactor - 1) < 0.01
                     }))
                     : (previous.lensID != candidate.lensID

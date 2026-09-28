@@ -1795,12 +1795,15 @@ actor DualAspectVideoProcessor {
         }
         let naturalSize = try await videoTrack.load(.naturalSize)
         let preferredTransform = try await videoTrack.load(.preferredTransform)
-        let duration = try await asset.load(.duration)
+        let assetDuration = try await asset.load(.duration)
+        let videoSegments = try await videoTrack.load(.segments)
+        let videoMediaSegments = videoSegments.filter { !$0.isEmpty }
         let nominalFrameRate = try await videoTrack.load(.nominalFrameRate)
         let displayRect = CGRect(origin: .zero, size: naturalSize)
             .applying(preferredTransform)
             .standardized
-        guard displayRect.width > 0, displayRect.height > 0, duration.isNumeric else {
+        guard displayRect.width > 0, displayRect.height > 0, assetDuration.isNumeric,
+              let firstVideoMediaSegment = videoMediaSegments.first else {
             throw CaptureError.captureFailed("동시비율 원본 영상의 크기 또는 시간이 유효하지 않습니다.")
         }
         let crop = Self.framedCropRect(
@@ -1810,27 +1813,61 @@ actor DualAspectVideoProcessor {
             framing: sourceFraming
         )
         let maximumOutput = displayRect.size
+        let firstVideoMediaTime = firstVideoMediaSegment.timeMapping.target.start
+        let videoEndTime = videoMediaSegments.reduce(firstVideoMediaTime) { currentEnd, segment in
+            max(currentEnd, CMTimeRangeGetEnd(segment.timeMapping.target))
+        }
+        let videoDuration = CMTimeSubtract(videoEndTime, firstVideoMediaTime)
+        guard videoDuration.isNumeric, videoDuration > .zero else {
+            throw CaptureError.captureFailed("동시비율 원본 영상에 사용할 미디어 구간이 없습니다.")
+        }
+        let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
+        let audioMediaSegments: [AVAssetTrackSegment]
+        if let sourceAudio {
+            let segments = try await sourceAudio.load(.segments)
+            audioMediaSegments = segments.filter { !$0.isEmpty }
+        } else {
+            audioMediaSegments = []
+        }
+        // Rebase the first real video segment to zero. Audio is clipped to this
+        // same source window and placed at its relative target time, preserving
+        // capture A/V skew without extending the video composition with a tail.
+        let compositionOrigin = firstVideoMediaTime
         let composition = AVMutableComposition()
         guard let compositionVideo = composition.addMutableTrack(
             withMediaType: .video,
             preferredTrackID: kCMPersistentTrackID_Invalid
         ) else { throw CaptureError.captureFailed("동시비율 영상 트랙을 만들 수 없습니다.") }
-        try compositionVideo.insertTimeRange(
-            CMTimeRange(start: .zero, duration: duration),
-            of: videoTrack,
-            at: .zero
-        )
-        let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
-        if let sourceAudio,
+        for segment in videoMediaSegments {
+            let mediaRange = segment.timeMapping.target
+            let destinationStart = CMTimeSubtract(mediaRange.start, compositionOrigin)
+            try compositionVideo.insertTimeRange(
+                mediaRange,
+                of: videoTrack,
+                at: destinationStart
+            )
+        }
+        if let sourceAudio, !audioMediaSegments.isEmpty,
            let compositionAudio = composition.addMutableTrack(
             withMediaType: .audio,
             preferredTrackID: kCMPersistentTrackID_Invalid
            ) {
-            try compositionAudio.insertTimeRange(
-                CMTimeRange(start: .zero, duration: duration),
-                of: sourceAudio,
-                at: .zero
-            )
+            for segment in audioMediaSegments {
+                let targetRange = segment.timeMapping.target
+                let sourceStart = max(targetRange.start, compositionOrigin)
+                let sourceEnd = min(CMTimeRangeGetEnd(targetRange), videoEndTime)
+                guard CMTimeCompare(sourceEnd, sourceStart) > 0 else { continue }
+                let sourceRange = CMTimeRange(
+                    start: sourceStart,
+                    duration: CMTimeSubtract(sourceEnd, sourceStart)
+                )
+                let destinationStart = CMTimeSubtract(sourceStart, compositionOrigin)
+                try compositionAudio.insertTimeRange(
+                    sourceRange,
+                    of: sourceAudio,
+                    at: destinationStart
+                )
+            }
         }
 
         let outputSize = Self.outputSize(
@@ -1869,7 +1906,9 @@ actor DualAspectVideoProcessor {
                         y: -crop.minY
                     ))
                 let degrees = rotationTimeline.rotationDegrees(
-                    at: request.compositionTime.seconds,
+                    // Rebase rendered video to the first media segment while
+                    // preserving the source timeline used by orientation samples.
+                    at: CMTimeAdd(request.compositionTime, compositionOrigin).seconds,
                     paneOrientation: paneOrientation,
                     defaultPaneOrientation: defaultPaneOrientation
                 )
@@ -1908,7 +1947,7 @@ actor DualAspectVideoProcessor {
             let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideo)
             layerInstruction.setTransform(transform, at: .zero)
             let instruction = AVMutableVideoCompositionInstruction()
-            instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+            instruction.timeRange = CMTimeRange(start: .zero, duration: videoDuration)
             instruction.layerInstructions = [layerInstruction]
             videoComposition = AVMutableVideoComposition()
             videoComposition.instructions = [instruction]

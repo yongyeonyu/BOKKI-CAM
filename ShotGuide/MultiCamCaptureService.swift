@@ -891,12 +891,12 @@ actor MultiCamCaptureService {
             let frontRotation = resolvedHorizonCaptureRotationDegrees(for: .front)
             let backRotation = resolvedHorizonCaptureRotationDegrees(for: .back)
             front.setOrientation(
-                baseRotationDegrees: 90 - frontRotation,
+                baseRotationDegrees: portraitSensorRotationDegrees(for: .front) - frontRotation,
                 mirrored: horizonMirroredBySide[.front] ?? false,
                 effectiveHostTimestamp: timestamp
             )
             back.setOrientation(
-                baseRotationDegrees: 90 - backRotation,
+                baseRotationDegrees: portraitSensorRotationDegrees(for: .back) - backRotation,
                 mirrored: horizonMirroredBySide[.back] ?? false,
                 effectiveHostTimestamp: timestamp
             )
@@ -1664,6 +1664,33 @@ actor MultiCamCaptureService {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
         guard !isRecording, recorder == nil else { throw CaptureError.alreadyRecording }
         guard let appliedVideoConfiguration else { throw CaptureError.notConfigured }
+        // The data-output connections can already rotate the delivered sample
+        // buffers. Match the preview's target-minus-applied contract for the
+        // native writers, using the exact connections that feed their delegates.
+        guard let frontVideoConnection = frontOutput.connection(with: .video),
+              let backVideoConnection = backOutput.connection(with: .video) else {
+            throw CaptureError.configurationFailed("멀티캠 영상 출력 연결을 찾을 수 없습니다.")
+        }
+        let frontTargetOrientation = frontSensorDriver.previewOrientationTargetSnapshot
+        let backTargetOrientation = backSensorDriver.previewOrientationTargetSnapshot
+        let frontTargetRotation = frontTargetOrientation?.captureRotationDegrees
+            ?? frontSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees
+            ?? Double(recordingRotationAngle)
+        let backTargetRotation = backTargetOrientation?.captureRotationDegrees
+            ?? backSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees
+            ?? Double(recordingRotationAngle)
+        let frontAppliedRotation = Double(frontVideoConnection.videoRotationAngle)
+        let backAppliedRotation = Double(backVideoConnection.videoRotationAngle)
+        let frontWriterRotation = CameraSourceToDisplayTransform(
+            rotationDegrees: (frontTargetRotation - frontAppliedRotation)
+                * (frontVideoConnection.isVideoMirrored ? -1 : 1),
+            mirrorsHorizontally: false
+        ).rotationDegrees
+        let backWriterRotation = CameraSourceToDisplayTransform(
+            rotationDegrees: (backTargetRotation - backAppliedRotation)
+                * (backVideoConnection.isVideoMirrored ? -1 : 1),
+            mirrorsHorizontally: false
+        ).rotationDegrees
         let takeDirectory = try makeTakeDirectory()
         let frontURL = takeDirectory.appendingPathComponent("front.mov")
         let backURL = takeDirectory.appendingPathComponent("back.mov")
@@ -1708,14 +1735,8 @@ actor MultiCamCaptureService {
             backFrameRate: appliedVideoConfiguration.applied.frameRate(for: .back),
             bitrateMultiplier: appliedVideoConfiguration.applied.encodingQuality.bitrateMultiplier,
             videoRotationAngle: recordingRotationAngle,
-            frontVideoRotationAngle: CGFloat(
-                frontSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees
-                    ?? Double(recordingRotationAngle)
-            ),
-            backVideoRotationAngle: CGFloat(
-                backSensorDriver.orientationResolutionSnapshot?.captureRotationDegrees
-                    ?? Double(recordingRotationAngle)
-            ),
+            frontVideoRotationAngle: CGFloat(frontWriterRotation),
+            backVideoRotationAngle: CGFloat(backWriterRotation),
             frontMetadataItems: dualCaptureMetadataItems(
                 snapshot: metadataSnapshot,
                 cameraFields: publicCameraMetadataFields(for: frontInput?.device),
@@ -1933,6 +1954,19 @@ actor MultiCamCaptureService {
         frontVideoDelegate = frontDelegate
         backVideoDelegate = backDelegate
         isRecording = true
+        for (side, target, applied, residual, connection) in [
+            ("front", frontTargetRotation, frontAppliedRotation, frontWriterRotation, frontVideoConnection),
+            ("back", backTargetRotation, backAppliedRotation, backWriterRotation, backVideoConnection)
+        ] {
+            CameraDiagnostics.shared.record("multicam_writer_rotation_resolved", fields: [
+                "side": side,
+                "input_rotation": String(applied),
+                "input_mirrored": String(connection.isVideoMirrored),
+                "target_rotation": String(target),
+                "writer_residual_rotation": String(residual),
+                "orientation_epoch": String(orientationEpoch)
+            ])
+        }
         let startedFields: [String: String] = [
             "audio_enabled": String(!audioRoutes.isEmpty),
             "front_audio_route": frontAudioRouteID ?? "none",
@@ -2491,12 +2525,16 @@ actor MultiCamCaptureService {
                     ?? sensorRotationOverrides[role]
                     ?? (usesHorizonLevelRotation
                         ? sensor.captureAngle
-                        : Double(recordingRotationAngle)),
+                        : sensorOrientationRegistry.captureRotationAngle(
+                            for: device, deviceOrientationAngle: Double(recordingRotationAngle)
+                        )),
                 captureRotationDegrees: frontRotationOverride
                     ?? sensorRotationOverrides[role]
                     ?? (usesHorizonLevelRotation
                         ? sensor.captureAngle
-                        : Double(recordingRotationAngle)),
+                        : sensorOrientationRegistry.captureRotationAngle(
+                            for: device, deviceOrientationAngle: Double(recordingRotationAngle)
+                        )),
                 orientationEpoch: orientationEpoch
             ))
             CameraDiagnostics.shared.record("multicam_sensor_orientation_resolved", fields: [
@@ -2527,12 +2565,16 @@ actor MultiCamCaptureService {
                     ?? sensorRotationOverrides[role]
                     ?? (usesHorizonLevelRotation
                         ? sensor.captureAngle
-                        : Double(recordingRotationAngle)),
+                        : sensorOrientationRegistry.captureRotationAngle(
+                            for: device, deviceOrientationAngle: Double(recordingRotationAngle)
+                        )),
                 captureRotationDegrees: backRotationOverride
                     ?? sensorRotationOverrides[role]
                     ?? (usesHorizonLevelRotation
                         ? sensor.captureAngle
-                        : Double(recordingRotationAngle)),
+                        : sensorOrientationRegistry.captureRotationAngle(
+                            for: device, deviceOrientationAngle: Double(recordingRotationAngle)
+                        )),
                 orientationEpoch: orientationEpoch
             ))
             CameraDiagnostics.shared.record("multicam_sensor_orientation_resolved", fields: [
@@ -2551,15 +2593,20 @@ actor MultiCamCaptureService {
         guard horizonMode.isEnabled, !horizonProcessors.isEmpty else { return }
         let now = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
         horizonProcessors[.front]?.setOrientation(
-            baseRotationDegrees: 90 - resolvedHorizonCaptureRotationDegrees(for: .front),
+            baseRotationDegrees: portraitSensorRotationDegrees(for: .front) - resolvedHorizonCaptureRotationDegrees(for: .front),
             mirrored: horizonMirroredBySide[.front] ?? false,
             effectiveHostTimestamp: now
         )
         horizonProcessors[.back]?.setOrientation(
-            baseRotationDegrees: 90 - resolvedHorizonCaptureRotationDegrees(for: .back),
+            baseRotationDegrees: portraitSensorRotationDegrees(for: .back) - resolvedHorizonCaptureRotationDegrees(for: .back),
             mirrored: horizonMirroredBySide[.back] ?? false,
             effectiveHostTimestamp: now
         )
+    }
+
+    private func portraitSensorRotationDegrees(for side: DualCaptureCameraSide) -> Double {
+        guard let device = side == .front ? frontInput?.device : backInput?.device else { return 90 }
+        return sensorOrientationRegistry.captureRotationAngle(for: device, deviceOrientationAngle: 90)
     }
 
     private func resolvedHorizonCaptureRotationDegrees(for side: DualCaptureCameraSide) -> Double {

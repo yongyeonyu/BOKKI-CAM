@@ -20,6 +20,45 @@ public enum PhotoRasterGeometry {
             height: min(source.height, max(1, (source.height * scale).rounded()))
         )
     }
+
+    /// Estimated upright dimensions for a still whose source raster is left
+    /// unrotated and whose saved orientation is carried by the capture angle / EXIF.
+    /// Resizing and roll cropping stay in source-raster space; only the returned
+    /// display dimensions account for a quarter-turn capture rotation.
+    public static func uprightEstimatedOutputSize(
+        source: CGSize,
+        requested: CGSize?,
+        horizonRollRadians: Double?,
+        captureRotationDegrees: Double
+    ) -> CGSize? {
+        let resized = resizedSize(source: source, requested: requested)
+        guard resized.width.isFinite, resized.height.isFinite,
+              resized.width > 0, resized.height > 0,
+              captureRotationDegrees.isFinite else { return nil }
+
+        let raster: CGSize
+        if let roll = horizonRollRadians {
+            guard roll.isFinite else { return nil }
+            if abs(roll) > (0.5 * .pi / 180) {
+                raster = HorizonLeveling.outputDimensions(
+                    width: Int(resized.width), height: Int(resized.height), rollRadians: roll
+                )
+            } else {
+                raster = resized
+            }
+        } else {
+            raster = resized
+        }
+        guard raster.width.isFinite, raster.height.isFinite,
+              raster.width > 0, raster.height > 0 else { return nil }
+
+        let normalized = (captureRotationDegrees.truncatingRemainder(dividingBy: 360) + 360)
+            .truncatingRemainder(dividingBy: 360)
+        let isQuarterTurn = [90.0, 270.0].contains { abs(normalized - $0) < 0.5 }
+        let isUnturned = abs(normalized) < 0.5 || abs(normalized - 180) < 0.5
+        guard isQuarterTurn || isUnturned else { return nil }
+        return isQuarterTurn ? CGSize(width: raster.height, height: raster.width) : raster
+    }
 }
 
 /// Pixel geometry shared by live framing readback and saved-video cropping.

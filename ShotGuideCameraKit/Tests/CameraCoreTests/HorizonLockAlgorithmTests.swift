@@ -77,6 +77,58 @@ final class HorizonLockAlgorithmTests: XCTestCase {
         ), CGSize(width: 4032, height: 3024))
     }
 
+    func testPhotoOutputReadoutUsesPerRoleCaptureRotationAfterRawRasterGeometry() throws {
+        let roles: [(String, Double)] = [
+            ("backWide", 90), ("backUltraWide", 0),
+            ("backTelephoto", 180), ("front", 270)
+        ]
+        let fixtures: [(String, CGSize, CGSize)] = [
+            ("4:3", CGSize(width: 4032, height: 3024), CGSize(width: 2016, height: 1512)),
+            ("9:16", CGSize(width: 2160, height: 3840), CGSize(width: 1080, height: 1920))
+        ]
+
+        for (aspect, source, requested) in fixtures {
+            XCTAssertEqual(source.width / source.height,
+                           aspect == "4:3" ? 4.0 / 3.0 : 9.0 / 16.0, accuracy: 0.0001)
+            for roll in [Double?.none, 12 * Double.pi / 180] {
+                let rawSize = PhotoRasterGeometry.resizedSize(source: source, requested: requested)
+                let rasterSize = if let roll, abs(roll) > 0.5 * .pi / 180 {
+                    HorizonLeveling.outputDimensions(
+                        width: Int(rawSize.width), height: Int(rawSize.height), rollRadians: roll
+                    )
+                } else {
+                    rawSize
+                }
+                for (role, rotation) in roles {
+                    let output = try XCTUnwrap(PhotoRasterGeometry.uprightEstimatedOutputSize(
+                        source: source,
+                        requested: requested,
+                        horizonRollRadians: roll,
+                        captureRotationDegrees: rotation
+                    ), "\(role), \(aspect), roll=\(String(describing: roll))")
+                    let swapsAxes = rotation == 90 || rotation == 270
+                    XCTAssertEqual(output, swapsAxes
+                        ? CGSize(width: rasterSize.height, height: rasterSize.width)
+                        : rasterSize,
+                        "\(role), \(aspect), roll=\(String(describing: roll))")
+                }
+            }
+        }
+
+        XCTAssertEqual(
+            PhotoRasterGeometry.uprightEstimatedOutputSize(
+                source: CGSize(width: 4224, height: 2376), requested: nil,
+                horizonRollRadians: nil, captureRotationDegrees: 90
+            ),
+            CGSize(width: 2376, height: 4224),
+            "The observed landscape raw raster must be reported in Photos' upright axis order."
+        )
+        XCTAssertNil(PhotoRasterGeometry.uprightEstimatedOutputSize(
+            source: CGSize(width: 4032, height: 3024), requested: nil,
+            horizonRollRadians: nil, captureRotationDegrees: 45
+        ), "Unsupported/non-cardinal capture rotation must remain pending rather than guess.")
+    }
+
     func testHorizonPhotoGeometryMatchesIntegralSaveCrop() {
         let source = CGSize(width: 4032, height: 3024)
         XCTAssertEqual(HorizonLeveling.outputCropRect(

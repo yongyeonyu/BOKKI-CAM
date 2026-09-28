@@ -84,6 +84,8 @@ public struct SensorUprightSnapshot: Codable, Equatable, Sendable {
     public let deviceType: String
     public let previewAngle: Double
     public let captureAngle: Double
+    /// Static mounting angle for an upright portrait capture; independent of gravity.
+    public let portraitCaptureAngle: Double?
     public let supportsMirroring: Bool
     public let mirrorsByDefault: Bool
     public let sourceWidth: Int?
@@ -98,6 +100,7 @@ public struct SensorUprightSnapshot: Codable, Equatable, Sendable {
         deviceType: String,
         previewAngle: Double,
         captureAngle: Double,
+        portraitCaptureAngle: Double? = nil,
         supportsMirroring: Bool = false,
         mirrorsByDefault: Bool = false,
         sourceWidth: Int? = nil,
@@ -111,6 +114,7 @@ public struct SensorUprightSnapshot: Codable, Equatable, Sendable {
         self.deviceType = deviceType
         self.previewAngle = Self.normalizedAngle(previewAngle)
         self.captureAngle = Self.normalizedAngle(captureAngle)
+        self.portraitCaptureAngle = portraitCaptureAngle.map(Self.normalizedAngle)
         self.supportsMirroring = supportsMirroring
         self.mirrorsByDefault = mirrorsByDefault
         self.sourceWidth = sourceWidth.map { max(0, $0) }
@@ -118,6 +122,12 @@ public struct SensorUprightSnapshot: Codable, Equatable, Sendable {
         self.orientationEpoch = orientationEpoch
         self.revision = revision
         self.source = source
+    }
+
+    /// Still-photo dimensions describe a landscape encoded raster. Its EXIF
+    /// axes differ from the connection angle on a natively portrait sensor.
+    public func photoRasterRotationDegrees(forSensorAngle angle: Double) -> Double {
+        Self.normalizedAngle(angle + 90 - (portraitCaptureAngle ?? 90))
     }
 
     private static func normalizedAngle(_ angle: Double) -> Double {

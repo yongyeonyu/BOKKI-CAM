@@ -4294,6 +4294,10 @@ actor CameraCaptureService {
             "device_type": orientation.deviceType,
             "preview_angle": String(orientation.previewAngle),
             "capture_angle": String(orientation.captureAngle),
+            "portrait_canvas_angle": String(portraitCanvasRotationDegrees),
+            "cardinal_capture_angles": CameraInterfaceOrientation.allCases.map {
+                "\($0.rawValue):\(sensorCaptureRotationDegrees(for: $0.videoRotationAngle))"
+            }.joined(separator: "|"),
             "source_dimensions": "\(orientation.sourceWidth ?? 0)x\(orientation.sourceHeight ?? 0)",
             "epoch": String(orientation.orientationEpoch),
             "revision": String(orientation.revision),
@@ -4378,6 +4382,16 @@ actor CameraCaptureService {
         let hasVideoDataConsumer = requiresVideoDataOutput(for: currentSettings)
         var outputAttached = session.outputs.contains(where: { $0 === videoDataOutput })
         let wasOutputAttached = outputAttached
+        // TrueDepth can report -12780 when a processed photo preview adds its
+        // video output to a running graph. Finish the output/delegate update
+        // while stopped, then resume the same selected front sensor.
+        let restartFrontPhoto = isConfigured && session.isRunning
+            && outputAttached != hasVideoDataConsumer
+            && currentSettings.mode.isPhotoMode && currentSettings.position == .front
+        if restartFrontPhoto { sessionRuntime.stopRunning() }
+        defer {
+            if restartFrontPhoto, isConfigured { sessionRuntime.startRunning() }
+        }
 
         if isConfigured, outputAttached != hasVideoDataConsumer {
             if !hasVideoDataConsumer {
@@ -6043,24 +6057,26 @@ actor CameraCaptureService {
         // Cinematic's editable native movie still follows its capture pose.
         // Only its separate leveled writer uses the canonical processed raster.
         let lockedCaptureAngle = currentSettings.mode == .video
-            ? currentSettings.uprightHorizonVideoRotationDegrees
+            ? currentSettings.uprightHorizonVideoRotationDegrees.map { _ in portraitCanvasRotationDegrees }
             : ((currentSettings.mode == .cinematic && currentSettings.horizonLockMode.isEnabled)
-                ? currentSettings.horizonLockCaptureOrientation?.videoRotationAngle : nil)
+                ? currentSettings.horizonLockCaptureOrientation.map {
+                    sensorCaptureRotationDegrees(for: $0.videoRotationAngle)
+                } : nil)
         // Preview uses a fixed sensor-to-portrait transform. Capture orientation
         // remains independent so movie metadata can still follow the handset.
         let normalVideoPreviewAngle: Double? = portraitLockedPreviewCanvas
             && (currentSettings.mode == .video || currentSettings.mode == .cinematic)
-            ? Self.portraitCanvasVideoPreviewAngle
+            ? portraitCanvasRotationDegrees
             : nil
         // PHROT27001: capture follows the controller's cardinal direction;
         // automatic phone preview stays in the fixed portrait UI canvas.
         let photoOrientationAngle: Double? = currentSettings.mode.isPhotoMode
-            ? Double(videoRotationAngle) : nil
+            ? sensorCaptureRotationDegrees(for: Double(videoRotationAngle)) : nil
         // Keep automatic photo preview in the phone's fixed UI canvas. Changing
         // both the buffer rotation and the view rotation produces a second turn.
         let fixedPhotoPreviewAngle: Double? = currentSettings.mode.isPhotoMode
             && portraitLockedPreviewCanvas && usesHorizonLevelRotation
-            ? Self.portraitCanvasVideoPreviewAngle : nil
+            ? portraitCanvasRotationDegrees : nil
         return CameraOrientationResolution(
             sensor: sensor,
             canvas: .followDevice,
@@ -6068,15 +6084,26 @@ actor CameraCaptureService {
             physicalOrientation: physicalOrientation,
             previewRotationDegrees: override ?? fixedPhotoPreviewAngle ?? photoOrientationAngle ?? normalVideoPreviewAngle ?? (usesHorizonLevelRotation
                 ? sensor.captureAngle
-                : Double(videoRotationAngle)),
+                : sensorCaptureRotationDegrees(for: Double(videoRotationAngle))),
             captureRotationDegrees: lockedCaptureAngle ?? override ?? photoOrientationAngle ?? (usesHorizonLevelRotation
                 ? sensor.captureAngle
-                : Double(videoRotationAngle)),
+                : sensorCaptureRotationDegrees(for: Double(videoRotationAngle))),
             orientationEpoch: orientationEpoch
         )
     }
 
     nonisolated static let portraitCanvasVideoPreviewAngle: Double = 90
+
+    private var portraitCanvasRotationDegrees: Double {
+        sensorCaptureRotationDegrees(for: Self.portraitCanvasVideoPreviewAngle)
+    }
+
+    private func sensorCaptureRotationDegrees(for deviceOrientationAngle: Double) -> Double {
+        guard let device = currentVideoInput?.device else { return deviceOrientationAngle }
+        return sensorOrientationRegistry.captureRotationAngle(
+            for: device, deviceOrientationAngle: deviceOrientationAngle
+        )
+    }
 
     nonisolated static func requiresStoppedHorizonTransition(
         previous: ShotGuideCaptureSettings?, next: ShotGuideCaptureSettings
@@ -6106,7 +6133,7 @@ actor CameraCaptureService {
         let applied = videoDataOutput.connection(with: .video).map { Double($0.videoRotationAngle) }
             ?? sensorOrientationSnapshot.map { previewRotationAngle(for: $0) }
             ?? Double(videoRotationAngle)
-        return 90 - applied
+        return portraitCanvasRotationDegrees - applied
     }
 
     private func configureHorizonLockProcessor(
@@ -6322,7 +6349,7 @@ actor CameraCaptureService {
     }
 
     private func effectiveCaptureRotationAngle() -> CGFloat {
-        let capture = currentSettings.uprightHorizonVideoRotationDegrees ?? sensorOrientationSnapshot.map {
+        let capture = (currentSettings.usesUprightHorizonVideoRaster ? portraitCanvasRotationDegrees : nil) ?? sensorOrientationSnapshot.map {
             orientationResolution(for: $0).captureRotationDegrees
         } ?? sensorRotationOverrides[sensorRole] ?? Double(videoRotationAngle)
         let connection = videoDataOutput.connection(with: .video)

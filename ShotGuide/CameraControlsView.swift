@@ -1504,8 +1504,7 @@ struct CameraControlsView: View {
         .disabled(isRecording)
     }
 
-    // Unique selectable video resolutions for the top-left chip popover,
-    // derived from the active-lens formats, ≥1080 only, largest first.
+    // Selectable video resolutions come from the active lens and mode policy.
     private var standardVideoFormats: [CameraFormat] {
         capability.formats.filter { $0.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled) }
     }
@@ -1515,10 +1514,7 @@ struct CameraControlsView: View {
             let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
             return Array(CaptureVideoResolution.sortedUnique(options.map(\.resolution)).reversed())
         }
-        // HZFMT926D: Horizon Lock forces the 1x Wide lens, so when it is on show
-        // only that lens's resolutions (the active device is already Wide after
-        // the controller enforces it); this drops UltraWide/Tele/virtual entries
-        // that Horizon Lock does not use.
+        // Other modes use the observed active sensor's supported formats.
         let lensID = capability.activeVideoDeviceID
         let raw = standardVideoFormats
             .filter { lensID == nil || $0.deviceID == lensID }

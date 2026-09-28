@@ -1598,6 +1598,9 @@ final class CameraSensorDriver: NSObject,
                     "target": String(target.previewRotationDegrees),
                     "buffer_applied": String(appliedRotation),
                     "renderer_remaining": String(resolution.previewRotationDegrees),
+                    "target_mirrored": String(target.mirror),
+                    "buffer_mirrored": String(connection.isVideoMirrored),
+                    "renderer_mirror_remaining": String(resolution.mirror),
                     "epoch": String(resolution.orientationEpoch)
                 ])
             }
@@ -6791,10 +6794,10 @@ final class MultiCamPreviewView: UIView {
             usesVideoColorProfile: true,
             rotationAngle: resolvedPreviewRotation(for: .front),
             mirrored: frontSensorDriver.previewOrientationTargetSnapshot?.mirror ?? true,
-            fillsBounds: !horizonLockMode.isEnabled && Self.fillsPreviewBounds(
+            fillsBounds: Self.fillsPreviewBounds(
                 for: .front,
                 configuration: configuration,
-                fillsAllPanes: fillsPreviewBounds
+                fillsAllPanes: fillsPreviewBounds && !horizonLockMode.isEnabled
             )
         )
         backLUTView?.configure(
@@ -6803,10 +6806,10 @@ final class MultiCamPreviewView: UIView {
             intensity: intensity,
             usesVideoColorProfile: true,
             rotationAngle: resolvedPreviewRotation(for: .back),
-            fillsBounds: !horizonLockMode.isEnabled && Self.fillsPreviewBounds(
+            fillsBounds: Self.fillsPreviewBounds(
                 for: .back,
                 configuration: configuration,
-                fillsAllPanes: fillsPreviewBounds
+                fillsAllPanes: fillsPreviewBounds && !horizonLockMode.isEnabled
             )
         )
     }
@@ -6834,8 +6837,8 @@ final class MultiCamPreviewView: UIView {
         let frames = paneFrames(in: bounds)
         frontLayerView.frame = frames[.front] ?? .zero
         backLayerView.frame = frames[.back] ?? .zero
-        // Horizon frames already contain the final crop. Show one fitted
-        // corrected image, never the native preview underneath it.
+        // Horizon frames already contain the final crop. Fit the main image,
+        // fill the PiP mask, and never expose a native preview underneath.
         frontLayer.isHidden = horizonLockMode.isEnabled
         backLayer.isHidden = horizonLockMode.isEnabled
         frontLayer.frame = frontLayerView.bounds

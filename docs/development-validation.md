@@ -396,7 +396,8 @@ taption_build_lock_acquire
 trap 'taption_build_lock_release' EXIT INT TERM
 
 request_id='DEVREQ2601'
-task_derived="/private/tmp/${request_id}-derived"
+# Run from the repository root. Reuse this directory across requests.
+task_derived="${PWD}/build/dd-device"
 
 # Host SwiftPM run: iOS-gated tests (including SingleCameraModeRuntimeTests)
 # are excluded on macOS. Run those from the standalone package root with the
@@ -413,7 +414,8 @@ cd ..
 
 xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide \
   -destination 'generic/platform=iOS' -configuration Debug \
-  -derivedDataPath "$task_derived" \
+  -derivedDataPath "$task_derived" -skipPackagePluginValidation -skipMacroValidation \
+  'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' \
   CODE_SIGNING_ALLOWED=NO build
 
 # Resolve the current CoreDevice identifier live; do not reuse a historical ID.
@@ -425,8 +427,8 @@ device_id='<live-CoreDevice-identifier>'
 xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuideUITests \
   -destination "platform=iOS,id=$device_id" \
   -derivedDataPath "$task_derived" -parallel-testing-enabled NO \
-  -allowProvisioningUpdates -skipPackagePluginValidation \
-  -skipMacroValidation build-for-testing
+  -allowProvisioningUpdates -skipPackagePluginValidation -skipMacroValidation \
+  'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
 
 # Execute a generated runner only after the device permits XCTest automation.
 # Keep the runner path from this task's DerivedData and use a fresh result path.
@@ -439,6 +441,12 @@ xcodebuild test-without-building \
   '-only-testing:ShotGuideUITests/<UITestClass>/<testMethod>' \
   -resultBundlePath "build/validation/${request_id}/device-ui.xcresult"
 ```
+
+Do not create new DerivedData directories for each request. If a standalone package
+build leaves an old loose `.swiftmodule` that shadows the app's newly built package
+framework, run `xcodebuild clean` against this same DerivedData directory before
+rebuilding the app. Keep `.xcresult`, copied Photos resources, and validation logs
+in `build/validation/<request ID>/`, outside DerivedData.
 
 If device preparation stops at the passcode or UI Automation authorization screen, record it as a pre-test runner block (zero test-body results), not as a test pass. Physical orientation acceptance also requires reopening the captured file; preview connection angles alone are not saved-media evidence.
 

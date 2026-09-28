@@ -573,7 +573,9 @@ struct MultiPhotoPreview: View {
         orientation: CameraOrientationResolution? = nil
     ) -> CGFloat? {
         guard let resolution = photoResolutions[role] else { return nil }
-        let rotation = orientation?.previewRotationDegrees ?? videoRotationAngle
+        let rotation = orientation.map {
+            $0.sensor.photoRasterRotationDegrees(forSensorAngle: $0.previewRotationDegrees)
+        } ?? videoRotationAngle
         let isPortrait = Int(rotation.rounded()) % 180 != 0
         let width = isPortrait
             ? min(resolution.width, resolution.height)
@@ -593,21 +595,30 @@ struct MultiPhotoPreview: View {
             guard allowsRenderedDownsize || resized == size else {
                 return "Output Pending · Photo encoding readback"
             }
+            let horizonRoll: Double?
             if horizonLockEnabled {
                 guard let roll = levelMonitor.gravityRollRadians, roll.isFinite else {
                     return "Output Pending · Awaiting Horizon angle"
                 }
-                let output: CGSize
-                if abs(roll) > 0.5 * .pi / 180 {
-                    output = HorizonLeveling.outputDimensions(
-                        width: Int(resized.width), height: Int(resized.height), rollRadians: roll
+                horizonRoll = roll
+            } else {
+                horizonRoll = nil
+            }
+            guard let orientation = surfaces.orientationResolutions[role],
+                  let output = PhotoRasterGeometry.uprightEstimatedOutputSize(
+                    source: size,
+                    requested: requested,
+                    horizonRollRadians: horizonRoll,
+                    captureRotationDegrees: orientation.sensor.photoRasterRotationDegrees(
+                        forSensorAngle: orientation.captureRotationDegrees
                     )
-                } else {
-                    output = resized
-                }
+                  ) else {
+                return "Output Pending · Capture orientation readback"
+            }
+            if horizonLockEnabled {
                 return "Estimated leveled · \(Int(output.width)) × \(Int(output.height))"
             }
-            return "Estimated output · \(Int(resized.width)) × \(Int(resized.height)) · Crop unknown"
+            return "Estimated output · \(Int(output.width)) × \(Int(output.height)) · Crop unknown"
         }
         guard let requested = photoResolutionLabels[role] else { return "Saved Pending" }
         return "Pending · Requested \(requested)"
@@ -644,8 +655,12 @@ struct MultiPhotoPreview: View {
                         targetAspectRatio: targetAspectRatio,
                         in: bounds
                     ),
-                    quarterTurn: Int((surfaces.orientationResolutions[role]?.previewRotationDegrees
-                        ?? videoRotationAngle).rounded()) % 180 != 0,
+                    quarterTurn: Int((surfaces.orientationResolutions[role].map {
+                        $0.sensor.photoRasterRotationDegrees(forSensorAngle: $0.previewRotationDegrees)
+                    } ?? videoRotationAngle).rounded()) % 180 != 0,
+                    captureRotationDegrees: surfaces.orientationResolutions[role].map {
+                        $0.sensor.photoRasterRotationDegrees(forSensorAngle: $0.captureRotationDegrees)
+                    },
                     accessibilityID: "shotguide.multi-photo.crop.\(role.rawValue)"
                 )
             }

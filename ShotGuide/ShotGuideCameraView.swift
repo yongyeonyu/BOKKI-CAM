@@ -940,6 +940,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
 
                 if CameraPerformanceProbe.enabled {
+                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceManualStart") {
+                        Button("Start capture probe") { camera.startPerformanceProbeIfRequested() }
+                            .accessibilityIdentifier("shotguide.performance.start")
+                            .padding(12)
+                            .background(.black)
+                    }
                     Text(verbatim: "performance readback")
                         .accessibilityIdentifier("shotguide.performance.readback")
                         .accessibilityValue(camera.performanceReadbackValue)
@@ -1113,7 +1119,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         mirrored: false,
                         backgroundOnly: false,
                         regionalLUT: camera.activeRegionalLUT,
-                        fillsBounds: !preservesSourceBounds,
+                        fillsBounds: fitsLandscapeVideoCapture || !preservesSourceBounds,
                         coordinateConverter: camera.previewCoordinateConverter,
                         onRendererFailure: camera.reportLUTPreviewFailure
                     )
@@ -1122,7 +1128,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         session: camera.previewSession,
                         sensorDriver: camera.sensorDriver,
                         connectionGeneration: camera.singlePreviewGeneration,
-                        fillsBounds: !preservesSourceBounds,
+                        fillsBounds: fitsLandscapeVideoCapture || !preservesSourceBounds,
                         mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                         rotationAngle: singleSensorPreviewRotation,
                         usesHorizonLevelRotation: camera.settings.mode != .video && camera.settings.mode != .cinematic && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
@@ -1489,7 +1495,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     private var videoSensorAppliedStatus: String? {
         guard camera.settings.mode == .video else { return nil }
         var notices: [String] = []
-        if camera.settings.horizonLockMode.isEnabled, camera.settings.shakeStabilizationStrength.isEnabled {
+        if camera.settings.horizonLockMode.isEnabled,
+           camera.settings.effectiveVideoStabilizationChoice != .off {
             notices.append("Horizon Lock active · Hardware shake stabilization off")
         }
         if camera.settings.videoCaptureFraming == .landscape {
@@ -1605,15 +1612,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let menuVideoResolutions = resolutionGroups.values.compactMap { group in
             group.max { $0.frameRate < $1.frameRate }?.resolution
         }
-        // Resolutions below 1920x1080 are not offered in any video mode, nor in
-        // multi-photo (1080p itself stays; 720p and smaller drop out).
+        // Video's combination policy owns its minimum resolution and Action
+        // exceptions. Preserve the existing 1080p floor for other video modes
+        // and Multi Photo.
         let resolutions: [SensorPreviewMenuOption] = photo
             ? photoResolutions
                 .filter { !multiPhoto || $0.atLeastHD1080 }
                 .map { .init(id: $0.rawValue, title: $0.displayLabel(portrait: portrait),
                 group: max($0.width, $0.height) <= 1280 && min($0.width, $0.height) <= 720 ? .low : .standard) }
             : CaptureVideoResolution.sortedUnique(menuVideoResolutions)
-                .filter(\.atLeastHD1080)
+                .filter { camera.settings.mode == .video || $0.atLeastHD1080 }
                 .map { resolution in
                 let maximumFPS = options.filter { max($0.resolution.width, $0.resolution.height) == max(resolution.width, resolution.height) && min($0.resolution.width, $0.resolution.height) == min(resolution.width, resolution.height) }.map(\.frameRate).max() ?? 0
                 return .init(
@@ -2006,7 +2014,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         refreshActiveOverlayPhoto()
         camera.start()
         camera.startSessionChurnStressIfRequested()
-        camera.startPerformanceProbeIfRequested()
+        if !ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceManualStart") {
+            camera.startPerformanceProbeIfRequested()
+        }
     }
 
     private func handleCameraDisappear() {
@@ -2267,13 +2277,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
               let resolution = camera.sensorDriver.previewOrientationTargetSnapshot,
               resolution.sensor.source != .unavailable,
               resolution.captureRotationDegrees.isFinite else { return nil }
-
-        let normalized = (resolution.captureRotationDegrees.truncatingRemainder(dividingBy: 360) + 360)
-            .truncatingRemainder(dividingBy: 360)
-        let quarterTurn = [90.0, 270.0].contains { abs(normalized - $0) < 0.5 }
-        let noTurn = abs(normalized) < 0.5 || abs(normalized - 180) < 0.5
-        guard quarterTurn || noTurn else { return nil }
-        return quarterTurn ? CGSize(width: size.height, height: size.width) : size
+        return PhotoRasterGeometry.uprightEstimatedOutputSize(
+            source: size,
+            requested: nil,
+            horizonRollRadians: nil,
+            captureRotationDegrees: resolution.sensor.photoRasterRotationDegrees(
+                forSensorAngle: resolution.captureRotationDegrees
+            )
+        )
     }
 
     private func photoCaptureBox(in preview: CGRect) -> CGRect? {
@@ -2345,6 +2356,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 source: source,
                 preview: preview,
                 quarterTurn: Int(singleSensorPreviewRotation.rounded()) % 180 != 0,
+                captureRotationDegrees: camera.sensorDriver.previewOrientationTargetSnapshot.map {
+                    $0.sensor.photoRasterRotationDegrees(forSensorAngle: $0.captureRotationDegrees)
+                },
                 accessibilityID: "shotguide.camera.horizon.crop"
             )
         }
@@ -2411,13 +2425,26 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private func videoCaptureBox(in preview: CGRect) -> CGRect? {
         guard showsVideoCaptureCropBox, let source = videoCaptureSourceSize else { return nil }
+        if fitsLandscapeVideoCapture { return preview }
         return VideoFramingGeometry.previewCropRect(
             source: source, ratio: videoCaptureCropRatio, preview: preview,
             quarterTurn: landscapeCapturePreviewIsQuarterTurn
         )
     }
 
+    private var fitsLandscapeVideoCapture: Bool {
+        guard camera.settings.mode == .video, let crop = videoCaptureCropSize else { return false }
+        return crop.width > crop.height
+    }
+
     private var activeSinglePreviewAspectRatio: CGFloat? {
+        // Fit the saved landscape area into the phone canvas, then let the
+        // renderer's existing aspect-fill mapping remove only the excluded
+        // source margins. The full saved composition remains visible.
+        if fitsLandscapeVideoCapture, let crop = videoCaptureCropSize {
+            let ratio = crop.width / crop.height
+            return landscapeCapturePreviewIsQuarterTurn ? 1 / ratio : ratio
+        }
         if showsVideoCaptureCropBox, let source = videoCaptureSourceSize {
             let ratio = source.width / source.height
             return landscapeCapturePreviewIsQuarterTurn ? 1 / ratio : ratio
@@ -5847,6 +5874,7 @@ struct PhotoHorizonCropOverlay: View {
     let source: CGSize
     let preview: CGRect
     let quarterTurn: Bool
+    let captureRotationDegrees: Double?
     let accessibilityID: String
 
     var body: some View {
@@ -5859,6 +5887,15 @@ struct PhotoHorizonCropOverlay: View {
             let box = VideoFramingGeometry.previewCropRect(
                 source: source, crop: crop, preview: preview, quarterTurn: quarterTurn
             )
+            let cropAccessibilityValue = captureRotationDegrees.flatMap { rotation in
+                PhotoRasterGeometry.uprightEstimatedOutputSize(
+                    source: crop.size,
+                    requested: nil,
+                    horizonRollRadians: nil,
+                    captureRotationDegrees: rotation
+                )
+            }.map { "\(Int($0.width)) × \(Int($0.height))" }
+                ?? "Output Pending · Capture orientation readback"
             ZStack {
                 Path { path in
                     path.addRect(preview)
@@ -5871,7 +5908,7 @@ struct PhotoHorizonCropOverlay: View {
                     .position(x: box.midX, y: box.midY)
                     .accessibilityIdentifier(accessibilityID)
                     .accessibilityLabel("Saved Horizon Lock crop")
-                    .accessibilityValue("\(Int(crop.width)) × \(Int(crop.height))")
+                    .accessibilityValue(cropAccessibilityValue)
             }
             .allowsHitTesting(false)
         }

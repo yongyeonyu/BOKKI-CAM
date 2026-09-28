@@ -28,11 +28,16 @@ final class CameraModeSettingsStoreTests: XCTestCase {
             video.mode = .video
             video.lensID = "video-sensor"
             video.frameRate = 60
+            video.mirrorFrontCamera = false
             try store.save(CameraModeSettingsProfile(settings: video))
             let reopened = CameraModeSettingsStore(url: url)
             XCTAssertNil(reopened.loadError)
             XCTAssertEqual(reopened.lastProfile?.settings.mode, .video)
             XCTAssertEqual(reopened.profile(for: .video)?.settings.frameRate, 60)
+            XCTAssertEqual(reopened.profile(for: .photo)?.settings.mirrorFrontCamera, true,
+                           "Selfies default to mirrored without a stored override")
+            XCTAssertEqual(reopened.profile(for: .video)?.settings.mirrorFrontCamera, false,
+                           "An explicit per-mode override survives relaunch")
             XCTAssertEqual(reopened.profile(for: .photo)?.settings.lensID, "photo-sensor")
             XCTAssertEqual(reopened.profile(for: .photo)?.settings.manualISO, 320)
             XCTAssertNil(reopened.profile(for: .photo)?.settings.focusPoint)
@@ -47,6 +52,8 @@ final class CameraModeSettingsStoreTests: XCTestCase {
             let store = CameraModeSettingsStore(url: url)
             XCTAssertNil(store.loadError)
             XCTAssertEqual(store.lastProfile?.settings.frameRate, 60)
+            XCTAssertEqual(store.lastProfile?.settings.mirrorFrontCamera, true,
+                           "Older profiles without a mirror field use the selfie default")
             XCTAssertEqual(store.lastProfile?.customLayoutEnabled, false)
             XCTAssertNil(store.lastProfile?.settings.videoStabilizationChoice,
                          "Legacy documents keep the nil migration sentinel")

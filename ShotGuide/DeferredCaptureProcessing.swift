@@ -763,8 +763,8 @@ actor DeferredCaptureProcessing {
             }
         }
 
-        // This protects and journals the source without exposing it to Photos
-        // for the new processedOnly default.
+        // Original Photos persistence has already completed in the coalesced
+        // original stage, including restored jobs from the legacy default.
         try await ensurePhotoLibraryAccess()
         // The coalesced original stage above owns all original journal writes.
         if job.storagePolicy == .originalAndProcessed {

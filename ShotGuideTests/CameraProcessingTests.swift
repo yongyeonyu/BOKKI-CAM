@@ -443,40 +443,42 @@ final class CameraProcessingTests: XCTestCase {
                     previewAngle: target, captureAngle: 270, orientationEpoch: 7)
                 let resolution = CameraOrientationResolution(sensor: sensor, canvas: .followDevice,
                     mirror: mirrored, previewRotationDegrees: target, captureRotationDegrees: 270)
-                for applied in [0.0, 90.0, 180.0, 270.0] {
-                    let remaining = CameraSensorDriver.resolvePreviewOrientation(resolution,
-                        appliedRotation: applied, appliedMirroring: mirrored)
-                    XCTAssertEqual(remaining.captureRotationDegrees, 270)
-                    XCTAssertEqual(remaining.orientationEpoch, 7)
-                    let buffer = LUTCameraPreviewView.orientedImage(frame, rotationAngle: applied, mirrored: mirrored)
-                    let rendered = LUTCameraPreviewView.orientedImage(buffer,
-                        rotationAngle: remaining.previewRotationDegrees, mirrored: false)
-                    let exif: CGImagePropertyOrientation = switch target {
-                    case 90: .right
-                    case 180: .down
-                    case 270: .left
-                    default: .up
-                    }
-                    var expected = frame.oriented(exif)
-                    if mirrored {
-                        expected = expected.transformed(by: CGAffineTransform(
-                            a: -1, b: 0, c: 0, d: 1, tx: expected.extent.width, ty: 0
-                        ))
-                    }
-                    for item: CameraLUTItem? in [nil, imported] + builtIns.map(Optional.some) {
-                        func filtered(_ image: CIImage) -> CIImage {
-                            guard let item else { return image }
-                            return CameraLUTRenderer.filteredImage(image, item: item, intensity: 1,
-                                colorSpace: colorSpace, preparedCubeData: CameraLUTRenderer.prepareCubeData(for: item)) ?? image
+                for appliedMirror in [false, true] {
+                    for applied in [0.0, 90.0, 180.0, 270.0] {
+                        let remaining = CameraSensorDriver.resolvePreviewOrientation(resolution,
+                            appliedRotation: applied, appliedMirroring: appliedMirror)
+                        XCTAssertEqual(remaining.captureRotationDegrees, 270)
+                        XCTAssertEqual(remaining.orientationEpoch, 7)
+                        let buffer = LUTCameraPreviewView.orientedImage(frame, rotationAngle: applied, mirrored: appliedMirror)
+                        let rendered = LUTCameraPreviewView.orientedImage(buffer,
+                            rotationAngle: remaining.previewRotationDegrees, mirrored: remaining.mirror)
+                        let exif: CGImagePropertyOrientation = switch target {
+                        case 90: .right
+                        case 180: .down
+                        case 270: .left
+                        default: .up
                         }
-                        let actual = filtered(rendered)
-                        let reference = filtered(expected)
-                        XCTAssertEqual(actual.extent.width, reference.extent.width, accuracy: 0.001)
-                        XCTAssertEqual(actual.extent.height, reference.extent.height, accuracy: 0.001)
-                        for point in [CGPoint(x: 0, y: 0), CGPoint(x: reference.extent.width - 1, y: 0),
-                                      CGPoint(x: 0, y: reference.extent.height - 1),
-                                      CGPoint(x: reference.extent.width - 1, y: reference.extent.height - 1)] {
-                            XCTAssertEqual(try pixel(from: actual, at: point), try pixel(from: reference, at: point))
+                        var expected = frame.oriented(exif)
+                        if mirrored {
+                            expected = expected.transformed(by: CGAffineTransform(
+                                a: -1, b: 0, c: 0, d: 1, tx: expected.extent.width, ty: 0
+                            ))
+                        }
+                        for item: CameraLUTItem? in [nil, imported] + builtIns.map(Optional.some) {
+                            func filtered(_ image: CIImage) -> CIImage {
+                                guard let item else { return image }
+                                return CameraLUTRenderer.filteredImage(image, item: item, intensity: 1,
+                                    colorSpace: colorSpace, preparedCubeData: CameraLUTRenderer.prepareCubeData(for: item)) ?? image
+                            }
+                            let actual = filtered(rendered)
+                            let reference = filtered(expected)
+                            XCTAssertEqual(actual.extent.width, reference.extent.width, accuracy: 0.001)
+                            XCTAssertEqual(actual.extent.height, reference.extent.height, accuracy: 0.001)
+                            for point in [CGPoint(x: 0, y: 0), CGPoint(x: reference.extent.width - 1, y: 0),
+                                          CGPoint(x: 0, y: reference.extent.height - 1),
+                                          CGPoint(x: reference.extent.width - 1, y: reference.extent.height - 1)] {
+                                XCTAssertEqual(try pixel(from: actual, at: point), try pixel(from: reference, at: point))
+                            }
                         }
                     }
                 }
@@ -595,6 +597,54 @@ final class CameraProcessingTests: XCTestCase {
                                        "The corrected frame must not be inset into a second source-preview crop window")
                     }
                 }
+            }
+        }
+    }
+
+    @MainActor
+    func testHorizonPiPMaskEdgesMapToImageInsteadOfLetterbox() throws {
+        for main in [MultiCamPreviewPane.front, .back] {
+            let view = MultiCamPreviewView(frame: CGRect(x: 0, y: 0, width: 400, height: 800),
+                                          previewService: MultiCamCaptureService())
+            let front = CameraSensorDriver()
+            let back = CameraSensorDriver()
+            var configuration = MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: main)
+            configuration.pipMask = .circle
+            view.configure(session: AVCaptureMultiCamSession(), captureSessionCoordinator: .init(),
+                           captureGeneration: nil, horizonLockMode: .lock360,
+                           configuration: configuration, frontSensorDriver: front, backSensorDriver: back,
+                           frontOutputSize: CGSize(width: 32, height: 16),
+                           backOutputSize: CGSize(width: 32, height: 16))
+            view.layoutIfNeeded()
+            let source = try makePixelBuffer(width: 32, height: 16)
+            var description: CMVideoFormatDescription?
+            XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
+                imageBuffer: source, formatDescriptionOut: &description), noErr)
+            var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30),
+                presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+            var sample: CMSampleBuffer?
+            XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
+                imageBuffer: source, formatDescription: try XCTUnwrap(description),
+                sampleTiming: &timing, sampleBufferOut: &sample), noErr)
+            let output = AVCaptureVideoDataOutput()
+            let connection = AVCaptureConnection(inputPorts: [], output: output)
+            for driver in [front, back] {
+                driver.captureOutput(output, didOutput: try XCTUnwrap(sample), from: connection)
+            }
+            let pane = try XCTUnwrap(view.subviews.first {
+                $0.frame.width > 0 && $0.frame.width < view.bounds.width
+                    && abs($0.frame.width - $0.frame.height) < 1
+            })
+            pane.layoutIfNeeded()
+            let preview = try XCTUnwrap(pane.subviews.compactMap { $0 as? LUTCameraPreviewView }.first)
+            preview.layoutIfNeeded()
+            // The middle of all four mask edges must hit actual image pixels.
+            // A fitted portrait/landscape frame leaves two of these in black bars.
+            for point in [CGPoint(x: 1, y: preview.bounds.midY),
+                          CGPoint(x: preview.bounds.maxX - 1, y: preview.bounds.midY),
+                          CGPoint(x: preview.bounds.midX, y: 1),
+                          CGPoint(x: preview.bounds.midX, y: preview.bounds.maxY - 1)] {
+                XCTAssertNotNil(preview.captureDevicePoint(fromLayerPoint: point), "\(main): \(point)")
             }
         }
     }
@@ -862,6 +912,81 @@ final class CameraProcessingTests: XCTestCase {
             .copyCGImage(at: .zero, actualTime: nil)
         XCTAssertGreaterThan(correctedFrame.width, 0)
         XCTAssertGreaterThan(correctedFrame.height, 0)
+    }
+
+    func testPiPTrackOrientationMatchesAVFoundationForRawAndCorrectedMarkerVideos() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PIPORIENT-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let backURL = directory.appendingPathComponent("back.mov")
+        try makeVideo(at: backURL, width: 120, height: 120, transform: .identity)
+
+        let transforms = [
+            CGAffineTransform(rotationAngle: .pi / 2),
+            CGAffineTransform(rotationAngle: -.pi / 2),
+            CGAffineTransform(rotationAngle: .pi),
+            CGAffineTransform(rotationAngle: .pi / 2)
+                .concatenating(CGAffineTransform(scaleX: -1, y: 1))
+        ]
+        let markerPixels = try makePiPOrientationMarkerBuffer()
+        for (index, transform) in transforms.enumerated() {
+            let frontURL = directory.appendingPathComponent("front-\(index).mov")
+            try makeVideo(
+                at: frontURL,
+                width: 120,
+                height: 120,
+                transform: transform,
+                pixelBuffer: markerPixels
+            )
+            let expectedGenerator = AVAssetImageGenerator(asset: AVURLAsset(url: frontURL))
+            expectedGenerator.appliesPreferredTrackTransform = true
+            let expectedFrame = try expectedGenerator.copyCGImage(at: .zero, actualTime: nil)
+            let mainPane: MultiCamPreviewPane = index.isMultiple(of: 2) ? .back : .front
+            let sampleRegion = mainPane == .back
+                ? CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+                : CGRect(x: 0, y: 0, width: 1, height: 1)
+            let samplePoints = mainPane == .back
+                ? [CGPoint(x: 0.25, y: 0.25), CGPoint(x: 0.75, y: 0.25),
+                   CGPoint(x: 0.25, y: 0.75), CGPoint(x: 0.75, y: 0.75)]
+                : [CGPoint(x: 0.15, y: 0.15), CGPoint(x: 0.85, y: 0.15),
+                   CGPoint(x: 0.15, y: 0.85), CGPoint(x: 0.85, y: 0.85)]
+            let expectedColors = try markerColors(
+                in: expectedFrame,
+                normalizedRegion: CGRect(x: 0, y: 0, width: 1, height: 1),
+                points: samplePoints
+            )
+            let configuration = MultiCamPreviewConfiguration(
+                mode: .pictureInPicture,
+                mainPane: mainPane,
+                pipRect: MultiCamPreviewNormalizedRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+                pipMask: .circle
+            )
+
+            for corrected in [false, true] {
+                let outputURL = try await DualCapturePiPVideoProcessor().process(
+                    frontURL: frontURL,
+                    backURL: backURL,
+                    configuration: configuration,
+                    finalMixAudioURL: nil,
+                    metadataSnapshot: nil,
+                    correctedOffsetsFromCommonStart: corrected ? [0, 0] : nil
+                )
+                let outputGenerator = AVAssetImageGenerator(asset: AVURLAsset(url: outputURL))
+                outputGenerator.appliesPreferredTrackTransform = false
+                let outputFrame = try outputGenerator.copyCGImage(at: .zero, actualTime: nil)
+                let actualColors = try markerColors(
+                    in: outputFrame,
+                    normalizedRegion: sampleRegion,
+                    points: samplePoints
+                )
+                XCTAssertEqual(
+                    actualColors,
+                    expectedColors,
+                    "PiP must preserve AVFoundation's displayed marker orientation for transform \(transform), corrected=\(corrected), mainPane=\(mainPane)."
+                )
+            }
+        }
     }
 
     func testCorrectedPiPTimelineTrimsToSharedVideoAndAudioOverlap() {
@@ -2271,6 +2396,105 @@ final class CameraProcessingTests: XCTestCase {
         }
     }
 
+    func testMultiCamNativeWriterUsesAppliedRotationResidualForMarkerFrames() async throws {
+        let markerPixels = try makePiPOrientationMarkerBuffer()
+        let cases: [(target: Double, applied: Double, preview: Double)] = [
+            (target: 90, applied: 270, preview: 90),
+            (target: 0, applied: 0, preview: 0),
+            // Capture orientation remains authoritative when the preview has
+            // a different remaining rotation.
+            (target: 90, applied: 0, preview: 0)
+        ]
+
+        for (index, testCase) in cases.enumerated() {
+            let rootURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ShotGuideNativeRotationResidual-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: rootURL) }
+
+            let sensor = SensorUprightSnapshot(
+                position: .front,
+                deviceType: "native-rotation-residual-fixture",
+                previewAngle: testCase.preview,
+                captureAngle: testCase.target,
+                supportsMirroring: true,
+                mirrorsByDefault: false,
+                orientationEpoch: UInt64(index + 1)
+            )
+            let target = CameraOrientationResolution(
+                sensor: sensor,
+                canvas: .followDevice,
+                mirror: false,
+                physicalOrientation: .landscapeLeft,
+                previewRotationDegrees: testCase.preview,
+                captureRotationDegrees: testCase.target
+            )
+            let residual = CameraSourceToDisplayTransform(
+                rotationDegrees: target.captureRotationDegrees - testCase.applied,
+                mirrorsHorizontally: false
+            ).rotationDegrees
+            XCTAssertEqual(
+                residual,
+                CameraSourceToDisplayTransform(
+                    rotationDegrees: testCase.target - testCase.applied,
+                    mirrorsHorizontally: false
+                ).rotationDegrees
+            )
+
+            let inputPixels = try rotatedPiPOrientationMarkerBuffer(
+                markerPixels,
+                degrees: testCase.applied
+            )
+            let manifest = try await makeDualCaptureWriterFixture(
+                rootURL: rootURL,
+                pixelBuffer: inputPixels,
+                frontRotation: residual,
+                backRotation: 0
+            )
+            let expectedURL = rootURL.appendingPathComponent("expected.mov")
+            try makeVideo(
+                at: expectedURL,
+                width: 120,
+                height: 120,
+                transform: orientationTransform(degrees: testCase.target, width: 120, height: 120),
+                pixelBuffer: markerPixels
+            )
+
+            let actual = try displayedMarkerSignature(at: manifest.frontVideoURL)
+            let expected = try displayedMarkerSignature(at: expectedURL)
+            XCTAssertEqual(
+                markerQuadrant(actual),
+                markerQuadrant(expected),
+                "Native writer must cancel the applied \(testCase.applied)° input rotation from target \(testCase.target)° using residual \(residual)°."
+            )
+            XCTAssertEqual(actual.width, expected.width)
+            XCTAssertEqual(actual.height, expected.height)
+        }
+
+        let unmirroredTarget = CameraOrientationResolution(
+            sensor: SensorUprightSnapshot(
+                position: .front,
+                deviceType: "native-rotation-residual-mirror-fixture",
+                previewAngle: 90,
+                captureAngle: 90,
+                supportsMirroring: true,
+                mirrorsByDefault: false,
+                orientationEpoch: 4
+            ),
+            canvas: .followDevice,
+            mirror: false,
+            physicalOrientation: .landscapeLeft,
+            previewRotationDegrees: 90,
+            captureRotationDegrees: 90
+        )
+        let mirroredResidual = CameraSourceToDisplayTransform(
+            rotationDegrees: (unmirroredTarget.captureRotationDegrees - 0) * -1,
+            mirrorsHorizontally: false
+        ).rotationDegrees
+        XCTAssertEqual(mirroredResidual, 270,
+                       "Rotation residual direction must match preview's mirrored-input contract.")
+    }
+
     func testDualCaptureSyncSidecarFailurePreservesGeneratedTakeAndSuccessReadsBack() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideSyncSidecarTests-\(UUID().uuidString)", isDirectory: true)
@@ -2444,6 +2668,189 @@ final class CameraProcessingTests: XCTestCase {
             expectedWidth: result.horizontal.outputWidth,
             expectedHeight: result.horizontal.outputHeight
         )
+    }
+
+    func testDualAspectProcessorRebasesLeadingEmptyEditWithoutEncodingBlackFrame() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ShotGuideDualAspectLeadingEdit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+
+        let backURL = rootURL.appendingPathComponent("back.mov")
+        let frontURL = rootURL.appendingPathComponent("front.mov")
+        let backVideoOnlyURL = rootURL.appendingPathComponent("back-video-only.mov")
+        let frontVideoOnlyURL = rootURL.appendingPathComponent("front-video-only.mov")
+        let audioURL = rootURL.appendingPathComponent("audio.wav")
+        try makeWAV(at: audioURL, duration: 0.25)
+        var sourceAudioVideoSkew: Double?
+        for (url, videoOnlyURL) in [(backURL, backVideoOnlyURL), (frontURL, frontVideoOnlyURL)] {
+            try makeVideo(
+                at: videoOnlyURL,
+                width: 320,
+                height: 180,
+                transform: .identity,
+                firstPresentationTimeSeconds: 0.1,
+                frameCount: 6
+            )
+            try await makeMovieWithDelayedAudio(
+                videoURL: videoOnlyURL,
+                audioURL: audioURL,
+                outputURL: url,
+                audioStartSeconds: 0.12
+            )
+            let sourceAsset = AVURLAsset(url: url)
+            let sourceTracks = try await sourceAsset.loadTracks(withMediaType: .video)
+            let sourceTrack = try XCTUnwrap(sourceTracks.first)
+            let sourceSegments = try await sourceTrack.load(.segments)
+            XCTAssertTrue(sourceSegments.first?.isEmpty == true,
+                          "Fixture must begin with an empty edit before its first video sample")
+            let sourceAudioTracks = try await sourceAsset.loadTracks(withMediaType: .audio)
+            let sourceAudioTrack = try XCTUnwrap(sourceAudioTracks.first)
+            let sourceAudioSegments = try await sourceAudioTrack.load(.segments)
+            let sourceVideoStart = try XCTUnwrap(sourceSegments.first { !$0.isEmpty })
+                .timeMapping.target.start.seconds
+            let sourceAudioStart = try XCTUnwrap(sourceAudioSegments.first { !$0.isEmpty })
+                .timeMapping.target.start.seconds
+            XCTAssertEqual(sourceAudioStart - sourceVideoStart, 0.02, accuracy: 0.003,
+                           "Fixture audio must begin 20 ms after its first video media")
+            let sourceVideoEnd = try XCTUnwrap(sourceSegments.filter { !$0.isEmpty }
+                .map { CMTimeRangeGetEnd($0.timeMapping.target).seconds }.max())
+            let sourceAudioEnd = try XCTUnwrap(sourceAudioSegments.filter { !$0.isEmpty }
+                .map { CMTimeRangeGetEnd($0.timeMapping.target).seconds }.max())
+            XCTAssertEqual(sourceAudioEnd - sourceVideoEnd, 0.07, accuracy: 0.003,
+                           "Fixture audio must extend 70 ms beyond video to verify output-tail clipping")
+            let sourceTiming = try await dualAspectAudioTimingEvidence(at: url)
+            let sourceTimingAttachment = XCTAttachment(string: try sourceTiming.jsonString())
+            sourceTimingAttachment.name = "DUALASPECT-leading-edit-source-timeline-\(url.lastPathComponent)"
+            sourceTimingAttachment.lifetime = .keepAlways
+            add(sourceTimingAttachment)
+            let sourceMovieAttachment = XCTAttachment(contentsOfFile: url)
+            sourceMovieAttachment.name = "DUALASPECT-leading-edit-source-\(url.lastPathComponent)"
+            sourceMovieAttachment.lifetime = .keepAlways
+            add(sourceMovieAttachment)
+            let sourceSignalSkew = try XCTUnwrap(sourceTiming.pcmOnsetSeconds) - sourceVideoStart
+            XCTAssertEqual(sourceSignalSkew, 0.02, accuracy: 0.002,
+                           "Fixture waveform onset must establish its 20 ms source A/V skew")
+            if let previousSkew = sourceAudioVideoSkew {
+                XCTAssertEqual(sourceSignalSkew, previousSkew, accuracy: 0.002)
+            } else {
+                sourceAudioVideoSkew = sourceSignalSkew
+            }
+        }
+        let expectedSourceAudioVideoSkew = try XCTUnwrap(sourceAudioVideoSkew)
+
+        let derivatives = try await DualAspectVideoProcessor(usesSoftwareRenderer: true).process(
+            verticalSourceURL: frontURL,
+            horizontalSourceURL: backURL,
+            verticalResolution: CaptureVideoResolution(width: 90, height: 160),
+            horizontalResolution: CaptureVideoResolution(width: 160, height: 90)
+        )
+        defer { try? FileManager.default.removeItem(at: derivatives.vertical.fileURL.deletingLastPathComponent()) }
+
+        for (url, center) in [
+            (derivatives.vertical.fileURL, CGPoint(x: 45, y: 80)),
+            (derivatives.horizontal.fileURL, CGPoint(x: 80, y: 45))
+        ] {
+            let asset = AVURLAsset(url: url)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let segments = try await track.load(.segments)
+            let firstSegment = try XCTUnwrap(segments.first)
+            XCTAssertFalse(firstSegment.isEmpty, "Rebased derivative must begin with media, not an empty edit")
+            XCTAssertEqual(firstSegment.timeMapping.target.start.seconds, 0, accuracy: 0.002)
+
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(
+                track: track,
+                outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+            )
+            reader.add(output)
+            XCTAssertTrue(reader.startReading(), reader.error?.localizedDescription ?? "Video reader did not start")
+            let sample = try XCTUnwrap(output.copyNextSampleBuffer())
+            XCTAssertEqual(CMSampleBufferGetPresentationTimeStamp(sample).seconds, 0, accuracy: 0.002)
+            let frame = try XCTUnwrap(CMSampleBufferGetImageBuffer(sample))
+            XCTAssertGreaterThan(try luma(at: frame, x: Int(center.x), y: Int(center.y)), 32,
+                                 "First encoded derivative frame must contain the source image")
+
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            let audioTrack = try XCTUnwrap(audioTracks.first)
+            let audioReader = try AVAssetReader(asset: asset)
+            let audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+            audioReader.add(audioOutput)
+            XCTAssertTrue(audioReader.startReading(),
+                          audioReader.error?.localizedDescription ?? "Audio reader did not start")
+            var firstAudioPTS: CMTime?
+            while let audioSample = audioOutput.copyNextSampleBuffer() {
+                guard CMSampleBufferGetNumSamples(audioSample) > 0 else { continue }
+                firstAudioPTS = CMSampleBufferGetPresentationTimeStamp(audioSample)
+                break
+            }
+            let derivativeTiming = try await dualAspectAudioTimingEvidence(at: url)
+            let derivativeTimingAttachment = XCTAttachment(string: try derivativeTiming.jsonString())
+            derivativeTimingAttachment.name = "DUALASPECT-leading-edit-derivative-timeline-\(url.lastPathComponent)"
+            derivativeTimingAttachment.lifetime = .keepAlways
+            add(derivativeTimingAttachment)
+            let derivativeMovieAttachment = XCTAttachment(contentsOfFile: url)
+            derivativeMovieAttachment.name = "DUALASPECT-leading-edit-derivative-\(url.lastPathComponent)"
+            derivativeMovieAttachment.lifetime = .keepAlways
+            add(derivativeMovieAttachment)
+            let derivativeVideoEnd = try XCTUnwrap(derivativeTiming.videoSegments
+                .filter { !$0.empty }
+                .map { $0.targetStartSeconds + $0.targetDurationSeconds }.max())
+            let derivativeAudioEnd = try XCTUnwrap(derivativeTiming.audioSegments
+                .filter { !$0.empty }
+                .map { $0.targetStartSeconds + $0.targetDurationSeconds }.max())
+            XCTAssertEqual(derivativeAudioEnd, derivativeVideoEnd, accuracy: 0.003,
+                           "Audio trailing beyond the source video window must not lengthen the derivative")
+            let videoPTS = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            XCTAssertNotNil(firstAudioPTS, "Processed output must contain compressed audio samples")
+            XCTAssertEqual(try XCTUnwrap(derivativeTiming.pcmOnsetSeconds) - videoPTS,
+                           expectedSourceAudioVideoSkew, accuracy: 0.002,
+                           "Decoded audio signal onset must preserve the source A/V skew; the first AAC packet may contain priming silence")
+        }
+
+        let rotatedSourceURL = rootURL.appendingPathComponent("rotation-timeline.mov")
+        let markerFrame = try makePiPOrientationMarkerBuffer()
+        try makeVideo(
+            at: rotatedSourceURL,
+            width: 180,
+            height: 320,
+            transform: .identity,
+            pixelBuffer: markerFrame,
+            firstPresentationTimeSeconds: 0.1,
+            frameCount: 6
+        )
+        let rotationTimeline = DualAspectRecordingRotationTimeline(
+            startPhysicalOrientation: .portrait,
+            samples: [DualAspectRecordingOrientationSample(
+                timeSeconds: 0.05,
+                physicalOrientation: .landscapeRight
+            )]
+        )
+        let rotatedResult = try await DualAspectVideoProcessor(usesSoftwareRenderer: true).process(
+            sourceURL: rotatedSourceURL,
+            verticalResolution: CaptureVideoResolution(width: 90, height: 160),
+            horizontalResolution: CaptureVideoResolution(width: 160, height: 90),
+            sourceFraming: .fullView,
+            rotationTimeline: rotationTimeline
+        )
+        defer { try? FileManager.default.removeItem(at: rotatedResult.masterURL.deletingLastPathComponent()) }
+        let rotatedTopLuma = try await lumaInFirstFrame(
+            at: rotatedResult.vertical.fileURL,
+            x: 45,
+            y: 8
+        )
+        let rotatedCenterLuma = try await lumaInFirstFrame(
+            at: rotatedResult.vertical.fileURL,
+            x: 45,
+            y: 80
+        )
+        XCTAssertLessThan(
+            rotatedTopLuma,
+            24,
+            "The first visible frame must use the source-time rotation sample, leaving aspect-fit bars"
+        )
+        XCTAssertGreaterThan(rotatedCenterLuma, 30)
     }
 
     func testDeferredIndependentDualAspectCropConsumesCopiesAndPreservesNativeSources() async throws {
@@ -3288,6 +3695,126 @@ final class CameraProcessingTests: XCTestCase {
         return buffer
     }
 
+    private func makePiPOrientationMarkerBuffer() throws -> CVPixelBuffer {
+        let width = 120
+        let height = 120
+        let buffer = try makePixelBuffer(width: width, height: height)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+            .assumingMemoryBound(to: UInt8.self)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        // Distinct top/bottom and left/right markers expose quarter turns,
+        // half turns, and reflected track transforms after video export.
+        let colors: [[UInt8]] = [
+            [0, 0, 255, 255],       // top-left red (BGRA)
+            [0, 255, 0, 255],       // top-right green
+            [255, 0, 0, 255],       // bottom-left blue
+            [0, 255, 255, 255]      // bottom-right yellow
+        ]
+        for y in 0..<height {
+            for x in 0..<width {
+                let quadrant = (y < height / 2 ? 0 : 2) + (x < width / 2 ? 0 : 1)
+                let pixel = base.advanced(by: y * bytesPerRow + x * 4)
+                pixel[0] = colors[quadrant][0]
+                pixel[1] = colors[quadrant][1]
+                pixel[2] = colors[quadrant][2]
+                pixel[3] = colors[quadrant][3]
+            }
+        }
+        return buffer
+    }
+
+    private func rotatedPiPOrientationMarkerBuffer(
+        _ source: CVPixelBuffer,
+        degrees: Double
+    ) throws -> CVPixelBuffer {
+        let width = CVPixelBufferGetWidth(source)
+        let height = CVPixelBufferGetHeight(source)
+        guard width == height else {
+            throw CaptureError.captureFailed("회전 marker fixture는 정사각형이어야 합니다.")
+        }
+        let normalized = Int(CameraSourceToDisplayTransform(
+            rotationDegrees: degrees,
+            mirrorsHorizontally: false
+        ).rotationDegrees.rounded())
+        let destination = try makePixelBuffer(width: width, height: height)
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        CVPixelBufferLockBaseAddress(destination, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(destination, [])
+            CVPixelBufferUnlockBaseAddress(source, .readOnly)
+        }
+        let sourceBase = try XCTUnwrap(CVPixelBufferGetBaseAddress(source))
+            .assumingMemoryBound(to: UInt8.self)
+        let destinationBase = try XCTUnwrap(CVPixelBufferGetBaseAddress(destination))
+            .assumingMemoryBound(to: UInt8.self)
+        let sourceBytesPerRow = CVPixelBufferGetBytesPerRow(source)
+        let destinationBytesPerRow = CVPixelBufferGetBytesPerRow(destination)
+        for y in 0..<height {
+            for x in 0..<width {
+                let (sourceX, sourceY): (Int, Int) = switch normalized {
+                case 90: (y, height - 1 - x)
+                case 180: (width - 1 - x, height - 1 - y)
+                case 270: (width - 1 - y, x)
+                default: (x, y)
+                }
+                let sourcePixel = sourceBase.advanced(by: sourceY * sourceBytesPerRow + sourceX * 4)
+                let destinationPixel = destinationBase.advanced(by: y * destinationBytesPerRow + x * 4)
+                destinationPixel.update(from: sourcePixel, count: 4)
+            }
+        }
+        return destination
+    }
+
+    private func markerColors(
+        in image: CGImage,
+        normalizedRegion: CGRect,
+        points: [CGPoint]
+    ) throws -> [Int] {
+        var renderedBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            image.width,
+            image.height,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+            &renderedBuffer
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let pixels = try XCTUnwrap(renderedBuffer)
+        CIContext().render(
+            CIImage(cgImage: image),
+            to: pixels,
+            bounds: CGRect(x: 0, y: 0, width: image.width, height: image.height),
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+        CVPixelBufferLockBaseAddress(pixels, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixels))
+            .assumingMemoryBound(to: UInt8.self)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixels)
+        let region = CGRect(
+            x: normalizedRegion.minX * CGFloat(image.width),
+            y: normalizedRegion.minY * CGFloat(image.height),
+            width: normalizedRegion.width * CGFloat(image.width),
+            height: normalizedRegion.height * CGFloat(image.height)
+        )
+        return points.map { point in
+            let x = min(image.width - 1, max(0, Int(region.minX + point.x * region.width)))
+            let y = min(image.height - 1, max(0, Int(region.minY + point.y * region.height)))
+            let pixel = base.advanced(by: y * bytesPerRow + x * 4)
+            let blue = Int(pixel[0])
+            let green = Int(pixel[1])
+            let red = Int(pixel[2])
+            if red > 160, green > 160 { return 3 } // yellow
+            if red > green, red > blue { return 0 }
+            if green > red, green > blue { return 1 }
+            if blue > red, blue > green { return 2 }
+            return -1
+        }
+    }
+
     private func makePortraitDepthBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
         var pixelBuffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
@@ -3340,6 +3867,178 @@ final class CameraProcessingTests: XCTestCase {
             channel[frame] = Int16(sin(Double(frame) * 2 * .pi * frequency / 48_000) * 12_000)
         }
         try file.write(from: buffer)
+    }
+
+    private func makeMovieWithDelayedAudio(
+        videoURL: URL,
+        audioURL: URL,
+        outputURL: URL,
+        audioStartSeconds: Double
+    ) async throws {
+        let videoAsset = AVURLAsset(url: videoURL)
+        let audioAsset = AVURLAsset(url: audioURL)
+        let sourceVideoTracks = try await videoAsset.loadTracks(withMediaType: .video)
+        let sourceAudioTracks = try await audioAsset.loadTracks(withMediaType: .audio)
+        let sourceVideo = try XCTUnwrap(sourceVideoTracks.first)
+        let sourceAudio = try XCTUnwrap(sourceAudioTracks.first)
+        let videoDuration = try await videoAsset.load(.duration)
+        let audioDuration = try await audioAsset.load(.duration)
+        let composition = AVMutableComposition()
+        let video = try XCTUnwrap(composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ))
+        let audio = try XCTUnwrap(composition.addMutableTrack(
+            withMediaType: .audio,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ))
+        try video.insertTimeRange(
+            CMTimeRange(start: .zero, duration: videoDuration),
+            of: sourceVideo,
+            at: .zero
+        )
+        try audio.insertTimeRange(
+            CMTimeRange(start: .zero, duration: audioDuration),
+            of: sourceAudio,
+            at: CMTime(seconds: audioStartSeconds, preferredTimescale: 60_000)
+        )
+        let exporter = try XCTUnwrap(AVAssetExportSession(
+            asset: composition,
+            presetName: AVAssetExportPresetPassthrough
+        ))
+        try await exporter.export(to: outputURL, as: .mov)
+    }
+
+    private struct DualAspectTrackSegmentEvidence: Codable {
+        let empty: Bool
+        let sourceStartSeconds: Double
+        let sourceDurationSeconds: Double
+        let targetStartSeconds: Double
+        let targetDurationSeconds: Double
+    }
+
+    private struct DualAspectAudioTimingEvidence: Codable {
+        let videoSegments: [DualAspectTrackSegmentEvidence]
+        let audioSegments: [DualAspectTrackSegmentEvidence]
+        let encodedAudioFirstPTSSeconds: Double?
+        let encodedAudioInitialPTSSeconds: [Double]
+        let decodedPCMFirstPTSSeconds: Double?
+        let decodedPCMOnsetSeconds: Double?
+        let decodedPCMOnsetAmplitude: Float?
+        let decodedPCMInitialSamples: [Float]
+        let decodedPCMStatus: String
+
+        var pcmOnsetSeconds: Double? { decodedPCMOnsetSeconds }
+
+        func jsonString() throws -> String {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            return String(decoding: try encoder.encode(self), as: UTF8.self)
+        }
+    }
+
+    private func dualAspectAudioTimingEvidence(at url: URL) async throws -> DualAspectAudioTimingEvidence {
+        let asset = AVURLAsset(url: url)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let videoTrack = try XCTUnwrap(videoTracks.first)
+        let audioTrack = try XCTUnwrap(audioTracks.first)
+        let videoSegments = try await videoTrack.load(.segments)
+        let audioSegments = try await audioTrack.load(.segments)
+        func segmentRows(_ segments: [AVAssetTrackSegment]) -> [DualAspectTrackSegmentEvidence] {
+            segments.map { segment in
+                let source = segment.timeMapping.source
+                let target = segment.timeMapping.target
+                return DualAspectTrackSegmentEvidence(
+                    empty: segment.isEmpty,
+                    sourceStartSeconds: source.start.isNumeric ? source.start.seconds : -1,
+                    sourceDurationSeconds: source.duration.isNumeric ? source.duration.seconds : -1,
+                    targetStartSeconds: target.start.isNumeric ? target.start.seconds : -1,
+                    targetDurationSeconds: target.duration.isNumeric ? target.duration.seconds : -1
+                )
+            }
+        }
+
+        let encodedReader = try AVAssetReader(asset: asset)
+        let encodedOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+        encodedReader.add(encodedOutput)
+        guard encodedReader.startReading() else {
+            throw encodedReader.error ?? CaptureError.captureFailed("오디오 packet readback을 시작할 수 없습니다.")
+        }
+        var encodedPTS: [Double] = []
+        while let sample = encodedOutput.copyNextSampleBuffer() {
+            guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if pts.isNumeric { encodedPTS.append(pts.seconds) }
+        }
+        if encodedReader.status == .failed {
+            throw encodedReader.error ?? CaptureError.captureFailed("오디오 packet readback에 실패했습니다.")
+        }
+
+        let pcmReader = try AVAssetReader(asset: asset)
+        let pcmOutput = AVAssetReaderTrackOutput(
+            track: audioTrack,
+            outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 32,
+                AVLinearPCMIsFloatKey: true,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false
+            ]
+        )
+        pcmReader.add(pcmOutput)
+        guard pcmReader.startReading() else {
+            throw pcmReader.error ?? CaptureError.captureFailed("오디오 PCM readback을 시작할 수 없습니다.")
+        }
+        var firstPCMPTS: Double?
+        var onsetSeconds: Double?
+        var onsetAmplitude: Float?
+        var initialSamples: [Float] = []
+        while let sample = pcmOutput.copyNextSampleBuffer() {
+            guard let blockBuffer = CMSampleBufferGetDataBuffer(sample) else { continue }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            guard pts.isNumeric else { continue }
+            if firstPCMPTS == nil { firstPCMPTS = pts.seconds }
+            let byteCount = CMBlockBufferGetDataLength(blockBuffer)
+            guard byteCount >= MemoryLayout<Float>.size else { continue }
+            var values = [Float](repeating: 0, count: byteCount / MemoryLayout<Float>.size)
+            let status = values.withUnsafeMutableBytes { bytes in
+                CMBlockBufferCopyDataBytes(
+                    blockBuffer,
+                    atOffset: 0,
+                    dataLength: byteCount,
+                    destination: bytes.baseAddress!
+                )
+            }
+            guard status == kCMBlockBufferNoErr else {
+                throw CaptureError.captureFailed("오디오 PCM buffer를 읽을 수 없습니다.")
+            }
+            if initialSamples.count < 16 {
+                initialSamples.append(contentsOf: values.prefix(16 - initialSamples.count))
+            }
+            if onsetSeconds == nil,
+               let index = values.firstIndex(where: { abs($0) > 0.01 }) {
+                onsetSeconds = pts.seconds + Double(index) / 48_000
+                onsetAmplitude = values[index]
+            }
+        }
+        if pcmReader.status == .failed {
+            throw pcmReader.error ?? CaptureError.captureFailed("오디오 PCM readback에 실패했습니다.")
+        }
+
+        return DualAspectAudioTimingEvidence(
+            videoSegments: segmentRows(videoSegments),
+            audioSegments: segmentRows(audioSegments),
+            encodedAudioFirstPTSSeconds: encodedPTS.first,
+            encodedAudioInitialPTSSeconds: Array(encodedPTS.prefix(8)),
+            decodedPCMFirstPTSSeconds: firstPCMPTS,
+            decodedPCMOnsetSeconds: onsetSeconds,
+            decodedPCMOnsetAmplitude: onsetAmplitude,
+            decodedPCMInitialSamples: initialSamples,
+            decodedPCMStatus: String(describing: pcmReader.status)
+        )
     }
 
     private func makeStereoAudioBlock(

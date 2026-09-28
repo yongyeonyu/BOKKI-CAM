@@ -2,6 +2,28 @@ import Foundation
 import Testing
 @testable import CameraContracts
 
+@Test func portraitSensorPhotoRasterAxesMatchLegacyEncodedPhotos() throws {
+    for mountingAngle in [0.0, 90.0, 180.0, 270.0] {
+        let sensor = SensorUprightSnapshot(position: .front, deviceType: "mounting-fixture",
+            previewAngle: mountingAngle, captureAngle: mountingAngle,
+            portraitCaptureAngle: mountingAngle)
+        for handsetTurn in [0.0, 90.0, 180.0, 270.0] {
+            let rotation = sensor.photoRasterRotationDegrees(forSensorAngle: mountingAngle + handsetTurn)
+            let transform = CameraSourceToDisplayTransform(rotationDegrees: rotation, mirrorsHorizontally: true)
+            let aspect = transform.displayAspectRatio(sourceWidth: 4032, sourceHeight: 3024)
+            #expect(abs(aspect - (handsetTurn == 0 || handsetTurn == 180 ? 0.75 : 4.0 / 3.0)) < 0.001)
+        }
+        let data = try JSONEncoder().encode(sensor)
+        #expect(try JSONDecoder().decode(SensorUprightSnapshot.self, from: data) == sensor)
+        var legacy = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        legacy.removeValue(forKey: "portraitCaptureAngle")
+        let restored = try JSONDecoder().decode(SensorUprightSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: legacy))
+        #expect(restored.portraitCaptureAngle == nil)
+        #expect(restored.photoRasterRotationDegrees(forSensorAngle: 90) == 90)
+    }
+}
+
 @Test func cameraModeContractsRoundTrip() throws {
     let value = CameraMode.dualCapture
     let data = try JSONEncoder().encode(value)

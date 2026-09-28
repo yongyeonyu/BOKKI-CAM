@@ -2579,6 +2579,13 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
+    private func sensorCaptureRotationAngle(_ angle: CGFloat, for role: MultiCameraRole) -> CGFloat {
+        guard let device = configuredPreviewInputs.first(where: { $0.role == role })?.device else { return angle }
+        return CGFloat(sensorOrientationRegistry.captureRotationAngle(
+            for: device, deviceOrientationAngle: Double(angle)
+        ))
+    }
+
     private func previewRotationAngle(for role: MultiCameraRole) -> CGFloat {
         let isLandscape = physicalOrientation == .landscapeLeft
             || physicalOrientation == .landscapeRight
@@ -2586,22 +2593,21 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         if let override = sensorRotationOverrides[role] {
             return CGFloat(override)
         } else if isLandscape {
-            // Landscape preview is a shared physical-device orientation across
-            // all roles. A rotation coordinator can report a role-specific
-            // angle here, so use the controller's last valid physical angle.
-            sensorAngle = videoRotationAngle
+            // Keep the last valid handset direction, then resolve the selected
+            // sensor's mounting angle. Front and rear need not share that angle.
+            sensorAngle = sensorCaptureRotationAngle(videoRotationAngle, for: role)
         } else if usesHorizonLevelRotation {
             sensorAngle = CGFloat(
                 sensorOrientationSnapshots[role]?.previewAngle ?? Double(videoRotationAngle)
             )
         } else {
-            sensorAngle = videoRotationAngle
+            sensorAngle = sensorCaptureRotationAngle(videoRotationAngle, for: role)
         }
         return Self.previewRotationAngle(
             sensorAngle: sensorAngle,
             physicalOrientation: physicalOrientation,
             mirrored: role == .front,
-            fixedCanvasRotation: fixedCanvasPreviewRotation
+            fixedCanvasRotation: fixedCanvasPreviewRotation.map { sensorCaptureRotationAngle($0, for: role) }
         )
     }
 
@@ -2648,7 +2654,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private func captureRotationAngle(for role: MultiCameraRole) -> CGFloat {
         if let override = sensorRotationOverrides[role] { return CGFloat(override) }
-        guard usesHorizonLevelRotation else { return videoRotationAngle }
+        guard usesHorizonLevelRotation else { return sensorCaptureRotationAngle(videoRotationAngle, for: role) }
         return CGFloat(sensorOrientationSnapshots[role]?.captureAngle ?? Double(videoRotationAngle))
     }
 

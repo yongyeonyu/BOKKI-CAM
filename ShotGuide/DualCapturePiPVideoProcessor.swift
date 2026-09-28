@@ -474,7 +474,18 @@ private final class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unc
     }
 
     private static func oriented(_ image: CIImage, transform: CGAffineTransform) -> CIImage {
-        let transformed = image.transformed(by: transform)
+        // AVFoundation track matrices use a y-down video coordinate space,
+        // while CIImage uses y-up coordinates. Conjugating by a vertical flip
+        // preserves the track's intended rotation and reflection in Core Image.
+        let ciTransform = CGAffineTransform(
+            a: transform.a,
+            b: -transform.b,
+            c: -transform.c,
+            d: transform.d,
+            tx: transform.tx,
+            ty: -transform.ty
+        )
+        let transformed = image.transformed(by: ciTransform)
         return transformed.transformed(by: CGAffineTransform(
             translationX: -transformed.extent.minX,
             y: -transformed.extent.minY
