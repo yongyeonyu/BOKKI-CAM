@@ -1896,3 +1896,11 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - 재사용 검증: FRMIR28001 Release BUILD SUCCEEDED, CameraContracts33PASS, 11 방향·미러·설정6PASS, PiP 렌더2PASS, DEV1128001 PiP UI r2 1PASS 및 실제 전면 Video Photos 판독 PASS. HorizonOnly 취소와 물리 회전/성능 미검증은 유지.
 - 명령: git diff --check; git fetch origin; git rev-list --left-right --count HEAD...origin/main (0/0). 기존 변경 및 검증 자료 보존.
 - 배포 산출물: build/validation/TFREL28001/ (archive/export/ASC readback 후 결과 추가).
+
+### TFREL28001 배포 완료
+- 소스 커밋 `a0b08e0956f3d6e5c1a6ba8617d859da466bcbd1` main push 성공. 버전 1.0.0(90942), bundle com.taption.shotguide, 최소 iOS26.0 확인.
+- `xcodebuild archive` → ARCHIVE SUCCEEDED, `codesign --verify --deep --strict` exit0, `xcodebuild -exportArchive` → EXPORT SUCCEEDED 및 Upload succeeded. 전체 인수는 build/validation/TFREL28001/commands.txt.
+- ASC build `eac7bd8b-579d-47a3-b3b4-c92e538499fa` VALID. Internal 그룹 `6a07ae25-4122-4f8d-b215-16874a39683b` 연결204, readback currentBuild=true(115개).
+- UI 그룹 빌드 목록: 1.0.0(90942) 테스트 중·90일 후 만료. 테스터 화면:1명, 설치 이력90940. 신규90942 설치 완료를 뜻하지 않음.
+- 증거: build/validation/TFREL28001/{archive.log,export-upload.log,asc-attach-readback.json,group-builds-ui.txt,group-builds.png,testers-ui.txt,testers.png}.
+- 비차단 경고: 외부 MapLibre/OpenCV dSYM 누락. 미완료 물리 방향·수평 촬영·성능 게이트는 temp.md 유지. 18 기기 미조작, App Store 심사 미제출.
