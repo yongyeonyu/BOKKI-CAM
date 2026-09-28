@@ -108,6 +108,7 @@ actor DeferredPhotoProcessing {
     private let lutVideoProcessor: CameraLUTVideoProcessor
     private let backgroundLUTVideoProcessor: CameraLUTVideoProcessor
     private var activeTakeIDs: Set<String> = []
+    private var autoRetryAttempts: [String: Int] = [:]
     private var waitingTakeIDs: [String: [CheckedContinuation<Void, Never>]] = [:]
 
     private enum JobKind: String, Codable, Sendable {
@@ -125,7 +126,7 @@ actor DeferredPhotoProcessing {
     }
 
     private struct DeferredPhotoJob: Codable, Sendable {
-        static let currentSchemaVersion = 2
+        static let currentSchemaVersion = 3
 
         let schemaVersion: Int
         let kind: JobKind
@@ -148,6 +149,9 @@ actor DeferredPhotoProcessing {
         let createdAt: Date
         var storagePolicy: CaptureOutputStoragePolicy
         let regionalLUT: RegionLUTSnapshot?
+        /// APRALL2801: requested software depth-of-field f-number, nil when the
+        /// effect is off. Applied as a masked background blur during processing.
+        let softwareApertureFNumber: Double?
         let legacyOutputStoragePolicy: String?
 
         var derivativeFiles: [String: String]
@@ -189,6 +193,7 @@ actor DeferredPhotoProcessing {
             createdAt: Date,
             storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
             regionalLUT: RegionLUTSnapshot? = nil,
+            softwareApertureFNumber: Double? = nil,
             legacyOutputStoragePolicy: String? = nil,
             derivativeFiles: [String: String] = [:],
             derivativePairedVideoFiles: [String: String] = [:],
@@ -221,6 +226,7 @@ actor DeferredPhotoProcessing {
             self.createdAt = createdAt
             self.storagePolicy = storagePolicy
             self.regionalLUT = regionalLUT
+            self.softwareApertureFNumber = softwareApertureFNumber
             self.legacyOutputStoragePolicy = legacyOutputStoragePolicy
             self.derivativeFiles = derivativeFiles
             self.derivativePairedVideoFiles = derivativePairedVideoFiles
@@ -239,6 +245,7 @@ actor DeferredPhotoProcessing {
             case lutIdentifier, backgroundOnly, standardIntensity, metadataSnapshot, nativeMetadata
             case originalFiles, auxiliaryFiles, lutFile, saveToPhotos, createdAt
             case storagePolicy, regionalLUT, legacyOutputStoragePolicy
+            case softwareApertureFNumber
             case derivativeFiles, derivativePairedVideoFiles, compositionFiles
             case originalPhotoLibraryIdentifiers, derivativePhotoLibraryIdentifiers
             case compositionPhotoLibraryIdentifiers, failures, stage, missingLUTIdentifier
@@ -274,6 +281,7 @@ actor DeferredPhotoProcessing {
                 forKey: .storagePolicy
             ) ?? Self.legacyDefaultStoragePolicy(for: decodedSchema)
             regionalLUT = try values.decodeIfPresent(RegionLUTSnapshot.self, forKey: .regionalLUT)
+            softwareApertureFNumber = try values.decodeIfPresent(Double.self, forKey: .softwareApertureFNumber)
             legacyOutputStoragePolicy = try values.decodeIfPresent(
                 String.self,
                 forKey: .legacyOutputStoragePolicy
@@ -427,6 +435,21 @@ actor DeferredPhotoProcessing {
             let processor = usesSoftwareRenderer ? backgroundImageProcessor : imageProcessor
             return try processor.process(originalData: original, lut: cube, intensity: intensity,
                 outputFormat: DeferredPhotoProcessing.imageOutputFormat(for: codec)).data
+        }
+
+        /// APRALL2801: apply the software depth-of-field blur to processed still
+        /// data via the shared renderer. Reuses the LUT paths' mask selection.
+        func applySoftwareAperture(imageData: Data, fNumber: Double, codec: PhotoCodec,
+                                   depthData: Data?, depthIsDisparity: Bool, matteData: Data?,
+                                   usesSoftwareRenderer: Bool) throws -> (data: Data, maskSource: String) {
+            try Task.checkCancellation()
+            return try CinematicBackgroundLUTRenderer.applySoftwareAperture(
+                to: imageData, fNumber: fNumber,
+                depthData: depthData, depthIsDisparity: depthIsDisparity,
+                portraitEffectsMatte: matteData,
+                codec: DeferredPhotoProcessing.captureCodec(for: codec),
+                usesSoftwareRenderer: usesSoftwareRenderer
+            )
         }
 
         func processMultiPhoto(originalData: Data, selection: MultiPhotoLUTSelection,
@@ -584,7 +607,8 @@ actor DeferredPhotoProcessing {
         metadataSnapshot: CaptureMetadataSnapshot?,
         regionalLUT: RegionLUTSnapshot? = nil,
         storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
-        saveToPhotos: Bool = true
+        saveToPhotos: Bool = true,
+        softwareApertureFNumber: Double? = nil
     ) async throws -> String {
         guard nativeResult.kind == .photo else {
             throw DeferredPhotoProcessingError.invalidJob("photo result required")
@@ -663,6 +687,7 @@ actor DeferredPhotoProcessing {
             createdAt: metadataSnapshot?.capturedAt ?? nativeResult.capturedAt,
             storagePolicy: storagePolicy,
             regionalLUT: regionalLUT,
+            softwareApertureFNumber: softwareApertureFNumber,
             stage: unsupportedRawLUT ? .blocked : .originalsPersisted,
             missingLUTIdentifier: nil
         )
@@ -1078,7 +1103,10 @@ actor DeferredPhotoProcessing {
         let cube = try Self.loadLUT(at: lutURL, directory: directory)
         let wantsLUT = Self.requestsLUT(intensity: intensity, identifier: cube.descriptor.identifier)
             || job.regionalLUT?.hasEffect == true
-        let requiresDerivative = job.storagePolicy == .processedOnly || wantsLUT
+        // APRALL2801: software depth-of-field also needs a processed derivative.
+        let wantsSoftwareAperture = codec != .raw
+            && (job.softwareApertureFNumber.map { SoftwareApertureRenderer.hasEffect(fNumber: $0) } ?? false)
+        let requiresDerivative = job.storagePolicy == .processedOnly || wantsLUT || wantsSoftwareAperture
         if codec == .raw && wantsLUT {
             job.stage = .blocked
             job.failures["lut"] = DeferredPhotoProcessingError.unsupportedRawLUT.localizedDescription
@@ -1148,8 +1176,22 @@ actor DeferredPhotoProcessing {
                 )
             }
             try Task.checkCancellation()
+            // APRALL2801: apply the software depth-of-field blur after LUT so the
+            // saved still matches the preview. No-op when the aperture is off.
+            var blurMaskSource: String?
+            var apertureOutput = output
+            if wantsSoftwareAperture, let fNumber = job.softwareApertureFNumber {
+                let blurred = try await renderer.applySoftwareAperture(
+                    imageData: output, fNumber: fNumber, codec: codec,
+                    depthData: depthData, depthIsDisparity: depthIsDisparity,
+                    matteData: matteData, usesSoftwareRenderer: usesSoftwareRenderer
+                )
+                apertureOutput = blurred.data
+                blurMaskSource = blurred.maskSource
+            }
+            try Task.checkCancellation()
             var processed = Self.embedMetadata(
-                output,
+                apertureOutput,
                 snapshot: job.metadataSnapshot,
                 codec: codec,
                 fields: [
@@ -1162,9 +1204,15 @@ actor DeferredPhotoProcessing {
                     "lutScope": job.regionalLUT?.hasEffect == true
                         ? "regional"
                         : (job.backgroundOnly ? "depth_background" : "full_frame"),
+                    "softwareAperture": job.softwareApertureFNumber.map {
+                        String(format: "f/%.1f", $0)
+                    } ?? "off",
+                    "softwareApertureMaskSource": blurMaskSource ?? "none",
                     "pipeline": job.backgroundOnly
                         ? "shotguide_deferred_cinematic_background_lut"
-                        : (wantsLUT ? "shotguide_deferred_lut" : "shotguide_deferred_identity")
+                        : (wantsLUT ? "shotguide_deferred_lut"
+                            : (wantsSoftwareAperture ? "shotguide_deferred_software_aperture"
+                                : "shotguide_deferred_identity"))
                 ]
             )
             if pairedVideoURL != nil {
@@ -1482,7 +1530,8 @@ actor DeferredPhotoProcessing {
         let active = activeTakeIDs.contains(job.takeID)
         let reason = active ? nil : job.failures.values.sorted().first
         let stage = job.stage == .completed ? "Completed" : active ? (saved ? "Processing Photo" : "Saving Original")
-            : job.stage == .blocked || reason != nil ? "Failed" : "Queued"
+            : job.stage == .blocked || reason != nil
+                ? DeferredCaptureProcessing.failureStage(autoRetryAttempts[job.takeID, default: 0]) : "Queued"
         return CaptureProcessingQueueItem(id: "photo:" + job.takeID, kind: "Photo", capturedAt: job.createdAt,
             originalsSaved: saved, stage: stage, reason: reason,
             canRetry: !active && job.stage != .completed && (job.stage == .blocked || reason != nil), completed: job.stage == .completed)
@@ -1508,6 +1557,44 @@ actor DeferredPhotoProcessing {
                 return []
             }
         }
+    }
+
+    func autoRetryFailedJobs() async {
+        for directory in jobDirectories() ?? [] {
+            let takeID = directory.lastPathComponent
+            while !Task.isCancelled,
+                  autoRetryAttempts[takeID, default: 0] < DeferredCaptureProcessing.maximumAutoRetryAttempts,
+                  let job = try? Self.loadJob(at: directory), queueItem(for: job).canRetry {
+                let attempt = autoRetryAttempts[takeID, default: 0] + 1
+                autoRetryAttempts[takeID] = attempt
+                try? await Task.sleep(for: .seconds(2 * attempt))
+                CameraDiagnostics.shared.record("processing_queue_auto_retry", fields: [
+                    "kind": "photo", "job": takeID, "attempt": String(attempt)
+                ])
+                try? await retryQueueJob(takeID)
+            }
+        }
+    }
+
+    /// QRETRY2801: removes a queued photo job and its working files. Active jobs are kept.
+    @discardableResult
+    func deleteQueueJob(_ takeID: String) -> Bool {
+        guard let id = try? validatedTakeID(takeID), !activeTakeIDs.contains(id),
+              let directory = try? jobDirectory(for: id, create: false) else { return false }
+        let saved = (try? Self.loadJob(at: directory)).map { job in
+            !job.originalKeys.isEmpty && job.originalKeys.allSatisfy { job.originalPhotoLibraryIdentifiers[$0] != nil }
+        } ?? false
+        do {
+            try FileManager.default.removeItem(at: directory)
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "processing_queue_delete_failed")
+            return false
+        }
+        autoRetryAttempts[id] = nil
+        CameraDiagnostics.shared.record("processing_queue_job_deleted", fields: [
+            "kind": "photo", "job": id, "originals_saved": String(saved)
+        ])
+        return true
     }
 
     func retryQueueJob(_ takeID: String) async throws {

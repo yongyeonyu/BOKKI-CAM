@@ -1649,6 +1649,47 @@ actor MultiCamCaptureService {
         ])
     }
 
+    /// APRALL2801: drive the physical variable aperture on one MultiCam device
+    /// (iPhone 18 Pro Max class). Aperture-priority custom exposure with the
+    /// duration/ISO left on Auto so MultiCam keeps balanced brightness. When the
+    /// effect is off, or the hardware is fixed-aperture, the device is returned
+    /// to continuous auto exposure (which unlocks the aperture). On every current
+    /// shipping MultiCam device the capability guard fails and this is a no-op.
+    func setHardwareAperture(fNumber: Float, enabled: Bool, side: DualCaptureCameraSide) throws {
+        let device = side == .front ? frontInput?.device : backInput?.device
+        guard let device else { throw CaptureError.notConfigured }
+        guard #available(iOS 27, *) else { return }
+        let format = device.activeFormat
+        let minAperture = format.minLensAperture
+        let maxAperture = format.maxLensAperture
+        guard maxAperture > minAperture + 0.01 else { return }
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        if enabled, device.isExposureModeSupported(.custom) {
+            let target = min(max(fNumber, minAperture), maxAperture)
+            guard format.supportsExposureModeCustom(
+                lensAperture: target,
+                duration: AVCaptureDevice.autoExposureDuration,
+                iso: AVCaptureDevice.autoISO
+            ) else { return }
+            device.setExposureModeCustom(
+                lensAperture: target,
+                duration: AVCaptureDevice.autoExposureDuration,
+                iso: AVCaptureDevice.autoISO
+            ) { syncTime in
+                CameraDiagnostics.shared.record("multicam_hardware_aperture_applied", fields: [
+                    "side": side == .front ? "front" : "back",
+                    "requested": String(fNumber),
+                    "target": String(target),
+                    "applied": String(device.lensAperture),
+                    "sync_seconds": String(CMTimeGetSeconds(syncTime))
+                ])
+            }
+        } else if device.isExposureModeSupported(.continuousAutoExposure) {
+            device.exposureMode = .continuousAutoExposure
+        }
+    }
+
     func startRecording(
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
         previewFrameDelivery: Bool = true,
@@ -2457,6 +2498,14 @@ actor MultiCamCaptureService {
         }
         refreshSensorOrientationResolutions()
         installAudioWaveformDelegates()
+        // NGHTHZ2801: enable automatic low-light (night) boost on both MultiCam
+        // constituent devices so night mode applies to multi capture as well.
+        for device in [front, back] where device.isLowLightBoostSupported {
+            if (try? device.lockForConfiguration()) != nil {
+                device.automaticallyEnablesLowLightBoostWhenAvailable = true
+                device.unlockForConfiguration()
+            }
+        }
     }
 
     private func installAudioWaveformDelegates() {

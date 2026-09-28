@@ -2029,3 +2029,92 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - 제한: 실제 iPhone/AirPods 접근·설치·녹화 없음. dualRoute 실제 채널 구성/BT 단독 폴백·연결 해제·Enhanced/Spatial 공존·pause A/V 동기·발열·Photos 저장·동작 버튼은 HOLD. 합성 입력의 호스트 테스트를 실촬영 통과로 계산하지 않음. ACTBTN2801 기존 요청 상태 8개 불변조건 통과 증거 재사용, 신규 코드 출시 후보 1.0.1(2)에 미포함.
 
 - ALLTMP0006 최종: `release-build-final.log` BUILD SUCCEEDED, 최종 Debug TEST BUILD SUCCEEDED와 같은 Swift/프로젝트 해시 확인(`source-hashes.json`). Release 앱 `codesign --verify --deep --strict build/dd-device/Build/Products/Release-iphoneos/ShotGuide.app` PASS, `git diff --check` PASS. 신규 기능은 실기기 미검증으로 신규 배포하지 않음.
+
+## STORE28003 — 자전거 멀티캠 셀카 수정 완료
+- Image Gen 헬멧/사이클링복 주행셀카 생성: STORE28002/cyclist-selfie.png. 캡처전용 app 번들 사진만 교체, simctl install/launch/io screenshot으로 capture-multi-v3.png 확보. 실제 UI 및 출시소스 변경 없음, 실기기 미접촉.
+- simulator 영속HUD설정을 false로 바꿔 기존 멀티캠 구도 복원, 셀카 시각확인 완료. bundled Node render-v2.cjs 실행으로 한영 멀티캠2장 및 contact sheet 갱신, 이미지로드 검증 통과. ASC 교체/제출은 미실행.
+
+## STORE28004 — 인물 빨간 윤곽 가이드 완료
+- 실제 OverlayVectorDocument freehand(빨강,두께3)로 머리·어깨·팔 외곽 작성: build/validation/STORE28002/red-outline-guide.json. 시뮬레이터 CameraOverlays.json 슬롯1에 저장하고 앱 자체 렌더 캡처 capture-guides-red.png. 외부 픽셀덧그림/UI재현 아님.
+- simctl launch/io screenshot 후 인물윤곽 시각확인, render-v2.cjs로 ko/en-04-guides.png 및 contact sheet 갱신. 출시소스/실기기 변경없음, ASC미업로드.
+
+## STORE28005 — 셀카 하향·문구 수정 완료
+- 실제 시뮬레이터 PiP 저장설정 y=.22로 하향, 상단메뉴/헬멧·얼굴 비겹침 시각확인: STORE28002/capture-multi-lowered.png, pip-lowered-config.json.
+- 한국어 제목 대본을 보면서 촬영 / 영어 Film while reading your script. 반영. simctl launch/io screenshot 및 bundled Node render-v2.cjs 실행, 한영 이미지/contact sheet 갱신. 출시소스 및 실기기 미접촉, ASC미업로드.
+
+## STORE28006 — 다른 장소·유사 자세 겹친 구성 및 자전거 POV 완료
+- 사용자 정정 반영: 동일자세 복제/옷색만교체 시안 대신 Image Gen portrait-garden.png(다른장소·파란옷·비슷하지만다른자세) 생성. 동일 red-outline-guide.json을 실제 앱 렌더해 capture-guides-blue.png 캡처. 기존 흰옷 강변 컷과 겹쳐 한영04-guides 구성.
+- Image Gen cycling-forward.png(핸들위 전방시점/앞사람없음) 생성, 실제 멀티캠의 낮춘 자전거셀카 유지. capture-multi.png 및 HUD 속도계/dashboard 재캡처.
+- 검증: simctl install/launch/io screenshot, 기존 xctestrun test-without-building 캡처전용 테스트1PASS/0fail(capture-forward.xcresult); xcresulttool export attachments; bundled Node render-v2.cjs. ko-04-guides/ko-02-multi 시각확인, 한영14장1242x2688 갱신. 실기기/출시소스 미접촉, ASC미교체.
+
+## STORE28007 — 수평 크롭 및 멀티카메라 홍보 수정
+- 수평: 기울어진 프리뷰 경계 + 수평 크롭 설명도, 실제 UI 캡처 보존. 한영 문구 변경.
+- 멀티카메라: 셀카/풍경 동시 촬영 및 영상별 저장 강조, 생성 사진 2개 출력 카드. HUD 자전거 속도·고도 대시보드 문구 반영.
+- 출시 source CameraCaptureController.swift의 front/back 입력 및 primaryVideoURLs 저장 경로 확인. 실기기 PASS 추가 아님.
+- 실행: bundled node build/validation/STORE28002/render-v2.cjs. 14장 이미지 로딩 및 device/footer 경계 통과, 한국어 수평/멀티 시각 검수.
+- 산출물: build/validation/STORE28002/{ko,en}-01-horizon.png, {ko,en}-02-multi.png, {ko,en}-05-hud.png 및 render-report.json. ASC 업로드 미진행.
+
+## STORE28008 — 셀카 카드 얼굴 잘림 수정
+- 하단 셀카 카드에 object-fit:contain 적용하여 생성 원본 전체 표시. 한영 동일 적용.
+- 실행: /Users/u_mo_c/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node build/validation/STORE28002/render-v2.cjs
+- 결과: 렌더 완료. 산출물 build/validation/STORE28002/ko-02-multi.png 및 en-02-multi.png. ASC 업로드 없음.
+
+## STORE28009 — 화면 기준 수평 고정 홍보
+- 실제 UI 캡처 전체를 -12도 배치하여 폰 가로축과 바다 수평선 평행 표현. 이전 크롭 설명도 대체. 한영 문구 수정.
+- 실행: bundled node build/validation/STORE28002/render-v2.cjs. 렌더 성공. 최초 시각 검수에서 하단 문구 겹침 확인 후 폰 폭 740→680 축소.
+- 산출물: build/validation/STORE28002/ko-01-horizon.png, en-01-horizon.png, render-phone-horizon.log. 기능 설명 이미지이며 실기기 수평 검증 아님. ASC 미업로드.
+
+## STORE28010 — 바다 배경 추가
+- 기존 Image Gen coast-scene.png를 수평 배경으로 배치, 기울어진 실제 UI 폰과 대비. 문구 영역 그라디언트로 가독성 확보.
+- 실행: bundled node build/validation/STORE28002/render-v2.cjs. 한영 렌더 성공, 한국어 이미지 시각 검수: 바다/폰 대비 및 하단 문구 겹침 없음.
+- 산출물: build/validation/STORE28002/ko-01-horizon.png, en-01-horizon.png, render-sea-background.log. ASC 미업로드.
+
+## STORE28011 — 수평 고정 하단 문구 간격
+- 폰 폭 630px, top710px로 축소/상향. 하단 문구 top2300px, 설명2370px.
+- 실행: bundled node build/validation/STORE28002/render-v2.cjs. 한영 렌더 성공 및 회전 후 deviceBottom과 문구2300px 간격 확인.
+- 산출물: build/validation/STORE28002/ko-01-horizon.png, en-01-horizon.png, render-report.json.
+
+## STORE28012 — 수평 유지 활성 아이콘 캡처
+- 캡처 전용 CameraControlsView에 -StoreHorizonActiveUI UI fixture: 실제 level.fill/yellow 렌더. underlying motion/settings 활성화 또는 실기기 PASS 아님. 출시 소스/빌드 변경 없음.
+- 실행: zsh build/validation/STORE28002/build-capture.sh → build-for-testing 성공; simctl install/launch -StoreHorizonActiveUI 후 screenshot; bundled node render-v2.cjs 성공.
+- 노란색 수평 아이콘 시각 확인. 산출물 build/validation/STORE28002/capture-horizon-active.png, ko-01-horizon.png, en-01-horizon.png, build-capture.log, render-horizon-active.log. ASC 미업로드.
+
+## STORE28013 — 사진 프롬프트 별도 문서
+- docs/yyy-cam-store-image-prompts.md 저장. 5개 사진 재생성용 프롬프트, 참조·사용하지 않는 시안, 실제 UI 합성 규칙, 최종 한영 문구와 렌더 명령 포함. 원문 전문 미보관으로 재구성 문안임을 명시.
+- 검증: Python pathlib로 문서 저장 및 참조 원본/렌더러/문구 7개 경로 존재 확인(7/7).
+
+## STORE28014 — 출시 준비 진행
+- 메인과 중복 제출 방지 조율. 기존731f90f/1.0.1(2) 유지. live build81818176-10bd-48bd-b786-aef919b1dd18 VALID, 최소26.0, 버전연결 확인. PREPARE_FOR_SUBMISSION/AFTER_APPROVAL.
+- 실행: python3 build/validation/STORE28014/replace-screenshots.py. 최신 한영14장 COMPLETE. 초기 checksum readback 2개 null 후 재조회하여 14/14 로컬 MD5 일치 확인.
+- review-preflight.py: Watch 오류 해소, APP_DATA_USAGES_REQUIRED만 남음. ASC 웹 /login으로 사용자 로그인 요청. 제출 미완료.
+- 증거: build/validation/STORE28014 및 STORE28002/screenshots-ko-readback.json, screenshots-en-readback.json.
+
+### STORE28014 — 개인정보 게시 직전
+- 메인 로그인 세션에서 Internal 1.0.1(2) 테스트 중 UI 확인 보고.
+- 개인정보 입력: 기타 진단 데이터 / 앱 기능 / 사용자 연결됨 / 추적 안 함. 지도 제공자 운영·보안 로그를 근거로 메인과 검토. 공개 privacy 페이지 관련 설명 확인 보고.
+- 메인이 Apple 게시 동의 화면에서 사용자 확인 질문을 표시했으며 응답 대기. 아직 게시/최종 심사 제출 안 됨.
+- 가격 live API 0.0 확인: build/validation/STORE28014/free-price-live.json.
+
+## PRIVPUB281 — App Privacy 게시 준비
+- 로그인 UI에서 Internal그룹1.0.1(2) 테스트중 확인(그룹118빌드/테스터1명). 테스터 탭 별도readback 미완료.
+- ASC 개인정보 설문 저장: 기타 진단 데이터, 앱 기능, 사용자 신원 연결, 추적 안 함. 출처 https://openfreemap.org/privacy/ 및 https://developer.apple.com/app-store/app-privacy-details/ (외부 서비스 보관과 IP의 목적별분류). 공개 앱 privacy페이지는 OFM타일/IP전달 가능·로컬진단export분리 내용 확인.
+- 최종 게시modal에 정확성·법준수·변경시갱신 동의문구가 있어 사용자확인요청. 아직게시/심사제출 아님. 증거 build/validation/ALLTMP0006/privacy-publish-confirmation.png.
+
+- PRIVPUB281 완료: 사용자 계속 지시 후 ASC UI에 “용연 유 님이 몇 초 전에 게시함” 표시 확인. 중복 게시하지 않음. 기타 진단 데이터/앱 기능/사용자 연결 선언 공개 readback. 증거 `build/validation/ALLTMP0006/privacy-published.png`. 출시 담당에게 blocker 재검사·단독 심사 제출 인계.
+
+## STORE28014 완료 — App Review 제출
+- 메인에서 개인정보 게시 UI 확인 후 preflight 재실행: 모든 blocker 해소, 버전을 review draft에 추가 성공.
+- 실행: python3 build/validation/STORE28014/review-preflight.py; python3 build/validation/STORE28014/submit-review.py.
+- 제출 시각: 2026-09-28T07:53:42.822Z (KST16:53:42). Review 및 AppStoreVersion 모두 WAITING_FOR_REVIEW readback.
+- 버전1.0.1(2), build81818176-10bd-48bd-b786-aef919b1dd18. 무료0.0, iPhone-only/iOS26+, AFTER_APPROVAL. 공개 출시 완료가 아니라 Apple 심사대기.
+- 증거: build/validation/STORE28014/submit-response.json, submitted-review.json, submitted-version.json.
+
+## KIRODOC281 — 개발 문서 갱신·완료 정리·Kiro 인계 (2026-09-28)
+- 요청: 개발 문서 업데이트, 완료 항목 정리, Kiro AI 이어받기 프롬프트.
+- APPREV2801·IPONLY2801 완료를 STORE28014 제출 JSON/ALLTMP0006 출시 기록과 대조. temp.md의 해당 완료 섹션과 과거 미제출 blocker 문구는 docs/completed-2026-09-28.md에 원문 보존 후 제거. 실기기 미완료와 TF 테스터 화면 미확인은 유지.
+- docs/development-status.md 및 docs/kiro-handoff-prompt.md 작성. validation/protocol/matrix의 최신 기준과 과거 이력 구분. 제출 1.0.1(2)와 미배포 로컬89d05dd 분리.
+- 실행/검증: git status --short, git log -5 --oneline, ID별 rg/sed, Python pathlib 문서 편집·로컬 링크/증거 존재 확인, git diff --check. 문서만 변경하므로 앱 재빌드·실기기 실행 없음. 기존 test.md/스토어 프롬프트 변경 보존. 커밋·push·새 배포 없음.
+- 산출물: docs/{development-status,kiro-handoff-prompt,completed-2026-09-28}.md.
+
+## ZMPHYS2801 — 망원 물리 센서 표시 (2026-09-29 01:43)
+- 실기기(iPhone 18 Pro Max): 대표님 확인 — 4x 망원 선택 시 하단 표시가 physical로 정상. 수정: 물리 렌즈 기준 배율을 minAvailableVideoZoomFactor × displayVideoZoomFactorMultiplier로 산출(CameraCaptureService 렌즈 탐색). 빌드 로그 /private/tmp/SG2801-devlogs/zmphys-build.log.

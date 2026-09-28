@@ -223,7 +223,6 @@ public struct CameraModePolicyRegistry: Sendable {
         .init(mode: .photo, group: .still, requirement: .camera),
         .init(mode: .portrait, group: .still, requirement: .depth),
         .init(mode: .spatialPhoto, group: .still, requirement: .spatialPhoto),
-        .init(mode: .spatialVideo, group: .video, requirement: .spatialVideo),
         .init(mode: .pano, group: .panorama, requirement: .panorama)
     ]
 }

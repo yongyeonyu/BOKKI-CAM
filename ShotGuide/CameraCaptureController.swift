@@ -775,7 +775,7 @@ final class CameraCaptureController: ObservableObject {
     private var recordingRegionalLUTSnapshot: RegionLUTSnapshot?
 
     var supportsRegionalLUT: Bool {
-        settings.mode == .portrait || settings.mode == .cinematic
+        settings.mode == .photo || settings.mode == .portrait || settings.mode == .cinematic
     }
 
     var lutEditingTarget: LUTEditingTarget {
@@ -881,6 +881,20 @@ final class CameraCaptureController: ObservableObject {
         return snapshot.hasEffect ? snapshot : nil
     }
 
+    /// APRALL2801: the requested software-aperture f-number when the effect is
+    /// active in a non-Cinematic mode, else nil. Cinematic uses the hardware
+    /// simulated aperture and is intentionally excluded. When the active format
+    /// has a physical variable aperture (iPhone 18 Pro Max class), the real lens
+    /// is driven in `CameraCaptureService.configureDevice`, so the software blur
+    /// is suppressed here to avoid applying the effect twice.
+    var activeSoftwareApertureFNumber: Double? {
+        guard settings.mode != .cinematic, settings.mode != .spatialVideo, settings.mode != .pano,
+              settings.softwareApertureEnabled else { return nil }
+        guard !capability.hardwareApertureStatus.isSupported else { return nil }
+        let fNumber = Double(settings.simulatedAperture)
+        return SoftwareApertureRenderer.hasEffect(fNumber: fNumber) ? fNumber : nil
+    }
+
     /// Set when the processed (LUT/Metal) preview renderer fails to produce
     /// frames (e.g. full-resolution horizon buffers starving the GPU). The view
     /// uses this to fall back to the native preview layer so the surface is not
@@ -968,7 +982,10 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var multiPhotoResolutions: [MultiCameraRole: CapturePhotoResolution] =
         CameraCaptureController.loadMultiPhotoResolutions()
     @Published private(set) var multiPhotoSupportedResolutions: [MultiCameraRole: [CapturePhotoResolution]] = [:]
-    @Published private(set) var cinematicSubjects: [CinematicSubject] = []
+    /// FOCMNU2801: per-frame subject boxes live in their own store so ~30 Hz
+    /// updates redraw only the subject overlay, not the whole camera screen
+    /// (which rebuilt the top-bar Menus mid-tap and dropped selections).
+    let cinematicSubjectStore = CinematicSubjectStore()
     @Published var multiPhotoPreviewLayout: MultiPhotoPreviewLayout = .rearThree {
         didSet {
             UserDefaults.standard.set(
@@ -1020,8 +1037,54 @@ final class CameraCaptureController: ObservableObject {
     @Published private(set) var enhancedMicrophoneStatus = "Off"
 
     var displayedAudioWaveforms: [AudioWaveformSnapshot] {
-        guard settings.mode == .video && settings.enhancedMicrophoneEnabled else { return audioWaveforms }
-        return EnhancedMicrophonePresentation.snapshots(audioWaveforms)
+        let base = settings.mode == .video && settings.enhancedMicrophoneEnabled
+            ? EnhancedMicrophonePresentation.snapshots(audioWaveforms) : audioWaveforms
+        guard let airPodsMicrophone else { return base }
+        return base + [airPodsMicrophone]
+    }
+
+    /// AIRWGT2801: left-docked AirPods microphone card, shown while a Bluetooth
+    /// microphone is connected. Level is live only during a take (the AirPods
+    /// track recorder owns the Bluetooth input); otherwise it reads "Ready".
+    @Published private(set) var airPodsMicrophone: AudioWaveformSnapshot?
+    private var airPodsRouteObserver: NSObjectProtocol?
+    private var airPodsLevelSequence: UInt64 = 0
+
+    private func airPodsSnapshot(rms: Float = -80, peak: Float = -80, live: Bool = false) -> AudioWaveformSnapshot {
+        AudioWaveformSnapshot(
+            routeID: "airpods", label: "AirPods", samples: [], rmsDecibels: rms,
+            peakDecibels: peak, peakHoldDecibels: peak, isClipping: peak >= -0.5, isShared: false,
+            presentationTime: ProcessInfo.processInfo.systemUptime,
+            updateSequence: live ? airPodsLevelSequence : 0,
+            availabilityLabel: live ? nil : "Ready"
+        )
+    }
+
+    private func refreshAirPodsMicrophone() {
+        guard AirPodsTrackRecorder.hasBluetoothMicrophone else {
+            if airPodsMicrophone != nil { airPodsMicrophone = nil }
+            return
+        }
+        if !AirPodsTrackRecorder.shared.isActive || airPodsMicrophone == nil {
+            airPodsMicrophone = airPodsSnapshot()
+        }
+    }
+
+    private func startAirPodsMicrophoneMonitoring() {
+        refreshAirPodsMicrophone()
+        guard airPodsRouteObserver == nil else { return }
+        airPodsRouteObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshAirPodsMicrophone() }
+        }
+        AirPodsTrackRecorder.shared.levelHandler = { [weak self] rms, peak in
+            Task { @MainActor [weak self] in
+                guard let self, AirPodsTrackRecorder.shared.isActive else { return }
+                airPodsLevelSequence &+= 1
+                airPodsMicrophone = airPodsSnapshot(rms: rms, peak: peak, live: true)
+            }
+        }
     }
     @Published private(set) var reliabilitySoakFinalResultValue = "pending"
     @Published private(set) var reliabilitySoakWaveformValue = "pending"
@@ -1102,6 +1165,7 @@ final class CameraCaptureController: ObservableObject {
     private var recordingTimer: Timer?
     private var panoramaTimer: Timer?
     private var lastPanoramaFrameSequence: UInt64?
+    private var panoramaSweepCounters: [String: Int] = [:]
     private var panoramaStartTask: Task<Void, Never>?
     private var panoramaAppendTask: Task<Void, Never>?
     private var panoramaFinishTask: Task<Void, Never>?
@@ -1774,10 +1838,12 @@ final class CameraCaptureController: ObservableObject {
             self?.recentThumbnail = thumbnail
         }
         photoLibrarySync.start()
+        startAirPodsMicrophoneMonitoring()
         cinematicSubjectTask = Task { [weak self, stream = captureService.cinematicSubjects] in
             for await subjects in stream {
                 guard let self, !Task.isCancelled else { return }
-                cinematicSubjects = settings.mode == .cinematic ? subjects : []
+                let next = settings.mode == .cinematic ? subjects : []
+                if cinematicSubjectStore.subjects != next { cinematicSubjectStore.subjects = next }
             }
         }
         Task { [weak self] in
@@ -2733,7 +2799,7 @@ final class CameraCaptureController: ObservableObject {
         updated.waveformEnabled = false
         updated.rgbParadeEnabled = false
         updated.vectorscopeEnabled = false
-        if resolvedMode != .cinematic { cinematicSubjects = [] }
+        if resolvedMode != .cinematic { cinematicSubjectStore.subjects = [] }
         let selection = CameraModePolicyRegistry.standard.settingsBySelecting(
             resolvedMode,
             from: updated.contractSettings
@@ -2999,7 +3065,10 @@ final class CameraCaptureController: ObservableObject {
     ) -> ShotGuideCaptureSettings {
         var resolved = settings
         if resolved.horizonLockMode.isEnabled {
-            resolved.aspectRatio = .fourByThree
+            // VID11R2801: the Horizon Lock video recorder crops 1:1 during its
+            // encode (aspectCropRatio), so Video keeps 1:1; everything else is 4:3.
+            let keepsSquare = resolved.singleCameraMode == .video && resolved.aspectRatio == .oneByOne
+            if !keepsSquare { resolved.aspectRatio = .fourByThree }
         }
         let resolution = HorizonLockHDRPolicy.resolve(
             mode: resolved.mode,
@@ -3197,6 +3266,32 @@ final class CameraCaptureController: ObservableObject {
                     try? await multiCamService.setTorchLevel(updated.torchLevel, side: .back)
                 } else {
                     try? await captureService.setTorchLevel(updated.torchLevel)
+                }
+            }
+        }
+        // APRALL2801: a hardware variable aperture (iPhone 18 Pro Max class) is
+        // driven live on the device; the software depth-of-field path needs no
+        // device call (the published f-number flows through the render pipeline).
+        // Cinematic keeps its own simulatedAperture path and is excluded here.
+        if updated.mode != .cinematic,
+           previous.simulatedAperture != updated.simulatedAperture
+            || previous.softwareApertureEnabled != updated.softwareApertureEnabled,
+           !needsReconfiguration {
+            Task { [weak self] in
+                guard let self else { return }
+                if updated.usesMultiCamSession {
+                    try? await multiCamService.setHardwareAperture(
+                        fNumber: updated.simulatedAperture,
+                        enabled: updated.softwareApertureEnabled,
+                        side: .back
+                    )
+                    try? await multiCamService.setHardwareAperture(
+                        fNumber: updated.simulatedAperture,
+                        enabled: updated.softwareApertureEnabled,
+                        side: .front
+                    )
+                } else if let applied = try? await captureService.setHardwareAperture(updated) {
+                    self.capability.hardwareApertureStatus = applied
                 }
             }
         }
@@ -4305,6 +4400,9 @@ final class CameraCaptureController: ObservableObject {
             allowsCreativeEffect: settings.photoCodec != .raw
         )
         let regionalLUTSnapshot = activeRegionalLUT
+        // APRALL2801: software depth-of-field for Photo/Portrait stills. nil when
+        // off or in Cinematic (Cinematic uses the hardware simulated aperture).
+        let softwareApertureFNumber = activeSoftwareApertureFNumber
         updateVideoRotation()
         let orientationState = cameraOrientationState
         let physicalOrientation = appliedPhysicalDeviceOrientation
@@ -4363,18 +4461,23 @@ final class CameraCaptureController: ObservableObject {
                 )
                 var result = nativeResult
                 if shouldSaveFinalPhoto, request.photoCodec != .raw,
-                   let item = selectedPhotoLUT {
+                   selectedPhotoLUT != nil || softwareApertureFNumber != nil {
+                    // APRALL2801: route through deferred processing whenever a LUT
+                    // OR software depth-of-field is requested. With no LUT the
+                    // cube is identity, so only the background blur is applied.
+                    let lutCube = selectedPhotoLUT?.cube ?? LUTCatalog.identity3D(size: 17)
                     let takeID: String
                     do {
                         takeID = try await DeferredPhotoProcessing.shared.enqueueSinglePhoto(
                             nativeResult: nativeResult,
-                            lutCube: item.cube,
+                            lutCube: lutCube,
                             intensity: colorEffectSnapshot.intensity,
                             codec: request.photoCodec,
                             backgroundOnly: regionalLUTSnapshot != nil,
                             metadataSnapshot: metadataSnapshot,
                             regionalLUT: regionalLUTSnapshot,
-                            storagePolicy: request.outputStoragePolicy
+                            storagePolicy: request.outputStoragePolicy,
+                            softwareApertureFNumber: softwareApertureFNumber
                         )
                     } catch {
                         CameraDiagnostics.shared.record(error: error, event: "photo_enqueue_failed")
@@ -6933,7 +7036,7 @@ final class CameraCaptureController: ObservableObject {
         multiPhotoPreviewPlan = nil
         multiPhotoAppliedResolutions = [:]
         multiPhotoTransitionReadbackValue = "state=idle"
-        cinematicSubjects = []
+        cinematicSubjectStore.subjects = []
         audioWaveformMeter.reset()
         activeCaptureSignature = nil
         preparingCaptureGraph = nil
@@ -7944,6 +8047,7 @@ final class CameraCaptureController: ObservableObject {
             CameraDiagnostics.shared.record(error: error, event: "airpods_audio_finish_failed")
         }
         await setAirPodsSessionOwnership(false)
+        refreshAirPodsMicrophone()
         return completedAirPodsAudioPlan
     }
 
@@ -8450,6 +8554,7 @@ final class CameraCaptureController: ObservableObject {
                         audioPlan: audioPlan,
                         lutCube: colorEffectSnapshot.item?.cube,
                         lutIntensity: colorEffectSnapshot.intensity,
+                        softwareApertureFNumber: activeSoftwareApertureFNumber,
                         storagePolicy: recordingMode == .cinematic ? .originalAndProcessed : outputStoragePolicySnapshot,
                         regionalLUT: regionalLUTSnapshot,
                         pipConfiguration: dualPreviewConfigurationSnapshot?.mode == .pictureInPicture
@@ -11119,14 +11224,26 @@ final class CameraCaptureController: ObservableObject {
 
     private func startPanoramaTimer(generation: UInt64) {
         panoramaTimer?.invalidate()
+        panoramaSweepCounters = [:]
         panoramaTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self,
                       generation == panoramaGeneration,
-                      isPanoramaCapturing,
-                      panoramaAppendTask == nil,
-                      let frame = sensorDriver.currentFrameSnapshot(),
-                      frame.sequence != lastPanoramaFrameSequence else { return }
+                      isPanoramaCapturing else { return }
+                panoramaSweepCounters["ticks", default: 0] += 1
+                guard panoramaAppendTask == nil else {
+                    panoramaSweepCounters["busy", default: 0] += 1
+                    return
+                }
+                guard let frame = sensorDriver.currentFrameSnapshot() else {
+                    panoramaSweepCounters["no_frame", default: 0] += 1
+                    return
+                }
+                guard frame.sequence != lastPanoramaFrameSequence else {
+                    panoramaSweepCounters["same_frame", default: 0] += 1
+                    return
+                }
+                panoramaSweepCounters["appends", default: 0] += 1
                 lastPanoramaFrameSequence = frame.sequence
                 let previousFrameCount = panoramaProgress.acceptedFrameCount
                 let yaw = levelMonitor.yaw
@@ -11148,7 +11265,11 @@ final class CameraCaptureController: ObservableObject {
                     guard !Task.isCancelled,
                           generation == panoramaGeneration,
                           isPanoramaCapturing,
-                          let update else { return }
+                          let update else {
+                        panoramaSweepCounters["append_nil", default: 0] += 1
+                        return
+                    }
+                    panoramaSweepCounters["last_yaw_milli", default: 0] = Int((yaw * 1000).rounded())
                     panoramaProgress = update.progress
                     if let preview = update.previewJPEG {
                         panoramaPreviewImage = UIImage(data: preview)
@@ -11174,6 +11295,12 @@ final class CameraCaptureController: ObservableObject {
 
     private func finishPanorama() {
         guard isPanoramaCapturing else { return }
+        var summary = panoramaSweepCounters.mapValues(String.init)
+        summary["accepted_frames"] = String(panoramaProgress.acceptedFrameCount)
+        summary["travel_radians"] = String(panoramaProgress.travelRadians)
+        summary["timer_started"] = String(panoramaTimer != nil)
+        summary["level_monitor_available"] = String(levelMonitor.isAvailable)
+        CameraDiagnostics.shared.record("panorama_sweep_summary", fields: summary)
         panoramaTimer?.invalidate()
         panoramaTimer = nil
         panoramaStartTask?.cancel()
@@ -11202,6 +11329,8 @@ final class CameraCaptureController: ObservableObject {
             }
             await pendingAppend?.value
             guard !Task.isCancelled, generation == panoramaGeneration else { return }
+            CameraDiagnostics.shared.record("panorama_engine_rejections",
+                fields: await panoramaEngine.frameRejectionCounts().mapValues(String.init))
             do {
                 guard let output = try await panoramaEngine.finish(
                     generation: generation,

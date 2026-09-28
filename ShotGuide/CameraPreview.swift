@@ -752,7 +752,9 @@ struct AdjustableAudioWaveformOverlay: View {
     }
 
     private var visibleSnapshots: [AudioWaveformSnapshot] {
-        Array(snapshots.prefix(3)).sorted { routeRank($0.routeID) < routeRank($1.routeID) }
+        let airPods = snapshots.filter { $0.routeID == "airpods" }
+        let routes = snapshots.filter { $0.routeID != "airpods" }
+        return Array(routes.prefix(3)).sorted { routeRank($0.routeID) < routeRank($1.routeID) } + airPods
     }
 
     private func routeRank(_ routeID: String) -> Int {
@@ -1048,6 +1050,7 @@ struct AudioWaveformCard: View {
         if snapshot.routeID.localizedCaseInsensitiveContains("front") { return .green }
         if snapshot.routeID.localizedCaseInsensitiveContains("back") { return .cyan }
         if snapshot.routeID.localizedCaseInsensitiveContains("unused") { return .yellow }
+        if snapshot.routeID == "airpods" { return .orange }
         return .mint
     }
 
@@ -2428,6 +2431,9 @@ struct LUTCameraPreview: UIViewRepresentable {
     let mirrored: Bool
     let backgroundOnly: Bool
     let regionalLUT: RegionLUTSnapshot?
+    /// APRALL2801: non-nil enables software depth-of-field blur in the preview
+    /// using the person/background mask; the value is the requested f-number.
+    let softwareApertureFNumber: Double?
     let fillsBounds: Bool
     let coordinateConverter: CameraPreviewCoordinateConverter?
     let onRendererFailure: (() -> Void)?
@@ -2444,6 +2450,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         mirrored: Bool,
         backgroundOnly: Bool = false,
         regionalLUT: RegionLUTSnapshot? = nil,
+        softwareApertureFNumber: Double? = nil,
         fillsBounds: Bool = true,
         coordinateConverter: CameraPreviewCoordinateConverter? = nil,
         onRendererFailure: (() -> Void)? = nil
@@ -2459,6 +2466,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         self.mirrored = mirrored
         self.backgroundOnly = backgroundOnly
         self.regionalLUT = regionalLUT
+        self.softwareApertureFNumber = softwareApertureFNumber
         self.fillsBounds = fillsBounds
         self.coordinateConverter = coordinateConverter
         self.onRendererFailure = onRendererFailure
@@ -2478,6 +2486,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             mirrored: mirrored,
             backgroundOnly: backgroundOnly,
             regionalLUT: regionalLUT,
+            softwareApertureFNumber: softwareApertureFNumber,
             fillsBounds: fillsBounds,
             onRendererFailure: onRendererFailure
         )
@@ -2499,6 +2508,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             mirrored: mirrored,
             backgroundOnly: backgroundOnly,
             regionalLUT: regionalLUT,
+            softwareApertureFNumber: softwareApertureFNumber,
             fillsBounds: fillsBounds,
             onRendererFailure: onRendererFailure
         )
@@ -2580,6 +2590,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var mirrored = false
     private var backgroundOnly = false
     private var regionalLUT: RegionLUTSnapshot?
+    /// APRALL2801: requested f-number for the software depth-of-field preview,
+    /// and whether it currently produces a visible blur.
+    private var softwareApertureFNumber: Double?
+    private var softwareApertureActive = false
     private var preparedPersonCubeData: CameraPreparedLUTCube?
     private var preparedBackgroundCubeData: CameraPreparedLUTCube?
     private var latestSegmentationSample: SegmentationSample?
@@ -2688,6 +2702,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         mirrored: Bool = false,
         backgroundOnly: Bool = false,
         regionalLUT: RegionLUTSnapshot? = nil,
+        softwareApertureFNumber: Double? = nil,
         fillsBounds: Bool = false,
         onRendererFailure: (() -> Void)? = nil
     ) {
@@ -2709,8 +2724,15 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             || self.mirrored != mirrored
         let regionalChanged = self.regionalLUT != regionalLUT
         let scopeChanged = self.backgroundOnly != backgroundOnly
+        // APRALL2801: the software blur reuses the person/background mask, so it
+        // must trigger segmentation just like the regional/background LUT paths.
+        let newSoftwareApertureActive = softwareApertureFNumber
+            .map { SoftwareApertureRenderer.hasEffect(fNumber: $0) } ?? false
+        let softwareApertureChanged = self.softwareApertureActive != newSoftwareApertureActive
+            || self.softwareApertureFNumber != softwareApertureFNumber
         let maskRequirementChanged = scopeChanged
             || (self.regionalLUT?.hasEffect == true) != (regionalLUT?.hasEffect == true)
+            || self.softwareApertureActive != newSoftwareApertureActive
         let clampedIntensity = min(max(intensity, 0), 1)
         let intensityChanged = self.intensity != clampedIntensity
         let fillChanged = self.fillsBounds != fillsBounds
@@ -2723,6 +2745,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             || intensityChanged
             || fillChanged
             || colorProfileChanged
+            || softwareApertureChanged
 
         self.portraitLighting = portraitLighting
         self.portraitLightingIntensity = portraitLightingIntensity
@@ -2737,6 +2760,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         self.mirrored = mirrored
         self.backgroundOnly = backgroundOnly
         self.regionalLUT = regionalLUT
+        self.softwareApertureFNumber = softwareApertureFNumber
+        self.softwareApertureActive = newSoftwareApertureActive
         if regionalChanged {
             preparedPersonCubeData = regionalLUT?.person.flatMap {
                 CameraLUTRenderer.prepareCubeData(for: CameraLUTItem(cube: $0))
@@ -2981,7 +3006,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         latestImage = previewImage
         latestImageUptime = now
         let requiresRegionalMask = regionalLUT?.hasEffect == true
-        let requiresMask = backgroundOnly || requiresRegionalMask
+        let requiresMask = backgroundOnly || requiresRegionalMask || softwareApertureActive
         let segmentationFrame = SegmentationFrame(
             source: previewImage,
             timestamp: timestamp,
@@ -3069,7 +3094,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let intensity = intensity
         let fillsBounds = fillsBounds
         let backgroundOnly = backgroundOnly
-        let requiresMask = backgroundOnly || regionalLUT?.hasEffect == true
+        let softwareApertureActive = softwareApertureActive
+        let softwareApertureFNumber = softwareApertureFNumber
+        let requiresMask = backgroundOnly || regionalLUT?.hasEffect == true || softwareApertureActive
         let segmentationSample = requiresMask ? latestSegmentationSample : nil
         let source = segmentationSample?.frame.source ?? latestImage
         let rotationAngle = segmentationSample?.frame.rotationAngle
@@ -3142,7 +3169,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             extent: oriented.extent
         )
         var preparingLUT = false
-        let filtered: CIImage
+        var filtered: CIImage
         if let regionalLUT {
             if regionalLUT.hasEffect {
                 if let backgroundMask,
@@ -3194,6 +3221,19 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             }
         } else {
             filtered = oriented
+        }
+        // APRALL2801: software depth-of-field. Blur the background region of the
+        // already-graded image using the same segmentation mask the LUT paths
+        // use. Skipped while the LUT mask is still preparing so the blur never
+        // runs against a placeholder frame.
+        if !preparingLUT, softwareApertureActive, let fNumber = softwareApertureFNumber,
+           let backgroundMask,
+           let blurred = SoftwareApertureRenderer.blurredBackground(
+               source: filtered,
+               backgroundMask: backgroundMask,
+               fNumber: fNumber
+           ) {
+            filtered = blurred
         }
         if preparingLUT {
             lightingStatusLabel.text = "LUT mask: preparing"

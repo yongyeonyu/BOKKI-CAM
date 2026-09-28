@@ -124,8 +124,12 @@ public actor PanoramaCaptureEngine {
     private var latestProgress = PanoramaCaptureProgress.zero
     private var activeGeneration: UInt64 = 0
     private var requiresSweepRecovery = false
+    private var rejectionCounts: [String: Int] = [:]
 
     public init() {}
+
+    /// PANOFX2801 diagnostics: why frames were not added in the current sweep.
+    public func frameRejectionCounts() -> [String: Int] { rejectionCounts }
 
     private var minimumFrameTravelRadians: Double {
         (.pi / 2) / Double(maximumFrameCount - 1)
@@ -145,6 +149,7 @@ public actor PanoramaCaptureEngine {
         guard generation > activeGeneration else { return false }
         activeGeneration = generation
         resetCaptureState(keepingCapacity: true)
+        rejectionCounts = [:]
         initialYaw = yaw
         previousYaw = yaw
         initialLevel = level
@@ -200,8 +205,14 @@ public actor PanoramaCaptureEngine {
         }
 
         if shouldAppend, frames.count < maximumFrameCount,
-           let image = copiedStrip(from: captureFrame.pixelBuffer, isFirst: frames.isEmpty),
-           sgPanoramaAppend(nativeHandle.rawValue, captureFrame.pixelBuffer, true) {
+           let image = copiedStrip(from: captureFrame.pixelBuffer, isFirst: frames.isEmpty) ?? {
+               rejectionCounts["strip_nil", default: 0] += 1
+               return nil
+           }(),
+           sgPanoramaAppend(nativeHandle.rawValue, captureFrame.pixelBuffer, true) || {
+               rejectionCounts[nativeHandle.isCancellationRequested ? "native_cancelled" : "native_rejected", default: 0] += 1
+               return false
+           }() {
             nextFrameID += 1
             frames.append(Frame(
                 id: nextFrameID,

@@ -740,7 +740,6 @@ public struct CaptureCapability: Codable, Equatable, Sendable {
         result.append(.photo)
         if supportsDepth { result.append(.portrait) }
         if supportsSpatialPhoto { result.append(.spatialPhoto) }
-        if supportsSpatialVideo { result.append(.spatialVideo) }
         if supportsPano { result.append(.pano) }
         return result
     }

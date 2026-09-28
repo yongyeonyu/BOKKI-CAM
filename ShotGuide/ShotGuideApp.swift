@@ -1,5 +1,6 @@
 import SwiftUI
 import BackgroundTasks
+import AVFoundation
 
 @main
 struct ShotGuideApp: App {
@@ -10,6 +11,9 @@ struct ShotGuideApp: App {
     init() {
         if CameraPerformanceProbe.enabled { CameraPerformanceProbe.shared.markAppStart() }
         CaptureIdleScheduler.register()
+        // BUBHAP2801: the capture audio session holds the mic in Video/Multi, which
+        // silences haptics (level centre feedback) unless explicitly allowed.
+        try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
     }
 
     var body: some Scene {
@@ -95,7 +99,20 @@ enum CaptureIdleScheduler {
             await DeferredCaptureProcessing.shared.processPendingPriority()
             guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
             await DeferredPhotoProcessing.shared.processPendingPriority()
+            startAutoRetry()
             schedule()
+        }
+    }
+
+    /// QRETRY2801: retry failed queue jobs (up to 3 times each) in the foreground.
+    private static var autoRetryTask: Task<Void, Never>?
+
+    static func startAutoRetry() {
+        guard autoRetryTask == nil else { return }
+        autoRetryTask = Task(priority: .utility) {
+            await DeferredCaptureProcessing.shared.autoRetryFailedJobs()
+            await DeferredPhotoProcessing.shared.autoRetryFailedJobs()
+            autoRetryTask = nil
         }
     }
 
@@ -104,6 +121,9 @@ enum CaptureIdleScheduler {
     }
 
     static func schedule() {
+        Task { @MainActor in
+            if UIApplication.shared.applicationState == .active { startAutoRetry() }
+        }
         Task {
             let videosPending = await DeferredCaptureProcessing.shared.hasPendingJobs()
             let photosPending = await DeferredPhotoProcessing.shared.hasPendingJobs()

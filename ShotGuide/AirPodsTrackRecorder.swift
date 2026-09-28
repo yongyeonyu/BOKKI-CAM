@@ -109,6 +109,8 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
     private var sampleRate: Double = 48_000
     private var statusStorage = "Idle"
     private var statusHandlerStorage: (@Sendable (String) -> Void)?
+    private var levelHandlerStorage: (@Sendable (Float, Float) -> Void)?
+    private var lastLevelHostSeconds: Double = 0
 
     private init() {}
 
@@ -126,6 +128,16 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
     var statusHandler: (@Sendable (String) -> Void)? {
         get { stateLock.lock(); defer { stateLock.unlock() }; return statusHandlerStorage }
         set { stateLock.lock(); defer { stateLock.unlock() }; statusHandlerStorage = newValue }
+    }
+
+    /// AIRWGT2801: live AirPods-track level (RMS dB, peak dB), ~10 Hz while recording.
+    var levelHandler: (@Sendable (Float, Float) -> Void)? {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return levelHandlerStorage }
+        set { stateLock.lock(); defer { stateLock.unlock() }; levelHandlerStorage = newValue }
+    }
+
+    static var hasBluetoothMicrophone: Bool {
+        !bluetoothInputs(in: AVAudioSession.sharedInstance().availableInputs ?? []).isEmpty
     }
 
     /// Returns nil only when there is no Bluetooth microphone input to record.
@@ -384,6 +396,19 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         writeLock.lock(); defer { writeLock.unlock() }
         guard take?.failure == nil, !writeFailurePending, !pausedStorage else { return }
         guard let source = buffer.floatChannelData, let hostTime = Self.seconds(from: time) else { return }
+        if let index = roles.firstIndex(of: .AirPods), hostTime - lastLevelHostSeconds >= 0.1,
+           let handler = levelHandler, buffer.frameLength > 0 {
+            lastLevelHostSeconds = hostTime
+            let samples = UnsafeBufferPointer(start: source[index], count: Int(buffer.frameLength))
+            var sumSquares: Float = 0
+            var peak: Float = 0
+            for sample in samples {
+                sumSquares += sample * sample
+                peak = max(peak, abs(sample))
+            }
+            let rms = (sumSquares / Float(samples.count)).squareRoot()
+            handler(max(-80, 20 * log10(max(rms, 1e-6))), max(-80, 20 * log10(max(peak, 1e-6))))
+        }
         for (index, role) in roles.enumerated() {
             guard let track = openTracks[role], let destination = AVAudioPCMBuffer(pcmFormat: track.format, frameCapacity: buffer.frameLength),
                   let target = destination.floatChannelData?.pointee else { continue }

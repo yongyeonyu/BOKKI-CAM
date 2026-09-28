@@ -25,6 +25,39 @@ func cameraUIString(_ key: String) -> String {
     cameraEnglishBundle.localizedString(forKey: key, value: key, table: nil)
 }
 
+/// TOPBAR2801: lays the top-bar icons out in one row with equal gaps. When the
+/// ideal widths do not fit (e.g. iPhone 11-class 375pt screens) every item is
+/// offered an equal share of the width instead of overflowing.
+struct EvenlySpacedFittingRow: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified) }
+        let height = ideal.map(\.height).max() ?? 0
+        let idealWidth = ideal.reduce(0) { $0 + $1.width }
+        return CGSize(width: proposal.width ?? idealWidth, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified) }
+        let total = ideal.reduce(0) { $0 + $1.width }
+        if total > bounds.width {
+            let share = bounds.width / CGFloat(subviews.count)
+            for (index, subview) in subviews.enumerated() {
+                subview.place(at: CGPoint(x: bounds.minX + share * (CGFloat(index) + 0.5), y: bounds.midY),
+                              anchor: .center, proposal: ProposedViewSize(width: share, height: bounds.height))
+            }
+            return
+        }
+        let gap = subviews.count > 1 ? (bounds.width - total) / CGFloat(subviews.count - 1) : 0
+        var x = subviews.count > 1 ? bounds.minX : bounds.midX - total / 2
+        for (index, subview) in subviews.enumerated() {
+            subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: ideal[index].width, height: bounds.height))
+            x += ideal[index].width + gap
+        }
+    }
+}
+
 extension CameraMode {
     var title: String {
         switch self {
@@ -312,6 +345,8 @@ struct CameraControlsView: View {
     @Binding var settings: ShotGuideCaptureSettings
     @Binding var isRecording: Bool
     @Binding var isRecordingPaused: Bool
+    /// PANOFX2801: panorama sweep in progress — the shutter shows the stop state.
+    let isPanoramaCapturing: Bool
     @Binding var isExpanded: Bool
 
     let capability: CaptureCapability
@@ -400,6 +435,7 @@ struct CameraControlsView: View {
         settings: Binding<ShotGuideCaptureSettings>,
         isRecording: Binding<Bool>,
         isRecordingPaused: Binding<Bool> = .constant(false),
+        isPanoramaCapturing: Bool = false,
         isExpanded: Binding<Bool>,
         capability: CaptureCapability = .unavailable,
         availableModes: [CameraMode] = CameraMode.allCases,
@@ -453,6 +489,7 @@ struct CameraControlsView: View {
         _settings = settings
         _isRecording = isRecording
         _isRecordingPaused = isRecordingPaused
+        self.isPanoramaCapturing = isPanoramaCapturing
         _isExpanded = isExpanded
         self.capability = capability
         self.availableModes = availableModes
@@ -555,9 +592,8 @@ struct CameraControlsView: View {
         //    (top-left of the notch), so its width never steals from the bar.
         ZStack(alignment: .topLeading) {
             // Full-width action/menu bar.
-            HStack(alignment: .center, spacing: 2) {
+            HStack(alignment: .center, spacing: 10) {
                 topStatusGroup
-                Spacer(minLength: 2)
                 topActionCapsule
             }
             .frame(maxWidth: .infinity)
@@ -952,29 +988,48 @@ struct CameraControlsView: View {
             isAperturePopoverPresented.toggle()
         } label: {
             Image(systemName: "camera.aperture")
+                .foregroundStyle(softwareApertureActive ? .yellow : .white)
+                // APRBDG2801: which path drives the aperture — physical lens (HW)
+                // or background-blur rendering (SW). Shown only while it is on.
+                .overlay(alignment: .bottomTrailing) {
+                    if softwareApertureActive {
+                        Text(capability.hardwareApertureStatus.isSupported ? "HW" : "SW")
+                            .font(.system(size: 7, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 2)
+                            .background(.yellow, in: RoundedRectangle(cornerRadius: 2, style: .continuous))
+                            .offset(x: 6, y: 5)
+                    }
+                }
                 .rotationEffect(.degrees(contentRotationDegrees))
                 .frame(width: 32, height: 38)
                 .contentShape(Rectangle())
         }
+        .accessibilityHint(softwareApertureActive
+            ? (capability.hardwareApertureStatus.isSupported ? "Hardware aperture" : "Software aperture") : "")
         .buttonStyle(.plain)
         .padding(.horizontal, -6)
         .popover(isPresented: $isAperturePopoverPresented,
                  attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
             CameraBoundedScrollContent(maxHeight: CameraSettingsUIStyle.boundedPopoverMinimumHeight) {
-                adjustmentTile(
-                    title: cameraUIString("camera.control.aperture"),
-                    value: cinematicApertureTitle,
-                    symbol: "camera.aperture",
-                    action: {
-                        settings.simulatedAperture = cinematicDefaultAperture
-                        notifySettingsChanged()
+                if mode == .cinematic {
+                    adjustmentTile(
+                        title: cameraUIString("camera.control.aperture"),
+                        value: cinematicApertureTitle,
+                        symbol: "camera.aperture",
+                        action: {
+                            settings.simulatedAperture = cinematicDefaultAperture
+                            notifySettingsChanged()
+                        }
+                    ) {
+                        Slider(value: cinematicApertureBinding, in: cinematicApertureRange, step: 0.1)
+                            .tint(.white)
+                            .accessibilityLabel(cameraUIString("camera.accessibility.cinematicAperture"))
                     }
-                ) {
-                    Slider(value: cinematicApertureBinding, in: cinematicApertureRange, step: 0.1)
-                        .tint(.white)
-                        .accessibilityLabel(cameraUIString("camera.accessibility.cinematicAperture"))
+                    .disabled(isRecording)
+                } else {
+                    softwareAperturePopoverContent
                 }
-                .disabled(isRecording)
             }
             .frame(width: 280)
             .foregroundStyle(.white)
@@ -982,9 +1037,48 @@ struct CameraControlsView: View {
             .presentationCompactAdaptation(.popover)
         }
         .accessibilityLabel(cameraUIString("camera.control.aperture"))
-        .accessibilityValue(cinematicApertureTitle)
+        .accessibilityValue(mode == .cinematic ? cinematicApertureTitle : softwareApertureTitle)
         .accessibilityIdentifier("shotguide.camera.aperture")
         .disabled(isRecording)
+    }
+
+    /// APRALL2801: software depth-of-field controls for non-Cinematic modes.
+    /// A toggle turns the effect OFF (no blur, default) and the slider maps the
+    /// f-number to a background blur strength.
+    private var softwareAperturePopoverContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Toggle(isOn: Binding(
+                get: { settings.softwareApertureEnabled },
+                set: {
+                    if $0, !settings.softwareApertureEnabled { alignLensForHardwareAperture() }
+                    settings.softwareApertureEnabled = $0
+                    notifySettingsChanged()
+                }
+            )) {
+                Text(cameraUIString("camera.control.aperture"))
+            }
+            .toggleStyle(.switch)
+            .tint(.yellow)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .accessibilityIdentifier("shotguide.camera.softwareApertureToggle")
+
+            adjustmentTile(
+                title: "f",
+                value: softwareApertureTitle,
+                symbol: "camera.aperture",
+                action: {
+                    settings.softwareApertureEnabled = false
+                    notifySettingsChanged()
+                }
+            ) {
+                Slider(value: softwareApertureBinding, in: softwareApertureRange, step: 0.02)
+                    .tint(.white)
+                    .accessibilityLabel(cameraUIString("camera.control.aperture"))
+            }
+            .disabled(!settings.softwareApertureEnabled || isRecording)
+            .opacity(settings.softwareApertureEnabled ? 1 : 0.4)
+        }
     }
 
     private var stabilizationPopoverButton: some View {
@@ -1062,6 +1156,93 @@ struct CameraControlsView: View {
         mode == .video || mode == .cinematic || mode == .creator || mode == .dualCapture
     }
 
+    /// APRALL2801: the aperture control is offered in every capture mode. In
+    /// Cinematic it drives the hardware simulated aperture; in Photo, Portrait,
+    /// Video and the multi-camera modes it drives a software background blur.
+    private var apertureControlSupported: Bool {
+        if mode == .cinematic { return capability.supportsCinematic }
+        // SPTVID2801: spatial (stereo pair) and panorama capture must keep
+        // system exposure; a custom lens-aperture exposure reset media services.
+        if mode == .spatialVideo || mode == .pano { return false }
+        return true
+    }
+
+    /// APRALL2801: whether the current (non-Cinematic) mode should apply the
+    /// software depth-of-field blur. OFF until the user enables it by moving the
+    /// slider off f/16 or toggling it on.
+    private var softwareApertureActive: Bool {
+        mode != .cinematic && settings.softwareApertureEnabled
+    }
+
+    /// Software aperture range and default for non-Cinematic modes.
+    private var softwareApertureRange: ClosedRange<Double> {
+        // APRALL2801: on hardware with a physical variable aperture, the slider
+        // spans the real lens range; otherwise the software blur f-stop range.
+        let hardware = capability.hardwareApertureStatus
+        if hardware.isSupported, hardware.maximumAperture > hardware.minimumAperture {
+            return Double(hardware.minimumAperture)...Double(hardware.maximumAperture)
+        }
+        return 1.4...16
+    }
+    private var softwareApertureTitle: String {
+        guard softwareApertureActive else { return cameraUIString("camera.value.off") }
+        // APRALL2801: mirror the Cinematic "f/req → f/applied" readback when a
+        // physical aperture is driving the lens; otherwise show the requested f.
+        let hardware = capability.hardwareApertureStatus
+        if hardware.isSupported {
+            let requested = hardware.requestedAperture > 0
+                ? hardware.requestedAperture : settings.simulatedAperture
+            let applied = hardware.appliedAperture > 0 ? hardware.appliedAperture : requested
+            let req = Double(requested).formatted(.number.precision(.fractionLength(1)))
+            let app = Double(applied).formatted(.number.precision(.fractionLength(1)))
+            return "f/\(req) → f/\(app)"
+        }
+        let value = Double(settings.simulatedAperture).formatted(.number.precision(.fractionLength(1)))
+        return "f/\(value)"
+    }
+    private var softwareApertureBinding: Binding<Double> {
+        Binding(
+            get: {
+                min(max(Double(settings.simulatedAperture), softwareApertureRange.lowerBound),
+                    softwareApertureRange.upperBound)
+            },
+            set: {
+                let clamped = min(max($0, softwareApertureRange.lowerBound), softwareApertureRange.upperBound)
+                // APRALL2801: snap to the format's recommended f-stops when a
+                // physical aperture drives the lens; the software blur is
+                // continuous so it uses the raw clamped value.
+                let hardware = capability.hardwareApertureStatus
+                let resolved = hardware.isSupported
+                    ? Double(hardware.snapped(Float(clamped)))
+                    : clamped
+                settings.simulatedAperture = Float(resolved)
+                // Moving the slider enables the effect; f/16 (no blur) with the
+                // toggle on is a valid "sharp everything" choice, so enabling is
+                // driven by user interaction, not by the value.
+                if !settings.softwareApertureEnabled { alignLensForHardwareAperture() }
+                settings.softwareApertureEnabled = true
+                notifySettingsChanged()
+            }
+        )
+    }
+
+    /// APRLNS2801: turning the aperture on moves to the sensor with a physical
+    /// variable aperture (and its zoom) when the current one has none. A virtual
+    /// multi-lens device keeps its lens and zooms to that sensor's native factor;
+    /// a fixed-aperture physical lens switches to the supporting physical lens.
+    private func alignLensForHardwareAperture() {
+        guard mode != .cinematic,
+              let target = availableLenses.first(where: {
+                  $0.supportsVariableAperture && !$0.isVirtualDevice && $0.position == settings.position
+              }) else { return }
+        let current = availableLenses.first { $0.id == settings.lensID && $0.position == settings.position }
+        if let current, !current.isVirtualDevice {
+            guard !current.supportsVariableAperture else { return }
+            settings.lensID = target.id
+        }
+        settings.zoomFactor = target.minimumZoomFactor
+    }
+
     private var topActionCapsule: some View {
         // Keep the same top-bar slots across modes. Cinematic uses the inactive
         // Live Photo slot for aperture, so adding it does not crowd other controls.
@@ -1076,7 +1257,7 @@ struct CameraControlsView: View {
         let shakeSupported = mode == .video
         let micSupported = enhancedMicrophoneModeSupported
 
-        return HStack(spacing: 12) {
+        return EvenlySpacedFittingRow {
             // 1. Flash / torch
             Button(action: cycleLightMode) {
                 Image(systemName: lightEnabled ? "bolt.fill" : "bolt.slash")
@@ -1086,12 +1267,17 @@ struct CameraControlsView: View {
             .disabled(!currentLightSupported)
             .opacity(currentLightSupported ? 1 : 0.3)
 
-            // 2. Cinematic aperture / Live Photo
-            if mode == .cinematic {
+            // 2. Aperture (Cinematic = hardware simulated aperture; other modes =
+            // APRALL2801 software depth-of-field) + Live Photo where supported.
+            if apertureControlSupported {
                 aperturePopoverButton
-            } else {
+            }
+            if mode != .cinematic {
                 Button {
                     settings.livePhotoEnabled.toggle()
+                    if settings.livePhotoEnabled, mode.isPhotoMode, settings.horizonLockMode.isEnabled {
+                        settings.horizonLockMode = .off
+                    }
                     notifySettingsChanged()
                 } label: {
                     Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
@@ -1133,6 +1319,9 @@ struct CameraControlsView: View {
             // 4. Horizon Lock
             Button {
                 settings.horizonLockMode = settings.horizonLockMode.isEnabled ? .off : .lock360
+                // PHHZLV2801: a Live Photo still cannot be levelled (its paired
+                // movie would no longer match), so photo Horizon Lock turns it off.
+                if settings.horizonLockMode.isEnabled, mode.isPhotoMode { settings.livePhotoEnabled = false }
                 notifySettingsChanged()
             } label: {
                 Image(systemName: settings.horizonLockMode.isEnabled ? "level.fill" : "level")
@@ -1237,7 +1426,7 @@ struct CameraControlsView: View {
         }
         .font(.system(size: 16, weight: .semibold))
         .foregroundStyle(.white)
-        .fixedSize(horizontal: true, vertical: false)
+        .frame(maxWidth: .infinity)
         .frame(height: 38)
         .animation(.easeInOut(duration: 0.2), value: contentRotationDegrees)
         .accessibilityElement(children: .contain)
@@ -1488,7 +1677,9 @@ struct CameraControlsView: View {
         }
         .frame(height: 50)
         .overlay(alignment: .bottom) {
-            if mode == .cinematic {
+            // ZMRDBK2801: lens · zoom · physical/digital readback, also in the
+            // other single-camera modes.
+            if [.cinematic, .video, .photo, .portrait, .spatialVideo, .pano].contains(mode) {
                 Text(cinematicZoomReadbackTitle)
                     .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.82))
@@ -1635,7 +1826,9 @@ struct CameraControlsView: View {
 
             Divider().overlay(.white.opacity(0.15))
             popoverSectionHeader("Aspect Ratio")
-            ForEach(settings.horizonLockMode.isEnabled ? [.fourByThree] : CameraAspectRatio.allCases) { ratio in
+            ForEach(settings.horizonLockMode.isEnabled
+                    ? (mode == .video ? [.fourByThree, .oneByOne] : [.fourByThree])
+                    : CameraAspectRatio.allCases) { ratio in
                 popoverRow(title: ratio.rawValue, selected: settings.aspectRatio == ratio) {
                     settings.aspectRatio = ratio
                     notifySettingsChanged()
@@ -2350,12 +2543,14 @@ struct CameraControlsView: View {
             recordControlAction(
                 "capture_pressed",
                 surface: "shutter",
-                fields: ["capture_state": isRecording ? "recording" : (isCaptureDisabled ? "busy" : "idle")]
+                fields: ["capture_state": isRecording ? "recording" : isPanoramaCapturing ? "panorama" : (isCaptureDisabled ? "busy" : "idle")]
             )
             onCapture()
         } label: {
             CameraCaptureVisual(
-                style: mode.usesVideoShutter || isRecording
+                style: isPanoramaCapturing
+                    ? .video(isRecording: true)
+                    : mode.usesVideoShutter || isRecording
                     ? .video(isRecording: isRecording)
                     : .photo
             )

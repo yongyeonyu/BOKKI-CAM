@@ -337,6 +337,8 @@ struct CameraLens: Identifiable, Hashable, Sendable {
     let nativeZoomFactor: Double
     let isVirtualDevice: Bool
     let minimumFocusDistanceMillimeters: Int
+    /// APRLNS2801: the lens has a physical variable aperture (iOS 27 lensAperture range).
+    var supportsVariableAperture = false
 
     init(
         id: String,
@@ -595,6 +597,8 @@ struct CaptureCapability: Equatable, Sendable {
     var cinematicMinimumFrameRate: Double = 0
     var cinematicMaximumFrameRate: Double = 0
     var cinematicStatus = CinematicCapabilityStatus.unavailable
+    /// APRALL2801: physical lens-aperture readback for non-Cinematic modes.
+    var hardwareApertureStatus = HardwareApertureCapabilityStatus.unavailable
     var minimumISO: Float = 0
     var maximumISO: Float = 0
     var minimumExposureDurationSeconds: Double = 0
@@ -981,6 +985,42 @@ struct CinematicCapabilityStatus: Codable, Equatable, Sendable {
     }
 }
 
+/// APRALL2801: physical variable-aperture readback for the non-Cinematic modes.
+/// Populated only on hardware whose active format reports a real lens-aperture
+/// range (iPhone 18 Pro Max class). When `isSupported` is false the aperture
+/// control falls back to the software depth-of-field blur. All values are
+/// observations of documented iOS 27 `AVCaptureDeviceFormat`/`AVCaptureDevice`
+/// properties. Cinematic keeps its separate `CinematicCapabilityStatus`.
+struct HardwareApertureCapabilityStatus: Codable, Equatable, Sendable {
+    var isSupported = false
+    var isActive = false
+    var minimumAperture: Float = 0
+    var maximumAperture: Float = 0
+    var defaultAperture: Float = 0
+    var requestedAperture: Float = 0
+    var appliedAperture: Float = 0
+    /// Sorted recommended f-stops the slider snaps to (empty when unknown).
+    var recommendedStops: [Float] = []
+
+    static let unavailable = Self()
+
+    /// APRFIN2801: the aperture is continuous across the full lens range; the
+    /// recommended stops are kept for readback only.
+    func snapped(_ fNumber: Float) -> Float {
+        min(max(fNumber, minimumAperture), maximumAperture)
+    }
+
+    var readbackValue: String {
+        [
+            "supported=\(isSupported)",
+            "active=\(isActive)",
+            "aperture=\(String(format: "%.2f", appliedAperture))",
+            "range=\(String(format: "%.2f", minimumAperture))-\(String(format: "%.2f", maximumAperture))",
+            "stops=\(recommendedStops.count)"
+        ].joined(separator: ";")
+    }
+}
+
 enum CaptureExposureControlMode: String, Codable, CaseIterable, Hashable, Sendable {
     case automatic
     case manual
@@ -1025,6 +1065,11 @@ struct CinematicSubject: Identifiable, Equatable, Sendable {
     let isFixedFocus: Bool
 
     var id: Int { objectID }
+}
+
+@MainActor
+final class CinematicSubjectStore: ObservableObject {
+    @Published var subjects: [CinematicSubject] = []
 }
 
 struct CinematicFocusCommand: Equatable, Sendable {
@@ -1736,6 +1781,12 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var multiCamProcessingModeBeforeHorizon: MultiCamProcessingMode? = nil
     var stabilization: CaptureStabilization
     var simulatedAperture: Float
+    /// APRALL2801: outside Cinematic the lens aperture is fixed, so the aperture
+    /// control drives a software depth-of-field (background blur) effect that is
+    /// OFF until the user moves the slider. `simulatedAperture` keeps its meaning
+    /// (Cinematic hardware simulated aperture); this per-mode flag gates whether
+    /// the software blur is applied in non-Cinematic modes. Cinematic ignores it.
+    var softwareApertureEnabled: Bool = false
     var portraitLightingEffect: PortraitLightingEffect = .natural
     var portraitLightingIntensity: Float = 1
     var cinematicFocusBehavior: CaptureCinematicFocusBehavior

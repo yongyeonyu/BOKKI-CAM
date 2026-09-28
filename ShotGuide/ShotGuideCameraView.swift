@@ -622,9 +622,26 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .ignoresSafeArea()
                 }
 
+                if camera.settings.mode == .spatialVideo {
+                    // SPTVID2801: spatial video looks like regular video in the
+                    // preview; say what it is and how to hold the phone.
+                    let landscape = camera.cameraOrientationState.interfaceOrientation.isLandscape
+                    Text(cameraUIString(landscape ? "camera.spatial.guide.landscape" : "camera.spatial.guide.portrait"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.55), in: Capsule())
+                        .rotationEffect(.degrees(cameraContentRotationDegrees))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, 150)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("shotguide.camera.spatial.guide")
+                }
+
                 if camera.settings.mode == .cinematic {
                     CinematicSubjectOverlay(
-                        subjects: camera.cinematicSubjects,
+                        store: camera.cinematicSubjectStore,
                         coordinateConverter: camera.previewCoordinateConverter,
                         onSelect: camera.focusCinematicSubject
                     )
@@ -1133,6 +1150,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         mirrored: false,
                         backgroundOnly: false,
                         regionalLUT: camera.activeRegionalLUT,
+                        softwareApertureFNumber: camera.activeSoftwareApertureFNumber,
                         fillsBounds: fitsLandscapeVideoCapture || !preservesSourceBounds,
                         coordinateConverter: camera.previewCoordinateConverter,
                         onRendererFailure: camera.reportLUTPreviewFailure
@@ -1223,12 +1241,30 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
                                 .background(.black.opacity(0.72), in: Capsule())
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                                // PHRES2801: top of the preview, clear of the grid centre.
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                                .padding(.top, 12)
                                 .allowsHitTesting(false)
                                 .accessibilityIdentifier("shotguide.camera.crop.nativePortrait")
                         } else {
                             nativeCropPendingLabel
                         }
+                    } else if camera.settings.mode == .photo,
+                              camera.settings.horizonLockMode.isEnabled,
+                              camera.settings.photoCodec != .raw,
+                              !camera.settings.livePhotoEnabled,
+                              let size = uprightPhotoCaptureOutputSize {
+                        // PHRES2801: show the resolution the leveling crop leaves.
+                        Text("Leveled output · \(Int(size.width)) × \(Int(size.height))")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(.black.opacity(0.72), in: Capsule())
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .padding(.top, 12)
+                            .allowsHitTesting(false)
+                            .accessibilityIdentifier("shotguide.camera.crop.leveledPhoto")
                     } else if camera.settings.mode == .photo,
                               camera.settings.photoCodec == .raw || camera.settings.livePhotoEnabled {
                         Rectangle()
@@ -1242,7 +1278,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                             .background(.black.opacity(0.72), in: Capsule())
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .padding(.top, 12)
                             .allowsHitTesting(false)
                             .accessibilityIdentifier("shotguide.camera.crop.original")
                     } else if nativeCaptureCropBoundaryPending {
@@ -1299,6 +1336,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         // layer so the surface is not a permanent black screen (HZBLK92301).
         if camera.lutPreviewRendererFailed, decision.route == .processedFrames {
             return decision.overriding(route: .nativePreview)
+        }
+        // APRALL2801: software depth-of-field needs the processed (Metal) preview
+        // path to composite the background blur, so route through it whenever the
+        // effect is active and the renderer is healthy.
+        if !camera.lutPreviewRendererFailed,
+           camera.activeSoftwareApertureFNumber != nil,
+           decision.route != .processedFrames {
+            return decision.overriding(route: .processedFrames)
         }
         return decision
     }
@@ -2046,6 +2091,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             settings: settingsBinding,
             isRecording: recordingBinding,
             isRecordingPaused: recordingPausedBinding,
+            isPanoramaCapturing: camera.isPanoramaCapturing,
             isExpanded: $controlsExpanded,
             capability: camera.capability,
             availableModes: camera.availableModes,
@@ -3155,13 +3201,13 @@ private struct SensorRAWReviewView: View {
 }
 
 private struct CinematicSubjectOverlay: View {
-    let subjects: [CinematicSubject]
+    @ObservedObject var store: CinematicSubjectStore
     let coordinateConverter: CameraPreviewCoordinateConverter
     let onSelect: (CinematicSubject) -> Void
 
     var body: some View {
         GeometryReader { proxy in
-            ForEach(subjects) { subject in
+            ForEach(store.subjects) { subject in
                 let rect = coordinateConverter.layerRect(
                     fromMetadataRect: subject.bounds,
                     fallbackSize: proxy.size
@@ -5323,7 +5369,7 @@ private struct CameraLevelFramingOverlay: View {
                 .accessibilityHidden(true)
             }
         }
-        .sensoryFeedback(.alignment, trigger: monitor.isBubbleCentered) { wasCentered, centered in
+        .sensoryFeedback(.impact(weight: .medium), trigger: monitor.isBubbleCentered) { wasCentered, centered in
             !wasCentered && centered && hapticsEnabled && levelEnabled && monitor.isAvailable && scenePhase == .active
         }
     }
@@ -6566,6 +6612,7 @@ private struct CameraResourceStatusPanel: View {
     @State private var queueItems: [CaptureProcessingQueueItem] = []
     @State private var retrying: Set<String> = []
     @State private var retryError: String?
+    @State private var pendingDelete: [CaptureProcessingQueueItem] = []
     let health: CameraResourceHealth
     let history: [CameraResourceHistorySample]
     let onDismiss: () -> Void
@@ -6581,8 +6628,8 @@ private struct CameraResourceStatusPanel: View {
                     LabeledContent("Dropped Frames", value: String(health.droppedFrameCount))
                     LabeledContent("writer back-pressure", value: String(health.writerBackPressureCount))
                     LabeledContent("Originals Awaiting Save", value: String(queueItems.filter { !$0.originalsSaved && !$0.completed }.count))
-                    LabeledContent("Processing", value: String(queueItems.filter { !$0.completed && !["Queued", "Waiting", "Failed", "Saving Original"].contains($0.stage) }.count))
-                    LabeledContent("Failed / Waiting", value: String(queueItems.filter { $0.stage == "Failed" || $0.stage == "Waiting" || $0.stage == "Queued" }.count))
+                    LabeledContent("Processing", value: String(queueItems.filter { !$0.completed && !["Queued", "Waiting", "Failed", "Saving Original"].contains($0.stage) && !$0.stage.hasPrefix("Retrying") }.count))
+                    LabeledContent("Failed / Waiting", value: String(queueItems.filter { $0.stage == "Failed" || $0.stage.hasPrefix("Retrying") || $0.stage == "Waiting" || $0.stage == "Queued" }.count))
                 }
 
                 Section("Processing Queue") {
@@ -6604,8 +6651,28 @@ private struct CameraResourceStatusPanel: View {
                             }
                         }
                         .accessibilityIdentifier("shotguide.processing.job." + item.id)
+                        .swipeActions {
+                            Button("Delete", role: .destructive) { pendingDelete = [item] }
+                                .accessibilityIdentifier("shotguide.processing.delete." + item.id)
+                        }
+                    }
+                    if !queueItems.isEmpty {
+                        Button("Delete All", role: .destructive) { pendingDelete = queueItems }
+                            .accessibilityIdentifier("shotguide.processing.deleteAll")
                     }
                     if let retryError { Text(retryError).foregroundStyle(.red) }
+                }
+                .confirmationDialog(
+                    pendingDelete.count > 1 ? "Delete \(pendingDelete.count) items?" : "Delete this item?",
+                    isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } }),
+                    titleVisibility: .visible
+                ) {
+                    Button("Delete", role: .destructive) { delete(pendingDelete) }
+                    Button("Cancel", role: .cancel) { pendingDelete = [] }
+                } message: {
+                    Text(pendingDelete.contains { !$0.originalsSaved }
+                         ? "Some originals are not saved to Photos yet and will be permanently lost. Items still processing are kept."
+                         : "Processing for these items will be cancelled. Items still processing are kept.")
                 }
 
                 Section("Last 5 Minutes") {
@@ -6652,6 +6719,20 @@ private struct CameraResourceStatusPanel: View {
                     try await DeferredPhotoProcessing.shared.retryQueueJob(String(item.id.dropFirst(6)))
                 }
             } catch { retryError = error.localizedDescription }
+            await refreshQueue()
+        }
+    }
+
+    private func delete(_ items: [CaptureProcessingQueueItem]) {
+        pendingDelete = []
+        Task {
+            for item in items {
+                if item.id.hasPrefix("video:"), let id = UUID(uuidString: String(item.id.dropFirst(6))) {
+                    await DeferredCaptureProcessing.shared.deleteQueueJob(id)
+                } else if item.id.hasPrefix("photo:") {
+                    await DeferredPhotoProcessing.shared.deleteQueueJob(String(item.id.dropFirst(6)))
+                }
+            }
             await refreshQueue()
         }
     }

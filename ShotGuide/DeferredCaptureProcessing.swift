@@ -62,6 +62,10 @@ struct DeferredCaptureJob: Codable, Sendable {
     let audioPlan: DualCaptureAudioRenderPlan?
     let lutCube: CubeLUT?
     let lutIntensity: Double
+    /// APRALL2801: software depth-of-field f-number for Video/Multi recordings,
+    /// applied as a masked background blur in the deferred post-processing stage
+    /// (the same stage the LUT is baked). nil when the effect is off.
+    let softwareApertureFNumber: Double?
     var storagePolicy: CaptureOutputStoragePolicy
     let regionalLUT: RegionLUTSnapshot?
     let pipConfiguration: MultiCamPreviewConfiguration?
@@ -100,6 +104,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         audioPlan: DualCaptureAudioRenderPlan? = nil,
         lutCube: CubeLUT? = nil,
         lutIntensity: Double = 1,
+        softwareApertureFNumber: Double? = nil,
         storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
         regionalLUT: RegionLUTSnapshot? = nil,
         pipConfiguration: MultiCamPreviewConfiguration? = nil,
@@ -131,6 +136,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         self.audioPlan = audioPlan
         self.lutCube = lutCube
         self.lutIntensity = min(max(lutIntensity.isFinite ? lutIntensity : 0, 0), 1)
+        self.softwareApertureFNumber = softwareApertureFNumber
         self.storagePolicy = storagePolicy
         self.regionalLUT = regionalLUT
         self.pipConfiguration = pipConfiguration
@@ -183,6 +189,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         case correctionFailureReason
         case metadataSnapshot, audioPlan, airPodsAudioPlan, lutCube
         case lutIntensity, storagePolicy, regionalLUT, pipConfiguration, hud, denoise
+        case softwareApertureFNumber
         case dualAspectPlan, lutBackgroundOnly, lutScope, independentDualAspectConfiguration
         case independentDualAspectSourcesAreNative
         case slowMotion, timeLapse, completedOutputs, photoIdentifiers, priorityCompleted
@@ -215,6 +222,10 @@ struct DeferredCaptureJob: Codable, Sendable {
         lutCube = try values.decodeIfPresent(CubeLUT.self, forKey: .lutCube)
         let decodedIntensity = try values.decodeIfPresent(Double.self, forKey: .lutIntensity) ?? 1
         lutIntensity = min(max(decodedIntensity.isFinite ? decodedIntensity : 0, 0), 1)
+        softwareApertureFNumber = try values.decodeIfPresent(
+            Double.self,
+            forKey: .softwareApertureFNumber
+        )
         // Journals written before storagePolicy were introduced had already
         // exposed their originals to Photos. Preserve that contract on read.
         storagePolicy = try values.decodeIfPresent(
@@ -294,6 +305,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         try values.encodeIfPresent(audioPlan, forKey: .audioPlan)
         try values.encodeIfPresent(lutCube, forKey: .lutCube)
         try values.encode(lutIntensity, forKey: .lutIntensity)
+        try values.encodeIfPresent(softwareApertureFNumber, forKey: .softwareApertureFNumber)
         try values.encode(storagePolicy, forKey: .storagePolicy)
         try values.encodeIfPresent(regionalLUT, forKey: .regionalLUT)
         try values.encodeIfPresent(pipConfiguration, forKey: .pipConfiguration)
@@ -392,6 +404,7 @@ actor DeferredCaptureProcessing {
     private var originalSaveTasks: [UUID: Task<[String], Error>] = [:]
     private var priorityQueueJobs: Set<UUID> = []
     private var activeQueueJob: UUID?
+    private var autoRetryAttempts: [UUID: Int] = [:]
     private var activeQueueStage = "Waiting"
     private var priorityWaiterCount = 0
     private var mapPreparationTasks: [UUID: Task<Void, Never>] = [:]
@@ -1811,7 +1824,14 @@ actor DeferredCaptureProcessing {
         mapSnapshots: RideHUDMapSnapshotProvider.Snapshots? = nil
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = initialJob
-        let lutItem = applyLUT ? try await resolveLUT(for: job) : nil
+        // APRALL2801: the software-aperture blur is baked in the same LUT export
+        // pass. When there is no LUT but blur is requested, run the pass with an
+        // identity LUT so only the masked background blur is applied.
+        let wantsSoftwareAperture = job.softwareApertureFNumber
+            .map { SoftwareApertureRenderer.hasEffect(fNumber: $0) } ?? false
+        let resolvedLUTItem = applyLUT ? try await resolveLUT(for: job) : nil
+        let lutItem = resolvedLUTItem
+            ?? ((applyLUT && wantsSoftwareAperture) ? CameraLUTItem(cube: LUTCatalog.identity3D()) : nil)
         let useSoftwarePriorityRenderer = await usesSoftwareRendererForPriority()
         let denoiseProcessor = useSoftwarePriorityRenderer
             ? backgroundDenoisedProcessor
@@ -1913,7 +1933,8 @@ actor DeferredCaptureProcessing {
                 }
             }
 
-            let shouldApplyLUT = applyLUT && hasRenderableLUT(in: job, item: lutItem)
+            let shouldApplyLUT = applyLUT
+                && (hasRenderableLUT(in: job, item: lutItem) || wantsSoftwareAperture)
             if shouldApplyLUT, let lutItem {
                 let key = "\(target.key).lut"
                 let expectedURL = stageURL(job: job, key: key, fileExtension: "mov")
@@ -1939,7 +1960,9 @@ actor DeferredCaptureProcessing {
                         intensity: job.lutIntensity,
                         metadataSnapshot: job.metadataSnapshot,
                         backgroundOnly: job.lutScope == .background,
-                        regionalLUT: job.regionalLUT
+                        regionalLUT: job.regionalLUT,
+                        softwareApertureFNumber: wantsSoftwareAperture
+                            ? job.softwareApertureFNumber : nil
                     )
                     guard rendered.derivativeURL.standardizedFileURL
                         != sourceCopy.standardizedFileURL else {
@@ -2500,11 +2523,59 @@ actor DeferredCaptureProcessing {
         let reason = active ? nil : (job.blockedReason ?? job.lastError)
         let waiting = reason?.contains("resourceConstrained") == true || reason?.contains("thermal") == true
         let stage = originalSaveTasks[job.id] != nil ? "Saving Original"
-            : activeQueueJob == job.id ? activeQueueStage : reason != nil ? (waiting ? "Waiting" : "Failed") : "Queued"
+            : activeQueueJob == job.id ? activeQueueStage
+            : reason != nil ? (waiting ? "Waiting" : Self.failureStage(autoRetryAttempts[job.id, default: 0])) : "Queued"
         return CaptureProcessingQueueItem(id: "video:" + job.id.uuidString, kind: "Video",
             capturedAt: job.metadataSnapshot?.capturedAt ?? job.originalVideoURLs.first.flatMap(fileDate) ?? .distantPast,
             originalsSaved: originalsSaved, stage: stage, reason: reason,
             canRetry: !active && reason != nil && !waiting, completed: false)
+    }
+
+    /// QRETRY2801: a failed job is retried automatically up to this many times
+    /// before it is shown as Failed. Counts are per app process.
+    nonisolated static let maximumAutoRetryAttempts = 3
+
+    nonisolated static func failureStage(_ attempts: Int) -> String {
+        attempts < maximumAutoRetryAttempts ? "Retrying (\(attempts)/\(maximumAutoRetryAttempts))" : "Failed"
+    }
+
+    func autoRetryFailedJobs() async {
+        let jobs = journalURLs(named: "deferred-processing.json").compactMap { try? loadJob(at: $0) }
+            .filter { !$0.idleCompleted }
+        for job in jobs {
+            while !Task.isCancelled,
+                  autoRetryAttempts[job.id, default: 0] < Self.maximumAutoRetryAttempts,
+                  let current = loadNewJob(withID: job.id), queueItem(for: current).canRetry {
+                let attempt = autoRetryAttempts[job.id, default: 0] + 1
+                autoRetryAttempts[job.id] = attempt
+                try? await Task.sleep(for: .seconds(2 * attempt))
+                CameraDiagnostics.shared.record("processing_queue_auto_retry", fields: [
+                    "kind": "video", "job": job.id.uuidString, "attempt": String(attempt)
+                ])
+                try? await retryQueueJob(job.id)
+            }
+        }
+    }
+
+    /// QRETRY2801: removes a queued job and its working files. Active jobs are kept.
+    @discardableResult
+    func deleteQueueJob(_ id: UUID) -> Bool {
+        guard let job = loadNewJob(withID: id),
+              activeQueueJob != id, originalSaveTasks[id] == nil, !priorityQueueJobs.contains(id),
+              let root = try? appSupportShotGuideRoot(),
+              job.directory.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/") else { return false }
+        do {
+            try fileManager.removeItem(at: job.directory)
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "processing_queue_delete_failed")
+            return false
+        }
+        autoRetryAttempts[id] = nil
+        CameraDiagnostics.shared.record("processing_queue_job_deleted", fields: [
+            "kind": "video", "job": id.uuidString,
+            "originals_saved": String(job.originalVideoURLs.allSatisfy { job.photoIdentifiers[$0.path] != nil })
+        ])
+        return true
     }
 
     func retryQueueJob(_ id: UUID) async throws {

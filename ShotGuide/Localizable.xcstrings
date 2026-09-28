@@ -677,13 +677,45 @@
         }
       }
     },
+    "camera.spatial.guide.landscape" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spatial Video · 3D for Vision Pro and Photos"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "공간 비디오 · Vision Pro·사진 앱에서 입체로 재생"
+          }
+        }
+      }
+    },
+    "camera.spatial.guide.portrait" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spatial Video · Hold the phone sideways"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "공간 비디오 · 폰을 가로로 들고 촬영하세요"
+          }
+        }
+      }
+    },
     "camera.analysis.vectorscope" : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Vectorscope"
+            "value" : "Vector-\nscope"
           }
         },
         "ko" : {

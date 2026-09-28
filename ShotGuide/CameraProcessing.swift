@@ -3446,6 +3446,56 @@ enum PhotoDepthMapNormalizer {
     }
 }
 
+/// APRALL2801: software depth-of-field. iPhone lens apertures are fixed, so
+/// outside Cinematic the aperture control maps an f-number to a background blur
+/// radius and blurs the background region using the existing person/background
+/// mask. Cinematic keeps its hardware `simulatedAperture` path and never uses
+/// this helper.
+enum SoftwareApertureRenderer {
+    /// Aperture range offered outside Cinematic.
+    static let minimumFNumber: Double = 1.4
+    static let maximumFNumber: Double = 16
+    /// Maximum background blur radius in source pixels at the widest aperture.
+    static let maximumBlurRadius: Double = 24
+
+    /// Monotonic f-number → blur radius. Smaller f = more blur; f/16 ≈ 0.
+    /// Uses the reciprocal of the f-number (proportional to entrance-pupil
+    /// diameter) normalised so f/16 maps to 0 and f/1.4 to `maxRadius`.
+    static func blurRadius(forFNumber fNumber: Double, maxRadius: Double = maximumBlurRadius) -> Double {
+        guard fNumber.isFinite, fNumber > 0 else { return 0 }
+        let clamped = min(max(fNumber, minimumFNumber), maximumFNumber)
+        let widest = 1 / minimumFNumber
+        let narrowest = 1 / maximumFNumber
+        let normalized = (1 / clamped - narrowest) / (widest - narrowest)
+        return min(max(normalized, 0), 1) * maxRadius
+    }
+
+    /// True when the requested aperture produces a visible blur.
+    static func hasEffect(fNumber: Double) -> Bool {
+        blurRadius(forFNumber: fNumber) > 0.5
+    }
+
+    /// Blur the background of `source` using `backgroundMask` (white = background)
+    /// with a radius derived from `fNumber`. Returns `source` unchanged when the
+    /// aperture is effectively off.
+    static func blurredBackground(
+        source: CIImage,
+        backgroundMask: CIImage,
+        fNumber: Double
+    ) -> CIImage? {
+        let radius = blurRadius(forFNumber: fNumber)
+        guard radius > 0.5, !source.extent.isEmpty else { return source }
+        let mask = backgroundMask.extent == source.extent
+            ? backgroundMask
+            : CameraMaskCompositor.normalizedMask(backgroundMask, to: source.extent)
+        let blur = CIFilter(name: "CIMaskedVariableBlur")
+        blur?.setValue(source.clampedToExtent(), forKey: kCIInputImageKey)
+        blur?.setValue(mask, forKey: "inputMask")
+        blur?.setValue(min(max(radius, 0), maximumBlurRadius), forKey: kCIInputRadiusKey)
+        return blur?.outputImage?.cropped(to: source.extent)
+    }
+}
+
 enum CinematicBackgroundLUTRenderer {
     private static let hardwareRenderContext = CIContext(options: [.cacheIntermediates: false])
     private static let softwareRenderContext = CIContext(options: [
@@ -3597,6 +3647,51 @@ enum CinematicBackgroundLUTRenderer {
                 quality: CameraPersonMaskQualityPolicy.quality(for: .stillPhoto),
                 usesCPUOnly: usesSoftwareRenderer
             )
+        )
+    }
+
+    /// APRALL2801: apply the software depth-of-field blur to already-encoded
+    /// photo data, reusing the same background-mask selection as the LUT paths
+    /// (depth → portrait matte → Vision person segmentation). Returns the input
+    /// unchanged when the aperture produces no visible blur. Used for the Photo,
+    /// Portrait and multiPhoto still save paths (never Cinematic).
+    static func applySoftwareAperture(
+        to imageData: Data,
+        fNumber: Double,
+        depthData: Data?,
+        depthIsDisparity: Bool,
+        portraitEffectsMatte: Data?,
+        codec: CapturePhotoCodec,
+        usesSoftwareRenderer: Bool = false
+    ) throws -> (data: Data, maskSource: String) {
+        guard codec != .raw, SoftwareApertureRenderer.hasEffect(fNumber: fNumber),
+              let source = orientedSourceImage(from: imageData) else {
+            return (imageData, "software_aperture_off")
+        }
+        guard let resolvedMask = backgroundMask(
+            for: source,
+            depthData: depthData,
+            depthIsDisparity: depthIsDisparity,
+            portraitEffectsMatte: portraitEffectsMatte,
+            usesSoftwareRenderer: usesSoftwareRenderer
+        ) else {
+            throw CaptureError.captureFailed("소프트웨어 조리개 심도 마스크를 만들 수 없습니다.")
+        }
+        guard let blurred = SoftwareApertureRenderer.blurredBackground(
+            source: source,
+            backgroundMask: resolvedMask.mask,
+            fNumber: fNumber
+        ) else {
+            return (imageData, resolvedMask.source)
+        }
+        return (
+            data: try encodedData(
+                blurred,
+                codec: codec,
+                sourceData: imageData,
+                usesSoftwareRenderer: usesSoftwareRenderer
+            ),
+            maskSource: resolvedMask.source
         )
     }
 
@@ -3766,10 +3861,18 @@ actor CameraLUTVideoProcessor {
         intensity: Double,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
         backgroundOnly: Bool = false,
-        regionalLUT: RegionLUTSnapshot? = nil
+        regionalLUT: RegionLUTSnapshot? = nil,
+        softwareApertureFNumber: Double? = nil
     ) async throws -> CameraLUTVideoResult {
         let hasRegionalEffect = regionalLUT?.hasEffect == true
-        guard regionalLUT != nil ? hasRegionalEffect : !item.isIdentity else {
+        // APRALL2801: outside Cinematic the recorded file gets the same masked
+        // background blur the preview shows, baked in this LUT export pass so
+        // the saved video matches the preview.
+        let apertureFNumber = softwareApertureFNumber
+        let wantsSoftwareAperture = apertureFNumber
+            .map { SoftwareApertureRenderer.hasEffect(fNumber: $0) } ?? false
+        let hasLUTEffect = regionalLUT != nil ? hasRegionalEffect : !item.isIdentity
+        guard hasLUTEffect || wantsSoftwareAperture else {
             return CameraLUTVideoResult(
                 sourceURL: sourceURL,
                 derivativeURL: sourceURL,
@@ -3804,7 +3907,7 @@ actor CameraLUTVideoProcessor {
         let segmentationMaxDimension: CGFloat = 720
         let disparityProvider: (any CinematicDisparityMaskProviding)?
 #if canImport(Cinematic)
-        let isCinematicAsset = (backgroundOnly || hasRegionalEffect)
+        let isCinematicAsset = (backgroundOnly || hasRegionalEffect || wantsSoftwareAperture)
             ? await CNAssetInfo.isCinematic(asset: asset)
             : false
         disparityProvider = isCinematicAsset
@@ -3814,10 +3917,22 @@ actor CameraLUTVideoProcessor {
         disparityProvider = nil
 #endif
         let maskReadback = CinematicBackgroundMaskReadback()
+        let blurFNumber = wantsSoftwareAperture ? apertureFNumber : nil
         let videoComposition = try await AVMutableVideoComposition(
             applyingFiltersTo: asset
         ) { request in
             let source = request.sourceImage.clampedToExtent()
+            // APRALL2801: blur the background of `image` with `mask` (white =
+            // background) when a software aperture is active. No-op otherwise.
+            func applyingSoftwareAperture(_ image: CIImage, backgroundMask: CIImage) -> CIImage {
+                guard let fNumber = blurFNumber,
+                      let blurred = SoftwareApertureRenderer.blurredBackground(
+                        source: image,
+                        backgroundMask: backgroundMask,
+                        fNumber: fNumber
+                      ) else { return image }
+                return blurred
+            }
             if let regionalLUT {
                 let depthMask = disparityProvider?.backgroundMask(
                     at: request.compositionTime,
@@ -3858,7 +3973,12 @@ actor CameraLUTVideoProcessor {
                     )
                 }
                 maskReadback.record(resolvedMask.source)
-                return AVCIImageFilteringResult(resultImage: blended, ciContext: renderContext)
+                let normalizedBackground = CameraMaskCompositor.normalizedMask(
+                    resolvedMask.mask,
+                    to: request.sourceImage.extent
+                )
+                let output = applyingSoftwareAperture(blended, backgroundMask: normalizedBackground)
+                return AVCIImageFilteringResult(resultImage: output, ciContext: renderContext)
             }
             guard let filtered = CameraLUTRenderer.filteredImage(
                 source,
@@ -3874,10 +3994,42 @@ actor CameraLUTVideoProcessor {
                 )
             }
             guard backgroundOnly else {
-                return AVCIImageFilteringResult(
-                    resultImage: filtered.cropped(to: request.sourceImage.extent),
-                    ciContext: renderContext
+                let cropped = filtered.cropped(to: request.sourceImage.extent)
+                guard blurFNumber != nil else {
+                    return AVCIImageFilteringResult(
+                        resultImage: cropped,
+                        ciContext: renderContext
+                    )
+                }
+                // Blur-only (no background LUT): resolve the same background mask
+                // the LUT paths use, then blur the full-frame-graded image.
+                let depthMask = disparityProvider?.backgroundMask(
+                    at: request.compositionTime,
+                    extent: request.sourceImage.extent
                 )
+                guard let resolvedMask = CameraMaskCompositor.selectBackgroundMask(
+                    depthMask: depthMask,
+                    portraitEffectsMatteMask: nil,
+                    visionMask: CinematicBackgroundLUTRenderer.visionBackgroundMask(
+                        for: request.sourceImage,
+                        quality: CameraPersonMaskQualityPolicy.quality(for: .videoFrame),
+                        usesCPUOnly: usesSoftwareRenderer,
+                        maximumDimension: segmentationMaxDimension
+                    )
+                ) else {
+                    maskReadback.record("unavailable")
+                    return AVCIImageFilteringResult(
+                        resultImage: request.sourceImage,
+                        ciContext: renderContext
+                    )
+                }
+                maskReadback.record(resolvedMask.source)
+                let normalizedBackground = CameraMaskCompositor.normalizedMask(
+                    resolvedMask.mask,
+                    to: request.sourceImage.extent
+                )
+                let output = applyingSoftwareAperture(cropped, backgroundMask: normalizedBackground)
+                return AVCIImageFilteringResult(resultImage: output, ciContext: renderContext)
             }
             let depthMask = disparityProvider?.backgroundMask(
                 at: request.compositionTime,
@@ -3905,7 +4057,12 @@ actor CameraLUTVideoProcessor {
                 )
             }
             maskReadback.record(resolvedMask.source)
-            return AVCIImageFilteringResult(resultImage: blended, ciContext: renderContext)
+            let normalizedBackground = CameraMaskCompositor.normalizedMask(
+                resolvedMask.mask,
+                to: request.sourceImage.extent
+            )
+            let output = applyingSoftwareAperture(blended, backgroundMask: normalizedBackground)
+            return AVCIImageFilteringResult(resultImage: output, ciContext: renderContext)
         }
         videoComposition.colorPrimaries = colorProfile.colorPrimaries
         videoComposition.colorTransferFunction = colorProfile.transferFunction
@@ -3929,7 +4086,8 @@ actor CameraLUTVideoProcessor {
             "personLUTIdentifier": regionalLUT?.person?.descriptor.identifier ?? "identity",
             "personLUTIntensity": String(regionalLUT?.personIntensity ?? 0),
             "backgroundLUTIdentifier": regionalLUT?.background?.descriptor.identifier ?? "identity",
-            "backgroundLUTIntensity": String(regionalLUT?.backgroundIntensity ?? 0)
+            "backgroundLUTIntensity": String(regionalLUT?.backgroundIntensity ?? 0),
+            "softwareAperture": blurFNumber.map { String(format: "f/%.1f", $0) } ?? "off"
         ]).quickTimeMetadataItems ?? []
         do {
             try Task.checkCancellation()
@@ -3958,7 +4116,9 @@ actor CameraLUTVideoProcessor {
             intensity: regionalLUT?.maximumIntensity ?? amount,
             backgroundMaskSource: regionalLUT != nil
                 ? "regions:" + maskReadback.summary
-                : backgroundOnly ? maskReadback.summary : "full_frame"
+                : backgroundOnly ? maskReadback.summary
+                : wantsSoftwareAperture ? "software_aperture:" + maskReadback.summary
+                : "full_frame"
         )
     }
 

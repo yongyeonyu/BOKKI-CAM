@@ -209,6 +209,8 @@ actor CameraCaptureService {
     private var enhancedMicrophoneObserver: (@Sendable (String) -> Void)?
     private var horizonLockProcessor: HorizonLockFrameProcessor?
     private var horizonExposureBaselines: [String: (format: AVCaptureDevice.Format, duration: CMTime)] = [:]
+    private var horizonLowLightTask: Task<Void, Never>?
+    private var horizonLowLightRelaxed = false
     private var horizonLockRecorder: HorizonLockMediaSink?
     private var horizonLockAudioDelegate: HorizonLockAudioSampleBufferDelegate?
     private var horizonLockTransformObserver: (@Sendable (HorizonLockTransform) -> Void)?
@@ -509,7 +511,7 @@ actor CameraCaptureService {
                 }
             }
 
-            let lens = CameraLens(
+            var lens = CameraLens(
                 id: device.uniqueID,
                 position: position,
                 kind: lensKind(for: device.deviceType),
@@ -519,10 +521,20 @@ actor CameraCaptureService {
                 supportsFlash: device.hasFlash,
                 supportsTorch: device.hasTorch,
                 supportsDepth: supportsDepth,
-                nativeZoomFactor: max(0.1, nativeZoom),
+                nativeZoomFactor: max(0.1, descriptor.isVirtualDevice
+                    ? nativeZoom
+                    // ZMPHYS2801: a physical lens's optical factor is its display
+                    // zoom multiplier (0.5 / 1 / 4 / 5… per model). The FOV ratio
+                    // of the active formats drifts (4x read as ~3.6x → "digital").
+                    : Double(device.minAvailableVideoZoomFactor) * displayZoomMultiplier),
                 isVirtualDevice: descriptor.isVirtualDevice,
                 minimumFocusDistanceMillimeters: device.minimumFocusDistance
             )
+            if #available(iOS 27, *) {
+                lens.supportsVariableAperture = device.formats.contains {
+                    $0.maxLensAperture > $0.minLensAperture + 0.01
+                }
+            }
             result.lenses.append(lens)
             result.supportsFlash = result.supportsFlash || device.hasFlash
             result.supportsTorch = result.supportsTorch || device.hasTorch
@@ -628,6 +640,9 @@ actor CameraCaptureService {
             for: result,
             device: currentVideoInput?.device,
             input: currentVideoInput
+        )
+        result.hardwareApertureStatus = hardwareApertureCapabilityStatus(
+            device: currentVideoInput?.device
         )
         capability = result
         devicePhotoDimensionsByID = formatSnapshotsByID.mapValues {
@@ -966,6 +981,9 @@ actor CameraCaptureService {
             device: currentVideoInput?.device,
             input: currentVideoInput
         )
+        result.hardwareApertureStatus = hardwareApertureCapabilityStatus(
+            device: currentVideoInput?.device
+        )
         result.supportsLivePhoto = hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported
         capability = result
         return result
@@ -1014,6 +1032,66 @@ actor CameraCaptureService {
             result.minimumFrameRate = range.minFrameRate
             result.maximumFrameRate = range.maxFrameRate
         }
+        return result
+    }
+
+    /// APRALL2801: whether `device`'s active format exposes a usable physical
+    /// variable aperture and, if so, its range/applied readback. Capable means
+    /// the format reports a real aperture range (max > min + 0.01) AND accepts
+    /// aperture-priority custom exposure. Gated on iOS 27 where the API exists;
+    /// on earlier systems / fixed-aperture hardware the caller falls back to the
+    /// software depth-of-field blur.
+    func hardwareApertureCapabilityStatus() -> HardwareApertureCapabilityStatus {
+        let status = hardwareApertureCapabilityStatus(device: currentVideoInput?.device)
+        capability.hardwareApertureStatus = status
+        return status
+    }
+
+    /// APRALL2801: apply an aperture change live (slider move) without a full
+    /// session reconfiguration. Updates the retained settings so a subsequent
+    /// `configureDevice` keeps the same value, drives the device, and returns
+    /// the refreshed hardware readback. On fixed-aperture hardware the device
+    /// call is a no-op inside `configureDevice`'s capability guard.
+    @discardableResult
+    func setHardwareAperture(_ settings: ShotGuideCaptureSettings) throws -> HardwareApertureCapabilityStatus {
+        guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
+        currentSettings.simulatedAperture = settings.simulatedAperture
+        currentSettings.softwareApertureEnabled = settings.softwareApertureEnabled
+        try configureDevice(device, for: currentSettings)
+        return hardwareApertureCapabilityStatus()
+    }
+
+    private func hardwareApertureCapabilityStatus(
+        device: AVCaptureDevice?
+    ) -> HardwareApertureCapabilityStatus {
+        guard #available(iOS 27, *), let device else {
+            return .unavailable
+        }
+        let format = device.activeFormat
+        let minAperture = format.minLensAperture
+        let maxAperture = format.maxLensAperture
+        guard maxAperture > minAperture + 0.01,
+              format.supportsExposureModeCustom(
+                lensAperture: AVCaptureDevice.autoLensAperture,
+                duration: AVCaptureDevice.autoExposureDuration,
+                iso: AVCaptureDevice.autoISO
+              ) else {
+            return .unavailable
+        }
+        let stops = format.__recommendedLensApertureStops.map { $0.floatValue }.sorted()
+        var result = HardwareApertureCapabilityStatus(
+            isSupported: true,
+            isActive: currentSettings.mode != .cinematic
+                && currentSettings.softwareApertureEnabled
+                && !device.automaticallyAdjustsLensAperture,
+            minimumAperture: minAperture,
+            maximumAperture: maxAperture,
+            defaultAperture: format.defaultLensAperture,
+            requestedAperture: currentSettings.simulatedAperture,
+            appliedAperture: device.lensAperture,
+            recommendedStops: stops
+        )
+        result.requestedAperture = result.snapped(currentSettings.simulatedAperture)
         return result
     }
 
@@ -3826,6 +3904,7 @@ actor CameraCaptureService {
             device: device,
             input: input
         )
+        refreshed.hardwareApertureStatus = hardwareApertureCapabilityStatus(device: device)
         capability = refreshed
         CameraDiagnostics.shared.record("cinematic_aperture_applied", fields: [
             "requested": String(aperture),
@@ -4788,8 +4867,12 @@ actor CameraCaptureService {
             mode: settings.mode
         )
 
+        // NGHTHZ2801: enable automatic low-light (night) boost for every mode, not just
+        // timeLapse. The system engages it only in genuinely dark scenes, so this is safe
+        // in bright light. Horizon lock keeps the same device, so night mode now stays
+        // active with horizon lock on for Video/Photo.
         if device.isLowLightBoostSupported {
-            device.automaticallyEnablesLowLightBoostWhenAvailable = settings.mode == .timeLapse
+            device.automaticallyEnablesLowLightBoostWhenAvailable = true
         }
 
         if let focusPoint = settings.focusPoint, device.isFocusPointOfInterestSupported {
@@ -4809,6 +4892,11 @@ actor CameraCaptureService {
         // each format's baseline and restore it when this policy no longer applies.
         let sharpnessPriority = settings.singleCameraMode == .video && settings.horizonLockMode.isEnabled
             && settings.exposureControlMode == .automatic && !settings.focusExposureLocked
+        if !sharpnessPriority {
+            horizonLowLightTask?.cancel()
+            horizonLowLightTask = nil
+            horizonLowLightRelaxed = false
+        }
         if let baseline = horizonExposureBaselines[device.uniqueID], baseline.format === device.activeFormat {
             if !sharpnessPriority {
                 device.activeMaxExposureDuration = baseline.duration
@@ -4829,6 +4917,16 @@ actor CameraCaptureService {
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1))
                 await self?.recordHorizonExposureReadback(deviceID: device.uniqueID, limit: duration)
+            }
+            // NGHTHZ2801: in dark scenes the 1/240 cap starves exposure; relax it to the
+            // frame duration while ISO is saturated and restore it once light returns.
+            horizonLowLightRelaxed = false
+            horizonLowLightTask?.cancel()
+            horizonLowLightTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    await self?.adaptHorizonLowLightExposure(deviceID: device.uniqueID, sharpLimit: duration)
+                }
             }
             CameraDiagnostics.shared.record("horizon_sharpness_exposure_limit", fields: [
                 "requested_seconds": String(requested), "applied_limit_seconds": String(duration),
@@ -4883,12 +4981,27 @@ actor CameraCaptureService {
                 )
                 let duration = CMTime(seconds: durationSeconds, preferredTimescale: 1_000_000_000)
                 let iso = min(max(settings.manualISO, format.minISO), format.maxISO)
-                device.setExposureModeCustom(duration: duration, iso: iso) { syncTime in
-                    CameraDiagnostics.shared.record("manual_exposure_applied", fields: [
-                        "iso": String(iso),
-                        "duration_seconds": String(durationSeconds),
-                        "sync_seconds": String(CMTimeGetSeconds(syncTime))
-                    ])
+                // APRFIN2801: aperture OFF means Auto. The plain duration/ISO call
+                // locks the lens aperture at its current value, so pass Auto.
+                if #available(iOS 27, *), !settings.softwareApertureEnabled,
+                   format.maxLensAperture > format.minLensAperture + 0.01,
+                   format.supportsExposureModeCustom(lensAperture: AVCaptureDevice.autoLensAperture, duration: duration, iso: iso) {
+                    device.setExposureModeCustom(lensAperture: AVCaptureDevice.autoLensAperture, duration: duration, iso: iso) { syncTime in
+                        CameraDiagnostics.shared.record("manual_exposure_applied", fields: [
+                            "iso": String(iso),
+                            "duration_seconds": String(durationSeconds),
+                            "aperture": "auto",
+                            "sync_seconds": String(CMTimeGetSeconds(syncTime))
+                        ])
+                    }
+                } else {
+                    device.setExposureModeCustom(duration: duration, iso: iso) { syncTime in
+                        CameraDiagnostics.shared.record("manual_exposure_applied", fields: [
+                            "iso": String(iso),
+                            "duration_seconds": String(durationSeconds),
+                            "sync_seconds": String(CMTimeGetSeconds(syncTime))
+                        ])
+                    }
                 }
             } else if settings.focusExposureLocked,
                       device.isExposureModeSupported(.locked) {
@@ -4951,6 +5064,66 @@ actor CameraCaptureService {
                     CameraDiagnostics.shared.record("manual_white_balance_unsupported_fallback", fields: [
                         "fallback": "auto"
                     ])
+                }
+            }
+
+            // APRALL2801: physical variable-aperture control (iPhone 18 Pro Max
+            // class). When the active format exposes a real lens aperture and the
+            // user has enabled the aperture effect, drive the lens directly via
+            // aperture-priority custom exposure — f is locked, duration/ISO are
+            // taken from the manual-exposure settings when set, else left on Auto
+            // so the system keeps image brightness balanced. When the effect is
+            // off (or the hardware is fixed-aperture) the exposure branches above
+            // already restored continuous/locked/manual exposure, which unlocks
+            // the aperture (automaticallyAdjustsLensAperture) — nothing to undo.
+            if #available(iOS 27, *),
+               settings.softwareApertureEnabled,
+               settings.mode != .spatialVideo, settings.mode != .pano, settings.mode != .cinematic,
+               device.isExposureModeSupported(.custom) {
+                let format = device.activeFormat
+                let minAperture = format.minLensAperture
+                let maxAperture = format.maxLensAperture
+                if maxAperture > minAperture + 0.01 {
+                    // APRFIN2801: continuous f-number across the full lens range.
+                    let target = min(max(settings.simulatedAperture, minAperture), maxAperture)
+                    let duration: CMTime
+                    let iso: Float
+                    if settings.exposureControlMode == .manual {
+                        let frameMaximum = settings.mode.requiresVideoRecording && settings.frameRate > 0
+                            ? 1.0 / settings.frameRate
+                            : CMTimeGetSeconds(format.maxExposureDuration)
+                        let durationSeconds = min(
+                            max(
+                                settings.manualExposureDurationSeconds,
+                                CMTimeGetSeconds(format.minExposureDuration)
+                            ),
+                            min(CMTimeGetSeconds(format.maxExposureDuration), frameMaximum)
+                        )
+                        duration = CMTime(seconds: durationSeconds, preferredTimescale: 1_000_000_000)
+                        iso = min(max(settings.manualISO, format.minISO), format.maxISO)
+                    } else {
+                        duration = AVCaptureDevice.autoExposureDuration
+                        iso = AVCaptureDevice.autoISO
+                    }
+                    if format.supportsExposureModeCustom(lensAperture: target, duration: duration, iso: iso) {
+                        device.setExposureModeCustom(lensAperture: target, duration: duration, iso: iso) { syncTime in
+                            CameraDiagnostics.shared.record("hardware_aperture_applied", fields: [
+                                "mode": settings.mode.rawValue,
+                                "requested": String(settings.simulatedAperture),
+                                "target": String(target),
+                                "applied": String(device.lensAperture),
+                                "range": "\(minAperture)-\(maxAperture)",
+                                "exposure": settings.exposureControlMode.rawValue,
+                                "sync_seconds": String(CMTimeGetSeconds(syncTime))
+                            ])
+                        }
+                    } else {
+                        CameraDiagnostics.shared.record("hardware_aperture_unsupported_combo", fields: [
+                            "mode": settings.mode.rawValue,
+                            "target": String(target),
+                            "exposure": settings.exposureControlMode.rawValue
+                        ])
+                    }
                 }
             }
         }
@@ -5152,6 +5325,36 @@ actor CameraCaptureService {
             guard device.isAdjustingFocus || device.isAdjustingExposure else { return }
             try await Task.sleep(nanoseconds: 25_000_000)
         }
+    }
+
+    private func adaptHorizonLowLightExposure(deviceID: String, sharpLimit: Double) {
+        guard let device = currentVideoInput?.device, device.uniqueID == deviceID,
+              currentSettings.singleCameraMode == .video, currentSettings.horizonLockMode.isEnabled,
+              currentSettings.exposureControlMode == .automatic, !currentSettings.focusExposureLocked else { return }
+        let format = device.activeFormat
+        let frameDuration = CMTimeGetSeconds(device.activeVideoMinFrameDuration)
+        let relaxedLimit = min(frameDuration.isFinite && frameDuration > 0 ? frameDuration : 1.0 / 30,
+                               CMTimeGetSeconds(format.maxExposureDuration))
+        guard relaxedLimit > sharpLimit else { return }
+        // ISO the scene would need at the sharp limit; hysteresis avoids flapping
+        // because relaxing lengthens exposure and drops the live ISO.
+        let sharpEquivalentISO = device.iso * Float(CMTimeGetSeconds(device.exposureDuration) / sharpLimit)
+        let relax: Bool
+        if horizonLowLightRelaxed {
+            relax = sharpEquivalentISO >= format.maxISO * 0.6
+        } else {
+            relax = device.iso >= format.maxISO * 0.95
+        }
+        guard relax != horizonLowLightRelaxed, (try? device.lockForConfiguration()) != nil else { return }
+        let limit = relax ? relaxedLimit : sharpLimit
+        device.activeMaxExposureDuration = CMTime(seconds: limit, preferredTimescale: 1_000_000_000)
+        device.unlockForConfiguration()
+        horizonLowLightRelaxed = relax
+        CameraDiagnostics.shared.record("horizon_low_light_exposure_limit", fields: [
+            "relaxed": String(relax), "applied_limit_seconds": String(limit),
+            "iso": String(device.iso), "max_iso": String(format.maxISO),
+            "sharp_equivalent_iso": String(sharpEquivalentISO), "device": device.uniqueID
+        ])
     }
 
     private func recordHorizonExposureReadback(deviceID: String, limit: Double) {
