@@ -1966,3 +1966,8 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - 사용자ㄱㄱ로1.0.1(1)확정. ASC preReleaseVersions는기존1.0.0만존재확인. 앱/확장/watch MARKETING_VERSION=1.0.1,CURRENT_PROJECT_VERSION=1 통일.
 - xcodebuild archive -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Release -destination generic/platform=iOS -derivedDataPath build/dd-device -archivePath build/validation/APPREV2801/ShotGuide.xcarchive -skipPackagePluginValidation -skipMacroValidation 및 기존 disable-sandbox Swift flag → ARCHIVE SUCCEEDED. codesign --verify --deep --strict exit0; archive-manifest.json 1.0.1(1)/iOS26확인.
 - export/upload 명령은 TFREL28002와 동일하며 경로만APPREV2801 사용. 코드변경없음,기존43PASS 재사용. 개인정보readback은 ignored validation폴더에만보관.
+
+## IPONLY2801 — iPhone 전용 1.0.1(1)
+- 사용자추가지시로iOS앱/확장 TARGETED_DEVICE_FAMILY=1,MacCatalyst/MacDesigned/XRDesigned지원NO. 스토어설명양언어iPhone전용·iOS26정합. Watch는기존iPhone동반앱유지.
+- 기존APPREV2801 universal export는사용자지시직후SIGINT종료130,제출연결하지않음. iPhone전용archive: ARCHIVE SUCCEEDED/서명exit0,archive-manifest.json UIDeviceFamily=[1]/1.0.1(1)/iOS26확인.
+- 명령: TFREL28002 commands.txt와같은archive/export인수,산출물경로만build/validation/IPONLY2801/사용. export-upload.log에업로드결과추적. 전체실기기미검증은그대로유지.
