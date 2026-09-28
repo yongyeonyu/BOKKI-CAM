@@ -1904,3 +1904,8 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - UI 그룹 빌드 목록: 1.0.0(90942) 테스트 중·90일 후 만료. 테스터 화면:1명, 설치 이력90940. 신규90942 설치 완료를 뜻하지 않음.
 - 증거: build/validation/TFREL28001/{archive.log,export-upload.log,asc-attach-readback.json,group-builds-ui.txt,group-builds.png,testers-ui.txt,testers.png}.
 - 비차단 경고: 외부 MapLibre/OpenCV dSYM 누락. 미완료 물리 방향·수평 촬영·성능 게이트는 temp.md 유지. 18 기기 미조작, App Store 심사 미제출.
+
+## IOSMIN2801 — 최소 OS 정책 확정
+- 2026-09-28 배포 채팅에서 사용자 확정 전달: iOS26 이상 유지. 11 Pro 개발·테스트 지원과 일치하므로 정책 보류 해제.
+- TFREL28001 archive Info.plist 및 ASC readback의90942 minOsVersion=26.0, VALID·ShotGuide Internal 연결 증거 재사용. 소스/빌드 변경과 중복 업로드 불필요.
+- 증거: build/validation/TFREL28001/asc-attach-readback.json, group-builds-ui.txt, testers-ui.txt. 18 Pro Max 접근금지와 미완료 실기기·성능 게이트 유지. App Store 심사·유료 설정 미수행.
