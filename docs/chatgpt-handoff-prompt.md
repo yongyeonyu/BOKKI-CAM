@@ -26,7 +26,7 @@ AGENTS.md → docs/README.md → docs/development-status.md → docs/engineering
 - 미해결: 파노라마 — 엔진이 모든 프레임을 거부(진단 이벤트 `panorama_engine_rejections` 추가됨, 원인 미수정). 공간 비디오 소스 코드 약 51곳은 남아 있음(모드 목록에서만 제거).
 
 ## 다음 개발 후보 (대표님 지시 후 착수)
-- 2026-09-29 읽기 전용 리뷰 결과: docs/review-2026-09-29/capture-services.md(모드 전환 지연·정확성·모듈화), docs/review-2026-09-29/background-queue.md(처리 큐 구조·버그·SDK로 확인한 백그라운드 설계). 핵심: 멀티↔단일 전환은 항상 콜드 재구성(CameraCaptureController `canWarmReconfigureCapture`), MultiCam start가 세션을 두 번 재시작, 수평고정 준비 대기 폴링(최대 2s), 처리 큐는 유휴 시에만 백그라운드 실행(BGProcessingTask)이고 큐 화면이 1초마다 디스크 전체를 다시 읽음. 백그라운드 GPU 처리는 continued-processing GPU 권한이 필요.
+- 2026-09-29 읽기 전용 리뷰 결과: docs/review-2026-09-29/capture-services.md(모드 전환 지연·정확성·모듈화), docs/review-2026-09-29/background-queue.md(처리 큐 구조·버그·SDK로 확인한 백그라운드 설계), docs/review-2026-09-29/ui-performance-architecture.md(화면 재계산·로그 IO·패키지 정리 순서). 핵심: 멀티↔단일 전환은 항상 콜드 재구성(CameraCaptureController `canWarmReconfigureCapture`), MultiCam start가 세션을 두 번 재시작, 수평고정 준비 대기 폴링(최대 2s), 처리 큐는 유휴 시에만 백그라운드 실행(BGProcessingTask)이고 큐 화면이 1초마다 디스크 전체를 다시 읽음. 백그라운드 GPU 처리는 continued-processing GPU 권한이 필요. 화면: 컨트롤러 하나가 @Published 104개를 가져 어떤 값이 바뀌어도 카메라 화면 전체가 다시 계산되고, 수평계 모션이 30Hz로 메인에서 갱신됨. 진단 로그는 이벤트마다 파일을 열고 닫는 동기 IO(일부는 프레임 스레드). Packages/와 ShotGuideCameraKit/의 같은 이름 모듈은 중복이 아니라 재노출 래퍼.
 - 모드 전환 속도(iPhone 11 Pro 중앙값: 단일↔단일 0.51s, 단일→멀티 0.87s, 멀티→단일 0.91s, 멀티→멀티 0.96s). 멀티→단일에서 곧 없어질 MultiCam 세션에 프리뷰 연결을 다시 붙이는 약 250ms(ShotGuide/CameraPreview.swift, `multicam_preview_connection_added`)와 멀티→멀티의 세션 전체 재구성이 주요 후보.
 - 백그라운드 처리 큐: 앱이 백그라운드여도 계속 처리(iOS 26 BGContinuedProcessingTask 검토, SDK 헤더로 계약 확인), 촬영 중 양보.
 - 대표님 결정 대기: 손떨림 "적용 · Off" 표시(비활성 사유 표시 vs 동시 허용), 수평 반응 속도 Slow/Medium/Fast(롤 스무딩 연결 vs 제거), 설정의 노출 메뉴(상단 EV로 이동 / 수동 노출 제거 / 유지).
