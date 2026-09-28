@@ -1953,3 +1953,16 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - ASC build 3b48bbd3-fe93-4231-b7be-bcceafa8922a VALID. Internal attach204, 그룹116개 중90943 포함, 테스터1명 INSTALLED API확인(90943 설치 완료 의미 아님). beta notes에Creator변경·43PASS·전면UI/물리회전/성능/18회귀 미완료 공개 및readback.
 - 웹 새로고침 시 authResult=FAILED 로그인화면으로 이동하여 최신그룹목록/테스터화면 readback 미완료. API 성공과 웹 미확인을 구분하며 TFREL28002는temp.md에유지. build/validation/TFREL28002/{commands.txt,archive.log,archive-manifest.json,export-upload.log,asc-attach-readback.json,beta-notes-readback.json,web-login-blocked.png,web-login-blocked.txt}.
 - 기기 테스트 홀딩 유지. 소스 변경을 추가하지 않았으며 일반43건 결과를 전체기능통과로 확대하지 않음.
+
+## APPREV2801 — App Store 심사 준비·필수정보 확인
+- 사용자 직접 심사 제출 승인으로 ASC API 조회. 앱6804921457/버전1b13ffbd-7e29-4a09-a338-6057e63c680b,1.0.1 PREPARE_FOR_SUBMISSION, reviewSubmissions 없음. 최신90943은1.0.0이므로 사용자 버전선택 대기.
+- 누락: 연결빌드 null, 심사연락처 null(베타연락처도빈값), ko/en-US screenshotSets 각0, 연령등급문항null, contentRightsDeclaration null. 개인정보처리방침 URL은양언어존재; App Privacy 답변/유료계약 상태는아직미확인.
+- 기존확정iOS26정책과90943 archive에맞춰양언어설명의iOS27·iPhone전용문구를iOS26으로정정,APIreadback보존. 가격·출시정책·계약·은행·세금변경없음.
+- 사용자에게심사담당자이름/성·전화·이메일및1.0.0초안정합/1.0.1새빌드선택질문. 실제심사제출아님. 자료 build/validation/APPREV2801/{localizations,build,review,app,age,info-locales,screens-ko,screens-en,description-ko-readback,description-en-US-readback}.json.
+
+- APPREV2801 연락처: 사용자 제공 담당자 이름·성/전화/이메일을 ASC appStoreReviewDetails에 저장하고 readback 완료(개인정보는Git기록에재기재하지않음). 증거 review-contact-readback.json. 사용자1.0.0(0)요청은Apple CFBundleVersion 규칙상첫정수>0이므로미적용,대안선택필요.
+
+### APPREV2801 — 1.0.1(1) 빌드
+- 사용자ㄱㄱ로1.0.1(1)확정. ASC preReleaseVersions는기존1.0.0만존재확인. 앱/확장/watch MARKETING_VERSION=1.0.1,CURRENT_PROJECT_VERSION=1 통일.
+- xcodebuild archive -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Release -destination generic/platform=iOS -derivedDataPath build/dd-device -archivePath build/validation/APPREV2801/ShotGuide.xcarchive -skipPackagePluginValidation -skipMacroValidation 및 기존 disable-sandbox Swift flag → ARCHIVE SUCCEEDED. codesign --verify --deep --strict exit0; archive-manifest.json 1.0.1(1)/iOS26확인.
+- export/upload 명령은 TFREL28002와 동일하며 경로만APPREV2801 사용. 코드변경없음,기존43PASS 재사용. 개인정보readback은 ignored validation폴더에만보관.
