@@ -1909,3 +1909,9 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - 2026-09-28 배포 채팅에서 사용자 확정 전달: iOS26 이상 유지. 11 Pro 개발·테스트 지원과 일치하므로 정책 보류 해제.
 - TFREL28001 archive Info.plist 및 ASC readback의90942 minOsVersion=26.0, VALID·ShotGuide Internal 연결 증거 재사용. 소스/빌드 변경과 중복 업로드 불필요.
 - 증거: build/validation/TFREL28001/asc-attach-readback.json, group-builds-ui.txt, testers-ui.txt. 18 Pro Max 접근금지와 미완료 실기기·성능 게이트 유지. App Store 심사·유료 설정 미수행.
+
+## MIRACK2801 — FRMIR28001 셀카 좌우 기대 동작 승인
+- 배포 채팅을 통한 사용자 판단 전달: 셀카 미러링 시 좌우가 반대로 보이는 것은 정상 기대 동작이므로 좌우 움직임 확인은 검증 불필요·출시 blocker 아님.
+- FRMIR28001 및 연결된 CINFRT2801의 추가 좌우 움직임 게이트에서 제외. 새 실기기 측정 PASS로 기록하지 않으며 기존 실패·측정 증거는 보존.
+- 물리 기기 회전, Photo HZ roll=nil로 미확인인 실제 수평 보정, 멀티캠 합성 저장 resourceConstrained 실패는 미해결 유지. 18 Pro Max 접근 없음.
+- 문서만 수정: `rg -n '좌우|FRMIR28001' temp.md`, `git diff --check`로 기록 범위 확인. 앱 코드·빌드 변경 및 TestFlight 재업로드 없음.
