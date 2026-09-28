@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CameraContracts
+import CameraMediaProcessing
 import CoreGraphics
 import Foundation
 import LUTKit
@@ -57,6 +58,7 @@ struct DeferredCaptureJob: Codable, Sendable {
     /// corrected input set. The original capture remains available for retry.
     let correctionFailureReason: String?
     let metadataSnapshot: CaptureMetadataSnapshot?
+    var airPodsAudioPlan: AirPodsMovieAudioPlan?
     let audioPlan: DualCaptureAudioRenderPlan?
     let lutCube: CubeLUT?
     let lutIntensity: Double
@@ -94,6 +96,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         correctedPiPCommonStartOffsetSeconds: Double? = nil,
         correctionFailureReason: String? = nil,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        airPodsAudioPlan: AirPodsMovieAudioPlan? = nil,
         audioPlan: DualCaptureAudioRenderPlan? = nil,
         lutCube: CubeLUT? = nil,
         lutIntensity: Double = 1,
@@ -124,6 +127,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         self.correctedPiPCommonStartOffsetSeconds = correctedPiPCommonStartOffsetSeconds
         self.correctionFailureReason = correctionFailureReason
         self.metadataSnapshot = metadataSnapshot
+        self.airPodsAudioPlan = airPodsAudioPlan
         self.audioPlan = audioPlan
         self.lutCube = lutCube
         self.lutIntensity = min(max(lutIntensity.isFinite ? lutIntensity : 0, 0), 1)
@@ -177,7 +181,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         case id, directory, originalVideoURLs, correctedVideoURLs
         case correctedVideoOffsetsFromCommonStart, correctedPiPCommonStartOffsetSeconds
         case correctionFailureReason
-        case metadataSnapshot, audioPlan, lutCube
+        case metadataSnapshot, audioPlan, airPodsAudioPlan, lutCube
         case lutIntensity, storagePolicy, regionalLUT, pipConfiguration, hud, denoise
         case dualAspectPlan, lutBackgroundOnly, lutScope, independentDualAspectConfiguration
         case independentDualAspectSourcesAreNative
@@ -203,6 +207,7 @@ struct DeferredCaptureJob: Codable, Sendable {
             CaptureMetadataSnapshot.self,
             forKey: .metadataSnapshot
         )
+        airPodsAudioPlan = try values.decodeIfPresent(AirPodsMovieAudioPlan.self, forKey: .airPodsAudioPlan)
         audioPlan = try values.decodeIfPresent(
             DualCaptureAudioRenderPlan.self,
             forKey: .audioPlan
@@ -273,6 +278,7 @@ struct DeferredCaptureJob: Codable, Sendable {
 
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(airPodsAudioPlan, forKey: .airPodsAudioPlan)
         try values.encode(id, forKey: .id)
         try values.encode(directory, forKey: .directory)
         try values.encode(originalVideoURLs, forKey: .originalVideoURLs)
@@ -458,7 +464,8 @@ actor DeferredCaptureProcessing {
         mapPreparationTasks.values.forEach { $0.cancel() }
     }
 
-    func enqueue(_ job: DeferredCaptureJob) throws {
+    func enqueue(_ initialJob: DeferredCaptureJob) throws {
+        var job = initialJob
         guard !job.originalVideoURLs.isEmpty else {
             throw ProcessingError.invalidJob("originalVideoURLs is empty")
         }
@@ -466,6 +473,9 @@ actor DeferredCaptureProcessing {
             at: job.directory,
             withIntermediateDirectories: true
         )
+        if let plan = job.airPodsAudioPlan {
+            job.airPodsAudioPlan = try plan.staged(in: job.directory)
+        }
         for url in job.originalVideoURLs {
             guard fileManager.fileExists(atPath: url.path) else {
                 throw ProcessingError.missingInput(url)
@@ -791,7 +801,7 @@ actor DeferredCaptureProcessing {
         )
         job = gradedResult.job
 
-        let priorityTargets: [VideoTarget]
+        var priorityTargets: [VideoTarget]
         if job.independentDualAspectSourcesAreNative,
            job.independentDualAspectConfiguration != nil {
             let result = try await processBaseVideos(
@@ -806,6 +816,9 @@ actor DeferredCaptureProcessing {
 
         // Save distinct corrected outputs after the originals. If no stage
         // changed a sensor file, the existing Photos identifier is reused.
+        let microphoneOutputs = try await attachAirPodsAudio(priorityTargets, job: job)
+        job = microphoneOutputs.job
+        priorityTargets = microphoneOutputs.targets
         activeQueueStage = "Saving Processed Video"
         job = try await saveFinalTargets(priorityTargets, job: job)
 
@@ -933,6 +946,9 @@ actor DeferredCaptureProcessing {
             finalTargets = hudResult.targets
         }
 
+        let microphoneOutputs = try await attachAirPodsAudio(finalTargets, job: job)
+        job = microphoneOutputs.job
+        finalTargets = microphoneOutputs.targets
         job = try await saveFinalTargets(finalTargets, job: job)
         job.priorityCompleted = true
         job.idleCompleted = true
@@ -1308,6 +1324,53 @@ actor DeferredCaptureProcessing {
         job.photoIdentifiers.merge(updates) { _, new in new }
         try writeJournal(job)
         return job
+    }
+
+    private func attachAirPodsAudio(_ targets: [VideoTarget], job initial: DeferredCaptureJob)
+        async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
+        guard let plan = initial.airPodsAudioPlan else { return (initial, targets) }
+        if let failure = plan.take.failure {
+            throw ProcessingError.permanent("Independent microphone recording failed: " + failure)
+        }
+        var job = initial
+        var outputs: [VideoTarget] = []
+        for target in targets {
+            try Task.checkCancellation()
+            let key = target.key + ".airpods"
+            let destination = stageURL(job: job, key: key, fileExtension: "mov")
+            if target.url == destination {
+                outputs.append(target)
+                continue
+            }
+            if let reusable = try await reusableVideoOutput(job: job, key: key, expectedURL: destination) {
+                job = reusable.job
+                outputs.append(VideoTarget(key: target.key, url: destination))
+                continue
+            }
+            var offset = 0.0
+            if target.key.contains("pip") {
+                offset = job.correctedPiPCommonStartOffsetSeconds ?? 0
+            } else if let offsets = job.correctedVideoOffsetsFromCommonStart {
+                let index = target.key.hasPrefix("video.1") ? 1 : 0
+                if offsets.indices.contains(index) { offset = offsets[index] }
+            }
+            var multiplier = 1.0
+            if job.slowMotion, !job.timeLapse, let original = job.originalVideoURLs.first {
+                let sourceAsset = AVURLAsset(url: original)
+                if let video = try await sourceAsset.loadTracks(withMediaType: .video).first {
+                    let fps = Double(try await video.load(.nominalFrameRate))
+                    multiplier = max((fps > 0 ? fps : 120) / 30, 2)
+                }
+            }
+            let scratch = try makeScratchDirectory(job: job, label: key)
+            defer { try? fileManager.removeItem(at: scratch) }
+            let rendered = try await AirPodsMovieAudio.render(source: target.url,
+                destination: scratch.appendingPathComponent("microphones.mov"), plan: plan, outputStartOffset: offset, durationMultiplier: multiplier)
+            let saved = try checkpointGeneratedStage(rendered, key: key, expectedURL: destination, job: job)
+            job = saved.job
+            outputs.append(VideoTarget(key: target.key, url: destination))
+        }
+        return (job, outputs)
     }
 
     private func saveFinalTargets(

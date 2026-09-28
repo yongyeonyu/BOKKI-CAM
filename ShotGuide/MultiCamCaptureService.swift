@@ -1663,6 +1663,7 @@ actor MultiCamCaptureService {
     ) {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
         guard !isRecording, recorder == nil else { throw CaptureError.alreadyRecording }
+        lastAirPodsVideoOrigin = nil
         guard let appliedVideoConfiguration else { throw CaptureError.notConfigured }
         // The data-output connections can already rotate the delivered sample
         // buffers. Match the preview's target-minus-applied contract for the
@@ -1996,6 +1997,20 @@ actor MultiCamCaptureService {
         return (frontURL, backURL, exportedAudioURL, frontHorizonURL, backHorizonURL)
     }
 
+    func setExternalAudioSessionManaged(_ managed: Bool) {
+        session.usesApplicationAudioSession = true
+        session.automaticallyConfiguresApplicationAudioSession = !managed
+    }
+
+    private var lastAirPodsVideoOrigin: Double?
+    func recordingAudioHostOrigin() -> Double? { lastAirPodsVideoOrigin }
+
+    func recordingAudioHostOrigin(sourceSeconds: Double) -> Double? {
+        guard sourceSeconds.isFinite, let clock = session.synchronizationClock else { return nil }
+        let time = CMSyncConvertTime(CMTime(seconds: sourceSeconds, preferredTimescale: 1_000_000), from: clock, to: CMClockGetHostTimeClock())
+        return time.isNumeric && time.seconds.isFinite ? time.seconds : nil
+    }
+
     func stopRecording(validateReadback: Bool = false) async throws -> DualCaptureTake {
         guard isRecording, let recorder else { throw CaptureError.notRecording }
         isRecording = false
@@ -2019,6 +2034,7 @@ actor MultiCamCaptureService {
         let manifest: DualCaptureSyncManifest
         do {
             manifest = try await recorder.finish().syncManifest
+            lastAirPodsVideoOrigin = recordingAudioHostOrigin(sourceSeconds: manifest.commonStartSeconds)
         } catch {
             horizonRecorders.values.forEach { $0.cancel() }
             horizonRecorders.removeAll()
@@ -3750,6 +3766,14 @@ actor DualAspectLensCaptureService {
         } catch {
             throw Self.mapRuntimeError(error)
         }
+    }
+
+    func setExternalAudioSessionManaged(_ managed: Bool) async {
+        await runtime.setExternalAudioSessionManaged(managed)
+    }
+
+    func recordingAudioHostOrigin() async -> Double? {
+        await runtime.recordingAudioHostOrigin()
     }
 
     func stopRecording(deferPostProcessing: Bool = false) async throws -> DualCaptureTake {

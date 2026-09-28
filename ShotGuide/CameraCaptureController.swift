@@ -1085,6 +1085,10 @@ final class CameraCaptureController: ObservableObject {
     private var recordingStartTask: Task<Void, Never>?
     private var recordingFinalizeTask: Task<Void, Never>?
     private var recordingWantsPhotoLibrarySave = false
+    @Published private(set) var airPodsRecordingStatus: String?
+    private var completedAirPodsAudioPlan: AirPodsMovieAudioPlan?
+    private var airPodsOwningGraph: ActiveCaptureGraph = .none
+    private var recordingEffectiveEnhancedMicrophone = false
     private var interruptionRecoveryPending = false
     private var recordingRuntimeRecoveryError: NSError?
     private var photoDuringRecordingInFlight = false
@@ -4211,7 +4215,30 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func captureFromCameraEvent() {
+        guard !ActionCaptureRequest.shared.suppressesCameraEvent else { return }
         capture(source: "camera_capture_event")
+    }
+
+    func captureFromActionIntent(_ request: UUID) async {
+        let requests = ActionCaptureRequest.shared
+        defer { requests.finish(request) }
+        while requests.isPending(request), !Task.isCancelled {
+            // Start-only semantics: a second shortcut never toggles an active take off.
+            if isRecording || isPanoramaCapturing || recordingStartTask != nil { return }
+            if isLifecycleActive, UIApplication.shared.applicationState == .active,
+               accessState == .ready, hasActiveCaptureSession,
+               activeCaptureGraph != .none, startupTask == nil,
+               !isModeTransitioning, !isBusy {
+                capture(source: "action_button_shortcut")
+                return
+            }
+            if accessState == .unavailable { return }
+            do { try await Task.sleep(for: .milliseconds(50)) }
+            catch { return }
+        }
+        if !Task.isCancelled, requests.id == request {
+            CameraDiagnostics.shared.record("action_capture_request_expired")
+        }
     }
 
     func captureFromRemote() {
@@ -5576,10 +5603,12 @@ final class CameraCaptureController: ObservableObject {
                     try await captureService.resumeRecording()
                     isRecordingPaused = false
                     startRecordingTimer()
+                    if AirPodsTrackRecorder.shared.isActive { try AirPodsTrackRecorder.shared.resume() }
                 } else {
                     try await captureService.pauseRecording()
                     isRecordingPaused = true
                     stopRecordingTimer()
+                    if AirPodsTrackRecorder.shared.isActive { try AirPodsTrackRecorder.shared.pause() }
                 }
             } catch {
                 publishError(error)
@@ -7837,6 +7866,87 @@ final class CameraCaptureController: ObservableObject {
         return fields
     }
 
+    private func setAirPodsSessionOwnership(_ managed: Bool) async {
+        if managed { airPodsOwningGraph = activeCaptureGraph }
+        switch airPodsOwningGraph {
+        case .single: await captureService.setExternalAudioSessionManaged(managed)
+        case .multiCam: await multiCamService.setExternalAudioSessionManaged(managed)
+        case .dualAspect: await dualAspectLensService.setExternalAudioSessionManaged(managed)
+        case .none, .multiPhoto: break
+        }
+        if !managed { airPodsOwningGraph = .none }
+    }
+
+    private func prepareAirPodsRecording(settings snapshot: ShotGuideCaptureSettings) async throws -> Bool {
+        completedAirPodsAudioPlan = nil
+        airPodsRecordingStatus = nil
+        guard snapshot.includeAudio, snapshot.mode != .timeLapse,
+              snapshot.timeLapseIntervalSeconds == 0 else { return false }
+        let audio = AVAudioSession.sharedInstance()
+        guard audio.availableInputs?.contains(where: {
+            $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE
+        }) == true else { return false }
+        if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
+            guard await AVCaptureDevice.requestAccess(for: .audio) else { throw CaptureError.microphoneDenied }
+        }
+        let root = try FileManager.default.url(for: .applicationSupportDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
+        let directory = root.appendingPathComponent("ShotGuide/AirPodsTakes/" + UUID().uuidString, isDirectory: true)
+        await setAirPodsSessionOwnership(true)
+        AirPodsTrackRecorder.shared.statusHandler = { [weak self] message in
+            Task { @MainActor [weak self] in self?.airPodsRecordingStatus = message }
+        }
+        do {
+            let status = try AirPodsTrackRecorder.shared.startIfAvailable(directory: directory)
+            if status == nil { await setAirPodsSessionOwnership(false) }
+            if let status {
+                // A selected route must never turn into a silent nil-plan success.
+                completedAirPodsAudioPlan = AirPodsMovieAudioPlan(take: .init(
+                    version: 1, createdAt: Date(), mode: status.mode,
+                    fallbackReason: status.fallbackReason, tracks: [], pauseIntervals: [],
+                    finishedAt: nil, failure: "Independent audio finalization did not complete."),
+                    videoHostStartSeconds: nil)
+                airPodsRecordingStatus = status.message + " · AirPods priority (Enhanced/Spatial audio paused)"
+                CameraDiagnostics.shared.record("airpods_recording_selected", fields: [
+                    "mode": snapshot.mode.rawValue, "audio_route": status.mode.rawValue,
+                    "sources": status.roles.map(\.rawValue).joined(separator: ","),
+                    "fallback": status.fallbackReason ?? "none"
+                ])
+            }
+            return status != nil
+        } catch {
+            await setAirPodsSessionOwnership(false)
+            throw error
+        }
+    }
+
+    private func finishAirPodsRecording() async -> AirPodsMovieAudioPlan? {
+        guard AirPodsTrackRecorder.shared.isActive else { return completedAirPodsAudioPlan }
+        let origin: Double?
+        if airPodsOwningGraph == .dualAspect {
+            origin = await dualAspectLensService.recordingAudioHostOrigin()
+        } else if airPodsOwningGraph == .multiCam {
+            origin = await multiCamService.recordingAudioHostOrigin()
+        } else { origin = await captureService.recordingAudioHostOrigin() }
+        do {
+            if let take = try AirPodsTrackRecorder.shared.finish() {
+                let plan = AirPodsMovieAudioPlan(take: take, videoHostStartSeconds: origin)
+                completedAirPodsAudioPlan = plan
+                if let file = take.tracks.flatMap(\.segments).first?.fileURL {
+                    try JSONEncoder().encode(plan).write(to: file.deletingLastPathComponent()
+                        .appendingPathComponent("airpods-video-plan.json"), options: .atomic)
+                }
+                if let failure = take.failure { publishDiagnosticsStatus(failure) }
+                if origin == nil { publishDiagnosticsStatus("Audio preserved; video clock verification is pending.") }
+            }
+        } catch {
+            publishError(error)
+            CameraDiagnostics.shared.record(error: error, event: "airpods_audio_finish_failed")
+        }
+        await setAirPodsSessionOwnership(false)
+        return completedAirPodsAudioPlan
+    }
+
     private func startRecording(
         settings requestedSettings: ShotGuideCaptureSettings? = nil,
         source: String
@@ -7961,6 +8071,9 @@ final class CameraCaptureController: ObservableObject {
                 try await captureSessionCoordinator.reserveRecordingStart(
                     generation: sessionGeneration
                 )
+                let airPodsActive = try await prepareAirPodsRecording(settings: captureSettings)
+                if airPodsActive { captureSettings.enhancedMicrophoneEnabled = false }
+                recordingEffectiveEnhancedMicrophone = captureSettings.enhancedMicrophoneEnabled
                 await applyVideoRotation(
                     for: orientationState,
                     physicalOrientation: physicalOrientation
@@ -7994,7 +8107,7 @@ final class CameraCaptureController: ObservableObject {
                         settings: captureSettings,
                         metadataSnapshot: metadataSnapshot
                     )
-                    if requestedSettings == nil {
+                    if requestedSettings == nil, !AirPodsTrackRecorder.shared.isActive {
                         await reconcileSettingsWithAppliedCapture(using: await captureService.currentCapability())
                     }
                 }
@@ -8040,6 +8153,7 @@ final class CameraCaptureController: ObservableObject {
                     usesIndependentDualAspect: usesIndependentDualAspect,
                     usesMultiCam: usesMultiCam
                 )
+                _ = await finishAirPodsRecording()
                 await captureSessionCoordinator.markRecordingFinished(
                     generation: CaptureGeneration(rawValue: UInt64(max(0, generation)))
                 )
@@ -8073,6 +8187,7 @@ final class CameraCaptureController: ObservableObject {
                     usesIndependentDualAspect: usesIndependentDualAspect,
                     usesMultiCam: usesMultiCam
                 )
+                _ = await finishAirPodsRecording()
                 await captureSessionCoordinator.markRecordingFinished(
                     generation: CaptureGeneration(rawValue: UInt64(max(0, generation)))
                 )
@@ -8283,6 +8398,13 @@ final class CameraCaptureController: ObservableObject {
                             do {
                                 try FileManager.default.moveItem(at: derivative, to: destination)
                                 correctedVideoURLs = [destination]
+                                if AirPodsTrackRecorder.shared.isActive {
+                                    if let offset = await captureService.recordingCorrectedAudioOffset() {
+                                        correctedVideoOffsetsFromCommonStart = [offset]
+                                    } else {
+                                        correctionFailureReason = "Cinematic corrected audio/video clock is unavailable; original preserved."
+                                    }
+                                }
                             } catch {
                                 captureFields["cinematicHorizonError"] = error.localizedDescription
                                 correctionFailureReason = error.localizedDescription
@@ -8324,6 +8446,7 @@ final class CameraCaptureController: ObservableObject {
                         correctedVideoOffsetsFromCommonStart: correctedVideoOffsetsFromCommonStart,
                         correctionFailureReason: correctionFailureReason,
                         metadataSnapshot: metadataSnapshot,
+                        airPodsAudioPlan: await finishAirPodsRecording(),
                         audioPlan: audioPlan,
                         lutCube: colorEffectSnapshot.item?.cube,
                         lutIntensity: colorEffectSnapshot.intensity,
@@ -8334,7 +8457,7 @@ final class CameraCaptureController: ObservableObject {
                         hud: hud,
                         denoise: !recordingUsesMultiCam
                             && recordingMode != .dualAspect && recordingMode != .timeLapse && recordingMode != .cinematic
-                            && !(recordingMode == .video && settings.enhancedMicrophoneEnabled),
+                            && !(recordingMode == .video && recordingEffectiveEnhancedMicrophone),
                         dualAspectPlan: sharedPlan,
                         lutBackgroundOnly: regionalLUTSnapshot != nil,
                         independentDualAspectConfiguration: usesIndependentDualAspect
@@ -9233,7 +9356,8 @@ final class CameraCaptureController: ObservableObject {
                     if !prioritizeDurableSave,
                        settings.mode != .dualAspect,
                        let item = colorEffectSnapshot.item,
-                       let sourceURL = result.fileURL {
+                       let sourceURL = (recordingMode == .cinematic
+                           ? result.pairedVideoURL ?? result.fileURL : result.fileURL) {
                         var derivativeGenerated = false
                         do {
                             let derivative = try await lutVideoProcessor.process(
@@ -9318,7 +9442,8 @@ final class CameraCaptureController: ObservableObject {
                             )
                             result = CaptureResult(
                                 kind: .video,
-                                fileURL: derivative.derivativeURL,
+                                fileURL: recordingMode == .cinematic ? result.fileURL : derivative.derivativeURL,
+                                pairedVideoURL: recordingMode == .cinematic ? derivative.derivativeURL : nil,
                                 mode: result.mode,
                                 capturedAt: result.capturedAt,
                                 metadata: metadata,
@@ -9338,6 +9463,40 @@ final class CameraCaptureController: ObservableObject {
                             throw error
                         }
                     }
+                }
+                if !wantsPhotoLibrarySave, let plan = await finishAirPodsRecording(),
+                   let source = result.fileURL {
+                    if let failure = plan.take.failure { throw CaptureError.saveFailed(failure) }
+                    func renderAudio(_ input: URL, offset: Double = 0) async throws -> URL {
+                        let output = input.deletingLastPathComponent()
+                            .appendingPathComponent("airpods-" + UUID().uuidString + ".mov")
+                        return try await AirPodsMovieAudio.render(source: input, destination: output,
+                            plan: plan, outputStartOffset: offset)
+                    }
+                    let primary: URL
+                    let paired: URL?
+                    if recordingMode == .cinematic {
+                        // Keep the editable native movie and all its private media tracks intact.
+                        primary = source
+                        let derivative = result.pairedVideoURL ?? source
+                        let offset: Double
+                        if result.pairedVideoURL != nil {
+                            guard let verifiedOffset = await captureService.recordingCorrectedAudioOffset() else {
+                                throw CaptureError.saveFailed("Corrected video/audio clock anchor is missing; originals are preserved.")
+                            }
+                            offset = verifiedOffset
+                        } else { offset = 0 }
+                        paired = try await renderAudio(derivative, offset: offset)
+                    } else {
+                        primary = try await renderAudio(source)
+                        if let second = result.pairedVideoURL { paired = try await renderAudio(second) }
+                        else { paired = nil }
+                    }
+                    result = CaptureResult(kind: result.kind, data: result.data, fileURL: primary,
+                        pairedVideoURL: paired, mode: result.mode, capturedAt: result.capturedAt,
+                        metadata: result.metadata.merging(["audioSources": plan.take.tracks.map { $0.role.rawValue }.joined(separator: ",")]) { _, new in new },
+                        photoPayload: result.photoPayload, savedToPhotos: result.savedToPhotos)
+                    canDeleteStaging = false
                 }
                 if !prioritizeDurableSave, let url = result.fileURL {
                     recentThumbnail = await Self.videoThumbnail(at: url)
@@ -9394,6 +9553,7 @@ final class CameraCaptureController: ObservableObject {
                     try await finishStartup(graph: .single, plan: plan)
                 }
             } catch {
+                _ = await finishAirPodsRecording()
                 if backendRecordingStopped {
                     await captureSessionCoordinator.markRecordingFinished(
                         generation: sessionGeneration

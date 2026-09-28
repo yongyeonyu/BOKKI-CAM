@@ -508,6 +508,7 @@ public actor DualAspectCaptureRuntime {
     ) throws {
         guard configured, session.isRunning else { throw DualAspectRuntimeError.notConfigured }
         guard !isRecording, recorder == nil else { throw DualAspectRuntimeError.alreadyRecording }
+        lastAirPodsVideoOrigin = nil
         waveformSampleHandler = adapters.waveformSample ?? waveformSampleHandler
         waveformGeneration = adapters.waveformGeneration
         let verticalURL = request.verticalURL
@@ -633,6 +634,20 @@ public actor DualAspectCaptureRuntime {
         ])
     }
 
+    public func setExternalAudioSessionManaged(_ managed: Bool) {
+        session.usesApplicationAudioSession = true
+        session.automaticallyConfiguresApplicationAudioSession = !managed
+    }
+
+    private var lastAirPodsVideoOrigin: Double?
+    public func recordingAudioHostOrigin() -> Double? { lastAirPodsVideoOrigin }
+
+    public func recordingAudioHostOrigin(sourceSeconds: Double) -> Double? {
+        guard sourceSeconds.isFinite, let clock = session.synchronizationClock else { return nil }
+        let time = CMSyncConvertTime(CMTime(seconds: sourceSeconds, preferredTimescale: 1_000_000), from: clock, to: CMClockGetHostTimeClock())
+        return time.isNumeric && time.seconds.isFinite ? time.seconds : nil
+    }
+
     public func stopRecording() async throws -> DualAspectRuntimeTake {
         guard isRecording, let recorder else { throw DualAspectRuntimeError.notRecording }
         isRecording = false
@@ -649,6 +664,7 @@ public actor DualAspectCaptureRuntime {
             .compactMap { $0 }
         defer { installAudioWaveformDelegate() }
         let result = try await recorder.finish()
+        lastAirPodsVideoOrigin = recordingAudioHostOrigin(sourceSeconds: result.commonStartSeconds)
         return DualAspectRuntimeTake(
             recording: result,
             audioRoutingPlan: audioRoutingPlan,

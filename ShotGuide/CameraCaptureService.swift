@@ -1337,6 +1337,11 @@ actor CameraCaptureService {
     }
 
     private func configureHorizonAudioSession(for settings: ShotGuideCaptureSettings) throws {
+        if AirPodsTrackRecorder.shared.isActive {
+            session.usesApplicationAudioSession = true
+            session.automaticallyConfiguresApplicationAudioSession = false
+            return
+        }
         let required = settings.singleCameraMode == .video && settings.horizonLockMode.isEnabled
             && settings.includeAudio
             && CameraHardwareDiscovery.authorizationState(for: .audio) == .authorized
@@ -1375,7 +1380,7 @@ actor CameraCaptureService {
     }
 
     private func releaseHorizonAudioSession() {
-        guard ownsHorizonAudioSession else { return }
+        guard ownsHorizonAudioSession, !AirPodsTrackRecorder.shared.isActive else { return }
         defer {
             ownsHorizonAudioSession = false
             session.automaticallyConfiguresApplicationAudioSession = true
@@ -1404,7 +1409,9 @@ actor CameraCaptureService {
                     audioRequired: currentSettings.includeAudio && currentAudioInput != nil,
                     inputChannels: audio.inputNumberOfChannels,
                     sampleRate: audio.sampleRate,
-                    recordingAudioMode: audio.mode == .videoRecording,
+                    recordingAudioMode: AirPodsTrackRecorder.shared.isActive
+                        ? (audioWaveformMeter?.hasRecentValidSample(within: 1.5) ?? false)
+                        : audio.mode == .videoRecording,
                     cinematicMode: currentSettings.mode == .cinematic,
                     automaticAudioSession: session.usesApplicationAudioSession
                         && session.automaticallyConfiguresApplicationAudioSession,
@@ -2327,11 +2334,58 @@ actor CameraCaptureService {
         return output as Data
     }
 
+    private var airPodsSavedAudioMode: AVCaptureMultichannelAudioMode?
+    private var airPodsSavedBluetoothHQ: Bool?
+    private var airPodsVideoOrigin: Double?
+    private var airPodsCorrectedVideoOrigin: Double?
+    func recordingCorrectedAudioOffset() -> Double? {
+        guard let original = airPodsVideoOrigin, let corrected = airPodsCorrectedVideoOrigin else { return nil }
+        return corrected - original
+    }
+
+    func recordingAudioHostOrigin() -> Double? { airPodsVideoOrigin }
+
+    func setExternalAudioSessionManaged(_ managed: Bool) {
+        if managed {
+            releaseHorizonAudioSession()
+            airPodsSavedAudioMode = currentAudioInput?.multichannelAudioMode
+            airPodsSavedBluetoothHQ = session.configuresApplicationAudioSessionForBluetoothHighQualityRecording
+            currentAudioInput?.multichannelAudioMode = .none
+            audioDataOutput.spatialAudioChannelLayoutTag = kAudioChannelLayoutTag_Unknown
+            session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = false
+        } else {
+            if let mode = airPodsSavedAudioMode, let input = currentAudioInput,
+               input.isMultichannelAudioModeSupported(mode) {
+                input.multichannelAudioMode = mode
+                audioDataOutput.spatialAudioChannelLayoutTag = mode == .firstOrderAmbisonics
+                    ? (currentSettings.mode == .cinematic ? kAudioChannelLayoutTag_Stereo : kAudioChannelLayoutTag_HOA_ACN_SN3D | 4)
+                    : kAudioChannelLayoutTag_Unknown
+            }
+            if let highQuality = airPodsSavedBluetoothHQ {
+                session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = highQuality
+            }
+            airPodsSavedAudioMode = nil
+            airPodsSavedBluetoothHQ = nil
+        }
+        session.usesApplicationAudioSession = true
+        session.automaticallyConfiguresApplicationAudioSession = !managed
+        if !managed { try? configureHorizonAudioSession(for: currentSettings) }
+    }
+
+    private func audioHostSeconds(_ source: Double) -> Double? {
+        guard source.isFinite, let clock = session.synchronizationClock else { return nil }
+        let time = CMSyncConvertTime(CMTime(seconds: source, preferredTimescale: 1_000_000),
+                                     from: clock, to: CMClockGetHostTimeClock())
+        return time.isNumeric && time.seconds.isFinite ? time.seconds : nil
+    }
+
     func startRecording(
         settings: ShotGuideCaptureSettings? = nil,
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws {
         var requested = settings ?? currentSettings
+        airPodsVideoOrigin = nil
+        airPodsCorrectedVideoOrigin = nil
         requested.enforceAudioPolicy()
         if requested.mode == .timeLapse {
             requested.videoCodec = .hevc
@@ -2661,8 +2715,12 @@ actor CameraCaptureService {
         recordingLifecycleGeneration &+= 1
         let startGeneration = recordingLifecycleGeneration
         let delegate = MovieRecordingDelegate(
-            didStart: { [weak self] in
-                Task { await self?.completeMovieStart(.success(()), generation: startGeneration) }
+            didStart: { [weak self] startPTS in
+                Task {
+                    guard let self else { return }
+                    await self.recordAirPodsVideoOrigin(startPTS, generation: startGeneration)
+                    await self.completeMovieStart(.success(()), generation: startGeneration)
+                }
             },
             didFinish: { [weak self] url, error in
                 Task { [weak self] in
@@ -2720,6 +2778,11 @@ actor CameraCaptureService {
             throw error
         }
         lifecycle = .recording
+    }
+
+    private func recordAirPodsVideoOrigin(_ pts: CMTime, generation: UInt64) {
+        guard generation == recordingLifecycleGeneration, pts.isNumeric else { return }
+        airPodsVideoOrigin = audioHostSeconds(pts.seconds)
     }
 
     private func drainCaptureCallbackQueue(_ queue: DispatchQueue) async {
@@ -2782,6 +2845,7 @@ actor CameraCaptureService {
             do {
                 let rawURL = try await recorder.finish()
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
+                airPodsVideoOrigin = (recorder as? HorizonLockRecorder)?.readback.videoTimelineOriginSeconds.flatMap(audioHostSeconds)
                 let url = recorder.didApplyFinalAspectCrop
                     ? rawURL
                     : try await Self.applyVideoAspectCropIfNeeded(
@@ -2834,6 +2898,7 @@ actor CameraCaptureService {
             defer { restoreIdlePreviewConfiguration(for: settings) }
             do {
                 let rawURL = try await recorder.finish()
+                airPodsVideoOrigin = recorder.audioVideoHostOrigin
                 let url = try await Self.applyVideoAspectCropIfNeeded(at: rawURL, aspect: settings.aspectRatio, forceLandscape: settings.singleCameraMode == .video && settings.forcesLandscapeVideoOutput)
                 var metadata = try await Self.validateRecordingTrackReadback(at: url, expectsAudio: true)
                 metadata["enhancedMicrophone"] = "realtime_voice_priority"
@@ -3050,6 +3115,9 @@ actor CameraCaptureService {
                     var derivative: URL?
                     do {
                         let rendered = try await recorder.finish()
+                        if let direct = recorder as? HorizonLockRecorder {
+                            airPodsCorrectedVideoOrigin = direct.readback.videoTimelineOriginSeconds.flatMap(audioHostSeconds)
+                        }
                         guard recordingLifecycleGeneration == stopGeneration else {
                             throw CaptureError.cancelled
                         }
@@ -4188,7 +4256,7 @@ actor CameraCaptureService {
             if settings.singleCameraMode == .video { input.multichannelAudioMode = .none }
             session.addInput(input)
             currentAudioInput = input
-            if settings.singleCameraMode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
+            if !AirPodsTrackRecorder.shared.isActive, settings.singleCameraMode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
                 input.multichannelAudioMode = .firstOrderAmbisonics
             }
         }
@@ -6482,7 +6550,7 @@ actor CameraCaptureService {
         let enhanced = currentSettings.singleCameraMode == .video && currentSettings.enhancedMicrophoneEnabled
         if currentSettings.singleCameraMode == .video { input.multichannelAudioMode = .none }
         session.addInput(input)
-        if currentSettings.singleCameraMode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
+        if !AirPodsTrackRecorder.shared.isActive, currentSettings.singleCameraMode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
             input.multichannelAudioMode = .firstOrderAmbisonics
         }
         // A Cinematic derivative encodes stereo AAC. Ask this data output for
@@ -6493,7 +6561,7 @@ actor CameraCaptureService {
                 ? kAudioChannelLayoutTag_Stereo
                 : kAudioChannelLayoutTag_HOA_ACN_SN3D | 4)
             : kAudioChannelLayoutTag_Unknown
-        session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = true
+        session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = !AirPodsTrackRecorder.shared.isActive
         if !enhanced, !session.outputs.contains(where: { $0 === audioDataOutput }),
            session.canAddOutput(audioDataOutput) {
             session.addOutput(audioDataOutput)
@@ -6631,6 +6699,7 @@ actor CameraCaptureService {
     }
 
     private func refreshMicrophoneDirection() {
+        guard !AirPodsTrackRecorder.shared.isActive else { return }
         guard currentSettings.singleCameraMode == .video, currentAudioInput != nil else { return }
         let audioSession = AVAudioSession.sharedInstance()
         let externalPriority: [AVAudioSession.Port] = [.usbAudio, .headsetMic, .lineIn, .bluetoothHFP, .bluetoothLE]
@@ -8096,11 +8165,11 @@ private final class AudioWaveformSampleBufferDelegate: NSObject, AVCaptureAudioD
 }
 
 private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordingDelegate {
-    private let didStart: () -> Void
+    private let didStart: (CMTime) -> Void
     private let didFinish: (URL?, Error?) -> Void
 
     init(
-        didStart: @escaping () -> Void,
+        didStart: @escaping (CMTime) -> Void,
         didFinish: @escaping (URL?, Error?) -> Void
     ) {
         self.didStart = didStart
@@ -8111,9 +8180,10 @@ private final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordi
     func fileOutput(
         _ output: AVCaptureFileOutput,
         didStartRecordingTo outputFileURL: URL,
+        startPTS: CMTime,
         from connections: [AVCaptureConnection]
     ) {
-        didStart()
+        didStart(startPTS)
     }
 
     func fileOutput(

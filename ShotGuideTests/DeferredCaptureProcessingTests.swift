@@ -1,3 +1,5 @@
+import CameraContracts
+import CameraMediaProcessing
 import Foundation
 import LUTKit
 import XCTest
@@ -5,6 +7,31 @@ import UIKit
 @testable import ShotGuide
 
 final class DeferredCaptureProcessingTests: XCTestCase {
+    func testAIRREC2801JournalRelocatesIndependentAudioAndPreservesFailure() throws {
+        let old = URL(fileURLWithPath: "/old/Library/Application Support/ShotGuide/DualCaptures/take")
+        let current = URL(fileURLWithPath: "/new/Library/Application Support/ShotGuide/DualCaptures/take")
+        let segment = AirPodsAudioJournal.Segment(fileURL: old.appendingPathComponent("microphone-inputs/track-0-segment-0.caf"),
+            hostStartSeconds: 123, frameCount: 48000, sampleRate: 48000, inputUID: "builtin")
+        let plan = AirPodsMovieAudioPlan(take: .init(mode: .dualRoute,
+            tracks: [.init(role: .iPhone, inputUID: "builtin", segments: [segment])],
+            failure: "AirPods disconnected"), videoHostStartSeconds: 123)
+        let job = DeferredCaptureJob(directory: old,
+            originalVideoURLs: [old.appendingPathComponent("original.mov")], airPodsAudioPlan: plan)
+        let encoded = try JSONEncoder().encode(job)
+        let rebased = try DeferredCaptureProcessing.rebasedJournalData(encoded,
+            storedDirectory: old, actualDirectory: current)
+        let decoded = try JSONDecoder().decode(DeferredCaptureJob.self, from: rebased)
+        XCTAssertEqual(decoded.airPodsAudioPlan?.take.tracks.first?.segments.first?.fileURL,
+            current.appendingPathComponent("microphone-inputs/track-0-segment-0.caf"))
+        XCTAssertEqual(decoded.airPodsAudioPlan?.videoHostStartSeconds, 123)
+        XCTAssertEqual(decoded.airPodsAudioPlan?.take.failure, "AirPods disconnected")
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy.removeValue(forKey: "airPodsAudioPlan")
+        let legacyJob = try JSONDecoder().decode(DeferredCaptureJob.self,
+            from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertNil(legacyJob.airPodsAudioPlan)
+    }
+
     func testQUEUE27001ContainerRelocationPreservesPhotosIdentifiersAndCheckpoints() throws {
         let old = URL(fileURLWithPath: "/old-container/Library/Application Support/ShotGuide/DualCaptures/take")
         let current = URL(fileURLWithPath: "/new-container/Library/Application Support/ShotGuide/DualCaptures/take")

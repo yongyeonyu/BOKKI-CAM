@@ -238,6 +238,10 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         self.writer = writer
     }
 
+    var audioVideoHostOrigin: Double? {
+        lock.withLock { firstTimelineVideoSourceSeconds == nil ? nil : epochSourceSeconds }
+    }
+
     func appendVideo(_ sampleBuffer: CMSampleBuffer) {
         lock.lock()
         defer { lock.unlock() }

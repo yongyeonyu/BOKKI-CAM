@@ -1,0 +1,660 @@
+@preconcurrency import AVFoundation
+import AudioToolbox
+import CameraContracts
+import CoreMedia
+import Foundation
+
+/// Records the built-in and Bluetooth microphone inputs as separate, recoverable CAF files.
+/// This owns the audio session only while a take is active and restores its prior configuration
+/// when the take finishes.
+final class AirPodsTrackRecorder: @unchecked Sendable {
+    static let shared = AirPodsTrackRecorder()
+
+    typealias Role = AirPodsAudioJournal.Role
+    typealias Segment = AirPodsAudioJournal.Segment
+    typealias Track = AirPodsAudioJournal.Track
+    typealias PauseInterval = AirPodsAudioJournal.PauseInterval
+    typealias AirPodsAudioTake = AirPodsAudioJournal.Take
+    typealias StartMode = AirPodsAudioJournal.StartMode
+
+    struct StartStatus: Codable, Sendable {
+        let mode: StartMode
+        let roles: [Role]
+        let fallbackReason: String?
+        let message: String
+    }
+
+    enum RecorderError: LocalizedError {
+        case alreadyRecording
+        case noBluetoothInput
+        case permissionDenied
+        case unsupportedRoute(String)
+        case engine(String)
+        case file(String)
+        case noAudioWritten
+        case notRecording
+
+        var errorDescription: String? {
+            switch self {
+            case .alreadyRecording: "AirPods 오디오 녹음이 이미 진행 중입니다."
+            case .noBluetoothInput: "사용 가능한 Bluetooth 마이크 입력이 없습니다."
+            case .permissionDenied: "마이크 권한이 허용되지 않았습니다."
+            case .unsupportedRoute(let reason): "오디오 입력 경로를 설정할 수 없습니다: \(reason)"
+            case .engine(let reason): "오디오 엔진을 시작할 수 없습니다: \(reason)"
+            case .file(let reason): "오디오 파일을 기록할 수 없습니다: \(reason)"
+            case .noAudioWritten: "저장된 오디오 프레임이 없어 take를 완료할 수 없습니다."
+            case .notRecording: "진행 중인 AirPods 오디오 take가 없습니다."
+            }
+        }
+    }
+
+    private struct InputChannel: Sendable {
+        let role: Role
+        let uid: String
+        let globalChannel: Int32
+    }
+
+    private final class OpenTrack: @unchecked Sendable {
+        let role: Role
+        let uid: String
+        let url: URL
+        let file: AVAudioFile
+        let format: AVAudioFormat
+        let discontinuity: String?
+        var hostStartSeconds: Double?
+        var frameCount: Int64 = 0
+
+        init(role: Role, uid: String, url: URL, file: AVAudioFile, format: AVAudioFormat, discontinuity: String?) {
+            self.role = role
+            self.uid = uid
+            self.url = url
+            self.file = file
+            self.format = format
+            self.discontinuity = discontinuity
+        }
+    }
+
+    private struct SavedSession {
+        let category: AVAudioSession.Category
+        let mode: AVAudioSession.Mode
+        let options: AVAudioSession.CategoryOptions
+        let preferredInput: AVAudioSessionPortDescription?
+    }
+
+    private let stateLock = NSRecursiveLock()
+    private let writeLock = NSRecursiveLock()
+    private var active = false
+    private var pausedStorage = false
+    private var paused: Bool {
+        get { writeLock.lock(); defer { writeLock.unlock() }; return pausedStorage }
+        set { writeLock.lock(); defer { writeLock.unlock() }; pausedStorage = newValue }
+    }
+    private var engine: AVAudioEngine?
+    private var openTracks: [Role: OpenTrack] = [:]
+    private var takeStorage: AirPodsAudioTake?
+    private var take: AirPodsAudioTake? {
+        get { writeLock.lock(); defer { writeLock.unlock() }; return takeStorage }
+        set { writeLock.lock(); defer { writeLock.unlock() }; takeStorage = newValue }
+    }
+    private var directory: URL?
+    private var journalURL: URL?
+    private var savedSession: SavedSession?
+    private var routeObserver: NSObjectProtocol?
+    private var routeChangePendingReason: String?
+    private var writeFailurePending = false
+    private var nextSegmentNumber: [Role: Int] = [:]
+    private var bluetoothUID: String?
+    private var builtInUID: String?
+    private var bluetoothDisconnected = false
+    private var sampleRate: Double = 48_000
+    private var statusStorage = "Idle"
+    private var statusHandlerStorage: (@Sendable (String) -> Void)?
+
+    private init() {}
+
+    /// True for the entire take, including pauses, so capture services can preserve ownership.
+    var isActive: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return active
+    }
+
+    var lastStatus: String {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return statusStorage
+    }
+
+    var statusHandler: (@Sendable (String) -> Void)? {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return statusHandlerStorage }
+        set { stateLock.lock(); defer { stateLock.unlock() }; statusHandlerStorage = newValue }
+    }
+
+    /// Returns nil only when there is no Bluetooth microphone input to record.
+    @MainActor
+    func startIfAvailable(directory: URL) throws -> StartStatus? {
+        stateLock.lock()
+        let wasActive = active
+        stateLock.unlock()
+        guard !wasActive else { throw RecorderError.alreadyRecording }
+
+        let session = AVAudioSession.sharedInstance()
+        let bluetooth = Self.bluetoothInputs(in: session.availableInputs ?? [])
+            .first(where: { $0.channels?.isEmpty == false })
+        guard let bluetooth else { return nil }
+
+        guard AVAudioApplication.shared.recordPermission == .granted else {
+            // Permission is intentionally never requested implicitly. The app's normal capture flow
+            // must request it before calling this recorder.
+            throw RecorderError.permissionDenied
+        }
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        self.directory = directory
+        journalURL = directory.appendingPathComponent("airpods-audio-take.json")
+        savedSession = SavedSession(category: session.category, mode: session.mode, options: session.categoryOptions, preferredInput: session.preferredInput)
+        bluetoothUID = bluetooth.uid
+        bluetoothDisconnected = false
+        builtInUID = session.availableInputs?.first(where: { $0.portType == .builtInMic })?.uid
+        nextSegmentNumber = [.iPhone: 0, .AirPods: 0]
+        writeFailurePending = false
+
+        var fallbackReason: String?
+        var mode: StartMode
+        do {
+            if #available(iOS 26.2, *) {
+                try session.setCategory(.multiRoute, mode: .dualRoute, options: [.allowBluetoothHFP])
+                try session.setActive(true)
+                let channels = Self.routeChannels(session.currentRoute.inputs)
+                guard channels.contains(where: { $0.role == .AirPods && $0.uid == bluetooth.uid }),
+                      channels.contains(where: { $0.role == .iPhone }) else {
+                    throw RecorderError.unsupportedRoute("multiRoute did not expose both independent inputs")
+                }
+                builtInUID = channels.first(where: { $0.role == .iPhone })?.uid ?? builtInUID
+                beginTake(mode: .dualRoute)
+                try configureEngine(channels: channels, discontinuity: "takeStart")
+                mode = .dualRoute
+            } else {
+                throw RecorderError.unsupportedRoute("dualRoute requires iOS 26.2")
+            }
+        } catch {
+            stopEngineAndCloseSegments()
+            setActive(false)
+            take = nil
+            do {
+                try session.setCategory(.playAndRecord, mode: .videoRecording, options: [.allowBluetoothHFP])
+                try session.setPreferredInput(bluetooth)
+                try session.setActive(true)
+                if builtInUID == nil {
+                    builtInUID = session.availableInputs?.first(where: { $0.portType == .builtInMic })?.uid
+                        ?? session.currentRoute.inputs.first(where: { $0.portType == .builtInMic })?.uid
+                }
+                let inputs = Self.routeChannels(session.currentRoute.inputs)
+                guard let airPods = inputs.first(where: { $0.role == .AirPods && $0.uid == bluetooth.uid }) else {
+                    throw RecorderError.unsupportedRoute("Bluetooth microphone did not become the active input")
+                }
+                beginTake(mode: .bluetoothOnly)
+                try configureEngine(channels: [airPods], discontinuity: "takeStart")
+                mode = .bluetoothOnly
+                fallbackReason = error.localizedDescription
+            } catch {
+                setActive(false)
+                take = nil
+                _ = restoreSession()
+                self.directory = nil
+                self.journalURL = nil
+                throw error
+            }
+        }
+
+        let roles = openTracks.keys.sorted { $0.rawValue < $1.rawValue }
+        let status = StartStatus(
+            mode: mode,
+            roles: roles,
+            fallbackReason: fallbackReason,
+            message: mode == .dualRoute
+                ? "iPhone과 AirPods 입력을 별도 트랙으로 녹음합니다."
+                : "AirPods 입력만 별도 녹음합니다. \(fallbackReason ?? "")"
+        )
+        mutateTake { $0.fallbackReason = fallbackReason }
+        paused = false
+        routeChangePendingReason = nil
+        installRouteObserver()
+        updateStatus(status.message)
+        persistJournal(allowEmpty: true)
+        return status
+    }
+
+    @MainActor
+    func pause() throws {
+        guard active, !paused else { throw RecorderError.notRecording }
+        let now = Self.hostSeconds()
+        engine?.stop()
+        engine?.inputNode.removeTap(onBus: 0)
+        engine = nil
+        stopOpenSegments()
+        if let now {
+            mutateTake { $0.pauseIntervals.append(PauseInterval(hostStartSeconds: now, hostEndSeconds: now)) }
+        }
+        paused = true
+        updateStatus("AirPods 오디오 녹음 일시 정지")
+        persistJournal(allowEmpty: true)
+    }
+
+    @MainActor
+    func resume() throws {
+        guard active, paused else { throw RecorderError.notRecording }
+        let routeInputs = AVAudioSession.sharedInstance().currentRoute.inputs
+        if !routeInputs.contains(where: { $0.uid == bluetoothUID && Self.isBluetoothMicrophone($0) }) {
+            bluetoothDisconnected = true
+            routeChangePendingReason = "bluetoothDisconnectedWhilePaused"
+        }
+        let channels = currentChannelsForFrozenInputs()
+        guard !channels.isEmpty else { throw RecorderError.unsupportedRoute("resume has no still-connected frozen input") }
+        try configureEngine(channels: channels, discontinuity: routeChangePendingReason ?? "resume")
+        let resumeTime = Self.hostSeconds()
+        if let resumeTime {
+            mutateTake { current in
+                guard let index = current.pauseIntervals.indices.last else { return }
+                let old = current.pauseIntervals[index]
+                current.pauseIntervals[index] = PauseInterval(hostStartSeconds: old.hostStartSeconds, hostEndSeconds: resumeTime)
+            }
+        }
+        paused = false
+        updateStatus("AirPods 오디오 녹음 재개")
+        persistJournal(allowEmpty: true)
+    }
+
+    @MainActor
+    func finish() throws -> AirPodsAudioTake? {
+        guard active, take != nil else { return nil }
+        removeRouteObserver()
+        engine?.stop()
+        engine?.inputNode.removeTap(onBus: 0)
+        engine = nil
+        stopOpenSegments()
+        guard var current = take else { return nil }
+        if paused, let index = current.pauseIntervals.indices.last {
+            let old = current.pauseIntervals[index]
+            current.pauseIntervals[index] = PauseInterval(
+                hostStartSeconds: old.hostStartSeconds,
+                hostEndSeconds: Self.hostSeconds() ?? old.hostEndSeconds
+            )
+        }
+        current.finishedAt = Date()
+        setActive(false)
+        paused = false
+        if let restorationFailure = restoreSession() {
+            current.failure = [current.failure, "Audio session restoration failed: \(restorationFailure)"]
+                .compactMap { $0 }
+                .joined(separator: "; ")
+        }
+        take = current
+        persistJournal(allowEmpty: true)
+        if let persistedTake = take { current = persistedTake }
+        let hasFrames = current.tracks.contains { $0.segments.contains { $0.frameCount > 0 } }
+        guard hasFrames else {
+            current.failure = RecorderError.noAudioWritten.localizedDescription
+            take = current
+            persistJournal(allowEmpty: true)
+            updateStatus(current.failure ?? "Audio take failed")
+            return current
+        }
+        updateStatus("AirPods 오디오 take 저장 완료")
+        return current
+    }
+
+    // MARK: - Audio engine and route changes
+
+    private func configureEngine(channels: [InputChannel], discontinuity: String?) throws {
+        guard !channels.isEmpty, let directory else { throw RecorderError.unsupportedRoute("No mapped microphone channels") }
+        let newEngine = AVAudioEngine()
+        let input = newEngine.inputNode
+        let hardwareFormat = input.inputFormat(forBus: 0)
+        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 else {
+            throw RecorderError.unsupportedRoute("Input node has no active channels")
+        }
+        sampleRate = hardwareFormat.sampleRate
+        guard let audioUnit = input.audioUnit else { throw RecorderError.unsupportedRoute("Input AudioUnit is unavailable") }
+        let channelMap = channels.map(\.globalChannel)
+        guard channelMap.allSatisfy({ $0 >= 0 && $0 < Int32(hardwareFormat.channelCount) }),
+              Set(channelMap).count == channelMap.count else {
+            throw RecorderError.unsupportedRoute("Mapped channel indices do not fit the active input format")
+        }
+        let result = channelMap.withUnsafeBufferPointer { buffer in
+            AudioUnitSetProperty(
+                audioUnit,
+                kAudioOutputUnitProperty_ChannelMap,
+                kAudioUnitScope_Input,
+                1,
+                buffer.baseAddress!,
+                UInt32(buffer.count * MemoryLayout<Int32>.size)
+            )
+        }
+        guard result == noErr else { throw RecorderError.unsupportedRoute("Channel map error \(result)") }
+        var mappedReadback = [Int32](repeating: -2, count: channelMap.count)
+        var mappedReadbackSize = UInt32(mappedReadback.count * MemoryLayout<Int32>.size)
+        let readbackResult = mappedReadback.withUnsafeMutableBufferPointer { buffer in
+            AudioUnitGetProperty(
+                audioUnit,
+                kAudioOutputUnitProperty_ChannelMap,
+                kAudioUnitScope_Input,
+                1,
+                buffer.baseAddress!,
+                &mappedReadbackSize
+            )
+        }
+        guard readbackResult == noErr, mappedReadbackSize == UInt32(mappedReadback.count * MemoryLayout<Int32>.size),
+              mappedReadback == channelMap else {
+            throw RecorderError.unsupportedRoute("The active input did not retain the requested channel map")
+        }
+
+        openTracks.removeAll()
+        var monoFormats: [Role: AVAudioFormat] = [:]
+        for channel in channels {
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: hardwareFormat.sampleRate, channels: 1) else {
+                throw RecorderError.unsupportedRoute("Could not create mono track format")
+            }
+            monoFormats[channel.role] = format
+            let number = nextSegmentNumber[channel.role, default: 0]
+            nextSegmentNumber[channel.role] = number + 1
+            let fileURL = directory.appendingPathComponent("\(channel.role.rawValue.lowercased())-\(String(format: "%04d", number)).caf")
+            do {
+                let file = try AVAudioFile(forWriting: fileURL, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+                openTracks[channel.role] = OpenTrack(role: channel.role, uid: channel.uid, url: fileURL, file: file, format: format, discontinuity: discontinuity)
+            } catch {
+                throw RecorderError.file(error.localizedDescription)
+            }
+        }
+
+        guard let tapFormat = AVAudioFormat(standardFormatWithSampleRate: hardwareFormat.sampleRate, channels: AVAudioChannelCount(channels.count)) else {
+            throw RecorderError.unsupportedRoute("Could not create mapped tap format")
+        }
+        input.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { [weak self] buffer, time in
+            self?.write(buffer: buffer, time: time, roles: channels.map(\.role))
+        }
+        do {
+            try newEngine.start()
+            engine = newEngine
+        } catch {
+            input.removeTap(onBus: 0)
+            throw RecorderError.engine(error.localizedDescription)
+        }
+    }
+
+    private func write(buffer: AVAudioPCMBuffer, time: AVAudioTime, roles: [Role]) {
+        writeLock.lock(); defer { writeLock.unlock() }
+        guard take?.failure == nil, !writeFailurePending, !pausedStorage else { return }
+        guard let source = buffer.floatChannelData, let hostTime = Self.seconds(from: time) else { return }
+        for (index, role) in roles.enumerated() {
+            guard let track = openTracks[role], let destination = AVAudioPCMBuffer(pcmFormat: track.format, frameCapacity: buffer.frameLength),
+                  let target = destination.floatChannelData?.pointee else { continue }
+            destination.frameLength = buffer.frameLength
+            target.update(from: source[index], count: Int(buffer.frameLength))
+            do {
+                try track.file.write(from: destination)
+                if track.hostStartSeconds == nil { track.hostStartSeconds = hostTime }
+                track.frameCount += Int64(buffer.frameLength)
+                upsertSegment(for: track)
+                if track.frameCount % Int64(sampleRate) < Int64(buffer.frameLength) { persistJournal(allowEmpty: true) }
+            } catch {
+                let failure = RecorderError.file(error.localizedDescription).localizedDescription
+                mutateTake { $0.failure = failure }
+                writeFailurePending = true
+                updateStatus("AirPods 오디오 파일 쓰기 오류: \(error.localizedDescription)")
+                persistJournal(allowEmpty: true)
+                DispatchQueue.main.async { [weak self] in
+                    Task { @MainActor [weak self] in self?.stopAfterWriteFailure() }
+                }
+                return
+            }
+        }
+    }
+
+    @MainActor
+    private func stopAfterWriteFailure() {
+        writeLock.lock()
+        let failurePending = writeFailurePending
+        writeLock.unlock()
+        guard active, failurePending else { return }
+        stopEngineAndCloseSegments()
+        persistJournal(allowEmpty: true)
+    }
+
+    private func upsertSegment(for open: OpenTrack) {
+        guard let hostStartSeconds = open.hostStartSeconds, var current = take else { return }
+        if let trackIndex = current.tracks.firstIndex(where: { $0.role == open.role }) {
+            var track = current.tracks[trackIndex]
+            if let segmentIndex = track.segments.firstIndex(where: { $0.fileURL == open.url }) {
+                track.segments[segmentIndex].frameCount = open.frameCount
+            } else {
+                track.segments.append(Segment(fileURL: open.url, hostStartSeconds: hostStartSeconds, frameCount: open.frameCount, sampleRate: sampleRate, inputUID: open.uid, discontinuity: open.discontinuity))
+            }
+            current.tracks[trackIndex] = track
+        } else {
+            current.tracks.append(Track(role: open.role, inputUID: open.uid, segments: [Segment(fileURL: open.url, hostStartSeconds: hostStartSeconds, frameCount: open.frameCount, sampleRate: sampleRate, inputUID: open.uid, discontinuity: open.discontinuity)]))
+        }
+        take = current
+    }
+
+    private func stopOpenSegments() {
+        writeLock.lock(); defer { writeLock.unlock() }
+        for track in openTracks.values where track.frameCount > 0 { upsertSegment(for: track) }
+        openTracks.removeAll()
+    }
+
+    private func stopEngineAndCloseSegments() {
+        engine?.stop()
+        engine?.inputNode.removeTap(onBus: 0)
+        engine = nil
+        stopOpenSegments()
+    }
+
+    private func currentChannelsForFrozenInputs() -> [InputChannel] {
+        let session = AVAudioSession.sharedInstance()
+        var result: [InputChannel] = []
+        for channel in Self.routeChannels(session.currentRoute.inputs) {
+            if channel.role == .AirPods, channel.uid == bluetoothUID, !bluetoothDisconnected { result.append(channel) }
+            if channel.role == .iPhone, let builtInUID, channel.uid == builtInUID { result.append(channel) }
+        }
+        return result.sorted { $0.role.rawValue < $1.role.rawValue }
+    }
+
+    private func installRouteObserver() {
+        removeRouteObserver()
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            Task { @MainActor [weak self] in self?.handleRouteChange(notification) }
+        }
+    }
+
+    @MainActor
+    private func handleRouteChange(_ notification: Notification) {
+        guard active, take?.failure == nil else { return }
+        let newInputs = AVAudioSession.sharedInstance().currentRoute.inputs
+        let btPresent = newInputs.contains { $0.uid == bluetoothUID && Self.isBluetoothMicrophone($0) }
+        if !btPresent {
+            bluetoothDisconnected = true
+            routeChangePendingReason = "bluetoothDisconnected"
+        } else if bluetoothDisconnected {
+            updateStatus("AirPods가 다시 연결되었습니다. 다음 take에서 사용할 수 있습니다.")
+        }
+        guard !paused else {
+            if bluetoothDisconnected {
+                updateStatus("AirPods 연결이 끊겼습니다. 재개하면 iPhone 마이크로 계속 녹음합니다.")
+            }
+            persistJournal(allowEmpty: true)
+            return
+        }
+        if bluetoothDisconnected, let builtInUID,
+           !newInputs.contains(where: { $0.uid == builtInUID }),
+           let builtIn = AVAudioSession.sharedInstance().availableInputs?.first(where: { $0.uid == builtInUID }) {
+            do { try AVAudioSession.sharedInstance().setPreferredInput(builtIn) }
+            catch {
+                mutateTake { $0.failure = "Built-in microphone recovery failed: " + error.localizedDescription }
+            }
+        }
+        let channels = currentChannelsForFrozenInputs()
+        guard !channels.isEmpty else {
+            mutateTake { $0.failure = "No microphone input remains after AirPods disconnection; video is preserved." }
+            updateStatus("AirPods 마이크 연결이 끊겼습니다. 영상 녹음은 계속됩니다.")
+            routeChangePendingReason = "bluetoothDisconnected"
+            stopEngineAndCloseSegments()
+            persistJournal(allowEmpty: true)
+            return
+        }
+        let oldReason = routeChangePendingReason ?? (btPresent ? "audioRouteChanged" : "bluetoothDisconnected")
+        stopEngineAndCloseSegments()
+        do {
+            try configureEngine(channels: channels, discontinuity: oldReason)
+            routeChangePendingReason = nil
+            if bluetoothDisconnected && btPresent {
+                updateStatus("AirPods가 다시 연결되었습니다. 다음 take에서 사용할 수 있습니다.")
+            } else {
+                updateStatus(btPresent && channels.count > 1
+                    ? "iPhone과 AirPods 입력을 별도 녹음합니다."
+                    : "AirPods 연결이 끊겨 iPhone 마이크 트랙으로 계속 녹음합니다.")
+            }
+        } catch {
+            routeChangePendingReason = "engineReconfigurationFailed"
+            mutateTake { $0.failure = "Microphone recovery failed: " + error.localizedDescription }
+            updateStatus("오디오 경로 변경 후 입력을 재개하지 못했습니다: \(error.localizedDescription)")
+        }
+        persistJournal(allowEmpty: true)
+    }
+
+    // MARK: - Session and journal
+
+    private func restoreSession() -> String? {
+        let session = AVAudioSession.sharedInstance()
+        guard let savedSession else { return nil }
+        var restorationErrors: [String] = []
+        do {
+            try session.setCategory(savedSession.category, mode: savedSession.mode, options: savedSession.options)
+        } catch {
+            restorationErrors.append("session category: \(error.localizedDescription)")
+        }
+        let preferredInput = savedSession.preferredInput.flatMap { saved in
+            session.availableInputs?.first(where: { $0.uid == saved.uid })
+        }
+        // A physically disconnected prior port cannot be restored. Let the system
+        // select an available input; this is an expected route change, not lost audio.
+        do {
+            try session.setPreferredInput(preferredInput)
+        } catch {
+            restorationErrors.append("preferred input: \(error.localizedDescription)")
+        }
+        self.savedSession = nil
+        return restorationErrors.isEmpty ? nil : restorationErrors.joined(separator: "; ")
+    }
+
+    private func persistJournal(allowEmpty: Bool) {
+        writeLock.lock(); defer { writeLock.unlock() }
+        guard let currentTake = take, let journalURL, allowEmpty || !currentTake.tracks.isEmpty else { return }
+        do {
+            let data = try JSONEncoder.airPodsEncoder.encode(currentTake)
+            let temporary = journalURL.appendingPathExtension("partial")
+            try data.write(to: temporary, options: .atomic)
+            if FileManager.default.fileExists(atPath: journalURL.path) {
+                _ = try FileManager.default.replaceItemAt(journalURL, withItemAt: temporary)
+            } else {
+                try FileManager.default.moveItem(at: temporary, to: journalURL)
+            }
+        } catch {
+            let failure = "Journal write failed: \(error.localizedDescription)"
+            mutateTake { $0.failure = failure }
+            writeFailurePending = true
+            updateStatus("AirPods take journal 저장 오류: \(error.localizedDescription)")
+            DispatchQueue.main.async { [weak self] in
+                Task { @MainActor [weak self] in self?.stopAfterWriteFailure() }
+            }
+        }
+    }
+
+    private func beginTake(mode: StartMode) {
+        take = AirPodsAudioTake(version: 1, createdAt: Date(), mode: mode, fallbackReason: nil, tracks: [], pauseIntervals: [], finishedAt: nil, failure: nil)
+        setActive(true)
+    }
+
+    private func mutateTake(_ mutation: (inout AirPodsAudioTake) -> Void) {
+        writeLock.lock(); defer { writeLock.unlock() }
+        guard var current = takeStorage else { return }
+        mutation(&current)
+        takeStorage = current
+    }
+
+    private func setActive(_ value: Bool) {
+        stateLock.lock(); defer { stateLock.unlock() }
+        active = value
+    }
+
+    private func updateStatus(_ message: String) {
+        stateLock.lock()
+        statusStorage = message
+        let handler = statusHandlerStorage
+        stateLock.unlock()
+        if let handler { DispatchQueue.main.async { handler(message) } }
+    }
+
+    private func removeRouteObserver() {
+        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
+        routeObserver = nil
+    }
+
+    private static func routeChannels(_ ports: [AVAudioSessionPortDescription]) -> [InputChannel] {
+        var globalIndex: Int32 = 0
+        var descriptors: [AudioInputDescriptor] = []
+        for port in ports {
+            let portChannels = port.channels ?? []
+            let kind: AudioInputKind
+            switch port.portType {
+            case .builtInMic: kind = .builtIn
+            case .bluetoothHFP: kind = .bluetoothHFP
+            case .bluetoothLE: kind = .bluetoothLE
+            default: kind = .other
+            }
+            let channels = portChannels.enumerated().map { offset, channel in
+                AudioInputChannel(index: Int(globalIndex) + offset, name: channel.channelName)
+            }
+            descriptors.append(AudioInputDescriptor(id: port.uid, kind: kind, channels: channels))
+            globalIndex += Int32(portChannels.count)
+        }
+        let resolution = AudioRoutingPolicy.resolve(inputs: descriptors, dualInputSupported: true)
+        return resolution.tracks.compactMap { track in
+            guard let roleChannel = track.channels.first,
+                  let channel = Int32(exactly: roleChannel.index) else { return nil }
+            let role: Role = track.role == .builtInMicrophone ? .iPhone : .AirPods
+            return InputChannel(role: role, uid: track.inputID, globalChannel: channel)
+        }
+    }
+
+    private static func bluetoothInputs(in ports: [AVAudioSessionPortDescription]) -> [AVAudioSessionPortDescription] {
+        ports.filter(isBluetoothMicrophone)
+    }
+
+    private static func isBluetoothMicrophone(_ port: AVAudioSessionPortDescription) -> Bool {
+        port.portType == .bluetoothHFP || port.portType == .bluetoothLE
+    }
+
+    private static func seconds(from time: AVAudioTime) -> Double? {
+        guard time.isHostTimeValid else { return nil }
+        let hostTime = CMClockMakeHostTimeFromSystemUnits(time.hostTime)
+        guard hostTime.isValid else { return nil }
+        return hostTime.seconds
+    }
+
+    private static func hostSeconds() -> Double? {
+        let time = CMClockGetTime(CMClockGetHostTimeClock())
+        return time.isValid ? time.seconds : nil
+    }
+}
+
+private extension JSONEncoder {
+    static var airPodsEncoder: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+}

@@ -1974,3 +1974,58 @@ changes. Current open acceptance gates live in the local `temp.md`.
 
 - IPONLY2801 최종: iPhone전용1.0.1(1) EXPORT SUCCEEDED/Upload succeeded, ASC34b13b61-1446-4bdd-b527-82eb2aae072f VALID. APPREV2801 helper는preReleaseVersion=1.0.1까지대조하여과거1.0.0(1)과구분. Internal그룹추가및APIreadback,스토어1.0.1build관계PATCH/GET동일ID확인. store-build-readback.json/asc-attach-readback.json. main3ff8027 push.
 - 웹로그인만료로Internal그룹/테스터UIreadback대기. 심사스크린샷/등급/권리/개인정보답변등미완료이며실제심사제출아님. 버전/기기범위/업로드작업만완료,외부framework dSYM 경고는업로드비차단.
+
+## ACTBTN2801 / AIRREC2801 — 2026-09-28
+- ACTBTN2801: Added app-only `Open and Capture` App Shortcut. Authentication/foreground required; waits for actual active capture graph and last-mode startup, then issues one start-only request. Existing lock-screen camera intent remains unchanged. Requests coalesce, expire after 30 seconds, cancel on background, and cannot be cleared by completion of an older request. The invoking camera release event is suppressed to avoid immediately stopping the take.
+- Debug app build passed (initial failure from omitted source-phase membership corrected); `build-for-testing` passed. The latter compiles XCTest but does not execute tests. AppIntent and App Shortcut metadata include `ShotGuideOpenAndCaptureIntent` / `Open and Capture` / YYY CAM.
+- Executed the actual request type with a Mac Swift harness: 8 checks passed (ordinary launch, enqueue, coalescing, stale completion, consume once, release suppression, fresh request, cancellation). Added corresponding app XCTest cases; device XCTest execution and Action button cold/warm/locked launch remain unverified because device work is on hold.
+- Commands: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'`; repeat with `build-for-testing`; `xcrun swiftc -parse-as-library -Xfrontend -disable-sandbox ShotGuide/ShotGuideActionCaptureIntent.swift build/validation/ACTBTN2801/request-tests.swift -o build/validation/ACTBTN2801/request-tests`; execute that binary. `git diff --check` passed.
+- Artifacts: `build/validation/ACTBTN2801/debug-build-r2.log`, `test-build.log`, `request-tests.log`, `intent-metadata-readback.json`.
+- AIRREC2801: User confirmed simultaneous iPhone + AirPods in separate tracks (Pro 2/3 uncertain). Verified iOS 26.2 public dualRoute API and input channel mapping documentation. Existing Enhanced Mic mixes into a single track and cannot be reported as independent dual-track recording. Scope/disconnection questions remain open; audio runtime unchanged. API findings and integration constraints: `build/validation/AIRREC2801/api-design.md`.
+- No device access, install, physical capture, commit, push or distribution upload performed for this change. Both requests remain in temp.md pending their required gates; App Store candidate 1.0.1 (1) unchanged.
+
+
+## STORE28001 — HTML UI 스토어 이미지·7대 기능 반영
+- 사용자 직접 HTML UI 재현 이미지 제작·업로드 승인. Release 기준 3ff8027 소스에서 Horizon/MultiCamera/Creator script/Guides/HUD/Enhanced Microphone/LUT 존재 확인. 실기기 접근 없음; 실기기 PASS 주장 없음.
+- build/validation/STORE28001/make.py → 한국어7·영어7 HTML; render.cjs → 1242×2688 RGB PNG14장. UI 재현/예시 장면·수치 표기. 렌더 보고서 14장 모두 이미지 로드·설명/기기 프레임 겹침 없음; contact-sheet.png 및 영어 프롬프터/HUD 개별 시각 검토.
+- 실행: python3 build/validation/STORE28001/make.py; bundled Node로 render.cjs; python3 build/validation/STORE28001/metadata.py; python3 build/validation/STORE28001/upload.py.
+- ASC ko/en-US APP_IPHONE_65 각7장 assetDeliveryState COMPLETE 및 정렬 readback. screenshots-ko-readback.json/screenshots-en-readback.json; 7기능 설명·홍보문구 PATCH/GET 동일. metadata-ko-readback.json/metadata-en-US-readback.json.
+- 제출 검사: review draft ccecf970-b438-4970-a032-363a38cf7e72 생성(READY_FOR_REVIEW는 빈 초안 상태이며 submittedDate=null). version item POST409: Watch 스크린샷 누락·App Privacy 미게시. 잘못 켜진 demoAccountRequired는 실제 로그인 없는 앱이라 false PATCH/GET 완료. 심사 제출 완료 아님. review-validation-error.txt/review-account-readback.json.
+- Watch 임베딩 제외 등 iPhone-only packaging 조치는 메인에 전달. 메인 미커밋 기능/기존 소스 보존, Git commit/push 미실행. App Privacy UI 로그인 요청은 기존대로 대기.
+
+## STORE28002 — 실제 UI 이미지 수정 진행
+- Image Gen으로 자전거 주행 사진 생성: build/validation/STORE28002/cycling-scene.png. UI 없는 예시 사진이며 실제 촬영 증거 아님.
+- 후보 ALLTMP0006/release-source로 별도 simulator xcodebuild(Debug, generic iOS Simulator, derived=STORE28002/derived) 시도. 로그 build/validation/STORE28002/build.log. 디스크 가용742MB 확인 후 해당 빌드 SIGINT 중단; 실제 UI 캡처 및 최종 합성 미완료. 이번 임시 derived 약4.8GB 정리 허락 요청, 기존 산출물 보존.
+- 메인 확인: 후보1.0.1(2)은 AIRREC 독립 두 트랙 미포함. 외부 입력 선택 API 존재하나 AirPods 음질/위젯 실기기 readback 없음. 선명한 음질 검증 또는 동시 두 트랙 홍보 제외.
+
+## CLEAN28001 — 사용자 승인 캐시 정리 완료
+- 사용자 오래된/재생성 가능한 항목 삭제 승인. STORE28002 중단 derived 약4.9GB 및 기본 DerivedData 내 미사용 ShotGuide/ShotGuideCameraKit의 Build·Index·SourcePackages 등 캐시70개 삭제. Python shutil.rmtree를 명시 경로에만 적용, ps로 사용 중 경로 제외.
+- df -h .: 시작116MiB → 임시derived 삭제후5.1GiB → 최종19GiB 가용. 삭제목록 build/validation/STORE28002/cleanup-deleted.json.
+- 소스/사용자 변경/Logs/TestResults/실측xcresult·사진/ALLTMP0006 출시archive·export 보존. build/dd-device는 메인 소유로 제외. TaptionPlan 및 다른 프로젝트/공용캐시는 제외.
+
+- STORE28002 준비: Image Gen 자전거/인물/해안 사진3종 생성(cycling-scene.png, portrait-scene.png, coast-scene.png). ALLTMP0006 원본은 보존하고 capture-source 사본에 simulator 전용 사진 주입 및 실제 UI 자동캡처 테스트만 추가. 출시 UI 레이아웃 변경 없음. 문구 content-v2.json. 메인 build 슬롯 인계 대기.
+
+## ALLTMP0006 / APPREV2801 — Watch 제외 출시 후보 분리
+- 기존 기능 소스 `3ff8027`의 별도 export `build/validation/ALLTMP0006/release-source/`에서 Watch 임베딩·의존성만 제외하고 1.0.1(2) 생성. Watch 소스 보존, 신규 ACTBTN2801/AIRREC2801 제외.
+- 패키징 커밋 `731f90f` main push 완료: `git rev-list --left-right --count origin/main...main` → `0 0`. 신규 기능 미커밋 변경 보존.
+- 명령: `xcodebuild archive -scheme ShotGuide -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation` 및 기존 AppStore export options를 사용한 `xcodebuild -exportArchive`; sandbox-disabled Swift 플래그 사용. ARCHIVE/EXPORT SUCCEEDED. 서명 readback, UIDeviceFamily=[1], Watch 폴더 없음, 신규 AppIntent 없음.
+- 산출물: `build/validation/ALLTMP0006/ShotGuide.xcarchive`, `release-archive.log`, `release-upload.log`, `release-readback.json`, `release-packaging.diff`, `asc-release-readback.json`.
+- ASC 1.0.1(2) `81818176-10bd-48bd-b786-aef919b1dd18` VALID; ShotGuide Internal 그룹 추가 및 API 목록 확인, 테스터 1명; App Store 1.0.1 버전 연결 확인. 그룹/테스터 웹 화면 readback은 미완료. 실제 UI 스크린샷 교체·App Privacy 게시·심사 제출은 배포 채팅 담당, 제출 보류. 실기기 접근하지 않음.
+
+### STORE28002 — 실제 UI 시안14장 생성 완료
+- 실행: zsh build/validation/STORE28002/build-capture.sh → TEST BUILD SUCCEEDED. test-without-building -only-testing:ShotGuideUITests/ShotGuideUITests/testSTORE28002CaptureMarketingUI → capture-v2.xcresult 1 PASS/0 fail. 실제 기능/음질/수평 보정 검증 아님, 시뮬레이터 UI 캡처 검증만.
+- xcresulttool export attachments → captures-v2 9컷, 영어 프롬프터 별도 simctl launch/io screenshot. bundled Node render-v2.cjs → ko/en7장씩1242×2688 RGB, 모든 이미지로드/본문-푸터 비겹침 확인(render-report.json). ko-contact-sheet.png 시각확인.
+- 사진 모두 ChatGPT Image Gen 3종 및 LUTReference 교체. UI 실제 후보 소스 렌더 유지. HUD 속도계/고도dashboard 별도화면 나란히 제시. 사진/센서수치 예시 표기. image-provenance.json 및 capture-only.patch 보존.
+- 한계: 멀티캠 상단 Pending/Creator preview 레이아웃/지도 미로딩 등 시뮬레이터 상태가 남은 시안, 출시 기능/실측 PASS 아님. AirPods 선명한음질/독립두트랙 홍보 미포함. 사용자 미리보기용이며 ASC 기존14장 교체 및 제출 미실행.
+- 임시derived의 Intermediates/SourcePackages/모듈캐시 정리, 캡처app제품/사진/원본캡처/xcresult 유지.
+
+## ALLTMP0006 / AIRREC2801 — 독립 마이크 트랙·리뷰 수정
+- 구현: `CameraContracts`에 입력 경로/녹음 타임라인/복구 journal 모델, `CameraMediaProcessing`에 무재인코딩 MOV 트랙 결합·이름 readback·job 내부 CAF 사본. 실제 입력별 별도 트랙이며 같은 신호를 복제하지 않음. 앱 녹음기는 지원되는 dualRoute를 사용하고 Bluetooth-only 폴백 사유를 표시. 실제 하드웨어 지원 여부는 미검증.
+- 리뷰 수정: take마다 시각 앵커 초기화, 활성 캡처 그래프만 오디오 소유권 변경, Enhanced/Spatial 임시 해제 후 복원, 시네마틱 편집 원본 보존·보정본 별도 결합, 다중 출력 결합, 녹음 실패를 nil 성공으로 처리하지 않는 실패 계획, pause/재연결 입력 고정, write/journal 오류 보존. 녹화 재개 후 오디오 실패가 나도 실제 영상 pause 상태와 UI가 어긋나지 않도록 순서 정정.
+- `swift test --package-path Packages/CameraContracts` → 41 PASS. `swift test --package-path Packages/CameraQualityKit --filter AirPodsMovieAudioTests` → 7 PASS. 실제 생성 H.264 MOV 및 440/880Hz CAF 입력을 결합하고 각 저장 트랙을 디코딩해 신호/이름을 대조. 90도 transform, pause 제거, offset, 2배 retime, durable CAF 복사/JSON, 무효 앵커·실패·누락 입력 경로 검증.
+- 발견·수정: generic title 메타데이터는 MOV 트랙 이름으로 보존되지 않아 첫 테스트 실패. QuickTimeUserDataTrackName으로 변경 후 실제 저장본 이름 readback 통과. 실패를 단언 삭제로 우회하지 않음.
+- 앱 명령: `xcodebuild build-for-testing -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'` → 최종 TEST BUILD SUCCEEDED. 테스트 타깃 컴파일이며 기기 실행은 아님. Debug 앱 빌드 및 첫 Release 앱 빌드도 BUILD SUCCEEDED. 마지막 복원/UI 문구 수정 후 Release 재확인 중.
+- 산출물: `build/validation/AIRREC2801/policy-tests.log`, `movie-audio-tests.log`; `build/validation/ALLTMP0006/debug-build-r2.log`, `test-build-final.log`, `release-build.log`, `release-build-final.log`, `source-hashes.json`, `backlog-inventory.json`.
+- 제한: 실제 iPhone/AirPods 접근·설치·녹화 없음. dualRoute 실제 채널 구성/BT 단독 폴백·연결 해제·Enhanced/Spatial 공존·pause A/V 동기·발열·Photos 저장·동작 버튼은 HOLD. 합성 입력의 호스트 테스트를 실촬영 통과로 계산하지 않음. ACTBTN2801 기존 요청 상태 8개 불변조건 통과 증거 재사용, 신규 코드 출시 후보 1.0.1(2)에 미포함.
+
+- ALLTMP0006 최종: `release-build-final.log` BUILD SUCCEEDED, 최종 Debug TEST BUILD SUCCEEDED와 같은 Swift/프로젝트 해시 확인(`source-hashes.json`). Release 앱 `codesign --verify --deep --strict build/dd-device/Build/Products/Release-iphoneos/ShotGuide.app` PASS, `git diff --check` PASS. 신규 기능은 실기기 미검증으로 신규 배포하지 않음.

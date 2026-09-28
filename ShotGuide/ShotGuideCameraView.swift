@@ -45,6 +45,7 @@ func preferredSensorVideoFrameRate(
 struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var camera = CameraCaptureController()
+    @ObservedObject private var actionCaptureRequest = ActionCaptureRequest.shared
     private let store: GuideStore
     private let overlayGridStore: OverlayGridStore
     private let overlayGridPhotoStore: OverlayGridPhotoStore
@@ -181,6 +182,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 creatorEditorFocused = false
                 controlsExpanded = false
             }
+            .task(id: actionCaptureRequest.id) {
+                guard let request = actionCaptureRequest.id else { return }
+                showingRecentCapture = false
+                showingAdvancedSettings = false
+                showingCreatorResultHub = false
+                showingCreatorSettings = false
+                controlsExpanded = false
+                await camera.captureFromActionIntent(request)
+            }
             .onAppear(perform: handleCameraAppear)
             .onDisappear(perform: handleCameraDisappear)
             .onChange(of: camera.settings.mode) { oldMode, newMode in
@@ -229,6 +239,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 case .active:
                     camera.resumePreview()
                 case .background:
+                    actionCaptureRequest.cancel()
                     camera.suspendForBackground()
                 case .inactive:
                     camera.cancelPriorityProcessing()
@@ -2965,7 +2976,13 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14))
             .accessibilityElement(children: .combine)
         } else if camera.isRecording {
-            Text(Self.durationFormatter.string(from: camera.recordingDuration) ?? "00:00")
+            VStack(spacing: 4) {
+                Text(Self.durationFormatter.string(from: camera.recordingDuration) ?? "00:00")
+                if let audioStatus = camera.airPodsRecordingStatus {
+                    Text(audioStatus).font(.caption).multilineTextAlignment(.center)
+                        .accessibilityIdentifier("shotguide.camera.airpodsAudioStatus")
+                }
+            }
                 .font(.headline.monospacedDigit())
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
