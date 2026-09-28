@@ -12,7 +12,7 @@ AGENTS.md → docs/README.md → docs/development-status.md → docs/engineering
 - 로컬 main 최신 커밋에 2026-09-28~29 작업이 모두 들어 있습니다. 인계 시점에 origin/main(731f90f)보다 3커밋 앞서 있고 원격 반영 전일 수 있습니다. 시작 시 `git status --short`(비어 있어야 함), `git log -5 --oneline`, `git fetch && git status -sb`로 확인하세요. GitHub에 "Camera refinements: aperture HW/SW…" 커밋이 안 보이면 대표님 Mac의 로컬 main을 먼저 원격에 올려야 합니다.
 - App Store 1.0.1(2)는 심사 제출됨(승인 후 자동 출시). 이번 main은 그 이후 개발분입니다. 심사 취소·중복 제출 금지.
 - MARKETING_VERSION 1.0.1, 빌드 번호는 커밋 4b5e4f6에서 3으로 올려 두었습니다. App Store Connect에 3이 이미 올라가 있으면 다음 번호로 올리세요(앱·확장·Watch 타깃 번호를 모두 같게).
-- temp.md(열린 요청 목록)는 .gitignore 대상이라 GitHub에 없습니다. 열린 항목은 아래와 docs/development-status.md를 기준으로 하세요.
+- temp.md(열린 요청 목록)는 .gitignore 대상이라 GitHub에 없습니다. 열린 항목 전체 분류표(ID별 상태·다음 행동·자동/실기기 구분, 자동 실행 가능한 검증 명령)는 docs/review-2026-09-29/open-items-triage.md를 기준으로 하세요.
 
 ## 할 일
 1. 워크트리 클린 확인 → 필요한 수정이 있으면 main에 커밋 → `git push origin main`. force push 금지.
