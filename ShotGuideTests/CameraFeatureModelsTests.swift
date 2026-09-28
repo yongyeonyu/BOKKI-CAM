@@ -47,6 +47,30 @@ import XCTest
 @testable import SingleCameraModeRuntime
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testCreatorSingleSensorUsesSingleGraphAndSelectedLens() throws {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .creator
+        settings.creatorSingleSensor = true
+        settings.lensID = "selected-sensor"
+        settings.dualFrontLensID = "other-sensor"
+        XCTAssertFalse(settings.usesMultiCamSession)
+        XCTAssertEqual(settings.singleCameraMode, .video)
+        let graph = CaptureGraphSignature.forSettings(settings, dualAspectUsesIndependentLenses: false)
+        XCTAssertEqual(graph.family, .single)
+        XCTAssertEqual(graph.primaryLensID, "selected-sensor")
+        XCTAssertNil(graph.secondaryLensID)
+        XCTAssertEqual(settings.contractSettings.mode, .creator)
+        XCTAssertEqual(settings.contractSettings.lensID, "selected-sensor")
+        let restored = try JSONDecoder().decode(ShotGuideCaptureSettings.self, from: JSONEncoder().encode(settings))
+        XCTAssertTrue(restored.isSingleSensorCreator)
+        settings.creatorSingleSensor = false
+        XCTAssertTrue(settings.usesMultiCamSession)
+        XCTAssertEqual(CaptureGraphSignature.forSettings(settings, dualAspectUsesIndependentLenses: false).family, .multiCam)
+        settings.creatorSingleSensor = true
+        settings.mode = .dualCapture
+        XCTAssertTrue(settings.usesMultiCamSession)
+    }
+
     @MainActor
     func testMultiCamLaunchRestoresProcessingBeforeClearingHorizonInLegacyDefaults() throws {
         let name = "ALLTMP0003." + UUID().uuidString

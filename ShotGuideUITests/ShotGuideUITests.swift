@@ -5956,14 +5956,22 @@ final class ShotGuideUITests: XCTestCase {
         verifyMaximum("standard-mic")
     }
 
-    private func assertValidatedVideoSave(enhancedMicrophoneEnabled: Bool) throws {
+    func testCreatorSingleSensorLayoutCapturesVideoOnRealDevice() throws {
+        try assertValidatedVideoSave(enhancedMicrophoneEnabled: false, creatorSingleSensor: true)
+    }
+
+    func testCreatorSingleFrontSensorCapturesVideoOnRealDevice() throws {
+        try assertValidatedVideoSave(enhancedMicrophoneEnabled: false, creatorSingleSensor: true, frontSensor: true)
+    }
+
+    private func assertValidatedVideoSave(enhancedMicrophoneEnabled: Bool, creatorSingleSensor: Bool = false, frontSensor: Bool = false) throws {
         try XCTSkipIf(isSimulator, "실제 MOV·오디오 저장은 iPhone에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = [
             "-ShotGuideControlsExpanded",
             "-ShotGuideInitialMode",
-            "video",
+            creatorSingleSensor ? "creator" : "video",
             "-ShotGuideUITestCaptureReliability",
             "-ShotGuideUITestNoPreferencePersistence",
             "-camera.video.horizonLockMode",
@@ -5977,7 +5985,34 @@ final class ShotGuideUITests: XCTestCase {
             "-camera.video.resolution", "1920x1080",
             "-camera.video.frameRate", "30"
         ]
+        if frontSensor {
+            app.launchArguments += ["-ShotGuideUITestCameraPosition", "front", "-camera.mirrorFront", "YES"]
+        }
+        if creatorSingleSensor {
+            app.launchArguments += ["-shotguide.creator.script", "Single sensor Creator verification."]
+        }
         launchAndAssertSurface()
+
+        if creatorSingleSensor {
+            let layout = app.buttons["shotguide.camera.dual.layout"]
+            XCTAssertTrue(layout.waitForExistence(timeout: 15))
+            layout.tap()
+            let single = app.buttons["shotguide.camera.dual.layout.option.singleSensor"]
+            XCTAssertTrue(single.waitForExistence(timeout: 5))
+            single.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["shotguide.camera.single.preview"].waitForExistence(timeout: 30))
+            let capture = app.buttons["shotguide.capture"]
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
+            if frontSensor {
+                XCTAssertEqual(app.buttons["shotguide.camera.flip"].value as? String, "front")
+            }
+            layout.tap()
+            XCTAssertTrue(app.buttons["shotguide.camera.dual.layout.option.singleSensor"].isSelected)
+            XCTAssertTrue(app.buttons["Prompt Top"].exists)
+            XCTAssertTrue(app.buttons["Prompt Side"].exists)
+            app.buttons["Prompt Bottom"].tap()
+            keepScreenshot("CRTONE2801-single-sensor-prompt")
+        }
 
         let enhancedMicrophone = app.buttons["shotguide.camera.enhancedMic"]
         XCTAssertTrue(enhancedMicrophone.waitForExistence(timeout: 5))
@@ -8803,7 +8838,10 @@ final class ShotGuideUITests: XCTestCase {
         }
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
-        if !isSimulator && physicalCaptureOrientation == nil { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+        // Creator's top third is the script editor, not a preview wake target.
+        if !isSimulator && physicalCaptureOrientation == nil && !app.launchArguments.contains("creator") {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        }
         allowSystemPermissionPromptsIfNeeded()
         XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 10))
         if let position = ProcessInfo.processInfo.environment["SHOTGUIDE_CAPTURE_CAMERA_POSITION"] {

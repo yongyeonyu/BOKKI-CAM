@@ -293,7 +293,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             let activeBottomControlsHeight = if camera.settings.mode == .creator {
                 ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight
                     - CameraUIControlMetrics.modePickerHeight
-            } else if camera.settings.mode.usesMultiCamSession || camera.settings.mode == .multiPhoto {
+            } else if camera.settings.usesMultiCamSession || camera.settings.mode == .multiPhoto {
                 ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight
             } else {
                 CameraUIControlMetrics.bottomControlsHeight
@@ -506,6 +506,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         }
                     } else if camera.activeCaptureGraph == .single {
                         singleCameraPreview()
+                            .accessibilityIdentifier("shotguide.camera.single.preview")
                     } else {
                         Color.black
                     }
@@ -547,7 +548,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 // Keep the camera controls' full-canvas gesture surface below
                 // multi-photo interactions, restricted to the visible preview.
                 if camera.settings.frontScreenLightEnabled
-                    && (camera.settings.position == .front || camera.settings.mode.usesMultiCamSession) {
+                    && (camera.settings.position == .front || camera.settings.usesMultiCamSession) {
                     Rectangle()
                         .strokeBorder(.white.opacity(0.94), lineWidth: 24)
                         .ignoresSafeArea()
@@ -557,19 +558,19 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
 
                 CameraLevelFramingOverlay(
-                    gridLayers: camera.settings.mode.usesMultiCamSession
+                    gridLayers: camera.settings.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
                         ? [] : camera.settings.previewGridLayers,
-                    overlayDocument: camera.settings.mode.usesMultiCamSession
+                    overlayDocument: camera.settings.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
                         ? nil : activeOverlayDocument,
-                    overlayPhoto: camera.settings.mode.usesMultiCamSession
+                    overlayPhoto: camera.settings.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
                         ? nil : (editingOverlayGridSlot == nil ? activeOverlayPhoto : nil),
-                    levelEnabled: camera.settings.mode.usesMultiCamSession
+                    levelEnabled: camera.settings.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
                         ? false : camera.settings.levelEnabled,
@@ -577,7 +578,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     hapticsEnabled: camera.levelHapticsAllowed,
                     visibleAspectRatio: activeSinglePreviewAspectRatio,
                     horizonLockMode: camera.settings.mode == .video
-                        && !camera.settings.mode.usesMultiCamSession
+                        && !camera.settings.usesMultiCamSession
                         && camera.settings.mode != .dualAspect
                         && camera.settings.mode != .multiPhoto
                         ? camera.settings.horizonLockMode : .off,
@@ -587,7 +588,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 )
                 .ignoresSafeArea()
 
-                if !camera.settings.mode.usesMultiCamSession,
+                if !camera.settings.usesMultiCamSession,
                    camera.settings.mode != .dualAspect,
                    camera.settings.mode != .multiPhoto,
                    camera.settings.histogramEnabled
@@ -630,12 +631,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .ignoresSafeArea()
                 }
 
-                if camera.settings.mode.usesMultiCamSession || camera.settings.mode == .dualAspect {
+                if camera.settings.usesMultiCamSession || camera.settings.mode == .dualAspect || camera.settings.mode == .creator {
                     DualPreviewLayoutBar(
                         isCreator: camera.settings.mode == .creator,
                         isRecording: camera.isRecording,
                         selected: camera.settings.mode == .creator
-                            ? (MultiCameraLayout(rawValue: camera.dualPreviewConfiguration.mode.rawValue) ?? .pictureInPicture)
+                            ? (camera.settings.isSingleSensorCreator ? .singleSensor : (MultiCameraLayout(rawValue: camera.dualPreviewConfiguration.mode.rawValue) ?? .pictureInPicture))
                             : camera.multiCameraLayout,
                         includesAspectLayouts: camera.settings.mode != .creator,
                         lutStatus: camera.activePreviewLUT == nil ? nil
@@ -818,7 +819,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                    !isCreatorPromptEditing,
                    editingOverlayGridSlot == nil {
                     SensorPreviewFrameMenuOverlay(
-                        frame: singlePreviewViewport(in: proxy.size),
+                        frame: camera.settings.isSingleSensorCreator
+                            ? singlePreviewViewport(in: creatorCameraFrame.size).offsetBy(dx: creatorCameraFrame.minX, dy: creatorCameraFrame.minY)
+                            : singlePreviewViewport(in: proxy.size),
                         menu: AnyView(sensorMenu(for: singleSensorRole)),
                         maximumY: sensorMenuMaximumY
                     )
@@ -829,7 +832,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .accessibilityHidden(isRideHUDEditing || previewCustomization.editing)
                 }
 
-                if camera.settings.mode.usesMultiCamSession, !isCreatorPromptEditing,
+                if camera.settings.usesMultiCamSession, !isCreatorPromptEditing,
                    editingOverlayGridSlot == nil {
                     ZStack {
                         ForEach([MultiCamPreviewPane.front, .back], id: \.self) { pane in
@@ -1113,7 +1116,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         intensity: camera.previewLUTIntensity,
                         usesVideoColorProfile: !camera.settings.mode.isPhotoMode,
                         rotationAngle: singleSensorPreviewRotation,
-                        usesHorizonLevelRotation: camera.settings.mode != .video && camera.settings.mode != .cinematic
+                        usesHorizonLevelRotation: camera.settings.singleCameraMode != .video && camera.settings.mode != .cinematic
                             && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
                             .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
                         mirrored: false,
@@ -1131,7 +1134,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         fillsBounds: fitsLandscapeVideoCapture || !preservesSourceBounds,
                         mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                         rotationAngle: singleSensorPreviewRotation,
-                        usesHorizonLevelRotation: camera.settings.mode != .video && camera.settings.mode != .cinematic && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
+                        usesHorizonLevelRotation: camera.settings.singleCameraMode != .video && camera.settings.mode != .cinematic && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
                             .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
                         coordinateConverter: camera.previewCoordinateConverter
                     )
@@ -1273,7 +1276,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private var singleCameraPreviewRouteDecision: SingleCameraPreviewRouteDecision {
         let decision = SingleCameraPreviewRoutePolicy.resolve(
-            mode: camera.settings.mode,
+            mode: camera.settings.singleCameraMode,
             hasPreviewLUT: camera.activePreviewLUT != nil,
             hasRegionalLUT: camera.activeRegionalLUT != nil,
             horizonLockEnabled: camera.settings.horizonLockMode.isEnabled,
@@ -1297,7 +1300,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             return UIDevice.current.userInterfaceIdiom == .phone && camera.orientationLock == .automatic
                 ? 0 : cameraContentRotationDegrees
         }
-        guard (camera.settings.mode == .video || camera.settings.mode == .cinematic),
+        guard (camera.settings.singleCameraMode == .video || camera.settings.mode == .cinematic),
               camera.settings.horizonLockMode.isEnabled,
               singleCameraPreviewRouteDecision.route == .processedFrames else {
             return 0
@@ -1381,7 +1384,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private var supportsCustomPreviewLayout: Bool {
-        camera.settings.mode != .creator && (camera.settings.mode.usesMultiCamSession
+        camera.settings.mode != .creator && (camera.settings.usesMultiCamSession
             || camera.settings.mode == .dualAspect || camera.settings.mode == .multiPhoto)
     }
 
@@ -1459,7 +1462,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private func sensorVideoOptions(for role: MultiCameraRole, pane: DualAspectPreviewPane?) -> [DualCaptureVideoOption] {
         if let pane { return camera.dualAspectVideoOptions(for: pane) }
-        if camera.settings.mode.usesMultiCamSession {
+        if camera.settings.usesMultiCamSession {
             return role == .front ? camera.availableDualFrontVideoOptions : camera.availableDualBackVideoOptions
         }
         let settings = camera.settings
@@ -1514,7 +1517,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let menuID = multiPane.map { $0.rawValue } ?? pane.map { "dualAspect.\($0.rawValue)" } ?? role.rawValue
         let photo = camera.settings.mode.isPhotoMode
         let multiPhoto = camera.settings.mode == .multiPhoto
-        let dual = camera.settings.mode.usesMultiCamSession
+        let dual = camera.settings.usesMultiCamSession
         let showsRotationMenu: Bool
         switch camera.settings.mode {
         case .video, .slowMotion, .timeLapse, .cinematic:
@@ -1764,7 +1767,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         for role: MultiCameraRole,
         pane: DualAspectPreviewPane?
     ) -> [CameraLens] {
-        if pane != nil || camera.settings.mode.usesMultiCamSession {
+        if pane != nil || camera.settings.usesMultiCamSession || camera.settings.isSingleSensorCreator {
             return camera.capability.lenses.filter { !$0.isVirtualDevice }
         }
         if camera.settings.mode == .multiPhoto {
@@ -1773,7 +1776,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 lenses.first { multiPhotoRole(for: $0) == sensorRole }
             }
         }
-        if camera.settings.mode.usesMultiCamSession, role == .front {
+        if camera.settings.usesMultiCamSession, role == .front {
             let front = camera.capability.lenses.filter {
                 $0.position == .front && !$0.isVirtualDevice
             }
@@ -1797,7 +1800,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         if camera.settings.mode == .multiPhoto {
             return sensors.first(where: { multiPhotoRole(for: $0) == role })?.id
         }
-        if camera.settings.mode.usesMultiCamSession {
+        if camera.settings.usesMultiCamSession {
             return role == .front ? sensors.first?.id : camera.settings.dualBackLensID
         }
         return VideoCombinationFormatPolicy.selectedPhysicalSensorID(settings: camera.settings, capability: camera.capability)
@@ -2365,8 +2368,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private var showsVideoCaptureCropBox: Bool {
-        guard [.video, .cinematic, .slowMotion, .timeLapse].contains(camera.settings.mode) else { return false }
-        let forceLandscape = camera.settings.mode == .video
+        guard [.video, .cinematic, .slowMotion, .timeLapse].contains(camera.settings.singleCameraMode) else { return false }
+        let forceLandscape = camera.settings.singleCameraMode == .video
             && camera.settings.videoCaptureFraming == .landscape
         return forceLandscape
             || camera.settings.aspectRatio == .fourByThree
@@ -2381,7 +2384,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     // Native previews may be small proxies, so use the applied capture format
     // for that route rather than mistaking the proxy for the saved resolution.
     private var videoCaptureSourceSize: CGSize? {
-        guard [.video, .cinematic, .slowMotion, .timeLapse].contains(camera.settings.mode) else { return nil }
+        guard [.video, .cinematic, .slowMotion, .timeLapse].contains(camera.settings.singleCameraMode) else { return nil }
         let raster: CGSize
         if camera.settings.horizonLockMode.isEnabled {
             raster = camera.processedPreviewRaster
@@ -2397,7 +2400,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private var videoCaptureCropRatio: CGFloat {
-        let forceLandscape = camera.settings.mode == .video
+        let forceLandscape = camera.settings.singleCameraMode == .video
             && camera.settings.videoCaptureFraming == .landscape
         let ratio = VideoFramingGeometry.landscapeRatio(camera.settings.aspectRatio)
         return videoCaptureIsPortrait && !forceLandscape
@@ -2405,7 +2408,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private var videoCaptureCropSize: CGSize? {
-        guard showsVideoCaptureCropBox || ([.video, .cinematic, .slowMotion, .timeLapse].contains(camera.settings.mode)
+        guard showsVideoCaptureCropBox || ([.video, .cinematic, .slowMotion, .timeLapse].contains(camera.settings.singleCameraMode)
                                           && camera.settings.horizonLockMode.isEnabled),
               let source = videoCaptureSourceSize else { return nil }
         if !showsVideoCaptureCropBox,
@@ -2433,7 +2436,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private var fitsLandscapeVideoCapture: Bool {
-        guard camera.settings.mode == .video, let crop = videoCaptureCropSize else { return false }
+        guard camera.settings.singleCameraMode == .video, let crop = videoCaptureCropSize else { return false }
         return crop.width > crop.height
     }
 
@@ -3443,7 +3446,7 @@ private struct DualPreviewLayoutBar: View {
                 title: "Layout",
                 selected: selected,
                 options: MultiCameraLayout.allCases.filter {
-                    includesAspectLayouts || $0.engineMode != .dualAspect
+                    ($0 != .singleSensor || isCreator) && (includesAspectLayouts || $0.engineMode != .dualAspect)
                 },
                 optionTitle: { $0.title },
                 optionSymbol: { $0.symbol },

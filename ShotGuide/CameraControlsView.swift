@@ -775,7 +775,7 @@ struct CameraControlsView: View {
 
     @ViewBuilder
     private var topFormatControl: some View {
-        if mode.requiresVideoRecording && mode.usesMultiCamSession {
+        if mode.requiresVideoRecording && settings.usesMultiCamSession {
             dualVideoSummaryControl
         } else {
             singleCameraFormatChip
@@ -786,7 +786,7 @@ struct CameraControlsView: View {
     // the current resolution (video adds " · <fps>"). Values are changed from
     // the settings panel, not by tapping this chip.
     private var singleCameraFormatChip: some View {
-        let isVideo = mode.requiresVideoRecording && !mode.usesMultiCamSession
+        let isVideo = mode.requiresVideoRecording && !settings.usesMultiCamSession
         let label: String = isVideo
             ? "\(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle)"
             : photoResolutionTitle
@@ -856,7 +856,7 @@ struct CameraControlsView: View {
         // Short F / R labels so the summary fits beside the Dynamic Island.
         let title = side == .front ? "F" : "R"
         let pane: MultiCamPreviewPane = side == .front ? .front : .back
-        if mode.usesMultiCamSession {
+        if settings.usesMultiCamSession {
             guard let size = multiVideoCapturePixelSizes[pane], size.width > 0, size.height > 0 else {
                 return "\(title) Pending · \(dualFrameRateTitle(for: side))"
             }
@@ -1071,8 +1071,8 @@ struct CameraControlsView: View {
         // uses the per-frame pipeline; photo modes level the still post-capture
         // (rotate + crop by the shutter-time roll). Shake stabilization stays
         // video-only (it needs the live capture connection).
-        let horizonSupported = mode == .video || mode == .cinematic
-            || mode.usesMultiCamSession || mode.isPhotoMode
+        let horizonSupported = settings.singleCameraMode == .video || mode == .cinematic
+            || settings.usesMultiCamSession || mode.isPhotoMode
         let shakeSupported = mode == .video
         let micSupported = enhancedMicrophoneModeSupported
 
@@ -1292,7 +1292,7 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier("shotguide.camera.multiPhotoCompositionFOV")
                     .disabled(isRecording)
                 }
-                if mode.usesMultiCamSession {
+                if settings.usesMultiCamSession {
                     settingMenu(
                         title: cameraUIString("camera.output.audioFiles"),
                         value: audioFileStorageTitle
@@ -1555,7 +1555,7 @@ struct CameraControlsView: View {
     // Used across all single-camera modes so the resolution chip always opens a
     // resolution/aspect/frame list.
     private var topLeftFormatPopover: some View {
-        let isVideo = mode.requiresVideoRecording && !mode.usesMultiCamSession
+        let isVideo = mode.requiresVideoRecording && !settings.usesMultiCamSession
         return VStack(spacing: 0) {
             popoverSectionHeader(cameraUIString("camera.menu.resolution"))
             if isVideo {
@@ -1703,7 +1703,7 @@ struct CameraControlsView: View {
                             settings.videoCodec = codec
                             notifySettingsChanged()
                         }
-                        .disabled(mode.usesMultiCamSession && codec == .proRes422)
+                        .disabled(settings.usesMultiCamSession && codec == .proRes422)
                     }
                 }
                 if mode == .video || mode == .timeLapse {
@@ -1723,7 +1723,7 @@ struct CameraControlsView: View {
                     }
                 }
             }
-            if mode.usesMultiCamSession {
+            if settings.usesMultiCamSession {
                 VStack(spacing: 10) {
                     HStack(spacing: 10) {
                         settingMenu(
@@ -1858,7 +1858,7 @@ struct CameraControlsView: View {
                 .accessibilityIdentifier("shotguide.audio.microphone.edit")
             }
 
-            if settings.position == .front || mode.usesMultiCamSession {
+            if settings.position == .front || settings.usesMultiCamSession {
                 HStack(spacing: 10) {
                     compactToggle(
                         title: cameraUIString("camera.control.frontScreenLight"),
@@ -2398,7 +2398,7 @@ struct CameraControlsView: View {
 
     private var bottomControls: some View {
         VStack(spacing: 16) {
-            if !mode.usesMultiCamSession && mode != .multiPhoto {
+            if !settings.usesMultiCamSession && mode != .multiPhoto {
                 lensStrip
                     .allowsHitTesting(!modeSwitchOnly)
                     .accessibilityHidden(modeSwitchOnly)
@@ -2453,7 +2453,7 @@ struct CameraControlsView: View {
             }
         }
         .frame(
-            height: mode.usesMultiCamSession || mode == .multiPhoto
+            height: settings.usesMultiCamSession || mode == .multiPhoto
                 ? ShotGuideCameraControlMetrics.multiCameraBottomControlsHeight
                 : CameraUIControlMetrics.bottomControlsHeight
         )
@@ -2764,7 +2764,7 @@ struct CameraControlsView: View {
 
     private var showsProControls: Bool {
         mode != .cinematic
-            && !mode.usesMultiCamSession
+            && !settings.usesMultiCamSession
             && (capability.supportsManualExposure
                 || capability.supportsManualFocus
                 || capability.supportsManualWhiteBalance)
@@ -3230,7 +3230,7 @@ struct CameraControlsView: View {
             return "\(Int(size.width)) × \(Int(size.height))"
         }
         let requested = videoResolutionLabel(settings.videoResolution)
-        guard !mode.usesMultiCamSession,
+        guard !settings.usesMultiCamSession,
               let applied = capability.activeVideoResolution,
               !settings.videoResolution.isAutomatic,
               applied != settings.videoResolution else { return requested }
@@ -3242,7 +3242,7 @@ struct CameraControlsView: View {
         // rate different from the requested one, display the applied value
         // alone (previously "60 → 30", which read as if 60 were active).
         if mode.requiresVideoRecording,
-           !mode.usesMultiCamSession,
+           !settings.usesMultiCamSession,
            let applied = capability.activeVideoFrameRate,
            applied > 0 {
             return "\(Int(applied.rounded()))"

@@ -1915,3 +1915,35 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - FRMIR28001 및 연결된 CINFRT2801의 추가 좌우 움직임 게이트에서 제외. 새 실기기 측정 PASS로 기록하지 않으며 기존 실패·측정 증거는 보존.
 - 물리 기기 회전, Photo HZ roll=nil로 미확인인 실제 수평 보정, 멀티캠 합성 저장 resourceConstrained 실패는 미해결 유지. 18 Pro Max 접근 없음.
 - 문서만 수정: `rg -n '좌우|FRMIR28001' temp.md`, `git diff --check`로 기록 범위 확인. 앱 코드·빌드 변경 및 TestFlight 재업로드 없음.
+
+## CRTONE2801 — Creator 단일 센서 + 스크립트
+- 사용자 1번 확정: 전/후면 물리 센서 선택 가능, Prompt Top/Bottom/Side 재사용, 스크립트는 화면용으로 저장 영상에 포함하지 않음.
+- 구현: Creator 전용 Single Sensor + Script 항목, 설정의 실제 멀티/단일 경로 분리, 동일 센서 미리보기·녹화·종료 경로 및 단일 Video 수평 처리 재사용. 선택값은 기존 모드 JSON/UserDefaults에 선택적 필드로 저장하며 구버전 누락은 기존 멀티 경로.
+- 검증 명령: xcodebuild build-for-testing -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'id=00008030-001628201AD2802E' -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox'. build-r5 TEST BUILD SUCCEEDED.
+- xcodebuild test-without-building -xctestrun build/dd-device/Build/Products/ShotGuide_ShotGuide_iphoneos27.0-arm64.xctestrun -destination 'id=00008030-001628201AD2802E' -parallel-testing-enabled NO. 선택 단일 그래프/센서/JSON 회귀1 + 기존 모드 JSON7 = 8 PASS(device11-r1).
+- UI r1: 공통 테스트 준비 탭이 Creator 스크립트 키보드를 열어 controls 단언 실패. Creator는 해당 탭 제외. UI r2: 단일 그래프 전환 중 상태 확인 및 메뉴의 미제공 value를 검사하여 실패. 실제 단일 프리뷰 대기와 isSelected trait 단언으로 수정. 단언/타임아웃 우회 없음. 실패 산출물 보존.
+- 산출물: build/validation/CRTONE2801/ (build-r1~r5.log, device11-r1/r2.xcresult 및 첨부, diagnostics-r1/r2.jsonl). 18 Pro Max 접근 없음. 추가 UI/저장 검증 진행 중.
+
+### CRTONE2801 실기기 중간 결과
+- device11-r3 UI1/1 PASS(62초): 메뉴에서 Single Sensor + Script 선택, 실제 단일 프리뷰 대기, 선택 trait 및 Prompt Top/Side 존재 확인, Prompt Bottom 전환, 녹화·Photos 저장·MOV decode·영상/오디오 트랙·A/V 시작 차이 검증. 후면 물리 Wide(sensor_virtual=false), 원본3024×4032 표시·3.7317초·112영상샘플·오디오1트랙, Photos 원본1건 저장653.8ms. 실제 저장 전 readback 및 Photos 저장 성공 증거이며 Photos 재추출/물리 회전 검증으로 확대 해석하지 않음.
+- front11-r1/r2 및 최신 device11-r4 UI: 테스트 본문 전 automation-mode 초기화 timeout. 미지원/skip/PASS 아님. 원본 xctestrun으로 재진단해도 반복되어 사용자에게11 Pro재시동·암호해제·USB연결 요청.18미접근.
+- device11-r4 단위9/9 PASS: 단일 그래프/센서 계약 및 Creator JSON 전면센서·단일선택 복원/구버전 Creator 멀티기본값 포함.
+- build-r7 TEST BUILD SUCCEEDED, release-r1 BUILD SUCCEEDED. 이후 단일Creator 수평고정 버튼 지원조건 보완하여 최종 재빌드 진행. 실제 전면 UI/녹화 및 최신 크롭 육안 확인은 대기.
+
+### CRTONE2801 최종 빌드 확인
+- 최종 소스 Debug `build-r8.log`: TEST BUILD SUCCEEDED. Release `release-r2.log`: BUILD SUCCEEDED. `git diff --check` 통과. source-hashes.json을 최종 소스로 갱신.
+- Release 명령: `xcodebuild build -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Release -destination generic/platform=iOS -derivedDataPath build/dd-device -skipPackagePluginValidation -skipMacroValidation OTHER_SWIFT_FLAGS="$(inherited) -Xfrontend -disable-sandbox"` (셸 실행 시 OTHER_SWIFT_FLAGS 전체를 작은따옴표로 전달).
+- 단위9PASS 및 후면 UI/저장1PASS는 위 실행의 증거를 재사용. 최종 크롭/버튼 변경 뒤 전면·후면 UI 재검증은 자동화 초기화 문제로 대기하며 실기기 완료로 판정하지 않음. temp.md 유지. 이번 기능의 commit/push/TestFlight 업로드는 하지 않음.
+
+## ALLTMP0005 — 11 Pro 통합 실행 1차
+- 확정: 11 Pro만 접근, 가로 Video 전체 구도 fit, PiP 작은 창 내부만 수정 대상. 11 핵심 검증 통과 후 main push/내부TestFlight 허용; 18전용·성능비교 미완료는 제한 공개.
+- `xcrun devicectl device info lockState --device 00008030-001628201AD2802E --timeout 15`: passcodeRequired=false/unlockedSinceBoot=true. Creator UI 두 항목 실행은 automation-mode timeout으로 초기화 실패, 본문0건. 재시동·암호해제·USB 사용자 응답 대기; 단언/timeout 완화 없음.
+- `xcodebuild test-without-building -xctestrun build/dd-device/Build/Products/ShotGuide_ShotGuide_iphoneos27.0-arm64.xctestrun -destination id=00008030-001628201AD2802E -parallel-testing-enabled NO`에 각 only-testing/resultBundle 인수를 추가. 전체 명령은 creator11-r1.log, policies11-r1.log, media11-r1.log 첫 invocation에 보존.
+- policies11-r1: 37/37 PASS, skip0. Creator 단일 그래프 및 모드JSON, 영상·사진 큐 복구/원본보존/부분checkpoint/레거시정책. media11-r1: 6/6 PASS, skip0. 실제Photos거래 동시저장/checkpoint유실·컨테이너이동 중복방지, 생성영상 PiP 첫프레임/edit gap 거부·native회전·수평PiP 마스크. 실촬영·물리회전으로 확대 해석하지 않음.
+- PIPBLK2801 완료: 사용자 범위를 작은 창 내부로 확정. DEV1128001/pip11-r2 실제 UI1PASS 및 검은띠 없음 증거를 재사용하고 최신 마스크 회귀PASS. temp.md에서 제거하고 이전기록은 ALLTMP0005/PIPBLK2801-prior-record.md 보존.
+- 일차 항목별 인벤토리 backlog-inventory.json: 과거배포·외부대기·실기기필요를 구분, 문서에 증거가 언급됐다는 이유만으로 자동 완료하지 않음. 최신 Debug/Release CRTONE2801 build-r8/release-r2 증거 재사용(코드 추가수정 없음). 핵심CreatorUI·촬영 미완료로 commit/push/TestFlight 보류. 산출물 build/validation/ALLTMP0005/.
+
+## TFREL28002 — TestFlight 90943 직접 배포 요청
+- 사용자 홀딩 이후 TestFlight 빌드업 직접 지시로 내부 배포 진행. Creator 단일 센서+스크립트 포함, 기존 미완료 실기기 게이트 유지. 11/18 기기 조작 없음.
+- 재사용: CRTONE2801 Debug r8/Release r2 앱타깃 PASS, ALLTMP0005 11 Pro 설정·저장/Photos거래·PiP 집중43PASS. Creator 후면 촬영/저장 과거1PASS; 전면/최종UI automation 초기화 실패는 미완료 공개.
+- ASC 최신90942 VALID 조회 후 앱/확장/watch 빌드90943 통일. 최소iOS26 및 버전1.0.0 유지. 명령과 산출물 build/validation/TFREL28002/.

@@ -5,6 +5,28 @@ import CameraCore
 
 @MainActor
 final class CameraModeSettingsStoreTests: XCTestCase {
+    func testCreatorSingleSensorProfileRestoresChosenPhysicalSensor() throws {
+        try withURL { url in
+            var settings = ShotGuideCaptureSettings.default
+            settings.mode = .creator
+            settings.creatorSingleSensor = true
+            settings.position = .front
+            settings.lensID = "physical-front"
+            try CameraModeSettingsStore(url: url).save(CameraModeSettingsProfile(settings: settings))
+            let restored = try XCTUnwrap(CameraModeSettingsStore(url: url).lastProfile?.settings)
+            XCTAssertTrue(restored.isSingleSensorCreator)
+            XCTAssertFalse(restored.usesMultiCamSession)
+            XCTAssertEqual(restored.position, .front)
+            XCTAssertEqual(restored.lensID, "physical-front")
+        }
+        try withURL { url in
+            try Data(#"{"version":1,"lastMode":"creator","modes":{"creator":{"settings":{"mode":"creator"}}}}"#.utf8).write(to: url)
+            let restored = try XCTUnwrap(CameraModeSettingsStore(url: url).lastProfile?.settings)
+            XCTAssertFalse(restored.isSingleSensorCreator)
+            XCTAssertTrue(restored.usesMultiCamSession)
+        }
+    }
+
     private func withURL(_ body: (URL) throws -> Void) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

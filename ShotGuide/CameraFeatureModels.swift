@@ -62,7 +62,7 @@ import ImageIO
 
 /// Product layout selection; legacy engine identifiers remain persisted for compatibility.
 enum MultiCameraLayout: String, CaseIterable, Codable, Sendable {
-    case pictureInPicture, speaker, equalSplit, portraitOnTop, landscapeOnTop
+    case pictureInPicture, speaker, equalSplit, portraitOnTop, landscapeOnTop, singleSensor
 
     var engineMode: CameraMode {
         switch self {
@@ -73,6 +73,7 @@ enum MultiCameraLayout: String, CaseIterable, Codable, Sendable {
 
     var title: String {
         switch self {
+        case .singleSensor: "Single Sensor + Script"
         case .pictureInPicture: "Picture in Picture"
         case .speaker: "Speaker"
         case .equalSplit: "Equal Split"
@@ -83,6 +84,7 @@ enum MultiCameraLayout: String, CaseIterable, Codable, Sendable {
 
     var symbol: String {
         switch self {
+        case .singleSensor: "camera"
         case .pictureInPicture: "pip"
         case .speaker: "rectangle.split.2x1"
         case .equalSplit: "rectangle.split.1x2"
@@ -134,8 +136,10 @@ typealias CaptureGraphDescriptor = CameraModesKit.SingleCameraGraphDescriptor
 extension SingleCameraGraphDescriptor {
     static func forSettings(_ settings: ShotGuideCaptureSettings) -> CaptureGraphDescriptor {
         let normalized = settings.enforcingAudioPolicy()
+        var contract = normalized.contractSettings
+        contract.mode = normalized.singleCameraMode
         return SingleCameraGraphPolicy.descriptor(
-            for: normalized.contractSettings,
+            for: contract,
             livePhotoEnabled: normalized.livePhotoEnabled,
             enhancedMicrophoneEnabled: normalized.enhancedMicrophoneEnabled,
             horizonLockEnabled: normalized.horizonLockMode.isEnabled
@@ -148,7 +152,11 @@ extension CaptureGraphSignature {
         _ settings: ShotGuideCaptureSettings,
         dualAspectUsesIndependentLenses: Bool
     ) -> CaptureGraphSignature {
-        CameraModePolicyRegistry.standard.graphPlan(
+        if settings.isSingleSensorCreator {
+            return CaptureGraphSignature(family: .single, primaryPosition: settings.contractSettings.position,
+                                         primaryLensID: settings.lensID, secondaryLensID: nil)
+        }
+        return CameraModePolicyRegistry.standard.graphPlan(
             settings: settings.contractSettings,
             generation: .initial,
             secondaryLensID: settings.dualBackLensID,
@@ -1658,6 +1666,12 @@ struct RideTelemetryReducer: Sendable {
 }
 
 struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
+    // Optional for compatibility with previously saved settings documents.
+    var creatorSingleSensor: Bool? = nil
+    var isSingleSensorCreator: Bool { mode == .creator && creatorSingleSensor == true }
+    var singleCameraMode: CameraMode { isSingleSensorCreator ? .video : mode }
+    var usesMultiCamSession: Bool { mode.usesMultiCamSession && !isSingleSensorCreator }
+
     var mode: CameraMode
     var position: CameraLensPosition
     var lensID: String?
@@ -1699,11 +1713,11 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     // The leveling processor delivers an upright portrait-canvas raster.
     // A landscape lock selects a crop shape, not a second pixel rotation.
     var usesUprightHorizonVideoRaster: Bool {
-        (mode == .video || mode == .cinematic) && horizonLockMode.isEnabled
+        (singleCameraMode == .video || mode == .cinematic) && horizonLockMode.isEnabled
     }
     var uprightHorizonVideoRotationDegrees: Double? { usesUprightHorizonVideoRaster ? 90 : nil }
     var forcesLandscapeVideoOutput: Bool {
-        (mode == .video && videoCaptureFraming == .landscape)
+        (singleCameraMode == .video && videoCaptureFraming == .landscape)
             || (usesUprightHorizonVideoRaster && horizonLockCaptureOrientation?.isLandscape == true)
     }
     var dualFrontVideoResolution: CaptureVideoResolution
@@ -1942,7 +1956,7 @@ extension ShotGuideCaptureSettings {
         return CaptureSettings(
             mode: mode,
             position: position.contractPosition,
-            lensID: mode.usesMultiCamSession ? dualFrontLensID : lensID,
+            lensID: usesMultiCamSession ? dualFrontLensID : lensID,
             zoomFactor: zoomFactor,
             exposureEV: Double(exposureBias),
             focusPosition: focusControlMode == .manual ? Double(manualFocusPosition) : nil,
@@ -2046,7 +2060,7 @@ struct CameraModeVideoFormatMemory: Codable, Equatable, Sendable {
             for: settings.mode,
             requestedFrameRate: frameRate
         )
-        if settings.mode.usesMultiCamSession {
+        if settings.usesMultiCamSession {
             updated.dualFrontVideoResolution = dualFrontResolution
             updated.dualFrontFrameRate = dualFrontFrameRate
             updated.dualBackVideoResolution = dualBackResolution

@@ -1862,7 +1862,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     var availableLenses: [CameraLens] {
-        if settings.mode.usesMultiCamSession {
+        if settings.usesMultiCamSession {
             return capability.lenses.filter {
                 $0.position == .back
                     && availableDualBackCameraIDs.contains($0.id)
@@ -1938,7 +1938,7 @@ final class CameraCaptureController: ObservableObject {
         let portraitLightingEnabled = configuration.portraitLightingEffect != .natural
             && configuration.portraitLightingIntensity > 0
         return SingleCameraPreviewFrameDeliveryPolicy.requiresSoftwarePreviewFrames(
-            mode: configuration.mode,
+            mode: configuration.isSingleSensorCreator ? .video : configuration.mode,
             dualAspectUsesIndependentLenses:
                 dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses,
             horizonLockEnabled: configuration.horizonLockMode.isEnabled,
@@ -1951,7 +1951,7 @@ final class CameraCaptureController: ObservableObject {
 
     private func multiCamPreviewFrameDeliveryRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
         MultiCameraPreviewFrameDeliveryPolicy.requiresSoftwarePreviewFrames(
-            isMultiCameraMode: configuration.mode.usesMultiCamSession,
+            isMultiCameraMode: configuration.usesMultiCamSession,
             softwarePreviewSelected: configuration.multiCamProcessingMode == .softwareAndHardware,
             previewEffectsRequireFrames: activeDualPreviewLUT != nil && selectedLUTRequiresPreviewFrames
         )
@@ -2363,7 +2363,7 @@ final class CameraCaptureController: ObservableObject {
             beginRecordingFinalizationBackgroundTask()
         }
         if isRecording, recordingFinalizeTask == nil {
-            stopRecording(deferPhotoLibrarySave: settings.mode.usesMultiCamSession)
+            stopRecording(deferPhotoLibrarySave: settings.usesMultiCamSession)
         }
         guard startupTask == nil, hasActiveCaptureSession else {
             stopCaptureSession(backgroundTaskGeneration: shutdownBackgroundGeneration)
@@ -2751,7 +2751,7 @@ final class CameraCaptureController: ObservableObject {
             ])
         } else if let remembered = modeVideoFormatMemory[Self.modeCameraMemoryKey(for: updated)] {
             updated = remembered.applying(to: updated)
-        } else if updated.mode.requiresVideoRecording, !updated.mode.usesMultiCamSession {
+        } else if updated.mode.requiresVideoRecording, !updated.usesMultiCamSession {
             // Use the largest raster and its highest supported rate together.
             if let best = highestResolutionFormat(for: updated.position, lensID: updated.lensID) {
                 updated.videoResolution = CaptureVideoResolution(width: best.width, height: best.height)
@@ -2799,7 +2799,7 @@ final class CameraCaptureController: ObservableObject {
         // whenever the device supports it. The old toggle was disabled on
         // unsupported hardware, so this only ever repairs a stale `false`.
         var updated = updated
-        if updated.mode.usesMultiCamSession {
+        if updated.usesMultiCamSession {
             if updated.horizonLockMode.isEnabled {
                 if settings.mode == updated.mode, settings.horizonLockMode.isEnabled,
                    updated.multiCamProcessingMode == .hardwareOnly {
@@ -3081,9 +3081,10 @@ final class CameraCaptureController: ObservableObject {
             || previous.whiteBalanceTint != updated.whiteBalanceTint
         // A repeated explicit selection must retry a resource-limited format,
         // even when the stored request already equals the user's selection.
-        let needsReconfiguration = (retryMultiCamFormat && updated.mode.usesMultiCamSession
+        let needsReconfiguration = (retryMultiCamFormat && updated.usesMultiCamSession
                 && appliedDualVideoConfiguration?.hasRequestedFormatMismatch == true)
             || previous.mode != updated.mode
+            || previous.isSingleSensorCreator != updated.isSingleSensorCreator
             || previous.position != updated.position
             || previous.lensID != updated.lensID
             || previous.videoResolution != updated.videoResolution
@@ -3168,7 +3169,7 @@ final class CameraCaptureController: ObservableObject {
             zoomTask = Task { [weak self] in
                 guard let self else { return }
                 guard !Task.isCancelled else { return }
-                if updated.mode.usesMultiCamSession {
+                if updated.usesMultiCamSession {
                     try? await multiCamService.setZoomFactor(updated.zoomFactor, side: .back)
                 } else {
                     if let appliedCapability = try? await captureService.setZoomFactor(updated.zoomFactor) {
@@ -3188,7 +3189,7 @@ final class CameraCaptureController: ObservableObject {
         if previous.torchLevel != updated.torchLevel {
             Task { [weak self] in
                 guard let self else { return }
-                if updated.mode.usesMultiCamSession {
+                if updated.usesMultiCamSession {
                     try? await multiCamService.setTorchLevel(updated.torchLevel, side: .back)
                 } else {
                     try? await captureService.setTorchLevel(updated.torchLevel)
@@ -3217,7 +3218,7 @@ final class CameraCaptureController: ObservableObject {
                 }
             }
         }
-        if manualControlsChanged, !needsReconfiguration, !updated.mode.usesMultiCamSession {
+        if manualControlsChanged, !needsReconfiguration, !updated.usesMultiCamSession {
             Task { [weak self] in
                 do {
                     try await self?.captureService.applyManualControls(updated)
@@ -3292,7 +3293,7 @@ final class CameraCaptureController: ObservableObject {
             setMultiCameraLayout(multiCameraLayout == .portraitOnTop ? .landscapeOnTop : .portraitOnTop)
             return
         }
-        if settings.mode.usesMultiCamSession {
+        if settings.usesMultiCamSession {
             var updated = dualPreviewConfiguration
             updated.mainPane = updated.mainPane.opposite
             dualPreviewConfiguration = updated
@@ -3406,15 +3407,25 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func setMultiCameraLayout(_ layout: MultiCameraLayout) {
+        guard layout != .singleSensor || settings.mode == .creator else { return }
         guard !isRecording, recordingStartTask == nil, recordingFinalizeTask == nil else { return }
         if isBusy || isModeTransitioning {
             deferCameraControl(.layout(layout))
             return
         }
         if settings.mode == .creator {
+            var updated = settings
+            updated.creatorSingleSensor = layout == .singleSensor
+            if updated.isSingleSensorCreator,
+               !capability.lenses.contains(where: { $0.id == updated.lensID && !$0.isVirtualDevice }) {
+                let lenses = capability.lenses.filter { $0.position == updated.position && !$0.isVirtualDevice }
+                updated.lensID = (lenses.first { $0.kind == .wide } ?? lenses.first)?.id
+                updated.zoomFactor = 1
+            }
             if let previewMode = MultiCamPreviewLayoutMode(rawValue: layout.rawValue) {
                 setDualPreviewMode(previewMode)
             }
+            applySettings(updated)
             return
         }
         multiCameraLayout = layout
@@ -4240,7 +4251,7 @@ final class CameraCaptureController: ObservableObject {
             ))
             return
         }
-        if settings.mode.usesMultiCamSession && !resourceAllows(.multiCameraCapture) {
+        if settings.usesMultiCamSession && !resourceAllows(.multiCameraCapture) {
             publishError(CaptureError.unsupported(resourceBlockReason(.multiCameraCapture)))
             return
         }
@@ -5557,7 +5568,7 @@ final class CameraCaptureController: ObservableObject {
     }
 
     func toggleRecordingPause() {
-        guard isRecording, !isBusy, !settings.mode.usesMultiCamSession, settings.mode != .timeLapse else { return }
+        guard isRecording, !isBusy, !settings.usesMultiCamSession, settings.mode != .timeLapse else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -6108,7 +6119,7 @@ final class CameraCaptureController: ObservableObject {
                     hasActiveCaptureSession = true
                     if previewsMultiPhoto && settings.mode == .multiPhoto {
                         activeCaptureGraph = .multiPhoto
-                    } else if videoFormatMenuFixture && settings.mode.usesMultiCamSession {
+                    } else if videoFormatMenuFixture && settings.usesMultiCamSession {
                         activeCaptureGraph = .multiCam
                     } else if videoFormatMenuFixture && settings.mode == .dualAspect {
                         activeCaptureGraph = .dualAspect
@@ -6253,7 +6264,7 @@ final class CameraCaptureController: ObservableObject {
                     singlePreviewFramesRequired ? sensorDriver : nil,
                     generation: captureGeneration
                 )
-                let requestedDualCapture = requestedMode.usesMultiCamSession
+                let requestedDualCapture = settings.usesMultiCamSession
                 let requestedMultiPhoto = requestedMode == .multiPhoto
                 CameraDiagnostics.shared.refreshRuntimeResourceState()
                 refreshResourceHealth()
@@ -7182,7 +7193,7 @@ final class CameraCaptureController: ObservableObject {
             simulatedApertureTask?.cancel()
             simulatedApertureTask = nil
         }
-        if (updated.mode == .video || updated.mode == .cinematic || updated.mode.usesMultiCamSession), updated.horizonLockMode.isEnabled {
+        if (updated.singleCameraMode == .video || updated.mode == .cinematic || updated.usesMultiCamSession), updated.horizonLockMode.isEnabled {
             if !previousSettings.horizonLockMode.isEnabled || previousSettings.mode != updated.mode
                 || previousSettings.videoCaptureFraming != updated.videoCaptureFraming {
                 horizonLockActivationOrientation = requestedHorizonActivationOrientation
@@ -7910,7 +7921,7 @@ final class CameraCaptureController: ObservableObject {
             && dualAspectConfigurationSnapshot?.lensConfiguration.usesIndependentLenses == true
         let usesSharedSensorDualAspect = captureSettings.mode == .dualAspect
             && dualAspectConfigurationSnapshot?.lensConfiguration.sourcePolicy == .sharedSensorCrop
-        let usesMultiCam = captureSettings.mode.usesMultiCamSession && !usesIndependentDualAspect
+        let usesMultiCam = captureSettings.usesMultiCamSession && !usesIndependentDualAspect
         recordingDualAspectConfiguration = dualAspectConfigurationSnapshot
         recordingDualPreviewConfiguration = usesMultiCam ? dualPreviewConfiguration : nil
         recordingCommonEpoch = captureSettings.mode == .dualAspect ? commonEpoch : nil
@@ -8116,7 +8127,8 @@ final class CameraCaptureController: ObservableObject {
     ) -> Task<Void, Never> {
         if let recordingFinalizeTask { return recordingFinalizeTask }
         let recordingMode = settings.mode
-        let multiCamHorizonRequested = recordingMode.usesMultiCamSession && settings.horizonLockMode.isEnabled
+        let recordingUsesMultiCam = settings.usesMultiCamSession
+        let multiCamHorizonRequested = recordingUsesMultiCam && settings.horizonLockMode.isEnabled
         recordingEpoch &+= 1
         let commonEpoch = recordingEpoch
         isBusy = true
@@ -8200,7 +8212,7 @@ final class CameraCaptureController: ObservableObject {
                         directory = take.frontVideoURL.deletingLastPathComponent()
                         audioPlan = take.audioRenderPlan
                         commonStartSeconds = take.manifest.commonStartSeconds
-                    } else if recordingMode.usesMultiCamSession {
+                    } else if recordingUsesMultiCam {
                         let take = try await multiCamService.stopRecording(
                             validateReadback: requestedReliabilitySoakProfile != nil
                                 || captureReliabilityReadbackRequested
@@ -8320,7 +8332,7 @@ final class CameraCaptureController: ObservableObject {
                         pipConfiguration: dualPreviewConfigurationSnapshot?.mode == .pictureInPicture
                             ? dualPreviewConfigurationSnapshot : nil,
                         hud: hud,
-                        denoise: !recordingMode.usesMultiCamSession
+                        denoise: !recordingUsesMultiCam
                             && recordingMode != .dualAspect && recordingMode != .timeLapse && recordingMode != .cinematic
                             && !(recordingMode == .video && settings.enhancedMicrophoneEnabled),
                         dualAspectPlan: sharedPlan,
@@ -8567,7 +8579,7 @@ final class CameraCaptureController: ObservableObject {
                             && photoLibrarySaveComplete
                             && audioOutputFailures.isEmpty
                     )
-                } else if settings.mode.usesMultiCamSession {
+                } else if settings.usesMultiCamSession {
                     let take = try await multiCamService.stopRecording(
                         validateReadback: requestedReliabilitySoakProfile != nil
                             || captureReliabilityReadbackRequested
@@ -11643,7 +11655,7 @@ final class CameraCaptureController: ObservableObject {
                 )
             }
         }
-        guard settings.mode.usesMultiCamSession else {
+        guard settings.usesMultiCamSession else {
             if criticalWarning, isRecording, !isBusy {
                 CameraDiagnostics.shared.record("recording_thermal_warning_finalize_requested", fields: [
                     "mode": settings.mode.rawValue,
@@ -11662,7 +11674,7 @@ final class CameraCaptureController: ObservableObject {
                       lifecycleGeneration: lifecycleGeneration,
                       recordingEpoch: recordingEpoch
                   ),
-                  settings.mode.usesMultiCamSession else {
+                  settings.usesMultiCamSession else {
                 CameraDiagnostics.shared.record("resource_pressure_decision_stale_ignored", fields: [
                     "event_lifecycle_generation": String(pressureToken.lifecycleGeneration),
                     "current_lifecycle_generation": String(lifecycleGeneration),
@@ -12247,7 +12259,7 @@ final class CameraCaptureController: ObservableObject {
             lastValidInterfaceOrientation = deviceOrientation
         }
 
-        if (settings.mode == .video || settings.mode == .cinematic || settings.mode.usesMultiCamSession), settings.horizonLockMode.isEnabled {
+        if (settings.singleCameraMode == .video || settings.mode == .cinematic || settings.usesMultiCamSession), settings.horizonLockMode.isEnabled {
             if horizonLockActivationOrientation == nil { horizonLockActivationOrientation = lastValidInterfaceOrientation }
             settings.horizonLockCaptureOrientation = horizonLockActivationOrientation
             return horizonLockActivationOrientation ?? lastValidInterfaceOrientation
@@ -12521,6 +12533,8 @@ final class CameraCaptureController: ObservableObject {
 
     static func loadSettings(defaults: UserDefaults = .standard) -> ShotGuideCaptureSettings {
         var settings = ShotGuideCaptureSettings.default
+        settings.creatorSingleSensor = defaults.object(forKey: "camera.creator.singleSensor") == nil
+            ? nil : defaults.bool(forKey: "camera.creator.singleSensor")
         settings.multiCamProcessingModeBeforeHorizon = defaults.string(forKey: "camera.video.processingModeBeforeHorizon")
             .flatMap(MultiCamProcessingMode.init(rawValue:))
         settings.videoStabilizationChoice = defaults.string(forKey: "camera.video.stabilizationChoice")
@@ -12699,6 +12713,7 @@ final class CameraCaptureController: ObservableObject {
         guard shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
         defaults.removeObject(forKey: "camera.video.includeAudio")
         defaults.removeObject(forKey: "camera.includeAudio")
+        defaults.set(settings.creatorSingleSensor, forKey: "camera.creator.singleSensor")
         defaults.set(settings.mode.rawValue, forKey: "camera.mode")
         defaults.set(settings.position.rawValue, forKey: "camera.position")
         defaults.set(settings.videoStabilizationChoice?.rawValue, forKey: "camera.video.stabilizationChoice")
@@ -13674,7 +13689,7 @@ extension CameraCaptureController {
                     : probe.validPreviewing
             }
             @MainActor func activeVideoInputReadback() async -> [String: String] {
-                if settings.mode.usesMultiCamSession {
+                if settings.usesMultiCamSession {
                     let ids = await multiCamService.currentInputDeviceIDs()
                     return [
                         "active_input_route": "multicam",
@@ -14194,7 +14209,7 @@ extension CameraCaptureController {
                         }
                         let inputReadback = await activeVideoInputReadback()
                         let activeLensID = inputReadback["actual_active_video_device_id"] ?? "unavailable"
-                        if !settings.mode.usesMultiCamSession,
+                        if !settings.usesMultiCamSession,
                            let selectedLensID = settings.lensID,
                            activeLensID != selectedLensID {
                             throw NSError(domain: "IP11OPT001.modeLensFallback", code: 1,
@@ -14240,7 +14255,7 @@ extension CameraCaptureController {
                         applySettings(updated)
                         try await wait("lens") { ready() && self.settings.lensID == lens.id }
                         let inputReadback = await activeVideoInputReadback()
-                        let activeLensID = settings.mode.usesMultiCamSession
+                        let activeLensID = settings.usesMultiCamSession
                             ? inputReadback["actual_back_camera_id"] ?? "unavailable"
                             : inputReadback["actual_active_video_device_id"] ?? "unavailable"
                         guard activeLensID == lens.id else {
