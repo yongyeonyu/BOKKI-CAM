@@ -1947,3 +1947,9 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - 사용자 홀딩 이후 TestFlight 빌드업 직접 지시로 내부 배포 진행. Creator 단일 센서+스크립트 포함, 기존 미완료 실기기 게이트 유지. 11/18 기기 조작 없음.
 - 재사용: CRTONE2801 Debug r8/Release r2 앱타깃 PASS, ALLTMP0005 11 Pro 설정·저장/Photos거래·PiP 집중43PASS. Creator 후면 촬영/저장 과거1PASS; 전면/최종UI automation 초기화 실패는 미완료 공개.
 - ASC 최신90942 VALID 조회 후 앱/확장/watch 빌드90943 통일. 최소iOS26 및 버전1.0.0 유지. 명령과 산출물 build/validation/TFREL28002/.
+
+### TFREL28002 — 90943 업로드·Internal 연결 완료, 웹 readback 대기
+- 소스 main 커밋 bbb0468 push 성공. Archive/서명검증/EXPORT SUCCEEDED 및 Uploaded ShotGuide 확인. com.taption.shotguide/1.0.0(90943)/최소iOS26.0.
+- ASC build 3b48bbd3-fe93-4231-b7be-bcceafa8922a VALID. Internal attach204, 그룹116개 중90943 포함, 테스터1명 INSTALLED API확인(90943 설치 완료 의미 아님). beta notes에Creator변경·43PASS·전면UI/물리회전/성능/18회귀 미완료 공개 및readback.
+- 웹 새로고침 시 authResult=FAILED 로그인화면으로 이동하여 최신그룹목록/테스터화면 readback 미완료. API 성공과 웹 미확인을 구분하며 TFREL28002는temp.md에유지. build/validation/TFREL28002/{commands.txt,archive.log,archive-manifest.json,export-upload.log,asc-attach-readback.json,beta-notes-readback.json,web-login-blocked.png,web-login-blocked.txt}.
+- 기기 테스트 홀딩 유지. 소스 변경을 추가하지 않았으며 일반43건 결과를 전체기능통과로 확대하지 않음.
