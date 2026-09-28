@@ -1971,3 +1971,6 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - 사용자추가지시로iOS앱/확장 TARGETED_DEVICE_FAMILY=1,MacCatalyst/MacDesigned/XRDesigned지원NO. 스토어설명양언어iPhone전용·iOS26정합. Watch는기존iPhone동반앱유지.
 - 기존APPREV2801 universal export는사용자지시직후SIGINT종료130,제출연결하지않음. iPhone전용archive: ARCHIVE SUCCEEDED/서명exit0,archive-manifest.json UIDeviceFamily=[1]/1.0.1(1)/iOS26확인.
 - 명령: TFREL28002 commands.txt와같은archive/export인수,산출물경로만build/validation/IPONLY2801/사용. export-upload.log에업로드결과추적. 전체실기기미검증은그대로유지.
+
+- IPONLY2801 최종: iPhone전용1.0.1(1) EXPORT SUCCEEDED/Upload succeeded, ASC34b13b61-1446-4bdd-b527-82eb2aae072f VALID. APPREV2801 helper는preReleaseVersion=1.0.1까지대조하여과거1.0.0(1)과구분. Internal그룹추가및APIreadback,스토어1.0.1build관계PATCH/GET동일ID확인. store-build-readback.json/asc-attach-readback.json. main3ff8027 push.
+- 웹로그인만료로Internal그룹/테스터UIreadback대기. 심사스크린샷/등급/권리/개인정보답변등미완료이며실제심사제출아님. 버전/기기범위/업로드작업만완료,외부framework dSYM 경고는업로드비차단.
