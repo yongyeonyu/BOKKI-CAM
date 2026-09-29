@@ -1,55 +1,46 @@
-# Codex(ChatGPT) 인계 프롬프트 — 2026-09-29 16:50
+# Codex(ChatGPT) 인계 프롬프트 — 2026-09-29 (배포 완료 후 검증 인계)
 
 아래 블록을 Codex에 그대로 보낸다.
 
 ```text
 대표님 Mac의 로컬 저장소 /Users/u_mo_c/Documents/taption cam (GitHub https://github.com/yongyeonyu/ShotGuide, 브랜치 main)에서 iOS 카메라 앱 ShotGuide(표시 이름 YYY CAM) 작업을 이어받아 주세요. 사용자는 "대표님"이며 한국어 존댓말로, 결론 먼저 짧게 보고합니다.
 
-## 목표
-1) 미커밋 변경을 main에 커밋 → 2) origin main에 push → 3) TestFlight 1.0.1(3) 빌드 업로드 → 4) 내부 그룹 "ShotGuide Internal"에 추가하고 readback까지 확인.
+## 현재 상태 (인계 시점 — 배포는 이미 끝났습니다)
+- 로컬 main = origin/main = a936e80 (완전 동기화, push 불필요).
+- 최근 커밋: a936e80(CHNHNG2901 Dual Aspect 멈춤 수정 + PANOFX2901 파노라마 포맷 변환), 8b6bc1b(모드 전환 속도·@Observable·마이크 레벨).
+- TestFlight: 1.0.1(3) 업로드 완료, ASC VALID, ShotGuide Internal 그룹 추가·그룹 빌드 목록 readback 완료(Delivery UUID 6a934cce-4c01-4415-8cd0-ad36119a5433). 스토어 심사는 1.0.1(2)가 WAITING_FOR_REVIEW로 그대로. 근거: test.md TFPUSH2901.
+- 미커밋(커밋하지 말 것): .kiro/settings/cli.json(로컬 에디터 설정), test.md(검증 기록, .gitignore 아님이지만 검증 로그라 로컬 유지). temp.md는 .gitignore 대상.
+
+## 이번 인계의 목표 = 실기기 기능 검증 (코드/배포 아님)
+빌드·설치·업로드는 끝났습니다. 남은 것은 두 기기 실촬영 확인입니다. 빌드 성공이나 설치 성공을 기능 통과로 보고하지 마세요(AGENTS.md 규칙, engineering-rules.md 완료 정의).
 
 ## 먼저 읽을 것
-AGENTS.md → docs/README.md → docs/development-status.md → docs/engineering-rules.md → docs/development-validation.md.
-규칙: 요청 밖 UI 변경 금지, 빌드 동시 실행 금지, 빌드·업로드 성공을 실기기 기능 통과로 보고하지 않기, force push 금지.
+AGENTS.md → docs/README.md → docs/development-status.md → docs/engineering-rules.md → docs/development-validation.md → docs/review-2026-09-29/open-items-triage.md(열린 항목·검증 체크리스트).
 
-## 현재 Git 상태 (인계 시점)
-- 로컬 main 8b6bc1b, origin/main 731f90f보다 7커밋 앞섬(원격 미반영).
-- 미커밋(커밋 대상, 이 목록 외 파일이 있으면 커밋하지 말고 대표님께 확인):
-  - ShotGuide/CameraCaptureController.swift — CHNHNG2901: 공유 렌즈 Dual Aspect(.single 그래프)에서 finishStartup이 조용히 취소돼 전환이 멈추던 버그 수정 + camera_startup_cancelled_while_current 진단
-  - ShotGuideCameraKit/Sources/PanoramaModeKit/PanoramaCaptureEngine.swift — PANOFX2801: OpenCV가 못 읽는 픽셀 포맷을 BGRA로 변환
-  - ShotGuideCameraKit/Tests/PanoramaModeKitTests/PanoramaCaptureEngineTests.swift — 420f·x420 수용 테스트
-  - docs/development-status.md, docs/chatgpt-handoff-prompt.md, docs/README.md — 문서 갱신
-- temp.md는 .gitignore 대상이라 커밋되지 않는 것이 정상입니다.
+## 검증 대상 기기
+- iPhone 11 Pro (UDID는 development-validation.md 참조)
+- iPhone 18 Pro Max (UDID 00008160-000E195A1140000A) — 자주 연결이 끊김(CoreDevice 4016). 검증 전 USB 연결·잠금 해제 필요.
+- 앱 번들: com.taption.shotguide. 검증된 Debug 산출물 재사용 가능: /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app (a936e80 코드).
 
-## 할 일
-1. 확인: `git status --short`, `git log -3 --oneline`, `git fetch origin && git status -sb`. origin/main이 731f90f가 아니면(누가 먼저 push함) 멈추고 대표님께 보고.
-2. 검증(커밋 전, 가벼운 것만. 호스트 메모리가 부족하니 동시에 돌리지 말 것):
-   - `cd ShotGuideCameraKit && swift test --disable-sandbox --filter PanoramaModeKitTests` → 9/9 통과
-   - docs/development-validation.md의 Debug 기기 빌드 명령 → BUILD SUCCEEDED
-3. 커밋: 위 파일만 개별 stage(`git add <파일>`, `git add .` 금지). 메시지 예:
-   "Fix shared-lens Dual Aspect startup stall; convert unsupported panorama formats"
-   본문에 검증됨(호스트 테스트, Debug 빌드, 11 Pro 스트레스 40회)과 미검증(18 Pro Max 설치·파노라마 실촬영)을 구분해 적을 것. 비밀키·토큰이 섞이지 않았는지 `git diff --cached`로 확인.
-4. Push: `git push origin main` (force 금지). 거부되면 rebase/force 하지 말고 대표님께 보고.
-5. TestFlight:
-   - 빌드 번호: pbxproj CURRENT_PROJECT_VERSION = 3(8곳 동일), MARKETING_VERSION 1.0.1. App Store Connect(앱 ID 6804921457)에 1.0.1(3)이 이미 있으면 모든 타깃을 같은 다음 번호로 올리고 그 변경도 커밋·push.
-   - Release 아카이브: `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Release -destination 'generic/platform=iOS' -archivePath <스크래치>/ShotGuide.xcarchive -allowProvisioningUpdates archive`
-   - 업로드: `xcodebuild -exportArchive -archivePath <스크래치>/ShotGuide.xcarchive -exportOptionsPlist ci/ExportOptions-AppStore.plist -exportPath <스크래치>/export -allowProvisioningUpdates` (destination=upload, 팀 4FWG8XXYM7). 자동 서명 실패 시 ci/ExportOptions-AppStore-Manual.plist.
-   - 확인할 것: 업로드 IPA가 iPhone 전용이고 Watch companion이 끼지 않았는지(커밋 731f90f 참고). "UPLOAD SUCCEEDED"와 Delivery UUID를 로그에서 확인.
-   - ASC 처리 완료(VALID) 대기 → 수출 규정 응답이 필요하면 처리 → 내부 그룹 "ShotGuide Internal"에 빌드 추가.
-   - readback(AGENTS.md TFINT82901): 그룹의 빌드 목록에 해당 빌드가 있는지, 테스터 화면(TestFlight 앱 또는 ASC 테스터 상태)에 노출되는지 확인한 뒤에만 완료 보고.
-   - 심사 중인 1.0.1(2) 제출을 취소하거나 새로 심사 제출하지 말 것.
-6. 보고(한 번에, 항목별 구분): 커밋 해시, push 결과, 빌드 번호, 업로드 결과(Delivery UUID), ASC 처리 상태, 그룹 추가·readback 결과, 실행 명령과 로그 경로. 실패한 단계가 있으면 그 단계와 원인만 짧게.
+## 최우선 미확정 항목 (실촬영으로만 판정 가능)
+1. PANOFX2901 파노라마 실촬영: 파노라마 한 번 찍은 뒤 기기 로그의 panorama_engine_rejections에서 converted_format_* / conversion_failed 카운트 확인. 프레임이 실제로 stitch에 들어가 결과 이미지가 나오는지. (a936e80이 10비트/미지원 포맷을 BGRA로 변환하도록 고쳤으나 18에서 실효 미확인)
+2. CHNHNG2901 멀티캠→Dual Aspect: 11 Pro에서 손으로 PiP↔상하 레이아웃을 여러 번 오간 뒤 다른 모드로 정상 전환되는지(자동 스트레스 40회는 통과, 손조작 미확인). 18 Pro Max(렌즈 2개 Dual Aspect)에서도 확인.
+3. 모드 전환 속도(MODSPD2901): 11 Pro에서 멀티→단일/단일→멀티/멀티→멀티 각 5회. 기존값 0.87/0.91/0.96초 대비 개선 여부를 기기 로그로 측정.
 
-## 이번 빌드 내용 (실기기 확인 상태)
-- 실기기 확인 완료: 망원 4x 물리 표시(ZMPHYS2801).
-- 빌드·설치만 됨(대표님 확인 필요): 야간 전 모드, 버블 진동, 사진 부분 LUT, 조리개 HW/SW·연속 조절·배지·렌즈 자동 정렬, 시네마틱 메뉴 반응성, AirPods·iPhone 마이크 개별 레벨 위젯, 처리 큐 재시도·삭제, 노이즈 제거 오판 수정, 렌즈/배율 표시, 사진 수평고정↔Live Photo 배타, 수평 해상도 라벨, 수평 Video 1:1, 상단 메뉴 균등 간격, 모드 전환 속도 개선·@Observable·비동기 로그, 공간 비디오 목록 제거.
-- 11 Pro 스트레스 확인: 멀티캠→Dual Aspect 멈춤 수정(CHNHNG2901).
-- 미확정: 파노라마 실촬영(PANOFX2801, 재촬영 후 panorama_engine_rejections 로그로 판정).
+## 빌드·설치만 된 항목 (대표님 실기기 확인 대기, 약 97건)
+open-items-triage.md에 항목별 조작 체크리스트가 있습니다. 대표님이 두 기기에서 조작해 주셔야 하며, Codex는 설치·로그 수집·판정만 합니다. 주요 항목: 야간 전 모드, 버블 진동, 사진 부분 LUT, 조리개 HW/SW·연속 조절·배지·렌즈 자동 정렬, AirPods·iPhone 마이크 개별 레벨 위젯, 처리 큐 재시도·삭제, 노이즈 제거 오판 수정, 사진 수평고정↔Live Photo 배타, 수평 해상도 라벨, 수평 Video 1:1, 상단 메뉴 균등 간격, @Observable 전환 후 화면 반영·설정 유지.
 
-## 이후 개발 (대표님 지시 전 착수 금지)
-- 후보: 백그라운드 처리 큐(BGQUEU2901), 멀티↔단일 전환 재측정, 공간 비디오 소스 정리. 근거는 docs/review-2026-09-29/*.md, 열린 항목은 docs/review-2026-09-29/open-items-triage.md.
-- 결정 대기: STBAPP2801, HZRSP2801, 설정 노출 메뉴 위치, AIRSID2901.
+## 검증 절차
+1. 기기 연결 확인: `xcrun devicectl list devices`. 18이 안 보이면 USB 연결·잠금 해제 요청.
+2. 설치: `xcrun devicectl device install app --device <UDID> <ShotGuide.app>`.
+3. 콘솔 로그: `xcrun devicectl device process launch --console` (idevicesyslog는 0라인이라 쓰지 말 것). 로그 copy 시 소켓이 20MB에서 잘리면 USB로 재시도.
+4. 항목별로 대표님 조작 요청 → 로그 수집 → PASS/FAIL 판정 → test.md에 요청ID별 기록.
+5. 실기기로 확인된 항목만 temp.md에서 제거(engineering-rules.md, 빌드/설치만으로 닫지 않음).
+
+## 코드 착수는 대표님 지시 전 금지
+- 개발 후보(지시 전 착수 금지): 백그라운드 처리 큐(BGQUEU2901), 공간 비디오 소스 정리, 패키지 래퍼 정리. 근거: docs/review-2026-09-29/*.md.
+- 결정 대기(대표님 답 필요): STBAPP2801(손떨림 적용·Off 표시), HZRSP2801(수평 반응 속도 옵션), 설정 노출 메뉴 위치, AIRSID2901(에어팟 활성 유닛 표시 — 18에서 route probe 로그 L/R 판정 후).
 
 ## 금지
-요청 없는 UI/UX 변경, 원본 사진 삭제, force push, 심사 취소, 비밀키·토큰을 커밋/대화에 노출, 빌드·업로드 성공을 기능 통과로 보고.
+요청 없는 UI/UX 변경, 원본 사진 삭제, force push·임시 브랜치, 심사 취소, 비밀키·토큰을 커밋/대화에 노출, 빌드·업로드·설치 성공을 기능 통과로 보고.
 ```
