@@ -195,6 +195,53 @@ final class PanoramaCaptureEngineTests: XCTestCase {
         await engine.cancel(generation: 2)
     }
 
+    func testPanoramaAcceptsCameraBiPlanarFormats() async throws {
+        for format in [
+            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        ] {
+            let engine = PanoramaCaptureEngine()
+            await engine.start(generation: 1, yaw: 0)
+            let update = await engine.append(
+                generation: 1,
+                captureFrame: PanoramaCaptureFrame(
+                    pixelBuffer: try makeBiPlanarPixelBuffer(width: 64, height: 32, format: format)
+                ),
+                yaw: 0,
+                timestamp: 1
+            )
+            XCTAssertEqual(update?.progress.acceptedFrameCount, 1, "format \(format)")
+            let rejections = await engine.frameRejectionCounts()
+            XCTAssertNil(rejections["native_rejected"], "format \(format): \(rejections)")
+        }
+    }
+
+    private func makeBiPlanarPixelBuffer(width: Int, height: Int, format: OSType) throws -> CVPixelBuffer {
+        var pixelBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            format,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+            &pixelBuffer
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let buffer = try XCTUnwrap(pixelBuffer)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        for plane in 0..<CVPixelBufferGetPlaneCount(buffer) {
+            if let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane) {
+                memset(
+                    base,
+                    127,
+                    CVPixelBufferGetBytesPerRowOfPlane(buffer, plane) * CVPixelBufferGetHeightOfPlane(buffer, plane)
+                )
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        return buffer
+    }
+
     private func makePanoramaFrame(width: Int, height: Int) throws -> PanoramaCaptureFrame {
         PanoramaCaptureFrame(pixelBuffer: try makePixelBuffer(width: width, height: height))
     }

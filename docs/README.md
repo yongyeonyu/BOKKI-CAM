@@ -7,7 +7,7 @@
 | [development-validation.md](development-validation.md) | 빌드·설치·로그·테스트 명령, 기기 ID |
 | [shotguide-session-protocol.md](shotguide-session-protocol.md) | 채팅 경계(ShotGuide 전용), 제품 결정 |
 | [kiro-handoff-prompt.md](kiro-handoff-prompt.md) | 새 채팅 시작용 인계 문장 |
-| [chatgpt-handoff-prompt.md](chatgpt-handoff-prompt.md) | ChatGPT 인계(커밋·원격 반영·TestFlight) |
+| [chatgpt-handoff-prompt.md](chatgpt-handoff-prompt.md) | Codex(ChatGPT) 인계: 미커밋 커밋·main push·TestFlight 1.0.1(3)·내부 그룹 readback |
 | [camera-package-architecture.md](camera-package-architecture.md) | 패키지·모듈 구조 |
 | [CAM30LIBR1-package-architecture-proposal.md](CAM30LIBR1-package-architecture-proposal.md) | 패키지 재구성 제안(과거) |
 | [yyy-cam-store-image-prompts.md](yyy-cam-store-image-prompts.md), `app-store/` | 스토어 자료 |

@@ -6095,6 +6095,12 @@ final class CameraCaptureController {
         }
     }
 
+    /// Shared-lens Dual Aspect runs on the single-session graph family.
+    private func signature(_ signature: CaptureGraphSignature, backs graph: ActiveCaptureGraph) -> Bool {
+        let family = activeGraph(for: signature)
+        return family == graph || (graph == .dualAspect && family == .single)
+    }
+
     private func startCapture(
         resourcesAlreadyReset: Bool = false,
         transitionOperation: CaptureTransitionOperation? = nil
@@ -6731,6 +6737,13 @@ final class CameraCaptureController {
                     setMode(.photo)
                 }
             } catch {
+                if error is CancellationError, !Task.isCancelled,
+                   isLifecycleActive, lifecycleGeneration == generation {
+                    CameraDiagnostics.shared.record("camera_startup_cancelled_while_current", fields: [
+                        "mode": settings.mode.rawValue,
+                        "generation": String(generation)
+                    ])
+                }
                 guard !Task.isCancelled, !(error is CancellationError),
                       isLifecycleActive, lifecycleGeneration == generation else { return }
                 await recoverFromStartFailure(error, generation: generation)
@@ -6903,7 +6916,7 @@ final class CameraCaptureController {
               !Task.isCancelled,
               let publishedPlan = publishedSnapshot.plan,
               publishedPlan == plan,
-              activeGraph(for: publishedPlan.signature) == graph,
+              signature(publishedPlan.signature, backs: graph),
               sessionSnapshot.confirmsCurrentReadyPublication(
                 publishedSnapshot,
                 generation: captureGeneration,
@@ -6925,7 +6938,7 @@ final class CameraCaptureController {
               !Task.isCancelled,
               let committedPlan = committedSnapshot.plan,
               committedPlan == plan,
-              activeGraph(for: committedPlan.signature) == graph,
+              signature(committedPlan.signature, backs: graph),
               committedSnapshot.confirmsCurrentReadyPublication(
                 publishedSnapshot,
                 generation: captureGeneration,

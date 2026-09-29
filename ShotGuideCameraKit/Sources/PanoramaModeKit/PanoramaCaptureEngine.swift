@@ -209,7 +209,8 @@ public actor PanoramaCaptureEngine {
                rejectionCounts["strip_nil", default: 0] += 1
                return nil
            }(),
-           sgPanoramaAppend(nativeHandle.rawValue, captureFrame.pixelBuffer, true) || {
+           let nativeBuffer = nativeCompatibleBuffer(captureFrame.pixelBuffer),
+           sgPanoramaAppend(nativeHandle.rawValue, nativeBuffer, true) || {
                rejectionCounts[nativeHandle.isCancellationRequested ? "native_cancelled" : "native_rejected", default: 0] += 1
                return false
            }() {
@@ -405,6 +406,46 @@ public actor PanoramaCaptureEngine {
         )
         guard let copied = context.createCGImage(source, from: cropRect) else { return nil }
         return CIImage(cgImage: copied)
+    }
+
+    /// The OpenCV bridge reads only 8-bit NV12 and BGRA. A session kept alive from
+    /// HDR video delivers 10-bit 4:2:0, so other formats are rendered to BGRA first.
+    private func nativeCompatibleBuffer(_ pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
+        let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        switch format {
+        case kCVPixelFormatType_32BGRA,
+             kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+             kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+            return pixelBuffer
+        default:
+            break
+        }
+        rejectionCounts["converted_format_\(format)", default: 0] += 1
+        var converted: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            CVPixelBufferGetWidth(pixelBuffer),
+            CVPixelBufferGetHeight(pixelBuffer),
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+            &converted
+        )
+        guard status == kCVReturnSuccess, let converted else {
+            rejectionCounts["conversion_failed", default: 0] += 1
+            return nil
+        }
+        context.render(
+            CIImage(cvPixelBuffer: pixelBuffer),
+            to: converted,
+            bounds: CGRect(
+                x: 0,
+                y: 0,
+                width: CVPixelBufferGetWidth(pixelBuffer),
+                height: CVPixelBufferGetHeight(pixelBuffer)
+            ),
+            colorSpace: colorSpace
+        )
+        return converted
     }
 
     public func cancel(generation: UInt64) {
