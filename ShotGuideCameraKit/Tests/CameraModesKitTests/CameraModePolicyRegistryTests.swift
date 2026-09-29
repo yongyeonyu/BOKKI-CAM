@@ -7,7 +7,8 @@ final class CameraModePolicyRegistryTests: XCTestCase {
         let descriptors = CameraModePolicyRegistry.standard.descriptors
         // Time lapse and slow motion remain internal capture pipelines, but the
         // product exposes them through Video controls rather than as modes.
-        let independentlySelectableModes = Set(CameraMode.allCases).subtracting([.timeLapse, .slowMotion])
+        // SPTDEL2801: Spatial Video is no longer a selectable mode.
+        let independentlySelectableModes = Set(CameraMode.allCases).subtracting([.timeLapse, .slowMotion, .spatialVideo])
 
         XCTAssertEqual(descriptors.map(\.mode).count, independentlySelectableModes.count)
         XCTAssertEqual(Set(descriptors.map(\.mode)), independentlySelectableModes)
@@ -54,8 +55,7 @@ final class CameraModePolicyRegistryTests: XCTestCase {
                 .dualAspect,
                 .creator,
                 .photo,
-                .portrait,
-                .spatialVideo
+                .portrait
             ]
         )
         XCTAssertFalse(

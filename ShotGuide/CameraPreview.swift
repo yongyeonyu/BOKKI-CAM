@@ -148,11 +148,21 @@ enum EnhancedMicrophonePresentation {
         requiredBuiltInRouteIDs.isSubset(of: Set(routeIDs))
     }
 
-    static func snapshots(_ received: [AudioWaveformSnapshot]) -> [AudioWaveformSnapshot] {
+    /// `directionalRoutes`: Front/Rear microphone ports exist only on an
+    /// AVCaptureMultiCamSession (AVCaptureInput.h). A single-camera session
+    /// delivers one Omni port, so MICWGT2901 hides the Front/Rear cards there
+    /// instead of showing permanent "N/A" placeholders.
+    static func snapshots(
+        _ received: [AudioWaveformSnapshot],
+        directionalRoutes: Bool = true
+    ) -> [AudioWaveformSnapshot] {
         let newest = received.map(\.presentationTime).max() ?? 0
         let live = received.filter { $0.routeID.hasPrefix("enhanced.") && newest - $0.presentationTime < 1 }
         let external = live.first { $0.routeID == "enhanced.external" }
-        return [("front", "Front"), ("back", "Rear"), ("omni", "Omni")].map { id, label in
+        let routes = directionalRoutes
+            ? [("front", "Front"), ("back", "Rear"), ("omni", "Omni")]
+            : [("omni", "Omni")]
+        return routes.map { id, label in
             if external == nil, let actual = live.first(where: { $0.routeID == "enhanced.\(id)" }) { return actual }
             if id == "omni", let external {
                 return AudioWaveformSnapshot(
@@ -752,9 +762,11 @@ struct AdjustableAudioWaveformOverlay: View {
     }
 
     private var visibleSnapshots: [AudioWaveformSnapshot] {
-        let airPods = snapshots.filter { $0.routeID == "airpods" }
-        let routes = snapshots.filter { $0.routeID != "airpods" }
-        return Array(routes.prefix(3)).sorted { routeRank($0.routeID) < routeRank($1.routeID) } + airPods
+        // AIRWGT2801/MICWGT2901: take-input cards (iPhone track, AirPods) are
+        // appended after the capped camera routes.
+        let takeInputs = snapshots.filter { $0.routeID.hasPrefix("airpods") }
+        let routes = snapshots.filter { !$0.routeID.hasPrefix("airpods") }
+        return Array(routes.prefix(3)).sorted { routeRank($0.routeID) < routeRank($1.routeID) } + takeInputs
     }
 
     private func routeRank(_ routeID: String) -> Int {
@@ -6408,6 +6420,7 @@ struct MultiCamPreview: UIViewRepresentable {
     let captureGeneration: CaptureGeneration?
     let previewService: MultiCamCaptureService
     let graphGeneration: Int
+    let attachesPreviewConnections: Bool
     let rotationAngle: CGFloat
     let usesHorizonLevelRotation: Bool
     let horizonLockMode: HorizonLockMode
@@ -6436,6 +6449,7 @@ struct MultiCamPreview: UIViewRepresentable {
         allowsCustomization: Bool = true,
         fillsPreviewBounds: Bool = false,
         graphGeneration: Int = 0,
+        attachesPreviewConnections: Bool = true,
         rotationAngle: CGFloat = 90,
         usesHorizonLevelRotation: Bool = true,
         horizonLockMode: HorizonLockMode = .off,
@@ -6465,6 +6479,7 @@ struct MultiCamPreview: UIViewRepresentable {
         self.captureGeneration = captureGeneration
         self.previewService = previewService
         self.graphGeneration = graphGeneration
+        self.attachesPreviewConnections = attachesPreviewConnections
         self.rotationAngle = rotationAngle
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.horizonLockMode = horizonLockMode
@@ -6499,6 +6514,7 @@ struct MultiCamPreview: UIViewRepresentable {
             captureSessionCoordinator: captureSessionCoordinator,
             captureGeneration: captureGeneration,
             graphGeneration: graphGeneration,
+            attachesPreviewConnections: attachesPreviewConnections,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             horizonLockMode: horizonLockMode,
@@ -6532,6 +6548,7 @@ struct MultiCamPreview: UIViewRepresentable {
             captureSessionCoordinator: captureSessionCoordinator,
             captureGeneration: captureGeneration,
             graphGeneration: graphGeneration,
+            attachesPreviewConnections: attachesPreviewConnections,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             horizonLockMode: horizonLockMode,
@@ -6649,6 +6666,7 @@ final class MultiCamPreviewView: UIView {
         captureSessionCoordinator: CaptureSessionCoordinator,
         captureGeneration: CaptureGeneration?,
         graphGeneration: Int = 0,
+        attachesPreviewConnections: Bool = true,
         rotationAngle: CGFloat = 90,
         usesHorizonLevelRotation: Bool = true,
         horizonLockMode: HorizonLockMode = .off,
@@ -6693,7 +6711,9 @@ final class MultiCamPreviewView: UIView {
             previewConnectionStates.removeAll()
         }
         self.captureSessionCoordinator = captureSessionCoordinator
-        if sessionChanged
+        // MODSPD2901: a switch headed away from MultiCam must not re-attach
+        // preview connections to a graph that is about to be torn down.
+        if attachesPreviewConnections, sessionChanged
             || previewConnectionGeneration != graphGeneration
             || previewConnectionCaptureGeneration != captureGeneration {
             previewConnectionGeneration = graphGeneration

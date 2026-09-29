@@ -4,7 +4,7 @@ import SwiftUI
 struct GuideCanvasEditorView: View {
     @Binding private var document: GuideDocument
     private let store: GuideStore
-    @ObservedObject private var camera: CameraCaptureController
+    private let camera: CameraCaptureController
     private let dismiss: () -> Void
 
     @State private var selectedID: UUID?
@@ -20,7 +20,7 @@ struct GuideCanvasEditorView: View {
     ) {
         _document = document
         self.store = store
-        _camera = ObservedObject(wrappedValue: camera)
+        self.camera = camera
         dismiss = onDismiss
     }
 

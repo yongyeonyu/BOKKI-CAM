@@ -40,11 +40,20 @@ func preferredSensorVideoFrameRate(
         : maximumRate
 }
 
+/// Keeps the controller's one-per-screen lifetime (`@StateObject` evaluates its
+/// initializer once) while SwiftUI observes the @Observable controller per
+/// property instead of invalidating the whole screen on any change.
+@MainActor
+private final class CameraControllerOwner: ObservableObject {
+    let camera = CameraCaptureController()
+}
+
 /// ShotGuide's camera surface. Framing guides and camera aids are preview-only;
 /// captured photo and movie resources come directly from AVFoundation.
 struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var camera = CameraCaptureController()
+    @StateObject private var cameraOwner = CameraControllerOwner()
+    private var camera: CameraCaptureController { cameraOwner.camera }
     @ObservedObject private var actionCaptureRequest = ActionCaptureRequest.shared
     private let store: GuideStore
     private let overlayGridStore: OverlayGridStore
@@ -170,6 +179,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     var body: some View {
+        let _ = camera.orientationApplicationRevision
         cameraSurface
             .background(.black)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
@@ -461,6 +471,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             allowsCustomization: camera.settings.mode != .creator,
                             fillsPreviewBounds: camera.settings.mode == .creator,
                             graphGeneration: camera.dualPreviewGeneration,
+                            attachesPreviewConnections: camera.multiCamPreviewAttachAllowed,
                             rotationAngle: camera.videoRotationAngle,
                             usesHorizonLevelRotation: camera.orientationLock == .automatic,
                             horizonLockMode: camera.settings.horizonLockMode,
@@ -2133,7 +2144,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onDiagnostics: camera.exportDiagnostics,
             onLUT: { showingLUTPicker = true },
             lutIsActive: camera.selectedLUTIdentifier != "identity",
-            processingOptions: $camera.processingOptions,
+            processingOptions: Bindable(camera).processingOptions,
             onDualRecordingSettings: { showingDualRecordingSettings = true },
             onCreatorSettings: { showingCreatorSettings = true },
             onGuides: {},
@@ -5593,7 +5604,7 @@ private struct DiagnosticsShareFallbackView: View {
 }
 
 private struct DualAspectRecordingSettingsView: View {
-    @ObservedObject var camera: CameraCaptureController
+    let camera: CameraCaptureController
     let onDone: () -> Void
 
     var body: some View {
@@ -5624,7 +5635,7 @@ private struct DualAspectRecordingSettingsView: View {
 }
 
 private struct CameraAdvancedSettingsView: View {
-    @ObservedObject var camera: CameraCaptureController
+    let camera: CameraCaptureController
     let onDone: () -> Void
 
     var body: some View {
@@ -6783,7 +6794,7 @@ private struct CameraResourceHistoryGraph: View {
 }
 
 private struct CreatorResultHubPresenter: ViewModifier {
-    @ObservedObject var camera: CameraCaptureController
+    let camera: CameraCaptureController
     @Binding var isPresented: Bool
 
     func body(content: Content) -> some View {

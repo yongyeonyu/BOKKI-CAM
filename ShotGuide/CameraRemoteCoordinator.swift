@@ -1,11 +1,12 @@
 @preconcurrency import WatchConnectivity
-import Combine
+import Observation
 import UIKit
 
 @MainActor
 final class CameraRemoteCoordinator: NSObject {
     private weak var camera: CameraCaptureController?
-    private var cancellables: Set<AnyCancellable> = []
+    private var pendingPublish: Task<Void, Never>?
+    private var lastPublishedSettings: ShotGuideCaptureSettings?
 
     init(camera: CameraCaptureController) {
         self.camera = camera
@@ -17,21 +18,55 @@ final class CameraRemoteCoordinator: NSObject {
     }
 
     private func bindCameraState() {
-        guard let camera else { return }
-        Publishers.CombineLatest4(
-            camera.$isRecording,
-            camera.$isRecordingPaused,
-            camera.$recordingDuration,
-            camera.$recentThumbnail
-        )
-        .throttle(for: .milliseconds(500), scheduler: RunLoop.main, latest: true)
-        .sink { [weak self] _, _, _, _ in self?.publishState() }
-        .store(in: &cancellables)
+        publishState()
+        lastPublishedSettings = camera?.settings
+        observeCameraState()
+        observeSettings()
+    }
 
-        camera.$settings
-            .removeDuplicates()
-            .sink { [weak self] _ in self?.publishState() }
-            .store(in: &cancellables)
+    /// REVCOD2901: settings changes reach the watch immediately (deduplicated),
+    /// as the former `$settings.removeDuplicates()` sink did.
+    private func observeSettings() {
+        guard let camera else { return }
+        withObservationTracking {
+            _ = camera.settings
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, let camera = self.camera else { return }
+                if camera.settings != self.lastPublishedSettings {
+                    self.lastPublishedSettings = camera.settings
+                    self.publishState()
+                }
+                self.observeSettings()
+            }
+        }
+    }
+
+    /// @Observable replacement for the former Combine pipeline: re-arm a
+    /// one-shot observation after each change and throttle to one watch
+    /// update per 500 ms.
+    private func observeCameraState() {
+        guard let camera else { return }
+        withObservationTracking {
+            _ = camera.isRecording
+            _ = camera.isRecordingPaused
+            _ = camera.recordingDuration
+            _ = camera.recentThumbnail
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.scheduleStatePublish()
+                self?.observeCameraState()
+            }
+        }
+    }
+
+    private func scheduleStatePublish() {
+        guard pendingPublish == nil else { return }
+        pendingPublish = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            self?.pendingPublish = nil
+            self?.publishState()
+        }
     }
 
     private func publishState() {

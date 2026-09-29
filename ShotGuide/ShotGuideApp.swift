@@ -32,6 +32,8 @@ struct ShotGuideApp: App {
                     CaptureIdleScheduler.resumePriorityWhenActive()
                     presentsCamera = true
                 } else if phase == .background {
+                    // REVCOD2901: drain queued diagnostics before a possible suspension/kill.
+                    CameraDiagnostics.shared.flush()
                     CaptureIdleScheduler.cancelPriorityRecovery()
                     CaptureIdleScheduler.schedule()
                 } else if phase == .inactive {

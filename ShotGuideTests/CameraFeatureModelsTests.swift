@@ -160,7 +160,9 @@ final class CameraFeatureModelsTests: XCTestCase {
                 requested.videoResolution = .hd1080
                 requested.frameRate = 60
                 let resolved = CameraCaptureController.settingsByEnforcingHorizonLockHDRCompatibility(requested)
-                XCTAssertEqual(resolved.aspectRatio, .fourByThree)
+                // VID11R2801: Horizon Lock Video keeps 1:1; every other case is forced to 4:3.
+                let expected: CameraAspectRatio = mode == .video && ratio == .oneByOne ? .oneByOne : .fourByThree
+                XCTAssertEqual(resolved.aspectRatio, expected)
                 XCTAssertEqual(resolved.horizonLockMode, .lock360)
                 XCTAssertEqual(resolved.videoResolution, .hd1080)
                 XCTAssertEqual(resolved.frameRate, 60)
@@ -911,7 +913,8 @@ final class CameraFeatureModelsTests: XCTestCase {
             previewMode: .equalSplit, verticalFirst: true), .speaker)
         XCTAssertEqual(MultiCameraLayout.restored(rawValue: nil, legacyMode: .dualCapture,
             previewMode: .equalSplit, verticalFirst: true), .equalSplit)
-        XCTAssertEqual(MultiCameraLayout.allCases.count, 5)
+        // bbb0468 added the single-sensor Creator layout.
+        XCTAssertEqual(MultiCameraLayout.allCases.count, 6)
         XCTAssertEqual(MultiCameraLayout.portraitOnTop.engineMode, .dualAspect)
         XCTAssertEqual(MultiCameraLayout.pictureInPicture.engineMode, .dualCapture)
     }
@@ -1765,7 +1768,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         capability.supportsMultiPhoto = true
         XCTAssertEqual(
             capability.availableModes,
-            [.cinematic, .video, .multiPhoto, .dualAspect, .creator, .photo, .portrait, .spatialVideo]
+            // SPTDEL2801: Spatial Video is not selectable even when supported.
+            [.cinematic, .video, .multiPhoto, .dualAspect, .creator, .photo, .portrait]
         )
         XCTAssertFalse(capability.availableModes.contains(.pano))
         XCTAssertFalse(capability.availableModes.contains(.dualCapture))
@@ -4250,6 +4254,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
         var legacyLine = try JSONEncoder().encode(legacyEntry)
         legacyLine.append(0x0A)
+        diagnostics.flush()
         let legacyHandle = try FileHandle(forWritingTo: diagnostics.logURL)
         try legacyHandle.seekToEnd()
         try legacyHandle.write(contentsOf: legacyLine)
@@ -4377,6 +4382,7 @@ final class CameraFeatureModelsTests: XCTestCase {
             "role": "backWide"
         ])
 
+        diagnostics.flush()
         let entries = try String(contentsOf: diagnostics.logURL, encoding: .utf8)
             .split(separator: "\n")
             .map { try JSONDecoder().decode(CameraDiagnosticEntry.self, from: Data($0.utf8)) }

@@ -55,16 +55,28 @@ actor CameraDenoisedVideoProcessor {
         ])
 
         // VIDBLK926C: on low-end devices (A13) the temporal render can emit an
-        // all-black output while still reporting frames. Verify the rendered
-        // video actually has luma; if it is black, throw so the caller keeps the
-        // native original instead of saving a black derivative.
-        if try await Self.isEffectivelyBlack(url: silentURL, context: context) {
-            CameraDiagnostics.shared.record("video_denoise_black_output_rejected", fields: [
-                "width": String(width),
-                "height": String(height),
-                "frame_count": String(renderedFrameCount)
+        // all-black output while still reporting frames. Reject it only when
+        // the SOURCE is visibly not black (DNZBLK2901): a genuinely dark night
+        // clip rendered dark is a valid result, and rejecting it made the same
+        // queue job fail and auto-retry forever.
+        let renderedLuma = try await Self.maximumSampledLuma(url: silentURL, context: context)
+        if let renderedLuma, renderedLuma <= 2.0 {
+            let sourceLuma = try await Self.maximumSampledLuma(url: sourceURL, context: context)
+            // REVCOD2901: an unmeasurable source keeps the original, as before.
+            if (sourceLuma ?? .infinity) > 8.0 {
+                CameraDiagnostics.shared.record("video_denoise_black_output_rejected", fields: [
+                    "width": String(width),
+                    "height": String(height),
+                    "frame_count": String(renderedFrameCount),
+                    "rendered_luma": String(format: "%.2f", renderedLuma),
+                    "source_luma": sourceLuma.map { String(format: "%.2f", $0) } ?? "unsampled"
+                ])
+                throw CaptureError.captureFailed("노이즈 제거 결과가 검은 화면이라 원본을 유지합니다.")
+            }
+            CameraDiagnostics.shared.record("video_denoise_dark_source_accepted", fields: [
+                "rendered_luma": String(format: "%.2f", renderedLuma),
+                "source_luma": String(format: "%.2f", sourceLuma ?? 0)
             ])
-            throw CaptureError.captureFailed("노이즈 제거 결과가 검은 화면이라 원본을 유지합니다.")
         }
 
         let hasAudio = try await !AVURLAsset(url: sourceURL)
@@ -99,23 +111,20 @@ actor CameraDenoisedVideoProcessor {
         return outputURL
     }
 
-    /// VIDBLK926C: returns true when the rendered clip is effectively black
-    /// (average luma near zero across sampled frames), so a failed low-end
-    /// temporal render is not saved over the usable native original.
-    nonisolated static func isEffectivelyBlack(url: URL, context: CIContext) async throws -> Bool {
+    /// Brightest average luma (0-255) across frames sampled at 10/50/90%, or
+    /// nil when no frame could be decoded.
+    nonisolated static func maximumSampledLuma(url: URL, context: CIContext) async throws -> Double? {
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration)
-        guard duration.seconds.isFinite, duration.seconds > 0 else { return false }
+        guard duration.seconds.isFinite, duration.seconds > 0 else { return nil }
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .positiveInfinity
         generator.requestedTimeToleranceAfter = .positiveInfinity
-        let samplePoints = [0.1, 0.5, 0.9]
-        var sampled = 0
-        for fraction in samplePoints {
+        var maximum: Double?
+        for fraction in [0.1, 0.5, 0.9] {
             let time = CMTime(seconds: duration.seconds * fraction, preferredTimescale: 600)
             guard let cgImage = try? await generator.image(at: time).image else { continue }
-            sampled += 1
             let ciImage = CIImage(cgImage: cgImage)
             let extent = ciImage.extent
             guard let averageFilter = CIFilter(name: "CIAreaAverage", parameters: [
@@ -132,13 +141,9 @@ actor CameraDenoisedVideoProcessor {
                 colorSpace: CGColorSpaceCreateDeviceRGB()
             )
             let luma = 0.299 * Double(pixel[0]) + 0.587 * Double(pixel[1]) + 0.114 * Double(pixel[2])
-            // A genuinely dark scene still registers a few counts; a broken
-            // render is a hard 0. Use a low threshold to avoid false positives.
-            if luma > 2.0 { return false }
+            maximum = max(maximum ?? 0, luma)
         }
-        // Only treat as black when at least one frame was sampled and every
-        // sampled frame was near-zero.
-        return sampled > 0
+        return maximum
     }
 
     nonisolated static func mediaServicesRetryDelayMilliseconds(

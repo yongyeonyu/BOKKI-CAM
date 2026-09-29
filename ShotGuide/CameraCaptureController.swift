@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import Observation
 import AVKit
 import os
 import CoreVideo
@@ -526,7 +527,8 @@ struct SensorRAWReview {
 /// Main-actor presentation model around the actor-isolated capture service.
 /// Guide layers live only in SwiftUI and never enter this media pipeline.
 @MainActor
-final class CameraCaptureController: ObservableObject {
+@Observable
+final class CameraCaptureController {
     nonisolated static func shouldPersistCapturePreferences(arguments: [String]) -> Bool {
         !arguments.contains("-ShotGuideUITestNoPreferencePersistence")
             && CameraReliabilitySoakProfile.requested(arguments: arguments) == nil
@@ -710,13 +712,13 @@ final class CameraCaptureController: ObservableObject {
         dualAspectIndependentGraphActive ? dualAspectLensService.horizontalSensorDriver : nil
     }
 
-    @Published private(set) var accessState: CameraAccessState = .checking
-    @Published private(set) var isModeTransitioning = false {
+    private(set) var accessState: CameraAccessState = .checking
+    private(set) var isModeTransitioning = false {
         didSet { scheduleDeferredCameraControlIfReady() }
     }
-    @Published private(set) var capability = CaptureCapability.unavailable
-    private var modePreferencesSubscription: AnyCancellable?
-    private var modeDefaultsSubscription: AnyCancellable?
+    private(set) var capability = CaptureCapability.unavailable
+    @ObservationIgnored private var modePreferencesPersistTask: Task<Void, Never>?
+    @ObservationIgnored private var modeDefaultsSubscription: AnyCancellable?
     private var restoringModePreferences = false
     private var pendingModeProfile: CameraModeSettingsProfile?
     private var modePreferencesEnabled: Bool {
@@ -726,52 +728,52 @@ final class CameraCaptureController: ObservableObject {
             })
     }
 
-    @Published var settings: ShotGuideCaptureSettings
-    @Published private(set) var isRecording = false {
+    var settings: ShotGuideCaptureSettings
+    private(set) var isRecording = false {
         didSet { scheduleDeferredCameraControlIfReady() }
     }
-    @Published private(set) var isRecordingPaused = false
-    @Published private(set) var isQuickTake = false
-    @Published private(set) var isPanoramaCapturing = false {
+    private(set) var isRecordingPaused = false
+    private(set) var isQuickTake = false
+    private(set) var isPanoramaCapturing = false {
         didSet { scheduleDeferredCameraControlIfReady() }
     }
-    @Published private(set) var panoramaProgress = PanoramaCaptureProgress.zero
-    @Published private(set) var panoramaPreviewImage: UIImage?
-    @Published private(set) var recordingDuration: TimeInterval = 0
-    @Published private(set) var isBusy = false {
+    private(set) var panoramaProgress = PanoramaCaptureProgress.zero
+    private(set) var panoramaPreviewImage: UIImage?
+    private(set) var recordingDuration: TimeInterval = 0
+    private(set) var isBusy = false {
         didSet { scheduleDeferredCameraControlIfReady() }
     }
-    @Published private(set) var countdown: Int?
-    @Published private(set) var resourceHealth = CameraResourceHealth.unavailable
-    @Published private(set) var resourceHistory: [CameraResourceHistorySample] = []
-    @Published private(set) var recentThumbnail: UIImage?
-    @Published private(set) var recentResult: CaptureResult?
-    @Published private(set) var sensorRAWReview: SensorRAWReview?
-    @Published private(set) var creatorCaptureSet: CaptureResult?
-    @Published var lastError: String?
-    @Published private(set) var microphoneFormatConflict: String?
+    private(set) var countdown: Int?
+    private(set) var resourceHealth = CameraResourceHealth.unavailable
+    private(set) var resourceHistory: [CameraResourceHistorySample] = []
+    private(set) var recentThumbnail: UIImage?
+    private(set) var recentResult: CaptureResult?
+    private(set) var sensorRAWReview: SensorRAWReview?
+    private(set) var creatorCaptureSet: CaptureResult?
+    var lastError: String?
+    private(set) var microphoneFormatConflict: String?
     private var pendingMicrophoneSettings: ShotGuideCaptureSettings?
     private var pendingMicrophoneSupportedSettings: ShotGuideCaptureSettings?
     var hasSupportedMicrophoneAlternative: Bool { pendingMicrophoneSupportedSettings != nil }
 
-    @Published private(set) var thermalWarningMessage: String?
-    @Published private(set) var diagnosticsExportStatus: String?
-    @Published private(set) var diagnosticsShareURL: URL?
-    @Published private(set) var locationTaggingStatus = "위치 태그 꺼짐"
-    @Published private(set) var rideLocation: RideLocationSnapshot?
-    @Published private(set) var rideTrack: [RideCoordinate] = []
-    @Published private(set) var rideTelemetry: RideTelemetryState?
-    @Published private(set) var rideLocationAuthorization: CLAuthorizationStatus = .notDetermined
+    private(set) var thermalWarningMessage: String?
+    private(set) var diagnosticsExportStatus: String?
+    private(set) var diagnosticsShareURL: URL?
+    private(set) var locationTaggingStatus = "위치 태그 꺼짐"
+    private(set) var rideLocation: RideLocationSnapshot?
+    private(set) var rideTrack: [RideCoordinate] = []
+    private(set) var rideTelemetry: RideTelemetryState?
+    private(set) var rideLocationAuthorization: CLAuthorizationStatus = .notDetermined
     /// Automatic enhancements are no longer a user-facing choice, so every
     /// write is normalized: a device that persisted `false` while the toggles
     /// still existed gets the current default instead of staying degraded.
-    @Published var processingOptions = CameraProcessingOptions() {
+    var processingOptions = CameraProcessingOptions() {
         didSet { processingOptions.applyAutomaticDefaults() }
     }
-    @Published private(set) var qualityLabEnabled = false
-    @Published private(set) var availableLUTs: [CameraLUTItem] = []
-    @Published private var selectedLUTRegion: LUTEditingTarget = .background
-    @Published private var regionalLUTRevision = 0
+    private(set) var qualityLabEnabled = false
+    private(set) var availableLUTs: [CameraLUTItem] = []
+    private var selectedLUTRegion: LUTEditingTarget = .background
+    private var regionalLUTRevision = 0
     private var recordingRegionalLUTSnapshot: RegionLUTSnapshot?
 
     var supportsRegionalLUT: Bool {
@@ -900,7 +902,7 @@ final class CameraCaptureController: ObservableObject {
     /// uses this to fall back to the native preview layer so the surface is not
     /// a permanent black screen (HZBLK92301). Horizon Lock stays ON — only the
     /// on-screen preview render path falls back; recording is unaffected.
-    @Published private(set) var lutPreviewRendererFailed = false
+    private(set) var lutPreviewRendererFailed = false
 
     func reportLUTPreviewFailure() {
         CameraDiagnostics.shared.record("lut_preview_waiting_for_renderer", fields: [
@@ -916,7 +918,7 @@ final class CameraCaptureController: ObservableObject {
     func clearLUTPreviewFailure() {
         if lutPreviewRendererFailed { lutPreviewRendererFailed = false }
     }
-    @Published var selectedLUTIdentifier: String = "identity" {
+    var selectedLUTIdentifier: String = "identity" {
         didSet {
             guard Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else {
                 refreshPreviewFrameDeliveryAfterControlChange()
@@ -926,7 +928,7 @@ final class CameraCaptureController: ObservableObject {
             refreshPreviewFrameDeliveryAfterControlChange()
         }
     }
-    @Published var lutIntensity: Double = 1 {
+    var lutIntensity: Double = 1 {
         didSet {
             guard Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else {
                 refreshPreviewFrameDeliveryAfterControlChange()
@@ -938,37 +940,42 @@ final class CameraCaptureController: ObservableObject {
     }
     private var dualSensorSelectionGeneration = 0
     private var pendingMultiCameraRestore: (settings: ShotGuideCaptureSettings, aspect: DualAspectPreviewConfiguration)?
-    @Published private(set) var multiCameraConfigurationNotice: String?
-    @Published private var dualPaneRotations: [MultiCamPreviewPane: CameraSensorRotation] = [:]
-    @Published private(set) var multiCameraLayout: MultiCameraLayout = .pictureInPicture {
+    private(set) var multiCameraConfigurationNotice: String?
+    private var dualPaneRotations: [MultiCamPreviewPane: CameraSensorRotation] = [:]
+    private(set) var multiCameraLayout: MultiCameraLayout = .pictureInPicture {
         didSet { UserDefaults.standard.set(multiCameraLayout.rawValue, forKey: "camera.multicam.layout") }
     }
-    @Published var dualPreviewConfiguration = MultiCamPreviewConfiguration.backMain {
+    var dualPreviewConfiguration = MultiCamPreviewConfiguration.backMain {
         didSet { Self.saveDualPreviewConfiguration(dualPreviewConfiguration) }
     }
-    @Published var dualAspectPreviewConfiguration = DualAspectPreviewConfiguration() {
+    var dualAspectPreviewConfiguration = DualAspectPreviewConfiguration() {
         didSet { Self.saveDualAspectPreviewConfiguration(dualAspectPreviewConfiguration) }
     }
-    @Published private(set) var dualAspectLensSupport = DualAspectLensSupportReport.unavailable(
+    private(set) var dualAspectLensSupport = DualAspectLensSupportReport.unavailable(
         "세로·가로 렌즈를 각각 선택해야 합니다."
     )
-    @Published private(set) var activeDualPane: MultiCamPreviewPane = .back
-    @Published private(set) var dualPreviewGeneration = 0
-    @Published private(set) var dualPreviewCaptureGeneration: CaptureGeneration?
-    @Published private(set) var singlePreviewGeneration = 0
-    @Published private(set) var availableDualVideoOptions: [DualCaptureVideoOption] = []
-    @Published private(set) var availableDualFrontVideoOptions: [DualCaptureVideoOption] = []
-    @Published private(set) var availableDualBackVideoOptions: [DualCaptureVideoOption] = []
-    @Published private(set) var availableDualBackCameraIDs: Set<String> = []
-    @Published private(set) var appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration?
-    @Published private(set) var cameraOrientationState = CameraOrientationState(
+    private(set) var activeDualPane: MultiCamPreviewPane = .back
+    private(set) var dualPreviewGeneration = 0
+    private(set) var dualPreviewCaptureGeneration: CaptureGeneration?
+    private(set) var multiCamPreviewAttachAllowed = true
+    /// Bumped when an async rotation application lands in the capture services
+    /// so the camera screen re-reads rotation-dependent layout (was
+    /// objectWillChange.send() before the @Observable migration).
+    private(set) var orientationApplicationRevision = 0
+    private(set) var singlePreviewGeneration = 0
+    private(set) var availableDualVideoOptions: [DualCaptureVideoOption] = []
+    private(set) var availableDualFrontVideoOptions: [DualCaptureVideoOption] = []
+    private(set) var availableDualBackVideoOptions: [DualCaptureVideoOption] = []
+    private(set) var availableDualBackCameraIDs: Set<String> = []
+    private(set) var appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration?
+    private(set) var cameraOrientationState = CameraOrientationState(
         interfaceOrientation: .portrait,
         epoch: 0,
         isLocked: false
     )
-    @Published private(set) var physicalDeviceOrientation = CameraPhysicalOrientation.portrait
-    @Published private(set) var videoRotationAngle: CGFloat = 90
-    @Published var orientationLock: CameraOrientationLock =
+    private(set) var physicalDeviceOrientation = CameraPhysicalOrientation.portrait
+    private(set) var videoRotationAngle: CGFloat = 90
+    var orientationLock: CameraOrientationLock =
         CameraOrientationLock(
             rawValue: UserDefaults.standard.string(forKey: "camera.orientation.lock") ?? ""
         ) ?? .automatic {
@@ -977,16 +984,16 @@ final class CameraCaptureController: ObservableObject {
             updateVideoRotation()
         }
     }
-    @Published private(set) var sensorRotations: [MultiCameraRole: CameraSensorRotation] =
+    private(set) var sensorRotations: [MultiCameraRole: CameraSensorRotation] =
         CameraCaptureController.loadSensorRotations()
-    @Published private(set) var multiPhotoResolutions: [MultiCameraRole: CapturePhotoResolution] =
+    private(set) var multiPhotoResolutions: [MultiCameraRole: CapturePhotoResolution] =
         CameraCaptureController.loadMultiPhotoResolutions()
-    @Published private(set) var multiPhotoSupportedResolutions: [MultiCameraRole: [CapturePhotoResolution]] = [:]
+    private(set) var multiPhotoSupportedResolutions: [MultiCameraRole: [CapturePhotoResolution]] = [:]
     /// FOCMNU2801: per-frame subject boxes live in their own store so ~30 Hz
     /// updates redraw only the subject overlay, not the whole camera screen
     /// (which rebuilt the top-bar Menus mid-tap and dropped selections).
     let cinematicSubjectStore = CinematicSubjectStore()
-    @Published var multiPhotoPreviewLayout: MultiPhotoPreviewLayout = .rearThree {
+    var multiPhotoPreviewLayout: MultiPhotoPreviewLayout = .rearThree {
         didSet {
             UserDefaults.standard.set(
                 multiPhotoPreviewLayout.rawValue,
@@ -994,7 +1001,7 @@ final class CameraCaptureController: ObservableObject {
             )
         }
     }
-    @Published var multiPhotoCompositionFOV: MultiPhotoCompositionFOV =
+    var multiPhotoCompositionFOV: MultiPhotoCompositionFOV =
         MultiPhotoCompositionFOV(
             rawValue: UserDefaults.standard.string(forKey: "camera.multiPhoto.compositionFOV") ?? ""
         ) ?? .ultraWide {
@@ -1005,50 +1012,57 @@ final class CameraCaptureController: ObservableObject {
             )
         }
     }
-    @Published private(set) var multiPhotoPlan: MultiPhotoCapturePlan?
-    @Published private(set) var multiPhotoPreviewPlan: MultiPhotoPreviewPlan?
-    @Published private(set) var multiPhotoPreparedResolutions: [MultiCameraRole: CGSize] = [:]
-    @Published private(set) var multiPhotoAppliedResolutions: [MultiCameraRole: CGSize] = [:]
-    @Published private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
-    @Published private(set) var multiPhotoCompositionPreviewImage: UIImage? = nil
-    @Published private(set) var multiPhotoCompositionPreviewState = "disabled"
-    @Published private(set) var multiPhotoAppliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:]
-    @Published private(set) var multiPhotoPreviewGeneration = 0
-    @Published private(set) var multiPhotoProgress: MultiPhotoWorkProgress?
-    @Published private(set) var selectedMultiPhotoRoles: Set<MultiCameraRole> = [
+    private(set) var multiPhotoPlan: MultiPhotoCapturePlan?
+    private(set) var multiPhotoPreviewPlan: MultiPhotoPreviewPlan?
+    private(set) var multiPhotoPreparedResolutions: [MultiCameraRole: CGSize] = [:]
+    private(set) var multiPhotoAppliedResolutions: [MultiCameraRole: CGSize] = [:]
+    private(set) var multiPhotoThumbnails: [MultiCameraRole: UIImage] = [:]
+    private(set) var multiPhotoCompositionPreviewImage: UIImage? = nil
+    private(set) var multiPhotoCompositionPreviewState = "disabled"
+    private(set) var multiPhotoAppliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:]
+    private(set) var multiPhotoPreviewGeneration = 0
+    private(set) var multiPhotoProgress: MultiPhotoWorkProgress?
+    private(set) var selectedMultiPhotoRoles: Set<MultiCameraRole> = [
         .backUltraWide,
         .backWide,
         .backTelephoto
     ]
-    @Published private(set) var multiPhotoFocusStates: [MultiCameraRole: MultiPhotoFocusState] = [:]
-    @Published private(set) var multiPhotoCaptureReadbackValue = "state=idle"
-    @Published private(set) var multiPhotoHorizonAngleReadbackValue = "state=idle"
-    @Published private(set) var multiPhotoTransitionReadbackValue = "state=idle"
+    private(set) var multiPhotoFocusStates: [MultiCameraRole: MultiPhotoFocusState] = [:]
+    private(set) var multiPhotoCaptureReadbackValue = "state=idle"
+    private(set) var multiPhotoHorizonAngleReadbackValue = "state=idle"
+    private(set) var multiPhotoTransitionReadbackValue = "state=idle"
     private var modeVideoFormatMemory: [String: CameraModeVideoFormatMemory] = [:]
     private var needsInitialVideoDefaults = true
     private var horizonUnlockedVideoFormat: (resolution: CaptureVideoResolution, frameRate: Double)?
-    @Published private(set) var sensorRegistryReadbackValue = "state=uninitialized"
-    @Published private(set) var sensorBufferPoolReadbackValue = "state=unprepared"
-    @Published private(set) var microphoneReadiness = MicrophoneReadinessReport.unavailable
-    @Published private(set) var dualHighCostPreviewEnabled = true
-    @Published private(set) var activeCaptureGraph: ActiveCaptureGraph = .none
-    @Published private(set) var recoveryModeAvailable: CameraMode?
-    @Published private(set) var audioWaveforms: [AudioWaveformSnapshot] = []
-    @Published private(set) var enhancedMicrophoneStatus = "Off"
+    private(set) var sensorRegistryReadbackValue = "state=uninitialized"
+    private(set) var sensorBufferPoolReadbackValue = "state=unprepared"
+    private(set) var microphoneReadiness = MicrophoneReadinessReport.unavailable
+    private(set) var dualHighCostPreviewEnabled = true
+    private(set) var activeCaptureGraph: ActiveCaptureGraph = .none
+    private(set) var recoveryModeAvailable: CameraMode?
+    private(set) var audioWaveforms: [AudioWaveformSnapshot] = []
+    private(set) var enhancedMicrophoneStatus = "Off"
 
     var displayedAudioWaveforms: [AudioWaveformSnapshot] {
         let base = settings.mode == .video && settings.enhancedMicrophoneEnabled
-            ? EnhancedMicrophonePresentation.snapshots(audioWaveforms) : audioWaveforms
-        guard let airPodsMicrophone else { return base }
-        return base + [airPodsMicrophone]
+            ? EnhancedMicrophonePresentation.snapshots(
+                audioWaveforms,
+                directionalRoutes: settings.usesMultiCamSession
+            ) : audioWaveforms
+        // MICWGT2901: every input feeding the take gets its own card: the iPhone
+        // track (live only while the dual-route take runs) and AirPods.
+        return base + [iPhoneTrackMicrophone, airPodsMicrophone].compactMap { $0 }
     }
 
     /// AIRWGT2801: left-docked AirPods microphone card, shown while a Bluetooth
     /// microphone is connected. Level is live only during a take (the AirPods
     /// track recorder owns the Bluetooth input); otherwise it reads "Ready".
-    @Published private(set) var airPodsMicrophone: AudioWaveformSnapshot?
+    private(set) var airPodsMicrophone: AudioWaveformSnapshot?
     private var airPodsRouteObserver: NSObjectProtocol?
     private var airPodsLevelSequence: UInt64 = 0
+    /// MICWGT2901: iPhone built-in input of the dual-route AirPods take.
+    private(set) var iPhoneTrackMicrophone: AudioWaveformSnapshot?
+    private var iPhoneTrackLevelSequence: UInt64 = 0
 
     private func airPodsSnapshot(rms: Float = -80, peak: Float = -80, live: Bool = false) -> AudioWaveformSnapshot {
         AudioWaveformSnapshot(
@@ -1068,6 +1082,9 @@ final class CameraCaptureController: ObservableObject {
         if !AirPodsTrackRecorder.shared.isActive || airPodsMicrophone == nil {
             airPodsMicrophone = airPodsSnapshot()
         }
+        if !AirPodsTrackRecorder.shared.isActive, iPhoneTrackMicrophone != nil {
+            iPhoneTrackMicrophone = nil
+        }
     }
 
     private func startAirPodsMicrophoneMonitoring() {
@@ -1078,23 +1095,40 @@ final class CameraCaptureController: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refreshAirPodsMicrophone() }
         }
-        AirPodsTrackRecorder.shared.levelHandler = { [weak self] rms, peak in
+        AirPodsTrackRecorder.shared.levelHandler = { [weak self] role, rms, peak in
             Task { @MainActor [weak self] in
                 guard let self, AirPodsTrackRecorder.shared.isActive else { return }
-                airPodsLevelSequence &+= 1
-                airPodsMicrophone = airPodsSnapshot(rms: rms, peak: peak, live: true)
+                switch role {
+                case .AirPods:
+                    if airPodsMicrophone?.availabilityLabel != nil {
+                        CameraDiagnostics.shared.record("take_input_level_live", fields: ["role": "AirPods"])
+                    }
+                    airPodsLevelSequence &+= 1
+                    airPodsMicrophone = airPodsSnapshot(rms: rms, peak: peak, live: true)
+                case .iPhone:
+                    if iPhoneTrackMicrophone == nil {
+                        CameraDiagnostics.shared.record("take_input_level_live", fields: ["role": "iPhone"])
+                    }
+                    iPhoneTrackLevelSequence &+= 1
+                    iPhoneTrackMicrophone = AudioWaveformSnapshot(
+                        routeID: "airpods.iphone", label: "iPhone", samples: [], rmsDecibels: rms,
+                        peakDecibels: peak, peakHoldDecibels: peak, isClipping: peak >= -0.5,
+                        isShared: false, presentationTime: ProcessInfo.processInfo.systemUptime,
+                        updateSequence: iPhoneTrackLevelSequence
+                    )
+                }
             }
         }
     }
-    @Published private(set) var reliabilitySoakFinalResultValue = "pending"
-    @Published private(set) var reliabilitySoakWaveformValue = "pending"
-    @Published private(set) var captureReliabilityReadbackValue = "state=idle"
+    private(set) var reliabilitySoakFinalResultValue = "pending"
+    private(set) var reliabilitySoakWaveformValue = "pending"
+    private(set) var captureReliabilityReadbackValue = "state=idle"
 
     /// SESRACE925 session-churn stress readback (opt-in device UI test only).
     /// Format: state=<running|done>;iterations=<n>;modeSwitches=<n>;flips=<n>;quarantine=<n>;alive=<true>
-    @Published private(set) var sessionChurnReadbackValue = "state=idle;iterations=0;modeSwitches=0;flips=0;quarantine=0;alive=true"
+    private(set) var sessionChurnReadbackValue = "state=idle;iterations=0;modeSwitches=0;flips=0;quarantine=0;alive=true"
     private var sessionChurnTask: Task<Void, Never>?
-    @Published private(set) var performanceReadbackValue = "state=idle"
+    private(set) var performanceReadbackValue = "state=idle"
     private var performanceTask: Task<Void, Never>?
 
     var audioWaveformInputReadiness: AudioWaveformInputReadiness {
@@ -1102,7 +1136,7 @@ final class CameraCaptureController: ObservableObject {
         return microphoneReadiness.overallReadiness == .ready ? .routePrepared : .preparing
     }
 
-    private lazy var captureService = CameraCaptureService(
+    @ObservationIgnored private lazy var captureService = CameraCaptureService(
         previewOrientationDriver: sensorDriver,
         portraitLockedPreviewCanvas: UIDevice.current.userInterfaceIdiom == .phone
     )
@@ -1126,29 +1160,29 @@ final class CameraCaptureController: ObservableObject {
     private let audioWaveformMeter = AudioWaveformMeter()
     private let locationService = CameraLocationService()
     private let rideHeartRateProvider = RideHeartRateProviderFactory.make()
-    private var startupTask: Task<Void, Never>?
+    @ObservationIgnored private var startupTask: Task<Void, Never>?
     private var horizonLockPreflightTask: Task<Void, Never>?
-    private var horizonLockRuntimeRecoveryTask: Task<Void, Never>?
+    @ObservationIgnored private var horizonLockRuntimeRecoveryTask: Task<Void, Never>?
     private var horizonLockPreflightGeneration: UInt64 = 0
     private var shutdownTask: Task<Void, Never>?
-    private var captureTask: Task<Void, Never>?
+    @ObservationIgnored private var captureTask: Task<Void, Never>?
     private var captureTaskGeneration: UInt64 = 0
-    private var sensorRAWReviewTask: Task<Void, Never>?
-    private var multiPhotoProcessingTask: Task<Void, Never>?
+    @ObservationIgnored private var sensorRAWReviewTask: Task<Void, Never>?
+    @ObservationIgnored private var multiPhotoProcessingTask: Task<Void, Never>?
     private var multiPhotoProcessingTaskIdentity: MultiPhotoProcessingIdentity?
     private var activeMultiPhotoProcessingIdentity: MultiPhotoProcessingIdentity?
     private var multiPhotoProcessingSequence: UInt64 = 0
-    private var multiPhotoCompositionPreviewTask: Task<Void, Never>?
-    private var simulatedApertureTask: Task<Void, Never>?
+    @ObservationIgnored private var multiPhotoCompositionPreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var simulatedApertureTask: Task<Void, Never>?
     private var simulatedApertureUpdateGeneration: UInt64 = 0
-    private var exposureTask: Task<Void, Never>?
-    private var zoomTask: Task<Void, Never>?
-    private var cinematicSubjectTask: Task<Void, Never>?
-    private var dualResourceMonitorTask: Task<Void, Never>?
-    private var recordingStartTask: Task<Void, Never>?
+    @ObservationIgnored private var exposureTask: Task<Void, Never>?
+    @ObservationIgnored private var zoomTask: Task<Void, Never>?
+    @ObservationIgnored private var cinematicSubjectTask: Task<Void, Never>?
+    @ObservationIgnored private var dualResourceMonitorTask: Task<Void, Never>?
+    @ObservationIgnored private var recordingStartTask: Task<Void, Never>?
     private var recordingFinalizeTask: Task<Void, Never>?
     private var recordingWantsPhotoLibrarySave = false
-    @Published private(set) var airPodsRecordingStatus: String?
+    private(set) var airPodsRecordingStatus: String?
     private var completedAirPodsAudioPlan: AirPodsMovieAudioPlan?
     private var airPodsOwningGraph: ActiveCaptureGraph = .none
     private var recordingEffectiveEnhancedMicrophone = false
@@ -1156,27 +1190,27 @@ final class CameraCaptureController: ObservableObject {
     private var recordingRuntimeRecoveryError: NSError?
     private var photoDuringRecordingInFlight = false
     private var lastThermalWarningState: String?
-    private var pendingVideoSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingVideoSaveTask: Task<Void, Never>?
     private var priorityProcessingTasks: [UUID: Task<Void, Never>] = [:]
-    private var deferredControlTask: Task<Void, Never>?
+    @ObservationIgnored private var deferredControlTask: Task<Void, Never>?
     private var recordingFinalizationBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
-    private var sensorShutdownBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored private var sensorShutdownBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var sensorShutdownBackgroundTaskGeneration: UInt64 = 0
-    private var recordingTimer: Timer?
-    private var panoramaTimer: Timer?
+    @ObservationIgnored private var recordingTimer: Timer?
+    @ObservationIgnored private var panoramaTimer: Timer?
     private var lastPanoramaFrameSequence: UInt64?
     private var panoramaSweepCounters: [String: Int] = [:]
-    private var panoramaStartTask: Task<Void, Never>?
-    private var panoramaAppendTask: Task<Void, Never>?
-    private var panoramaFinishTask: Task<Void, Never>?
+    @ObservationIgnored private var panoramaStartTask: Task<Void, Never>?
+    @ObservationIgnored private var panoramaAppendTask: Task<Void, Never>?
+    @ObservationIgnored private var panoramaFinishTask: Task<Void, Never>?
     private var panoramaGeneration: UInt64 = 0
     private var panoramaAppendOperation: UInt64 = 0
     private var panoramaDirection = 1.0
     private var panoramaMetadataSnapshot: CaptureMetadataSnapshot?
-    private var sessionObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var sessionObservers: [NSObjectProtocol] = []
     private var remoteCoordinator: CameraRemoteCoordinator?
     private var isLifecycleActive = false
-    private var deviceOrientationNotificationsActive = false
+    @ObservationIgnored private var deviceOrientationNotificationsActive = false
     private var hasActiveCaptureSession = false
     private var lifecycleGeneration = 0
     private var previewFrameDeliveryControlRevision: UInt64 = 0
@@ -1190,8 +1224,8 @@ final class CameraCaptureController: ObservableObject {
     private var hasValidPhysicalDeviceOrientation = false
     private var appliedPhysicalDeviceOrientation = CameraPhysicalOrientation.portrait
     private var orientationEpoch: UInt64 = 0
-    @Published private(set) var processedPreviewRaster: CGSize = .zero
-    @Published private(set) var horizonLockActivationOrientation: CameraInterfaceOrientation?
+    private(set) var processedPreviewRaster: CGSize = .zero
+    private(set) var horizonLockActivationOrientation: CameraInterfaceOrientation?
     private var requestedHorizonActivationOrientation: CameraInterfaceOrientation?
     private var recordingOrientationState: CameraOrientationState?
     private var recordingPhysicalOrientation: CameraPhysicalOrientation?
@@ -1234,7 +1268,7 @@ final class CameraCaptureController: ObservableObject {
         case settings(ShotGuideCaptureSettings)
     }
     private var dualAspectPresentationTask: Task<Void, Never>?
-    @Published private var deferredCameraControl: DeferredCameraControl?
+    private var deferredCameraControl: DeferredCameraControl?
 
     var selectedMode: CameraMode {
         switch deferredCameraControl {
@@ -6904,6 +6938,7 @@ final class CameraCaptureController: ObservableObject {
             singlePreviewGeneration &+= 1
         }
         dualPreviewCaptureGeneration = graph == .multiCam ? captureGeneration : nil
+        if graph == .multiCam, !multiCamPreviewAttachAllowed { multiCamPreviewAttachAllowed = true }
         activeCaptureGraph = graph
         hasActiveCaptureSession = true
         pendingMultiCameraRestore = nil
@@ -7357,6 +7392,10 @@ final class CameraCaptureController: ObservableObject {
         updateSystemCameraContext()
         guard requiresReconfiguration, accessState == .ready, !isRecording else { return }
         guard let operation else { return }
+        let targetsMultiCamPreview = targetSignature.family == .multiCam
+        if multiCamPreviewAttachAllowed != targetsMultiCamPreview {
+            multiCamPreviewAttachAllowed = targetsMultiCamPreview
+        }
 
         if canWarmReconfigureCapture(from: sourceSignature, to: targetSignature) {
             switch targetSignature.family {
@@ -8015,6 +8054,7 @@ final class CameraCaptureController: ObservableObject {
                     "sources": status.roles.map(\.rawValue).joined(separator: ","),
                     "fallback": status.fallbackReason ?? "none"
                 ])
+                CameraDiagnostics.shared.record("airpods_route_probe", fields: AirPodsTrackRecorder.bluetoothRouteProbeFields())
             }
             return status != nil
         } catch {
@@ -12283,7 +12323,7 @@ final class CameraCaptureController: ObservableObject {
             guard let self else { return }
             await applyVideoRotation(for: state, physicalOrientation: physical)
             guard isCurrentOrientationApplication(state, physicalOrientation: physical) else { return }
-            objectWillChange.send()
+            orientationApplicationRevision &+= 1
         }
     }
 
@@ -12454,7 +12494,7 @@ final class CameraCaptureController: ObservableObject {
             guard isCurrentOrientationApplication(state, physicalOrientation: physicalOrientation) else {
                 return
             }
-            objectWillChange.send()
+            orientationApplicationRevision &+= 1
         }
     }
 
@@ -12722,28 +12762,47 @@ final class CameraCaptureController: ObservableObject {
         if let error = CameraModeSettingsStore.shared.loadError {
             CameraDiagnostics.shared.record(error: error, event: "mode_settings_json_load_failed")
         }
-        let changes: [AnyPublisher<Void, Never>] = [
-            $settings.map { _ in () }.eraseToAnyPublisher(),
-            $sensorRotations.map { _ in () }.eraseToAnyPublisher(),
-            $multiPhotoResolutions.map { _ in () }.eraseToAnyPublisher(),
-            $orientationLock.map { _ in () }.eraseToAnyPublisher(),
-            $dualPaneRotations.map { _ in () }.eraseToAnyPublisher(),
-            $dualPreviewConfiguration.map { _ in () }.eraseToAnyPublisher(),
-            $dualAspectPreviewConfiguration.map { _ in () }.eraseToAnyPublisher(),
-            $multiCameraLayout.map { _ in () }.eraseToAnyPublisher(),
-            $multiPhotoPreviewLayout.map { _ in () }.eraseToAnyPublisher(),
-            $selectedMultiPhotoRoles.map { _ in () }.eraseToAnyPublisher(),
-            $selectedLUTIdentifier.map { _ in () }.eraseToAnyPublisher(),
-            $lutIntensity.map { _ in () }.eraseToAnyPublisher(),
-            $regionalLUTRevision.map { _ in () }.eraseToAnyPublisher()
-        ]
-        modePreferencesSubscription = Publishers.MergeMany(changes)
-            .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
-            .sink { [weak self] in self?.persistModeProfile() }
+        schedulePersistModeProfile()
+        observeModePreferenceChanges()
         modeDefaultsSubscription = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
             .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.persistModeProfile() }
 
+    }
+
+    /// One-shot observation re-armed after each change (the @Observable
+    /// equivalent of merging the former `$property` publishers).
+    private func observeModePreferenceChanges() {
+        withObservationTracking {
+            _ = settings
+            _ = sensorRotations
+            _ = multiPhotoResolutions
+            _ = orientationLock
+            _ = dualPaneRotations
+            _ = dualPreviewConfiguration
+            _ = dualAspectPreviewConfiguration
+            _ = multiCameraLayout
+            _ = multiPhotoPreviewLayout
+            _ = selectedMultiPhotoRoles
+            _ = selectedLUTIdentifier
+            _ = lutIntensity
+            _ = regionalLUTRevision
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.schedulePersistModeProfile()
+                self?.observeModePreferenceChanges()
+            }
+        }
+    }
+
+    /// 200 ms trailing debounce, matching the former Combine pipeline.
+    private func schedulePersistModeProfile() {
+        modePreferencesPersistTask?.cancel()
+        modePreferencesPersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            self?.persistModeProfile()
+        }
     }
 
     private func persistModeProfile() {
@@ -13693,25 +13752,30 @@ struct RideLocationSnapshot: Equatable, Sendable {
 
 @MainActor
 final class CameraLevelMonitor: ObservableObject {
-    @Published private(set) var angle: Angle = .zero
-    @Published private(set) var yaw: Double = 0
+    // MODSPD2901: continuous motion values are plain stored properties; the
+    // motion handler publishes ONE objectWillChange per sample, and only when a
+    // value moved enough to be visible, instead of ~9 publisher fires at 30 Hz.
+    private(set) var angle: Angle = .zero
+    private(set) var yaw: Double = 0
     @Published private(set) var isAvailable = false
     private(set) var hasDeviceMotionSample = false
-    @Published private(set) var userAccelerationG: Double = 0
+    private(set) var userAccelerationG: Double = 0
     /// Gravity components used to drive the bubble level. `bubbleX` is the
     /// left/right roll component (gravity.x), `bubbleY` the front/back pitch
     /// component (gravity.z). Both ~0 when the phone is held perfectly upright
     /// (portrait) or flat-level, moving toward ±1 as it tilts. Range clamped by
     /// the view to the bubble's full-scale angle.
-    @Published private(set) var levelGravity = SIMD3<Double>(0, -1, 0)
-    @Published private(set) var bubbleX: Double = 0
-    @Published private(set) var bubbleY: Double = 0
+    private(set) var levelGravity = SIMD3<Double>(0, -1, 0)
+    private(set) var bubbleX: Double = 0
+    private(set) var bubbleY: Double = 0
     @Published private(set) var isBubbleCentered = false
     /// Device roll in radians using the same convention as the video Horizon
     /// Lock pipeline (`atan2(-gx, -gy)`): 0 when the phone is upright, positive
     /// as it tilts. Used to level a still photo at capture time (PHZLOCK91E).
     /// nil when gravity is too close to flat to derive a reliable roll.
-    @Published private(set) var gravityRollRadians: Double?
+    private(set) var gravityRollRadians: Double?
+    /// ~0.02° — below this a sample is hand jitter the HUD cannot show.
+    private static let visibleMotionDelta = 0.00035
 
     /// Three-stage horizon alignment relative to the nearest cardinal
     /// (0 / ±90 / 180), so it works in portrait AND landscape:
@@ -13781,10 +13845,8 @@ final class CameraLevelMonitor: ObservableObject {
         gravityRollRadians = nil
         motionManager.deviceMotionUpdateInterval = 1.0 / 30.0
         motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
-            guard let motion else { return }
+            guard let self, let motion else { return }
             let gravity = motion.gravity
-            self?.hasDeviceMotionSample = true
-            self?.levelGravity = SIMD3<Double>(gravity.x, gravity.y, gravity.z)
             let acceleration = motion.userAcceleration
             // ONE roll signal for everything: the crosshair rotation, the
             // green/blue level judgment, AND the photo/preview levelling all use
@@ -13792,9 +13854,6 @@ final class CameraLevelMonitor: ObservableObject {
             // crosshair used atan2(gx,-gy) but levelling used atan2(-gx,-gy),
             // opposite x sign, so the cross read level while the frame was not).
             let rawRoll = atan2(gravity.x, -gravity.y)
-            self?.angle = .radians(rawRoll)
-            self?.updateIsLevel(rollDegrees: rawRoll * 180 / .pi)
-            self?.yaw = motion.attitude.yaw
             // Bubble, screen-relative in every orientation:
             //  X (screen left/right) = roll residual vs nearest cardinal, so it
             //    is the on-screen left/right tilt in portrait AND landscape.
@@ -13803,17 +13862,11 @@ final class CameraLevelMonitor: ObservableObject {
             //    rolled, so it needs no orientation remap.
             let quarter = Double.pi / 2
             let bubbleResidual = rawRoll - (rawRoll / quarter).rounded() * quarter
-            self?.bubbleX = sin(bubbleResidual)
-            self?.bubbleY = gravity.z
-            if let self {
-                let centered = Self.bubbleIsCentered(
-                    x: sin(bubbleResidual), y: gravity.z, wasCentered: self.isBubbleCentered
-                )
-                if self.isBubbleCentered != centered { self.isBubbleCentered = centered }
-            }
+            let nextBubbleX = sin(bubbleResidual)
             // Need enough horizontal gravity projection for a stable roll; below
             // that the phone is near-flat and atan2 is noise.
             let projection = sqrt(gravity.x * gravity.x + gravity.y * gravity.y)
+            let nextRoll: Double?
             if projection >= 0.25 {
                 // Levelling roll: residual tilt relative to the nearest cardinal
                 // using atan2(-gx,-gy) — this is the sign the on-device-verified
@@ -13823,22 +13876,42 @@ final class CameraLevelMonitor: ObservableObject {
                 // restored here. The bubble indicator reads raw gravity.x
                 // independently, so this does not affect it.
                 let levelRoll = atan2(-gravity.x, -gravity.y)
-                let quarter = Double.pi / 2
-                let residual = levelRoll - (levelRoll / quarter).rounded() * quarter
-                self?.gravityRollRadians = residual
+                nextRoll = levelRoll - (levelRoll / quarter).rounded() * quarter
             } else {
-                self?.gravityRollRadians = nil
+                nextRoll = nil
             }
-            self?.userAccelerationG = sqrt(
+            let nextAcceleration = sqrt(
                 acceleration.x * acceleration.x
                     + acceleration.y * acceleration.y
                     + acceleration.z * acceleration.z
             )
+            let delta = Self.visibleMotionDelta
+            let visibleChange = !hasDeviceMotionSample
+                || abs(rawRoll - angle.radians) >= delta
+                || abs(nextBubbleX - bubbleX) >= delta
+                || abs(gravity.z - bubbleY) >= delta
+                || (nextRoll == nil) != (gravityRollRadians == nil)
+                || abs(nextAcceleration - userAccelerationG) >= 0.005
+            if visibleChange { objectWillChange.send() }
+            hasDeviceMotionSample = true
+            levelGravity = SIMD3<Double>(gravity.x, gravity.y, gravity.z)
+            angle = .radians(rawRoll)
+            yaw = motion.attitude.yaw
+            bubbleX = nextBubbleX
+            bubbleY = gravity.z
+            gravityRollRadians = nextRoll
+            userAccelerationG = nextAcceleration
+            updateIsLevel(rollDegrees: rawRoll * 180 / .pi)
+            let centered = Self.bubbleIsCentered(
+                x: nextBubbleX, y: gravity.z, wasCentered: isBubbleCentered
+            )
+            if isBubbleCentered != centered { isBubbleCentered = centered }
         }
     }
 
     func stop() {
         motionManager.stopDeviceMotionUpdates()
+        objectWillChange.send()
         isAvailable = false
         hasDeviceMotionSample = false
         userAccelerationG = 0

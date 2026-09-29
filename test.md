@@ -2118,3 +2118,15 @@ changes. Current open acceptance gates live in the local `temp.md`.
 
 ## ZMPHYS2801 — 망원 물리 센서 표시 (2026-09-29 01:43)
 - 실기기(iPhone 18 Pro Max): 대표님 확인 — 4x 망원 선택 시 하단 표시가 physical로 정상. 수정: 물리 렌즈 기준 배율을 minAvailableVideoZoomFactor × displayVideoZoomFactorMultiplier로 산출(CameraCaptureService 렌즈 탐색). 빌드 로그 /private/tmp/SG2801-devlogs/zmphys-build.log.
+
+## LOCALE2901 완료 — ASC 기본언어 영어
+- 사용자 승인으로 PATCH /v1/apps/6804921457 primaryLocale=en-US. 성공 응답 후 초기 GET ko 지연 확인, 후속 GET en-US 반영 확인.
+- ko/en-US 현지화 보존, 버전1.0.1 WAITING_FOR_REVIEW 유지.
+- 실행: Python urllib + 기존 ASC 키 메모리 JWT, PATCH 및 GET readback. 키/토큰 출력 없음.
+- 증거: build/validation/LOCALE2901/patch.json, app-final.json, locales.json, version.json.
+
+## 2026-09-29 11 Pro 무인 테스트 (REVCOD2901 수정본)
+- 호스트: `swift test --disable-sandbox --package-path Packages/CameraContracts` 41/41 통과. `ShotGuideCameraKit` 전체 통과(SPTDEL2801로 낡은 기대값 2건 수정 후).
+- 기기 단위 테스트(11 Pro, ShotGuideTests 439건): 1차 3건 실패 -> 모두 제품 결정(VID11R2801 1:1, SPTDEL2801, bbb0468 단일센서 레이아웃)과 안 맞는 낡은 기대값. 수정 후 CameraFeatureModelsTests 203건 통과(1 skip). 로그 `/private/tmp/SG2801-devlogs/unit-11pro.log`, `unit-11pro-b.log`.
+- UI 테스트: "Timed out while enabling automation mode" -> 기기 UI 자동화 허용 필요, 본문 0건 실행.
+- 앱 내장 세션 교체 스트레스(30/30/60회): 크래시 0, 로그 순서 역전 0, 로그 회전 정상(31.8->16.1MB). dualCapture->dualAspect 멈춤 발견 -> 기준 커밋에서도 재현(CHNHNG2901). 로그 `/private/tmp/SG2801-devlogs/churn-11pro-4.jsonl`, `churn-base.jsonl`.

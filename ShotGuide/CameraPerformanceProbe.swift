@@ -430,6 +430,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
             // Keep device readback small and scoped to this test process. This
             // runs after capture timing and never changes normal app exports.
             let diagnostics = CameraDiagnostics.shared
+            diagnostics.flush()
             let log = try String(contentsOf: diagnostics.logURL, encoding: .utf8)
             let sessionLines = log.split(separator: "\n").filter { line in
                 guard line.contains(diagnostics.sessionIdentifier),

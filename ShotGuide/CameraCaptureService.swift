@@ -215,6 +215,7 @@ actor CameraCaptureService {
     private var horizonLockAudioDelegate: HorizonLockAudioSampleBufferDelegate?
     private var horizonLockTransformObserver: (@Sendable (HorizonLockTransform) -> Void)?
     private var horizonLockFailureObserver: (@Sendable (String) -> Void)?
+    private var horizonLockReadinessWatch: Task<Void, Never>?
     nonisolated(unsafe) private var audioRouteObserver: NSObjectProtocol?
 
     private var currentVideoInput: AVCaptureDeviceInput?
@@ -750,7 +751,7 @@ actor CameraCaptureService {
             throw CaptureError.cameraUnavailable
         }
         refreshMicrophoneDirection()
-        try await waitForHorizonLockReadiness()
+        beginHorizonLockReadinessWatch()
         try await checkpoint()
         CameraDiagnostics.shared.record("single_session_start_running_completed", fields: [
             "mode": settings.mode.rawValue,
@@ -816,7 +817,7 @@ actor CameraCaptureService {
             lifecycle = .failed
             throw CaptureError.cameraUnavailable
         }
-        try await waitForHorizonLockReadiness()
+        beginHorizonLockReadinessWatch()
         try await checkpoint()
         let discovered = discoverCapabilities()
         try await checkpoint()
@@ -828,6 +829,7 @@ actor CameraCaptureService {
         zoomOperationGeneration &+= 1
         sessionRuntime.stopRunning()
         releaseHorizonAudioSession()
+        cancelHorizonLockReadinessWatch()
         horizonLockProcessor?.stop()
     }
 
@@ -862,6 +864,7 @@ actor CameraCaptureService {
         enhancedRecorder = nil
         horizonLockRecorder?.cancel()
         horizonLockRecorder = nil
+        cancelHorizonLockReadinessWatch()
         horizonLockProcessor?.stop()
         horizonLockProcessor = nil
         horizonLockAudioDelegate = nil
@@ -1469,6 +1472,41 @@ actor CameraCaptureService {
         } catch {
             CameraDiagnostics.shared.record(error: error, event: "horizon_audio_session_release_failed")
         }
+    }
+
+    /// MODSPD2901: the preview is published as soon as the session runs; the
+    /// Horizon Lock pipeline converges in the background. Recording still
+    /// awaits `waitForHorizonLockReadiness()` itself, and a pipeline that never
+    /// converges takes the same runtime-failure path (Horizon Lock turned off).
+    private func cancelHorizonLockReadinessWatch() {
+        horizonLockReadinessWatch?.cancel()
+        horizonLockReadinessWatch = nil
+    }
+
+    private func beginHorizonLockReadinessWatch() {
+        cancelHorizonLockReadinessWatch()
+        guard (currentSettings.singleCameraMode == .video || currentSettings.mode == .cinematic),
+              currentSettings.horizonLockMode.isEnabled,
+              let processor = horizonLockProcessor else { return }
+        horizonLockReadinessWatch = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.waitForHorizonLockReadiness()
+            } catch is CancellationError {
+            } catch CaptureError.cancelled {
+            } catch {
+                await self.reportHorizonLockReadinessFailure(error, processor: processor)
+            }
+        }
+    }
+
+    private func reportHorizonLockReadinessFailure(
+        _ error: Error,
+        processor: HorizonLockFrameProcessor
+    ) {
+        guard horizonLockProcessor === processor, horizonLockRecorder == nil else { return }
+        CameraDiagnostics.shared.record(error: error, event: "horizon_lock_readiness_failed_after_preview")
+        horizonLockFailureObserver?(error.localizedDescription)
     }
 
     private func waitForHorizonLockReadiness() async throws {

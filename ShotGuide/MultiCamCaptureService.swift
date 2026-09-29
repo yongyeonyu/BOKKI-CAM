@@ -829,6 +829,7 @@ actor MultiCamCaptureService {
     private var orientationEpoch: UInt64 = 0
     private let sensorOrientationRegistry = SensorOrientationRegistry()
     private var receivedMemoryWarning = false
+    private var cancelledOperationRestart: Task<Void, Never>?
     private let resourceGovernor = DeviceHealthPolicy()
     private let formatRecoveryPolicy = DualCaptureFormatRecoveryPolicy()
     private let frameTelemetry = MultiCameraFrameTelemetry()
@@ -1157,6 +1158,8 @@ actor MultiCamCaptureService {
         backDeviceID: String? = nil,
         checkpoint: MultiCamOperationCheckpoint = { try Task.checkCancellation() }
     ) async throws -> DualCaptureCapabilityReport {
+        cancelledOperationRestart?.cancel()
+        cancelledOperationRestart = nil
         try await checkpoint()
         let startupBeganAt = ProcessInfo.processInfo.systemUptime
         lastFormatPlanCacheHit = false
@@ -1199,7 +1202,13 @@ actor MultiCamCaptureService {
         defer {
             // A failed/cancelled warm update must not strand the existing graph.
             // stop() clears configured when the lifecycle actually ends.
-            if resumesExistingPreview, configured, !session.isRunning { session.startRunning() }
+            // MODSPD2901/REVCOD2901: a cancelled start usually belongs to a
+            // superseded switch that tears the graph down next, so defer the
+            // restart instead of paying for it; if no stop()/reset() claims the
+            // graph within the grace period, resume it so the preview is not stranded.
+            if resumesExistingPreview, configured, !session.isRunning {
+                if Task.isCancelled { scheduleRestartAfterCancelledOperation() } else { session.startRunning() }
+            }
         }
         let previousRequestedVideoConfiguration = requestedVideoConfiguration
         do {
@@ -1472,7 +1481,27 @@ actor MultiCamCaptureService {
         ])
     }
 
+    /// REVCOD2901: resume a graph left stopped by a cancelled operation unless
+    /// the superseding operation stops or reconfigures it first.
+    private func scheduleRestartAfterCancelledOperation() {
+        cancelledOperationRestart?.cancel()
+        cancelledOperationRestart = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            await self?.restartCancelledOperationGraphIfIdle()
+        }
+    }
+
+    private func restartCancelledOperationGraphIfIdle() {
+        cancelledOperationRestart = nil
+        guard configured, !session.isRunning, !isRecording else { return }
+        CameraDiagnostics.shared.record("multicam_cancelled_operation_graph_resumed")
+        session.startRunning()
+    }
+
     func stop() async throws {
+        cancelledOperationRestart?.cancel()
+        cancelledOperationRestart = nil
         var recordingError: Error?
         if isRecording {
             do {
@@ -2901,6 +2930,8 @@ actor MultiCamCaptureService {
         _ requested: DualCaptureVideoConfiguration,
         checkpoint: MultiCamOperationCheckpoint
     ) async throws -> DualCaptureAppliedVideoConfiguration {
+        cancelledOperationRestart?.cancel()
+        cancelledOperationRestart = nil
         try await checkpoint()
         guard !isRecording,
               let front = frontInput?.device,
@@ -2913,7 +2944,9 @@ actor MultiCamCaptureService {
             backQueue.sync { }
         }
         defer {
-            if resumesPreview, configured, !session.isRunning { session.startRunning() }
+            if resumesPreview, configured, !session.isRunning {
+                if Task.isCancelled { scheduleRestartAfterCancelledOperation() } else { session.startRunning() }
+            }
         }
         if front === back {
             return try await applySharedDeviceVideoConfiguration(

@@ -346,6 +346,12 @@ final class CameraDiagnostics: @unchecked Sendable {
     private let lock = NSLock()
     private let console = Logger(subsystem: "com.taption.shotguide", category: "CameraDiagnostics")
     private let encoder = JSONEncoder()
+    private let writeQueue = DispatchQueue(label: "com.taption.shotguide.diagnostics-writer", qos: .utility)
+    // Writer-queue only.
+    private let timestampFormatter = ISO8601DateFormatter()
+    private var writeHandle: FileHandle?
+    private var writtenBytes = 0
+    // Writer-queue only.
     private var sequence = 0
     private var sampleDeadlines: [String: Double] = [:]
     private var runtimeResourceProfile: DeviceResourceProfile?
@@ -440,37 +446,61 @@ final class CameraDiagnostics: @unchecked Sendable {
 
     func record(_ event: String, fields: [String: String] = [:]) {
         console.info("\(event, privacy: .public)")
-        lock.lock()
-        defer { lock.unlock() }
-        sequence += 1
         var versionedFields = ["app_version": appVersion, "build_number": buildNumber,
             "device_model": deviceModel,
             "diagnostic_schema": "2",
             "log_host_seconds": String(CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())))]
         versionedFields.merge(fields) { _, supplied in supplied }
-        let sanitizedFields = CameraPrivacySanitizer.sanitizedFields(versionedFields)
-        let entry = CameraDiagnosticEntry(
-            timestamp: Self.timestamp(Date()),
-            sessionID: sessionIdentifier,
-            sequence: sequence,
-            event: event,
-            fields: sanitizedFields
-        )
-        do {
-            try rotateIfNeededLocked()
-            var data = try encoder.encode(entry)
-            data.append(0x0A)
-            if !fileManager.fileExists(atPath: logURL.path) {
-                try data.write(to: logURL, options: .atomic)
-                return
+        let date = Date()
+        // MODSPD2901: sanitize, encode and append on one serial writer with a
+        // kept-open handle so capture/frame threads never wait on file I/O.
+        writeQueue.async { [self] in
+            // REVCOD2901: number on the serial writer so file order == sequence order.
+            sequence += 1
+            let entry = CameraDiagnosticEntry(
+                timestamp: timestampFormatter.string(from: date),
+                sessionID: sessionIdentifier,
+                sequence: sequence,
+                event: event,
+                fields: CameraPrivacySanitizer.sanitizedFields(versionedFields)
+            )
+            do {
+                var data = try encoder.encode(entry)
+                data.append(0x0A)
+                try appendOnWriter(data)
+            } catch {
+                closeWriterHandle()
+                console.error("diagnostics_write_failed: \(error.localizedDescription, privacy: .public)")
             }
-            let handle = try FileHandle(forWritingTo: logURL)
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
-            try handle.close()
-        } catch {
-            console.error("diagnostics_write_failed: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    /// Blocks until every queued `record` has reached the log file.
+    func flush() {
+        writeQueue.sync { closeWriterHandle() }
+    }
+
+    private func appendOnWriter(_ data: Data) throws {
+        if writeHandle == nil {
+            if !fileManager.fileExists(atPath: logURL.path) {
+                try Data().write(to: logURL, options: .atomic)
+            }
+            writeHandle = try FileHandle(forWritingTo: logURL)
+            writtenBytes = Int(try writeHandle?.seekToEnd() ?? 0)
+        } else {
+            writtenBytes = Int(try writeHandle?.seekToEnd() ?? 0)
+        }
+        try writeHandle?.write(contentsOf: data)
+        writtenBytes += data.count
+        if writtenBytes >= Self.maximumLogBytes {
+            closeWriterHandle()
+            try rotateIfNeededLocked()
+        }
+    }
+
+    private func closeWriterHandle() {
+        try? writeHandle?.close()
+        writeHandle = nil
     }
 
     /// Gate before constructing expensive diagnostics; state changes still use record directly.
@@ -742,6 +772,7 @@ final class CameraDiagnostics: @unchecked Sendable {
 
     func makePackage(now: Date = Date()) throws -> URL {
         record("diagnostics_package_requested")
+        flush()
         lock.lock()
         defer { lock.unlock() }
 
@@ -790,10 +821,6 @@ final class CameraDiagnostics: @unchecked Sendable {
         for stale in packages.dropFirst(Self.retainedPackageCount) {
             try? fileManager.removeItem(at: stale)
         }
-    }
-
-    private static func timestamp(_ date: Date) -> String {
-        ISO8601DateFormatter().string(from: date)
     }
 
     private static func filenameTimestamp(_ date: Date) -> String {

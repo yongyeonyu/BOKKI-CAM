@@ -109,7 +109,7 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
     private var sampleRate: Double = 48_000
     private var statusStorage = "Idle"
     private var statusHandlerStorage: (@Sendable (String) -> Void)?
-    private var levelHandlerStorage: (@Sendable (Float, Float) -> Void)?
+    private var levelHandlerStorage: (@Sendable (Role, Float, Float) -> Void)?
     private var lastLevelHostSeconds: Double = 0
 
     private init() {}
@@ -130,8 +130,8 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         set { stateLock.lock(); defer { stateLock.unlock() }; statusHandlerStorage = newValue }
     }
 
-    /// AIRWGT2801: live AirPods-track level (RMS dB, peak dB), ~10 Hz while recording.
-    var levelHandler: (@Sendable (Float, Float) -> Void)? {
+    /// AIRWGT2801/MICWGT2901: live per-input level (role, RMS dB, peak dB), ~10 Hz while recording.
+    var levelHandler: (@Sendable (Role, Float, Float) -> Void)? {
         get { stateLock.lock(); defer { stateLock.unlock() }; return levelHandlerStorage }
         set { stateLock.lock(); defer { stateLock.unlock() }; levelHandlerStorage = newValue }
     }
@@ -396,18 +396,21 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         writeLock.lock(); defer { writeLock.unlock() }
         guard take?.failure == nil, !writeFailurePending, !pausedStorage else { return }
         guard let source = buffer.floatChannelData, let hostTime = Self.seconds(from: time) else { return }
-        if let index = roles.firstIndex(of: .AirPods), hostTime - lastLevelHostSeconds >= 0.1,
-           let handler = levelHandler, buffer.frameLength > 0 {
+        if hostTime - lastLevelHostSeconds >= 0.1, let handler = levelHandler, buffer.frameLength > 0 {
             lastLevelHostSeconds = hostTime
-            let samples = UnsafeBufferPointer(start: source[index], count: Int(buffer.frameLength))
-            var sumSquares: Float = 0
-            var peak: Float = 0
-            for sample in samples {
-                sumSquares += sample * sample
-                peak = max(peak, abs(sample))
+            // MICWGT2901: meter every recorded input (iPhone and AirPods) so each
+            // source feeding the take has its own live card.
+            for (index, role) in roles.enumerated() {
+                let samples = UnsafeBufferPointer(start: source[index], count: Int(buffer.frameLength))
+                var sumSquares: Float = 0
+                var peak: Float = 0
+                for sample in samples {
+                    sumSquares += sample * sample
+                    peak = max(peak, abs(sample))
+                }
+                let rms = (sumSquares / Float(samples.count)).squareRoot()
+                handler(role, max(-80, 20 * log10(max(rms, 1e-6))), max(-80, 20 * log10(max(peak, 1e-6))))
             }
-            let rms = (sumSquares / Float(samples.count)).squareRoot()
-            handler(max(-80, 20 * log10(max(rms, 1e-6))), max(-80, 20 * log10(max(peak, 1e-6))))
         }
         for (index, role) in roles.enumerated() {
             guard let track = openTracks[role], let destination = AVAudioPCMBuffer(pcmFormat: track.format, frameCapacity: buffer.frameLength),
@@ -660,6 +663,48 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
 
     private static func isBluetoothMicrophone(_ port: AVAudioSessionPortDescription) -> Bool {
         port.portType == .bluetoothHFP || port.portType == .bluetoothLE
+    }
+
+    /// AIRSID2901 probe: everything the active route exposes about the Bluetooth microphone,
+    /// to check on-device whether any field identifies the left/right bud.
+    static func bluetoothRouteProbeFields() -> [String: String] {
+        let route = AVAudioSession.sharedInstance().currentRoute
+        guard let port = route.inputs.first(where: isBluetoothMicrophone) else { return ["bt_input": "none"] }
+        var fields: [String: String] = [
+            "port_type": port.portType.rawValue,
+            // REVCOD2901: the port name embeds the owner's name and the UID is a
+            // Bluetooth address; log only the product part of the name.
+            "port_model": Self.productName(fromPortName: port.portName),
+            "channels": (port.channels ?? []).map {
+                "\($0.channelNumber):\(Self.productName(fromPortName: $0.channelName, unknown: $0.channelName)):label=\($0.channelLabel)"
+            }.joined(separator: "|"),
+            "data_sources": (port.dataSources ?? []).map {
+                "\($0.dataSourceID):\($0.dataSourceName):\($0.location?.rawValue ?? "-"):\($0.orientation?.rawValue ?? "-")"
+            }.joined(separator: "|"),
+            "selected_source": port.selectedDataSource.map { "\($0.dataSourceName):\($0.orientation?.rawValue ?? "-")" } ?? "none",
+            "outputs": route.outputs.map { "\($0.portType.rawValue):\(Self.productName(fromPortName: $0.portName, unknown: Self.isBluetoothOutput($0) ? "bluetooth" : $0.portName)):ch=\($0.channels?.count ?? 0)" }.joined(separator: "|")
+        ]
+        if #available(iOS 26.0, *), let ext = port.bluetoothMicrophoneExtension {
+            fields["hq_recording"] = "\(ext.highQualityRecording.isSupported)/\(ext.highQualityRecording.isEnabled)"
+            fields["far_field"] = "\(ext.farFieldCapture.isSupported)/\(ext.farFieldCapture.isEnabled)"
+        }
+        return fields
+    }
+
+    /// "Owner's AirPods Pro" -> "AirPods Pro"; names without a known product
+    /// token return `unknown` (channel names keep their raw value so a
+    /// "Left"/"Right" label, the thing AIRSID2901 probes for, survives).
+    static func productName(fromPortName name: String, unknown: String = "bluetooth") -> String {
+        for product in ["AirPods", "Beats", "Powerbeats"] {
+            if let range = name.range(of: product, options: .caseInsensitive) {
+                return String(name[range.lowerBound...])
+            }
+        }
+        return unknown
+    }
+
+    private static func isBluetoothOutput(_ port: AVAudioSessionPortDescription) -> Bool {
+        [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains(port.portType)
     }
 
     private static func seconds(from time: AVAudioTime) -> Double? {
