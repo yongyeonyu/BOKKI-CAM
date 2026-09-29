@@ -2130,3 +2130,26 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - 기기 단위 테스트(11 Pro, ShotGuideTests 439건): 1차 3건 실패 -> 모두 제품 결정(VID11R2801 1:1, SPTDEL2801, bbb0468 단일센서 레이아웃)과 안 맞는 낡은 기대값. 수정 후 CameraFeatureModelsTests 203건 통과(1 skip). 로그 `/private/tmp/SG2801-devlogs/unit-11pro.log`, `unit-11pro-b.log`.
 - UI 테스트: "Timed out while enabling automation mode" -> 기기 UI 자동화 허용 필요, 본문 0건 실행.
 - 앱 내장 세션 교체 스트레스(30/30/60회): 크래시 0, 로그 순서 역전 0, 로그 회전 정상(31.8->16.1MB). dualCapture->dualAspect 멈춤 발견 -> 기준 커밋에서도 재현(CHNHNG2901). 로그 `/private/tmp/SG2801-devlogs/churn-11pro-4.jsonl`, `churn-base.jsonl`.
+
+## TFPUSH2901 — 2026-09-29 인계 검증·커밋·push, TestFlight 진행
+- 시작: fetch 후 origin/main 731f90f, local main 8b6bc1b, 지정 6파일만 변경됨. 파노라마 테스트 9/9(0 failures), Debug 기기용 BUILD SUCCEEDED.
+- 지정 6파일만 stage; cached diff/공백 검사·비밀정보 패턴 검사 완료. 커밋 a936e80803a364d0c25a13c392910704cd8982d6; git push origin main 성공, HEAD=origin/main 확인. force/rebase 없음.
+- ASC 사전 조회 최신 1.0.1(2) VALID, 1.0.1(3) 미존재. 웹 로그인 만료로 화면 readback 로그인 요청.
+- 명령: /private/tmp/SG2801-devlogs/TFPUSH2901-commands.txt. 근거: TFPUSH2901-panorama.log, TFPUSH2901-debug.log, TFPUSH2901-staged.diff, TFPUSH2901-asc-preflight.json(동일 폴더).
+- 한계: 이번 실기기 기능 테스트 없음. CHNHNG2901 기존 11 Pro 40회 스트레스 근거는 이전 검증이며 18 Pro Max/파노라마 실촬영 미확정 유지.
+- Release ARCHIVE SUCCEEDED; codesign --verify --deep --strict PASS. archive-manifest.json 및 ipa-manifest.json으로 앱/Controls 확장 1.0.1(3), UIDeviceFamily=[1], 최소 iOS26.0, Watch 미포함 확인.
+- 기본 export/upload는 Xcode 계정 인증 실패, 인계의 manual export는 Xcode 관리 프로파일과 충돌. 기존 ASC API 인증을 명시한 자동 서명 export로 EXPORT SUCCEEDED. 저장소 설정 변경 없음.
+- 산출물: /private/tmp/SG2801-devlogs/TFPUSH2901/ShotGuide.xcarchive, export-api/ShotGuide.ipa; TFPUSH2901-archive.log, TFPUSH2901-upload.log(첫 실패), TFPUSH2901-export-manual.log(두 번째 실패), TFPUSH2901-export-api.log(성공). API 키/토큰은 출력·커밋하지 않음.
+- 최종 업로드: altool exit0, UPLOAD SUCCEEDED with no errors. Delivery UUID/build ID `6a934cce-4c01-4415-8cd0-ad36119a5433`; TFPUSH2901-upload-api.log.
+- ASC: 1.0.1(3) VALID, usesNonExemptEncryption=false. ShotGuide Internal 추가 HTTP204, 그룹 builds 목록에서 새 build ID readback 완료. 테스터 1명 INSTALLED(이번 3번 빌드 설치 증거 아님). TFPUSH2901-attach-readback.json, TFPUSH2901-group-builds.json, TFPUSH2901-beta-final.json.
+- 최초 기록 시 ASC 탭 인증이 만료되어 그룹·테스터 화면 확인을 대기함. 이후 사용자 로그인 상태에서 1.0.1(3) TestFlight 목록, ShotGuide Internal 그룹, 테스터 화면의 설치됨 표시를 확인하여 readback 완료.
+- 구현 변경 추가 없음. 실기기 기능 통과 아님.
+- 최종 readback: 새 빌드 internalBuildState=IN_BETA_TESTING. 스토어는 WAITING_FOR_REVIEW, 연결 빌드2(81818176-10bd-48bd-b786-aef919b1dd18) 그대로임(TFPUSH2901-store-final.json). HEAD=origin/main=a936e80; 남은 tracked 변경은 본 검증 기록 test.md뿐.
+
+## DEVCHK2901 — 2026-09-29 11/18 실기기 검증 진행
+- 검증된 a936e80 Debug 산출물(/private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app) 재사용. 기기별 devicectl install app 성공. 로그 /private/tmp/SG2801-devlogs/DEVCHK2901-install11.log, DEVCHK2901-install18.log.
+- 사용자 18 우선 지시에 따라 11은 설치만 하고 자동 테스트 미실행. 18 Wi-Fi 연결 후 devicectl device process launch --device 00008160-000E195A1140000A --terminate-existing com.taption.shotguide -- -ShotGuideUITestSessionChurn -ShotGuideUITestSessionChurnIterations 40 -ShotGuideUITestNoPreferencePersistence -camera.multicam.layout pictureInPicture 실행 성공(DEVCHK2901-launch18.log).
+- 초기 실행 명령은 `--` 구분자 누락으로 devicectl 인자 파싱 실패, 실제 테스트 미시작. 구분자 추가한 위 명령으로만 앱 실행됨.
+- 결과 로그 copy from 2회 모두 CoreDevice7000/NSPOSIX60 소켓 종료. 두 파일 모두 20,000,000바이트로 잘림, 최신 session_churn_stress_started도 포함되지 않음. 원본은 기기 info files 기준 약24.5MB. 결과 PASS/FAIL 미판정. USB 연결 요청, 테스트 반복 실행 없음.
+- 증거: DEVCHK2901-copy18.log, DEVCHK2901-copy18-r2.log, DEVCHK2901-files18.log, DEVCHK2901-18-churn{,-r2}.jsonl(불완전) — 모두 /private/tmp/SG2801-devlogs/.
+- TFPUSH2901 완료: ASC iOS 빌드 목록에서 1.0.1(3)과 ShotGuide Internal 그룹, 그룹 테스터 화면에서 테스터 1명과 “설치됨 1.0.1 (3)” 노출을 직접 확인. 그룹 빌드 목록은 API readback으로도 확인. 누적 세션·충돌 수는 이번 빌드 결과로 해석하지 않음. 기능 검증 DEVCHK2901/CHNHNG2901/PANOFX2801은 별도 유지.
