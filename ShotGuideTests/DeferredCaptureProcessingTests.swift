@@ -7,6 +7,46 @@ import UIKit
 @testable import ShotGuide
 
 final class DeferredCaptureProcessingTests: XCTestCase {
+    func testHKBKP3001AExcludesHealthJournalBeforeWriteAndAfterReplacement() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = directory.appendingPathComponent("original.mov")
+        let originalData = Data("preserved original".utf8)
+        try originalData.write(to: original)
+        let state = RideTelemetryState(timestamp: Date(), latitude: 0, longitude: 0,
+            speedMetersPerSecond: 5, altitudeMeters: 0, horizontalAccuracy: 3, courseDegrees: 0,
+            distanceMeters: 0, gradePercent: 0, elapsedSeconds: 0, heartRateBPM: 140)
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: 100, state: state))
+        let hud = DeferredCaptureHUD(style: .dashboard, measurementSystem: .metric, timeline: timeline,
+            commonStartSeconds: 100, layout: .init(normalizedX: 0.7, normalizedY: 0.4, scale: 1, opacity: 1))
+        let journal = directory.appendingPathComponent("deferred-processing.json")
+        let job = DeferredCaptureJob(directory: directory, originalVideoURLs: [original], hud: hud)
+        let data = try JSONEncoder().encode(job)
+        // New directories must be excluded before the first sensitive byte is written.
+        try DeferredCaptureProcessing.excludeHealthDataFromBackup(directory: directory, hud: hud)
+        XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        for _ in 0..<2 {
+            try data.write(to: journal, options: .atomic)
+            // Also exercises migration of a pre-existing journal and atomic replacement.
+            try DeferredCaptureProcessing.excludeHealthDataFromBackup(directory: directory, hud: hud)
+            let freshURL = URL(fileURLWithPath: journal.path)
+            XCTAssertEqual(try freshURL.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+            XCTAssertEqual(try Data(contentsOf: journal), data)
+        }
+        XCTAssertEqual(try Data(contentsOf: original), originalData)
+    }
+
+    func testHKBKP3001ANonHUDCaptureKeepsBackupPolicy() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let before = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        try DeferredCaptureProcessing.excludeHealthDataFromBackup(directory: directory, hud: nil)
+        XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, before)
+    }
+
     func testAIRREC2801JournalRelocatesIndependentAudioAndPreservesFailure() throws {
         let old = URL(fileURLWithPath: "/old/Library/Application Support/ShotGuide/DualCaptures/take")
         let current = URL(fileURLWithPath: "/new/Library/Application Support/ShotGuide/DualCaptures/take")

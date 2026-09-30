@@ -1,5 +1,6 @@
 import AVFoundation
 import CameraCore
+import CameraContracts
 import CameraHardwareKit
 import CameraInteractionKit
 import CameraMediaProcessing
@@ -1422,22 +1423,7 @@ enum RideHUDDerivedOutputPolicy: String, CaseIterable, Codable, Equatable, Senda
     case synchronizedHUD
 }
 
-enum RideHeartRateSamplePolicy {
-    static let maximumAge: TimeInterval = 10
-
-    static func acceptedBPM(
-        bpm: Double,
-        timestamp: Date,
-        productType: String?,
-        now: Date
-    ) -> Double? {
-        guard bpm.isFinite,
-              (20...260).contains(bpm),
-              abs(now.timeIntervalSince(timestamp)) <= maximumAge,
-              productType?.lowercased().hasPrefix("watch") == true else { return nil }
-        return bpm
-    }
-}
+typealias RideHeartRateSamplePolicy = CameraContracts.RideHeartRateSamplePolicy
 
 enum RideMeasurementSystem: String, Codable, Equatable, Sendable {
     case metric

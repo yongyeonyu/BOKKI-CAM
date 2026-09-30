@@ -13787,8 +13787,7 @@ final class CameraLevelMonitor: ObservableObject {
     /// as it tilts. Used to level a still photo at capture time (PHZLOCK91E).
     /// nil when gravity is too close to flat to derive a reliable roll.
     private(set) var gravityRollRadians: Double?
-    /// ~0.02° — below this a sample is hand jitter the HUD cannot show.
-    private static let visibleMotionDelta = 0.00035
+    private var motionPublicationGate = MotionHUDPublicationGate()
 
     /// Three-stage horizon alignment relative to the nearest cardinal
     /// (0 / ±90 / 180), so it works in portrait AND landscape:
@@ -13898,13 +13897,10 @@ final class CameraLevelMonitor: ObservableObject {
                     + acceleration.y * acceleration.y
                     + acceleration.z * acceleration.z
             )
-            let delta = Self.visibleMotionDelta
-            let visibleChange = !hasDeviceMotionSample
-                || abs(rawRoll - angle.radians) >= delta
-                || abs(nextBubbleX - bubbleX) >= delta
-                || abs(gravity.z - bubbleY) >= delta
-                || (nextRoll == nil) != (gravityRollRadians == nil)
-                || abs(nextAcceleration - userAccelerationG) >= 0.005
+            let visibleChange = motionPublicationGate.shouldPublish(.init(
+                roll: rawRoll, bubbleX: nextBubbleX, bubbleY: gravity.z,
+                hasLevelRoll: nextRoll != nil, acceleration: nextAcceleration
+            ), at: ProcessInfo.processInfo.systemUptime)
             if visibleChange { objectWillChange.send() }
             hasDeviceMotionSample = true
             levelGravity = SIMD3<Double>(gravity.x, gravity.y, gravity.z)
@@ -13924,6 +13920,7 @@ final class CameraLevelMonitor: ObservableObject {
 
     func stop() {
         motionManager.stopDeviceMotionUpdates()
+        motionPublicationGate = MotionHUDPublicationGate()
         objectWillChange.send()
         isAvailable = false
         hasDeviceMotionSample = false

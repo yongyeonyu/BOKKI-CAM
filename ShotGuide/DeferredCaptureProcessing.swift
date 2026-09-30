@@ -418,6 +418,11 @@ actor DeferredCaptureProcessing {
 
     private func installLifecycleObservers() {
         guard lifecycleObservers.isEmpty else { return }
+        // HKBKP3001A: protect journals left by earlier builds, including completed jobs.
+        for url in journalURLs(named: "deferred-processing.json") {
+            do { _ = try loadJob(at: url) }
+            catch { CameraDiagnostics.shared.record(error: error, event: "health_journal_backup_migration_failed") }
+        }
         let center = NotificationCenter.default
         lifecycleObservers = [
             center.addObserver(
@@ -2632,13 +2637,27 @@ actor DeferredCaptureProcessing {
         job.directory.appendingPathComponent("deferred-processing.json")
     }
 
+    // HKBKP3001A: directory protection also covers atomic replacement and HUD video derivatives.
+    nonisolated static func excludeHealthDataFromBackup(directory: URL, hud: DeferredCaptureHUD?) throws {
+        guard hud?.timeline.samples.contains(where: { $0.state.heartRateBPM != nil }) == true else { return }
+        let journal = directory.appendingPathComponent("deferred-processing.json")
+        for var url in [directory, journal] where FileManager.default.fileExists(atPath: url.path) {
+            guard try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true else { continue }
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try url.setResourceValues(values)
+        }
+    }
+
     private func writeJournal(_ job: DeferredCaptureJob) throws {
         try fileManager.createDirectory(at: job.directory, withIntermediateDirectories: true)
+        try Self.excludeHealthDataFromBackup(directory: job.directory, hud: job.hud)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let journal = journalURL(for: job)
         try encoder.encode(job).write(to: journal, options: .atomic)
+        try Self.excludeHealthDataFromBackup(directory: job.directory, hud: job.hud)
         // lutCube is embedded in this journal; protecting the journal protects
         // the snapshot and lets the idle worker resume after first unlock.
         try applyFileProtection(to: journal.deletingLastPathComponent())
@@ -2650,6 +2669,7 @@ actor DeferredCaptureProcessing {
         decoder.dateDecodingStrategy = .iso8601
         let data = try Data(contentsOf: url)
         let stored = try decoder.decode(DeferredCaptureJob.self, from: data)
+        try Self.excludeHealthDataFromBackup(directory: url.deletingLastPathComponent(), hud: stored.hud)
         // iOS may relocate the data container during an app update. The
         // journal's location anchors the same take; keep its schema and IDs.
         let restored = try Self.rebasedJournalData(data, storedDirectory: stored.directory,

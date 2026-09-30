@@ -9,6 +9,7 @@
 | [kiro-handoff-prompt.md](kiro-handoff-prompt.md) | 새 채팅 시작용 인계 문장 |
 | [chatgpt-handoff-prompt.md](chatgpt-handoff-prompt.md) | Codex(ChatGPT) 인계: 미커밋 커밋·main push·TestFlight 1.0.1(3)·내부 그룹 readback |
 | [camera-package-architecture.md](camera-package-architecture.md) | 패키지·모듈 구조 |
+| [review-2026-09-30/multidimensional-review.md](review-2026-09-30/multidimensional-review.md) | 최신 코드 다방면 리뷰: HealthKit·저장·수명주기·수평계·성능·배포 |
 | [CAM30LIBR1-package-architecture-proposal.md](CAM30LIBR1-package-architecture-proposal.md) | 패키지 재구성 제안(과거) |
 | [yyy-cam-store-image-prompts.md](yyy-cam-store-image-prompts.md), `app-store/` | 스토어 자료 |
 | (삭제됨) | 과거 검증표·리뷰·인계는 커밋 `4b5e4f6`의 `docs/`에서 `git show 4b5e4f6:docs/<파일>`로 본다 |

@@ -1,4 +1,5 @@
 import Foundation
+import CameraContracts
 
 @MainActor
 protocol RideHeartRateProviding: AnyObject {
@@ -41,33 +42,41 @@ private final class HealthKitRideHeartRateProvider: RideHeartRateProviding {
     private var authorizationTask: Task<Void, Never>?
     private var expirationTask: Task<Void, Never>?
     private var isActive = false
-    private var latestSampleDate: Date?
+    private var generation: UInt64 = 0
+    private var samples = RideHeartRateSamples()
+    private var selectedSample: RideHeartRateSamples.Sample?
+    private var lastDiagnosticState: String?
 
     func update(active: Bool) {
         guard active != isActive else { return }
         isActive = active
+        // HKGEN3001A: invalidate authorization, callbacks and expiry on every lifecycle change.
+        generation &+= 1
+        let expectedGeneration = generation
         if active {
             authorizationTask = Task { [weak self] in
-                await self?.startQuery()
+                await self?.startQuery(generation: expectedGeneration)
             }
         } else {
             stopQuery()
         }
     }
 
-    private func startQuery() async {
+    private func startQuery(generation expectedGeneration: UInt64) async {
+        guard isCurrent(expectedGeneration), !Task.isCancelled else { return }
         guard HKHealthStore.isHealthDataAvailable(),
               let heartRateType = HKObjectType.quantityType(forIdentifier: .heartRate) else {
-            publish(nil, state: "unavailable")
+            publish(nil, state: "unavailable", generation: expectedGeneration)
             return
         }
         do {
             try await store.requestAuthorization(toShare: [], read: [heartRateType])
         } catch {
-            publish(nil, state: "authorization_error")
+            guard !Task.isCancelled else { return }
+            publish(nil, state: "authorization_error", generation: expectedGeneration)
             return
         }
-        guard isActive, !Task.isCancelled else { return }
+        guard isCurrent(expectedGeneration), !Task.isCancelled else { return }
 
         let predicate = HKQuery.predicateForSamples(
             withStart: Date().addingTimeInterval(-RideHeartRateSamplePolicy.maximumAge),
@@ -79,66 +88,66 @@ private final class HealthKitRideHeartRateProvider: RideHeartRateProviding {
             predicate: predicate,
             anchor: nil,
             limit: HKObjectQueryNoLimit
-        ) { [weak self] _, samples, _, _, error in
+        ) { [weak self] query, samples, deleted, _, error in
             Task { @MainActor [weak self] in
-                self?.consume(samples: samples, error: error)
+                self?.consume(query: query, samples: samples, deleted: deleted,
+                              error: error, generation: expectedGeneration)
             }
         }
-        query.updateHandler = { [weak self] _, samples, _, _, error in
+        query.updateHandler = { [weak self] query, samples, deleted, _, error in
             Task { @MainActor [weak self] in
-                self?.consume(samples: samples, error: error)
+                self?.consume(query: query, samples: samples, deleted: deleted,
+                              error: error, generation: expectedGeneration)
             }
         }
         self.query = query
         store.execute(query)
     }
 
-    private func consume(samples: [HKSample]?, error: Error?) {
-        guard isActive else { return }
+    private func isCurrent(_ expectedGeneration: UInt64) -> Bool {
+        isActive && generation == expectedGeneration
+    }
+
+    private func consume(query: HKAnchoredObjectQuery, samples added: [HKSample]?,
+                         deleted: [HKDeletedObject]?, error: Error?, generation expectedGeneration: UInt64) {
+        guard isCurrent(expectedGeneration), self.query === query else { return }
         guard error == nil else {
-            publish(nil, state: "query_error")
+            samples = RideHeartRateSamples()
+            publish(nil, state: "query_error", generation: expectedGeneration)
             return
         }
         let unit = HKUnit.count().unitDivided(by: .minute())
-        let accepted = samples?
+        let additions = (added ?? [])
             .compactMap { $0 as? HKQuantitySample }
-            .sorted { $0.endDate > $1.endDate }
-            .compactMap { sample -> (Double, Date)? in
-                let bpm = sample.quantity.doubleValue(for: unit)
-                guard let acceptedBPM = RideHeartRateSamplePolicy.acceptedBPM(
-                    bpm: bpm,
+            .map { sample in
+                RideHeartRateSamples.Sample(
+                    id: sample.uuid,
+                    bpm: sample.quantity.doubleValue(for: unit),
                     timestamp: sample.endDate,
-                    productType: sample.sourceRevision.productType,
-                    now: Date()
-                ) else { return nil }
-                return (acceptedBPM, sample.endDate)
+                    productType: sample.sourceRevision.productType
+                )
             }
-            .first
-        guard let accepted else {
-            publish(nil, state: "no_recent_watch_sample")
-            return
-        }
-        latestSampleDate = accepted.1
-        onHeartRateChange?(accepted.0)
-        CameraDiagnostics.shared.record("ride_heart_rate_state", fields: [
-            "state": "recent_watch_sample"
-        ])
-        scheduleExpiration(for: accepted.1)
+        let accepted = samples.merge(added: additions, deleted: Set((deleted ?? []).map(\.uuid)), now: Date())
+        publish(accepted, state: accepted == nil ? "no_recent_watch_sample" : "recent_watch_sample",
+                generation: expectedGeneration)
     }
 
-    private func scheduleExpiration(for sampleDate: Date) {
+    private func scheduleExpiration(for sample: RideHeartRateSamples.Sample, generation expectedGeneration: UInt64) {
         expirationTask?.cancel()
         let delay = max(
             0,
-            RideHeartRateSamplePolicy.maximumAge - Date().timeIntervalSince(sampleDate)
+            RideHeartRateSamplePolicy.maximumAge - Date().timeIntervalSince(sample.timestamp)
         )
         expirationTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self,
                   !Task.isCancelled,
-                  self.isActive,
-                  self.latestSampleDate == sampleDate else { return }
-            self.publish(nil, state: "sample_expired")
+                  self.isCurrent(expectedGeneration),
+                  self.selectedSample == sample else { return }
+            let next = self.samples.merge(added: [], deleted: [], now: Date())
+            // If the wall clock moved, reschedule the still-valid sample as well.
+            self.publish(next, state: next == nil ? "sample_expired" : "recent_watch_sample",
+                         generation: expectedGeneration, reschedule: true)
         }
     }
 
@@ -149,14 +158,27 @@ private final class HealthKitRideHeartRateProvider: RideHeartRateProviding {
         expirationTask = nil
         if let query { store.stop(query) }
         query = nil
-        latestSampleDate = nil
+        samples = RideHeartRateSamples()
+        selectedSample = nil
+        lastDiagnosticState = nil
         onHeartRateChange?(nil)
     }
 
-    private func publish(_ bpm: Double?, state: String) {
-        latestSampleDate = nil
-        onHeartRateChange?(bpm)
-        CameraDiagnostics.shared.record("ride_heart_rate_state", fields: ["state": state])
+    private func publish(_ sample: RideHeartRateSamples.Sample?, state: String,
+                         generation expectedGeneration: UInt64, reschedule: Bool = false) {
+        guard isCurrent(expectedGeneration) else { return }
+        let previous = selectedSample
+        selectedSample = sample
+        if previous?.bpm != sample?.bpm { onHeartRateChange?(sample?.bpm) }
+        if previous != sample || reschedule {
+            expirationTask?.cancel()
+            expirationTask = nil
+            if let sample { scheduleExpiration(for: sample, generation: expectedGeneration) }
+        }
+        if lastDiagnosticState != state {
+            lastDiagnosticState = state
+            CameraDiagnostics.shared.record("ride_heart_rate_state", fields: ["state": state])
+        }
     }
 }
 #endif
