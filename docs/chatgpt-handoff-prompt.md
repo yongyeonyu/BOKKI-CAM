@@ -1,18 +1,20 @@
-# Codex(ChatGPT) 인계 프롬프트 — 2026-09-29 (배포 완료 후 검증 인계)
+# Codex(ChatGPT) 인계 프롬프트 — 2026-10-01
 
 아래 블록을 Codex에 그대로 보낸다.
 
 ```text
 대표님 Mac의 로컬 저장소 /Users/u_mo_c/Documents/taption cam (GitHub https://github.com/yongyeonyu/ShotGuide, 브랜치 main)에서 iOS 카메라 앱 ShotGuide(표시 이름 YYY CAM) 작업을 이어받아 주세요. 사용자는 "대표님"이며 한국어 존댓말로, 결론 먼저 짧게 보고합니다.
 
-## 현재 상태 (인계 시점 — 배포는 이미 끝났습니다)
-- 로컬 main = origin/main = a936e80 (완전 동기화, push 불필요).
-- 최근 커밋: a936e80(CHNHNG2901 Dual Aspect 멈춤 수정 + PANOFX2901 파노라마 포맷 변환), 8b6bc1b(모드 전환 속도·@Observable·마이크 레벨).
-- TestFlight: 1.0.1(3) 업로드 완료, ASC VALID, ShotGuide Internal 그룹 추가·그룹 빌드 목록 readback 완료(Delivery UUID 6a934cce-4c01-4415-8cd0-ad36119a5433). 스토어 심사는 1.0.1(2)가 WAITING_FOR_REVIEW로 그대로. 근거: test.md TFPUSH2901.
-- 미커밋(커밋하지 말 것): .kiro/settings/cli.json(로컬 에디터 설정), test.md(검증 기록, .gitignore 아님이지만 검증 로그라 로컬 유지). temp.md는 .gitignore 대상.
+## 현재 상태 (2026-10-01 — TFBUP1001A)
+- 코드 main = origin/main = 49e0dba, 정상 push 완료. FIXRV3001A 리뷰 수정 4건과 빌드 번호 1.0.1(5) 반영.
+- TestFlight 1.0.1(5) 업로드·VALID·ShotGuide Internal 그룹 빌드 목록 및 테스터 화면 노출 확인 완료. build ID 0b064d38-2504-44a9-88e1-121978d36c9b. 최종 근거는 test.md TFBUP1001A.
+- 두 iPhone에 Release 개발본 1.0.1(5) 설치·버전 확인 완료. 11 실행 확인, 18 실행은 잠금 해제 대기. TestFlight 앱으로 다운로드한 것은 별도 확인한다.
+- App Store 심사: 1.0.1(4) WAITING_FOR_REVIEW, 1.0.1(2) 거절 대응은 완료한 HKRETRY3001을 따른다. 이번 TestFlight 빌드업은 심사 빌드 교체 요청이 아니다.
+- FIXRV3001A 자동 검증: 패키지 7/7, 시뮬레이터 4/4, 11 Pro 4/4. 실제 Watch 심박·수평계 화면·기존 처리 journal은 미검증.
+- temp.md는 Git 제외 요청 기록이며, test.md는 추적하는 검증 기록이다. 최신 미커밋 여부는 git status로 확인한다.
 
 ## 이번 인계의 목표 = 실기기 기능 검증 (코드/배포 아님)
-빌드·설치·업로드는 끝났습니다. 남은 것은 두 기기 실촬영 확인입니다. 빌드 성공이나 설치 성공을 기능 통과로 보고하지 마세요(AGENTS.md 규칙, engineering-rules.md 완료 정의).
+배포와 설치 상태는 test.md의 최신 기록을 먼저 확인합니다. 남은 기능 검증은 두 기기 실촬영 확인입니다. 빌드 성공이나 설치 성공을 기능 통과로 보고하지 마세요(AGENTS.md 규칙, engineering-rules.md 완료 정의).
 
 ## 먼저 읽을 것
 AGENTS.md → docs/README.md → docs/development-status.md → docs/engineering-rules.md → docs/development-validation.md → docs/review-2026-09-29/open-items-triage.md(열린 항목·검증 체크리스트).
@@ -20,7 +22,7 @@ AGENTS.md → docs/README.md → docs/development-status.md → docs/engineering
 ## 검증 대상 기기
 - iPhone 11 Pro (UDID는 development-validation.md 참조)
 - iPhone 18 Pro Max (UDID 00008160-000E195A1140000A) — 자주 연결이 끊김(CoreDevice 4016). 검증 전 USB 연결·잠금 해제 필요.
-- 앱 번들: com.taption.shotguide. 검증된 Debug 산출물 재사용 가능: /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app (a936e80 코드).
+- 앱 번들: com.taption.shotguide. 검증된 Debug 산출물 재사용 가능: /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app (버전과 소스 일치 여부 확인 필요).
 
 ## 최우선 미확정 항목 (실촬영으로만 판정 가능)
 1. PANOFX2901 파노라마 실촬영: 파노라마 한 번 찍은 뒤 기기 로그의 panorama_engine_rejections에서 converted_format_* / conversion_failed 카운트 확인. 프레임이 실제로 stitch에 들어가 결과 이미지가 나오는지. (a936e80이 10비트/미지원 포맷을 BGRA로 변환하도록 고쳤으나 18에서 실효 미확인)

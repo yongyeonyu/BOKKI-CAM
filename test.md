@@ -2224,3 +2224,14 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - FIXRV3001A 코드/테스트/리뷰 문서와 기존 Kiro 모델 설정 변경을 보존하여 커밋한다. 앱·확장 빌드 번호를 5로 맞춘다.
 - 재사용 검증: CameraContracts 7/7, 시뮬레이터 4/4, iPhone 11 Pro 4/4; provider 원본 하네스 6개, 느린 기울기 하네스 통과. 실제 Watch/화면 기능은 미검증. 근거: `/private/tmp/SG2801-devlogs/FIXRV3001A/`.
 - 배포 검증과 설치 결과는 아래에 추가한다. App Review 빌드 교체는 이번 범위에 포함하지 않는다.
+
+- 코드 커밋 `49e0dba`, `git push origin main` 성공. Release `archive`, API 인증 `-exportArchive`, `altool --upload-app` 성공. Delivery UUID `0b064d38-2504-44a9-88e1-121978d36c9b`, 29,688,654 bytes, 2026-10-01 01:05 KST.
+- 배포 IPA: 1.0.1(5), 앱/Capture/Controls 모두 빌드 5, UIDeviceFamily=[1], Watch 미포함, 배포 beta entitlement 및 HealthKit 읽기/쓰기 사용 설명 존재.
+- 두 기기: `xcrun devicectl device install app --device <UDID> <archive>/Products/Applications/ShotGuide.app` 성공. `device info apps --include-default-apps --bundle-id com.taption.shotguide` 두 기기 모두 1.0.1(5). 이는 개발 서명 Release 설치이며 TestFlight 앱에서 다운로드했다는 의미는 아니다. 11 Pro 실행 성공, 18 Pro Max 최초 실행은 무선 터널 시간 초과, 재시도는 잠금 오류(CoreDevice 10002/Locked). 설치 확인은 성공했지만 실행은 잠금 해제 대기.
+- 명령: `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Release -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -archivePath /private/tmp/SG2801-devlogs/TFBUP1001A/ShotGuide-1.0.1-5.xcarchive -skipPackagePluginValidation -skipMacroValidation -allowProvisioningUpdates 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' archive`; `xcodebuild -exportArchive`; `xcrun altool --upload-app`.
+- 산출물: `/private/tmp/SG2801-devlogs/TFBUP1001A/` (`archive.log`, `export.log`, `upload.log`, `archive-readback.json`, `ipa-readback.json`, `phone11-after.json`, `phone18-after.json`, 설치/실행 로그, 서명 archive와 IPA).
+
+- 최종 ASC readback: 새 1.0.1(5), build ID/Delivery UUID `0b064d38-2504-44a9-88e1-121978d36c9b`, VALID / IN_BETA_TESTING. `ShotGuide Internal` 연결 POST 204, 그룹 빌드 목록에서 같은 ID 확인. 그룹 웹 빌드 화면 `1.0.1 (5) / 테스트 중`, 테스터 화면 `설치됨 1.0.1 (5)` 및 2026-10-01 표시 확인. 화면 증거 `group-builds-screen.png`, `tester-screen.png`. 이 테스터 표시만으로 두 폰의 TestFlight 앱 다운로드를 입증하지는 않는다.
+- 조회 주의: 버전 번호 5만 필터링하면 2026-08-25의 1.0.0(5)도 조회된다. 초기 조회는 이 기존 빌드를 반환했으며 이미 내부 그룹에 있던 빌드에 중복 연결 204. 이후 반드시 1.0.1 preReleaseVersion 및 신규 Delivery UUID로 확정했다. 기존 빌드/그룹/테스터 삭제 없음.
+- App Review 최종 확인: 제출 빌드는 기존 1.0.1(4) `57a791ff-c7b6-4cb1-9500-12ce272c92c7`, WAITING_FOR_REVIEW. 새 TestFlight 배포로 교체되지 않았다.
+- 완료 범위: 최신 코드 커밋·정상 push, 두 iPhone의 Release 개발본 1.0.1(5) 설치/버전 readback, 새 TestFlight 처리·그룹·테스터 화면 노출. 실제 Watch/수평계/촬영 기능 검증은 기존 FIXRV3001A 등의 미완료 항목에 유지한다. 18 실행은 잠금 해제 후 확인 필요.
