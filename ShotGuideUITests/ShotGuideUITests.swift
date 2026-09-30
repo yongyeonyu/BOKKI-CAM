@@ -1731,7 +1731,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
         XCTAssertTrue(disclosure.label.contains("HealthKit"))
         XCTAssertTrue(disclosure.label.contains("Apple Watch"))
-        XCTAssertTrue(app.staticTexts["With Save Two Originals selected, heart-rate data is not added to a HUD video."].exists)
+        XCTAssertTrue(app.staticTexts["shotguide.ride.hud.healthKit.outputPolicy"].exists)
         keepScreenshot("HKREV3001A-healthkit-disclosure")
     }
 

@@ -3697,6 +3697,7 @@ private struct DualPreviewLayoutBar: View {
                              ? "When Two Originals + HUD Video is selected, heart-rate data can appear in the saved HUD video."
                              : "With Save Two Originals selected, heart-rate data is not added to a HUD video.")
                             .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("shotguide.ride.hud.healthKit.outputPolicy")
                     }
                 }
                 Button(action: toggleRideHUDDerivedOutputAndDismiss) {
