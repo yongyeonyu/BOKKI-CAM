@@ -1,13 +1,13 @@
 # ShotGuide / YYY CAM 개발 현황 — 2026-10-01
 
 ## 현재 상태 — TFBUP1001A (2026-10-01)
-- 코드 main = origin/main = `49e0dba`: FIXRV3001A 리뷰 수정 4건, 회귀 테스트, 빌드 번호 1.0.1(5) 반영. 정상 push 완료. 기존 Kiro 모델 설정 변경도 보존하여 커밋했다.
+- 배포 소스 커밋 `49e0dba`: FIXRV3001A 리뷰 수정 4건, 회귀 테스트, 빌드 번호 1.0.1(5) 반영. 정상 push 완료. 기존 Kiro 모델 설정 변경도 보존하여 커밋했다.
 - App Review: 1.0.1(4), WAITING_FOR_REVIEW(API 확인). 이전 1.0.1(2)는 거절되었으며 HealthKit 심사 대응은 HKRETRY3001 기록을 따른다.
 - 1.0.1(5): Release 업로드·ASC VALID·ShotGuide Internal 그룹 빌드 목록 및 테스터 화면 노출 확인 완료. 두 iPhone에는 Release 개발본(5) 설치, 11 실행 확인, 18 실행은 잠금 해제 대기. TestFlight 앱 다운로드와 실사용 기능 통과는 별도 확인한다. 근거: `test.md` TFBUP1001A.
 - FIXRV3001A: 패키지 7/7, 시뮬레이터 4/4, iPhone 11 Pro 4/4 통과. 실제 Apple Watch 심박/화면 수평계/기존 journal 마이그레이션은 별도 검증 대기.
 - 아래 2026-09-29 섹션은 당시 이력이다. 현재 Git·배포 상태로 사용하지 않는다.
 
-## 출시 (2026-09-29 당시) 
+## 출시 (2026-09-29 당시)
 - App Store 1.0.1(2): 2026-09-28 16:53 KST 심사 제출, 승인 후 자동 출시. 앱 6804921457. 상태는 ASC에서 다시 확인한다.
 - 제출 소스는 `731f90f`(= origin/main). 이후 개발분은 제출본에 없다.
 - 다음 TestFlight: 1.0.1(3). pbxproj `CURRENT_PROJECT_VERSION = 3`(8곳 동일). ASC에 3이 이미 있으면 다음 번호로.

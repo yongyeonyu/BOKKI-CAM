@@ -6,7 +6,7 @@
 대표님 Mac의 로컬 저장소 /Users/u_mo_c/Documents/taption cam (GitHub https://github.com/yongyeonyu/ShotGuide, 브랜치 main)에서 iOS 카메라 앱 ShotGuide(표시 이름 YYY CAM) 작업을 이어받아 주세요. 사용자는 "대표님"이며 한국어 존댓말로, 결론 먼저 짧게 보고합니다.
 
 ## 현재 상태 (2026-10-01 — TFBUP1001A)
-- 코드 main = origin/main = 49e0dba, 정상 push 완료. FIXRV3001A 리뷰 수정 4건과 빌드 번호 1.0.1(5) 반영.
+- 배포 소스는 49e0dba, main 정상 push 완료. 최신 문서 커밋은 git log/status로 확인한다. FIXRV3001A 리뷰 수정 4건과 빌드 번호 1.0.1(5) 반영.
 - TestFlight 1.0.1(5) 업로드·VALID·ShotGuide Internal 그룹 빌드 목록 및 테스터 화면 노출 확인 완료. build ID 0b064d38-2504-44a9-88e1-121978d36c9b. 최종 근거는 test.md TFBUP1001A.
 - 두 iPhone에 Release 개발본 1.0.1(5) 설치·버전 확인 완료. 11 실행 확인, 18 실행은 잠금 해제 대기. TestFlight 앱으로 다운로드한 것은 별도 확인한다.
 - App Store 심사: 1.0.1(4) WAITING_FOR_REVIEW, 1.0.1(2) 거절 대응은 완료한 HKRETRY3001을 따른다. 이번 TestFlight 빌드업은 심사 빌드 교체 요청이 아니다.
