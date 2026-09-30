@@ -1717,6 +1717,24 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("GPSPOP0908-downward-menu")
     }
 
+    func testHKREV3001AHealthKitDisclosureIsShownForDashboard() throws {
+        try XCTSkipUnless(isSimulator, "Ride HUD HealthKit disclosure fixture")
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideUITestRideHUDPreview",
+                              "-camera.multicam.layout", "portraitOnTop"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let menu = app.buttons["shotguide.ride.hud.menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        let disclosure = app.staticTexts["shotguide.ride.hud.healthKit.disclosure"]
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
+        XCTAssertTrue(disclosure.label.contains("HealthKit"))
+        XCTAssertTrue(disclosure.label.contains("Apple Watch"))
+        XCTAssertTrue(app.staticTexts["With Save Two Originals selected, heart-rate data is not added to a HUD video."].exists)
+        keepScreenshot("HKREV3001A-healthkit-disclosure")
+    }
+
     func testHUDED914A1EditHUDFromOffEnablesHUD() throws {
         try XCTSkipUnless(isSimulator, "HUD edit command fixture")
         app.launchArguments = [
