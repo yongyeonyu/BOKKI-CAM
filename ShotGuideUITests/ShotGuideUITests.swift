@@ -276,6 +276,11 @@ final class ShotGuideUITests: XCTestCase {
                 XCTAssertEqual(button.value as? String, expectedValue)
             }
         }
+        let exposure = app.buttons["shotguide.camera.exposureStatus"]
+        exposure.tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        keepScreenshot("POPGRY1001-exposure")
+        exposure.tap()
         let aperture = app.buttons["shotguide.camera.aperture"]
         aperture.tap()
         XCTAssertTrue(panel.waitForExistence(timeout: 5))

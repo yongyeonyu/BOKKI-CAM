@@ -1640,6 +1640,12 @@ final class CameraCaptureController {
             pendingRecoverySettings = nil
             recoveryModeAvailable = nil
         }
+        settings.mode = Self.migratingRemovedCameraMode(settings.mode)
+        if var pending = pendingRecoverySettings {
+            pending.mode = Self.migratingRemovedCameraMode(pending.mode)
+            pendingRecoverySettings = pending
+            recoveryModeAvailable = pending.mode
+        }
         if let index = launchArguments.firstIndex(of: "-ShotGuideUITestCameraPosition"),
            launchArguments.indices.contains(index + 1),
            let position = CameraLensPosition(rawValue: launchArguments[index + 1]) {
@@ -1971,8 +1977,20 @@ final class CameraCaptureController {
         }
     }
 
+    static func isEnabledProductMode(_ mode: CameraMode) -> Bool {
+        mode != .spatialPhoto && mode != .spatialVideo
+    }
+
+    static func migratingRemovedCameraMode(_ mode: CameraMode) -> CameraMode {
+        switch mode {
+        case .spatialPhoto: .photo
+        case .spatialVideo: .video
+        default: mode
+        }
+    }
+
     var availableModes: [CameraMode] {
-        capability.availableModes
+        capability.availableModes.filter(Self.isEnabledProductMode)
     }
 
     var availableLenses: [CameraLens] {
@@ -2783,6 +2801,7 @@ final class CameraCaptureController {
     }
 
     func setMode(_ mode: CameraMode) {
+        guard Self.isEnabledProductMode(mode) else { return }
         if startupTask != nil, accessState != .ready {
             deferCameraControl(.mode(mode))
             return
@@ -2904,6 +2923,7 @@ final class CameraCaptureController {
 
     func applySettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool = false,
                        restoringModePreferences: Bool = false) {
+        guard Self.isEnabledProductMode(updated.mode) else { return }
         if isCameraUIOnly {
             applySettings(updated, requiresReconfiguration: false)
             return
@@ -7357,6 +7377,7 @@ final class CameraCaptureController {
     }
 
     private func applySettings(_ updated: ShotGuideCaptureSettings, requiresReconfiguration: Bool) {
+        guard Self.isEnabledProductMode(updated.mode) else { return }
         if requiresReconfiguration, startupTask != nil, accessState != .ready {
             deferCameraControl(.settings(updated))
             return
@@ -11558,8 +11579,6 @@ final class CameraCaptureController {
             // MDMUIX1001: fixture choices describe UI, never actual device support.
             capability = CameraUIOnlyPreview.fixtureCapability
             capability.supportsMultiPhoto = true
-            capability.supportsSpatialPhoto = true
-            capability.supportsSpatialVideo = true
             isBusy = false
             isModeTransitioning = false
             lastError = nil
@@ -12975,7 +12994,7 @@ final class CameraCaptureController {
         settings.videoStabilizationChoice = defaults.string(forKey: "camera.video.stabilizationChoice")
             .flatMap(VideoStabilizationChoice.init(rawValue:))
         if let mode = defaults.string(forKey: "camera.mode").flatMap(CameraMode.init(rawValue:)) {
-            settings.mode = mode
+            settings.mode = Self.migratingRemovedCameraMode(mode)
         }
         if let position = defaults.string(forKey: "camera.position").flatMap(CameraLensPosition.init(rawValue:)) {
             settings.position = position

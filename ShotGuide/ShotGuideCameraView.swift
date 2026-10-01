@@ -642,23 +642,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .ignoresSafeArea()
                 }
 
-                if camera.settings.mode == .spatialVideo {
-                    // SPTVID2801: spatial video looks like regular video in the
-                    // preview; say what it is and how to hold the phone.
-                    let landscape = camera.cameraOrientationState.interfaceOrientation.isLandscape
-                    Text(cameraUIString(landscape ? "camera.spatial.guide.landscape" : "camera.spatial.guide.portrait"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(.black.opacity(0.55), in: Capsule())
-                        .rotationEffect(.degrees(cameraContentRotationDegrees))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, 150)
-                        .allowsHitTesting(false)
-                        .accessibilityIdentifier("shotguide.camera.spatial.guide")
-                }
-
                 if camera.settings.mode == .cinematic {
                     CinematicSubjectOverlay(
                         store: camera.cinematicSubjectStore,
@@ -5658,7 +5641,6 @@ private struct CameraAdvancedSettingsView: View {
                     LabeledContent("RAW", value: supported(camera.capability.supportsRAW))
                     LabeledContent("ProRes", value: supported(camera.capability.supportsProRes))
                     LabeledContent("Cinematic", value: supported(camera.capability.supportsCinematic))
-                    LabeledContent("Spatial Video", value: supported(camera.capability.supportsSpatialVideo))
                     LabeledContent("Camera Control", value: supported(camera.capability.supportsCameraControls))
                 } header: {
                     Text("About")
@@ -5814,24 +5796,13 @@ private struct DualAspectLensPickerBar: View {
         title: String,
         pane: DualAspectPreviewPane
     ) -> some View {
-        Menu {
-            Button {
-                onSetMirror(!previewConfiguration.mirror(for: pane), pane)
-            } label: {
-                Label(
-                    previewConfiguration.mirror(for: pane)
-                        ? dualAspectUIString(
-                            "camera.dualAspect.mirror.disable",
-                            fallback: "Mirror Off"
-                        )
-                        : dualAspectUIString(
-                            "camera.dualAspect.mirror.enable",
-                            fallback: "Mirror On"
-                        ),
-                    systemImage: previewConfiguration.mirror(for: pane) ? "checkmark" : "arrow.left.and.right"
-                )
-            }
-        } label: {
+        CameraTopSelectionMenu(
+            title: dualAspectUIString("camera.dualAspect.mirror", fallback: "Mirror"),
+            selected: previewConfiguration.mirror(for: pane),
+            options: [false, true],
+            optionTitle: { $0 ? dualAspectUIString("camera.dualAspect.mirror.on", fallback: "On") : cameraUIString("camera.value.off") },
+            onSelect: { onSetMirror($0, pane) }
+        ) {
             menuLabel(
                 title: dualAspectUIString(
                     "camera.dualAspect.mirror",

@@ -2300,3 +2300,25 @@ changes. Current open acceptance gates live in the local `temp.md`.
 - App Review 제출 버전은 기존 1.0.1(4) `57a791ff-c7b6-4cb1-9500-12ce272c92c7`, WAITING_FOR_REVIEW(`review-version.json`). 이번 TestFlight 배포로 변경하지 않았다.
 - 웹 화면 readback 대기: App Store Connect 세션 만료, 열어 둔 IAB는 Apple 계정 로그인 화면. 로그인 요청을 전달했으며 아직 완료 응답/인증된 화면을 받지 못함. API 그룹 목록과 배포 상태는 확인했으나 TFINT82901의 그룹·테스터 웹 화면 확인은 미완료이므로 temp TFBUP1001B 유지. 실기기 기능/다운로드 확인도 이번 archive/upload로 통과 처리하지 않는다.
 - Artifact: `/private/tmp/SG2801-devlogs/TFBUP1001B/ShotGuide-1.0.1-6.xcarchive`, `export/ShotGuide.ipa`, API/서명 readback JSON과 빌드/업로드 로그. 배포 기록 추가 후 문서 커밋·push로 워킹트리를 다시 clean 처리.
+
+## POPGRY1001 — 2026-10-01 상단 팝업 회색 70%
+- 공통 surface: Color.gray.opacity(0.70), cornerRadius 20. 공개 UIPopoverBackgroundView로 시스템 말풍선 chrome/arrow 제거, presentationBackground clear. 노출·조리개·타이머·포커스·WB·그리드·안정화·레이아웃·GPS/Creator·포맷 dropdown 공유. N×N/미러 native Menu를 동일 selection popup으로 교체.
+- 시뮬레이터 iPhone 17 Pro/iOS 26.5: testPOPUNI1001TopPopoversFitContentAndApplySelections 35.351초 PASS, testPOPUNI1001LongGridPopupScrollsToItsLastOptions 17.590초 PASS. 2 tests/0 failures. Exposure/WB 실제 첨부 스크린샷에서 꼬리·외곽 말풍선 제거 확인, short popup 높이·선택 반영·그리드 마지막 항목 접근 확인.
+- 명령: `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuideUITests -configuration Debug -destination 'platform=iOS Simulator,id=5B0069E8-6DF1-4C2F-9419-3902FF2E68DF' -derivedDataPath /private/tmp/HZBLK92301-device-derived -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation -allowProvisioningUpdates 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' -only-testing:ShotGuideUITests/ShotGuideUITests/testPOPUNI1001TopPopoversFitContentAndApplySelections -only-testing:ShotGuideUITests/ShotGuideUITests/testPOPUNI1001LongGridPopupScrollsToItsLastOptions test`.
+- Artifact: /private/tmp/SG2801-devlogs/POPGRY1001/ui-tests.log, screenshots/manifest.json, exposure.png, white-balance.png. Result: /tmp/HZBLK92301-device-derived/Logs/Test/Test-ShotGuideUITests-2026.10.01_12-46-54-+0900.xcresult.
+- 실기기 촬영/화면은 미검증. 이번 요청은 UI 변경으로 추가 배포하지 않음. 기존 TFINT82901 웹 readback 대기 보존.
+- 실기기용 Debug BUILD SUCCEEDED. 명령: `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath /private/tmp/HZBLK92301-device-derived -skipPackagePluginValidation -skipMacroValidation -allowProvisioningUpdates 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build`. 로그: /private/tmp/SG2801-devlogs/POPGRY1001/device-build.log. 앱: /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app. git diff --check PASS.
+
+### TFBUP1001B — 웹 최종 readback 완료 (2026-10-01)
+- 사용자 ASC 로그인 후 기존 브라우저 UI 확인. 1.0.1(6), UUID a1136ace-0057-4b0d-abc4-15aa3bfcba26의 그룹 상세에 ShotGuide Internal 내부 테스터 1명 표시. 그룹 빌드 탭 첫 행 1.0.1(6), 테스트 중, iOS 확인.
+- 그룹 테스터 화면에 설치됨 1.0.1(6), 2026년 10월 1일, iPhone 18 Pro Max 및 2대 표시. 장치별 설치 목록을 분해 확인한 것은 아니므로 11/18 각각의 설치 완료로 확대 해석하지 않음.
+- 실행: cua_repl getAXState → 빌드 6 → ShotGuide Internal → 테스터/빌드 탭 readback. Screenshot artifact: /private/tmp/SG2801-devlogs/TFBUP1001B/tester-web-readback.png, group-web-readback.png. TFINT82901 최종 웹 검증 충족, 요청 완료.
+- POPGRY1001 회색 70%·말풍선 제거 변경은 현재 로컬 미커밋이며 배포된 1.0.1(6)에는 미포함.
+
+## SPDEL1001A — 공간 카메라 기능 제거 (2026-10-01)
+- 원인: MDMUIX1001 제한 UI fixture가 supportsSpatialPhoto/Video를 true로 재설정해 모드 rail에 노출. 제품 차원의 공간 모드 제외 정책도 없었음.
+- 수정: capability와 별개로 availableModes에서 공간 사진/영상 제외, setMode와 두 applySettings 진입 차단, defaults/JSON 프로필/복구/테스트 초기 모드의 spatialPhoto→photo·spatialVideo→video 이관. MDM 강제 지원 제거, 공간 촬영 안내/지원 정보 UI 제거. 내부 enum은 기존 저장 데이터 디코딩 호환성을 위해 보존하며 제품 진입은 차단. 공간 오디오 변경 없음.
+- 검증: testSPDEL1001ARemovedSpatialModesCannotReappear PASS (0.166초), 1 test/0 failures. 지원 capability를 true로 설정해도 목록 제외 확인, 직접 setMode 차단, 저장값 2종 이관 확인. git diff --check PASS.
+- 명령: `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination 'platform=iOS Simulator,id=5B0069E8-6DF1-4C2F-9419-3902FF2E68DF' -derivedDataPath /private/tmp/HZBLK92301-device-derived -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation -allowProvisioningUpdates 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' -only-testing:ShotGuideTests/CameraFeatureModelsTests/testSPDEL1001ARemovedSpatialModesCannotReappear test`.
+- Artifact: /private/tmp/SG2801-devlogs/SPDEL1001A/tests.log; /tmp/HZBLK92301-device-derived/Logs/Test/Test-ShotGuide-2026.10.01_12-53-50-+0900.xcresult.
+- 실기기용 Debug BUILD SUCCEEDED: 동일 플래그로 `-destination 'generic/platform=iOS' build`, 로그 /private/tmp/SG2801-devlogs/SPDEL1001A/device-build.log. iPhone 11 Pro 설치 성공: `xcrun devicectl device install app --device 00008030-001628201AD2802E /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app`, 로그 phone11-install.log. 실기기 화면 손조작 미확인, TestFlight 배포 미실행.

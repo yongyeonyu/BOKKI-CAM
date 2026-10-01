@@ -14,6 +14,7 @@ import VideoModes
 import Foundation
 import PhotosUI
 import SwiftUI
+import UIKit
 
 private let cameraEnglishBundle: Bundle = {
     guard let path = Bundle.main.path(forResource: "en", ofType: "lproj"),
@@ -219,7 +220,55 @@ struct CameraBoundedScrollContent<Content: View>: View {
     }
 }
 
-/// POPUNI1001: one native popover surface for the camera's top controls.
+// POPGRY1001: suppress UIKit's separate speech-bubble chrome. The rounded
+// gray surface belongs to the content, so every menu uses the same opacity.
+private final class CameraClearPopoverBackground: UIPopoverBackgroundView {
+    override class func arrowBase() -> CGFloat { 0 }
+    override class func arrowHeight() -> CGFloat { 0 }
+    override class func contentViewInsets() -> UIEdgeInsets { .zero }
+    override var arrowOffset: CGFloat { get { 0 } set {} }
+    override var arrowDirection: UIPopoverArrowDirection { get { [] } set {} }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        layer.shadowOpacity = 0
+    }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+}
+
+private struct CameraPopoverChrome: UIViewControllerRepresentable {
+    final class Controller: UIViewController {
+        override func loadView() {
+            view = UIView()
+            view.backgroundColor = .clear
+            view.isUserInteractionEnabled = false
+        }
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            configure()
+        }
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            configure()
+        }
+        func configure() {
+            var owner: UIViewController? = self
+            while let current = owner {
+                if let popover = current.popoverPresentationController {
+                    popover.permittedArrowDirections = []
+                    popover.backgroundColor = .clear
+                    popover.popoverBackgroundViewClass = CameraClearPopoverBackground.self
+                }
+                owner = current.parent
+            }
+        }
+    }
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.configure() }
+}
+
+/// Shared surface for top controls and their list dropdowns.
 private struct CameraTopPopoverSurface: ViewModifier {
     func body(content: Content) -> some View {
         content
@@ -227,7 +276,9 @@ private struct CameraTopPopoverSurface: ViewModifier {
             .foregroundStyle(.white)
             .tint(.yellow)
             .preferredColorScheme(.dark)
-            .presentationBackground(Color.black.opacity(0.94))
+            .background(Color.gray.opacity(0.70), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(CameraPopoverChrome().allowsHitTesting(false))
+            .presentationBackground(Color.clear)
             .presentationCompactAdaptation(.popover)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("shotguide.camera.topPopover")
@@ -260,12 +311,13 @@ private struct CameraTopPopoverChoice: View {
     }
 }
 
-private struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
+struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
     let title: String
     let selected: Option
     let options: [Option]
     let optionTitle: (Option) -> String
     let onSelect: (Option) -> Void
+    var optionIdentifier: (Option) -> String = { "shotguide.camera.topPopover.option.\(String(describing: $0))" }
     @ViewBuilder let label: () -> LabelContent
     @State private var isPresented = false
 
@@ -286,7 +338,7 @@ private struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: Vie
                         } label: {
                             CameraTopPopoverChoice(title: optionTitle(option), selected: selected == option)
                         }
-                        .accessibilityIdentifier("shotguide.camera.topPopover.option.\(String(describing: option))")
+                        .accessibilityIdentifier(optionIdentifier(option))
                     }
                 }
                 .cameraTopPopoverSurface()
@@ -2984,11 +3036,7 @@ struct CameraControlsView: View {
                     content()
                 }
                 .font(CameraSettingsUIStyle.rowFont)
-                .frame(minWidth: 220, maxWidth: 340)
-                .background(
-                    Color.black.opacity(0.72),
-                    in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
-                )
+                .cameraTopPopoverSurface()
                 .simultaneousGesture(
                     TapGesture().onEnded {
                         if dismissOnContentTap { isPresented = false }
@@ -3727,25 +3775,16 @@ struct CameraControlsView: View {
                 .accessibilityIdentifier("shotguide.camera.grid.preset.\(preset.rawValue)")
             }
 
-            Menu {
-                ForEach(CameraGridLayerKind.minimumDimension...CameraGridLayerKind.maximumDimension, id: \.self) { dimension in
-                    Button {
-                        setGridDimension(dimension)
-                    } label: {
-                        Label(
-                            "\(dimension)×\(dimension)",
-                            systemImage: settings.resolvedNByNGridDimension == dimension
-                                ? "checkmark.square.fill" : "square"
-                        )
-                    }
-                    .accessibilityIdentifier("shotguide.camera.grid.dimension.\(dimension)")
-                }
-            } label: {
-                Label(
-                    nByNGridTitle,
-                    systemImage: settings.resolvedNByNGridDimension != nil
-                        ? "checkmark.square.fill" : "square.grid.3x3"
-                )
+            CameraTopSelectionMenu(
+                title: nByNGridTitle,
+                selected: settings.resolvedNByNGridDimension ?? 0,
+                options: Array(CameraGridLayerKind.minimumDimension...CameraGridLayerKind.maximumDimension),
+                optionTitle: { "\($0)×\($0)" },
+                onSelect: { setGridDimension($0) },
+                optionIdentifier: { "shotguide.camera.grid.dimension.\($0)" }
+            ) {
+                Label(nByNGridTitle, systemImage: settings.resolvedNByNGridDimension != nil
+                      ? "checkmark.square.fill" : "square.grid.3x3")
             }
             .accessibilityIdentifier("shotguide.camera.grid.nByN")
               }

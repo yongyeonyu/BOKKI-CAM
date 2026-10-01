@@ -47,6 +47,27 @@ import XCTest
 @testable import SingleCameraModeRuntime
 
 final class CameraFeatureModelsTests: XCTestCase {
+    @MainActor
+    func testSPDEL1001ARemovedSpatialModesCannotReappear() {
+        let defaults = UserDefaults(suiteName: "SPDEL1001A")!
+        defaults.removePersistentDomain(forName: "SPDEL1001A")
+        defer { defaults.removePersistentDomain(forName: "SPDEL1001A") }
+        for (removed, replacement) in [(CameraMode.spatialPhoto, CameraMode.photo), (.spatialVideo, .video)] {
+            defaults.set(removed.rawValue, forKey: "camera.mode")
+            XCTAssertEqual(CameraCaptureController.loadSettings(defaults: defaults).mode, replacement)
+            XCTAssertFalse(CameraCaptureController.isEnabledProductMode(removed))
+        }
+        var capability = CameraUIOnlyPreview.fixtureCapability
+        capability.supportsSpatialPhoto = true
+        capability.supportsSpatialVideo = true
+        let controller = CameraCaptureController(capability: capability)
+        XCTAssertFalse(controller.availableModes.contains(.spatialPhoto))
+        XCTAssertFalse(controller.availableModes.contains(.spatialVideo))
+        let previous = controller.settings.mode
+        controller.setMode(.spatialVideo)
+        XCTAssertEqual(controller.settings.mode, previous)
+    }
+
     func testCreatorSingleSensorUsesSingleGraphAndSelectedLens() throws {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .creator
