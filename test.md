@@ -2502,3 +2502,28 @@ git push origin main
 git diff --check
 git status --short --branch
 ```
+
+## TFBUP1001E — TestFlight 1.0.1(9) 업로드 (2026-10-01)
+- 사용자 요청: 최신 main 업로드. 시작 main=origin/main=5ce4572, 작업 트리 clean. ASC 1.0.1 IOS 기존 빌드1~8 중 최신8 VALID 확인 후 다음 번호9 선택.
+- 배포 입력: dd49d238ffec3cd88111b0c7faaf8d973af9e3c9, 앱/확장/별도 Watch 설정의 CURRENT_PROJECT_VERSION 8곳을9로 일치, main commit/push 완료. Watch는 ShotGuide 아카이브에 포함하지 않음. 파노라마 제거·iCloud 초기 프레임 준비/Photo Horizon 수정·상단 팝업·미리보기 모서리 버튼·지도 HUD 폭/fade 포함.
+- 이전 기능 검증 재사용: 계약42/42, iOS 회귀9/9, 아이폰18 실기기 UI3/3 및 각 UI/지도 기록. 이번 요청에서 기능 테스트를 반복하거나 장기 크래시/저장본 확인으로 확대하지 않음. Release 배포 구성은 새 archive/export로 확인.
+- Release ARCHIVE SUCCEEDED, archive codesign --verify --deep --strict PASS. 앱/Controls/Capture 모두1.0.1(9), UIDeviceFamily=[1], Watch 미포함, 기존 HealthKit entitlement/사용 설명 유지. archive-readback.json / verify-archive.log / archive.log.
+- 실행 명령과 배포 입력: /private/tmp/SG2801-devlogs/TFBUP1001E/commands.txt, source-commit.txt, source-manifest.json(234파일), preflight.json. 고정 DerivedData /private/tmp/HZBLK92301-device-derived 직렬 사용, 빌드 전 실행 중인 ShotGuide xcodebuild 없음.
+- export/upload/ASC 처리·내부 그룹·웹 접근 readback은 진행 중이며 완료 근거는 아래에 추가.
+- Release EXPORT SUCCEEDED 및 IPA codesign --verify --deep --strict PASS. 앱/두 확장1.0.1(9)·iPhone only·Watch 미포함 재확인, 배포 get-task-allow=false. 234개 배포 소스 SHA256 변경0개. ipa-readback.json / ipa-signing-readback.json / export.log. 앱 arm64 binary와 dSYM UUID=64CE6D1A-0543-35F8-84A2-1286C3D9879A 일치, archive-symbols.json.
+- altool UPLOAD SUCCEEDED with no errors. Delivery UUID f16f2b4a-582c-4344-a690-d8d5746e44e8, IPA19,643,047 bytes. upload.log / upload-readback.json. 초기 ASC 조회는 아직등록전; 내부 그룹·테스터 확인은 처리 후 진행.
+- ASC build-poll2.json: 신규1.0.1 IOS / build9 / Delivery UUID f16f2b4a-582c-4344-a690-d8d5746e44e8 VALID. publish_group.py POST204, ShotGuide Internal 그룹 목록에 같은ID/버전9 존재, 기존 내부 테스터1명 보존, buildBetaDetails IN_BETA_TESTING. group-add-status.txt / group-builds.json / group-tester-links.json / group-build-state.json.
+- 웹 검증: 기존 빌드8 화면을 읽은 뒤 iOS 빌드 목록으로 이동할 때 App Store Connect 로그인으로 리다이렉트. 웹 세션 만료 확인, 사용자에게 재로그인 요청. API 그룹 연결만으로 TFINT82901의 그룹·테스터 웹 화면 통과로 처리하지 않음.
+- 테스트 내용: 신규 build9 betaBuildLocalization(en-US)의 whatsNew에 파노라마 제거/Photo 복원, 카메라·센서 초기화, Photo Horizon 반복, 팝업/모서리 버튼/지도 HUD,7모드 전환 검증 안내 저장(PATCH200). GET readback 문자열405자 정확히 일치. 이전 build8 메타데이터 보존. test-notes-ko.txt / test-notes-readback.json.
+- 패키지 추가 확인: 파노라마 엔진/Guide/OpenCVBridge 심볼0개, IPA framework는MapLibre만. panorama-package-readback.json. App Review 제출/거절 메시지 회신/기존 심사 빌드 교체 작업 없음.
+- 최종 웹 상태 재확인: App Store Connect 이메일/전화번호 로그인 폼 상태 유지. 로그인 요청 후 그룹·테스터 화면 readback을 아직 수행할 수 없음. 업로드/API 그룹 배포는 성공했으나 TFINT82901 전체 완료로 보고하지 않고 TFBUP1001E를 temp.md에 남김. web-readback-pending.json.
+- 배포 기록만 별도 docs 커밋·정상 main push로 보존, 최종 Git/source readback은 final-git-readback.json에 기록. 두 기기의 TestFlight 다운로드·빌드9 기능/장기 촬영 확인과 App Review 재제출은 이번 실행 결과에 포함하지 않음.
+
+실행 명령:
+```sh
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Release -destination 'generic/platform=iOS' -derivedDataPath /private/tmp/HZBLK92301-device-derived -archivePath /private/tmp/SG2801-devlogs/TFBUP1001E/ShotGuide-1.0.1-9.xcarchive -skipPackagePluginValidation -skipMacroValidation -allowProvisioningUpdates 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' archive
+python3 /private/tmp/SG2801-devlogs/TFBUP1001E/deliver.py
+python3 /private/tmp/SG2801-devlogs/TFBUP1001E/asc_poll.py 2
+python3 /private/tmp/SG2801-devlogs/TFBUP1001E/publish_group.py
+```
+- deliver.py는 archive/IPA 검증, 기존 ASC API 키로 xcodebuild -exportArchive, IPA 배포 서명 검증, xcrun altool --upload-app을 순차 실행한다. 실제 인자와 모든 Git/API readback 명령은 artifact commands.txt, 키·토큰 내용은 저장소/로그에 출력하지 않음.

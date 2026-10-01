@@ -1,9 +1,15 @@
 # ShotGuide / YYY CAM 개발 현황 — 2026-10-01
 
-## 현재 Git 상태 — MAINPS1001 (2026-10-01)
+## 최신 TestFlight — TFBUP1001E (2026-10-01)
+- **1.0.1(9)** Release archive/export/upload 성공. ASC 신규 빌드 `f16f2b4a-582c-4344-a690-d8d5746e44e8` VALID / IN_BETA_TESTING, ShotGuide Internal 연결 POST204 및 API 그룹 목록·기존 테스터1명 확인.
+- 배포 소스 `dd49d23`: 파노라마 제거·초기 프레임 준비/Photo Horizon 수정·상단 팝업·모서리 버튼·지도 HUD 폭/fade 포함. 앱/Controls/Capture 버전9, iPhone 전용·Watch 미포함·배포 서명 유효. 앱 dSYM과 binary UUID 일치. 기존 개발본 기능 검증과 새 TestFlight 실사용 확인은 구분한다.
+- 테스트 내용 저장/readback 완료. 웹 로그인 세션이 만료되어 재로그인 요청 중이며 그룹·테스터 웹 화면 확인은 아직 대기. TFINT82901 완료 조건이 남아 있어 TFBUP1001E를 temp.md에 유지한다.
+- 명령/산출물: test.md TFBUP1001E, /private/tmp/SG2801-devlogs/TFBUP1001E/commands.txt, archive/IPA 및 ASC readback JSON.
+
+## Git 정리 이력 — MAINPS1001 (2026-10-01)
 - 구현 커밋 `ec40ba9`: 기존 미커밋 ShotGuide 변경 28개 파일을 main에 반영하고 `git push origin main` 성공. HEAD·origin/main·원격 refs/heads/main 일치 및 작업 트리 clean 확인. 이 문서 변경은 후속 결과 기록 커밋으로 반영한다.
 - 포함: 파노라마 제거, iCloud 로그 기반 초기 프레임 준비·Photo Horizon 전환 수정, 세션 output 수명 보호, 상단 팝업·미리보기 모서리 버튼·지도 HUD 전체 폭/fade 및 관련 테스트/기록. 검증 소스 해시 일치, 계약42/42·iOS 회귀9/9·아이폰18 UI3/3·기기 Debug 빌드 성공 근거 재사용.
-- TestFlight는 기존 1.0.1(8) 그대로이며 배포 후 지도/모서리 버튼/파노라마 제거/iCloud 수정은 새로 업로드하지 않았다. 장기 크래시·촬영 저장본 검증 대기는 유지한다.
+- MAINPS1001 완료 당시 TestFlight는 기존 1.0.1(8)이었으며 배포 후 지도/모서리 버튼/파노라마 제거/iCloud 수정은 아직 업로드하지 않았다. 이후 빌드9 배포는 TFBUP1001E 기록을 따른다. 장기 크래시·촬영 저장본 검증 대기는 유지한다.
 - 최종 Git readback/명령: test.md MAINPS1001, /private/tmp/SG2801-devlogs/MAINPS1001/final-readback.json 및 commands.txt. 사용자 자료·설정·기존 미완료 temp.md 기록 보존.
 
 ## TestFlight 배포 상태 — TFBUP1001D (2026-10-01)
