@@ -2481,4 +2481,24 @@ xcrun xcresulttool export attachments --path /private/tmp/SG2801-devlogs/FLTCRN1
 - 시작: main HEAD=origin/main=81ea036921df3841f135546f869758fe3f873daa. git fetch origin 성공 후에도 원격 변경 없음(ahead0/behind0). 추적 파일28개 수정, Git 대상 미추적 파일0개. 사용자 자료·설정 및 Git 제외 temp.md 보존.
 - 포함: 파노라마 제거/legacy Photo 복원, iCloud 로그 기반 LUT 초기 프레임 준비·Photo Horizon 전환 수정, 세션 output 수명 보호·보관함 준비 지연, 상단 팝업·미리보기 모서리 버튼·지도 HUD 전체 폭/fade, 빌드 번호8 및 관련 테스트/문서.
 - 검증 재사용: PANDEL1001 계약42/42, ICDBG1001A iOS 회귀9/9·아이폰18 실기기 UI3/3·최종 기기 Debug BUILD SUCCEEDED. 검증 후 source-manifest.json의14개 소스/테스트 SHA256 변경0개. MAPHUD1001/FLTCRN1001/팝업 이전 결과와 기능 한계는 각 기록 유지. 소스를 추가 변경하지 않아 빌드·테스트 반복 없음. git diff --check PASS. 장기 크래시 소멸/촬영 저장본을 이번 Git 정리로 통과 처리하지 않음.
-- 실행/산출물: /private/tmp/SG2801-devlogs/MAINPS1001/commands.txt, before.json, fetch.log, source-verification.json, source.patch. 커밋·push 결과와 최종 readback은 실행 후 기록.
+- 실행/산출물: /private/tmp/SG2801-devlogs/MAINPS1001/commands.txt, before.json, fetch.log, source-verification.json, source.patch. 커밋·push 결과는 아래 기록.
+- 구현 커밋 ec40ba9f657c11c6e1883d7d9a126943948748df (Remove panorama and fix camera startup readiness), 28파일957추가/591삭제. 명시한28개 경로만 stage, staged diff --check PASS. commit-source.log / staged-paths.txt / commit-input-manifest.json.
+- git push origin main 성공: 81ea036→ec40ba9. 실제 git ls-remote origin refs/heads/main=HEAD=origin/main 확인, git status --porcelain=v1 --untracked-files=all 빈 출력으로 작업 트리 clean. source-push-readback.json / push-source.log.
+- 결과 문서도 별도 docs 커밋으로 같은 main에 일반 push. 최종 HEAD·원격 main·clean·검증 소스 불변 readback은 /private/tmp/SG2801-devlogs/MAINPS1001/final-readback.json, push-evidence.log에 보존. force push/reset/사용자 자료 삭제 없음. temp.md에서는 이 Git 정리 요청만 완료 후 제거하고 기존 기능 검증 대기는 보존.
+
+실행 명령(명시적 stage 경로/커밋 메시지 전문은 artifact):
+```sh
+git fetch origin
+git diff --check
+git add -- <MAINPS1001/staged-paths.txt의 28개 경로>
+git diff --cached --check
+git commit -F /private/tmp/SG2801-devlogs/MAINPS1001/commit-message.txt
+git push origin main
+git ls-remote origin refs/heads/main
+git status --porcelain=v1 --untracked-files=all
+git add -- docs/development-status.md test.md
+git commit -m 'docs: record main synchronization and validation evidence'
+git push origin main
+git diff --check
+git status --short --branch
+```
