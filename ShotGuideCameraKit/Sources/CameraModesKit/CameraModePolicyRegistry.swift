@@ -1,7 +1,6 @@
 import CameraContracts
 import MultiCameraModes
 import MultiPhotoModeKit
-import PanoramaModeKit
 import StillModes
 import VideoModes
 
@@ -160,7 +159,9 @@ public struct CameraModePolicyRegistry: Sendable {
         case .portrait:
             StillModeSelectionPolicy.applySelectionDefaults(for: mode, to: &settings)
         case .pano:
-            PanoramaModeSelectionPolicy.applySelectionDefaults(to: &settings)
+            // PANDEL1001: migrate legacy callers to ordinary Photo.
+            settings.mode = .photo
+            StillModeSelectionPolicy.applySelectionDefaults(for: .photo, to: &settings)
         case .multiPhoto:
             MultiPhotoModeSelectionPolicy.applySelectionDefaults(to: &settings)
         case .photo, .spatialPhoto:
@@ -222,7 +223,6 @@ public struct CameraModePolicyRegistry: Sendable {
         .init(mode: .creator, group: .multiCamera, requirement: .creator),
         .init(mode: .photo, group: .still, requirement: .camera),
         .init(mode: .portrait, group: .still, requirement: .depth),
-        .init(mode: .spatialPhoto, group: .still, requirement: .spatialPhoto),
-        .init(mode: .pano, group: .panorama, requirement: .panorama)
+        .init(mode: .spatialPhoto, group: .still, requirement: .spatialPhoto)
     ]
 }

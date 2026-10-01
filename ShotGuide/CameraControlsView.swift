@@ -221,7 +221,7 @@ struct CameraBoundedScrollContent<Content: View>: View {
 }
 
 // POPGRY1001: suppress UIKit's separate speech-bubble chrome. The rounded
-// gray surface belongs to the content, so every menu uses the same opacity.
+// surface belongs to the content, so every menu uses the same appearance.
 private final class CameraClearPopoverBackground: UIPopoverBackgroundView {
     override class func arrowBase() -> CGFloat { 0 }
     override class func arrowHeight() -> CGFloat { 0 }
@@ -238,7 +238,9 @@ private final class CameraClearPopoverBackground: UIPopoverBackgroundView {
 }
 
 private struct CameraPopoverChrome: UIViewControllerRepresentable {
+    let opensBelow: Bool
     final class Controller: UIViewController {
+        var opensBelow = true
         override func loadView() {
             view = UIView()
             view.backgroundColor = .clear
@@ -252,32 +254,68 @@ private struct CameraPopoverChrome: UIViewControllerRepresentable {
             super.viewWillAppear(animated)
             configure()
         }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            configure()
+        }
         func configure() {
             var owner: UIViewController? = self
             while let current = owner {
                 if let popover = current.popoverPresentationController {
+                    // TOPPOS1001: keep arrowless chrome and constrain the layout
+                    // below the source row. Enabling arrows restores native chrome.
                     popover.permittedArrowDirections = []
+                    popover.canOverlapSourceViewRect = false
                     popover.backgroundColor = .clear
                     popover.popoverBackgroundViewClass = CameraClearPopoverBackground.self
+                    if opensBelow, let sourceView = popover.sourceView,
+                       let container = popover.containerView ?? sourceView.window {
+                        let sourceRect = popover.sourceRect.isNull
+                            ? sourceView.bounds : popover.sourceRect
+                        let anchor = sourceView.convert(sourceRect, to: container)
+                        // UIKit adds the display safe area to its layout margins.
+                        let safeTop = container.window?.safeAreaInsets.top ?? container.safeAreaInsets.top
+                        let minimumTop = max(0, anchor.maxY - safeTop + 6)
+                        if popover.popoverLayoutMargins.top != minimumTop {
+                            var margins = popover.popoverLayoutMargins
+                            margins.top = minimumTop
+                            popover.popoverLayoutMargins = margins
+                        }
+                    }
                 }
                 owner = current.parent
             }
         }
     }
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) { controller.configure() }
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.opensBelow = opensBelow
+        return controller
+    }
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.opensBelow = opensBelow
+        controller.configure()
+    }
 }
 
 /// Shared surface for top controls and their list dropdowns.
 private struct CameraTopPopoverSurface: ViewModifier {
+    let opensBelow: Bool
     func body(content: Content) -> some View {
         content
             .frame(width: 280)
             .foregroundStyle(.white)
             .tint(.yellow)
             .preferredColorScheme(.dark)
-            .background(Color.gray.opacity(0.70), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .background(CameraPopoverChrome().allowsHitTesting(false))
+            // POPDES1001: match the camera's dark chrome and yellow selection tint.
+            .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(.white.opacity(0.16), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+            .background(CameraPopoverChrome(opensBelow: opensBelow).allowsHitTesting(false))
             .presentationBackground(Color.clear)
             .presentationCompactAdaptation(.popover)
             .accessibilityElement(children: .contain)
@@ -286,8 +324,8 @@ private struct CameraTopPopoverSurface: ViewModifier {
 }
 
 extension View {
-    func cameraTopPopoverSurface() -> some View {
-        modifier(CameraTopPopoverSurface())
+    func cameraTopPopoverSurface(opensBelow: Bool = true) -> some View {
+        modifier(CameraTopPopoverSurface(opensBelow: opensBelow))
     }
 }
 
@@ -324,6 +362,7 @@ struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
     var body: some View {
         Button { isPresented.toggle() } label: { label() }
             .buttonStyle(.plain)
+            .frame(minHeight: 38)
             .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
                 CameraBoundedScrollContent {
                     Text(title)
@@ -476,8 +515,6 @@ struct CameraControlsView: View {
     @Binding var settings: ShotGuideCaptureSettings
     @Binding var isRecording: Bool
     @Binding var isRecordingPaused: Bool
-    /// PANOFX2801: panorama sweep in progress — the shutter shows the stop state.
-    let isPanoramaCapturing: Bool
     @Binding var isExpanded: Bool
 
     let capability: CaptureCapability
@@ -566,7 +603,6 @@ struct CameraControlsView: View {
         settings: Binding<ShotGuideCaptureSettings>,
         isRecording: Binding<Bool>,
         isRecordingPaused: Binding<Bool> = .constant(false),
-        isPanoramaCapturing: Bool = false,
         isExpanded: Binding<Bool>,
         capability: CaptureCapability = .unavailable,
         availableModes: [CameraMode] = CameraMode.allCases,
@@ -620,7 +656,6 @@ struct CameraControlsView: View {
         _settings = settings
         _isRecording = isRecording
         _isRecordingPaused = isRecordingPaused
-        self.isPanoramaCapturing = isPanoramaCapturing
         _isExpanded = isExpanded
         self.capability = capability
         self.availableModes = availableModes
@@ -1091,6 +1126,9 @@ struct CameraControlsView: View {
         } label: {
             Image(systemName: gridSelectionSymbolName)
                 .rotationEffect(.degrees(contentRotationDegrees))
+                // TOPPOS1001: anchor the popup to the full menu row, not the icon.
+                .frame(height: 38)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .popover(
@@ -1273,9 +1311,9 @@ struct CameraControlsView: View {
     /// Video and the multi-camera modes it drives a software background blur.
     private var apertureControlSupported: Bool {
         if mode == .cinematic { return capability.supportsCinematic }
-        // SPTVID2801: spatial (stereo pair) and panorama capture must keep
+        // SPTVID2801: spatial (stereo pair) capture must keep
         // system exposure; a custom lens-aperture exposure reset media services.
-        if mode == .spatialVideo || mode == .pano { return false }
+        if mode == .spatialVideo { return false }
         return true
     }
 
@@ -2640,14 +2678,12 @@ struct CameraControlsView: View {
             recordControlAction(
                 "capture_pressed",
                 surface: "shutter",
-                fields: ["capture_state": isRecording ? "recording" : isPanoramaCapturing ? "panorama" : (isCaptureDisabled ? "busy" : "idle")]
+                fields: ["capture_state": isRecording ? "recording" : (isCaptureDisabled ? "busy" : "idle")]
             )
             onCapture()
         } label: {
             CameraCaptureVisual(
-                style: isPanoramaCapturing
-                    ? .video(isRecording: true)
-                    : mode.usesVideoShutter || isRecording
+                style: mode.usesVideoShutter || isRecording
                     ? .video(isRecording: isRecording)
                     : .photo
             )
@@ -3036,7 +3072,7 @@ struct CameraControlsView: View {
                     content()
                 }
                 .font(CameraSettingsUIStyle.rowFont)
-                .cameraTopPopoverSurface()
+                .cameraTopPopoverSurface(opensBelow: false)
                 .simultaneousGesture(
                     TapGesture().onEnded {
                         if dismissOnContentTap { isPresented = false }

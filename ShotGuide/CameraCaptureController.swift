@@ -8,7 +8,6 @@ import CameraInteractionKit
 import CameraMediaProcessing
 import CameraPreviewKit
 import CameraSessionRuntime
-import PanoramaModeKit
 import enum CameraCore.CameraMode
 import enum CameraCore.HorizonLockMode
 import enum CameraCore.CameraPhysicalOrientation
@@ -740,11 +739,6 @@ final class CameraCaptureController {
     }
     private(set) var isRecordingPaused = false
     private(set) var isQuickTake = false
-    private(set) var isPanoramaCapturing = false {
-        didSet { scheduleDeferredCameraControlIfReady() }
-    }
-    private(set) var panoramaProgress = PanoramaCaptureProgress.zero
-    private(set) var panoramaPreviewImage: UIImage?
     private(set) var recordingDuration: TimeInterval = 0
     private(set) var isBusy = false {
         didSet { scheduleDeferredCameraControlIfReady() }
@@ -911,6 +905,15 @@ final class CameraCaptureController {
     private(set) var lutPreviewRendererFailed = false
 
     func reportLUTPreviewFailure() {
+        // ICDBG1001A: an intentionally stopped/rebuilding graph is expected
+        // to have stale frames; it must not latch the native fallback.
+        guard hasActiveCaptureSession, !isModeTransitioning, startupTask == nil else {
+            CameraDiagnostics.shared.record("lut_preview_failure_deferred", fields: [
+                "mode": settings.mode.rawValue,
+                "reason": "graph_preparing"
+            ])
+            return
+        }
         CameraDiagnostics.shared.record("lut_preview_waiting_for_renderer", fields: [
             "mode": settings.mode.rawValue,
             "horizon_lock_enabled": String(settings.horizonLockMode.isEnabled)
@@ -1158,7 +1161,6 @@ final class CameraCaptureController {
     private let rawBurstMerger = FocusStackMerger()
     private let burstMerger = CameraBurstMerger()
     private let qualityLab = CameraQualityLab()
-    private let panoramaEngine = PanoramaCaptureEngine()
     private let dualAspectProcessor = DualAspectVideoProcessor()
     private let pipVideoProcessor = DualCapturePiPVideoProcessor()
     private let denoisedVideoProcessor = CameraDenoisedVideoProcessor()
@@ -1207,16 +1209,6 @@ final class CameraCaptureController {
     @ObservationIgnored private var sensorShutdownBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var sensorShutdownBackgroundTaskGeneration: UInt64 = 0
     @ObservationIgnored private var recordingTimer: Timer?
-    @ObservationIgnored private var panoramaTimer: Timer?
-    private var lastPanoramaFrameSequence: UInt64?
-    private var panoramaSweepCounters: [String: Int] = [:]
-    @ObservationIgnored private var panoramaStartTask: Task<Void, Never>?
-    @ObservationIgnored private var panoramaAppendTask: Task<Void, Never>?
-    @ObservationIgnored private var panoramaFinishTask: Task<Void, Never>?
-    private var panoramaGeneration: UInt64 = 0
-    private var panoramaAppendOperation: UInt64 = 0
-    private var panoramaDirection = 1.0
-    private var panoramaMetadataSnapshot: CaptureMetadataSnapshot?
     @ObservationIgnored private var sessionObservers: [NSObjectProtocol] = []
     private var remoteCoordinator: CameraRemoteCoordinator?
     private var isLifecycleActive = false
@@ -1887,7 +1879,6 @@ final class CameraCaptureController {
             guard let thumbnail else { return }
             self?.recentThumbnail = thumbnail
         }
-        photoLibrarySync.start()
         startAirPodsMicrophoneMonitoring()
         cinematicSubjectTask = Task { [weak self, stream = captureService.cinematicSubjects] in
             for await subjects in stream {
@@ -1956,11 +1947,7 @@ final class CameraCaptureController {
         recordingStartTask?.cancel()
         pendingVideoSaveTask?.cancel()
         deferredControlTask?.cancel()
-        panoramaStartTask?.cancel()
-        panoramaAppendTask?.cancel()
-        panoramaFinishTask?.cancel()
         recordingTimer?.invalidate()
-        panoramaTimer?.invalidate()
         photoLibrarySync.stop()
         CoreMotionHorizonLockSource.cancelPrefetch()
         sessionObservers.forEach(NotificationCenter.default.removeObserver)
@@ -1978,12 +1965,12 @@ final class CameraCaptureController {
     }
 
     static func isEnabledProductMode(_ mode: CameraMode) -> Bool {
-        mode != .spatialPhoto && mode != .spatialVideo
+        mode != .spatialPhoto && mode != .spatialVideo && mode != .pano
     }
 
     static func migratingRemovedCameraMode(_ mode: CameraMode) -> CameraMode {
         switch mode {
-        case .spatialPhoto: .photo
+        case .spatialPhoto, .pano: .photo // PANDEL1001: preserve legacy decoding.
         case .spatialVideo: .video
         default: mode
         }
@@ -2052,7 +2039,7 @@ final class CameraCaptureController {
 
     private var selectedLUTRequiresPreviewFrames: Bool {
         if supportsRegionalLUT {
-            return activeRegionalLUT?.hasEffect == true || activePreviewLUT != nil
+            return regionalLUTPreference.requiresPreviewFrames
         }
         return Self.requiresLUTPreviewFrames(
             identifier: selectedLUTIdentifier,
@@ -2103,9 +2090,9 @@ final class CameraCaptureController {
         }
         let singleEnabled = singlePreviewFrameDeliveryRequired(for: configuration)
         let multiCamEnabled = multiCamPreviewFrameDeliveryRequired(for: configuration)
-        // Panorama and Quality Lab read full-rate current/recent snapshots outside preview handlers.
+        // Quality Lab reads full-rate current/recent snapshots outside preview handlers.
         let singleCopyPolicy: CameraPreviewFrameCopyPolicy =
-            singleEnabled && configuration.mode != .pano && !qualityLabEnabled
+            singleEnabled && !qualityLabEnabled
                 ? .thermalLimitedPreview
                 : .fullRate
         let multiCamCopyPolicy: CameraPreviewFrameCopyPolicy =
@@ -2523,7 +2510,6 @@ final class CameraCaptureController {
         deferredControlTask?.cancel()
         deferredControlTask = nil
         deferredCameraControl = nil
-        cancelPanorama()
         audioWaveformMeter.reset()
         CameraDiagnostics.shared.record("camera_controller_suspended_for_background", fields: [
             "graph": suspendedGraph.rawValue,
@@ -2593,7 +2579,6 @@ final class CameraCaptureController {
         deferredControlTask?.cancel()
         deferredControlTask = nil
         deferredCameraControl = nil
-        cancelPanorama()
         levelMonitor.stop()
         audioWaveformMeter.reset()
         CameraDiagnostics.shared.record("camera_controller_stop", fields: [
@@ -2823,7 +2808,7 @@ final class CameraCaptureController {
             isBusy: isBusy,
             isModeTransitioning: isModeTransitioning,
             isRecording: isRecording,
-            isPanoramaCapturing: isPanoramaCapturing
+            isPanoramaCapturing: false
         )
         switch modeChangeDecision {
         case .deferUntilIdle:
@@ -2836,7 +2821,6 @@ final class CameraCaptureController {
                 "busy": String(isBusy),
                 "transitioning": String(isModeTransitioning),
                 "recording": String(isRecording),
-                "panorama": String(isPanoramaCapturing),
                 "available": String(isRequestedModeAvailable)
             ])
             return
@@ -2902,7 +2886,7 @@ final class CameraCaptureController {
             }
         }
         if resolvedMode == .cinematic { updated.lensID = nil }
-        if resolvedMode == .pano || resolvedMode == .multiPhoto { updated.livePhotoEnabled = false }
+        if resolvedMode == .multiPhoto { updated.livePhotoEnabled = false }
         updated.enforceAudioPolicy()
         if resolvedMode == .dualAspect,
            !dualAspectPreviewConfiguration.lensConfiguration.hasLensSelection {
@@ -3422,14 +3406,14 @@ final class CameraCaptureController {
         guard deferredCameraControl != nil, deferredControlTask == nil,
               isLifecycleActive, (accessState == .ready || isCameraUIOnly), startupTask == nil,
               !isBusy, !isModeTransitioning,
-              !isRecording, !isPanoramaCapturing else { return }
+              !isRecording else { return }
         // Run after the startup/finalization stack has released its task ownership.
         deferredControlTask = Task { [weak self] in
             guard !Task.isCancelled, let self else { return }
             deferredControlTask = nil
             guard isLifecycleActive, (accessState == .ready || isCameraUIOnly), startupTask == nil,
                   !isBusy, !isModeTransitioning,
-                  !isRecording, !isPanoramaCapturing else { return }
+                  !isRecording else { return }
             let pending = deferredCameraControl
             deferredCameraControl = nil
             switch pending {
@@ -4308,8 +4292,7 @@ final class CameraCaptureController {
               activeCaptureGraph == .dualAspect,
               !isBusy,
               !isRecording,
-              !isModeTransitioning,
-              !isPanoramaCapturing else { return }
+              !isModeTransitioning else { return }
         guard dualAspectIndependentGraphActive else {
             focusAndExpose(atDevicePoint: devicePoint)
             return
@@ -4406,7 +4389,7 @@ final class CameraCaptureController {
         defer { requests.finish(request) }
         while requests.isPending(request), !Task.isCancelled {
             // Start-only semantics: a second shortcut never toggles an active take off.
-            if isRecording || isPanoramaCapturing || recordingStartTask != nil { return }
+            if isRecording || recordingStartTask != nil { return }
             if isLifecycleActive, UIApplication.shared.applicationState == .active,
                accessState == .ready, hasActiveCaptureSession,
                activeCaptureGraph != .none, startupTask == nil,
@@ -4448,10 +4431,6 @@ final class CameraCaptureController {
                 return
             }
             captureMultiPhoto()
-            return
-        }
-        if settings.mode == .pano {
-            isPanoramaCapturing ? finishPanorama() : startPanorama()
             return
         }
         guard settings.mode != .dualAspect || dualAspectLensCaptureEnabled || isRecording else {
@@ -6835,7 +6814,19 @@ final class CameraCaptureController {
         let ready: Bool
         switch graph {
         case .single:
-            if singlePreviewFrameDeliveryRequired(for: settings) {
+            // ICDBG1001A: bind the current consumer before waiting. LUT loading
+            // can change frame demand after the initial graph was configured.
+            let framesRequired = singlePreviewFrameDeliveryRequired(for: settings)
+            applyPreviewFrameDeliveryPolicy(for: settings)
+            await captureService.setVideoFrameSink(
+                framesRequired ? sensorDriver : nil,
+                generation: plan.generation
+            )
+            try Task.checkCancellation()
+            guard isLifecycleActive, lifecycleGeneration == generation else {
+                throw CancellationError()
+            }
+            if framesRequired {
                 prepareSensorBufferPool(
                     for: sensorDriver,
                     resolution: capability.activeVideoResolution ?? settings.videoResolution
@@ -7037,6 +7028,11 @@ final class CameraCaptureController {
             "single_preview_frames": String(singlePreviewFrameDeliveryRequired(for: settings)),
             "microphone_readiness": microphoneReadiness.readbackValue
         ])
+        // BOOTSPD001: publish camera readiness before Photos/thumbnail work.
+        photoLibrarySync.start()
+        Task(priority: .utility) { [captureService] in
+            await captureService.resumeAuthorizedPhotoLibraryRecovery()
+        }
     }
 
     private func waitForAdvancingFrames(
@@ -11318,219 +11314,6 @@ final class CameraCaptureController {
         )
     }
 
-    private func startPanorama() {
-        guard accessState == .ready, !isBusy, !isRecording, !isPanoramaCapturing else { return }
-        panoramaGeneration &+= 1
-        let generation = panoramaGeneration
-        let yaw = levelMonitor.yaw
-        let level = levelMonitor.angle.radians
-        let direction = panoramaDirection
-        panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
-        panoramaPreviewImage = nil
-        lastPanoramaFrameSequence = nil
-        panoramaMetadataSnapshot = captureMetadataSnapshot(
-            mediaFields: ["captureType": "panorama"]
-        )
-        isPanoramaCapturing = true
-        CameraDiagnostics.shared.record("panorama_started", fields: [
-            "direction": panoramaDirection < 0 ? "left" : "right"
-        ])
-        panoramaTimer?.invalidate()
-        panoramaStartTask?.cancel()
-        panoramaStartTask = Task { [weak self] in
-            guard let self else { return }
-            let didStart = await panoramaEngine.start(
-                generation: generation,
-                yaw: yaw,
-                level: level,
-                direction: direction
-            )
-            guard !Task.isCancelled,
-                  didStart,
-                  generation == panoramaGeneration,
-                  isPanoramaCapturing else { return }
-            panoramaStartTask = nil
-            startPanoramaTimer(generation: generation)
-        }
-    }
-
-    private func startPanoramaTimer(generation: UInt64) {
-        panoramaTimer?.invalidate()
-        panoramaSweepCounters = [:]
-        panoramaTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self,
-                      generation == panoramaGeneration,
-                      isPanoramaCapturing else { return }
-                panoramaSweepCounters["ticks", default: 0] += 1
-                guard panoramaAppendTask == nil else {
-                    panoramaSweepCounters["busy", default: 0] += 1
-                    return
-                }
-                guard let frame = sensorDriver.currentFrameSnapshot() else {
-                    panoramaSweepCounters["no_frame", default: 0] += 1
-                    return
-                }
-                guard frame.sequence != lastPanoramaFrameSequence else {
-                    panoramaSweepCounters["same_frame", default: 0] += 1
-                    return
-                }
-                panoramaSweepCounters["appends", default: 0] += 1
-                lastPanoramaFrameSequence = frame.sequence
-                let previousFrameCount = panoramaProgress.acceptedFrameCount
-                let yaw = levelMonitor.yaw
-                let level = levelMonitor.angle.radians
-                let timestamp = CACurrentMediaTime()
-                panoramaAppendOperation &+= 1
-                let operation = panoramaAppendOperation
-                panoramaAppendTask = Task { [weak self] in
-                    guard let self else { return }
-                    let update = await panoramaEngine.append(
-                        generation: generation,
-                        captureFrame: PanoramaCaptureFrame(pixelBuffer: frame.pixelBuffer),
-                        yaw: yaw,
-                        level: level,
-                        timestamp: timestamp
-                    )
-                    guard operation == panoramaAppendOperation else { return }
-                    panoramaAppendTask = nil
-                    guard !Task.isCancelled,
-                          generation == panoramaGeneration,
-                          isPanoramaCapturing,
-                          let update else {
-                        panoramaSweepCounters["append_nil", default: 0] += 1
-                        return
-                    }
-                    panoramaSweepCounters["last_yaw_milli", default: 0] = Int((yaw * 1000).rounded())
-                    panoramaProgress = update.progress
-                    if let preview = update.previewJPEG {
-                        panoramaPreviewImage = UIImage(data: preview)
-                    }
-                    if panoramaProgress.acceptedFrameCount != previousFrameCount {
-                        CameraDiagnostics.shared.record("panorama_frame_accepted", fields: [
-                            "frame_count": String(panoramaProgress.acceptedFrameCount),
-                            "travel_radians": String(panoramaProgress.travelRadians),
-                            "angular_velocity": String(panoramaProgress.angularVelocity)
-                        ])
-                    }
-                    if panoramaProgress.fraction >= 1 { finishPanorama() }
-                }
-            }
-        }
-    }
-
-    func togglePanoramaDirection() {
-        guard settings.mode == .pano, !isPanoramaCapturing else { return }
-        panoramaDirection *= -1
-        panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
-    }
-
-    private func finishPanorama() {
-        guard isPanoramaCapturing else { return }
-        var summary = panoramaSweepCounters.mapValues(String.init)
-        summary["accepted_frames"] = String(panoramaProgress.acceptedFrameCount)
-        summary["travel_radians"] = String(panoramaProgress.travelRadians)
-        summary["timer_started"] = String(panoramaTimer != nil)
-        summary["level_monitor_available"] = String(levelMonitor.isAvailable)
-        CameraDiagnostics.shared.record("panorama_sweep_summary", fields: summary)
-        panoramaTimer?.invalidate()
-        panoramaTimer = nil
-        panoramaStartTask?.cancel()
-        panoramaStartTask = nil
-        isPanoramaCapturing = false
-        let generation = panoramaGeneration
-        let pendingAppend = panoramaAppendTask
-        let metadataSnapshot = panoramaMetadataSnapshot
-        let photoResolution = settings.photoResolution
-        panoramaMetadataSnapshot = nil
-        isBusy = true
-        panoramaFinishTask?.cancel()
-        panoramaFinishTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                if generation == panoramaGeneration {
-                    panoramaProgress = PanoramaCaptureProgress(
-                        fraction: 0,
-                        direction: panoramaDirection
-                    )
-                    panoramaPreviewImage = nil
-                    isBusy = false
-                    panoramaAppendTask = nil
-                    panoramaFinishTask = nil
-                }
-            }
-            await pendingAppend?.value
-            guard !Task.isCancelled, generation == panoramaGeneration else { return }
-            CameraDiagnostics.shared.record("panorama_engine_rejections",
-                fields: await panoramaEngine.frameRejectionCounts().mapValues(String.init))
-            do {
-                guard let output = try await panoramaEngine.finish(
-                    generation: generation,
-                    maximumOutputPixels: photoResolution.pixelCount
-                ) else {
-                    return
-                }
-                guard !Task.isCancelled, generation == panoramaGeneration else { return }
-                let data = output.data
-                let result = try await captureService.saveProcessedPhoto(
-                    data,
-                    mode: .pano,
-                    metadata: [
-                        "pipeline": output.pipeline,
-                        "guideComposited": "false",
-                        "selectedPhotoResolution": photoResolution.rawValue,
-                        "maximumOutputPixels": String(photoResolution.pixelCount)
-                    ],
-                    codec: .jpeg,
-                    metadataSnapshot: metadataSnapshot
-                )
-                guard !Task.isCancelled, generation == panoramaGeneration else { return }
-                recentResult = result
-                recentThumbnail = UIImage(data: data)
-                photoLibrarySync.refresh()
-                CameraDiagnostics.shared.record("panorama_saved", fields: [
-                    "frame_count": String(output.progress.acceptedFrameCount),
-                    "travel_radians": String(output.progress.travelRadians),
-                    "pipeline": output.pipeline,
-                    "byte_count": String(data.count)
-                ])
-            } catch PanoramaCaptureError.insufficientFrames {
-                guard generation == panoramaGeneration else { return }
-                CameraDiagnostics.shared.record("panorama_cancelled_no_travel")
-                publishError(PanoramaCaptureError.insufficientFrames)
-            } catch {
-                guard generation == panoramaGeneration else { return }
-                CameraDiagnostics.shared.record(error: error, event: "panorama_failed")
-                publishError(error)
-            }
-        }
-    }
-
-    private func cancelPanorama() {
-        let wasFinishingPanorama = panoramaFinishTask != nil
-        panoramaEngine.requestCancel()
-        panoramaGeneration &+= 1
-        panoramaAppendOperation &+= 1
-        let generation = panoramaGeneration
-        panoramaTimer?.invalidate()
-        panoramaTimer = nil
-        panoramaStartTask?.cancel()
-        panoramaStartTask = nil
-        panoramaAppendTask?.cancel()
-        panoramaAppendTask = nil
-        panoramaFinishTask?.cancel()
-        panoramaFinishTask = nil
-        Task { [panoramaEngine] in
-            await panoramaEngine.cancel(generation: generation)
-        }
-        panoramaPreviewImage = nil
-        lastPanoramaFrameSequence = nil
-        panoramaMetadataSnapshot = nil
-        isPanoramaCapturing = false
-        panoramaProgress = PanoramaCaptureProgress(fraction: 0, direction: panoramaDirection)
-        if wasFinishingPanorama { isBusy = false }
-    }
-
     private func recordQualitySampleIfEnabled() {
         guard qualityLabEnabled, let pixelBuffer = sensorDriver.currentPixelBuffer() else { return }
         let frames = sensorDriver.recentPixelBuffers()
@@ -11576,6 +11359,8 @@ final class CameraCaptureController {
             publishError(error)
         }
         if isCameraUIOnly {
+            // BOOTSPD001: restricted-camera UI still loads its library thumbnail.
+            photoLibrarySync.start()
             // MDMUIX1001: fixture choices describe UI, never actual device support.
             capability = CameraUIOnlyPreview.fixtureCapability
             capability.supportsMultiPhoto = true
@@ -12574,8 +12359,7 @@ final class CameraCaptureController {
         guard !isRecording,
               recordingStartTask == nil,
               recordingFinalizeTask == nil,
-              captureTask == nil,
-              !isPanoramaCapturing else { return }
+              captureTask == nil else { return }
         var updated = sensorRotations
         updated[role] = rotation
         sensorRotations = updated
@@ -12620,8 +12404,7 @@ final class CameraCaptureController {
         guard !isRecording,
               recordingStartTask == nil,
               recordingFinalizeTask == nil,
-              captureTask == nil,
-              !isPanoramaCapturing else { return }
+              captureTask == nil else { return }
         if let supported = multiPhotoSupportedResolutions[role],
            !supported.isEmpty,
            !supported.contains(resolution) { return }
@@ -13640,13 +13423,18 @@ private final class RecentPhotoLibrarySync: NSObject, PHPhotoLibraryChangeObserv
     private var latestAssetIdentifier: String?
 
     var onThumbnail: (@MainActor (UIImage?) -> Void)?
+    private var isStarted = false
 
     func start() {
+        guard !isStarted else { return }
+        isStarted = true
         PHPhotoLibrary.shared().register(self)
         refresh()
     }
 
     func stop() {
+        guard isStarted else { return }
+        isStarted = false
         refreshTask?.cancel()
         refreshTask = nil
         PHPhotoLibrary.shared().unregisterChangeObserver(self)
@@ -13679,17 +13467,20 @@ private final class RecentPhotoLibrarySync: NSObject, PHPhotoLibraryChangeObserv
     }
 
     private func loadLatestThumbnail() async {
-        let options = PHFetchOptions()
-        options.fetchLimit = 1
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        options.predicate = NSPredicate(
-            format: "mediaType == %d OR mediaType == %d",
-            PHAssetMediaType.image.rawValue,
-            PHAssetMediaType.video.rawValue
-        )
-
-        let assets = PHAsset.fetchAssets(with: options)
-        guard let asset = assets.firstObject else { return }
+        // BOOTSPD001: Photos fetch can synchronously warm its database. Keep
+        // that IO off the main actor while the first preview is being attached.
+        let asset = await Task.detached(priority: .utility) {
+            let options = PHFetchOptions()
+            options.fetchLimit = 1
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            options.predicate = NSPredicate(
+                format: "mediaType == %d OR mediaType == %d",
+                PHAssetMediaType.image.rawValue,
+                PHAssetMediaType.video.rawValue
+            )
+            return PHAsset.fetchAssets(with: options).firstObject
+        }.value
+        guard !Task.isCancelled, let asset else { return }
         if latestAssetIdentifier == asset.localIdentifier { return }
 
         if let cached = thumbnailCache.object(forKey: asset.localIdentifier as NSString) {

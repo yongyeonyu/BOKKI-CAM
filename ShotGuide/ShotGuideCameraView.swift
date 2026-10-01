@@ -16,7 +16,6 @@ import CameraOverlayKit
 import CameraModesKit
 import MultiCameraModes
 import enum MultiPhotoModeRuntime.MultiPhotoProductionResultPolicy
-import PanoramaModeKit
 import CameraUI
 import CoreImage
 import CoreLocation
@@ -95,6 +94,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var sceneInterfaceOrientation = CameraInterfaceOrientation.portrait
     @State private var dualAspectMenuLayout: DualAspectPreviewLayout?
     @State private var dualMenuFrames: [MultiCamPreviewPane: CGRect] = [:]
+    @State private var singleMenuFrame: CGRect = .zero
+    @State private var multiPreviewOrigin: CGPoint = .zero
     @State private var multiPhotoRoleOrder = MultiPhotoProductionResultPolicy.allowedRoles
     @State private var showingMultiPhotoCustomMenu = false
     @State private var presentedSensorMenuID: String?
@@ -331,12 +332,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             let multiPhotoPreviewTop = max(0, cameraLayout.previewTop - safeTop)
             let multiPhotoPreviewBottom = min(proxy.size.height,
                 cameraLayout.bottomControlsTop + CameraUIControlMetrics.bottomControlsVerticalOffset + 14)
-            let sensorMenuMaximumY = min(
-                proxy.size.height,
-                cameraLayout.bottomControlsTop
-                    + CameraUIControlMetrics.bottomControlsVerticalOffset
-                    - 4
-            )
             let isCreatorPromptEditing = camera.settings.mode == .creator
                 && creatorPromptEditing
             let surfaceGlobalFrame = proxy.frame(in: .global)
@@ -535,8 +530,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 }
                             }
                         }
+                        // FLTCRN1001: native pane frames are local to this view.
+                        // Creator positions this canvas above its script area.
+                        .onGeometryChange(for: CGPoint.self) { geometry in
+                            geometry.frame(in: .named(SensorPreviewMenuLayout.coordinateSpace)).origin
+                        } action: { origin in
+                            multiPreviewOrigin = origin
+                        }
                     } else if camera.activeCaptureGraph == .single {
                         singleCameraPreview()
+                            .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("shotguide.camera.single.preview")
                     } else {
                         Color.black
@@ -573,7 +576,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         y: camera.settings.mode == .creator
                             ? creatorCameraFrame.midY : proxy.size.height / 2
                     )
-                    .zIndex(camera.activeCaptureGraph == .multiPhoto ? 1 : 0)
+                    // FLTCRN1001: the image-corner menus must stay above the
+                    // controls' full-canvas touch surface, even with HUD enabled.
+                    // Expanded settings retain their overlay priority.
+                    .zIndex(camera.activeCaptureGraph == .multiPhoto ? (controlsExpanded ? 1 : 3) : 0)
 
 
                 // Keep the camera controls' full-canvas gesture surface below
@@ -647,17 +653,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         store: camera.cinematicSubjectStore,
                         coordinateConverter: camera.previewCoordinateConverter,
                         onSelect: camera.focusCinematicSubject
-                    )
-                    .ignoresSafeArea()
-                }
-
-                if camera.settings.mode == .pano {
-                    PanoramaGuideOverlay(
-                        isCapturing: camera.isPanoramaCapturing,
-                        progress: camera.panoramaProgress,
-                        previewImage: camera.panoramaPreviewImage,
-                        rotationDegrees: cameraContentRotationDegrees,
-                        onToggleDirection: camera.togglePanoramaDirection
                     )
                     .ignoresSafeArea()
                 }
@@ -848,13 +843,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
                 if camera.activeCaptureGraph == .single,
                    !isCreatorPromptEditing,
-                   editingOverlayGridSlot == nil {
+                   editingOverlayGridSlot == nil,
+                   !singleMenuFrame.isEmpty {
                     SensorPreviewFrameMenuOverlay(
-                        frame: camera.settings.isSingleSensorCreator
-                            ? singlePreviewViewport(in: creatorCameraFrame.size).offsetBy(dx: creatorCameraFrame.minX, dy: creatorCameraFrame.minY)
-                            : singlePreviewViewport(in: proxy.size),
-                        menu: AnyView(sensorMenu(for: singleSensorRole)),
-                        maximumY: sensorMenuMaximumY
+                        frame: singleMenuFrame,
+                        menu: AnyView(sensorMenu(for: singleSensorRole))
                     )
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
@@ -870,13 +863,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             if let frame = dualMenuFrames[pane] {
                                 SensorPreviewFrameMenuOverlay(frame: dualMenuFrame(frame, pane: pane),
                                     menu: AnyView(sensorMenu(for: camera.dualSensorRole(for: pane), multiPane: pane)),
-                                    maximumY: sensorMenuMaximumY,
                                     atTop: camera.dualPreviewConfiguration.mode != .pictureInPicture
                                         && dualMenuFrames.values.contains { $0.maxY <= frame.minY + 1 })
                             }
                         }
                     }
-                    .ignoresSafeArea()
+                    // FLTCRN1001: Creator's measured origin uses this surface's
+                    // safe-area coordinates; expanding this canvas would shift
+                    // its menus upward by the top safe-area inset.
+                    .ignoresSafeArea(edges: camera.settings.mode == .creator ? Edge.Set() : .all)
                     .zIndex(3)
                     .allowsHitTesting(!isRideHUDEditing && !previewCustomization.editing)
                     .accessibilityHidden(isRideHUDEditing || previewCustomization.editing)
@@ -885,19 +880,17 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 if camera.activeCaptureGraph == .dualAspect,
                    !isCreatorPromptEditing,
                    let layout = dualAspectMenuLayout {
-                    let horizontalCenter = SensorPreviewMenuLayout.center(in: layout.horizontalFrame, maximumY: sensorMenuMaximumY)
-                    let verticalCenter = SensorPreviewMenuLayout.center(in: layout.verticalFrame, maximumY: sensorMenuMaximumY)
+                    let horizontalCenter = SensorPreviewMenuLayout.center(in: layout.horizontalFrame)
+                    let verticalCenter = SensorPreviewMenuLayout.center(in: layout.verticalFrame)
                     let menusOverlap = abs(horizontalCenter.x - verticalCenter.x) < 48
                         && abs(horizontalCenter.y - verticalCenter.y) < 48
                         && layout.verticalFrame.intersects(layout.horizontalFrame)
                     ZStack {
                         SensorPreviewFrameMenuOverlay(frame: layout.verticalFrame,
                             menu: AnyView(sensorMenu(for: camera.dualAspectSensorRole(for: .vertical), pane: .vertical)),
-                            maximumY: menusOverlap ? horizontalCenter.y - 26 : sensorMenuMaximumY,
-                            atTop: layout.verticalFrame.minY >= layout.horizontalFrame.maxY - 1)
+                            atTop: menusOverlap || layout.verticalFrame.minY >= layout.horizontalFrame.maxY - 1)
                         SensorPreviewFrameMenuOverlay(frame: layout.horizontalFrame,
                             menu: AnyView(sensorMenu(for: camera.dualAspectSensorRole(for: .horizontal), pane: .horizontal)),
-                            maximumY: sensorMenuMaximumY,
                             atTop: layout.horizontalFrame.minY >= layout.verticalFrame.maxY - 1)
                     }
                     .frame(width: proxy.size.width, height: proxy.size.height)
@@ -1043,7 +1036,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestResourceCapability") {
                     Text("resource capability readback")
                         .accessibilityIdentifier("shotguide.resource.capabilityReadback")
-                        .accessibilityValue(camera.resourceAllocationPlanReadbackValue)
+                        // FLTCRN1001: include the capability order; offscreen rail
+                        // buttons can be hidden from accessibility behind the album.
+                        .accessibilityValue(camera.resourceAllocationPlanReadbackValue
+                            + ";modes=" + camera.availableModes.map(\.rawValue).joined(separator: ","))
                         .font(.system(size: 1))
                         .foregroundStyle(.clear)
                         .frame(width: 1, height: 1)
@@ -1110,8 +1106,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             }
             .environmentObject(previewCustomization)
             .coordinateSpace(name: SensorPreviewMenuLayout.coordinateSpace)
-            .environment(\.sensorPreviewMenuMaximumY, sensorMenuMaximumY)
-            .environment(\.sensorPreviewMenuMinimumY, cameraLayout.previewTop + 4)
             .onAppear {
                 recordCameraViewport(proxy, reason: "appear")
             }
@@ -1322,6 +1316,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     }
                 }
             }
+            // FLTCRN1001: read the rendered viewport in the controls' space;
+            // its safe-area/Creator canvas can differ from the outer reader.
+            .onGeometryChange(for: CGRect.self) { geometry in
+                let rendered = geometry.frame(in: .named(SensorPreviewMenuLayout.coordinateSpace))
+                // The dimmed margins outside a saved-area guide are not part
+                // of the active preview surface.
+                return captureBox?.offsetBy(dx: rendered.minX, dy: rendered.minY) ?? rendered
+            } action: { frame in
+                singleMenuFrame = frame
+            }
             .position(x: viewport.midX, y: viewport.midY)
         }
     }
@@ -1478,6 +1482,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private func dualMenuFrame(_ frame: CGRect, pane: MultiCamPreviewPane) -> CGRect {
         let configuration = camera.dualPreviewConfiguration
+        // FLTCRN1001: Creator fills its pane and positions the whole canvas
+        // separately from the screen's controls. Convert the native local rect.
+        if camera.settings.mode == .creator {
+            return frame.offsetBy(dx: multiPreviewOrigin.x, dy: multiPreviewOrigin.y)
+        }
         if configuration.mode == .pictureInPicture && configuration.mainPane != pane { return frame }
         let resolution = pane == .front ? camera.settings.dualFrontVideoResolution : camera.settings.dualBackVideoResolution
         let driver = pane == .front ? camera.dualFrontSensorDriver : camera.dualBackSensorDriver
@@ -1635,7 +1644,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
                 return "Current output · Pending photo dimensions"
             }
-            if camera.settings.mode == .pano || camera.settings.mode == .spatialPhoto {
+            if camera.settings.mode == .spatialPhoto {
                 return "Output dimensions · Pending native capture geometry"
             }
             if let multiPane {
@@ -1820,7 +1829,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 set: { sensorMenuPages[menuID] = $0 }
             )
         )
-        .disabled(camera.isRecording || camera.isBusy || camera.isPanoramaCapturing)
+        .disabled(camera.isRecording || camera.isBusy)
     }
 
     private func previewSensorLenses(
@@ -2095,7 +2104,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             settings: settingsBinding,
             isRecording: recordingBinding,
             isRecordingPaused: recordingPausedBinding,
-            isPanoramaCapturing: camera.isPanoramaCapturing,
             isExpanded: $controlsExpanded,
             capability: camera.capability,
             availableModes: camera.availableModes,
@@ -2405,7 +2413,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private var nativeCaptureCropBoundaryPending: Bool {
-        [.pano, .spatialPhoto, .spatialVideo].contains(camera.settings.mode)
+        [.spatialPhoto, .spatialVideo].contains(camera.settings.mode)
     }
 
     @ViewBuilder
@@ -5488,62 +5496,6 @@ private struct FocusReticle: View {
     }
 }
 
-private struct PanoramaGuideOverlay: View {
-    let isCapturing: Bool
-    let progress: PanoramaCaptureProgress
-    let previewImage: UIImage?
-    let rotationDegrees: Double
-    let onToggleDirection: () -> Void
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Spacer()
-            VStack(spacing: 12) {
-                if let previewImage {
-                    Image(uiImage: previewImage)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 280, maxHeight: 150)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(.white.opacity(0.35), lineWidth: 1)
-                        }
-                        .accessibilityLabel("Live Panorama Preview")
-                }
-                HStack(spacing: 10) {
-                    Button(action: onToggleDirection) {
-                        Image(systemName: progress.direction < 0 ? "arrow.left" : "arrow.right")
-                            .frame(width: 36, height: 36)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isCapturing)
-                    Text(statusText)
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                ProgressView(value: progress.fraction)
-                    .tint(.yellow)
-                    .frame(width: 230)
-            }
-            .rotationEffect(.degrees(rotationDegrees))
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("shotguide.panorama.guide")
-            Spacer()
-        }
-        .padding(.bottom, 170)
-        .shadow(color: .black.opacity(0.8), radius: 3)
-    }
-
-    private var statusText: String {
-        guard isCapturing else { return cameraUIString("camera.pano.startHint") }
-        if progress.isMovingWrongDirection { return cameraUIString("camera.pano.wrongDirection") }
-        if progress.isMovingTooFast { return cameraUIString("camera.pano.tooFast") }
-        if progress.isOffLevel { return cameraUIString("camera.pano.keepLevel") }
-        return cameraUIString("camera.pano.move")
-    }
-}
-
 private struct DiagnosticsShareFallbackView: View {
     let url: URL
     let onDismiss: () -> Void
@@ -5735,7 +5687,7 @@ private struct CameraBoundedPopoverButton<Label: View, Content: View>: View {
                 content { isPresented = false }
             }
             .font(CameraSettingsUIStyle.rowFont)
-            .cameraTopPopoverSurface()
+            .cameraTopPopoverSurface(opensBelow: false)
         }
     }
 }
@@ -6001,6 +5953,8 @@ private struct RideDashboardHUD: View {
                             onSelectionChanged(nil)
                         }
                         .accessibilityHidden(true)
+                        // MAPHUD1001: keep deselection behind the editable map.
+                        .zIndex(-2)
                 }
                 editableWidget(
                     .date,
@@ -6167,7 +6121,8 @@ private struct RideDashboardHUD: View {
             resizeWidget(widget, direction: direction, in: size, baseSize: baseSize)
         }
         .scaleEffect(scale)
-        .zIndex(isEditing && selectedWidget == widget ? 1 : 0)
+        // MAPHUD1001: the wider map must not cover telemetry text.
+        .zIndex(isEditing && selectedWidget == widget ? 1 : (widget == .map ? -1 : 0))
         .position(widgetCenter(for: widget, in: size, baseSize: baseSize))
     }
 
@@ -6244,7 +6199,12 @@ private struct RideDashboardHUD: View {
         let minY = max(72, halfHeight + 6)
         let maxY = max(minY, size.height - max(170, halfHeight + 6))
         return CGPoint(
-            x: min(max(value.normalizedX * size.width, minX), maxX),
+            x: widget == .map
+                ? RideHUDDashboardLayoutMetrics.mapCenterX(
+                    normalizedX: value.normalizedX,
+                    mapWidth: halfWidth * 2, canvasWidth: size.width
+                )
+                : min(max(value.normalizedX * size.width, minX), maxX),
             y: min(max(value.normalizedY * size.height, minY), maxY)
         )
     }
@@ -6399,8 +6359,9 @@ private struct RideDashboardHUD: View {
         let value = layout.layout(for: widget)
         let halfWidth = baseSize.width * CGFloat(value.scale) / 2
         let halfHeight = baseSize.height * CGFloat(value.scale) / 2
-        let xLower = min(0.5, max(0, Double(max(18, halfWidth + 6) / max(size.width, 1))))
-        let xUpper = max(xLower, min(1, Double(size.width - max(18, halfWidth + 6)) / Double(max(size.width, 1))))
+        let horizontalInset = widget == .map ? min(halfWidth, size.width / 2) : max(18, halfWidth + 6)
+        let xLower = min(0.5, max(0, Double(horizontalInset / max(size.width, 1))))
+        let xUpper = max(xLower, min(1, Double(size.width - horizontalInset) / Double(max(size.width, 1))))
         let yLower = min(0.5, max(0, Double(max(72, halfHeight + 6) / max(size.height, 1))))
         let yUpper = max(yLower, min(1, Double((size.height - max(170, halfHeight + 6)) / max(size.height, 1))))
         return (xLower...xUpper, yLower...yUpper)

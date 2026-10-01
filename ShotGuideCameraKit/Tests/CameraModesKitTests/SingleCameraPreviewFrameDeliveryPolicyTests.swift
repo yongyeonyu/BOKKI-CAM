@@ -25,12 +25,13 @@ final class SingleCameraPreviewFrameDeliveryPolicyTests: XCTestCase {
         XCTAssertFalse(requiresFrames(.dualAspect, independentDualAspectLenses: true))
     }
 
-    func testPanoramaAlwaysRequestsFrames() {
-        XCTAssertTrue(requiresFrames(.pano))
+    func testRemovedPanoramaNeverRequestsFrames() {
+        XCTAssertFalse(requiresFrames(.pano))
+        XCTAssertFalse(requiresFrames(.pano, horizonLock: true, lut: true, analysis: true))
     }
 
     func testHorizonLockRequestsFramesForVideoCinematicAndPhotoFamilies() {
-        let photoAndVideoModes: [CameraMode] = [.video, .cinematic, .photo, .portrait, .spatialPhoto, .pano]
+        let photoAndVideoModes: [CameraMode] = [.video, .cinematic, .photo, .portrait, .spatialPhoto]
         for mode in photoAndVideoModes {
             XCTAssertTrue(
                 requiresFrames(mode, horizonLock: true),

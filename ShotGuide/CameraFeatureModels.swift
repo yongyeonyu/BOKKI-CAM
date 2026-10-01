@@ -58,6 +58,15 @@ struct RegionalLUTPreference: Codable {
     var backgroundIntensity = 1.0
     var allIdentifier = "identity"
     var allIntensity = 1.0
+
+    // ICDBG1001A: frame demand must not change when LUT assets finish loading.
+    var requiresPreviewFrames: Bool {
+        if usesRegions {
+            return (personIdentifier != "identity" && personIntensity > 0)
+                || (backgroundIdentifier != "identity" && backgroundIntensity > 0)
+        }
+        return allIdentifier != "identity" && allIntensity > 0
+    }
 }
 import ImageIO
 

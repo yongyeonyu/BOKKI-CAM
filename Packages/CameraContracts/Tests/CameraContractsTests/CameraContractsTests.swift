@@ -936,3 +936,11 @@ import Testing
     #expect(runtime.cachedRoles == [.front])
     #expect(!runtime.isExactAllLive)
 }
+
+@Test func panoramaCapabilityDoesNotExposeOrAuthorizeRemovedMode() {
+    let capability = CaptureCapability(hasBackCamera: true, supportsPano: true)
+    #expect(!capability.availableModes.contains(.pano))
+    #expect(!capability.supports(.pano))
+    #expect(capability.availableModes.contains(.photo))
+    #expect(capability.supports(.photo))
+}

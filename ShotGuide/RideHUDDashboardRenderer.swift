@@ -18,7 +18,8 @@ enum RideHUDDashboardLayoutMetrics {
             return CGSize(width: canvasSize.width * 0.436, height: canvasSize.height * 0.133)
         case .map:
             return CGSize(
-                width: canvasSize.width * 0.82,
+                // MAPHUD1001: the default map spans the camera/HUD canvas.
+                width: canvasSize.width,
                 height: canvasSize.height * 0.18
             )
         }
@@ -56,7 +57,10 @@ enum RideHUDDashboardLayoutMetrics {
         let scale = CGFloat(value?.scale ?? 1)
         let size = CGSize(width: baseSize.width * scale, height: baseSize.height * scale)
         let center = CGPoint(
-            x: CGFloat(value?.normalizedX ?? 0.5) * canvasSize.width,
+            x: widget == .map
+                ? mapCenterX(normalizedX: value?.normalizedX ?? 0.5,
+                             mapWidth: size.width, canvasWidth: canvasSize.width)
+                : CGFloat(value?.normalizedX ?? 0.5) * canvasSize.width,
             y: CGFloat(value?.normalizedY ?? 0.5) * canvasSize.height
         )
         return CGRect(
@@ -65,6 +69,12 @@ enum RideHUDDashboardLayoutMetrics {
             width: size.width,
             height: size.height
         )
+    }
+
+    // MAPHUD1001: no side inset for a full-width map; oversized maps stay centered.
+    static func mapCenterX(normalizedX: Double, mapWidth: CGFloat, canvasWidth: CGFloat) -> CGFloat {
+        let inset = min(mapWidth / 2, canvasWidth / 2)
+        return min(max(CGFloat(normalizedX) * canvasWidth, inset), canvasWidth - inset)
     }
 }
 
@@ -81,6 +91,13 @@ enum RideHUDDashboardRenderer {
         mapImage: CGImage? = nil
     ) {
         let opacity = layout.opacity
+        // MAPHUD1001: match the live HUD's map-behind-metrics ordering.
+        if let mapImage {
+            context.draw(
+                mapImage,
+                in: RideHUDDashboardLayoutMetrics.frame(for: .map, layout: layout, in: canvasSize)
+            )
+        }
         let dateFormatter = DateFormatter()
         dateFormatter.locale = Locale(identifier: "en_US_POSIX")
         dateFormatter.timeZone = .autoupdatingCurrent
@@ -169,12 +186,6 @@ enum RideHUDDashboardRenderer {
             )
         }
 
-        if let mapImage {
-            context.draw(
-                mapImage,
-                in: RideHUDDashboardLayoutMetrics.frame(for: .map, layout: layout, in: canvasSize)
-            )
-        }
     }
 
     private static func drawMetric(

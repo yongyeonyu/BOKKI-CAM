@@ -740,7 +740,7 @@ public struct CaptureCapability: Codable, Equatable, Sendable {
         result.append(.photo)
         if supportsDepth { result.append(.portrait) }
         if supportsSpatialPhoto { result.append(.spatialPhoto) }
-        if supportsPano { result.append(.pano) }
+        // PANDEL1001: legacy pano values remain decodable but are not selectable.
         return result
     }
 
@@ -748,7 +748,7 @@ public struct CaptureCapability: Codable, Equatable, Sendable {
         switch mode {
         case .photo, .video, .timeLapse: return hasFrontCamera || hasBackCamera
         case .portrait: return supportsDepth
-        case .pano: return supportsPano
+        case .pano: return false // PANDEL1001: removed product feature.
         case .spatialPhoto: return supportsSpatialPhoto
         case .cinematic: return supportsCinematic
         case .slowMotion: return supportsSlowMotion

@@ -47,6 +47,16 @@ import XCTest
 @testable import SingleCameraModeRuntime
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testCRASH1001AResetReplacesEverySessionOutput() async {
+        let service = CameraCaptureService()
+        let before = await service.sessionOutputIdentityReadback()
+        await service.reset()
+        let after = await service.sessionOutputIdentityReadback()
+        XCTAssertEqual(before.count, 6)
+        XCTAssertEqual(after.count, 6)
+        for (old, fresh) in zip(before, after) { XCTAssertNotEqual(old, fresh) }
+    }
+
     @MainActor
     func testSPDEL1001ARemovedSpatialModesCannotReappear() {
         let defaults = UserDefaults(suiteName: "SPDEL1001A")!
@@ -66,6 +76,66 @@ final class CameraFeatureModelsTests: XCTestCase {
         let previous = controller.settings.mode
         controller.setMode(.spatialVideo)
         XCTAssertEqual(controller.settings.mode, previous)
+    }
+
+    @MainActor
+    func testPANDEL1001PanoramaCannotReappearFromCapabilitiesOrPreferences() throws {
+        let defaults = UserDefaults(suiteName: "PANDEL1001")!
+        defer { defaults.removePersistentDomain(forName: "PANDEL1001") }
+        defaults.set("pano", forKey: "camera.mode")
+        XCTAssertEqual(CameraCaptureController.loadSettings(defaults: defaults).mode, .photo)
+        XCTAssertEqual(CameraCaptureController.migratingRemovedCameraMode(.pano), .photo)
+        XCTAssertFalse(CameraCaptureController.isEnabledProductMode(.pano))
+        var capability = CameraUIOnlyPreview.fixtureCapability
+        capability.supportsPano = true
+        XCTAssertFalse(capability.supports(.pano))
+        XCTAssertNil(CameraModePolicyRegistry.standard.descriptor(for: .pano))
+        let controller = CameraCaptureController(capability: capability)
+        XCTAssertFalse(controller.availableModes.contains(.pano))
+        let before = controller.settings.mode
+        controller.setMode(.pano)
+        XCTAssertEqual(controller.settings.mode, before)
+        var settings = controller.settings
+        settings.mode = .pano
+        controller.applySettings(settings)
+        XCTAssertEqual(controller.settings.mode, before)
+        let decoded = try JSONDecoder().decode(CameraMode.self, from: Data("\"pano\"".utf8))
+        XCTAssertEqual(CameraCaptureController.migratingRemovedCameraMode(decoded), .photo)
+    }
+
+    func testICDBG1001AStoredRegionalLUTDemandsFramesBeforeAssetsLoad() throws {
+        var preference = try JSONDecoder().decode(RegionalLUTPreference.self, from: Data(
+            "{\"usesRegions\":true,\"personIdentifier\":\"identity\",\"personIntensity\":1,\"backgroundIdentifier\":\"saved-look\",\"backgroundIntensity\":0.7,\"allIdentifier\":\"identity\",\"allIntensity\":1}".utf8))
+        XCTAssertTrue(preference.requiresPreviewFrames)
+        preference.backgroundIntensity = 0
+        XCTAssertFalse(preference.requiresPreviewFrames)
+        preference.personIdentifier = "saved-person-look"
+        XCTAssertTrue(preference.requiresPreviewFrames)
+        preference.usesRegions = false
+        XCTAssertFalse(preference.requiresPreviewFrames)
+        preference.allIdentifier = "saved-all-look"
+        XCTAssertTrue(preference.requiresPreviewFrames)
+        preference.allIntensity = 0
+        XCTAssertFalse(preference.requiresPreviewFrames)
+    }
+
+    @MainActor
+    func testICDBG1001AStaleFramesDuringGraphPreparationDoNotLatchNativeFallback() {
+        let controller = CameraCaptureController()
+        controller.reportLUTPreviewFailure()
+        XCTAssertFalse(controller.lutPreviewRendererFailed)
+    }
+
+    func testICDBG1001APhotoHorizonGraphChangesRequireStoppedSession() {
+        var photo = ShotGuideCaptureSettings.default
+        photo.mode = .photo
+        photo.horizonLockMode = .off
+        var locked = photo
+        locked.horizonLockMode = .lock360
+        XCTAssertFalse(CameraCaptureService.requiresStoppedHorizonTransition(previous: photo, next: photo))
+        XCTAssertTrue(CameraCaptureService.requiresStoppedHorizonTransition(previous: photo, next: locked))
+        XCTAssertTrue(CameraCaptureService.requiresStoppedHorizonTransition(previous: locked, next: photo))
+        XCTAssertTrue(CameraCaptureService.requiresStoppedHorizonTransition(previous: locked, next: locked))
     }
 
     func testCreatorSingleSensorUsesSingleGraphAndSelectedLens() throws {
@@ -1796,7 +1866,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(capability.availableModes.contains(.dualCapture))
 
         capability.supportsPano = true
-        XCTAssertTrue(capability.availableModes.contains(.pano))
+        XCTAssertFalse(capability.availableModes.contains(.pano))
     }
 
     func testGroupedModeSelectionAdapterPreservesProductDefaults() {
@@ -1830,8 +1900,8 @@ final class CameraFeatureModelsTests: XCTestCase {
             from: settings.contractSettings
         )
         settings.applyModeSelection(selection)
-        XCTAssertEqual(settings.position, .back)
-        XCTAssertEqual(settings.aspectRatio, .fourByThree)
+        XCTAssertEqual(settings.mode, .photo)
+        XCTAssertEqual(settings.position, .front)
 
         selection = CameraModePolicyRegistry.standard.settingsBySelecting(
             .cinematic,

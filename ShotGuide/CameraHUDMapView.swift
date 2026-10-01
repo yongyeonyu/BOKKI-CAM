@@ -46,6 +46,15 @@ enum RacingHUDMapStyle {
     }
 }
 
+// MAPHUD1001: both live map and export use the same gradual edge opacity.
+enum RacingHUDMapFade {
+    static let stops: [(location: CGFloat, alpha: CGFloat)] = [
+        (0, 0), (0.05, 0.043), (0.10, 0.156), (0.15, 0.316),
+        (0.20, 0.5), (0.25, 0.684), (0.30, 0.844), (0.35, 0.957),
+        (0.40, 1), (0.88, 1), (0.94, 0.5), (1, 0)
+    ]
+}
+
 struct RacingHUDMapSurface: View {
     let location: RideLocationSnapshot?
     let track: [RideCoordinate]
@@ -71,12 +80,9 @@ struct RacingHUDMapSurface: View {
             }
             .mask {
                 LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.16),
-                        .init(color: .black, location: 0.88),
-                        .init(color: .clear, location: 1)
-                    ],
+                    stops: RacingHUDMapFade.stops.map {
+                        .init(color: .black.opacity(Double($0.alpha)), location: $0.location)
+                    },
                     startPoint: .top,
                     endPoint: .bottom
                 )

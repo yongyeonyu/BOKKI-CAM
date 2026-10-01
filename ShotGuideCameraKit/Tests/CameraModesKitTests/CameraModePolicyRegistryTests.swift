@@ -8,7 +8,7 @@ final class CameraModePolicyRegistryTests: XCTestCase {
         // Time lapse and slow motion remain internal capture pipelines, but the
         // product exposes them through Video controls rather than as modes.
         // SPTDEL2801: Spatial Video is no longer a selectable mode.
-        let independentlySelectableModes = Set(CameraMode.allCases).subtracting([.timeLapse, .slowMotion, .spatialVideo])
+        let independentlySelectableModes = Set(CameraMode.allCases).subtracting([.timeLapse, .slowMotion, .spatialVideo, .pano])
 
         XCTAssertEqual(descriptors.map(\.mode).count, independentlySelectableModes.count)
         XCTAssertEqual(Set(descriptors.map(\.mode)), independentlySelectableModes)
@@ -16,10 +16,7 @@ final class CameraModePolicyRegistryTests: XCTestCase {
             CameraModePolicyRegistry.standard.descriptor(for: .multiPhoto)?.group,
             .multiCamera
         )
-        XCTAssertEqual(
-            CameraModePolicyRegistry.standard.descriptor(for: .pano)?.group,
-            .panorama
-        )
+        XCTAssertNil(CameraModePolicyRegistry.standard.descriptor(for: .pano))
     }
 
     func testRegistryRejectsDuplicateMode() {
@@ -62,7 +59,7 @@ final class CameraModePolicyRegistryTests: XCTestCase {
             CameraModePolicyRegistry.standard.supports(.pano, capability: capability)
         )
         let noCamera = CaptureCapability(supportsPano: true)
-        XCTAssertTrue(CameraModePolicyRegistry.standard.supports(.pano, capability: noCamera))
+        XCTAssertFalse(CameraModePolicyRegistry.standard.supports(.pano, capability: noCamera))
         XCTAssertEqual(CameraModePolicyRegistry.standard.availableModes(for: noCamera), [])
     }
 

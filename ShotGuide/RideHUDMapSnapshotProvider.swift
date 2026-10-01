@@ -61,7 +61,8 @@ struct RideHUDMapSnapshotProvider {
     private static let maximumCacheBytes = 64 * 1024 * 1024
     private static let memoryCacheCount = 12
     private static let maximumSnapshotAttempts = 3
-    private static let manifestVersion = 1
+    // MAPHUD1001: old cached maps have a different alpha mask.
+    private static let manifestVersion = 2
     private static let manifestFileName = "manifest.json"
 
     private struct CacheManifest: Codable {
@@ -803,7 +804,7 @@ struct RideHUDMapSnapshotProvider {
         return cgImage
     }
 
-    private static func makeMapMask(size: CGSize) -> CGImage? {
+    static func makeMapMask(size: CGSize) -> CGImage? {
         let width = max(1, Int(size.width.rounded(.up)))
         let height = max(1, Int(size.height.rounded(.up)))
         guard let context = CGContext(
@@ -815,14 +816,11 @@ struct RideHUDMapSnapshotProvider {
             space: CGColorSpaceCreateDeviceGray(),
             bitmapInfo: CGImageAlphaInfo.none.rawValue
         ), let gradient = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceGray(),
-            colors: [
-                CGColor(gray: 0, alpha: 1),
-                CGColor(gray: 1, alpha: 1),
-                CGColor(gray: 1, alpha: 1),
-                CGColor(gray: 0, alpha: 1)
-            ] as CFArray,
-            locations: [0, 0.16, 0.88, 1]
+            colorSpace: CGColorSpaceCreateDeviceGray(),
+            // MAPHUD1001: raw mask components avoid gray color-space conversion.
+            colorComponents: RacingHUDMapFade.stops.flatMap { [$0.alpha, 1] },
+            locations: RacingHUDMapFade.stops.map(\.location),
+            count: RacingHUDMapFade.stops.count
         ) else { return nil }
         context.drawLinearGradient(
             gradient,

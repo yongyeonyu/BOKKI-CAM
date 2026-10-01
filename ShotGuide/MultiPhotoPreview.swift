@@ -536,13 +536,36 @@ struct MultiPhotoPreview: View {
             }
             }
             .clipped()
+            .overlay {
+                // FLTCRN1001: settings follow the image corner, including filmstrip
+                // letterboxing, instead of occupying the controls below the tile.
+                GeometryReader { proxy in
+                    let content = multiPhotoContentRect(
+                        sourceAspectRatio: sourceAspectRatio,
+                        targetAspectRatio: targetAspectRatio,
+                        in: CGRect(origin: .zero, size: proxy.size)
+                    )
+                    Color.clear
+                        .frame(width: content.width, height: content.height)
+                        .position(x: content.midX, y: content.midY)
+                        .allowsHitTesting(false)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityIdentifier("shotguide.multi-photo.viewport.\(role.rawValue)")
+                        .accessibilityLabel("\(role.displayName) camera preview")
+                    if let sensorMenu = sensorMenus[role] {
+                        SensorPreviewFrameMenuOverlay(frame: content, menu: sensorMenu)
+                            .id("shotguide.multi-photo.sensor-menu.\(role.rawValue).\(layout.rawValue)")
+                            .allowsHitTesting(!customization.editing)
+                            .accessibilityHidden(customization.editing)
+                    }
+                }
+            }
             }
             tileControlRow(
                 for: role,
                 isSelected: isSelected,
                 selectionFill: selectionFill,
                 selectionStroke: selectionStroke,
-                sensorMenu: sensorMenus[role],
                 resolutionLabel: savedPhotoResolutionTitle(for: role),
                 compact: tileProxy.size.width < 164
             )
@@ -673,7 +696,6 @@ struct MultiPhotoPreview: View {
         isSelected: Bool,
         selectionFill: Color,
         selectionStroke: Color,
-        sensorMenu: AnyView?,
         resolutionLabel: String?,
         compact: Bool
     ) -> some View {
@@ -730,11 +752,6 @@ struct MultiPhotoPreview: View {
                 .accessibilityLabel("Select \(role.displayName) for capture")
                 .accessibilityValue(isSelected ? "Selected" : "Not selected")
 
-                if let sensorMenu {
-                    sensorMenu
-                        .id("shotguide.multi-photo.sensor-menu.\(role.rawValue).\(layout.rawValue)")
-                        .allowsHitTesting(!customization.editing)
-                }
             }
         }
         .padding(.horizontal, 4)

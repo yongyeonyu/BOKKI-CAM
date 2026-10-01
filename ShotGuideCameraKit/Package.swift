@@ -93,8 +93,7 @@ let package = Package(
                 "VideoModes",
                 "StillModes",
                 "MultiCameraModes",
-                "MultiPhotoModeKit",
-                "PanoramaModeKit"
+                "MultiPhotoModeKit"
             ]
         ),
         .target(

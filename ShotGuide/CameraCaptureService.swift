@@ -181,16 +181,16 @@ actor CameraCaptureService {
     nonisolated var retiredQuarantineCount: Int { sessionRuntime.processLifetimeQuarantineCount }
     nonisolated let cinematicSubjects: AsyncStream<[CinematicSubject]>
 
-    private let photoOutput = AVCapturePhotoOutput()
+    private var photoOutput = AVCapturePhotoOutput()
     /// PHZLOCK91E: roll (radians) captured at photo shutter time when Horizon
     /// Lock is on in a photo mode; the finalized still is rotated by −roll and
     /// cropped to hide the exposed corners. nil = no levelling.
     private var pendingHorizonPhotoRoll: Double?
-    private let movieOutput = AVCaptureMovieFileOutput()
-    private let videoDataOutput = AVCaptureVideoDataOutput()
-    private let depthDataOutput = AVCaptureDepthDataOutput()
-    private let audioDataOutput = AVCaptureAudioDataOutput()
-    private let metadataOutput = AVCaptureMetadataOutput()
+    private var movieOutput = AVCaptureMovieFileOutput()
+    private var videoDataOutput = AVCaptureVideoDataOutput()
+    private var depthDataOutput = AVCaptureDepthDataOutput()
+    private var audioDataOutput = AVCaptureAudioDataOutput()
+    private var metadataOutput = AVCaptureMetadataOutput()
     private let cinematicMetadataMonitor: CinematicMetadataMonitor
     private let focusStackMerger = FocusStackMerger()
     private let frameQueue = DispatchQueue(label: "com.taption.shotguide.camera.frames")
@@ -588,7 +588,7 @@ actor CameraCaptureService {
             $0.isFocusModeSupported(.locked) && $0.isExposureModeSupported(.locked)
         }
         result.supportsAutoMacro = devices.contains { !$0.constituentDevices.isEmpty }
-        result.supportsPano = result.hasBackCamera
+        // PANDEL1001: no runtime capability may restore the removed mode.
         if let activeDevice = currentVideoInput?.device {
             let activeDimensions = CMVideoFormatDescriptionGetDimensions(activeDevice.activeFormat.formatDescription)
             result.activeVideoDeviceID = activeDevice.uniqueID
@@ -692,12 +692,8 @@ actor CameraCaptureService {
         let settings = settings.enforcingAudioPolicy()
         try await checkpoint()
         lifecycle = .configuring
-        let photoLibraryStatus = await requestPhotoLibraryAuthorizationIfNeeded()
-        try await checkpoint()
-        if photoLibraryStatus == .authorized || photoLibraryStatus == .limited {
-            await retryPendingPhotoLibraryMedia()
-            try await checkpoint()
-        }
+        // BOOTSPD001: sensor startup must not wait for Photos permission or
+        // pending-media writes. Saving requests authorization when needed.
         CameraDiagnostics.shared.record("single_session_start_begin", fields: [
             "mode": settings.mode.rawValue,
             "session_running": String(session.isRunning)
@@ -878,6 +874,7 @@ actor CameraCaptureService {
         depthDataOutput.setDelegate(nil, callbackQueue: nil)
         audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
         let replacement = sessionRuntime.recreateSessionPreservingFamily()
+        renewSessionOutputs()
         CameraDiagnostics.shared.record("single_session_recreated_after_reset", fields: [
             "family": replacement is AVCaptureMultiCamSession ? "multi" : "single",
             "retired_quarantine_count": String(sessionRuntime.processLifetimeQuarantineCount)
@@ -4212,6 +4209,25 @@ actor CameraCaptureService {
         refreshMicrophoneDirection()
     }
 
+    // CRASH1001A: outputs carry Fig session identity. Never attach an output
+    // from a retired graph to a fresh session while its detach notification drains.
+    private func renewSessionOutputs() {
+        metadataOutput.setMetadataObjectsDelegate(nil, queue: nil)
+        photoOutput = AVCapturePhotoOutput()
+        movieOutput = AVCaptureMovieFileOutput()
+        videoDataOutput = AVCaptureVideoDataOutput()
+        depthDataOutput = AVCaptureDepthDataOutput()
+        audioDataOutput = AVCaptureAudioDataOutput()
+        metadataOutput = AVCaptureMetadataOutput()
+        metadataOutput.setMetadataObjectsDelegate(cinematicMetadataMonitor, queue: frameQueue)
+        CameraDiagnostics.shared.record("single_session_outputs_renewed")
+    }
+
+    func sessionOutputIdentityReadback() -> [ObjectIdentifier] {
+        [photoOutput, movieOutput, videoDataOutput, depthDataOutput, audioDataOutput, metadataOutput]
+            .map { ObjectIdentifier($0) }
+    }
+
     private func replaceSessionIfNeeded(multiCam: Bool) {
         guard (session is AVCaptureMultiCamSession) != multiCam else { return }
         let oldSession = session
@@ -4225,6 +4241,7 @@ actor CameraCaptureService {
         // The runtime tears down the old graph before atomically swapping the
         // session. Preview layers may still hold the stripped old session.
         sessionRuntime.replaceSessionIfNeeded(multiCam: multiCam)
+        renewSessionOutputs()
         currentAudioInput = nil
         currentVideoInput = nil
         activeGraph = nil
@@ -6417,8 +6434,14 @@ actor CameraCaptureService {
     nonisolated static func requiresStoppedHorizonTransition(
         previous: ShotGuideCaptureSettings?, next: ShotGuideCaptureSettings
     ) -> Bool {
-        ((previous?.mode == .video || previous?.mode == .cinematic) && previous?.horizonLockMode.isEnabled == true)
-            || ((next.singleCameraMode == .video || next.mode == .cinematic) && next.horizonLockMode.isEnabled)
+        // ICDBG1001A: Photo uses the same live rotated-frame pipeline. The
+        // observed Photo Horizon transition reset media services on iOS 27.2.
+        func usesHorizonPipeline(_ settings: ShotGuideCaptureSettings) -> Bool {
+            settings.horizonLockMode.isEnabled
+                && (settings.singleCameraMode == .video || settings.mode == .cinematic
+                    || settings.mode.isPhotoMode)
+        }
+        return previous.map(usesHorizonPipeline) == true || usesHorizonPipeline(next)
     }
 
     private var sensorRole: MultiCameraRole {
@@ -7365,10 +7388,14 @@ actor CameraCaptureService {
         }
     }
 
-    private func handlePhotoLibraryActivation() async {
-        let status = await requestPhotoLibraryAuthorizationIfNeeded()
+    func resumeAuthorizedPhotoLibraryRecovery() async {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         guard status == .authorized || status == .limited else { return }
         await retryPendingPhotoLibraryMedia()
+    }
+
+    private func handlePhotoLibraryActivation() async {
+        await resumeAuthorizedPhotoLibraryRecovery()
     }
 
     private func retryPendingPhotoLibraryMedia() async {

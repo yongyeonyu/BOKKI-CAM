@@ -1,6 +1,28 @@
 # ShotGuide / YYY CAM 개발 현황 — 2026-10-01
 
-## 현재 상태 — TFBUP1001A (2026-10-01)
+## TestFlight 배포 상태 — TFBUP1001D (2026-10-01)
+- TestFlight **1.0.1(8)**: Release archive/export/upload 성공, ASC VALID / IN_BETA_TESTING. ShotGuide Internal 그룹에 추가했으며 API·웹 그룹 빌드 목록·테스터 접근 화면 확인 완료. 팝업/시작 시간/반복 모드 전환 테스트 내용 저장 완료. 근거: `test.md` TFBUP1001D, `/private/tmp/SG2801-devlogs/TFBUP1001D/`.
+- 포함 변경: 검은 반투명 공통 팝업(POPDES1001), 상단 메뉴 바 아래 배치(TOPPOS1001), 보관함 복구/조회 대기를 프리뷰 ready 이후로 이동(BOOTSPD001), 세션마다 capture output 새 생성 및 이전 output 유지(CRASH1001A).
+- 배포 소스: main `81ea036` 위 당시 미커밋 변경. 앱/확장 빌드 번호 8, source.patch/source-manifest.json으로 배포 입력 보존. TFBUP1001D 당시 커밋·push는 수행하지 않았으며, 후속 Git 정리는 MAINPS1001 기록을 따른다.
+- iPhone 전용 UIDeviceFamily=[1], Watch 미포함, 앱/Capture/Controls 1.0.1(8) 및 배포 서명 확인. App Review 제출 상태는 이번 작업에서 변경하지 않았다.
+- 검증 한계: UI simulator 2/2 및 11 Pro Debug 설치·시작 측정 근거는 해당 ID 기록 참조. 테스터의 기존 설치 표시는 1.0.1(7); 두 폰의 TestFlight(8) 다운로드·팝업 손조작·iOS27.2 크래시 반복 재검증은 미확인.
+- 배포 이후 로컬 수정 MAPHUD1001: 지도 HUD 기본 폭100%, 상단40% 완만한 alpha fade, 지도를 수치 HUD 뒤로 배치. unit10/10·UI2/2·기기 Debug 빌드/11 설치·실행 확인. 실제 카메라/저장 영상은 별도 대기이며 현재 TestFlight8에 이 수정은 없다. 근거 `test.md` MAPHUD1001.
+
+## PANDEL1001 / ICDBG1001A — 파노라마 제거·iCloud 로그 수정 (2026-10-01)
+- 파노라마 모드/기능 제거: 목록·기기 지원 판정·직접 설정 차단, 이전 pano 시작값은 Photo로 복원. 앱 엔진·타이머·guide·셔터 상태 및 PanoramaModeKit 앱 의존성 제거. 기존 사진과 legacy 설정 decoding은 보존한다. 기기 바이너리의 PanoramaCaptureEngine/Guide/OpenCVBridge 심볼0개 확인.
+- 최신 iCloud21:31/21:32 로그에서 Photo 시작 시 LUT 로드 이후 프레임 요구가 바뀌어5초 기다리고 fallback하는 결함 확인. 저장 LUT 선택값으로 프레임 수요를 먼저 결정하고 준비 판정 전에 sink를 동기화했다. Photo Horizon 전환도 정지 후 구성하며 준비 중 프레임 정지를 영구 native fallback으로 남기지 않는다.
+- 계약42/42·iOS 회귀9/9·아이폰18 실기기 UI3/3 PASS. 제공 모드7개 cinematic/video/dualCapture/multiPhoto/creator/photo/portrait 순회, Photo Horizon3회 ON/OFF, legacy pano→Photo3회 재실행 확인. 일반 실행 성공. 최종 진단6세션에서 first-frame timeout/runtime error/Photo fallback0건, Horizon 정지 후 구성6회 확인. 이전 pano→Photo3회 시작 요청→ready355~365ms(중앙값359ms), 일반 실행325ms. OS 전체 launch/Release 전후 비교와 구분한다.
+- 미디어 서비스 -11819는 업로드 로그에서 복구 성공했으며 새 SIGABRT 스택은 없다. 장기 크래시 소멸·저장 사진/영상 검증과 단기 UI 회귀를 구분한다. 현재 TestFlight1.0.1(8)에 이 수정은 없다. PANDEL1001/ICDBG1001A 완료 시점에는 commit/push/배포 미실행이었으며, 후속 Git 정리는 MAINPS1001 기록을 따른다.
+- 명령/근거: test.md PANDEL1001/ICDBG1001A, /private/tmp/SG2801-devlogs/ICDBG1001A/ 및 PANDEL1001/.
+
+## FLTCRN1001 — 미리보기 모서리 설정 버튼 / iPhone18 실기기 검증 (2026-10-01)
+- 로컬 수정: 영상 경계 안쪽4pt/44pt 설정 버튼. 단일 모드·멀티캠·Dual Aspect·멀티사진 공통 적용, 위아래 분할의 하단 영상은 오른쪽 위 모서리. 멀티사진은 영상 내부로 이동하고 HUD 활성화 중 터치 우선순위를 보완. Creator canvas 위치/safe-area 원점을 실제 native pane와 맞췄다.
+- iPhone18 Pro Max(iOS27.2beta) Wi-Fi 연결 및 실제 XCUITest 본문 실행. 8개 제공 모드 cinematic/video/dualCapture/multiPhoto/creator/photo/portrait/pano의 총12회 순회에서 graph idle·메뉴 열기/닫기·foreground PASS. 멀티사진4레이아웃×3영상 버튼 위치/터치/설정 PASS, Dual Aspect 두 live preview/해상도 메뉴 PASS. Creator 최종 앞/뒤 native pane 기준4pt 위치·메뉴 PASS. 최신 Debug 설치 및 일반 실행 성공.
+- 회귀: simulator 전체11개 유지 pipeline 모드의 촬영 컨트롤/렌즈 rail·단일 미리보기 버튼, Dual Aspect 경계, 멀티사진4레이아웃, Photo90° 회전 PASS. 멀티캠5레이아웃/각2개 센서 버튼·센서 선택도 Health sheet/안내 alert를 끝낸 조건에서 PASS. 관련 simulator5항목 각각PASS이며 Creator native pane은 실기기 전용으로 구분. 세부 결과/실패 이력은 test.md FLTCRN1001을 따른다.
+- 진단 참고: 18 Debug UI 순회 request→ready12표본 중앙값713.65ms, 범위387.63–3070.25ms. 기존 성능 개선이나 저장 기능/장기 크래시 재현 통과와 구분한다. 실제 촬영 저장본은 이번 UI 검증에서 생성하지 않았다.
+- 근거/실행 명령: test.md FLTCRN1001, /private/tmp/SG2801-devlogs/FLTCRN1001/. 현재18은 로컬 Debug 개발본이며 TestFlight1.0.1(8)에 FLTCRN1001/MAPHUD1001은 미포함. FLTCRN1001 완료 시점에는 commit/push/배포 미실행이었으며, 후속 Git 정리는 MAINPS1001 기록을 따른다.
+
+## 이전 배포 상태 — TFBUP1001A (2026-10-01 당시)
 - 배포 소스 커밋 `49e0dba`: FIXRV3001A 리뷰 수정 4건, 회귀 테스트, 빌드 번호 1.0.1(5) 반영. 정상 push 완료. 기존 Kiro 모델 설정 변경도 보존하여 커밋했다.
 - App Review: 1.0.1(4), WAITING_FOR_REVIEW(API 확인). 이전 1.0.1(2)는 거절되었으며 HealthKit 심사 대응은 HKRETRY3001 기록을 따른다.
 - 1.0.1(5): Release 업로드·ASC VALID·ShotGuide Internal 그룹 빌드 목록 및 테스터 화면 노출 확인 완료. 두 iPhone에는 Release 개발본(5) 설치, 11 실행 확인, 18 실행은 잠금 해제 대기. TestFlight 앱 다운로드와 실사용 기능 통과는 별도 확인한다. 근거: `test.md` TFBUP1001A.

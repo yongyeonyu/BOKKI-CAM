@@ -6985,6 +6985,9 @@ final class MultiCamPreviewView: UIView {
         backLayerView.isAccessibilityElement = true
         frontLayerView.accessibilityLabel = "Front camera preview"
         backLayerView.accessibilityLabel = "Back camera preview"
+        // FLTCRN1001: expose actual native pane bounds for corner validation.
+        frontLayerView.accessibilityIdentifier = "shotguide.multicam.preview.front"
+        backLayerView.accessibilityIdentifier = "shotguide.multicam.preview.back"
         frontLayerView.accessibilityValue = activePane == .front ? "Main" : "Secondary"
         backLayerView.accessibilityValue = activePane == .back ? "Main" : "Secondary"
         if let customization, customization.enabled.contains("multi") {

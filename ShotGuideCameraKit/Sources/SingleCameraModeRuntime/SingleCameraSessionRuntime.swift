@@ -58,6 +58,12 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
         _ oldSession: AVCaptureSession,
         multiCam: Bool
     ) -> AVCaptureSession {
+        // CRASH1001A: retain outputs alongside quarantined sessions. Pending
+        // Fig configuration notifications must not observe deallocated outputs.
+        if #available(iOS 26.7, *) {
+            let outputs = oldSession.outputs
+            Self.retiredOutputs.withLock { $0.append(contentsOf: outputs) }
+        }
         Self.teardown(oldSession)
         let replacement = Self.makeSession(multiCam: multiCam)
         let evicted: [AVCaptureSession] = state.withLock { state in
@@ -84,6 +90,8 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
         }
         return replacement
     }
+
+    private static let retiredOutputs = OSAllocatedUnfairLock(initialState: [AVCaptureOutput]())
 
     private static let processLifetimeQuarantine = OSAllocatedUnfairLock(initialState: [AVCaptureSession]())
 

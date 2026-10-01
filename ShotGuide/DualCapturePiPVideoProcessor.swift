@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import Foundation
 
 actor DualCapturePiPVideoProcessor {

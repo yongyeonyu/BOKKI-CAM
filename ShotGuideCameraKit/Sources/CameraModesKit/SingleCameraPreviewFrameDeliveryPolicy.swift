@@ -10,14 +10,10 @@ public enum SingleCameraPreviewFrameDeliveryPolicy {
         analysisOverlaysEnabled: Bool,
         portraitLightingEnabled: Bool
     ) -> Bool {
-        guard !mode.usesMultiCamSession, mode != .multiPhoto else { return false }
+        guard !mode.usesMultiCamSession, mode != .multiPhoto, mode != .pano else { return false }
 
         if mode == .dualAspect {
             return !dualAspectUsesIndependentLenses
-        }
-
-        if mode == .pano {
-            return true
         }
 
         if horizonLockEnabled && (mode == .video || mode == .cinematic || mode.isPhotoMode) {

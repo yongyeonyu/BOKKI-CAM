@@ -1,8 +1,49 @@
 import Foundation
+import UIKit
 import XCTest
 @testable import ShotGuide
 
 final class RideHUDLayoutTests: XCTestCase {
+    func testMAPHUD1001MapCannotCoverDistanceTextInSavedHUD() throws {
+        let size = CGSize(width: 390, height: 844)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let map = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8), format: format).image {
+            UIColor.black.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        let layout = RideHUDLayoutSnapshot.dashboardDefault.exportLayout(style: .dashboard, opacity: 1)
+        let state = RideTelemetryState(
+            timestamp: Date(), latitude: 0, longitude: 0, speedMetersPerSecond: 3,
+            altitudeMeters: 21, horizontalAccuracy: 1, courseDegrees: 0,
+            distanceMeters: 1620, gradePercent: 3, elapsedSeconds: 10, heartRateBPM: nil
+        )
+        let rendered = UIGraphicsImageRenderer(size: size, format: format).image {
+            RideHUDDashboardRenderer.draw(
+                in: $0.cgContext, canvasSize: size, state: state,
+                measurementSystem: .metric, layout: layout, mapImage: map.cgImage
+            )
+        }
+        let image = try XCTUnwrap(rendered.cgImage)
+        XCTAssertEqual(image.bitsPerPixel, 32)
+        let data = try XCTUnwrap(image.dataProvider?.data)
+        let pixels = try XCTUnwrap(CFDataGetBytePtr(data))
+        let frame = RideHUDDashboardLayoutMetrics.frame(for: .distance, layout: layout, in: size)
+            .intersection(CGRect(origin: .zero, size: size))
+        var visibleTextPixels = 0
+        for y in Int(frame.minY)..<Int(frame.maxY) {
+            for x in Int(frame.minX)..<Int(frame.maxX) {
+                let offset = y * image.bytesPerRow + x * 4
+                if pixels[offset] > 200, pixels[offset + 1] > 200, pixels[offset + 2] > 200 {
+                    visibleTextPixels += 1
+                }
+            }
+        }
+        print("MAPHUD1001 visible distance text pixels: \(visibleTextPixels)")
+        XCTAssertGreaterThan(visibleTextPixels, 30, "Opaque map covered the distance label/value")
+    }
+
     func testNormalizedWidgetPositionsAndScaleAreClamped() {
         let layout = RideHUDWidgetLayout(normalizedX: -1, normalizedY: 2, scale: 9)
 
@@ -75,6 +116,11 @@ final class RideHUDLayoutTests: XCTestCase {
         let exported = RideHUDLayoutSnapshot.dashboardDefault.exportLayout(style: .dashboard, opacity: 1)
         let smallFrame = RideHUDDashboardLayoutMetrics.frame(for: .map, layout: exported, in: small)
         let largeFrame = RideHUDDashboardLayoutMetrics.frame(for: .map, layout: exported, in: large)
+        // MAPHUD1001: default map fills both portrait and landscape canvases.
+        XCTAssertEqual(smallFrame.minX, 0, accuracy: 0.0001)
+        XCTAssertEqual(smallFrame.maxX, small.width, accuracy: 0.0001)
+        XCTAssertEqual(largeFrame.minX, 0, accuracy: 0.0001)
+        XCTAssertEqual(largeFrame.maxX, large.width, accuracy: 0.0001)
         XCTAssertEqual(smallFrame.midX / small.width, largeFrame.midX / large.width, accuracy: 0.0001)
         XCTAssertEqual(smallFrame.midY / small.height, largeFrame.midY / large.height, accuracy: 0.0001)
         XCTAssertEqual(smallFrame.width / small.width, largeFrame.width / large.width, accuracy: 0.0001)

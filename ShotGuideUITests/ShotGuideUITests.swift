@@ -247,6 +247,10 @@ final class ShotGuideUITests: XCTestCase {
         dismissDeviceStatusAlertIfNeeded()
         let panel = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.topPopover").firstMatch
+        let topActions = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.topActions").firstMatch
+        XCTAssertTrue(topActions.waitForExistence(timeout: 5))
+        let topActionsBottom = topActions.frame.maxY
         var choicePopupWidth: CGFloat?
         for (control, option, expectedValue) in [
             ("whiteBalance", "locked", "Locked"),
@@ -257,6 +261,12 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertTrue(button.waitForExistence(timeout: 5))
             button.tap()
             XCTAssertTrue(panel.waitForExistence(timeout: 5))
+            // TOPPOS1001: hidden arrows must not center content over the bar.
+            XCTAssertGreaterThanOrEqual(panel.frame.minY, topActionsBottom,
+                                        "Popup overlaps the top menu bar: \(control)")
+            XCTAssertLessThanOrEqual(panel.frame.minY, topActionsBottom + 20,
+                                     "Popup is detached from the top menu bar: \(control)")
+            print("TOPPOS1001 \(control): bar_bottom=\(topActionsBottom), popup_top=\(panel.frame.minY)")
             XCTAssertLessThan(panel.frame.height, 270, "Short popup expanded into empty space: \(control)")
             // AX measures content bounds, excluding the native popover padding.
             if let choicePopupWidth {
@@ -279,11 +289,18 @@ final class ShotGuideUITests: XCTestCase {
         let exposure = app.buttons["shotguide.camera.exposureStatus"]
         exposure.tap()
         XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(panel.frame.minY, topActionsBottom,
+                                    "Exposure popup overlaps the top menu bar")
+        XCTAssertLessThanOrEqual(panel.frame.minY, topActionsBottom + 20)
+        print("TOPPOS1001 exposure: bar_bottom=\(topActionsBottom), popup_top=\(panel.frame.minY)")
         keepScreenshot("POPGRY1001-exposure")
         exposure.tap()
         let aperture = app.buttons["shotguide.camera.aperture"]
         aperture.tap()
         XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(panel.frame.minY, topActionsBottom,
+                                    "Aperture popup overlaps the top menu bar")
+        XCTAssertLessThanOrEqual(panel.frame.minY, topActionsBottom + 20)
         XCTAssertLessThanOrEqual(panel.frame.height, 200)
         keepScreenshot("POPUNI1001-aperture")
     }
@@ -297,10 +314,18 @@ final class ShotGuideUITests: XCTestCase {
         dismissDeviceStatusAlertIfNeeded()
         let grid = app.buttons["shotguide.camera.grid"]
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        let topActions = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.topActions").firstMatch
+        XCTAssertTrue(topActions.waitForExistence(timeout: 5))
+        let topActionsBottom = topActions.frame.maxY
         grid.tap()
         let panel = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.topPopover").firstMatch
         XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(panel.frame.minY, topActionsBottom,
+                                    "Grid popup overlaps the top menu bar")
+        XCTAssertLessThanOrEqual(panel.frame.minY, topActionsBottom + 20)
+        print("TOPPOS1001 grid: bar_bottom=\(topActionsBottom), popup_top=\(panel.frame.minY)")
         XCTAssertLessThanOrEqual(panel.frame.height, 420)
         let lastOption = app.buttons["shotguide.camera.grid.nByN"]
         for _ in 0..<4 {
@@ -688,18 +713,49 @@ final class ShotGuideUITests: XCTestCase {
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "dualCapture",
             "-ShotGuideUITestVideoFormatMenus", "-ShotGuideUITestSensorSelection",
             "-camera.video.dual.front.lensID", "demo-front",
-            "-camera.video.dual.back.lensID", "demo-back"]
+            "-camera.video.dual.back.lensID", "demo-back",
+            "-ShotGuideUITestNoPreferencePersistence", "-camera.rideHUD.enabled", "NO",
+            "-camera.preview.custom.enabled", "()"]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
+        // FLTCRN1001: inherited simulator HUD preferences can present the
+        // separate Health authorization sheet, which is not an alert. Decline
+        // only this simulator prompt before testing the camera layout controls.
+        for label in ["허용 안 함", "Don't Allow"] {
+            let decline = app.buttons.matching(identifier: label).firstMatch
+            if decline.exists {
+                decline.tap()
+                break
+            }
+        }
+        // The simulator may report the declined Health request in a separate
+        // app alert; finish that modal before synthesizing a layout-menu tap.
+        let healthAlert = app.alerts["건강 접근"]
+        if healthAlert.waitForExistence(timeout: 3) {
+            let acknowledge = healthAlert.buttons.matching(identifier: "확인").firstMatch
+            if acknowledge.exists { acknowledge.tap() }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == false"), object: healthAlert
+            )], timeout: 5), .completed)
+        }
         for layoutID in ["equalSplit", "speaker", "portraitOnTop", "landscapeOnTop", "pictureInPicture"] {
             let menu = app.buttons["shotguide.camera.dual.layout"]
             XCTAssertTrue(menu.waitForExistence(timeout: 15))
-            menu.tap()
+            menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             let choice = app.buttons["shotguide.camera.dual.layout.option.\(layoutID)"]
             XCTAssertTrue(choice.waitForExistence(timeout: 5))
             XCTAssertGreaterThanOrEqual(choice.frame.minY, menu.frame.maxY)
-            choice.tap()
+            choice.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             XCTAssertTrue(menu.waitForExistence(timeout: 15))
+            let sensorMenus = app.buttons.matching(NSPredicate(
+                format: "identifier MATCHES %@", "shotguide.sensorMenu.(front|back|dualAspect.vertical|dualAspect.horizontal)"
+            ))
+            XCTAssertTrue(sensorMenus.firstMatch.waitForExistence(timeout: 10), layoutID)
+            XCTAssertEqual(sensorMenus.count, 2, layoutID)
+            for sensor in sensorMenus.allElementsBoundByIndex {
+                XCTAssertTrue(sensor.isHittable, "FLTCRN1001 \(layoutID) \(sensor.identifier)")
+            }
+            keepScreenshot("FLTCRN1001-multicam-\(layoutID)")
         }
         let front = app.buttons["shotguide.sensorMenu.front"]
         XCTAssertTrue(front.waitForExistence(timeout: 15))
@@ -997,26 +1053,6 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("ALLTMP9061-creator-settings")
     }
 
-    func testPanoramaGuideRemainsInsidePortraitUIInBothLandscapeDirections() throws {
-        try XCTSkipUnless(isSimulator, "Simulator panorama guide regression")
-        for (orientation, prefix) in [("landscapeLeft", "landscapeLeft|90|"),
-                                      ("landscapeRight", "landscapeRight|-90|")] {
-            app.launchArguments = [
-                "-ShotGuideCameraDemo", "-ShotGuideInitialMode", "pano",
-                "-ShotGuideUITestOrientation", "-ShotGuideUITestPhysicalOrientation", orientation
-            ]
-            launchAndAssertSurface()
-            dismissDeviceStatusAlertIfNeeded()
-            let guide = app.descendants(matching: .any)["shotguide.panorama.guide"]
-            let readback = app.staticTexts["shotguide.camera.orientationReadback"]
-            XCTAssertTrue(guide.waitForExistence(timeout: 10))
-            XCTAssertNotNil(waitForAccessibilityValuePrefix(prefix, in: readback, timeout: 10), "actual=\(String(describing: readback.value))")
-            XCTAssertTrue(app.windows.firstMatch.frame.contains(guide.frame), "\(guide.frame)")
-            keepScreenshot("ALLTMP9061-panorama-\(orientation)")
-            app.terminate()
-        }
-    }
-
     func testVIEWMAX971SinglePreviewPreservesOutputAspectRatio() throws {
         try XCTSkipUnless(isSimulator, "Preview geometry uses the simulator demo.")
         for (mode, ratio) in [("photo", 3.0 / 4.0), ("video", 9.0 / 16.0)] {
@@ -1102,6 +1138,7 @@ final class ShotGuideUITests: XCTestCase {
         )], timeout: 5), .completed)
         XCTAssertTrue(viewport.exists)
         XCTAssertEqual(viewport.frame.width / viewport.frame.height, 4.0 / 3.0, accuracy: 0.01)
+        assertPreviewCorner(sensor, previewFrame: activeSinglePreviewFrame(), context: "FLTCRN1001 rotated photo")
         sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         app.buttons["shotguide.sensorMenu.backWide.rotation"].tap()
         app.buttons["shotguide.sensorMenu.backWide.rotation.auto"].tap()
@@ -1215,7 +1252,7 @@ final class ShotGuideUITests: XCTestCase {
 
     func testMPHMENU909SettingsRemainUsableAcrossMultiPhotoLayouts() throws {
         XCUIDevice.shared.orientation = .portrait
-        app.launchArguments = ["-ShotGuideInitialMode", "multiPhoto", "-ShotGuideUITestSensorSelection", "-ShotGuideUITestMultiPhotoReliability"]
+        app.launchArguments = ["-ShotGuideInitialMode", "multiPhoto", "-ShotGuideUITestSensorSelection", "-ShotGuideUITestMultiPhotoReliability", "-camera.preview.custom.enabled", "()", "-ShotGuideUITestNoPreferencePersistence"]
         if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
@@ -1225,7 +1262,11 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertFalse(app.buttons["shotguide.camera.multiPhotoLayout.option.grid2x2"].exists)
             let option = app.buttons["shotguide.camera.multiPhotoLayout.option.\(layout)"]
             XCTAssertTrue(option.waitForExistence(timeout: 5))
-            option.tap()
+            XCTAssertTrue(option.isEnabled, layout)
+            option.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == false"), object: option
+            )], timeout: 5), .completed, "Layout menu must dismiss after selecting \(layout)")
             XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "shotguide.camera.lensStrip").firstMatch.exists)
             let settings = app.buttons["shotguide.camera.settings"]
             settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -1237,6 +1278,16 @@ final class ShotGuideUITests: XCTestCase {
                 app.windows.firstMatch.frame.contains($0.frame) && $0.isEnabled
             })
             let menuID = menu.identifier
+            // FLTCRN1001: test the image rectangle rather than the whole tile,
+            // which also contains letterboxing and its selection controls.
+            keepScreenshot("FLTCRN1001-multi-photo-\(layout)")
+            for sensorMenu in menus.allElementsBoundByIndex where app.windows.firstMatch.frame.contains(sensorMenu.frame) {
+                let role = sensorMenu.identifier.replacingOccurrences(of: "shotguide.sensorMenu.", with: "")
+                let viewport = app.descendants(matching: .any)
+                    .matching(identifier: "shotguide.multi-photo.viewport.\(role)").firstMatch
+                XCTAssertTrue(viewport.waitForExistence(timeout: 5), layout)
+                assertPreviewCorner(sensorMenu, previewFrame: viewport.frame, context: "\(layout) \(role)")
+            }
             menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             let rotation = app.buttons["\(menuID).rotation"]
             XCTAssertTrue(rotation.waitForExistence(timeout: 5), "Sensor settings must open after \(layout)")
@@ -1513,7 +1564,9 @@ final class ShotGuideUITests: XCTestCase {
             "dualAspect",
             "-ShotGuideUITestVideoFormatMenus",
             "-ShotGuideUITestSensorSelection",
-            "-ShotGuideUITestSkipPhotoSave"
+            "-ShotGuideUITestSkipPhotoSave",
+            "-camera.preview.custom.enabled", "()",
+            "-camera.rideHUD.enabled", "NO"
         ]
         if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
         launchAndAssertSurface()
@@ -1555,7 +1608,9 @@ final class ShotGuideUITests: XCTestCase {
             "dualAspect",
             "-ShotGuideUITestVideoFormatMenus",
             "-ShotGuideUITestSensorSelection",
-            "-ShotGuideUITestSkipPhotoSave"
+            "-ShotGuideUITestSkipPhotoSave",
+            "-camera.preview.custom.enabled", "()",
+            "-camera.rideHUD.enabled", "NO"
         ]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
@@ -1572,10 +1627,14 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(horizontalMenu.waitForExistence(timeout: 15))
 
         func assertMenu(_ menu: XCUIElement, inside preview: XCUIElement) {
-            XCTAssertTrue(menu.isHittable)
-            XCTAssertGreaterThanOrEqual(menu.frame.width, 43)
-            XCTAssertGreaterThanOrEqual(menu.frame.height, 43)
-            XCTAssertTrue(preview.frame.insetBy(dx: -1, dy: -1).contains(menu.frame))
+            // Native pane bounds include letterboxing; the visible content is
+            // fitted with a 2pt border and aligned toward the other pane.
+            let vertical = preview.identifier.hasSuffix("vertical")
+            var content = AVMakeRect(aspectRatio: vertical ? CGSize(width: 9, height: 16) : CGSize(width: 16, height: 9),
+                                     insideRect: preview.frame.insetBy(dx: 2, dy: 2))
+            content.origin.y = vertical ? preview.frame.maxY - 2 - content.height : preview.frame.minY + 2
+            assertPreviewCorner(menu, previewFrame: content.integral, atTop: !vertical,
+                                context: "Dual Aspect \(preview.identifier)")
         }
 
         assertMenu(verticalMenu, inside: verticalPreview)
@@ -1586,8 +1645,8 @@ final class ShotGuideUITests: XCTestCase {
         let bottomPreview = verticalPreview.frame.midY < horizontalPreview.frame.midY ? horizontalPreview : verticalPreview
         let topMenu = verticalPreview.frame.midY < horizontalPreview.frame.midY ? verticalMenu : horizontalMenu
         let bottomMenu = verticalPreview.frame.midY < horizontalPreview.frame.midY ? horizontalMenu : verticalMenu
-        XCTAssertEqual(topMenu.frame.maxY, topPreview.frame.maxY - 4, accuracy: 2)
-        XCTAssertEqual(bottomMenu.frame.minY, bottomPreview.frame.minY + 4, accuracy: 2)
+        XCTAssertLessThanOrEqual(topMenu.frame.maxY, topPreview.frame.maxY - 4)
+        XCTAssertEqual(bottomMenu.frame.minY, bottomPreview.frame.minY + 6, accuracy: 2)
         keepScreenshot("DASPCT9071-dual-aspect-content-menus")
     }
 
@@ -1973,6 +2032,7 @@ final class ShotGuideUITests: XCTestCase {
         app.launchArguments = [
             "-ShotGuideCameraDemo",
             "-ShotGuideUITestRideHUDPreview",
+            "-ShotGuideUITestResetRideHUDLayout",
             "-camera.multicam.layout", "portraitOnTop"
         ]
         launchAndAssertSurface()
@@ -1992,7 +2052,13 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.audio.waveform")
             .firstMatch.exists)
 
-        keepScreenshot("CAM906B001-HUD-before-editing")
+        let defaultMap = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.widget.map").firstMatch
+        XCTAssertTrue(defaultMap.waitForExistence(timeout: 5))
+        XCTAssertEqual(defaultMap.frame.width, hud.frame.width, accuracy: 1,
+                       "MAPHUD1001: default map must fill the HUD width")
+        XCTAssertEqual(defaultMap.frame.minX, hud.frame.minX, accuracy: 1)
+        keepScreenshot("MAPHUD1001-full-width-fade")
         let hudMenu = app.buttons["shotguide.ride.hud.menu"]
         XCTAssertTrue(hudMenu.waitForExistence(timeout: 5))
         hudMenu.tap()
@@ -2574,6 +2640,9 @@ final class ShotGuideUITests: XCTestCase {
                 in: readback,
                 timeout: 10
             ))
+            let sensor = app.buttons["shotguide.sensorMenu.backWide"]
+            XCTAssertTrue(sensor.waitForExistence(timeout: 10))
+            assertPreviewCorner(sensor, previewFrame: activeSinglePreviewFrame(), context: "physical \(physical)")
             let controlsFrame = controls.frame
             let frames = [capture, modePicker, topActions, expandedPanel].map {
                 frameRelativeToControls($0, controlsFrame: controlsFrame)
@@ -4300,19 +4369,32 @@ final class ShotGuideUITests: XCTestCase {
         var referenceLensStrip: CGRect?
         for mode in simulatorDemoModeIDs + ["multiPhoto"] {
             app.terminate()
-            app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", mode]
+            app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", mode,
+                                   "-ShotGuideUITestVideoFormatMenus", "-ShotGuideUITestSensorSelection",
+                                   "-camera.preview.custom.enabled", "()", "-camera.rideHUD.enabled", "NO"]
             if mode == "multiPhoto" {
                 app.launchArguments += ["-ShotGuideUITestSensorSelection", "-ShotGuideUITestMultiPhotoReliability"]
             }
             launchAndAssertSurface()
             dismissDeviceStatusAlertIfNeeded()
+            // FLTCRN1001: wait for the requested graph before checking controls;
+            // the initial surface can still show the previous graph's rail.
+            let readyPreviewID: String? = switch mode {
+            case "dualAspect": "shotguide.dualAspect.previewRegion"
+            case "multiPhoto": "shotguide.multi-photo.preview"
+            default: nil
+            }
+            if let readyPreviewID {
+                XCTAssertTrue(app.descendants(matching: .any).matching(identifier: readyPreviewID)
+                    .firstMatch.waitForExistence(timeout: 20), mode)
+            }
             let controls = ["shotguide.camera.recent", "shotguide.capture", "shotguide.camera.flip"]
                 .map { app.buttons[$0] }
             for control in controls { XCTAssertTrue(control.waitForExistence(timeout: 10)) }
             let lensStrip = app.descendants(matching: .any)
                 .matching(identifier: "shotguide.camera.lensStrip")
                 .firstMatch
-            let expectsLensStrip = !["dualCapture", "dualAspect", "creator", "multiPhoto"].contains(mode)
+            let expectsLensStrip = !["dualCapture", "creator", "multiPhoto"].contains(mode)
             if expectsLensStrip {
                 XCTAssertTrue(lensStrip.waitForExistence(timeout: 10), mode)
             } else {
@@ -4340,6 +4422,22 @@ final class ShotGuideUITests: XCTestCase {
                 XCTAssertTrue(sensor.waitForExistence(timeout: 10), mode)
                 XCTAssertFalse(sensor.frame.intersects(controls[1].frame), mode)
                 XCTAssertFalse(sensor.frame.intersects(lensStrip.frame), mode)
+            }
+            // FLTCRN1001: every single-camera mode uses the rendered viewport,
+            // including Photo/Video letterboxes and Creator's single lens.
+            let viewport = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.camera.single.viewport").firstMatch
+            if !["dualCapture", "dualAspect", "creator", "multiPhoto"].contains(mode) {
+                XCTAssertTrue(viewport.waitForExistence(timeout: 10), mode)
+            }
+            if viewport.exists {
+                let sensor = app.buttons.matching(NSPredicate(
+                    format: "identifier MATCHES %@", "shotguide.sensorMenu.(backWide|backUltraWide|backTelephoto|front)"
+                )).firstMatch
+                XCTAssertTrue(sensor.waitForExistence(timeout: 10), mode)
+                assertPreviewCorner(sensor, previewFrame: activeSinglePreviewFrame(), context: mode)
+                XCTAssertFalse(sensor.frame.intersects(controls[1].frame), mode)
+                XCTAssertFalse(sensor.frame.intersects(controls[2].frame), mode)
             }
             keepScreenshot("BOTUI90608 \(mode) bottom controls")
         }
@@ -4422,6 +4520,80 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(modePicker.value as? String, "multiPhoto")
     }
 
+    func testFLTCRN1001CreatorMenusFollowActualPreviewCorners() throws {
+        try XCTSkipIf(isSimulator, "Creator demo uses a single preview; native dual-pane bounds are verified on the physical iPhone.")
+        app.launchArguments = ["-ShotGuideInitialMode", "creator", "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.creator.singleSensor", "NO", "-camera.preview.custom.enabled", "()", "-camera.rideHUD.enabled", "NO"]
+        launchAndAssertSurface()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        let panes = ["front", "back"].map { pane in
+            app.descendants(matching: .any).matching(identifier: "shotguide.multicam.preview.\(pane)").firstMatch
+        }
+        for pane in panes { XCTAssertTrue(pane.waitForExistence(timeout: 20)) }
+        for (index, role) in ["front", "back"].enumerated() {
+            let sensor = app.buttons["shotguide.sensorMenu.\(role)"]
+            XCTAssertTrue(sensor.waitForExistence(timeout: 10))
+            let frame = panes[index].frame
+            let atTop = panes[1 - index].frame.maxY <= frame.minY + 1
+            assertPreviewCorner(sensor, previewFrame: frame, atTop: atTop, context: "Creator \(role)")
+            sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let resolution = app.buttons["shotguide.sensorMenu.\(role).resolution"]
+            XCTAssertTrue(resolution.waitForExistence(timeout: 5))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.04)).tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == false"), object: resolution
+            )], timeout: 5), .completed)
+        }
+        keepScreenshot("FLTCRN1001-Creator-actual-preview-corners")
+    }
+
+    func testPANDEL1001LegacyPanoramaLaunchRestoresPhotoAndHidesMode() throws {
+        for attempt in 1...3 {
+            app = XCUIApplication()
+            app.launchArguments = ["-ShotGuideInitialMode", "pano", "-ShotGuideUITestNoPreferencePersistence",
+                "-ShotGuideUITestResourceCapability", "-camera.rideHUD.enabled", "NO"]
+            if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
+            launchAndAssertSurface()
+            let capture = app.buttons["shotguide.capture"]
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 15))
+            let picker = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.camera.modePicker").firstMatch
+            XCTAssertEqual(picker.value as? String, "photo")
+            let readback = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.resource.capabilityReadback").firstMatch
+            XCTAssertTrue(readback.waitForExistence(timeout: 10))
+            let modes = multiPhotoCSVField("modes", in: readback.value as? String ?? "")
+            XCTAssertTrue(modes.contains("photo"))
+            XCTAssertFalse(modes.contains("pano"))
+            XCTAssertFalse(app.descendants(matching: .any)
+                .matching(identifier: "shotguide.panorama.guide").firstMatch.exists)
+            keepScreenshot("PANDEL1001-Photo-restored-\(attempt)")
+            app.terminate()
+        }
+    }
+
+    func testICDBG1001APhotoHorizonToggleKeepsGraphReady() throws {
+        try XCTSkipIf(isSimulator, "Physical camera media-service recovery regression")
+        app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.rideHUD.enabled", "NO"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let capture = app.buttons["shotguide.capture"]
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 15))
+        XCTAssertTrue(horizon.waitForExistence(timeout: 10))
+        for attempt in 1...3 {
+            for state in ["on", "off"] {
+                if horizon.value as? String != state { horizon.tap() }
+                XCTAssertTrue(waitForAccessibilityValue(state, in: horizon, timeout: 15))
+                XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 15))
+                XCTAssertTrue(app.wait(for: .runningForeground, timeout: 3))
+                keepScreenshot("ICDBG1001A-Horizon-\(attempt)-\(state)")
+            }
+        }
+    }
+
     func testAllAvailableCameraModesRemainReadyOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "전체 카메라 모드 전환은 실제 iPhone에서 검증합니다.")
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -4429,11 +4601,13 @@ final class ShotGuideUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = [
-            "-ShotGuideControlsExpanded",
             "-ShotGuideInitialMode",
             "photo",
             "-ShotGuideUITestSkipPhotoSave",
-            "-ShotGuideUITestResourceCapability"
+            "-ShotGuideUITestResourceCapability",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.preview.custom.enabled", "()",
+            "-camera.rideHUD.enabled", "NO"
         ]
         launchAndAssertSurface()
 
@@ -4460,56 +4634,75 @@ final class ShotGuideUITests: XCTestCase {
             "현재 기기 자원 상태가 전 모드 순회를 허용하지 않습니다: \(resourceValue)"
         )
 
-        let available = cameraModeIDs.filter { modeID in
-            app.buttons["shotguide.camera.mode.\(modeID)"].waitForExistence(timeout: 1)
-        }
-        XCTAssertTrue(available.contains("photo"), "기본 사진 모드가 노출되지 않았습니다.")
-        XCTAssertTrue(available.contains("video"), "기본 비디오 모드가 노출되지 않았습니다.")
-
-        guard let initialMode = modePicker.value as? String,
-              var currentIndex = available.firstIndex(of: initialMode) else {
-            XCTFail("현재 모드가 capability에 노출된 목록에 없습니다: \(modePicker.value as? String ?? "none")")
-            return
-        }
-
-        func dragToAdjacentMode(forward: Bool) {
-            let start = modePicker.coordinate(
-                withNormalizedOffset: CGVector(dx: forward ? 0.85 : 0.15, dy: 0.5)
-            )
-            start.press(
-                forDuration: 0.05,
-                thenDragTo: start.withOffset(
-                    CGVector(dx: forward ? -50 : 50, dy: 0)
-                ),
-                withVelocity: .fast,
-                thenHoldForDuration: 0
-            )
-        }
-
-        var passed: [String] = []
-        for targetIndex in available.indices {
-            while currentIndex != targetIndex {
-                let movingForward = currentIndex < targetIndex
-                let nextIndex = currentIndex + (movingForward ? 1 : -1)
-                let expectedMode = available[nextIndex]
-                let previous = modePicker.value as? String ?? ""
-                dragToAdjacentMode(forward: movingForward)
-                XCTAssertEqual(
-                    waitForValueChange(in: modePicker, from: previous, timeout: 45),
-                    expectedMode,
-                    "\(expectedMode) 모드로 스와이프 전환되지 않았습니다. 현재값: \(modePicker.value as? String ?? "none")"
-                )
-                currentIndex = nextIndex
+        // FLTCRN1001: capabilities can add Multi Photo after the initial
+        // sensor scan; read them at each transition rather than freezing a
+        // partial list or inspecting offscreen accessibility buttons.
+        func liveModes() -> [String] {
+            multiPhotoCSVField("modes", in: resourceReadback.value as? String ?? "").reduce(into: []) { modes, mode in
+                let visible = mode == "dualAspect" ? "dualCapture" : mode
+                if !modes.contains(visible) { modes.append(visible) }
             }
-
-            let modeID = available[targetIndex]
-            XCTAssertTrue(
-                waitForCaptureState("idle", capture: capture, timeout: 45),
-                "\(modeID) 모드에서 camera graph가 idle로 복귀하지 않았습니다."
-            )
-            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
-            passed.append(modeID)
         }
+        XCTAssertTrue(liveModes().contains("photo"))
+        XCTAssertTrue(liveModes().contains("video"))
+        func dragToAdjacentMode(forward: Bool) {
+            let start = modePicker.coordinate(withNormalizedOffset: CGVector(dx: forward ? 0.85 : 0.15, dy: 0.5))
+            start.press(forDuration: 0.05,
+                thenDragTo: start.withOffset(CGVector(dx: forward ? -50 : 50, dy: 0)),
+                withVelocity: .fast, thenHoldForDuration: 0)
+        }
+        var passed: [String] = []
+        func verifyMode(_ modeID: String) throws {
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45), modeID)
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+            // FLTCRN1001: exercise real preview controls after each live graph transition.
+            let menus = app.buttons.matching(NSPredicate(
+                format: "identifier MATCHES %@",
+                "shotguide.sensorMenu.(backWide|front|back|dualAspect.vertical|dualAspect.horizontal|backUltraWide|backTelephoto)"
+            ))
+            XCTAssertTrue(menus.firstMatch.waitForExistence(timeout: 20), modeID)
+            if ["cinematic", "video", "photo", "portrait"].contains(modeID)
+                || (modeID == "creator" && app.descendants(matching: .any)
+                    .matching(identifier: "shotguide.camera.single.viewport").firstMatch.exists) {
+                let viewport = app.descendants(matching: .any)
+                    .matching(identifier: "shotguide.camera.single.viewport").firstMatch
+                XCTAssertTrue(viewport.waitForExistence(timeout: 10), modeID)
+                assertPreviewCorner(menus.firstMatch, previewFrame: activeSinglePreviewFrame(), context: "device \(modeID)")
+            }
+            keepScreenshot("FLTCRN1001-device-\(modeID)")
+            for menu in menus.allElementsBoundByIndex where app.windows.firstMatch.frame.contains(menu.frame) {
+                let prefix = menu.identifier
+                menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                let resolution = app.buttons["\(prefix).resolution"]
+                XCTAssertTrue(resolution.waitForExistence(timeout: 5), "\(modeID) \(prefix) must open")
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.04)).tap()
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "exists == false"), object: resolution
+                )], timeout: 5), .completed)
+            }
+            if !passed.contains(modeID) { passed.append(modeID) }
+        }
+        try verifyMode(try XCTUnwrap(modePicker.value as? String))
+        // Walk to the left edge, then across the entire live rail to the right.
+        for forward in [false, true] {
+            for _ in 0..<cameraModeIDs.count {
+                XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+                let previous = try XCTUnwrap(modePicker.value as? String)
+                let modes = liveModes()
+                let index = try XCTUnwrap(modes.firstIndex(of: previous))
+                let nextIndex = index + (forward ? 1 : -1)
+                if !modes.indices.contains(nextIndex) { break }
+                dragToAdjacentMode(forward: forward)
+                let actual = try XCTUnwrap(waitForValueChange(in: modePicker, from: previous, timeout: 45))
+                let updatedModes = liveModes()
+                let previousIndex = try XCTUnwrap(updatedModes.firstIndex(of: previous))
+                XCTAssertEqual(actual, updatedModes[previousIndex + (forward ? 1 : -1)])
+                try verifyMode(actual)
+            }
+        }
+        let available = liveModes()
+        XCTAssertEqual(Set(passed), Set(available), "Every available mode must be visited with an idle graph and usable sensor menus")
+        print("FLTCRN1001 device available=\(available) passed=\(passed)")
 
         let attachment = XCTAttachment(
             string: "available=\(available.joined(separator: ",")) passed=\(passed.joined(separator: ","))"
@@ -5922,7 +6115,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(ultraWide.waitForExistence(timeout: 5))
         ultraWide.tap()
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
-        for target in ["pano", "dualCapture", "video"] {
+        for target in ["photo", "dualCapture", "video"] {
             moveCameraModeOnRail(from: picker.value as? String ?? "video", to: target, picker: picker)
             let ready = NSPredicate { _, _ in
                 (readback.value as? String ?? "").contains("mode=\(target);")
@@ -9260,7 +9453,6 @@ final class ShotGuideUITests: XCTestCase {
         app.launchArguments = [
             "-ShotGuideControlsExpanded",
             "-ShotGuideInitialMode",
-            "pano",
             "-ShotGuideUITestSensorBootstrap"
         ]
         launchAndAssertSurface()
@@ -9301,6 +9493,27 @@ final class ShotGuideUITests: XCTestCase {
             || environment["SIMULATOR_ROOT"] != nil
     }
 
+    private func activeSinglePreviewFrame() -> CGRect {
+        let crop = app.descendants(matching: .any).matching(identifier: "shotguide.camera.capture.crop").firstMatch
+        if crop.exists { return crop.frame }
+        return app.descendants(matching: .any).matching(identifier: "shotguide.camera.single.viewport").firstMatch.frame
+    }
+
+    private func assertPreviewCorner(_ menu: XCUIElement, previewFrame: CGRect, atTop: Bool = false, context: String,
+                                     file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(menu.isHittable, context, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(menu.frame.width, 43, context, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(menu.frame.height, 43, context, file: file, line: line)
+        XCTAssertTrue(previewFrame.insetBy(dx: -1, dy: -1).contains(menu.frame), context, file: file, line: line)
+        XCTAssertEqual(menu.frame.maxX, previewFrame.maxX - 4, accuracy: 2, context, file: file, line: line)
+        if atTop {
+            XCTAssertEqual(menu.frame.minY, previewFrame.minY + 4, accuracy: 2, context, file: file, line: line)
+        } else {
+            XCTAssertEqual(menu.frame.maxY, previewFrame.maxY - 4, accuracy: 2, context, file: file, line: line)
+        }
+        print("FLTCRN1001 \(context): preview=\(previewFrame) button=\(menu.frame)")
+    }
+
     private var cameraModeIDs: [String] {
         [
             "timeLapse",
@@ -9315,7 +9528,6 @@ final class ShotGuideUITests: XCTestCase {
             "portrait",
             "spatialPhoto",
             "spatialVideo",
-            "pano"
         ]
     }
 

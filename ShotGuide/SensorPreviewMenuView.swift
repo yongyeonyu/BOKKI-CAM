@@ -4,19 +4,13 @@ import AVFoundation
 enum SensorPreviewMenuLayout {
     static let coordinateSpace = "shotguide.camera.surface"
 
-    static func center(in frame: CGRect, maximumY: CGFloat?, atTop: Bool = false) -> CGPoint {
+    // FLTCRN1001: keep the 44pt control 4pt inside the preview corner.
+    // Screen-level controls must not push it into the middle of the image.
+    static func center(in frame: CGRect, atTop: Bool = false) -> CGPoint {
         let x = min(max(frame.maxX - 26, frame.minX + 22), frame.maxX - 22)
         let y = atTop ? frame.minY + 26 : min(max(frame.maxY - 26, frame.minY + 22), frame.maxY - 22)
-        return CGPoint(x: x, y: maximumY.map { min(y, max(frame.minY + 22, $0 - 22)) } ?? y)
+        return CGPoint(x: x, y: y)
     }
-}
-
-private struct SensorPreviewMenuMaximumYKey: EnvironmentKey {
-    static let defaultValue: CGFloat? = nil
-}
-
-private struct SensorPreviewMenuMinimumYKey: EnvironmentKey {
-    static let defaultValue: CGFloat? = nil
 }
 
 private struct SensorPreviewMenuArrowEdgeKey: EnvironmentKey {
@@ -24,16 +18,6 @@ private struct SensorPreviewMenuArrowEdgeKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    var sensorPreviewMenuMaximumY: CGFloat? {
-        get { self[SensorPreviewMenuMaximumYKey.self] }
-        set { self[SensorPreviewMenuMaximumYKey.self] = newValue }
-    }
-
-    var sensorPreviewMenuMinimumY: CGFloat? {
-        get { self[SensorPreviewMenuMinimumYKey.self] }
-        set { self[SensorPreviewMenuMinimumYKey.self] = newValue }
-    }
-
     var sensorPreviewMenuArrowEdge: Edge {
         get { self[SensorPreviewMenuArrowEdgeKey.self] }
         set { self[SensorPreviewMenuArrowEdgeKey.self] = newValue }
@@ -431,17 +415,13 @@ struct SensorPreviewMenuView: View {
 struct SensorPreviewMenuOverlay: View {
     let aspectRatio: CGFloat?
     let menu: AnyView
-    @Environment(\.sensorPreviewMenuMaximumY) private var maximumGlobalY
 
     var body: some View {
         GeometryReader { proxy in
             let bounds = CGRect(origin: .zero, size: proxy.size)
             let ratio = aspectRatio.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
             let frame = ratio.map { AVMakeRect(aspectRatio: CGSize(width: $0, height: 1), insideRect: bounds) } ?? bounds
-            let localMaximumY = maximumGlobalY.map {
-                $0 - proxy.frame(in: .named(SensorPreviewMenuLayout.coordinateSpace)).minY
-            }
-            SensorPreviewFrameMenuOverlay(frame: frame, menu: menu, maximumY: localMaximumY)
+            SensorPreviewFrameMenuOverlay(frame: frame, menu: menu)
         }
     }
 }
@@ -449,12 +429,11 @@ struct SensorPreviewMenuOverlay: View {
 struct SensorPreviewFrameMenuOverlay: View {
     let frame: CGRect
     let menu: AnyView
-    let maximumY: CGFloat?
     var atTop: Bool = false
 
     var body: some View {
         GeometryReader { proxy in
-            let center = SensorPreviewMenuLayout.center(in: frame, maximumY: maximumY, atTop: atTop)
+            let center = SensorPreviewMenuLayout.center(in: frame, atTop: atTop)
             let globalBounds = proxy.frame(in: .global)
             let triggerY = globalBounds.minY + center.y
             let arrowEdge = triggerY < globalBounds.midY ? Edge.top : .bottom
@@ -464,6 +443,13 @@ struct SensorPreviewFrameMenuOverlay: View {
                 .position(center)
                 .zIndex(20)
         }
+        // FLTCRN1001: the positioning canvas is transparent to input except
+        // for the button, so sibling preview menus and focus taps still work.
+        .contentShape(Path(CGRect(
+            x: SensorPreviewMenuLayout.center(in: frame, atTop: atTop).x - 22,
+            y: SensorPreviewMenuLayout.center(in: frame, atTop: atTop).y - 22,
+            width: 44, height: 44
+        )))
     }
 }
 

@@ -4,6 +4,20 @@ import XCTest
 @testable import ShotGuide
 
 final class RideHUDMapSnapshotProviderTests: XCTestCase {
+    func testMAPHUD1001MapMaskFadesGraduallyIntoOpaqueBody() throws {
+        let mask = try XCTUnwrap(RideHUDMapSnapshotProvider.makeMapMask(size: CGSize(width: 8, height: 200)))
+        let data = try XCTUnwrap(mask.dataProvider?.data)
+        let bytes = try XCTUnwrap(CFDataGetBytePtr(data))
+        let levels = [0, 20, 40, 60, 100].map { Int(bytes[$0 * mask.bytesPerRow + 4]) }
+        print("MAPHUD1001 alpha rows 0/20/40/60/100: \(levels)")
+        XCTAssertLessThan(levels[0], 10)
+        XCTAssertTrue((25...65).contains(levels[1]))
+        XCTAssertTrue((110...145).contains(levels[2]))
+        XCTAssertTrue((200...240).contains(levels[3]))
+        XCTAssertGreaterThanOrEqual(levels[4], 250)
+        XCTAssertEqual(levels.sorted(), levels)
+    }
+
     func testLoadValidatedReturnsNilForAbsentOrMismatchedCache() throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -160,7 +174,7 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         samples: [[String: Any]]
     ) throws {
         let object: [String: Any] = [
-            "version": 1,
+            "version": 2,
             "inputSignature": signature,
             "commonStartSeconds": commonStartSeconds,
             "duration": duration,
