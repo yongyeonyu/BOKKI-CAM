@@ -4043,6 +4043,40 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(CameraCaptureController.audioWaveformsMatchVideoCamera([front], position: .back))
     }
 
+    func testOMNRST1001EnhancedSnapshotsMustBeRetiredBeforeStandardRouteResumes() throws {
+        let meter = AudioWaveformMeter()
+        let sample = try makePCM16SampleBuffer([0, 4_096, -8_192, 16_384])
+        var latest: [AudioWaveformSnapshot] = []
+        meter.setObserver { if !$0.isEmpty { latest = $0 } }
+        let enhancedGeneration = meter.currentGeneration()
+        meter.consume(sample, routeID: "enhanced.omni", label: "Omni", generation: enhancedGeneration)
+        let enhancedPublished = expectation(description: "enhanced sample published")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { enhancedPublished.fulfill() }
+        wait(for: [enhancedPublished], timeout: 1)
+        XCTAssertEqual(latest.map(\.routeID), ["enhanced.omni"])
+
+        // Reproduce the previous OFF behavior: unchanged standard route ID
+        // skipped reset even though the meter now belonged to enhanced input.
+        meter.consume(sample, routeID: "single.back", label: "Rear Microphone")
+        let mixedPublished = expectation(description: "mixed routes published")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { mixedPublished.fulfill() }
+        wait(for: [mixedPublished], timeout: 1)
+        XCTAssertEqual(Set(latest.map(\.routeID)), ["enhanced.omni", "single.back"])
+        XCTAssertFalse(CameraCaptureController.audioWaveformsMatchVideoCamera(latest, position: .back))
+
+        // OFF must start a new meter generation. Late enhanced callbacks must
+        // not restore the obsolete route after the standard delegate resumes.
+        meter.reset()
+        meter.consume(sample, routeID: "enhanced.omni", label: "Omni", generation: enhancedGeneration)
+        meter.consume(sample, routeID: "single.back", label: "Rear Microphone", generation: meter.currentGeneration())
+        let standardPublished = expectation(description: "clean standard route published")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { standardPublished.fulfill() }
+        wait(for: [standardPublished], timeout: 1)
+        XCTAssertEqual(latest.map(\.routeID), ["single.back"])
+        XCTAssertGreaterThan(latest[0].updateSequence, 0)
+        XCTAssertTrue(CameraCaptureController.audioWaveformsMatchVideoCamera(latest, position: .back))
+    }
+
     func testAudioWaveformMeterCapsAggregatePublicationRate() throws {
         let meter = AudioWaveformMeter()
         let settled = expectation(description: "aggregate publication settled")

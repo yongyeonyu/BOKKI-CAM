@@ -198,15 +198,99 @@ struct CameraBoundedScrollContent<Content: View>: View {
         self.content = content
     }
 
+    // POPUNI1001: short menus use their content height; only long menus scroll.
+    // A ScrollView as the sole root expanded even a few rows to maxHeight.
+    private var menuContent: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            content()
+        }
+        .buttonStyle(CameraPopoverButtonStyle())
+        .padding(8)
+    }
+
     var body: some View {
-        ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 4) {
-                content()
+        ViewThatFits(in: .vertical) {
+            menuContent.fixedSize(horizontal: false, vertical: true)
+            ScrollView(.vertical, showsIndicators: true) {
+                menuContent
             }
-            .buttonStyle(CameraPopoverButtonStyle())
-            .padding(8)
         }
         .frame(maxHeight: maxHeight)
+    }
+}
+
+/// POPUNI1001: one native popover surface for the camera's top controls.
+private struct CameraTopPopoverSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(width: 280)
+            .foregroundStyle(.white)
+            .tint(.yellow)
+            .preferredColorScheme(.dark)
+            .presentationBackground(Color.black.opacity(0.94))
+            .presentationCompactAdaptation(.popover)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("shotguide.camera.topPopover")
+    }
+}
+
+extension View {
+    func cameraTopPopoverSurface() -> some View {
+        modifier(CameraTopPopoverSurface())
+    }
+}
+
+private struct CameraTopPopoverChoice: View {
+    let title: String
+    let selected: Bool
+    var symbol: String? = nil
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let symbol, !symbol.isEmpty { Image(systemName: symbol) }
+            Text(title)
+            Spacer(minLength: 12)
+            if selected { Image(systemName: "checkmark").foregroundStyle(.yellow) }
+        }
+        .font(.system(size: 15))
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
+    let title: String
+    let selected: Option
+    let options: [Option]
+    let optionTitle: (Option) -> String
+    let onSelect: (Option) -> Void
+    @ViewBuilder let label: () -> LabelContent
+    @State private var isPresented = false
+
+    var body: some View {
+        Button { isPresented.toggle() } label: { label() }
+            .buttonStyle(.plain)
+            .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                CameraBoundedScrollContent {
+                    Text(title)
+                        .font(.headline)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .padding(.bottom, 4)
+                    ForEach(options, id: \.self) { option in
+                        Button {
+                            onSelect(option)
+                            isPresented = false
+                        } label: {
+                            CameraTopPopoverChoice(title: optionTitle(option), selected: selected == option)
+                        }
+                        .accessibilityIdentifier("shotguide.camera.topPopover.option.\(String(describing: option))")
+                    }
+                }
+                .cameraTopPopoverSurface()
+            }
     }
 }
 
@@ -287,9 +371,10 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
                         onSelect(option)
                         isPresented = false
                     } label: {
-                        Label(
-                            optionTitle(option),
-                            systemImage: option == selected ? "checkmark" : optionSymbol(option)
+                        CameraTopPopoverChoice(
+                            title: optionTitle(option),
+                            selected: option == selected,
+                            symbol: optionSymbol(option)
                         )
                     }
                     .accessibilityAddTraits(option == selected ? .isSelected : [])
@@ -303,13 +388,7 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
                         .disabled(!presetSelectionEnabled)
                 }
             }
-            .frame(minWidth: 220, maxWidth: 340)
-            .foregroundStyle(.white)
-            .background(
-                Color.black.opacity(0.92),
-                in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
-            )
-            .presentationCompactAdaptation(.popover)
+            .cameraTopPopoverSurface()
         }
         .accessibilityLabel(title)
         .accessibilityValue(optionTitle(selected))
@@ -970,13 +1049,7 @@ struct CameraControlsView: View {
             CameraBoundedScrollContent(maxHeight: boundedPopoverHeight) {
                 gridSelectionMenuItems
             }
-            .frame(minWidth: 240, idealWidth: 280, maxWidth: 340)
-            .foregroundStyle(.white)
-            .background(
-                Color.black.opacity(0.92),
-                in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
-            )
-            .presentationCompactAdaptation(.popover)
+            .cameraTopPopoverSurface()
         }
         .accessibilityLabel(cameraUIString("camera.grid.title"))
         .accessibilityValue(gridSelectionTitle)
@@ -1031,10 +1104,7 @@ struct CameraControlsView: View {
                     softwareAperturePopoverContent
                 }
             }
-            .frame(width: 280)
-            .foregroundStyle(.white)
-            .background(Color.black.opacity(0.94))
-            .presentationCompactAdaptation(.popover)
+            .cameraTopPopoverSurface()
         }
         .accessibilityLabel(cameraUIString("camera.control.aperture"))
         .accessibilityValue(mode == .cinematic ? cinematicApertureTitle : softwareApertureTitle)
@@ -1107,17 +1177,10 @@ struct CameraControlsView: View {
                             settings.videoStabilizationChoice = choice
                             notifySettingsChanged()
                         } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: settings.effectiveVideoStabilizationChoice == choice
-                                      ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(settings.effectiveVideoStabilizationChoice == choice
-                                                     ? .yellow : .white.opacity(0.5))
-                                Text(stabilizationChoiceTitle(choice))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .padding(.horizontal, 16)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
+                            CameraTopPopoverChoice(
+                                title: stabilizationChoiceTitle(choice),
+                                selected: settings.effectiveVideoStabilizationChoice == choice
+                            )
                         }
                         .buttonStyle(.plain)
                         .disabled(isRecording || (choice == .action && settings.horizonLockMode.isEnabled))
@@ -1139,10 +1202,7 @@ struct CameraControlsView: View {
                 }
                 .padding(.top, 8)
             }
-            .frame(width: 280)
-            .foregroundStyle(.white)
-            .background(Color.black.opacity(0.94))
-            .presentationCompactAdaptation(.popover)
+            .cameraTopPopoverSurface()
         }
         .accessibilityLabel("Video Stabilization")
         .accessibilityValue(stabilizationChoiceTitle(settings.effectiveVideoStabilizationChoice))
@@ -1289,21 +1349,19 @@ struct CameraControlsView: View {
             }
 
             // 3. Timer
-            Menu {
-                ForEach([0, 3, 10], id: \.self) { seconds in
-                    Button {
-                        settings.timerDuration = TimeInterval(seconds)
-                        notifySettingsChanged()
-                    } label: {
-                        Label(
-                            seconds == 0
-                                ? cameraUIString("camera.value.off")
-                                : "\(seconds)\(cameraUIString("camera.value.seconds"))",
-                            systemImage: Int(settings.timerDuration) == seconds ? "checkmark" : "timer"
-                        )
-                    }
+            CameraTopSelectionMenu(
+                title: cameraUIString("camera.control.timer"),
+                selected: Int(settings.timerDuration),
+                options: [0, 3, 10],
+                optionTitle: { seconds in
+                    seconds == 0 ? cameraUIString("camera.value.off")
+                        : "\(seconds)\(cameraUIString("camera.value.seconds"))"
+                },
+                onSelect: { seconds in
+                    settings.timerDuration = TimeInterval(seconds)
+                    notifySettingsChanged()
                 }
-            } label: {
+            ) {
                 Image(systemName: "timer")
                     .foregroundStyle(settings.timerDuration > 0 ? .yellow : .white)
                     .rotationEffect(.degrees(contentRotationDegrees))
@@ -1363,27 +1421,17 @@ struct CameraControlsView: View {
             .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
             .accessibilityIdentifier("shotguide.camera.lut")
 
-            // 7b. Focus (moved from settings). Auto / Manual.
-            Menu {
-                Button {
-                    settings.focusControlMode = .automatic
+            // 7b. Focus
+            CameraTopSelectionMenu(
+                title: "Focus",
+                selected: settings.focusControlMode,
+                options: CaptureFocusControlMode.allCases,
+                optionTitle: { $0 == .automatic ? cameraUIString("camera.value.automatic") : cameraUIString("camera.value.manual") },
+                onSelect: { choice in
+                    settings.focusControlMode = choice
                     notifySettingsChanged()
-                } label: {
-                    Label(
-                        cameraUIString("camera.value.automatic"),
-                        systemImage: settings.focusControlMode == .automatic ? "checkmark" : ""
-                    )
                 }
-                Button {
-                    settings.focusControlMode = .manual
-                    notifySettingsChanged()
-                } label: {
-                    Label(
-                        cameraUIString("camera.value.manual"),
-                        systemImage: settings.focusControlMode == .manual ? "checkmark" : ""
-                    )
-                }
-            } label: {
+            ) {
                 Image(systemName: settings.focusControlMode == .manual ? "camera.metering.spot" : "viewfinder")
                     .foregroundStyle(settings.focusControlMode == .manual ? .yellow : .white)
                     .rotationEffect(.degrees(contentRotationDegrees))
@@ -1394,20 +1442,17 @@ struct CameraControlsView: View {
             .disabled(!capability.supportsManualFocus)
             .opacity(capability.supportsManualFocus ? 1 : 0.3)
 
-            // 7c. White balance (moved from settings).
-            Menu {
-                ForEach(CaptureWhiteBalanceControlMode.allCases, id: \.self) { wb in
-                    Button {
-                        settings.whiteBalanceControlMode = wb
-                        notifySettingsChanged()
-                    } label: {
-                        Label(
-                            whiteBalanceModeTitle(wb),
-                            systemImage: settings.whiteBalanceControlMode == wb ? "checkmark" : ""
-                        )
-                    }
+            // 7c. White balance
+            CameraTopSelectionMenu(
+                title: "White Balance",
+                selected: settings.whiteBalanceControlMode,
+                options: CaptureWhiteBalanceControlMode.allCases,
+                optionTitle: whiteBalanceModeTitle,
+                onSelect: { choice in
+                    settings.whiteBalanceControlMode = choice
+                    notifySettingsChanged()
                 }
-            } label: {
+            ) {
                 Image(systemName: "circle.lefthalf.filled")
                     .foregroundStyle(settings.whiteBalanceControlMode != .automatic ? .yellow : .white)
                     .rotationEffect(.degrees(contentRotationDegrees))
@@ -3847,13 +3892,11 @@ private struct ExposureStatusControl: View {
                 }
                 Slider(value: binding, in: -2...2, step: 0.1)
                     .tint(.yellow)
-                    .frame(width: 220)
+                    .frame(maxWidth: .infinity)
                     .accessibilityLabel("Exposure compensation")
             }
-            .padding(14)
-            .foregroundStyle(.white)
-            .background(Color.black.opacity(0.9))
-            .presentationCompactAdaptation(.popover)
+            .padding(16)
+            .cameraTopPopoverSurface()
         }
         .accessibilityLabel(accessibilityValue)
         .accessibilityIdentifier("shotguide.camera.exposureStatus")

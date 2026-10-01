@@ -383,7 +383,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 .accessibilityHidden(true)
 
                 Group {
-                    if camera.activeCaptureGraph == .multiPhoto {
+                    if camera.isCameraUIOnly {
+                        CameraUIOnlyPreviewView(
+                            accessState: camera.accessState,
+                            readback: camera.cameraUIOnlyReadbackValue,
+                            onRetry: camera.retryCameraStart
+                        )
+                        .frame(width: safeWidth, height: max(1, multiPhotoPreviewBottom - multiPhotoPreviewTop))
+                        .position(x: safeLeading + safeWidth / 2,
+                                  y: (multiPhotoPreviewTop + multiPhotoPreviewBottom) / 2)
+                    } else if camera.activeCaptureGraph == .multiPhoto {
                         MultiPhotoPreview(
                             service: camera.multiPhotoCaptureService,
                             levelMonitor: camera.levelMonitor,
@@ -1085,6 +1094,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
                 captureStatusOverlay
                 if camera.settings.mode == .dualAspect,
+                   !camera.isCameraUIOnly,
                    !camera.dualAspectLensCaptureEnabled,
                    let reason = camera.dualAspectLensSupport.reason {
                     Text(reason)
@@ -2757,10 +2767,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     CameraBoundedScrollContent(maxHeight: CameraSettingsUIStyle.boundedPopoverMaximumHeight) {
                         customPreviewLayoutMenu { showingMultiPhotoCustomMenu = false }
                     }
-                    .frame(minWidth: 220, maxWidth: 340)
-                    .foregroundStyle(.white)
-                    .background(Color.black.opacity(0.92))
-                    .presentationCompactAdaptation(.popover)
+                    .cameraTopPopoverSurface()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -3089,22 +3096,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 title: cameraUIString("camera.access.state.checking"),
                 detail: cameraUIString("camera.access.detail.checking")
             )
-        case .restricted:
-            cameraStatusView(
-                symbol: "lock.shield",
-                title: cameraUIString("camera.access.state.restricted"),
-                detail: cameraUIString("camera.access.detail.restricted")
-            )
-        case .denied:
-            cameraStatusView(
-                symbol: "camera.fill.badge.xmark",
-                title: cameraUIString("camera.access.state.denied"),
-                detail: cameraUIString("camera.access.detail.denied"),
-                onOpenSettings: {
-                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                    UIApplication.shared.open(url)
-                }
-            )
+        case .restricted, .denied:
+            // MDMUIX1001: the preview carries the notice; controls remain exposed.
+            EmptyView()
         case .unavailable:
             cameraStatusView(
                 symbol: "camera.fill.badge.xmark",
@@ -3601,13 +3595,7 @@ private struct DualPreviewLayoutBar: View {
                         .disabled(isRecording)
                     }
                     .font(.caption.weight(.semibold))
-                    .frame(minWidth: 220, maxWidth: 340)
-                    .foregroundStyle(.white)
-                    .background(
-                        Color.black.opacity(0.92),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
-                    .presentationCompactAdaptation(.popover)
+                    .cameraTopPopoverSurface()
                 }
                 .accessibilityLabel("Prompt")
                 .accessibilityValue(creatorPromptLayout.title)
@@ -3728,13 +3716,7 @@ private struct DualPreviewLayoutBar: View {
             }
         }
         .font(.caption.weight(.semibold))
-        .frame(minWidth: 220, maxWidth: 340)
-        .foregroundStyle(.white)
-        .background(
-            Color.black.opacity(0.92),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
-        .presentationCompactAdaptation(.popover)
+        .cameraTopPopoverSurface()
     }
 
     private func symbol(for style: RideHUDStyle) -> String {
@@ -5771,13 +5753,7 @@ private struct CameraBoundedPopoverButton<Label: View, Content: View>: View {
                 content { isPresented = false }
             }
             .font(CameraSettingsUIStyle.rowFont)
-            .frame(minWidth: 220, maxWidth: 340)
-            .foregroundStyle(.white)
-            .background(
-                Color.black.opacity(0.92),
-                in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
-            )
-            .presentationCompactAdaptation(.popover)
+            .cameraTopPopoverSurface()
         }
     }
 }

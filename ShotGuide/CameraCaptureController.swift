@@ -713,6 +713,11 @@ final class CameraCaptureController {
     }
 
     private(set) var accessState: CameraAccessState = .checking
+    // MDMUIX1001: UI availability is independent of camera/capture readiness.
+    var isCameraUIOnly: Bool { accessState == .restricted || accessState == .denied }
+    var cameraUIOnlyReadbackValue: String {
+        "access=\(accessState);graph=\(activeCaptureGraph.rawValue);single_running=\(previewSession.isRunning);multi_running=\(dualPreviewSession.isRunning)"
+    }
     private(set) var isModeTransitioning = false {
         didSet { scheduleDeferredCameraControlIfReady() }
     }
@@ -722,7 +727,8 @@ final class CameraCaptureController {
     private var restoringModePreferences = false
     private var pendingModeProfile: CameraModeSettingsProfile?
     private var modePreferencesEnabled: Bool {
-        Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments)
+        !isCameraUIOnly
+            && Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments)
             && !ProcessInfo.processInfo.arguments.contains(where: {
                 $0.hasPrefix("-ShotGuideUITest") || $0 == "-ShotGuideCameraDemo"
             })
@@ -943,13 +949,17 @@ final class CameraCaptureController {
     private(set) var multiCameraConfigurationNotice: String?
     private var dualPaneRotations: [MultiCamPreviewPane: CameraSensorRotation] = [:]
     private(set) var multiCameraLayout: MultiCameraLayout = .pictureInPicture {
-        didSet { UserDefaults.standard.set(multiCameraLayout.rawValue, forKey: "camera.multicam.layout") }
+        didSet {
+            if !isCameraUIOnly {
+                UserDefaults.standard.set(multiCameraLayout.rawValue, forKey: "camera.multicam.layout")
+            }
+        }
     }
     var dualPreviewConfiguration = MultiCamPreviewConfiguration.backMain {
-        didSet { Self.saveDualPreviewConfiguration(dualPreviewConfiguration) }
+        didSet { if !isCameraUIOnly { Self.saveDualPreviewConfiguration(dualPreviewConfiguration) } }
     }
     var dualAspectPreviewConfiguration = DualAspectPreviewConfiguration() {
-        didSet { Self.saveDualAspectPreviewConfiguration(dualAspectPreviewConfiguration) }
+        didSet { if !isCameraUIOnly { Self.saveDualAspectPreviewConfiguration(dualAspectPreviewConfiguration) } }
     }
     private(set) var dualAspectLensSupport = DualAspectLensSupportReport.unavailable(
         "세로·가로 렌즈를 각각 선택해야 합니다."
@@ -2778,6 +2788,13 @@ final class CameraCaptureController {
             return
         }
         let resolvedMode = mode == .dualCapture ? multiCameraLayout.engineMode : mode
+        if isCameraUIOnly {
+            guard availableModes.contains(resolvedMode) else { return }
+            var updated = settings
+            updated.mode = resolvedMode
+            applySettings(updated, requiresReconfiguration: false)
+            return
+        }
         invalidateHorizonLockPreflight()
         let isRequestedModeAvailable = availableModes.contains(resolvedMode)
         let modeChangeDecision = CameraModeChangePolicy.decision(
@@ -2887,6 +2904,10 @@ final class CameraCaptureController {
 
     func applySettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool = false,
                        restoringModePreferences: Bool = false) {
+        if isCameraUIOnly {
+            applySettings(updated, requiresReconfiguration: false)
+            return
+        }
         if case .unsupported(let reason) = VideoCombinationFormatPolicy.actionHorizonLockStatus(for: updated) {
             publishDiagnosticsStatus(reason)
             return
@@ -3379,14 +3400,14 @@ final class CameraCaptureController {
 
     private func scheduleDeferredCameraControlIfReady() {
         guard deferredCameraControl != nil, deferredControlTask == nil,
-              isLifecycleActive, accessState == .ready, startupTask == nil,
+              isLifecycleActive, (accessState == .ready || isCameraUIOnly), startupTask == nil,
               !isBusy, !isModeTransitioning,
               !isRecording, !isPanoramaCapturing else { return }
         // Run after the startup/finalization stack has released its task ownership.
         deferredControlTask = Task { [weak self] in
             guard !Task.isCancelled, let self else { return }
             deferredControlTask = nil
-            guard isLifecycleActive, accessState == .ready, startupTask == nil,
+            guard isLifecycleActive, (accessState == .ready || isCameraUIOnly), startupTask == nil,
                   !isBusy, !isModeTransitioning,
                   !isRecording, !isPanoramaCapturing else { return }
             let pending = deferredCameraControl
@@ -3540,6 +3561,14 @@ final class CameraCaptureController {
     }
 
     func setMultiCameraLayout(_ layout: MultiCameraLayout) {
+        if isCameraUIOnly {
+            multiCameraLayout = layout
+            if let previewMode = MultiCamPreviewLayoutMode(rawValue: layout.rawValue) {
+                setDualPreviewMode(previewMode)
+            }
+            if settings.mode != .creator { setMode(layout.engineMode) }
+            return
+        }
         guard layout != .singleSensor || settings.mode == .creator else { return }
         guard !isRecording, recordingStartTask == nil, recordingFinalizeTask == nil else { return }
         if isBusy || isModeTransitioning {
@@ -3894,6 +3923,10 @@ final class CameraCaptureController {
     }
 
     func updateDualAspectPreviewConfiguration(_ configuration: DualAspectPreviewConfiguration) {
+        if isCameraUIOnly {
+            dualAspectPreviewConfiguration = configuration
+            return
+        }
         let currentConfiguration = dualAspectPreviewConfiguration
         let graphConfigurationChanged = configuration.lensConfiguration
                 != dualAspectPreviewConfiguration.lensConfiguration
@@ -6107,6 +6140,11 @@ final class CameraCaptureController {
     ) {
         guard isLifecycleActive else { return }
         guard startupTask == nil, !hasActiveCaptureSession else { return }
+        // MDMUIX1001: deterministic UI-only entry on simulator or managed devices.
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestCameraRestricted") {
+            updateAccessState(from: CaptureError.cameraRestricted)
+            return
+        }
         if let transitionOperation {
             guard transitionCoordinator.isCurrent(transitionOperation) else { return }
             lifecycleGeneration = transitionOperation.expectedStartupGeneration
@@ -6146,7 +6184,7 @@ final class CameraCaptureController {
                 let sensorSelectionFixture = ProcessInfo.processInfo.arguments.contains(
                     "-ShotGuideUITestSensorSelection"
                 )
-                var demoCapability = Self.simulatorDemoCapability
+                var demoCapability = CameraUIOnlyPreview.fixtureCapability
                 demoCapability.supportsMultiPhoto = previewsMultiPhoto
                 if videoFormatMenuFixture {
                     demoCapability.lenses = demoCapability.lenses.map { lens in
@@ -7223,7 +7261,14 @@ final class CameraCaptureController {
     func retryCameraStart() {
         runtimeRecoveryAttempts = 0
         hasAttemptedSafeModeFallback = false
+        // MDMUIX1001: return to stored physical settings before retrying authorization.
+        if isCameraUIOnly {
+            settings = Self.loadSettings()
+            capability = .unavailable
+        }
         stop()
+        accessState = .checking
+        hasCompletedInitialCameraCheck = false
         isLifecycleActive = true
         startCapture()
     }
@@ -7323,6 +7368,19 @@ final class CameraCaptureController {
         if let profile = pendingModeProfile, profile.settings.mode == updated.mode {
             pendingModeProfile = nil
             restoreModeProfileExtras(profile)
+        }
+        // MDMUIX1001: store UI selections without preflighting or touching hardware.
+        if isCameraUIOnly {
+            settings = updated
+            // UI fixture lens/format choices must not replace real capture defaults.
+            isBusy = false
+            isModeTransitioning = false
+            CameraDiagnostics.shared.record("camera_ui_only_settings_changed", fields: [
+                "mode": updated.mode.rawValue,
+                "access_state": String(describing: accessState),
+                "hardware_applied": "false"
+            ])
+            return
         }
         if requiresReconfiguration { clearLUTPreviewFailure() }
         let previousSettings = settings
@@ -11496,6 +11554,22 @@ final class CameraCaptureController {
             accessState = .unavailable
             publishError(error)
         }
+        if isCameraUIOnly {
+            // MDMUIX1001: fixture choices describe UI, never actual device support.
+            capability = CameraUIOnlyPreview.fixtureCapability
+            capability.supportsMultiPhoto = true
+            capability.supportsSpatialPhoto = true
+            capability.supportsSpatialVideo = true
+            isBusy = false
+            isModeTransitioning = false
+            lastError = nil
+            CameraLaunchJournal.markClean()
+            CameraDiagnostics.shared.record("camera_ui_only_entered", fields: [
+                "access_state": String(describing: accessState),
+                "capability_source": "ui_fixture",
+                "capture_enabled": "false"
+            ])
+        }
     }
 
     private func publishError(_ error: Error) {
@@ -13331,102 +13405,6 @@ final class CameraCaptureController {
         ]
     }
 
-    private static var simulatorDemoCapability: CaptureCapability {
-        var capability = CaptureCapability()
-        capability.lenses = [
-            CameraLens(
-                id: "demo-back",
-                position: .back,
-                kind: .triple,
-                localizedName: "Back Camera",
-                minimumZoomFactor: 0.5,
-                maximumZoomFactor: 10,
-                supportsFlash: true,
-                supportsTorch: true,
-                supportsDepth: true,
-                isVirtualDevice: true
-            ),
-            CameraLens(
-                id: "demo-front",
-                position: .front,
-                kind: .trueDepth,
-                localizedName: "Front Camera",
-                supportsDepth: true
-            )
-        ]
-        capability.hasBackCamera = true
-        capability.hasFrontCamera = true
-        capability.supportsDepth = true
-        capability.supportsRAW = true
-        capability.supportsLivePhoto = true
-        capability.supportsHDR = true
-        capability.supportsSlowMotion = true
-        capability.supportsCinematic = true
-        capability.cinematicMinimumAperture = 1.4
-        capability.cinematicMaximumAperture = 16
-        capability.cinematicDefaultAperture = 4.5
-        capability.cinematicMinimumZoomFactor = 1
-        capability.cinematicMaximumZoomFactor = 3
-        capability.cinematicMinimumFrameRate = 24
-        capability.cinematicMaximumFrameRate = 30
-        capability.minimumISO = 25
-        capability.maximumISO = 3_200
-        capability.minimumExposureDurationSeconds = 1.0 / 12_000.0
-        capability.maximumExposureDurationSeconds = 1
-        capability.maximumWhiteBalanceGain = 8
-        capability.supportsManualExposure = true
-        capability.supportsManualFocus = true
-        capability.supportsManualWhiteBalance = true
-        capability.supportsDualCapture = true
-        capability.supportsDualAspect = true
-        capability.supportsCreator = true
-        capability.supportsPano = true
-        capability.supportsCameraControls = true
-        capability.supportsTorch = true
-        capability.supportsFlash = true
-        capability.supportsVideoStabilization = true
-        capability.supportsAudio = true
-        capability.supportsPauseResume = true
-        capability.supportsPhotoDuringRecording = true
-        capability.supportsBurst = true
-        capability.supportsQuickTake = true
-        capability.supportsAEAFLock = true
-        capability.supportsAutoMacro = true
-        capability.zoomPresets = [0.5, 1, 2, 3].map(CameraZoomPreset.init(factor:))
-        capability.supportedPhotoResolutions = CapturePhotoResolution.sortedUnique([
-            .megapixels12,
-            .megapixels24,
-            .megapixels48
-        ])
-        capability.activeVideoDeviceID = "demo-back"
-        capability.activeVideoResolution = .hd1080
-        capability.activeVideoFrameRate = 30
-        capability.formats = [
-            (640, 360, 24.0, 60.0),
-            (960, 540, 24.0, 60.0),
-            (1_280, 720, 24.0, 120.0),
-            (1_920, 1_080, 24.0, 120.0),
-            (2_560, 1_440, 24.0, 60.0),
-            (3_840, 2_160, 24.0, 60.0)
-        ].enumerated().map { index, dimensions in
-            CameraFormat(
-                id: "demo-back-format-\(index)",
-                deviceID: "demo-back",
-                position: .back,
-                width: dimensions.0,
-                height: dimensions.1,
-                minimumFrameRate: dimensions.2,
-                maximumFrameRate: dimensions.3,
-                pixelFormatType: 875704438,
-                supportsHDR: true,
-                supportsMultiCam: true,
-                supportsCinematicVideo: true,
-                supportsSpatialVideo: false
-            )
-        }
-        capability.supportedVideoCodecs = [.h264, .hevc]
-        return capability
-    }
 #endif
 }
 

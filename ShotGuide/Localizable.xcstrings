@@ -157,6 +157,22 @@
         }
       }
     },
+    "camera.access.detail.uiOnly" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can explore modes and settings without camera access. Preview and capture are unavailable; options shown here are for UI testing."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "카메라 없이 모드와 설정을 조작할 수 있습니다. 미리보기와 촬영은 사용할 수 없으며, 표시된 선택지는 UI 테스트용입니다."
+          }
+        }
+      }
+    },
     "camera.access.detail.unavailable" : {
       "extractionState" : "stale",
       "localizations" : {

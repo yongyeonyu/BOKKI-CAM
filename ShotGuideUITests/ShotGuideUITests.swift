@@ -162,6 +162,155 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("VIDEN914A1-video-entry-after-horizon-fallback")
     }
 
+    func testOMNRST1001StandardMicrophoneRecoversAfterEnhancedToggle() throws {
+        try XCTSkipIf(isSimulator, "Requires real capture inputs and audio samples")
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "video", "-ShotGuideControlsExpanded",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.resolution", "1920x1080", "-camera.video.frameRate", "30",
+            "-camera.video.horizonLockMode", "off", "-camera.hdr", "NO",
+            "-camera.audio.enhancedMicrophoneEnabled", "NO"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let toggle = app.buttons["shotguide.camera.enhancedMic"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 15))
+        let waveforms = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.live")
+        XCTAssertTrue(waitForElementCount(waveforms, minimum: 1, timeout: 20), "Baseline microphone has no samples")
+        for cycle in 1...2 {
+            toggle.tap()
+            XCTAssertTrue(waitForAccessibilityValue("on", in: toggle, timeout: 30))
+            let omni = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.audio.waveform.omni").firstMatch
+            XCTAssertTrue(omni.waitForExistence(timeout: 15))
+            RunLoop.current.run(until: Date().addingTimeInterval(2))
+            toggle.tap()
+            XCTAssertTrue(waitForAccessibilityValue("off", in: toggle, timeout: 30))
+            XCTAssertTrue(waitForElementCount(waveforms, minimum: 1, timeout: 20), "No standard waveform after OFF cycle \(cycle)")
+            let initial = maximumWaveformSequence(in: waveforms)
+            RunLoop.current.run(until: Date().addingTimeInterval(2))
+            XCTAssertGreaterThan(maximumWaveformSequence(in: waveforms), initial, "Standard microphone samples stalled after OFF cycle \(cycle)")
+            XCTAssertTrue(app.buttons["shotguide.capture"].isEnabled)
+            keepScreenshot("OMNRST1001-standard-microphone-cycle-\(cycle)")
+        }
+    }
+
+    // MDMUIX1001: no camera session or video fixture readiness is needed for UX.
+    func testMDMUIX1001RestrictedCameraKeepsMenusAndModeRailInteractive() throws {
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-ShotGuideUITestCameraRestricted", "-ShotGuideInitialMode", "photo",
+                               "-ShotGuideUITestNoPreferencePersistence"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let preview = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.uiOnly.preview").firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        let capture = app.buttons["shotguide.capture"]
+        func assertNoCameraCapture() {
+            XCTAssertFalse(capture.isEnabled)
+            let value = preview.value as? String ?? ""
+            for field in ["access=restricted", "graph=none", "single_running=false", "multi_running=false"] {
+                XCTAssertTrue(value.contains(field), "UI-only state lost: \(value)")
+            }
+        }
+        assertNoCameraCapture()
+        app.buttons["shotguide.camera.whiteBalance"].tap()
+        let locked = app.buttons["shotguide.camera.topPopover.option.locked"]
+        XCTAssertTrue(locked.waitForExistence(timeout: 5))
+        locked.tap()
+        XCTAssertEqual(app.buttons["shotguide.camera.whiteBalance"].value as? String, "Locked")
+        app.buttons["shotguide.camera.timer"].tap()
+        app.buttons["shotguide.camera.topPopover.option.3"].tap()
+        XCTAssertTrue((app.buttons["shotguide.camera.timer"].value as? String ?? "").hasPrefix("3"))
+        keepScreenshot("MDMUIX1001-restricted-photo")
+        let picker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker").firstMatch
+        for mode in ["video", "dualCapture", "multiPhoto", "creator", "photo"] {
+            moveCameraModeOnRail(from: picker.value as? String ?? "photo", to: mode, picker: picker)
+            assertNoCameraCapture()
+        }
+        app.buttons["shotguide.camera.settings"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.expandedPanel").firstMatch.waitForExistence(timeout: 5))
+        keepScreenshot("MDMUIX1001-restricted-settings")
+    }
+
+    func testPOPUNI1001TopPopoversFitContentAndApplySelections() throws {
+        XCUIDevice.shared.orientation = .portrait
+        // MDMUIX1001: physical UI tests use a blank, capture-disabled surface.
+        app.launchArguments = [isSimulator ? "-ShotGuideCameraDemo" : "-ShotGuideUITestCameraRestricted",
+                               "-ShotGuideInitialMode", "photo",
+                               "-ShotGuideUITestNoPreferencePersistence"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let panel = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.topPopover").firstMatch
+        var choicePopupWidth: CGFloat?
+        for (control, option, expectedValue) in [
+            ("whiteBalance", "locked", "Locked"),
+            ("focus", "manual", "manual"),
+            ("timer", "3", "3s")
+        ] {
+            let button = app.buttons["shotguide.camera.\(control)"]
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            button.tap()
+            XCTAssertTrue(panel.waitForExistence(timeout: 5))
+            XCTAssertLessThan(panel.frame.height, 270, "Short popup expanded into empty space: \(control)")
+            // AX measures content bounds, excluding the native popover padding.
+            if let choicePopupWidth {
+                XCTAssertEqual(panel.frame.width, choicePopupWidth, accuracy: 2)
+            } else {
+                choicePopupWidth = panel.frame.width
+                XCTAssertGreaterThan(panel.frame.width, 240)
+            }
+            keepScreenshot("POPUNI1001-\(control)")
+            let choice = app.buttons["shotguide.camera.topPopover.option.\(option)"]
+            XCTAssertTrue(choice.waitForExistence(timeout: 5))
+            choice.tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: panel)], timeout: 5), .completed)
+            if control == "timer" {
+                XCTAssertTrue((button.value as? String ?? "").hasPrefix("3"))
+            } else {
+                XCTAssertEqual(button.value as? String, expectedValue)
+            }
+        }
+        let aperture = app.buttons["shotguide.camera.aperture"]
+        aperture.tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(panel.frame.height, 200)
+        keepScreenshot("POPUNI1001-aperture")
+    }
+
+    func testPOPUNI1001LongGridPopupScrollsToItsLastOptions() throws {
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = [isSimulator ? "-ShotGuideCameraDemo" : "-ShotGuideUITestCameraRestricted",
+                               "-ShotGuideInitialMode", "photo",
+                               "-ShotGuideUITestNoPreferencePersistence"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let grid = app.buttons["shotguide.camera.grid"]
+        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        grid.tap()
+        let panel = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.topPopover").firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(panel.frame.height, 420)
+        let lastOption = app.buttons["shotguide.camera.grid.nByN"]
+        for _ in 0..<4 {
+            if lastOption.exists && lastOption.isHittable { break }
+            panel.swipeUp()
+        }
+        XCTAssertTrue(lastOption.isHittable, "The bounded popup cannot reach its last option")
+        keepScreenshot("POPUNI1001-grid-scrolled")
+        lastOption.tap()
+        let dimension = app.buttons["shotguide.camera.grid.dimension.6"]
+        XCTAssertTrue(dimension.waitForExistence(timeout: 5))
+        dimension.tap()
+        XCTAssertTrue((grid.value as? String ?? "").contains("6×6"))
+    }
+
     func testMICEN913A1EnhancedMicrophoneMenuIsVideoOnly() throws {
         try XCTSkipUnless(isSimulator, "Menu rendering fixture; not physical microphone evidence")
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "video",
@@ -5119,7 +5268,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(lut.waitForExistence(timeout: 10))
         lut.tap()
 
-        let panel = app.otherElements["shotguide.camera.settingsPanel"]
+        let panel = app.otherElements["shotguide.camera.expandedPanel"]
         XCTAssertTrue(panel.waitForExistence(timeout: 10))
         XCTAssertTrue(controls.exists, "설정 패널이 카메라 화면을 교체했습니다.")
         let done = app.buttons["shotguide.lut.done"]
@@ -6687,7 +6836,7 @@ final class ShotGuideUITests: XCTestCase {
         let recordingSettings = app.buttons["shotguide.camera.dualRecording.settings"]
         XCTAssertTrue(recordingSettings.waitForExistence(timeout: 10))
         recordingSettings.tap()
-        XCTAssertTrue(app.otherElements["shotguide.camera.settingsPanel"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.otherElements["shotguide.camera.expandedPanel"].waitForExistence(timeout: 10))
 
         let source = app.buttons["shotguide.dualAspect.sourcePolicy"]
         XCTAssertTrue(source.waitForExistence(timeout: 10))

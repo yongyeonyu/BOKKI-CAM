@@ -6829,6 +6829,13 @@ actor CameraCaptureService {
     }
 
     private func configureEnhancedAudioRoutes(input: AVCaptureDeviceInput) {
+        // OMNRST1001: entering enhanced capture retires the standard route too.
+        // Otherwise OFF reuses its cached ID, skips the meter reset, and leaves
+        // enhanced snapshots mixed into every standard waveform publication.
+        audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
+        audioWaveformDelegate = nil
+        horizonLockAudioDelegate = nil
+        audioWaveformRouteID = nil
         audioWaveformMeter?.reset()
         var ports: [(String, String, AVCaptureInput.Port)] = []
         var seen = Set<ObjectIdentifier>()
@@ -7039,8 +7046,14 @@ actor CameraCaptureService {
             ? "External Microphone" : directional
                 ? (orientation == .front ? "Front Microphone" : "Rear Microphone") : "System Microphone"
         if audioWaveformRouteID != route.id {
+            let previousRoute = audioWaveformRouteID
             audioWaveformMeter?.reset()
             audioWaveformRouteID = route.id
+            CameraDiagnostics.shared.record("microphone_waveform_route_changed", fields: [
+                "previous_route": previousRoute ?? "none",
+                "route": route.id,
+                "enhanced": String(currentSettings.enhancedMicrophoneEnabled)
+            ])
         }
         if (currentSettings.singleCameraMode == .video || currentSettings.mode == .cinematic),
            currentSettings.horizonLockMode.isEnabled,
