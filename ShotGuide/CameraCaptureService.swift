@@ -770,6 +770,8 @@ actor CameraCaptureService {
     /// mode and lens transitions keep the same session and frame sink alive.
     func reconfigure(
         settings: ShotGuideCaptureSettings,
+        videoFrameSink nextVideoFrameSink: AVCaptureVideoDataOutputSampleBufferDelegate? = nil,
+        generation: CaptureGeneration? = nil,
         checkpoint: @escaping @Sendable () async throws -> Void = {}
     ) async throws -> CaptureCapability {
         let settings = settings.enforcingAudioPolicy()
@@ -789,6 +791,28 @@ actor CameraCaptureService {
             throw CaptureError.unsupported(horizonSupport.reason ?? "Horizon Lock")
         }
         try await checkpoint()
+        // MODBEN1002: stage the consumer inside the existing configuration
+        // transaction. Clearing/readding outputs via advance/set beforehand
+        // committed the old graph twice and restarted sensor delivery.
+        if let generation {
+            guard videoFrameSinkGeneration.map({ generation.rawValue >= $0.rawValue }) ?? true else {
+                throw CancellationError()
+            }
+            videoFrameSinkGeneration = generation
+            videoFrameSink = nextVideoFrameSink
+            videoFrameQueue = nil
+            videoDataMultiplexer.setSink(nextVideoFrameSink)
+            videoFrameSinkRebindRequestedCount &+= 1
+            videoFrameSinkRebindAppliedCount &+= 1
+            CameraDiagnostics.shared.record("video_frame_sink_rebind", fields: [
+                "outcome": "applied", "reason": "batched_reconfiguration",
+                "generation": String(generation.rawValue),
+                "sink_present": String(nextVideoFrameSink != nil),
+                "requested_count": String(videoFrameSinkRebindRequestedCount),
+                "applied_count": String(videoFrameSinkRebindAppliedCount),
+                "no_op_count": String(videoFrameSinkRebindNoOpCount)
+            ])
+        }
         // The observed failure occurred while the old 4032x3024 graph was
         // still delivering into the newly configured 1080p Horizon pipeline.
         // Stop the graph before changing its outputs/format; restart only after

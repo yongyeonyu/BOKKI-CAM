@@ -1,4 +1,15 @@
+## TF1021002A — 1.0.2(11) 배포 진행 (2026-10-02)
+
+아이폰11 MODBEN1002 검증 완료 소스와 HealthKit 제거를 포함해1.0.2(11)로 배포한다. TestFlight 그룹·테스터 노출 및 최신 버전 심사 제출은 실제 완료 뒤 기록한다.
+
 # ShotGuide / YYY CAM 개발 현황 — 2026-10-02
+
+
+## iPhone 11 모드 전환 검증 — MODBEN1002 (2026-10-02)
+- 개발본에 공유 Dual Aspect의 잘못된 warm 렌즈/표시 그래프 수정, 같은 물리 single 세션 재사용, warm 프레임/출력 구성 합치기 반영. 전환/행렬 정책은 CameraInteractionKit, 실제 멀티캠 포맷 재사용 판정은 MultiCameraModeRuntime에 분리. HW only 기본 유지.
+- 7엔진 모드42방향×3회=126회와 연속 요청9회 통과, 기준9건의 단일/공유 렌즈 불일치→0. 실제 UI6표시 모드·메뉴/부분 실패 복구/Video 재진입3/3, 앱 단위5/5, 패키지21/21. 최종 진단에서 멀티캠 구성 재사용3회(준비 전환 포함), 실패/timeout0.
+- 실측 중앙값: 전체892→836ms, Multi Camera→Creator1295→642ms, Dual Aspect→Photo1161→865ms. p951291→1163ms. 같은 계열 전체 중앙값은544→674ms로 증가한 조합도 있으며, 렌즈 오류 수정·상이한 발열 분포를 고려해 모든 전환 속도 개선으로 일반화하지 않는다. 350/600ms 목표는 일부 미달. native 첫 화면 시간/저장 촬영/18/앱 시작 시간은 이번 검증 범위 밖.
+- Debug 개발본11 설치·검증 후 일반 실행. 소스는 미커밋 개발 변경이며 아래 TestFlight10/심사 제출은 이전 배포 상태다. 근거·전체 명령: test.md MODBEN1002 및 `/private/tmp/SG2801-devlogs/MODBEN1002/comparison.csv`, `commands.txt`, `verified11-matrix.xcresult`, `verified11-ui.xcresult`.
 
 ## 현재 App Review / TestFlight — TFRVW1002A (2026-10-02)
 - **1.0.1(10) 재심사 제출 완료, WAITING_FOR_REVIEW**. 기존 제출694162e0-4fc7-4130-aba3-fac5d0e42440의 거절 항목을 resolved 처리하고2026-10-02 14:13 KST 재제출. API와 웹의 제출 항목1.0.1(10)·심사 대기 표시 일치. 승인 후 자동 출시(AFTER_APPROVAL)는 유지했고 별도 메시지 회신은 전송하지 않았다.

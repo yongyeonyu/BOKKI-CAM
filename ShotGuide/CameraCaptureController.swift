@@ -6026,9 +6026,26 @@ final class CameraCaptureController {
         }
     }
 
+    // MODBEN1002: cold and warm paths must configure the same physical input.
+    private func singleCaptureSettings(for requested: ShotGuideCaptureSettings) -> ShotGuideCaptureSettings {
+        var applied = requested
+        let configuration = dualAspectPreviewConfiguration
+        if requested.mode == .dualAspect,
+           !configuration.lensConfiguration.usesIndependentLenses,
+           let sharedLensID = configuration.lensConfiguration.verticalLensID {
+            applied.position = capability.lenses.first(where: { $0.id == sharedLensID })
+                .map { $0.position == .front ? .front : .back } ?? .back
+            applied.mirrorFrontCamera = false
+            applied.lensID = sharedLensID
+            applied.videoResolution = sharedDualAspectSourceResolution(configuration)
+            applied.frameRate = max(configuration.verticalFrameRate, configuration.horizontalFrameRate)
+        }
+        return applied
+    }
+
     private func captureGraphSignature(for settings: ShotGuideCaptureSettings) -> CaptureGraphSignature {
         CaptureGraphSignature.forSettings(
-            settings,
+            singleCaptureSettings(for: settings),
             dualAspectUsesIndependentLenses: settings.mode == .dualAspect
                 && dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
         )
@@ -6479,21 +6496,7 @@ final class CameraCaptureController {
                         singleCaptureSettings.livePhotoEnabled = false
                         preparingCaptureGraph = .single
                     }
-                    if requestedMode == .dualAspect,
-                       !lensConfiguration.usesIndependentLenses,
-                       let sharedLensID = lensConfiguration.verticalLensID {
-                        singleCaptureSettings.position = capability.lenses
-                            .first(where: { $0.id == sharedLensID })
-                            .map { $0.position == .front ? .front : .back }
-                            ?? .back
-                        singleCaptureSettings.mirrorFrontCamera = false
-                        singleCaptureSettings.lensID = sharedLensID
-                        singleCaptureSettings.videoResolution = sharedDualAspectSourceResolution(dualAspectPreviewConfiguration)
-                        singleCaptureSettings.frameRate = max(
-                            dualAspectPreviewConfiguration.verticalFrameRate,
-                            dualAspectPreviewConfiguration.horizontalFrameRate
-                        )
-                    }
+                    singleCaptureSettings = self.singleCaptureSettings(for: singleCaptureSettings)
                     let preparedSingleSettings = singleCaptureSettings
                     let service = captureService
                     let plan: CaptureGraphPlan
@@ -7510,12 +7513,13 @@ final class CameraCaptureController {
             return false
         }
 #endif
-        guard isLifecycleActive,
-              hasActiveCaptureSession,
-              startupTask == nil,
-              source.canReconfigureInPlace(to: target) else { return false }
-        return (source.family == .single && activeCaptureGraph == .single)
-            || (source.family == .multiCam && activeCaptureGraph == .multiCam)
+        return CaptureReconfigurationPolicy.canReconfigure(
+            from: source, to: target,
+            activePresentation: CaptureGraphFamily(rawValue: activeCaptureGraph.rawValue),
+            isLifecycleActive: isLifecycleActive,
+            hasActiveSession: hasActiveCaptureSession,
+            isStarting: startupTask != nil
+        )
     }
 
     private func warmReconfigureSingleCapture(
@@ -7527,10 +7531,12 @@ final class CameraCaptureController {
         let captureGeneration = CaptureGeneration(rawValue: UInt64(max(0, generation)))
         isModeTransitioning = true
         isBusy = true
-        preparingCaptureGraph = .single
+        let applied = singleCaptureSettings(for: updated)
+        let presentation: ActiveCaptureGraph = updated.mode == .dualAspect ? .dualAspect : .single
+        preparingCaptureGraph = presentation
         CameraDiagnostics.shared.record("camera_warm_reconfiguration_started", fields: [
             "mode": updated.mode.rawValue,
-            "lens": updated.lensID ?? "automatic",
+            "lens": applied.lensID ?? "automatic",
             "generation": String(generation),
             "operation_id": String(operation.id)
         ])
@@ -7544,24 +7550,22 @@ final class CameraCaptureController {
                     isBusy = false
                 }
             }
-            await captureService.advanceVideoFrameSinkGeneration(to: captureGeneration)
             let previewFramesRequired = singlePreviewFrameDeliveryRequired(for: updated)
             applyPreviewFrameDeliveryPolicy(for: updated)
-            await captureService.setVideoFrameSink(
-                previewFramesRequired ? sensorDriver : nil,
-                generation: captureGeneration
-            )
             do {
                 if updated.mode.requiresVideoRecording,
                    updated.mode != .timeLapse,
                    microphoneReadiness.overallReadiness != .ready {
                     microphoneReadiness = await captureService.prepareMicrophoneRoutes()
                 }
-                let plan = captureGraphPlan(for: updated, generation: generation)
+                let plan = captureGraphPlan(for: applied, generation: generation)
                 let service = captureService
+                let nextSink = previewFramesRequired ? sensorDriver : nil
                 var discovered = try await captureSessionCoordinator.reconfigure(plan) { lease in
                     try await service.reconfigure(
-                        settings: updated,
+                        settings: applied,
+                        videoFrameSink: nextSink,
+                        generation: captureGeneration,
                         checkpoint: { try await lease.checkpoint() }
                     )
                 }
@@ -7573,8 +7577,17 @@ final class CameraCaptureController {
                 discovered.supportsCreator = capability.supportsCreator
                 discovered.supportsMultiPhoto = capability.supportsMultiPhoto
                 capability = discovered
-                await reconcileSettingsWithAppliedCapture()
-                try await finishStartup(graph: .single, plan: plan)
+                if updated.mode == .dualAspect {
+                    dualAspectLensSupport = Self.dualAspectSharedLensSupportReport(
+                        configuration: dualAspectPreviewConfiguration,
+                        capability: discovered,
+                        commonEpoch: cameraOrientationState.epoch,
+                        physicalOrientation: physicalDeviceOrientation
+                    )
+                } else {
+                    await reconcileSettingsWithAppliedCapture()
+                }
+                try await finishStartup(graph: presentation, plan: plan)
                 CameraDiagnostics.shared.record("camera_warm_reconfiguration_ready", fields: [
                     "mode": updated.mode.rawValue,
                     "generation": String(generation),
@@ -7593,6 +7606,7 @@ final class CameraCaptureController {
                 guard !Task.isCancelled,
                       isLifecycleActive,
                       lifecycleGeneration == generation else { return }
+                await captureService.advanceVideoFrameSinkGeneration(to: captureGeneration)
                 applyPreviewFrameDeliveryPolicy(for: updated)
                 await captureService.setVideoFrameSink(
                     previewFramesRequired ? sensorDriver : nil,
@@ -7600,7 +7614,7 @@ final class CameraCaptureController {
                 )
                 do {
                     let plan = try await prepareCaptureGraph(
-                        for: updated,
+                        for: applied,
                         generation: generation
                     )
                     let service = captureService
@@ -7608,7 +7622,7 @@ final class CameraCaptureController {
                         generation: plan.generation
                     ) { lease in
                         try await service.start(
-                            settings: updated,
+                            settings: applied,
                             checkpoint: { try await lease.checkpoint() }
                         )
                     }
@@ -7617,8 +7631,17 @@ final class CameraCaptureController {
                     discovered.supportsCreator = capability.supportsCreator
                     discovered.supportsMultiPhoto = capability.supportsMultiPhoto
                     capability = discovered
-                    await reconcileSettingsWithAppliedCapture()
-                    try await finishStartup(graph: .single, plan: plan)
+                    if updated.mode == .dualAspect {
+                        dualAspectLensSupport = Self.dualAspectSharedLensSupportReport(
+                            configuration: dualAspectPreviewConfiguration,
+                            capability: discovered,
+                            commonEpoch: cameraOrientationState.epoch,
+                            physicalOrientation: physicalDeviceOrientation
+                        )
+                    } else {
+                        await reconcileSettingsWithAppliedCapture()
+                    }
+                    try await finishStartup(graph: presentation, plan: plan)
                     CameraDiagnostics.shared.record("camera_warm_reconfiguration_cold_fallback_ready", fields: [
                         "mode": updated.mode.rawValue,
                         "generation": String(generation),
@@ -13705,6 +13728,9 @@ extension CameraCaptureController {
             let horizonOnly = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceHorizonOnly")
             let recordingOnly = horizonOnly || ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceVideoOnly")
             let launchOnly = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceLaunchOnly")
+            // MODBEN1002: opt-in timing only; production mode selection is unchanged.
+            let modesOnly = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestModeBenchmark")
+            var plannedModeTransitions = 20
             let multiCamHorizonReadback = ProcessInfo.processInfo.arguments.contains(
                 "-ShotGuideUITestPerformanceMultiCamHorizon"
             )
@@ -13733,6 +13759,7 @@ extension CameraCaptureController {
                 }
                 let stableKeys = Set(rows.compactMap(stableKey))
                 let requiredStableKeys = Set((modeGraphRows + lensGraphRows).compactMap { row -> String? in
+                    if modesOnly, row["fresh_preview_route"] != "existing_sensor_sample_route" { return nil }
                     guard let iteration = row["iteration"] else { return nil }
                     if row["metric"] == "mode_graph_ready", let target = row["target"] {
                         return "mode:\(iteration):\(target)"
@@ -13753,12 +13780,15 @@ extension CameraCaptureController {
                         && $0["fresh_preview_frames_per_driver"] == "3"
                 }
                 let originalSaveRows = rows.filter { $0["metric"] == "record_stop_to_originals_saved" }
-                let expectedStableCount = !launchOnly && !recordingOnly && !multiCamHorizonReadback ? 40 : 0
+                let expectedStableCount = modesOnly ? modeGraphRows.filter {
+                    $0["fresh_preview_route"] == "existing_sensor_sample_route"
+                }.count : (!launchOnly && !recordingOnly && !multiCamHorizonReadback ? 40 : 0)
                 let measurementValidity: [String: Any] = [
                     "mode_graph_ready_count": modeGraphRows.count,
                     "lens_graph_ready_count": lensGraphRows.count,
                     "original_save_stage_count": originalSaveRows.count,
-                    "mode_graph_readiness_complete": modeGraphRows.count == 20,
+                    "mode_graph_readiness_complete": modeGraphRows.count == plannedModeTransitions,
+                    "planned_mode_transitions": plannedModeTransitions,
                     "lens_graph_readiness_complete": lensGraphRows.count == 20,
                     "original_save_stage_complete": originalSaveRows.count == 5,
                     "mode_lens_graph_metrics_are_stable_preview": false,
@@ -13777,10 +13807,10 @@ extension CameraCaptureController {
                     "artifact_directory": directory.path,
                     "status": status, "measurements": rows, "environment": environment,
                     "settings": String(describing: self.settings), "resource_plan": self.resourceAllocationPlanReadbackValue,
-                    "scenario": multiCamHorizonReadback ? "multicam_horizon_photos_readback"
+                    "scenario": modesOnly ? "mode_pair_matrix" : (multiCamHorizonReadback ? "multicam_horizon_photos_readback"
                         : (launchOnly ? "launch_only"
                             : (horizonOnly ? "horizon_video_diagnostic"
-                                : (recordingOnly ? "video_diagnostic" : "full_camera_matrix"))),
+                                : (recordingOnly ? "video_diagnostic" : "full_camera_matrix")))),
                     "measurement_validity": measurementValidity,
                     "phase": phase ?? rows.last?["metric"] ?? "starting",
                     "capture_state": ["busy": self.isBusy, "recording": self.isRecording,
@@ -13821,6 +13851,12 @@ extension CameraCaptureController {
                     : probe.validPreviewing
             }
             @MainActor func activeVideoInputReadback() async -> [String: String] {
+                if settings.mode == .multiPhoto {
+                    return ["active_input_route": "multi_photo",
+                        "actual_active_video_device_id": "not_single_camera",
+                        "actual_front_camera_id": "not_applicable",
+                        "actual_back_camera_id": "not_applicable"]
+                }
                 if settings.usesMultiCamSession {
                     let ids = await multiCamService.currentInputDeviceIDs()
                     return [
@@ -14323,10 +14359,20 @@ extension CameraCaptureController {
                     return
                 }
                 if !recordingOnly {
-                    let modes = availableModes.filter { $0 != .pano && $0 != .photo }
+                    let modes = availableModes.filter { Self.isEnabledProductMode($0) && (modesOnly || $0 != .photo) }
                     guard !modes.isEmpty else { throw NSError(domain: "IP11OPT001.noModes", code: 1) }
-                    for index in 0..<20 {
-                        let requested = index.isMultiple(of: 2) ? modes[(index / 2) % modes.count] : .photo
+                    let modePairs = modesOnly
+                        ? CaptureModeBenchmarkPlan.directedPairs(modes: modes, repetitions: 3) : []
+                    if modesOnly { plannedModeTransitions = modePairs.count }
+                    for index in 0..<plannedModeTransitions {
+                        if modesOnly {
+                            let source = modePairs[index].source
+                            setMode(source)
+                            try await wait("source_\(source.rawValue)") { ready() && self.settings.mode == source }
+                        }
+                        let sourceMode = settings.mode
+                        let requested = modesOnly ? modePairs[index].target
+                            : (index.isMultiple(of: 2) ? modes[(index / 2) % modes.count] : .photo)
                         let target = requested == .dualCapture ? multiCameraLayout.engineMode : requested
                         var targetSettings = settings
                         targetSettings.mode = target
@@ -14341,18 +14387,23 @@ extension CameraCaptureController {
                         }
                         let inputReadback = await activeVideoInputReadback()
                         let activeLensID = inputReadback["actual_active_video_device_id"] ?? "unavailable"
-                        if !settings.usesMultiCamSession,
-                           let selectedLensID = settings.lensID,
-                           activeLensID != selectedLensID {
+                        let requestedLensID = settings.mode == .dualAspect
+                            ? dualAspectPreviewConfiguration.lensConfiguration.verticalLensID : settings.lensID
+                        let lensMatches = settings.usesMultiCamSession || settings.mode == .multiPhoto
+                            || requestedLensID == nil || activeLensID == requestedLensID
+                        if !modesOnly, !lensMatches, let selectedLensID = requestedLensID {
                             throw NSError(domain: "IP11OPT001.modeLensFallback", code: 1,
                                 userInfo: [NSLocalizedDescriptionKey: "Mode \(target.rawValue) requested lens \(selectedLensID), active input is \(activeLensID)"])
                         }
                         var fields = inputReadback.merging([
                             "iteration": String(index),
                             "target": target.rawValue,
+                            "source": sourceMode.rawValue,
                             "resolved_mode": settings.mode.rawValue,
                             "measurement_boundary": "graph_ready",
-                            "requested_lens_id": settings.lensID ?? "automatic",
+                            "requested_lens_id": requestedLensID ?? "automatic",
+                            "lens_matches": String(lensMatches),
+                            "thermal_state": String(ProcessInfo.processInfo.thermalState.rawValue),
                             "fresh_preview_route": drivers == nil
                                 ? "unavailable_no_existing_sensor_sample_route"
                                 : "existing_sensor_sample_route"
@@ -14372,6 +14423,38 @@ extension CameraCaptureController {
                             add("mode_stable_preview", start, fields: fields,
                                 elapsedMilliseconds: Double(windowFields["fresh_preview_stable_window_ms"] ?? ""))
                         }
+                    }
+                    if modesOnly {
+                        // MODBEN1002: exercise latest-request wins while the first
+                        // hardware transition is still running, outside timed pairs.
+                        let bursts: [[CameraMode]] = [
+                            [.dualCapture, .photo, .dualAspect],
+                            [.photo, .dualAspect, .video],
+                            [.dualCapture, .video, .photo]
+                        ]
+                        for round in 0..<3 {
+                            for requests in bursts where requests.allSatisfy({ modes.contains($0) }) {
+                                let final = requests[2]
+                                let start = ProcessInfo.processInfo.systemUptime
+                                for request in requests { setMode(request) }
+                                try await wait("burst_\(final.rawValue)") {
+                                    ready() && self.settings.mode == final
+                                }
+                                let expectedLens = final == .dualAspect
+                                    ? dualAspectPreviewConfiguration.lensConfiguration.verticalLensID : settings.lensID
+                                let input = await activeVideoInputReadback()
+                                let matches = expectedLens == nil
+                                    || input["actual_active_video_device_id"] == expectedLens
+                                add("mode_request_burst", start, fields: input.merging([
+                                    "iteration": String(round), "target": final.rawValue,
+                                    "resolved_mode": settings.mode.rawValue, "lens_matches": String(matches),
+                                    "requests": requests.map(\.rawValue).joined(separator: ",")
+                                ]) { _, new in new })
+                            }
+                        }
+                        try probe.exportProcessDiagnostics(to: directory)
+                        save("completed")
+                        return
                     }
                     let lenses = availableLenses.filter { !$0.isVirtualDevice }
                     guard lenses.count >= 2 else { throw NSError(domain: "IP11OPT001.insufficientLenses", code: 1) }

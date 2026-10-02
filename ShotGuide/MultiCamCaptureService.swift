@@ -1198,6 +1198,63 @@ actor MultiCamCaptureService {
         try await requestAuthorization()
         try await checkpoint()
         guard !isRecording else { throw CaptureError.alreadyRecording }
+        let reuseResourceDecision = resourceDecision()
+        // MODBEN1002: retain identical concrete sensor streams when only the
+        // presentation/main pane changes. Recheck live formats, FPS and costs.
+        if configured, session.isRunning,
+           frontDeviceID == nil || frontDeviceID == frontInput?.device.uniqueID,
+           backDeviceID == nil || backDeviceID == backInput?.device.uniqueID,
+           let applied = appliedVideoConfiguration,
+           !applied.didFallback,
+           MultiCameraSessionConfigurationPolicy.canRetain(
+               applied: applied.applied.multiCameraRuntimeValue,
+               requested: configuration.multiCameraRuntimeValue,
+               constrained: constrainedConfiguration(configuration, decision: reuseResourceDecision).multiCameraRuntimeValue,
+               previousRequested: applied.requested.multiCameraRuntimeValue,
+               allowAutomaticReuse: !reuseResourceDecision.shouldReduceFrameRate
+                   && !reuseResourceDecision.shouldReduceResolution
+                   && !reuseResourceDecision.shouldSafelyFinishRecording
+           ) {
+            let report = capabilityReport()
+            if report.isSupported,
+               let frontFormat = applied.frontFormatID,
+               let backFormat = applied.backFormatID,
+               report.frontVideoCapability?.activeFormatID == frontFormat,
+               report.backVideoCapability?.activeFormatID == backFormat,
+               let frontFPS = report.frontVideoCapability?.activeMinimumFrameRate,
+               let backFPS = report.backVideoCapability?.activeMinimumFrameRate,
+               abs(frontFPS - applied.applied.frameRate(for: .front)) < 0.1,
+               abs(backFPS - applied.applied.frameRate(for: .back)) < 0.1,
+               let frontMaximumFPS = report.frontVideoCapability?.activeMaximumFrameRate,
+               let backMaximumFPS = report.backVideoCapability?.activeMaximumFrameRate,
+               abs(frontMaximumFPS - frontFPS) < 0.1,
+               abs(backMaximumFPS - backFPS) < 0.1 {
+                try await checkpoint()
+                requestedVideoConfiguration = configuration
+                let retained = DualCaptureVideoConfiguration(
+                    resolution: applied.applied.resolution, frameRate: applied.applied.frameRate,
+                    frontResolution: applied.applied.frontResolution, frontFrameRate: applied.applied.frontFrameRate,
+                    backResolution: applied.applied.backResolution, backFrameRate: applied.applied.backFrameRate,
+                    codec: applied.applied.codec, hdrEnabled: applied.applied.hdrEnabled,
+                    performancePolicy: applied.applied.performancePolicy, encodingQuality: applied.applied.encodingQuality,
+                    encoderTopology: applied.applied.encoderTopology, processingMode: applied.applied.processingMode,
+                    mainPane: configuration.mainPane
+                )
+                appliedVideoConfiguration = DualCaptureAppliedVideoConfiguration(
+                    requested: configuration, applied: retained,
+                    frontWidth: applied.frontWidth, frontHeight: applied.frontHeight,
+                    backWidth: applied.backWidth, backHeight: applied.backHeight,
+                    didFallback: false, frontFormatID: frontFormat, backFormatID: backFormat,
+                    frontFrameRate: frontFPS, backFrameRate: backFPS, fallbackReasons: []
+                )
+                CameraDiagnostics.shared.record("multicam_configuration_retained", fields: [
+                    "processing_mode": configuration.processingMode.rawValue,
+                    "startup_milliseconds": String(format: "%.3f",
+                        (ProcessInfo.processInfo.systemUptime - startupBeganAt) * 1_000)
+                ])
+                return capabilityReport()
+            }
+        }
         let resumesExistingPreview = session.isRunning
         defer {
             // A failed/cancelled warm update must not strand the existing graph.

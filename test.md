@@ -2573,3 +2573,34 @@ python3 /private/tmp/SG2801-devlogs/TFBUP1001E/publish_group.py
 - 이전 ko/en-05-hud.png에142BPM·Heart Rate·Apple Watch Connected가 보임을 확인. 공식 imageAsset 원본1242×2688 PNG와 SHA256 manifest를 retired-hud-screenshots/에 백업·검증 후 해당 두 App Store screenshot asset만 제외(DELETE204). 각 언어7→6, 나머지 이미지 ID·순서 보존 GET 및 영어 웹 갤러리 확인. 사용자 원본 파일/촬영 사진·영상은 삭제하지 않음.
 - 심사 연결 빌드를4→10 PATCH204 및 GET ID 일치. 기존 제출694162e0-4fc7-4130-aba3-fac5d0e42440의 거절 항목만 resolved=true PATCH200/READY_FOR_REVIEW, submitted=true PATCH200. 2026-10-02T05:13:23.403Z(14:13 KST) 재제출, 제출·버전 모두 WAITING_FOR_REVIEW. API GET·웹 제출 항목1.0.1(10)/심사 대기 일치. 기존 AFTER_APPROVAL 유지. 심사 연락처·로그인 필요 여부·다른 초안/이전 빌드는 보존, 별도 Resolution Center 메시지 전송/심사 취소 없음.
 - 최종 산출물: /private/tmp/SG2801-devlogs/TFRVW1002A/의 commands.txt, ShotGuide-1.0.1-10.xcarchive, export/ShotGuide.ipa, archive-readback.json/ipa-readback.json, source-manifest.json, build10-valid.json, group-builds-after.json/build-beta-detail-after.json, beta-localizations-after.json, review-notes-after.json/localization-update-*.json/screenshots-after-*.json, review-submitted-readback.json/version-submitted-readback.json, review-submitted-ui.txt/review-submitted.jpg. 완료 배포 항목TFRVW1002A만 temp.md에서 정리하며 실제 GPS 수신·장시간 촬영·저장본·기존 대기 작업 재개 등 기존 미완료 기록은 유지.
+
+
+## MODBEN1002 — iPhone 11 Pro 모드 전환 벤치마크·정확성/세션 재사용 (2026-10-02)
+- 결과: 개발본 Debug/iOS26.7(iPhone12,3)에서 7개 엔진 모드(video/dualCapture/multiPhoto/dualAspect/creator/photo/portrait)의 42개 방향×3회=126회 완료. 최종 잘못된 모드0, 단일/공유 렌즈 불일치0(기준 측정9), 연속 요청9회 마지막 모드·렌즈 일치. 진단의 실패/timeout/cancelled0. UI 레일은 Dual Aspect를 Multi Camera로 묶어 표시하므로 6개 표시 모드를 실제 화면·idle·센서 메뉴 열기/닫기로 순회했다. 실제 저장 촬영 통과를 뜻하지 않는다.
+- 원인·수정: 공유 Dual Aspect의 cold 시작만 별도 렌즈·원본 해상도/FPS를 적용하고 warm은 일반 렌즈로 구성했다. 공통 singleCaptureSettings를 두 경로와 물리 signature에 적용하고, warm에서도 Dual Aspect 지원 readback/표시 그래프를 발행한다. 물리 single과 표시 dualAspect의 차이를 CameraInteractionKit.CaptureReconfigurationPolicy로 분리해 역방향 세션 재사용을 허용했다. 독립 렌즈/다른 계열/변경된 멀티캠 렌즈/비활성·시작 중인 세션은 재시작 조건 유지.
+- 추가 최적화: CameraCaptureService warm 전환의 프레임 소비자 변경을 새 모드 구성에 함께 적용해 기존 그래프 출력·depth를 먼저 해제/재연결하며 commit하는 비용을 제거. 세대 검사·Horizon 정지·ObjC 예외·실패 시 cold 복구는 보존. generation을 주지 않는 기존 enhanced microphone 재구성 경로도 보존.
+- MultiCameraModeRuntime.MultiCameraSessionConfigurationPolicy: 화면 mainPane/쓰이지 않는 전체 해상도만 달라지고 센서별 포맷이 같으면 재사용. 자동 포맷은 이전 요청 의도와 자원 정책이 그대로인 경우만 허용. 실제 입력 ID/포맷 ID/min·max FPS/지원 비용을 서비스에서 다시 확인하며 fallback·자원 축소·인코딩/HDR/처리 모드 변경은 재구성. 최종 프로세스에서 multicam_configuration_retained3회(준비 전환 포함), 서비스 내부 시간4.708/5.940/6.784ms 기록; 전체 UI 전환 시간과 구분.
+- 계측: 기존 opt-in performance probe의 mode-only 분기와 패키지 CaptureModeBenchmarkPlan을 사용. setMode 직전 monotonic uptime→busy/transition 해제·active session·요청 모드·입력 readback까지 측정(앱 poll20ms, XCUITest poll2s는 제외). 기존 sensor sample 경로가 있는18회만 3프레임 stable window 별도 검증18/18. 다른 native 경로의 첫 화면 표시 시간은 미측정으로 명시. 렌즈 오류는 matrix 전체를 기록한 뒤 테스트 assertion으로 실패 처리하며 숨기지 않는다.
+
+| 측정 항목 | 기준 ms | 최종 ms |
+| --- | ---: | ---: |
+| 전체126회 중앙값 | 891.728 | 836.164 |
+| 전체 p95 | 1291.141 | 1163.457 |
+| 전체 최대 | 1540.399 | 1412.927 |
+| Multi Camera→Creator 중앙값 | 1295 | 642 |
+| Dual Aspect→Photo 중앙값 | 1161 | 865 |
+| Photo→Video 중앙값 | 338 | 327 |
+| Video→Photo 중앙값 | 352 | 354 |
+| 같은 물리 계열42회 중앙값 | 543.703 | 673.797 |
+| 다른 물리 계열84회 중앙값 | 972.114 | 970.401 |
+
+- 한계: baseline의9회 잘못된 렌즈 전환은 기능 실패이며 올바른 전환과 같은 작업량으로 비교하지 않는다. 단순히 모든 모드가 빨라졌다고 결론 내리지 않는다. 행별 thermal은 기준 nominal107/fair19, 최종 nominal60/fair56/serious10으로 분포가 달라 개선율을 통제 실험의 인과 효과로 확정하지 않는다. 각 방향 표본3개. HW only 기본·배터리100%·저전력OFF; HUD가 실제 켜진 조건(launch flag만 보고 OFF로 기록하지 않음). 같은 그래프350ms/교차600ms 목표는 모든 조합에서 미달하며 발열·세션 교차·정확한 렌즈/포맷 변경은 추가 병목 후보. CPU 감소/시작 시간/녹화·Photos 저장/iPhone18 기능 검증은 이번 결과에서 주장하지 않는다.
+- 자동 검증: CameraInteractionKit17/17(새 정책/행렬4건 포함), MultiCameraSessionConfigurationPolicy4/4, iPhone11 앱 단위5/5(물리 signature·최신 전환·독립 드라이버 ready·공유 렌즈 불일치·원본 크기), 최종 XCUITest matrix1/1 및 화면 회귀3/3(skip0). 회귀는 전 표시 모드+센서 메뉴, 부분 graph 실패/Horizon 복구, 0.5x Video→Photo→Multi Camera→Video 재진입. `verified11-ui.xcresult` screenshot의 실제 양쪽 preview·메뉴·모드 표시 확인. 이 증거 후 temp.md MODBEN1002만 완료 처리.
+- 근거: baseline run EFF6C580-5167-4F89-93A6-9E8D2F20DF32(126회 완료하되9렌즈 오류로 XCTest FAIL), 최종 A32ED311-6D9B-4805-960C-276A8E6DC294. 원본 `/private/tmp/SG2801-devlogs/MODBEN1002/baseline11-matrix.json`, `/private/tmp/SG2801-devlogs/MODBEN1002/verified11.json`, 각 diagnostics.jsonl; 42방향 `/private/tmp/SG2801-devlogs/MODBEN1002/comparison.csv`, `/private/tmp/SG2801-devlogs/MODBEN1002/comparison.json`, 재분석 `/private/tmp/SG2801-devlogs/MODBEN1002/analyze.py`. 불완전한 앞선 probe/중간 버전은 최종 근거로 대신 사용하지 않는다.
+- 실행: `swift test --package-path ShotGuideCameraKit --filter CameraInteractionKitTests`; `swift test --package-path ShotGuideCameraKit --filter MultiCameraSessionConfigurationPolicyTests`; `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuideUITests -configuration Debug -destination 'platform=iOS,id=00008030-001628201AD2802E' -derivedDataPath /private/tmp/HZBLK92301-device-derived ... -only-testing:ShotGuideUITests/ShotGuideUITests/testMODBEN1002ModePairBenchmarkOnRealDevice test`. 생략 없는 전체 명령/선택한5앱 테스트/3UI 회귀/서명 옵션/기기 복사 명령은 `/private/tmp/SG2801-devlogs/MODBEN1002/commands.txt`. Xcode 직렬 실행, DerivedData 재사용.
+- 산출물: `/private/tmp/SG2801-devlogs/MODBEN1002/verified11-matrix.xcresult`, `/private/tmp/SG2801-devlogs/MODBEN1002/verified11-ui.xcresult`, `/private/tmp/SG2801-devlogs/MODBEN1002/unit11.xcresult`, 각 .log, policy/interaction test logs, `/private/tmp/SG2801-devlogs/MODBEN1002/verified-screenshots/`, `/private/tmp/SG2801-devlogs/MODBEN1002/final-source-sha256.json`. 검증된 개발본은11에 설치했고 테스트 뒤 일반 앱 실행 성공(`normal-launch11.json/.log`). main/origin의 기존 배포 커밋은 변경하지 않았으며 이번 소스는 미커밋 개발 변경이다.
+
+## TF1021002A — 1.0.2 main 배포·HealthKit 제거 심사 제출 (2026-10-02)
+- 시작 main=origin/main=97c5bd9, fetch ahead/behind0/0, worktree는 MODBEN1002 검증한11파일만 변경. 기존9개 소스 SHA256 drift0. 완료30테스트 및 iPhone11 모드126회/연속9회 검증 재사용.
+- 앱·확장·독립 Watch 설정8개 버전1.0.2(11)로 정렬. 아카이브 대상은 iPhone앱·확장만. 현재 ASC1.0.1(10) 심사 대기, 최신빌드10 VALID. 신규11 배포 후 대기 제출을 교체할 예정.
+- 산출물 `/private/tmp/SG2801-devlogs/TF1021002A/`, 완료 단계는 성공 readback 뒤 기록.

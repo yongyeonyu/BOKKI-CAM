@@ -9121,6 +9121,54 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("ALLTMP0002-processing-queue")
     }
 
+    // MODBEN1002: all supported directed mode pairs, three samples each.
+    // App-side monotonic timings exclude XCUITest polling and screenshot cost.
+    func testMODBEN1002ModePairBenchmarkOnRealDevice() throws {
+        try XCTSkipIf(isSimulator, "Physical capture graphs are required")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "photo",
+            "-ShotGuideUITestPerformance", "-ShotGuideUITestModeBenchmark",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.horizonLockMode", "off",
+            "-camera.preview.custom.enabled", "()", "-camera.rideHUD.enabled", "NO"]
+        launchAndAssertSurface()
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.performance.readback").firstMatch
+        XCTAssertTrue(readback.waitForExistence(timeout: 30))
+        let deadline = ProcessInfo.processInfo.systemUptime + 900
+        var value = readback.value as? String ?? ""
+        while !value.hasPrefix("state=completed"), !value.hasPrefix("state=failed"),
+              ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(2))
+            value = readback.value as? String ?? ""
+        }
+        let attachment = XCTAttachment(string: value)
+        attachment.name = "MODBEN1002 mode pair benchmark"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertTrue(value.hasPrefix("state=completed"), value)
+        if let marker = value.range(of: ";report="),
+           let data = String(value[marker.upperBound...]).data(using: .utf8) {
+            let report = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let validity = try XCTUnwrap(report["measurement_validity"] as? [String: Any])
+            XCTAssertEqual(validity["mode_graph_readiness_complete"] as? Bool, true)
+            let rows = try XCTUnwrap(report["measurements"] as? [[String: String]])
+            let modes = rows.filter { $0["metric"] == "mode_graph_ready" }
+            XCTAssertGreaterThan(modes.count, 0)
+            XCTAssertTrue(modes.allSatisfy { $0["target"] == $0["resolved_mode"] })
+            XCTAssertTrue(modes.allSatisfy { $0["lens_matches"] == "true" }, "Requested lens must match actual input for every transition")
+            let bursts = rows.filter { $0["metric"] == "mode_request_burst" }
+            XCTAssertEqual(bursts.count, 9)
+            XCTAssertTrue(bursts.allSatisfy {
+                $0["target"] == $0["resolved_mode"] && $0["lens_matches"] == "true"
+            }, "Rapid requests must finish in the final requested mode and lens")
+            print("MODBEN1002 completed transitions=\(modes.count) bursts=\(bursts.count)")
+        } else { XCTFail("Missing benchmark report") }
+        keepScreenshot("MODBEN1002 final preview")
+        app.terminate()
+    }
+
     func testIP11OPT001LaunchPerformance() throws {
         try runIP11Performance(launchOnly: true)
     }
