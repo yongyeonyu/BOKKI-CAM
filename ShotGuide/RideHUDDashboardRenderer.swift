@@ -1,3 +1,4 @@
+import CameraUI
 import CoreGraphics
 import Foundation
 import UIKit
@@ -167,7 +168,6 @@ enum RideHUDDashboardRenderer {
             layout: layout,
             canvasSize: canvasSize,
             opacity: opacity,
-            alignment: .right,
             context: context
         )
     }
@@ -180,10 +180,11 @@ enum RideHUDDashboardRenderer {
         layout: RideHUDExportLayout,
         canvasSize: CGSize,
         opacity: Double,
-        alignment: NSTextAlignment = .left,
         context: CGContext
     ) {
         let widgetFrame = RideHUDDashboardLayoutMetrics.frame(for: widget, layout: layout, in: canvasSize)
+        let centerX = layout.widgets.first { $0.id == widget.rawValue }?.normalizedX ?? 0.5
+        let alignment: NSTextAlignment = HUDMetricAlignment(normalizedCenterX: centerX) == .leading ? .left : .right
         let widgetScale = scale(for: widget, layout: layout)
         let lineWidth = widgetFrame.width * 0.24
         let lineHeight = widgetFrame.height * 0.03

@@ -63,6 +63,9 @@ struct RideHUDMapSnapshotProvider {
     private static let maximumSnapshotAttempts = 3
     // MAPHUD1001: old cached maps have a different alpha mask.
     private static let manifestVersion = 2
+    // MAPNEO1002: cached exports must change when the bundled map style changes.
+    private static let mapStyleSignature = SHA256.hash(data: RacingHUDMapStyle.data() ?? Data())
+        .map { String(format: "%02x", $0) }.joined()
     private static let manifestFileName = "manifest.json"
 
     private struct CacheManifest: Codable {
@@ -87,6 +90,7 @@ struct RideHUDMapSnapshotProvider {
         let width: Double
         let height: Double
         let manifestVersion: Int
+        let mapStyleSignature: String
     }
 
     /// A time-indexed, disk-backed map cache. A nil file URL is intentional: it
@@ -449,7 +453,8 @@ struct RideHUDMapSnapshotProvider {
             duration: duration,
             width: Double(size.width),
             height: Double(size.height),
-            manifestVersion: manifestVersion
+            manifestVersion: manifestVersion,
+            mapStyleSignature: Self.mapStyleSignature
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

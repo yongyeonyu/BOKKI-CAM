@@ -2032,6 +2032,58 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertFalse(deselect.waitForExistence(timeout: 3))
     }
 
+    func testMAPNEO1002MapPreviewAndWidgetAlignment() throws {
+        app.launchArguments = (isSimulator ? ["-ShotGuideCameraDemo"] : []) + [
+            "-ShotGuideUITestRideHUDPreview", "-ShotGuideUITestResetRideHUDLayout",
+            "-ShotGuideUITestNoPreferencePersistence", "-camera.multicam.layout", "portraitOnTop"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let hud = app.descendants(matching: .any).matching(identifier: "shotguide.ride.hud").firstMatch
+        XCTAssertTrue(hud.waitForExistence(timeout: 10))
+        let menu = app.buttons["shotguide.ride.hud.menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let edit = app.buttons["Edit HUD"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5)); edit.tap()
+
+        func widget(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: "shotguide.ride.hud.widget.\(id)").firstMatch
+        }
+        func assertTitle(_ id: String, trailing: Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let title = app.staticTexts["shotguide.ride.hud.\(id).title"]
+            XCTAssertTrue(title.waitForExistence(timeout: 5), file: file, line: line)
+            let parent = widget(id)
+            XCTAssertEqual(trailing ? title.frame.maxX : title.frame.minX,
+                           trailing ? parent.frame.maxX : parent.frame.minX,
+                           accuracy: 2, "Title edge must follow widget center: \(id)", file: file, line: line)
+        }
+        assertTitle("altitude", trailing: false)
+        assertTitle("pace", trailing: true)
+        keepScreenshot("MAPNEO1002-neon-default")
+        let pace = widget("pace")
+        pace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).tap()
+        XCTAssertTrue(app.otherElements["shotguide.ride.hud.widget.pace.resizeHandle"].waitForExistence(timeout: 3) || app.descendants(matching: .any).matching(identifier: "shotguide.ride.hud.widget.pace.resizeHandle").firstMatch.exists)
+        pace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).press(
+            forDuration: 0.1,
+            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.20, dy: 0.35)),
+            withVelocity: .slow, thenHoldForDuration: 0
+        )
+        assertTitle("pace", trailing: false)
+        let altitude = widget("altitude")
+        altitude.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).tap()
+        altitude.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).press(
+            forDuration: 0.1,
+            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.43)),
+            withVelocity: .slow, thenHoldForDuration: 0
+        )
+        assertTitle("altitude", trailing: true)
+        menu.tap()
+        let done = app.buttons["Done Editing HUD"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5)); done.tap()
+        keepScreenshot("MAPNEO1002-neon-left-right")
+    }
+
     func testRideDashboardHUDPreviewShowsSelectedTelemetryLayout() throws {
         try XCTSkipUnless(isSimulator, "대시보드 HUD 시각 검증은 simulator fixture에서 실행합니다.")
         app.launchArguments = [
@@ -2516,6 +2568,183 @@ final class ShotGuideUITests: XCTestCase {
         modePicker.swipeRight()
         XCTAssertNotEqual(waitForValueChange(in: modePicker, from: "creator", timeout: 10), "creator")
         keepScreenshot("CRE904X008-creator-editor-keyboard-dismiss")
+    }
+
+    func testPRMBEN1002ReaderSchedulerBenchmark() throws {
+        app.launchArguments = (isSimulator ? ["-ShotGuideCameraDemo"] : []) + [
+            "-ShotGuideInitialMode", "creator", "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.creator.singleSensor", "YES", "-shotguide.creator.prompt.layout", "bottom",
+            "-shotguide.creator.script", "첫 문장입니다. 다음 문장입니다. 마지막 문장입니다.",
+            "-shotguide.creator.fontSize", "28", "-shotguide.creator.speed", "12"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let current = app.staticTexts["shotguide.creator.reader.current"]
+        XCTAssertTrue(current.waitForExistence(timeout: 10))
+        let restart = app.buttons["shotguide.creator.reader.restart"]
+        restart.tap()
+        Thread.sleep(forTimeInterval: 5)
+        restart.tap()
+        app.buttons["shotguide.creator.reader.play"].tap()
+        Thread.sleep(forTimeInterval: 6)
+        app.buttons["shotguide.creator.reader.play"].tap()
+        let paused = current.label
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertEqual(current.label, paused)
+        restart.tap()
+        XCTAssertEqual(current.label, "첫 문장입니다.")
+        keepScreenshot("PRMBEN1002-reader-18")
+    }
+
+    func testPRMBEN1002FiveLinesAndSwipeWhilePlaying() throws {
+        for (orientation, rotation) in [("portrait", 0), ("landscapeLeft", 90), ("landscapeRight", -90)] {
+            app.launchArguments = (isSimulator ? ["-ShotGuideCameraDemo"] : []) + [
+                "-ShotGuideInitialMode", "creator", "-ShotGuideUITestNoPreferencePersistence",
+                "-ShotGuideUITestOrientation", "-ShotGuideUITestPhysicalOrientation", orientation,
+                "-camera.orientation.lock", "automatic", "-camera.creator.singleSensor", "YES",
+                "-shotguide.creator.prompt.layout", "bottom",
+                "-shotguide.creator.script", "하나입니다. 둘입니다. 셋입니다. 넷입니다. 다섯입니다. 여섯입니다. 일곱입니다. 여덟입니다. 아홉입니다.",
+                "-shotguide.creator.fontSize", "28", "-shotguide.creator.speed", "12"
+            ]
+            launchAndAssertSurface()
+            dismissDeviceStatusAlertIfNeeded()
+            let current = app.staticTexts["shotguide.creator.reader.current"]
+            let progress = app.staticTexts["shotguide.creator.reader.progress"]
+            XCTAssertTrue(current.waitForExistence(timeout: 10))
+            for _ in 0..<4 { app.buttons["shotguide.creator.reader.next"].tap() }
+            XCTAssertEqual(progress.label, "5 / 9")
+            let surface = app.descendants(matching: .any).matching(identifier: "shotguide.creator.editor.surface").firstMatch
+            XCTAssertEqual(current.frame.midX, surface.frame.midX, accuracy: 2)
+            XCTAssertEqual(current.frame.midY, surface.frame.midY, accuracy: 2)
+            for (offset, text) in [(-2, "셋입니다."), (-1, "넷입니다."), (0, "다섯입니다."), (1, "여섯입니다."), (2, "일곱입니다.")] {
+                let line = offset == 0 ? current : app.staticTexts["shotguide.creator.reader.line.\(offset)"]
+                XCTAssertTrue(line.exists)
+                XCTAssertEqual(line.label, text)
+                XCTAssertTrue(surface.frame.insetBy(dx: -1, dy: -1).contains(line.frame))
+            }
+            keepScreenshot("PRMBEN1002-five-lines-\(orientation)")
+            func swipeLine(forward: Bool) {
+                let rowHeight = rotation == 0 ? current.frame.height : current.frame.width
+                let distance = max(16, rowHeight) * (forward ? -1 : 1)
+                let start = current.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                let vector = rotation == 0 ? CGVector(dx: 0, dy: distance)
+                    : CGVector(dx: rotation == 90 ? -distance : distance, dy: 0)
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(vector))
+            }
+            swipeLine(forward: true)
+            XCTAssertEqual(progress.label, "6 / 9")
+            XCTAssertEqual(app.buttons["shotguide.creator.reader.play"].label, "Play Prompter")
+            app.buttons["shotguide.creator.reader.play"].tap()
+            swipeLine(forward: false)
+            XCTAssertEqual(progress.label, "5 / 9")
+            XCTAssertEqual(app.buttons["shotguide.creator.reader.play"].label, "Pause Prompter")
+            swipeLine(forward: true)
+            XCTAssertEqual(progress.label, "6 / 9")
+            XCTAssertEqual(app.buttons["shotguide.creator.reader.play"].label, "Pause Prompter")
+            let advances = NSPredicate(format: "label != %@", "6 / 9")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: advances, object: progress)], timeout: 10), .completed)
+            app.buttons["shotguide.creator.reader.play"].tap()
+            let paused = progress.label
+            Thread.sleep(forTimeInterval: 2)
+            XCTAssertEqual(progress.label, paused)
+            app.buttons["shotguide.creator.prompt.menu"].tap()
+            XCTAssertTrue(app.buttons["Display Settings"].waitForExistence(timeout: 5))
+            app.terminate()
+        }
+    }
+
+    func testPRMCEN1002CenteredReadingAndPlaybackControls() throws {
+        for orientation in ["portrait", "landscapeLeft", "landscapeRight"] {
+            app.launchArguments = (isSimulator ? ["-ShotGuideCameraDemo"] : []) + [
+                "-ShotGuideInitialMode", "creator", "-ShotGuideUITestNoPreferencePersistence",
+                "-ShotGuideUITestOrientation", "-ShotGuideUITestPhysicalOrientation", orientation,
+                "-camera.orientation.lock", "automatic", "-camera.creator.singleSensor", "YES",
+                "-shotguide.creator.prompt.layout", "bottom",
+                "-shotguide.creator.script", "첫 문장입니다. 다음 문장입니다. 마지막 문장입니다.",
+                "-shotguide.creator.fontSize", orientation == "landscapeRight" ? "72" : "28", "-shotguide.creator.speed", "12"
+            ]
+            launchAndAssertSurface()
+            dismissDeviceStatusAlertIfNeeded()
+            let current = app.staticTexts["shotguide.creator.reader.current"]
+            let surface = app.descendants(matching: .any).matching(identifier: "shotguide.creator.editor.surface").firstMatch
+            XCTAssertTrue(current.waitForExistence(timeout: 10))
+            XCTAssertEqual(current.label, "첫 문장입니다.")
+            XCTAssertEqual(app.staticTexts["shotguide.creator.reader.progress"].label, "1 / 3")
+            XCTAssertEqual(current.frame.midX, surface.frame.midX, accuracy: 2)
+            XCTAssertEqual(current.frame.midY, surface.frame.midY, accuracy: 2)
+            if orientation == "portrait" {
+                app.buttons["shotguide.creator.reader.next"].tap()
+                let nextPage = NSPredicate(format: "label == %@", "2 / 3")
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: nextPage,
+                    object: app.staticTexts["shotguide.creator.reader.progress"])], timeout: 3), .completed)
+                XCTAssertEqual(current.label, "다음 문장입니다.")
+                app.buttons["shotguide.creator.reader.previous"].tap()
+                XCTAssertEqual(current.label, "첫 문장입니다.")
+                app.buttons["shotguide.creator.reader.play"].tap()
+                let advanced = NSPredicate(format: "label != %@", "1 / 3")
+                let progress = app.staticTexts["shotguide.creator.reader.progress"]
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: advanced, object: progress)], timeout: 10), .completed)
+                app.buttons["shotguide.creator.reader.play"].tap()
+                let paused = current.label
+                Thread.sleep(forTimeInterval: 2)
+                XCTAssertEqual(current.label, paused)
+                app.buttons["shotguide.creator.reader.restart"].tap()
+                XCTAssertEqual(current.label, "첫 문장입니다.")
+                keepScreenshot("PRMCEN1002-centered-portrait")
+                app.buttons["shotguide.creator.reader.edit"].tap()
+                XCTAssertTrue(app.textViews["shotguide.creator.editor"].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.buttons["shotguide.creator.keyboardDismiss"].exists
+                    || app.buttons["shotguide.creator.keyboardDismiss.accessory"].exists)
+            } else {
+                keepScreenshot("PRMCEN1002-centered-\(orientation)")
+                // The bounded reader must not intercept the menu outside its frame.
+                app.buttons["shotguide.creator.prompt.menu"].tap()
+                XCTAssertTrue(app.buttons["Display Settings"].waitForExistence(timeout: 5))
+            }
+            app.terminate()
+        }
+    }
+
+    func testPRMBTM1002LandscapePromptBottomAndPortraitRestoration() throws {
+        for (orientation, rotation, layout) in [
+            ("landscapeLeft", 90, "top"),
+            ("landscapeRight", -90, "bottom"),
+            ("portrait", 0, "top"),
+            ("portrait", 0, "bottom")
+        ] {
+            app.launchArguments = (isSimulator ? ["-ShotGuideCameraDemo"] : []) + [
+                "-ShotGuideInitialMode", "creator",
+                "-ShotGuideUITestNoPreferencePersistence",
+                "-ShotGuideUITestOrientation",
+                "-ShotGuideUITestPhysicalOrientation", orientation,
+                "-camera.orientation.lock", "automatic",
+                "-camera.creator.singleSensor", "YES",
+                "-shotguide.creator.prompt.layout", layout
+            ]
+            launchAndAssertSurface()
+            dismissDeviceStatusAlertIfNeeded()
+            let prompt = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.creator.editor.surface").firstMatch
+            let readback = app.staticTexts["shotguide.camera.orientationReadback"]
+            XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+            XCTAssertTrue(readback.waitForExistence(timeout: 10))
+            XCTAssertNotNil(waitForAccessibilityValuePrefix("\(orientation)|\(rotation)|", in: readback, timeout: 10))
+            let screen = app.windows.firstMatch.frame
+            XCTAssertTrue(screen.insetBy(dx: -0.5, dy: -0.5).contains(prompt.frame))
+            if rotation == 90 {
+                XCTAssertLessThan(prompt.frame.maxX, screen.midX)
+                XCTAssertGreaterThan(prompt.frame.height, prompt.frame.width * 2)
+            } else if rotation == -90 {
+                XCTAssertGreaterThan(prompt.frame.minX, screen.midX)
+                XCTAssertGreaterThan(prompt.frame.height, prompt.frame.width * 2)
+            } else {
+                XCTAssertGreaterThan(prompt.frame.width, prompt.frame.height)
+                if layout == "top" { XCTAssertLessThan(prompt.frame.midY, screen.midY) }
+                else { XCTAssertGreaterThan(prompt.frame.midY, screen.midY) }
+            }
+            keepScreenshot("PRMBTM1002-\(orientation)-\(layout)")
+            app.terminate()
+        }
     }
 
     func testCreatorPrompterRotatesWithLandscapeDeviceOnSimulator() throws {

@@ -13119,6 +13119,8 @@ final class CameraCaptureController {
         _ configuration: MultiCamPreviewConfiguration,
         defaults: UserDefaults = .standard
     ) {
+        // MAPNEO1002: real-camera UI fixtures must not persist preview settings.
+        guard shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
         guard let data = try? JSONEncoder().encode(configuration) else { return }
         defaults.set(data, forKey: "camera.multicam.previewConfiguration")
     }
@@ -13151,6 +13153,8 @@ final class CameraCaptureController {
         _ configuration: DualAspectPreviewConfiguration,
         defaults: UserDefaults = .standard
     ) {
+        // MAPNEO1002: real-camera UI fixtures must not persist preview settings.
+        guard shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
         guard let data = try? JSONEncoder().encode(configuration) else { return }
         defaults.set(data, forKey: "camera.dualAspect.previewConfiguration")
     }

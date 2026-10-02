@@ -91,9 +91,39 @@ public struct CreatorPromptLayoutEngine: Sendable {
 
     public func geometry(
         for layout: CreatorPromptLayout,
-        in available: NormalizedRect
+        in available: NormalizedRect,
+        physicalOrientation: CameraPhysicalOrientation = .portrait,
+        contentRotationDegrees: Double = 0,
+        promptFraction: Double = 0.35
     ) -> CreatorPromptLayoutGeometry {
-        let prompt = promptRect(for: layout, in: available)
+        let fraction = promptFraction.isFinite ? min(0.6, max(0.2, promptFraction)) : 0.35
+        // PRMBTM1002: bottom is relative to the viewer, even while the app's
+        // interface stays portrait and only camera content rotates.
+        if physicalOrientation == .landscapeLeft || physicalOrientation == .landscapeRight {
+            let angle = (contentRotationDegrees.truncatingRemainder(dividingBy: 360) + 360)
+                .truncatingRemainder(dividingBy: 360)
+            switch angle {
+            case 90:
+                return CreatorPromptLayoutGeometry(
+                    prompt: NormalizedRect(x: available.x, y: available.y,
+                                           width: available.width * fraction, height: available.height),
+                    camera: NormalizedRect(x: available.x + available.width * fraction, y: available.y,
+                                           width: available.width * (1 - fraction), height: available.height)
+                )
+            case 270:
+                return CreatorPromptLayoutGeometry(
+                    prompt: NormalizedRect(x: available.x + available.width * (1 - fraction), y: available.y,
+                                           width: available.width * fraction, height: available.height),
+                    camera: NormalizedRect(x: available.x, y: available.y,
+                                           width: available.width * (1 - fraction), height: available.height)
+                )
+            case 180:
+                return geometry(for: .top, in: available, promptFraction: fraction)
+            default:
+                return geometry(for: .bottom, in: available, promptFraction: fraction)
+            }
+        }
+        let prompt = promptRect(for: layout, in: available, promptFraction: fraction)
         let camera: NormalizedRect
         switch layout {
         case .top:
@@ -123,22 +153,24 @@ public struct CreatorPromptLayoutEngine: Sendable {
 
     public func promptRect(
         for layout: CreatorPromptLayout,
-        in available: NormalizedRect
+        in available: NormalizedRect,
+        promptFraction: Double = 0.35
     ) -> NormalizedRect {
+        let fraction = promptFraction.isFinite ? min(0.6, max(0.2, promptFraction)) : 0.35
         switch layout {
         case .top:
             return NormalizedRect(
                 x: available.x,
                 y: available.y,
                 width: available.width,
-                height: available.height * 0.35
+                height: available.height * fraction
             )
         case .bottom:
             return NormalizedRect(
                 x: available.x,
-                y: available.y + available.height * 0.65,
+                y: available.y + available.height * (1 - fraction),
                 width: available.width,
-                height: available.height * 0.35
+                height: available.height * fraction
             )
         case .side:
             return NormalizedRect(

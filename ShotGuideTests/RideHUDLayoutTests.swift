@@ -1,9 +1,101 @@
+import SwiftUI
+import MapLibre
 import Foundation
 import UIKit
 import XCTest
 @testable import ShotGuide
 
 final class RideHUDLayoutTests: XCTestCase {
+    @MainActor
+    func testMAPNEO1002LiveMapRendersRoads() async throws {
+        let location = RideLocationSnapshot(
+            latitude: 37.56648, longitude: 126.97795, speedMetersPerSecond: 2.58,
+            altitude: 21, horizontalAccuracy: 4, verticalAccuracy: 4,
+            courseDegrees: 180, isFullAccuracy: true, timestamp: Date()
+        )
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 260)
+        let host = UIHostingController(rootView: RacingHUDMapSurface(
+            location: location, track: [], forceRadar: false, layoutAccessibilityValue: nil
+        ))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func findMap(_ view: UIView) -> MLNMapView? {
+            if let map = view as? MLNMapView { return map }
+            return view.subviews.lazy.compactMap { findMap($0) }.first
+        }
+        var map: MLNMapView?
+        var roadCount = 0
+        for _ in 0..<150 {
+            try await Task.sleep(nanoseconds: 200_000_000)
+            map = findMap(host.view)
+            if let map {
+                roadCount = map.visibleFeatures(in: map.bounds, styleLayerIdentifiers: ["road"]).count
+                if roadCount > 0 { break }
+            }
+        }
+        let renderedMap = try XCTUnwrap(map, "Live MapLibre view missing")
+        print("MAPNEO1002 center=\(renderedMap.centerCoordinate.latitude),\(renderedMap.centerCoordinate.longitude) zoom=\(renderedMap.zoomLevel) roads=\(roadCount) layers=\(renderedMap.style?.layers.map(\.identifier) ?? [])")
+        XCTAssertEqual(renderedMap.centerCoordinate.latitude, location.latitude, accuracy: 0.001)
+        XCTAssertEqual(renderedMap.centerCoordinate.longitude, location.longitude, accuracy: 0.001)
+        XCTAssertGreaterThan(roadCount, 0, "Expected real vector roads at Seoul City Hall, not a background-only map")
+        XCTAssertNotNil(renderedMap.style?.source(withIdentifier: "shotguide-route-source"))
+        let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+        })
+        attachment.name = "MAPNEO1002-native-neon-map"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
+    func testMAPNEO1002SavedAccentTracksWidgetSide() throws {
+        let size = CGSize(width: 600, height: 1000)
+        let state = RideTelemetryState(
+            timestamp: Date(), latitude: 37.56648, longitude: 126.97795,
+            speedMetersPerSecond: 3, altitudeMeters: 21, horizontalAccuracy: 4,
+            courseDegrees: 0, distanceMeters: 1620, gradePercent: 3, elapsedSeconds: 10
+        )
+        for id in [RideHUDWidgetID.altitude, .grade, .acceleration, .distance, .pace] {
+            for center in [0.25, 0.5, 0.75] {
+                var snapshot = RideHUDLayoutSnapshot.dashboardDefault
+                var position = snapshot.layout(for: id)
+                position.normalizedX = center
+                snapshot.set(position, for: id)
+                let layout = snapshot.exportLayout(style: .dashboard, opacity: 1)
+                let frame = RideHUDDashboardLayoutMetrics.frame(for: id, layout: layout, in: size)
+                let format = UIGraphicsImageRendererFormat(); format.scale = 1
+                let image = UIGraphicsImageRenderer(size: size, format: format).image {
+                    RideHUDDashboardRenderer.draw(in: $0.cgContext, canvasSize: size, state: state,
+                                                  measurementSystem: .metric, layout: layout, accelerationG: 0.08)
+                }
+                let cg = try XCTUnwrap(image.cgImage)
+                var rgba = [UInt8](repeating: 0, count: 600 * 1000 * 4)
+                let context = try XCTUnwrap(CGContext(data: &rgba, width: 600, height: 1000,
+                    bitsPerComponent: 8, bytesPerRow: 600 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(cg, in: CGRect(origin: .zero, size: size))
+                var xs: [Int] = []
+                for y in Int(frame.minY)..<Int(frame.minY + 4) {
+                    for x in max(0, Int(frame.minX))..<min(600, Int(frame.maxX)) {
+                        let offset = (y * 600 + x) * 4
+                        if rgba[offset] < 70 && rgba[offset + 1] > 150 && rgba[offset + 2] > 150 {
+                            xs.append(x)
+                        }
+                    }
+                }
+                XCTAssertFalse(xs.isEmpty, "Missing accent: \(id), x=\(center)")
+                let expectedX = center > 0.5 ? frame.maxX - frame.width * 0.12 : frame.minX + frame.width * 0.12
+                if !xs.isEmpty {
+                    XCTAssertEqual(Double(xs.reduce(0, +)) / Double(xs.count), expectedX, accuracy: 2,
+                                   "Accent must follow widget center: \(id), x=\(center)")
+                }
+            }
+        }
+    }
+
     func testHKDEL1002ARetiredWidgetDoesNotResetSavedMapAndMetrics() throws {
         let suiteName = "RideHUDLayoutTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

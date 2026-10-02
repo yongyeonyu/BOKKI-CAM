@@ -118,7 +118,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     init() {
         let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("-ShotGuideUITestResetRideHUDLayout") {
+        if arguments.contains("-ShotGuideUITestResetRideHUDLayout"),
+           CameraCaptureController.shouldPersistCapturePreferences(arguments: arguments) {
             let defaults = UserDefaults.standard
             defaults.removeObject(forKey: RideHUDLayoutSnapshot.persistenceKey)
             defaults.removeObject(forKey: "camera.rideHUD.map.normalizedX")
@@ -173,7 +174,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         })
         _overlayGridLoadError = State(initialValue: overlayGridLoadError)
         _overlayGridPhotoLoadError = State(initialValue: overlayGridPhotoLoadError)
-        _rideHUDLayout = State(initialValue: RideHUDLayoutSnapshot.load())
+        // MAPNEO1002: preview fixtures reset only their in-memory layout.
+        _rideHUDLayout = State(initialValue: arguments.contains("-ShotGuideUITestResetRideHUDLayout")
+            ? .dashboardDefault : RideHUDLayoutSnapshot.load())
         _controlsExpanded = State(
             initialValue: arguments.contains("-ShotGuideControlsExpanded")
         )
@@ -350,7 +353,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             )
             let creatorPromptGeometry = CreatorPromptLayoutEngine().geometry(
                 for: creatorPromptLayout,
-                in: creatorPromptAvailable
+                in: creatorPromptAvailable,
+                physicalOrientation: camera.physicalDeviceOrientation,
+                contentRotationDegrees: cameraContentRotationDegrees,
+                // PRMBEN1002: reserve enough space for five readable rows and 44pt controls.
+                promptFraction: creatorScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.35 : 0.55
             )
             let creatorAvailableFrame = CGRect(
                 x: CGFloat(creatorPromptAvailable.x) * proxy.size.width,
@@ -624,6 +631,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         ? camera.physicalDeviceOrientation : nil
                 )
                 .ignoresSafeArea()
+                // PRMBEN1002: the larger reader must not show the level/grid through its background.
+                .frame(width: camera.settings.mode == .creator ? creatorCameraFrame.width : proxy.size.width,
+                       height: camera.settings.mode == .creator ? creatorCameraFrame.height : proxy.size.height)
+                .clipped()
+                .position(x: camera.settings.mode == .creator ? creatorCameraFrame.midX : proxy.size.width / 2,
+                          y: camera.settings.mode == .creator ? creatorCameraFrame.midY : proxy.size.height / 2)
 
                 if !camera.settings.usesMultiCamSession,
                    camera.settings.mode != .dualAspect,
@@ -809,7 +822,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             rotationDegrees: cameraContentRotationDegrees
                         )
                     )
-                    .zIndex(isCreatorPromptEditing ? 4 : 2)
+                    // PRMCEN1002: the bounded prompt owns its reading controls
+                    // above full-canvas preview/menu positioning layers.
+                    .zIndex(6)
                 }
 
                 audioWaveformOverlay(
@@ -2855,6 +2870,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private func saveRideHUDLayout() {
+        guard CameraCaptureController.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else {
+            recordRideHUDLayoutChange()
+            return
+        }
         rideHUDLayout.save()
         let map = rideHUDLayout.layout(for: .map)
         rideHUDMapNormalizedX = map.normalizedX
@@ -3861,28 +3880,12 @@ private struct CreatorTeleprompterOverlay: View {
     let isRecording: Bool
     @Binding var isEditing: Bool
     @Binding var editorFocused: Bool
-    @State private var startedAt = Date()
-
     var body: some View {
-        GeometryReader { proxy in
-            if isRecording {
-                TimelineView(.animation(minimumInterval: 1 / 30)) { timeline in
-                    let elapsed = max(0, timeline.date.timeIntervalSince(startedAt))
-                    creatorContent(
-                        size: proxy.size,
-                        travel: CGFloat(elapsed * speed)
-                    )
-                }
-            } else {
-                creatorContent(size: proxy.size, travel: 0)
-            }
-        }
-        .allowsHitTesting(!isRecording)
+        creatorContent()
         .onChange(of: isRecording) { _, recording in
             if recording {
                 editorFocused = false
                 isEditing = false
-                startedAt = Date()
             }
         }
         .onChange(of: editorFocused) { _, focused in
@@ -3900,7 +3903,7 @@ private struct CreatorTeleprompterOverlay: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func creatorContent(size: CGSize, travel: CGFloat) -> some View {
+    private func creatorContent() -> some View {
         ZStack(alignment: .topTrailing) {
             if isRecording {
                 recordingBackgroundColor.opacity(opacity * 0.58)
@@ -3914,14 +3917,13 @@ private struct CreatorTeleprompterOverlay: View {
                     .accessibilityLabel("Prompter Editor")
                     .allowsHitTesting(false)
             }
-            if isRecording {
-                Text(script.isEmpty ? cameraUIString("camera.creator.prompt") : script)
-                    .font(.system(size: fontSize, weight: .semibold, design: .rounded))
-                    .foregroundStyle(textColor)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .padding(24)
-                    .offset(y: size.height - travel)
+            if isRecording || (!isEditing && !editorFocused && !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                CreatorTeleprompterReader(
+                    script: script.isEmpty ? cameraUIString("camera.creator.prompt") : script,
+                    fontSize: fontSize, speed: speed, textColor: textColor,
+                    isRecording: isRecording,
+                    onEdit: { isEditing = true; editorFocused = true }
+                )
             } else {
                 ZStack(alignment: .topLeading) {
                     if script.isEmpty {
@@ -3988,16 +3990,15 @@ private struct CreatorPromptLayoutModifier: ViewModifier {
             let contentSize = rotatesQuarterTurn
                 ? CGSize(width: promptFrame.height, height: promptFrame.width)
                 : promptFrame.size
-            content
-                .frame(
-                    width: max(1, contentSize.width),
-                    height: max(1, contentSize.height)
-                )
-                .rotationEffect(.degrees(rotationDegrees))
-                .position(
-                    x: promptFrame.midX,
-                    y: promptFrame.midY
-                )
+            ZStack {
+                content
+                    .frame(width: max(1, contentSize.width), height: max(1, contentSize.height))
+                    .contentShape(Rectangle())
+                    .rotationEffect(.degrees(rotationDegrees))
+                    .position(x: promptFrame.midX, y: promptFrame.midY)
+            }
+            .frame(width: canvasWidth, height: canvasHeight)
+            .contentShape(Path(promptFrame))
         }
     }
 }
@@ -5964,14 +5965,14 @@ private struct RideDashboardHUD: View {
                     in: proxy.size,
                     baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .altitude, in: proxy.size)
                 ) {
-                    dashboardMetric("Altitude", value: altitudeValue, unit: measurementSystem.altitudeUnit, canvasSize: proxy.size)
+                    dashboardMetric("Altitude", value: altitudeValue, unit: measurementSystem.altitudeUnit, widget: .altitude, canvasSize: proxy.size)
                 }
                 editableWidget(
                     .grade,
                     in: proxy.size,
                     baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .grade, in: proxy.size)
                 ) {
-                    dashboardMetric("Grade", value: gradeValue, unit: "%", canvasSize: proxy.size)
+                    dashboardMetric("Grade", value: gradeValue, unit: "%", widget: .grade, canvasSize: proxy.size)
                 }
                 editableWidget(
                     .acceleration,
@@ -5982,6 +5983,7 @@ private struct RideDashboardHUD: View {
                         "Acceleration",
                         value: String(format: "%.2f", levelMonitor.userAccelerationG),
                         unit: "G",
+                        widget: .acceleration,
                         canvasSize: proxy.size
                     )
                 }
@@ -5990,14 +5992,14 @@ private struct RideDashboardHUD: View {
                     in: proxy.size,
                     baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .distance, in: proxy.size)
                 ) {
-                    dashboardMetric("Total Distance", value: distanceValue, unit: measurementSystem.distanceUnit, canvasSize: proxy.size)
+                    dashboardMetric("Total Distance", value: distanceValue, unit: measurementSystem.distanceUnit, widget: .distance, canvasSize: proxy.size)
                 }
                 editableWidget(
                     .pace,
                     in: proxy.size,
                     baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .pace, in: proxy.size)
                 ) {
-                    dashboardMetric("Pace", value: paceValue, unit: "/\(measurementSystem.distanceUnit)", canvasSize: proxy.size, alignment: .trailing)
+                    dashboardMetric("Pace", value: paceValue, unit: "/\(measurementSystem.distanceUnit)", widget: .pace, canvasSize: proxy.size)
                 }
                 editableWidget(
                     .map,
@@ -6183,14 +6185,14 @@ private struct RideDashboardHUD: View {
             .onChanged { value in
                 guard isEditing,
                       activeResizeHandleWidget == nil,
-                      !isResizeHandleStart(
-                        value.startLocation,
-                        for: widget,
-                        in: size,
-                        baseSize: baseSize
-                      ),
                       size.width > 0,
                       size.height > 0 else { return }
+                // MAPNEO1002: classify the initial grab once. A moving resize
+                // handle can cross the start point without owning this drag.
+                if dragOrigins[widget] == nil,
+                   isResizeHandleStart(value.startLocation, for: widget, in: size, baseSize: baseSize) {
+                    return
+                }
                 // A drag cancels the tap that would otherwise select this
                 // widget, so requiring a prior selection made the natural
                 // grab-and-move gesture do nothing. Claim the selection on
@@ -6342,9 +6344,11 @@ private struct RideDashboardHUD: View {
         _ title: String,
         value: String,
         unit: String,
-        canvasSize: CGSize,
-        alignment: HorizontalAlignment = .leading
+        widget: RideHUDWidgetID,
+        canvasSize: CGSize
     ) -> some View {
+        let edge = HUDMetricAlignment(normalizedCenterX: layout.layout(for: widget).normalizedX)
+        let alignment: HorizontalAlignment = edge == .leading ? .leading : .trailing
         VStack(alignment: alignment, spacing: 2) {
             Rectangle()
                 .fill(Color(red: 0.04, green: 0.90, blue: 0.92))
@@ -6352,12 +6356,15 @@ private struct RideDashboardHUD: View {
                     width: canvasSize.width * 0.0923,
                     height: canvasSize.height * 0.00237
                 )
+                .accessibilityIdentifier("shotguide.ride.hud.\(widget.rawValue).accent")
+                .accessibilityLabel("\(title) accent")
             Text(title)
                 .font(.system(
                     size: RideHUDDashboardLayoutMetrics.fontSize(for: .title, in: canvasSize),
                     weight: .medium
                 ))
                 .foregroundStyle(.white.opacity(0.82))
+                .accessibilityIdentifier("shotguide.ride.hud.\(widget.rawValue).title")
             HStack(alignment: .lastTextBaseline, spacing: 4) {
                 Text(value)
                     .font(.system(
@@ -6375,6 +6382,7 @@ private struct RideDashboardHUD: View {
                     ))
             }
         }
+        .frame(maxWidth: .infinity, alignment: edge == .leading ? .leading : .trailing)
     }
 
     private var altitudeValue: String {

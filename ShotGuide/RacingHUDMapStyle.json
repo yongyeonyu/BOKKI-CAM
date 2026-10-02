@@ -1,6 +1,6 @@
 {
   "version": 8,
-  "name": "ShotGuide Racing HUD",
+  "name": "ShotGuide Blue Neon HUD",
   "sources": {
     "openmaptiles": {
       "type": "vector",
@@ -13,21 +13,29 @@
     {
       "id": "background",
       "type": "background",
-      "paint": { "background-color": "#061015" }
+      "paint": {
+        "background-color": "#030B19"
+      }
     },
     {
       "id": "water",
       "type": "fill",
       "source": "openmaptiles",
       "source-layer": "water",
-      "paint": { "fill-color": "#071A24", "fill-opacity": 0.94 }
+      "paint": {
+        "fill-color": "#061C35",
+        "fill-opacity": 0.96
+      }
     },
     {
       "id": "landuse",
       "type": "fill",
       "source": "openmaptiles",
       "source-layer": "landuse",
-      "paint": { "fill-color": "#10282A", "fill-opacity": 0.38 }
+      "paint": {
+        "fill-color": "#102442",
+        "fill-opacity": 0.38
+      }
     },
     {
       "id": "building",
@@ -36,8 +44,21 @@
       "source-layer": "building",
       "minzoom": 12,
       "paint": {
-        "fill-color": "#2B373B",
-        "fill-opacity": ["interpolate", ["linear"], ["zoom"], 12, 0.28, 17, 0.62]
+        "fill-color": "#123556",
+        "fill-opacity": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          12,
+          0.28,
+          17,
+          0.62
+        ],
+        "fill-outline-color": "#256799"
       }
     },
     {
@@ -45,12 +66,106 @@
       "type": "line",
       "source": "openmaptiles",
       "source-layer": "transportation",
-      "filter": ["all", ["==", "$type", "LineString"], ["in", "class", "motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "path", "track", "raceway"]],
-      "layout": { "line-cap": "round", "line-join": "round" },
+      "filter": [
+        "all",
+        [
+          "==",
+          "$type",
+          "LineString"
+        ],
+        [
+          "in",
+          "class",
+          "motorway",
+          "trunk",
+          "primary",
+          "secondary",
+          "tertiary",
+          "minor",
+          "service",
+          "path",
+          "track",
+          "raceway"
+        ]
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round"
+      },
       "paint": {
-        "line-color": "#071015",
+        "line-color": "#021126",
         "line-opacity": 0.95,
-        "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.9, 12, 2.8, 17, 9, 20, 18]
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          5,
+          0.9,
+          12,
+          2.8,
+          17,
+          9,
+          20,
+          18
+        ]
+      }
+    },
+    {
+      "id": "road-glow",
+      "type": "line",
+      "source": "openmaptiles",
+      "source-layer": "transportation",
+      "filter": [
+        "all",
+        [
+          "==",
+          "$type",
+          "LineString"
+        ],
+        [
+          "in",
+          "class",
+          "motorway",
+          "trunk",
+          "primary",
+          "secondary",
+          "tertiary",
+          "minor",
+          "service",
+          "path",
+          "track",
+          "raceway"
+        ]
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round"
+      },
+      "paint": {
+        "line-color": "#1678FF",
+        "line-opacity": 0.46,
+        "line-blur": 3,
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          5,
+          2,
+          12,
+          5,
+          17,
+          12,
+          20,
+          24
+        ]
       }
     },
     {
@@ -58,12 +173,52 @@
       "type": "line",
       "source": "openmaptiles",
       "source-layer": "transportation",
-      "filter": ["all", ["==", "$type", "LineString"], ["in", "class", "motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "path", "track", "raceway"]],
-      "layout": { "line-cap": "round", "line-join": "round" },
+      "filter": [
+        "all",
+        [
+          "==",
+          "$type",
+          "LineString"
+        ],
+        [
+          "in",
+          "class",
+          "motorway",
+          "trunk",
+          "primary",
+          "secondary",
+          "tertiary",
+          "minor",
+          "service",
+          "path",
+          "track",
+          "raceway"
+        ]
+      ],
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round"
+      },
       "paint": {
-        "line-color": "#76868B",
-        "line-opacity": 0.72,
-        "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.5, 12, 1.5, 17, 5.5, 20, 12]
+        "line-color": "#4DADFF",
+        "line-opacity": 0.95,
+        "line-width": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          5,
+          0.5,
+          12,
+          1.5,
+          17,
+          5.5,
+          20,
+          12
+        ]
       }
     },
     {
@@ -74,16 +229,44 @@
       "minzoom": 13,
       "layout": {
         "symbol-placement": "line",
-        "text-field": ["coalesce", ["get", "name:ko"], ["get", "name:en"], ["get", "name"]],
-        "text-font": ["Noto Sans Regular"],
-        "text-size": ["interpolate", ["linear"], ["zoom"], 13, 9, 17, 12],
+        "text-field": [
+          "coalesce",
+          [
+            "get",
+            "name:ko"
+          ],
+          [
+            "get",
+            "name:en"
+          ],
+          [
+            "get",
+            "name"
+          ]
+        ],
+        "text-font": [
+          "Noto Sans Regular"
+        ],
+        "text-size": [
+          "interpolate",
+          [
+            "linear"
+          ],
+          [
+            "zoom"
+          ],
+          13,
+          9,
+          17,
+          12
+        ],
         "text-padding": 3,
         "text-max-angle": 30,
         "text-keep-upright": true
       },
       "paint": {
-        "text-color": "#B9C3C5",
-        "text-halo-color": "#071015",
+        "text-color": "#D0ECFF",
+        "text-halo-color": "#031028",
         "text-halo-width": 1.6
       }
     }

@@ -1,5 +1,55 @@
 # ShotGuide — physical-device verification evidence
 
+## CLNINS1002 — main 반영 및 두 아이폰 설치 (2026-10-02)
+- 요청: 기존 지도 HUD·프롬프터 변경을 보존하며 워크트리 정리, main 커밋·push 후 아이폰11/18에 최신 개발 빌드 설치.
+- 시작 확인: main=origin/main=916c201, 원격 fetch 후 ahead/behind0/0. 변경13개+신규5개이며 별도 worktree 없음. PRMBEN1002 최종 소스9개 hash 일치; MAPNEO1002 지도 전용 코드/테스트/스타일 hash 일치. 이후 프롬프터 작업으로 바뀐 공용 화면/UI 테스트는 PRMBEN1002 검증을 사용.
+- 검증: Debug 일반 앱 `xcodebuild ... -scheme ShotGuide -destination 'generic/platform=iOS' ... build` BUILD SUCCEEDED. 기존 패키지16/16, 아이폰11 최신 5줄 UI1/1 및 읽기 제어 회귀2/2 결과 재사용. `git diff --check` PASS. 설치·일반 실행 결과는 이어서 기록.
+- 산출물/명령: `/private/tmp/SG2801-devlogs/CLNINS1002/build.log`, `commands.txt`. 버전 변경·TestFlight 업로드는 이번 요청 범위에 없음. 18 프롬프터 성능 비교는 PRMBEN1002로 구분.
+
+
+## PRMBEN1002 — 5줄 프롬프터·재생 중 스와이프·18 벤치마크 (2026-10-02)
+- 요청: 아이폰18에서 벤치마킹 후 최적화. 추가 요청을 반영해 현재 줄을 중앙 3번째 칸에 두고 앞뒤2줄씩 표시, 재생 중 위/아래 스와이프로 이동한 뒤 재생 유지. 대본 처음/끝의 없는 줄은 빈칸. 짧은 스와이프는1줄, 긴 스와이프는최대5줄; 일시정지 중 이동은 정지 상태 유지.
+- 구현: 문장 분해 결과 TeleprompterDocument 캐시를 회전/글꼴 재배치에 재사용. 100ms 반복 재생 루프를 현재 줄의 남은 시간에만 깨우는 작업으로 변경. 실제 경과 시간을 pause 시 반영하며 이동/재시작 때 이전 예약 취소. 큰 대본 준비 중 조작 상태 보존. Reader 외 카메라 프레임에 재생 상태 전파하지 않음.
+- 화면: 5줄 가독성을 위해 대본이 있는 프롬프터는 사용 가능 영역55%(기존35%) 사용; 빈 대본/편집 진입 정책 보존. 현재줄 강조, 인접줄 단계별 투명도, 단일줄 분할,44pt 컨트롤 유지. Creator 수평계/격자를 카메라 영역에 맞춰 프롬프터 배경으로 비치지 않도록 조정.
+- 패키지: `swift test --package-path Packages/CameraOverlayKit` 16/16 PASS. 한글·emoji·문장/단락 순서·무손실 분할·캐시 재사용 동등성·재생 중 왕복 이동/경계/타이머 초기화/정지 유지·확대 prompt-camera 비중첩 확인.
+- iPhone11 Pro: `readable-ui11.xcresult` UI2/2 PASS. `testPRMBEN1002FiveLinesAndSwipeWhilePlaying`84.237s: 세로/가로양방향9줄fixture 중 현재5번째줄+전후2줄 노출/중앙/프레임 안쪽, 정지중 위로1줄, 재생중 아래/위1줄, 자동진행재개, 정지후2초유지, 외부메뉴 터치. `testPRMCEN1002CenteredReadingAndPlaybackControls`: 이전/다음/재생/일시정지/재시작/편집·키보드/큰글꼴72·세방향 회귀PASS. 실제카메라 사용, 방향은 기존테스트override이며 물리센서회전/녹화저장검증과 구분.
+- 첫 UI 시도 `five-lines-ui11.xcresult`: 기존35%높이에서는5줄 글자가8pt까지 작아지고16pt스와이프가2줄이동하여1개실패/기존컨트롤회귀1개PASS. 읽기영역확대와스와이프행간최소28pt 수정 후 위2/2통과. 화면확인에서 수평계가대본위로비치는것을발견하여Creator 카메라 영역으로 한정 수정. 최종 `final-ui11.xcresult` 1/1 PASS(83.603s, 세 방향), screenshot에서 수평계/격자와 대본 분리 직접 확인. `functional-readback.json`은 세 세션 모두 swipe_next index5/paused → swipe_previous index4/playing → swipe_next index5/playing을 확인.
+- iPhone18 Pro Max Debug 기준 벤치마크: `baseline-unit18.xcresult`1/1PASS, thermal state0. 동일 한글문단20/2000회 반복,8회중첫회제외7회 중앙값. 1,240자 초기0.242ms/재배치0.248ms;124,000자 초기21.714ms/재배치21.843ms. 반복 대본처리 비용이며 앱 cold launch 시간 아님. 원본수치 `baseline-benchmark.json`.
+- 제한/미완료: 아이폰18이잠겨 UIbaseline은 실행전대기에서중단. 최적화후18성능비교및18화면테스트는 잠금해제후대기. UIbaseline바이너리와runner는 `baseline-products/`, 재실행설정은 `baseline-retry.xctestrun`에 보존. 개선율/배터리절감수치 미주장. 이번기능은 로컬개발본이며TestFlight/심사1.0.2(11)에미포함.
+- 실행명령/산출물: `/private/tmp/SG2801-devlogs/PRMBEN1002/commands.txt`; schemeShotGuide(unit)/ShotGuideUITests(UI), Debug, 단일DerivedData `/private/tmp/HZBLK92301-device-derived`. 같은디렉터리의 로그·xcresult·UI screenshot·진단jsonl. 검증중 생성된 사진/영상저장본 없음.
+
+
+## PRMCEN1002 — 중앙 문장 프롬프터 (2026-10-02)
+- 요청: 현재 읽어야 하는 문장을 가운데 놓고 프롬프터 기능 강화. 기존 녹화 타임라인은 전체 대본을 화면 밑에서 위로 흘려 첫 문장/마지막 문장 중심과 조작 기준이 없었음.
+- 구현: CameraOverlayCore.TeleprompterReadingPlan/Playback에 문장·문단 분리, 화면 길이에 맞춘 긴 문장 구간 분할, 속도 기반 체류 시간, pause/resume/이전/다음/restart/끝 상태 분리. 원문 대본은 수정하지 않음. 마지막 구간은 중앙에 정지. UIKit/SwiftUI와 별도로 패키지 검증 가능.
+- 화면: 신규 CreatorTeleprompterReader에서 현재 구간을 프롬프터 정중앙 강조 영역에 표시, 진행 번호 및 44pt 재생·이동·재시작·편집 버튼. 녹화 전 리허설, 녹화 시작 시 첫 구간 자동 재생/종료 시 정지 경로 연결. 백그라운드 진입 시 정지. 큰 글꼴은 저장 설정을 유지하며 낮은 가로 영역에 표시 크기만 맞춤. 비동기 대본 준비가 pause/stop 상태를 덮어쓰지 않도록 적용 시점의 현재 재생 상태 사용. 가로 하단 PRMBTM1002 유지.
+- 패키지: `swift test --package-path Packages/CameraOverlayKit` 13/13 PASS. 한국어 문장/줄바꿈·빈 대본, 가족 emoji 포함 긴 대본의 내용 누락0 및 구간 길이, 속도·비정상 입력, 일시정지/재개/끝·재시작/이동 경계 확인.
+- 실기기 UI: `bounded-ui11.xcresult` 2/2 PASS: 기존 가로/세로 배치4조건59.644s, 새 읽기 조작50.296s. 최종 `verified-ui11.xcresult` 읽기 UI1/1 PASS58.397s: 첫 문장 중앙 좌표,3구간 확인, 이전/다음, 진행 번호를 기준으로 실제 자동 전환 대기,2초 일시정지 유지, restart, 편집/키보드 진입. 세로·가로양방향 중앙 표시, 가로Right 글꼴72 설정 시 화면 맞춤, 프롬프터 밖 Prompt 메뉴 열기 확인. 방향은 기존 UI-test override이며 손 회전 센서 검증과 구분.
+- 실패 이력/수정: 최초 ui11은 launch argument의 줄바꿈 대본이 첫 줄만 들어가1/1로 나타나 다음 버튼 disabled; 단위 테스트의 다중 줄 원문 보존은 통과했고 UI fixture는 한 줄3문장으로 변경. final-ui11/controls-ui11은 버튼 이벤트가 전달되지 않아 문장 이동 실패(creator_prompter_action0). 프롬프터 터치 영역을 실제 prompt frame으로 제한하고 full-canvas 메뉴 배치 레이어 위z6에서 받도록 수정 후 성공. 한국어 AX label이 NFD이므로 자동 진행 대기는 ASCII 진행 번호 비교를 사용. 로그에는 원문 없이 구간 수/위치/조작 상태만 기록.
+- 실행: scheme ShotGuideUITests, Debug, iPhone11 destination, only-testing `ShotGuideUITests/ShotGuideUITests/testPRMCEN1002CenteredReadingAndPlaybackControls`, 배치 회귀 `testPRMBTM1002LandscapePromptBottomAndPortraitRestoration`. 전체 명령 `/private/tmp/SG2801-devlogs/PRMCEN1002/commands.txt`; 로그·xcresult·최종 화면 `PRMCEN1002-centered-portrait.png`/`-landscapeLeft.png`/`-landscapeRight.png`, source-manifest.json. `git diff --check` PASS.
+- 한계: 설정 속도 기반 자동 진행. 이번 검증은 실제 카메라가 켜진 읽기 UI/정책 검증이며 실제 녹화 중 조작·저장 파일·키보드 회전·18 실기기는 미검증. 기존 미커밋 MAPNEO1002/PRMBTM1002 변경 보존. 커밋/push/TestFlight 미수행.
+
+
+## PRMBTM1002 — 가로 프롬프터 하단 배치 (2026-10-02)
+- 원인: Creator 프롬프터 콘텐츠만 회전하고 top/bottom/side 영역은 세로 canvas 좌표를 유지. 가로로 볼 때 프롬프터가 옆에 남고 긴 대본 너비가 확보되지 않음.
+- 해결: CameraOverlayCore.CreatorPromptLayoutEngine에서 물리 가로일 때 보는 방향의 하단35%를 prompt, 나머지65%를 camera에 할당. portrait 고정 UI의 +90°는 왼쪽 strip, -90°는 오른쪽 strip으로 배치하여 기기를 돌려 보면 하단이 됨. 실제 가로 interface의0°/180°도 하단으로 변환. 세로 기존 저장 top/bottom/side 설정·편집 시 keyboard-safe 영역 보존. 저장값을 변경하지 않음.
+- 검증: `swift test --package-path Packages/CameraOverlayKit` 8/8 PASS. 새 정책 테스트는 저장 배치3종×물리 가로2종×콘텐츠 회전4종=24조건에 viewer 기준 하단/전체 폭/카메라 비중첩 검증; 세로2방향×3배치 유지6조건 확인.
+- iPhone11 Pro Debug XCUITest `testPRMBTM1002LandscapePromptBottomAndPortraitRestoration` 1/1 PASS(60.958s). 가로Left/top·가로Right/bottom·세로top·세로bottom 4회 실행, 방향 readback/프롬프터 화면 경계/하단 위치/가로 읽기 영역 비율 assertion 및 screenshot. 실제 카메라 사용, 방향은 기존 UI 테스트 orientation override로 주입했으며 사람의 물리 회전/센서 감지 검증과 구분. 양쪽 가로 screenshot에서 camera와 prompt 비중첩 직접 확인. `git diff --check` PASS.
+- 실행: `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuideUITests -configuration Debug -destination 'platform=iOS,id=00008030-001628201AD2802E' ... -only-testing:ShotGuideUITests/ShotGuideUITests/testPRMBTM1002LandscapePromptBottomAndPortraitRestoration test`. 전체 명령 `/private/tmp/SG2801-devlogs/PRMBTM1002/commands.txt`; 결과 `package.log`, `ui11.log`, `ui11.xcresult`; 화면 `landscape-left.png`, `landscape-right.png`, `portrait-top.png`, `portrait-bottom.png`; source-manifest.json.
+- 한계: iPhone18 현재 unavailable. 실제 센서 회전·녹화 저장·키보드 입력 중 회전은 이번 검증 범위 밖. 앞선 MAPNEO1002 미커밋 작업 보존, commit/push/TestFlight 미수행.
+
+
+## MAPNEO1002 — 네온 지도·중앙 기준 HUD 정렬 (2026-10-02)
+- 요청: 하단 단색 지도 수정, 파란 네온 지도, 화면 중앙 기준 좌/우 위젯 제목·강조선 정렬, 실제 미리보기 확인.
+- 재현: iPhone 11 Pro의 실제 MapLibre에서 style layer는 준비됐지만 center=0,0 / zoom12 / visible roads0으로 30초 유지. GPS 카메라 갱신을 style delegate 플래그로 막던 경로를 제거하고 attach/update에서 이미 준비된 style의 route layer를 idempotent 설치. 수정 후 center=37.56648,126.97795 / zoom16.6 / 실제 도로18개 / route source 확인. 네트워크 타일 소스 응답200도 확인.
+- 구현: 남색 바탕·파란 도로 glow·건물 윤곽·밝은 지명. 기존 전체 폭·상단40% alpha fade·지도 출처 유지. 스타일 해시를 저장 지도 캐시 키에 포함. CameraUI.HUDMetricAlignment로 화면 중앙 이하 left, 초과 right 정책 공유; 미리보기와 저장 renderer의 제목/강조선/수치/단위에 적용.
+- 회귀: `updated-unit11.xcresult` 14/14 PASS(1.547s). 실제 타일 통합, HUD 레이아웃, snapshot cache, 출처 포함. 저장 HUD 이미지의 5개 수치×좌/중앙/우=15조건 강조선 픽셀 위치 통과. 실제 Photos 저장 영상 검증은 아님.
+- UI 이력: `ui11.xcresult` restricted-camera fixture 1/1 PASS(33.743s). 실제 카메라 `final-ui11`, `verified-ui11`은 Pace 드래그가 중앙을 넘기 전에 멈춰 정렬 assertion 실패. 이동 중 resize handle이 최초 grab 위치를 지나면 재판정으로 drag를 차단하는 기존 결함을 확인하고 최초 grab에만 판정하도록 수정. 최종 `drag-fixed-ui11.xcresult` 실제 카메라 UI 1/1 PASS(34.165s): 선택·Pace 좌측 이동/왼쪽 정렬·Altitude 우측 이동/오른쪽 정렬·편집 종료. `preview-iphone11.png`에서 도로·건물·부드러운 상단 fade·위젯 좌우 정렬 직접 확인.
+- 테스트 부작용: 첫 ui11의 기존 reset/save 경로가 noPreferencePersistence를 무시하여 iPhone11 저장 HUD 배치를 초기화하고 시험 위치를 저장함. 원래 배치 백업은 없어 복구 확인 불가. fixture reset을 메모리에만 적용하고 HUD save 및 실제 카메라 preview configuration 저장에 persistence guard 추가. preview configuration은 확보한 before plist로 복구. 이후 `preferences-before-final-ui11.plist`↔`preferences-after-verified-ui11.plist` 및 최종 `preferences-after-drag-fixed-ui11.plist` 전체 key/value 일치(변경0). 이 비교는 첫 테스트 이전 HUD 배치 복구를 뜻하지 않음.
+- 미리보기 위치/속도는 서울 시청 고정 fixture이며 도로는 실제 OpenFreeMap 타일. 실제 GPS 이동·오프라인 지도·장시간 녹화·18 실기기는 미검증. 이번 수정은 로컬 Debug 개발본이며 TestFlight 1.0.2(11)·심사 제출본에 미포함.
+- 실행: `xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide ... -only-testing:ShotGuideTests/RideHUDLayoutTests -only-testing:ShotGuideTests/RideHUDMapSnapshotProviderTests -only-testing:ShotGuideTests/CameraFeatureModelsTests/testRacingHUDMapStyleUsesOpenFreeMapWithRequiredAttribution test`; UI는 scheme ShotGuideUITests, only-testing ShotGuideUITests/ShotGuideUITests/testMAPNEO1002MapPreviewAndWidgetAlignment. 공통 destination iPhone11, Debug, 단일 DerivedData. 정확한 전체 명령: `/private/tmp/SG2801-devlogs/MAPNEO1002/commands.txt`. 로그·xcresult·화면·source manifest·preferences readback: 같은 디렉터리. `git diff --check` PASS.
+
+
 This is the retained verification ledger. Each dated section describes the
 source/build available at that time; earlier results do not validate later
 changes. Current open acceptance gates live in the local `temp.md`.

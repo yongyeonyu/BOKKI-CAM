@@ -200,7 +200,6 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
     final class Coordinator: NSObject, MLNMapViewDelegate {
         var parent: RacingHUDVectorMap
         private weak var mapView: MLNMapView?
-        private var styleIsLoaded = false
         private var lastRouteSignature = ""
         private var lastRouteUpdateUptime: TimeInterval = 0
         private var lastCameraUpdateUptime: TimeInterval = 0
@@ -212,6 +211,7 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
 
         func attach(to mapView: MLNMapView) {
             self.mapView = mapView
+            updateContent(in: mapView)
         }
 
         func detach() {
@@ -219,10 +219,15 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
         }
 
         func updateContent(in mapView: MLNMapView) {
-            guard styleIsLoaded else { return }
+            // MAPNEO1002: inline JSON can finish loading before the delegate is
+            // attached. GPS camera updates must never depend on that callback.
+            if let style = mapView.style {
+                installRouteLayers(in: style)
+            }
             let uptime = ProcessInfo.processInfo.systemUptime
             let signature = routeSignature(parent.track)
-            if signature != lastRouteSignature,
+            if mapView.style?.source(withIdentifier: "shotguide-route-source") != nil,
+               signature != lastRouteSignature,
                uptime - lastRouteUpdateUptime >= 1 {
                 lastRouteSignature = signature
                 lastRouteUpdateUptime = uptime
@@ -245,7 +250,6 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
-            styleIsLoaded = true
             installRouteLayers(in: style)
             lastRouteSignature = ""
             lastRouteUpdateUptime = 0
@@ -270,6 +274,8 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
         }
 
         private func installRouteLayers(in style: MLNStyle) {
+            // Idempotent for an already-loaded inline style and later callbacks.
+            guard style.source(withIdentifier: "shotguide-route-source") == nil else { return }
             let source = MLNShapeSource(
                 identifier: "shotguide-route-source",
                 features: [],

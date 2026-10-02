@@ -54,6 +54,45 @@ import CameraContracts
     #expect(side.camera.height == available.height)
 }
 
+// PRMBTM1002: rotate each pane back into viewer space; the prompt must
+// occupy the full-width bottom strip without overlapping the camera.
+@Test func creatorLandscapePromptStaysBelowCameraForEverySavedLayout() {
+    let available = NormalizedRect(x: 0.1, y: 0.2, width: 0.8, height: 0.6)
+    let engine = CreatorPromptLayoutEngine()
+    for layout in CreatorPromptLayout.allCases {
+        for orientation in [CameraPhysicalOrientation.landscapeLeft, .landscapeRight] {
+            for angle in [0.0, 90, -90, 180] {
+                let result = engine.geometry(for: layout, in: available,
+                    physicalOrientation: orientation, contentRotationDegrees: angle)
+                func viewerRect(_ rect: NormalizedRect) -> (x: Double, y: Double, w: Double, h: Double) {
+                    let x = (rect.x - available.x) / available.width
+                    let y = (rect.y - available.y) / available.height
+                    let w = rect.width / available.width
+                    let h = rect.height / available.height
+                    switch angle {
+                    case 90: return (y, 1 - x - w, h, w)
+                    case -90: return (1 - y - h, x, h, w)
+                    case 180: return (1 - x - w, 1 - y - h, w, h)
+                    default: return (x, y, w, h)
+                    }
+                }
+                let prompt = viewerRect(result.prompt)
+                let camera = viewerRect(result.camera)
+                #expect(abs(prompt.x) < 1e-9)
+                #expect(abs(prompt.w - 1) < 1e-9)
+                #expect(abs(prompt.y + prompt.h - 1) < 1e-9)
+                #expect(abs(prompt.h - 0.35) < 1e-9)
+                #expect(abs(camera.y) < 1e-9)
+                #expect(abs(camera.y + camera.h - prompt.y) < 1e-9)
+            }
+        }
+        for orientation in [CameraPhysicalOrientation.portrait, .portraitUpsideDown] {
+            #expect(engine.geometry(for: layout, in: available, physicalOrientation: orientation)
+                == engine.geometry(for: layout, in: available))
+        }
+    }
+}
+
 @Test func vectorProjectorUsesPaneBoundsRotationAndMirroring() {
     let document = OverlayVectorDocument(paths: [
         .init(
@@ -146,4 +185,25 @@ import CameraContracts
         projectionRect: rect,
         tolerance: 18
     ) == nil)
+}
+
+// PRMBEN1002: a five-line reader takes more room, but never overlaps the camera.
+@Test func expandedCreatorReaderKeepsCameraSeparateAndBoundsSafe() {
+    let available = NormalizedRect(x: 0.1, y: 0.2, width: 0.8, height: 0.6)
+    let engine = CreatorPromptLayoutEngine()
+    for angle in [0.0, 90, -90, 180] {
+        let result = engine.geometry(for: .bottom, in: available,
+            physicalOrientation: .landscapeLeft, contentRotationDegrees: angle, promptFraction: 0.55)
+        let prompt = result.prompt
+        let camera = result.camera
+        #expect(abs(prompt.width * prompt.height + camera.width * camera.height
+            - available.width * available.height) < 1e-9)
+        #expect(prompt.x >= available.x && prompt.y >= available.y)
+        #expect(prompt.x + prompt.width <= available.x + available.width + 1e-9)
+        #expect(prompt.y + prompt.height <= available.y + available.height + 1e-9)
+        #expect(abs(prompt.width * prompt.height / (available.width * available.height) - 0.55) < 1e-9)
+    }
+    let portrait = engine.geometry(for: .bottom, in: available, promptFraction: 0.55)
+    #expect(portrait.prompt.height == available.height * 0.55)
+    #expect(abs(portrait.camera.y + portrait.camera.height - portrait.prompt.y) < 1e-9)
 }

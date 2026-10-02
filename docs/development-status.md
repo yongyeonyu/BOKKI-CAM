@@ -1,5 +1,31 @@
 # ShotGuide / YYY CAM 개발 현황 — 2026-10-02
 
+## 로컬 개발본 — PRMBEN1002 5줄 프롬프터·재생 중 스와이프 (2026-10-02)
+- 현재 줄을 중앙 3번째 칸으로 강조하고 앞뒤 2줄씩 표시. 재생 중 위/아래 스와이프 시 재생 유지, 정지 중 이동 시 정지 유지. 처음/끝의 빈 칸은 유지. 가독성을 위해 읽기 영역 55%로 확대하고 수평계·격자는 카메라 영역 안에 배치.
+- 대본 문장 분해 캐시 및 줄 경계에서만 깨우는 재생 예약 적용. 패키지 16/16, iPhone11 세 방향 5줄/스와이프 및 기존 제어 UI 2/2, 최종 화면 보정 후 UI 1/1 PASS. 명령/로그/캡처: `test.md` PRMBEN1002, `/private/tmp/SG2801-devlogs/PRMBEN1002/`.
+- iPhone18 기준 단위 벤치마크 1/1 PASS. 기기 잠금으로 UI 기준 측정과 최적화 후 비교는 미완료이며 개선율은 미확정. 물리 회전 센서·녹화 저장 검증 및 배포와 구분. 이 개발본은 미커밋이며 TestFlight/심사 1.0.2(11)에 미포함.
+
+
+## 로컬 개발본 — PRMCEN1002 중앙 문장 프롬프터 (2026-10-02)
+- 현재 읽을 구간을 중앙에 강조, 긴 문장은 화면 길이에 맞춰 분할. 설정 속도 자동 진행·리허설·일시정지·이전/다음·처음부터·진행 번호·편집 진입. 마지막 구간 중앙 정지. 기존 대본/설정 및 가로 하단 배치 유지.
+- 문장/재생 정책은 CameraOverlayCore, 화면은 CreatorTeleprompterReader로 분리. 패키지13/13, iPhone11 새 UI/배치 회귀2/2와 최종 읽기UI1/1 PASS. 세로/가로양방향·큰 글꼴·외부 메뉴 터치 확인. 세부 명령/실패 이력/미리보기: test.md PRMCEN1002, `/private/tmp/SG2801-devlogs/PRMCEN1002/commands.txt`.
+- 실제 녹화 중 조작/저장본 및18 검증은 별도. MAPNEO1002/PRMBTM1002와 함께 미커밋 로컬 Debug 개발본이며 TestFlight/심사1.0.2(11)에 미포함.
+
+
+## 로컬 개발본 — PRMBTM1002 가로 프롬프터 하단 (2026-10-02)
+- Creator 가로 양방향은 보는 방향의 하단35%를 프롬프터에 배치하고 카메라 영역을 분리. 세로 top/bottom/side 저장 설정 유지. CameraOverlayCore 정책으로 계산하며 기존 콘텐츠 회전과 연동.
+- 패키지8/8·아이폰11 UI1/1(4배치) PASS, 양쪽 가로 screenshot 확인. 기기 UI 테스트의 방향 override 사용; 실제 손 회전 센서/녹화 저장/키보드 회전 검증과 구분. 명령·artifact: test.md PRMBTM1002, `/private/tmp/SG2801-devlogs/PRMBTM1002/commands.txt`.
+- MAPNEO1002와 함께 미커밋 로컬 Debug 개발본. TestFlight/심사 1.0.2(11)에 미포함.
+
+
+## 로컬 개발본 — MAPNEO1002 네온 지도·HUD 정렬 (2026-10-02)
+- 지도 스타일 로드 플래그 때문에 GPS center가 0,0에 머물던 경로 수정. 실제 OpenFreeMap 도로18개 확인, 파란 네온 도로/건물/지명 적용, 기존 전체 폭·상단 투명 fade 유지. 저장 snapshot 캐시에 스타일 해시 반영.
+- CameraUI 정책으로 위젯 중심이 화면 중앙 이하이면 왼쪽, 초과하면 오른쪽 정렬. live/export 제목·강조선·수치에 공통 적용. HUD 이동 중 resize handle 재판정으로 드래그가 멈추던 결함도 수정.
+- iPhone11 Pro 단위/통합14/14, 저장 HUD 픽셀15조건, 최종 실제 카메라 UI1/1 PASS. 실제 미리보기 `/private/tmp/SG2801-devlogs/MAPNEO1002/preview-iphone11.png`. 서울 시청 GPS/속도 fixture + 실제 지도 타일이며 실제 GPS 이동·Photos 저장 영상 검증은 아님.
+- 첫 테스트가 기존 HUD 저장 배치를 초기화하는 부작용 발생(원래 배치 백업 없음). fixture 저장 차단 수정 후 최종 전후 전체 설정 변경0 확인. 상세 이력·명령은 test.md MAPNEO1002 및 같은 artifact 디렉터리의 commands.txt/preferences-readback.json.
+- 이번 변경은 미커밋 로컬 Debug 개발본. 아래 배포 완료된 TestFlight/심사 1.0.2(11)에는 미포함.
+
+
 ## 현재 App Review / TestFlight — TF1021002A (2026-10-02 17:40 KST)
 
 - **1.0.2(11) 재심사 제출 완료, WAITING_FOR_REVIEW**. 제출 `ddbe7a1d-2908-455f-8bcd-626e7a56b4a8`, 앱/버전/빌드 API와 웹 표시 일치. 기존1.0.1(10) 심사 대기 제출은 사용자 요청으로 회수하고 기존 빈 IOS 초안을 재사용했다. 승인 후 자동 출시(AFTER_APPROVAL)는 유지한다.
