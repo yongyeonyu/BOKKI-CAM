@@ -1,4 +1,4 @@
-# Codex(ChatGPT) 인계 프롬프트 — 2026-10-01
+# Codex(ChatGPT) 인계 프롬프트 — 2026-10-02
 
 아래 블록을 Codex에 그대로 보낸다.
 
@@ -6,10 +6,10 @@
 대표님 Mac의 로컬 저장소 /Users/u_mo_c/Documents/taption cam (GitHub https://github.com/yongyeonyu/ShotGuide, 브랜치 main)에서 iOS 카메라 앱 ShotGuide(표시 이름 YYY CAM) 작업을 이어받아 주세요. 사용자는 "대표님"이며 한국어 존댓말로, 결론 먼저 짧게 보고합니다.
 
 ## 현재 상태 (2026-10-02)
-- main 최신 배포/기록 커밋은 31770aa. 현재 로컬 변경·검증은 development-status.md와 test.md의 최신 HKDEL1002A 기록을 먼저 확인한다.
-- TestFlight 1.0.1(9) VALID/IN_BETA_TESTING, ShotGuide Internal 그룹 목록 및 테스터 화면 readback 완료. 실제 두 기기의 촬영·저장 검증과 구분한다.
-- App Review 심사본1.0.1(4)는 2.5.1 HealthKit 고지 문제로 재거절. TestFlight9는 심사본 교체가 아니다.
-- 대표님은 심박수·Apple HealthKit 완전 제거를 지시했다. 로컬 코드/권한/capability/영상 표시를 HKDEL1002A로 제거했다. 계약44/44·18 unit14/14·UI1/1·Release 및 최종 앱 HealthKit 미포함 검사 통과. 18에는 제거된 Release 개발본을 설치/일반 실행했다. 실촬영/GPS 실제 수신은 별도 확인한다. 기존 TestFlight9는 HealthKit이 남아 있으므로 제거본을 새로 배포하기 전까지 혼동하지 않는다.
+- 배포 소스는 main ad68ab4, HealthKit 제거·빌드10을 정상 commit/push했다. 결과 기록은 후속 main 커밋이며 최신 HEAD/원격/clean은 git status와 test.md TFRVW1002A/final-readback.json을 확인한다.
+- TestFlight 1.0.1(10) VALID/IN_BETA_TESTING, ShotGuide Internal 그룹 목록·테스터 화면의 설치됨1.0.1(10) readback 완료. 실제 두 기기의 다운로드·촬영·저장 검증과 구분한다.
+- 기존 심사본1.0.1(4)의2.5.1 거절을 HealthKit 제거로 해결했다. 심사 Notes/한·영 HUD 설명을 정정하고 심박이 나오는 이전 HUD 홍보 스크린샷은 원본 보존 후 제외했다. 빌드10으로 교체해2026-10-02 14:13 KST 재제출, 같은 제출694162e0-4fc7-4130-aba3-fac5d0e42440가 WAITING_FOR_REVIEW이다. AFTER_APPROVAL 유지, 별도 회신 메시지/심사 취소는 하지 않았다.
+- 대표님 지시로 심박수·Apple HealthKit 코드/권한/capability/영상 표시를 HKDEL1002A로 제거했다. 계약44/44·18 unit14/14·카메라 제한/합성 GPS UI1/1 통과. 신규 배포 archive/IPA도 앱·확장 HealthKit 미포함·서명·버전·iPhone 전용/Watch 미포함 검사 통과. 18에는 이전 제거 Release 개발본9을 설치/일반 실행했고 새 배포본은10이다. 실제 GPS 수신·장시간 촬영·새 저장본 확인은 별도 대기. 이전 TestFlight9는 HealthKit이 있으므로 혼동하지 않는다.
 - 파노라마는 PANDEL1001로 제거했다. 파노라마·Watch 심박 기능 재추가/실촬영 검증은 대상이 아니다. GPS 지도·수치 HUD는 유지한다.
 - temp.md는 Git 제외 요청 기록이며, test.md는 추적하는 검증 기록이다. 최신 미커밋 여부는 git status로 확인한다.
 
