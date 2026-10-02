@@ -3,7 +3,7 @@
 ## CLNINS1002 — main 반영 및 두 아이폰 설치 (2026-10-02)
 - 요청: 기존 지도 HUD·프롬프터 변경을 보존하며 워크트리 정리, main 커밋·push 후 아이폰11/18에 최신 개발 빌드 설치.
 - 시작 확인: main=origin/main=916c201, 원격 fetch 후 ahead/behind0/0. 변경13개+신규5개이며 별도 worktree 없음. PRMBEN1002 최종 소스9개 hash 일치; MAPNEO1002 지도 전용 코드/테스트/스타일 hash 일치. 이후 프롬프터 작업으로 바뀐 공용 화면/UI 테스트는 PRMBEN1002 검증을 사용.
-- 검증: Debug 일반 앱 `xcodebuild ... -scheme ShotGuide -destination 'generic/platform=iOS' ... build` BUILD SUCCEEDED. 기존 패키지16/16, 아이폰11 최신 5줄 UI1/1 및 읽기 제어 회귀2/2 결과 재사용. `git diff --check` PASS. 설치·일반 실행 결과는 이어서 기록.
+- 검증: Debug 일반 앱 `xcodebuild ... -scheme ShotGuide -destination 'generic/platform=iOS' ... build` BUILD SUCCEEDED. 기존 패키지16/16, 아이폰11 최신 5줄 UI1/1 및 읽기 제어 회귀2/2 결과 재사용. `git diff --check` PASS. 소스 커밋 `5a571ac` main push 후 동일한 Debug 앱을11/18에 설치·일반실행 성공. 양쪽 devicectl 앱목록에서 com.taption.shotguide,1.0.2(11),builtByDeveloper=true readback. 18 추가벤치마크 후 보관한 동일앱으로 재설치·일반실행하여 최종앱 일치. app-manifest.json의 binary SHA256 `461421d10578d4493813e4b37bef3d0e30b74f823663b051116fa50784eb4aa6`. 설치/일반실행을 기능 전체통과로 표시하지 않음.
 - 산출물/명령: `/private/tmp/SG2801-devlogs/CLNINS1002/build.log`, `commands.txt`. 버전 변경·TestFlight 업로드는 이번 요청 범위에 없음. 18 프롬프터 성능 비교는 PRMBEN1002로 구분.
 
 
@@ -15,7 +15,8 @@
 - iPhone11 Pro: `readable-ui11.xcresult` UI2/2 PASS. `testPRMBEN1002FiveLinesAndSwipeWhilePlaying`84.237s: 세로/가로양방향9줄fixture 중 현재5번째줄+전후2줄 노출/중앙/프레임 안쪽, 정지중 위로1줄, 재생중 아래/위1줄, 자동진행재개, 정지후2초유지, 외부메뉴 터치. `testPRMCEN1002CenteredReadingAndPlaybackControls`: 이전/다음/재생/일시정지/재시작/편집·키보드/큰글꼴72·세방향 회귀PASS. 실제카메라 사용, 방향은 기존테스트override이며 물리센서회전/녹화저장검증과 구분.
 - 첫 UI 시도 `five-lines-ui11.xcresult`: 기존35%높이에서는5줄 글자가8pt까지 작아지고16pt스와이프가2줄이동하여1개실패/기존컨트롤회귀1개PASS. 읽기영역확대와스와이프행간최소28pt 수정 후 위2/2통과. 화면확인에서 수평계가대본위로비치는것을발견하여Creator 카메라 영역으로 한정 수정. 최종 `final-ui11.xcresult` 1/1 PASS(83.603s, 세 방향), screenshot에서 수평계/격자와 대본 분리 직접 확인. `functional-readback.json`은 세 세션 모두 swipe_next index5/paused → swipe_previous index4/playing → swipe_next index5/playing을 확인.
 - iPhone18 Pro Max Debug 기준 벤치마크: `baseline-unit18.xcresult`1/1PASS, thermal state0. 동일 한글문단20/2000회 반복,8회중첫회제외7회 중앙값. 1,240자 초기0.242ms/재배치0.248ms;124,000자 초기21.714ms/재배치21.843ms. 반복 대본처리 비용이며 앱 cold launch 시간 아님. 원본수치 `baseline-benchmark.json`.
-- 제한/미완료: 아이폰18이잠겨 UIbaseline은 실행전대기에서중단. 최적화후18성능비교및18화면테스트는 잠금해제후대기. UIbaseline바이너리와runner는 `baseline-products/`, 재실행설정은 `baseline-retry.xctestrun`에 보존. 개선율/배터리절감수치 미주장. 이번기능은 로컬개발본이며TestFlight/심사1.0.2(11)에미포함.
+- 18 추가 결과(CLNINS1002 설치 요청 중 재개): `optimized-unit18.xcresult`1/1 PASS(0.259s), 동일 대본/조건/반복수, 전후 thermal state0. 1,240자 초기0.242→0.256ms, 재배치0.248→0.096ms;124,000자 초기21.714→21.732ms, 재배치21.843→9.430ms(56.8%감소). 초기 준비 개선은 확인되지 않았고 캐시를 재사용하는 배치 변경에만 이득. `benchmark-comparison.json`에7회 원자료와중앙값. 앱 시작/카메라 전환/배터리 절감 수치 아님.
+- 제한/미완료: 18 잠금 해제 후 `baseline-retry18.xcresult`는 “Timed out while enabling automation mode”로 테스트 본문0건 종료. 따라서18 UI/재생스케줄호출 전후비교는 미검증. 기준 UI앱·runner는 baseline-products/와baseline-retry.xctestrun에 보존. 11의 스와이프/UI 검증과18의 처리성능 검증을 구분. 코드 main반영과 양쪽 개발앱 설치는 CLNINS1002로완료, TestFlight는기존배포본유지.
 - 실행명령/산출물: `/private/tmp/SG2801-devlogs/PRMBEN1002/commands.txt`; schemeShotGuide(unit)/ShotGuideUITests(UI), Debug, 단일DerivedData `/private/tmp/HZBLK92301-device-derived`. 같은디렉터리의 로그·xcresult·UI screenshot·진단jsonl. 검증중 생성된 사진/영상저장본 없음.
 
 
