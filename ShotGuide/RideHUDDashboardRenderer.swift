@@ -14,8 +14,6 @@ enum RideHUDDashboardLayoutMetrics {
             return CGSize(width: canvasSize.width * 0.423, height: canvasSize.height * 0.083)
         case .distance:
             return CGSize(width: canvasSize.width * 0.436, height: canvasSize.height * 0.083)
-        case .heartRate:
-            return CGSize(width: canvasSize.width * 0.436, height: canvasSize.height * 0.133)
         case .map:
             return CGSize(
                 // MAPHUD1001: the default map spans the camera/HUD canvas.
@@ -172,20 +170,6 @@ enum RideHUDDashboardRenderer {
             alignment: .right,
             context: context
         )
-        if let heartRate = state.heartRateBPM {
-            drawMetric(
-                "Heart Rate",
-                value: String(format: "%.0f", heartRate),
-                unit: "BPM",
-                widget: .heartRate,
-                layout: layout,
-                canvasSize: canvasSize,
-                opacity: opacity,
-                alignment: .right,
-                context: context
-            )
-        }
-
     }
 
     private static func drawMetric(

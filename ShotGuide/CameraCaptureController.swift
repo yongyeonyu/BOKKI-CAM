@@ -1171,7 +1171,6 @@ final class CameraCaptureController {
     private let photoLibrarySync = RecentPhotoLibrarySync()
     private let audioWaveformMeter = AudioWaveformMeter()
     private let locationService = CameraLocationService()
-    private let rideHeartRateProvider = RideHeartRateProviderFactory.make()
     @ObservationIgnored private var startupTask: Task<Void, Never>?
     private var horizonLockPreflightTask: Task<Void, Never>?
     @ObservationIgnored private var horizonLockRuntimeRecoveryTask: Task<Void, Never>?
@@ -1252,7 +1251,6 @@ final class CameraCaptureController {
     private var transitionCoordinator = CaptureTransitionCoordinator()
     private var lastRideTrackLocation: CLLocation?
     private var rideTelemetryReducer = RideTelemetryReducer()
-    private var latestRideHeartRateBPM: Double?
     private var recordingRideTelemetryTimeline = RideTelemetryTimeline()
     private var isRecordingRideTelemetry = false
     private var audioWaveformSeenRoles: Set<String> = []
@@ -1692,10 +1690,8 @@ final class CameraCaptureController {
                 courseDegrees: 180,
                 distanceMeters: 1_620,
                 gradePercent: 3,
-                elapsedSeconds: 628,
-                heartRateBPM: 142
+                elapsedSeconds: 628
             )
-            latestRideHeartRateBPM = 142
         }
         let soakProfile = CameraReliabilitySoakProfile.requested(arguments: launchArguments)
         if let soakProfile {
@@ -1780,9 +1776,6 @@ final class CameraCaptureController {
         }
         locationService.locationDidChange = { [weak self] location in
             self?.updateRideLocation(location)
-        }
-        rideHeartRateProvider.onHeartRateChange = { [weak self] bpm in
-            self?.updateRideHeartRate(bpm)
         }
         audioWaveformMeter.setObserver { [weak self] snapshots in
             Task { @MainActor [weak self] in
@@ -1930,7 +1923,6 @@ final class CameraCaptureController {
         let sensorShutdownTaskID = sensorShutdownBackgroundTaskID
         let levelMonitor = levelMonitor
         let locationService = locationService
-        let rideHeartRateProvider = rideHeartRateProvider
         startupTask?.cancel()
         horizonLockRuntimeRecoveryTask?.cancel()
         captureTask?.cancel()
@@ -1954,7 +1946,6 @@ final class CameraCaptureController {
         Task { @MainActor in
             levelMonitor.stop()
             locationService.update(enabled: false, active: false)
-            rideHeartRateProvider.update(active: false)
             if orientationNotificationsActive {
                 UIDevice.current.endGeneratingDeviceOrientationNotifications()
             }
@@ -2224,12 +2215,8 @@ final class CameraCaptureController {
             && settings.mode == .dualCapture
             && settings.rideHUDEnabled
         if usesRideHUDPreviewFixture {
-            rideHeartRateProvider.update(active: false)
             return
         }
-        rideHeartRateProvider.update(
-            active: rideHUD && settings.rideHUDStyle == .dashboard
-        )
         locationService.update(
             enabled: settings.locationTaggingEnabled,
             active: active,
@@ -2241,7 +2228,6 @@ final class CameraCaptureController {
             lastRideTrackLocation = nil
             rideTelemetry = nil
             rideTelemetryReducer.reset()
-            latestRideHeartRateBPM = nil
             if !isRecording {
                 recordingRideTelemetryTimeline = RideTelemetryTimeline()
                 isRecordingRideTelemetry = false
@@ -2282,8 +2268,7 @@ final class CameraCaptureController {
         )
         if var telemetry = rideTelemetryReducer.consume(
             input,
-            now: Date(),
-            heartRateBPM: latestRideHeartRateBPM
+            now: Date()
         ) {
             telemetry.accelerationG = levelMonitor.isAvailable ? levelMonitor.userAccelerationG : nil
             rideTelemetry = telemetry
@@ -2312,19 +2297,6 @@ final class CameraCaptureController {
                 rideTrack.removeFirst(rideTrack.count - 300)
             }
             lastRideTrackLocation = location
-        }
-    }
-
-    private func updateRideHeartRate(_ bpm: Double?) {
-        latestRideHeartRateBPM = bpm
-        guard let telemetry = rideTelemetry else { return }
-        let updated = telemetry.withHeartRate(bpm)
-        rideTelemetry = updated
-        if isRecordingRideTelemetry {
-            recordingRideTelemetryTimeline.append(RideTelemetryTimelineSample(
-                hostTimeSeconds: Self.currentHostTimeSeconds,
-                state: updated
-            ))
         }
     }
 

@@ -1,9 +1,24 @@
-# ShotGuide / YYY CAM 개발 현황 — 2026-10-01
+# ShotGuide / YYY CAM 개발 현황 — 2026-10-02
+
+## 현재 App Review — HKCHK1002A (2026-10-02 확인)
+- 1.0.1(4), 제출694162e0-4fc7-4130-aba3-fac5d0e42440는2026-10-01 iPad Air M3 심사에서2.5.1 HealthKit 기능UI 표시 불명확으로 재거절. 최신TestFlight9 업로드와 App Review 제출은 별개이며 심사본 교체/재제출은 하지 않았다.
+- 빌드4/현재 배포된 TestFlight9 고지는 멀티카메라 GPS HUD 활성Dashboard 메뉴 안에만 있어 기본Photo에서 찾기 어렵다. 기존 문구 존재 검증은 simulator fixture로만 수행됐고 실제 심사 경로 녹화 근거는 미확인. 심사자가 고지까지 도달하지 못했다는 원인은 추정이다.
+- 대표님이 심박수·Apple HealthKit 제거를 선택하여 HKDEL1002A로 로컬 구현·검증 완료. 재제출에는 제거된 새 빌드가 필요하며 기존 TestFlight9/심사본4는 그대로다. 회신/재제출은 아직 하지 않았다. 근거 test.md HKCHK1002A 및 /private/tmp/SG2801-devlogs/HKCHK1002A/.
+
+## 배포/재심사 진행 — TFRVW1002A (2026-10-02)
+- 대표님 요청으로 HealthKit 제거본을 main commit/push 후1.0.1(10)으로 새 TestFlight 업로드·심사 Notes 정정·최신 빌드 교체/재제출한다. 시작 원격/로컬31770aa, 변경22파일. ASC 최신1.0.1(9) VALID 확인, 앱/확장/별도 Watch8개 빌드 설정을10으로 일치. Watch는 앱 archive에 포함하지 않는다.
+- HKDEL1002A의 계약44/44·18 unit14/14·제한 UI1/1과 소스 코드 검증을 재사용하고 신규 archive/IPA의 서명·권한·링크/API 없음·버전은 별도 검사. 완료 여부는 아래 후속 실행 기록으로 갱신한다.
+
+## 로컬 변경 — HKDEL1002A (2026-10-02)
+- 심박수 provider·Apple HealthKit 권한/entitlement/컴파일 조건·대시보드 위젯·영상 렌더링·telemetry 심박 필드 제거. GPS·지도·속도·고도·거리·기울기·가속도와 카메라 자원 진단 모듈은 유지.
+- 이전 layout의 폐기 widget ID를 건너뛰어 다른 위치/크기 설정을 복원하고, 이전 처리 journal은 심박 필드를 무시하여 작업/원본 경로를 유지한다. HUD journal 백업 제외는 GPS HUD 전체에 적용해 이전 보호를 유지한다. 기존 원본/저장 영상 파일은 변경하지 않는다.
+- 계약44/44·iPhone18 unit14/14·UI1/1 PASS, Release BUILD SUCCEEDED. 앱/두 확장의 Debug·Release HealthKit/CareKit 링크·건강 API 심볼·권한 문구·서명 HealthKit entitlement 모두0, codesign 유효. 18 제거 Release 개발본 설치/일반 실행 성공. UI는 카메라 제한 + 합성 GPS fixture이며 실촬영/실제 GPS 검증과 구분. 최신 로그 복사는 소켓 종료로 실패해 ready 판정에 사용하지 않았다.
+- main 커밋·push·새 TestFlight 업로드·Apple 회신/심사 재제출은 수행하지 않았다. 기존 TestFlight9는 아직 HealthKit 포함. 명령·근거: test.md HKDEL1002A, /private/tmp/SG2801-devlogs/HKDEL1002A/commands.txt 및 final-readback.json.
 
 ## 최신 TestFlight — TFBUP1001E (2026-10-01)
 - **1.0.1(9)** Release archive/export/upload 성공. ASC 신규 빌드 `f16f2b4a-582c-4344-a690-d8d5746e44e8` VALID / IN_BETA_TESTING, ShotGuide Internal 연결 POST204 및 API 그룹 목록·기존 테스터1명 확인.
 - 배포 소스 `dd49d23`: 파노라마 제거·초기 프레임 준비/Photo Horizon 수정·상단 팝업·모서리 버튼·지도 HUD 폭/fade 포함. 앱/Controls/Capture 버전9, iPhone 전용·Watch 미포함·배포 서명 유효. 앱 dSYM과 binary UUID 일치. 기존 개발본 기능 검증과 새 TestFlight 실사용 확인은 구분한다.
-- 테스트 내용 저장/readback 완료. 웹 로그인 세션이 만료되어 재로그인 요청 중이며 그룹·테스터 웹 화면 확인은 아직 대기. TFINT82901 완료 조건이 남아 있어 TFBUP1001E를 temp.md에 유지한다.
+- 테스트 내용 저장/readback 완료. 2026-10-02 재로그인 후 그룹 빌드1.0.1(9) 테스트 중·그룹 테스터 설치됨1.0.1(9) 웹 화면 확인. TFINT82901 배포 검증 완료, TFBUP1001E를 temp.md에서 제거. 두 iPhone 각각의 다운로드/기능 통과는 이 집계 표시와 구분한다.
 - 명령/산출물: test.md TFBUP1001E, /private/tmp/SG2801-devlogs/TFBUP1001E/commands.txt, archive/IPA 및 ASC readback JSON.
 
 ## Git 정리 이력 — MAINPS1001 (2026-10-01)

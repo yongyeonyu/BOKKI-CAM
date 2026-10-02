@@ -7,7 +7,37 @@ import UIKit
 @testable import ShotGuide
 
 final class DeferredCaptureProcessingTests: XCTestCase {
-    func testHKBKP3001AExcludesHealthJournalBeforeWriteAndAfterReplacement() throws {
+    func testHKDEL1002ALegacyHUDJobDecodesWithoutReencodingHeartRate() throws {
+        let original = URL(fileURLWithPath: "/preserved-take/original.mov")
+        let state = RideTelemetryState(timestamp: Date(), latitude: 37, longitude: 127,
+            speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 3, courseDegrees: 180,
+            distanceMeters: 1620, gradePercent: 3, elapsedSeconds: 10)
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: 100, state: state))
+        let hud = DeferredCaptureHUD(style: .dashboard, measurementSystem: .metric, timeline: timeline,
+            commonStartSeconds: 100, layout: .init(normalizedX: 0.7, normalizedY: 0.4, scale: 1, opacity: 1))
+        let job = DeferredCaptureJob(directory: original.deletingLastPathComponent(),
+            originalVideoURLs: [original], hud: hud)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(job)) as? [String: Any])
+        var hudJSON = try XCTUnwrap(json["hud"] as? [String: Any])
+        var timelineJSON = try XCTUnwrap(hudJSON["timeline"] as? [String: Any])
+        var samples = try XCTUnwrap(timelineJSON["samples"] as? [[String: Any]])
+        var stateJSON = try XCTUnwrap(samples[0]["state"] as? [String: Any])
+        stateJSON["heartRateBPM"] = 142
+        samples[0]["state"] = stateJSON
+        timelineJSON["samples"] = samples
+        hudJSON["timeline"] = timelineJSON
+        json["hud"] = hudJSON
+        let legacy = try JSONSerialization.data(withJSONObject: json)
+
+        let restored = try JSONDecoder().decode(DeferredCaptureJob.self, from: legacy)
+        XCTAssertEqual(restored.id, job.id)
+        XCTAssertEqual(restored.originalVideoURLs, [original])
+        XCTAssertEqual(restored.hud?.timeline.samples.first?.state, state)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(restored), as: UTF8.self).contains("heartRateBPM"))
+    }
+
+    func testHKDEL1002AHUDJournalRemainsExcludedBeforeWriteAndAfterReplacement() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -16,7 +46,7 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         try originalData.write(to: original)
         let state = RideTelemetryState(timestamp: Date(), latitude: 0, longitude: 0,
             speedMetersPerSecond: 5, altitudeMeters: 0, horizontalAccuracy: 3, courseDegrees: 0,
-            distanceMeters: 0, gradePercent: 0, elapsedSeconds: 0, heartRateBPM: 140)
+            distanceMeters: 0, gradePercent: 0, elapsedSeconds: 0)
         var timeline = RideTelemetryTimeline()
         timeline.append(.init(hostTimeSeconds: 100, state: state))
         let hud = DeferredCaptureHUD(style: .dashboard, measurementSystem: .metric, timeline: timeline,
@@ -25,12 +55,12 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         let job = DeferredCaptureJob(directory: directory, originalVideoURLs: [original], hud: hud)
         let data = try JSONEncoder().encode(job)
         // New directories must be excluded before the first sensitive byte is written.
-        try DeferredCaptureProcessing.excludeHealthDataFromBackup(directory: directory, hud: hud)
+        try DeferredCaptureProcessing.excludeHUDDataFromBackup(directory: directory, hud: hud)
         XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
         for _ in 0..<2 {
             try data.write(to: journal, options: .atomic)
             // Also exercises migration of a pre-existing journal and atomic replacement.
-            try DeferredCaptureProcessing.excludeHealthDataFromBackup(directory: directory, hud: hud)
+            try DeferredCaptureProcessing.excludeHUDDataFromBackup(directory: directory, hud: hud)
             let freshURL = URL(fileURLWithPath: journal.path)
             XCTAssertEqual(try freshURL.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
             XCTAssertEqual(try Data(contentsOf: journal), data)
@@ -43,7 +73,7 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let before = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
-        try DeferredCaptureProcessing.excludeHealthDataFromBackup(directory: directory, hud: nil)
+        try DeferredCaptureProcessing.excludeHUDDataFromBackup(directory: directory, hud: nil)
         XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, before)
     }
 

@@ -3230,9 +3230,6 @@ actor RideHUDVideoProcessor {
         drawMetric("총 거리", value: String(format: "%.2f", distance), unit: measurementSystem.distanceUnit, frame: CGRect(x: 24, y: 465, width: 220, height: 100), opacity: opacity)
         drawMetric("속도", value: speed.map { String(format: "%.1f", $0) } ?? "--", unit: measurementSystem.speedUnit, frame: CGRect(x: 320, y: 160, width: 196, height: 100), opacity: opacity, alignment: .right)
         drawMetric("페이스", value: pace.map(formatPace) ?? "--", unit: "/\(measurementSystem.distanceUnit)", frame: CGRect(x: 310, y: 305, width: 206, height: 100), opacity: opacity, alignment: .right)
-        if let heartRate = state.heartRateBPM {
-            drawMetric("심박수", value: String(format: "%.0f", heartRate), unit: "BPM", frame: CGRect(x: 320, y: 450, width: 196, height: 100), opacity: opacity, alignment: .right)
-        }
     }
 
     private static func drawMetric(

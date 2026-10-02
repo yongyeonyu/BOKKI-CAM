@@ -2139,38 +2139,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
     }
 
-    func testRideHeartRateAcceptsOnlyRecentAppleWatchSamples() {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-
-        XCTAssertEqual(
-            RideHeartRateSamplePolicy.acceptedBPM(
-                bpm: 142,
-                timestamp: now.addingTimeInterval(-3),
-                productType: "Watch7,5",
-                now: now
-            ),
-            142
-        )
-        XCTAssertNil(RideHeartRateSamplePolicy.acceptedBPM(
-            bpm: 142,
-            timestamp: now.addingTimeInterval(-3),
-            productType: "iPhone15,2",
-            now: now
-        ))
-        XCTAssertNil(RideHeartRateSamplePolicy.acceptedBPM(
-            bpm: 142,
-            timestamp: now.addingTimeInterval(-11),
-            productType: "Watch7,5",
-            now: now
-        ))
-        XCTAssertNil(RideHeartRateSamplePolicy.acceptedBPM(
-            bpm: 300,
-            timestamp: now,
-            productType: "Watch7,5",
-            now: now
-        ))
-    }
-
     func testRideTelemetryReducerRejectsStaleGPSAndBuildsDistanceGradeAndPace() throws {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         var reducer = RideTelemetryReducer()
@@ -2241,8 +2209,7 @@ final class CameraFeatureModelsTests: XCTestCase {
                 courseDegrees: 90,
                 distanceMeters: 0,
                 gradePercent: 1,
-                elapsedSeconds: 0,
-                heartRateBPM: nil
+                elapsedSeconds: 0
             )
         ))
         timeline.append(RideTelemetryTimelineSample(
@@ -2257,8 +2224,7 @@ final class CameraFeatureModelsTests: XCTestCase {
                 courseDegrees: 100,
                 distanceMeters: 20,
                 gradePercent: 3,
-                elapsedSeconds: 2,
-                heartRateBPM: 120
+                elapsedSeconds: 2
             )
         ))
         let state = try XCTUnwrap(timeline.state(atMediaSeconds: 1, commonStartSeconds: 100))
@@ -2266,7 +2232,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(state.altitudeMeters), 11, accuracy: 0.001)
         XCTAssertEqual(state.distanceMeters, 10, accuracy: 0.001)
         XCTAssertEqual(state.elapsedSeconds, 1, accuracy: 0.001)
-        XCTAssertEqual(try XCTUnwrap(state.heartRateBPM), 120, accuracy: 0.001)
         XCTAssertNil(timeline.state(atMediaSeconds: 20, commonStartSeconds: 100))
     }
 
@@ -2283,8 +2248,7 @@ final class CameraFeatureModelsTests: XCTestCase {
                 courseDegrees: 90,
                 distanceMeters: 0,
                 gradePercent: 1,
-                elapsedSeconds: offset,
-                heartRateBPM: nil
+                elapsedSeconds: offset
             )
         }
         var timeline = RideTelemetryTimeline()

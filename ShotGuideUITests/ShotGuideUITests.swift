@@ -1930,22 +1930,27 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("GPSPOP0908-downward-menu")
     }
 
-    func testHKREV3001AHealthKitDisclosureIsShownForDashboard() throws {
-        try XCTSkipUnless(isSimulator, "Ride HUD HealthKit disclosure fixture")
-        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideUITestRideHUDPreview",
+    func testHKDEL1002ADashboardKeepsGPSControlsWithoutHealthKit() throws {
+        app.launchArguments = [isSimulator ? "-ShotGuideCameraDemo" : "-ShotGuideUITestCameraRestricted", "-ShotGuideUITestRideHUDPreview",
                               "-camera.multicam.layout", "portraitOnTop"]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
 
+        XCTAssertTrue(app.staticTexts["Altitude"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Pace"].exists)
+        XCTAssertFalse(app.staticTexts["Heart Rate"].exists)
+        XCTAssertFalse(app.staticTexts["Apple Watch"].exists)
+        keepScreenshot("HKDEL1002A-dashboard-no-heart-rate")
+
         let menu = app.buttons["shotguide.ride.hud.menu"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         menu.tap()
-        let disclosure = app.staticTexts["shotguide.ride.hud.healthKit.disclosure"]
-        XCTAssertTrue(disclosure.waitForExistence(timeout: 5))
-        XCTAssertTrue(disclosure.label.contains("HealthKit"))
-        XCTAssertTrue(disclosure.label.contains("Apple Watch"))
-        XCTAssertTrue(app.staticTexts["shotguide.ride.hud.healthKit.outputPolicy"].exists)
-        keepScreenshot("HKREV3001A-healthkit-disclosure")
+        XCTAssertTrue(app.buttons["Turn GPS HUD Off"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Two Originals + HUD Video"].exists
+            || app.buttons["Save Two Originals"].exists)
+        XCTAssertFalse(app.staticTexts["shotguide.ride.hud.healthKit.disclosure"].exists)
+        XCTAssertFalse(app.staticTexts["shotguide.ride.hud.healthKit.outputPolicy"].exists)
+        keepScreenshot("HKDEL1002A-gps-menu-no-healthkit")
     }
 
     func testHUDED914A1EditHUDFromOffEnablesHUD() throws {
@@ -2042,7 +2047,7 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.ride.hud")
             .firstMatch
         XCTAssertTrue(hud.waitForExistence(timeout: 10))
-        for label in ["Altitude", "Grade", "Total Distance", "Pace", "Heart Rate", "Apple Watch", "Connected", "142", "1.62"] {
+        for label in ["Altitude", "Grade", "Total Distance", "Pace", "1.62"] {
             XCTAssertTrue(
                 app.staticTexts[label].waitForExistence(timeout: 5),
                 "대시보드 텍스트 누락: \(label)"

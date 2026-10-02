@@ -3667,18 +3667,6 @@ private struct DualPreviewLayoutBar: View {
                         .accessibilityValue(style == rideHUDStyle ? "Selected" : "Not Selected")
                     }
                 }
-                if rideHUDStyle == .dashboard {
-                    Section("Apple Health Heart Rate") {
-                        Text("YYY CAM reads recent heart-rate samples recorded by Apple Watch from Apple Health (HealthKit) and displays the BPM in the cycling dashboard.")
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("shotguide.ride.hud.healthKit.disclosure")
-                        Text(rideHUDDerivedOutput == .synchronizedHUD
-                             ? "When Two Originals + HUD Video is selected, heart-rate data can appear in the saved HUD video."
-                             : "With Save Two Originals selected, heart-rate data is not added to a HUD video.")
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("shotguide.ride.hud.healthKit.outputPolicy")
-                    }
-                }
                 Button(action: toggleRideHUDDerivedOutputAndDismiss) {
                     Label(
                         rideHUDDerivedOutput == .synchronizedHUD
@@ -6010,29 +5998,6 @@ private struct RideDashboardHUD: View {
                     baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .pace, in: proxy.size)
                 ) {
                     dashboardMetric("Pace", value: paceValue, unit: "/\(measurementSystem.distanceUnit)", canvasSize: proxy.size, alignment: .trailing)
-                }
-                if let heartRate = telemetry?.heartRateBPM {
-                    editableWidget(
-                        .heartRate,
-                        in: proxy.size,
-                        baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .heartRate, in: proxy.size)
-                    ) {
-                        VStack(alignment: .trailing, spacing: 8) {
-                            dashboardMetric(
-                                "Heart Rate",
-                                value: String(format: "%.0f", heartRate),
-                                unit: "BPM",
-                                canvasSize: proxy.size,
-                                alignment: .trailing
-                            )
-                            Label("Apple Watch", systemImage: "applewatch")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.84))
-                            Text("Connected")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.84))
-                        }
-                    }
                 }
                 editableWidget(
                     .map,

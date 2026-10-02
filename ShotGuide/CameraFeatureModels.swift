@@ -1432,8 +1432,6 @@ enum RideHUDDerivedOutputPolicy: String, CaseIterable, Codable, Equatable, Senda
     case synchronizedHUD
 }
 
-typealias RideHeartRateSamplePolicy = CameraContracts.RideHeartRateSamplePolicy
-
 enum RideMeasurementSystem: String, Codable, Equatable, Sendable {
     case metric
     case imperial
@@ -1494,29 +1492,11 @@ struct RideTelemetryState: Codable, Equatable, Sendable {
     let distanceMeters: Double
     let gradePercent: Double?
     let elapsedSeconds: Double
-    let heartRateBPM: Double?
     var accelerationG: Double? = nil
 
     var paceSecondsPerKilometer: Double? {
         guard let speedMetersPerSecond, speedMetersPerSecond >= 0.5 else { return nil }
         return 1_000 / speedMetersPerSecond
-    }
-
-    func withHeartRate(_ bpm: Double?) -> RideTelemetryState {
-        RideTelemetryState(
-            timestamp: timestamp,
-            latitude: latitude,
-            longitude: longitude,
-            speedMetersPerSecond: speedMetersPerSecond,
-            altitudeMeters: altitudeMeters,
-            horizontalAccuracy: horizontalAccuracy,
-            courseDegrees: courseDegrees,
-            distanceMeters: distanceMeters,
-            gradePercent: gradePercent,
-            elapsedSeconds: elapsedSeconds,
-            heartRateBPM: bpm,
-            accelerationG: accelerationG
-        )
     }
 }
 
@@ -1597,7 +1577,6 @@ struct RideTelemetryTimeline: Codable, Equatable, Sendable {
             distanceMeters: scalar(lhs.distanceMeters, rhs.distanceMeters),
             gradePercent: optional(lhs.gradePercent, rhs.gradePercent),
             elapsedSeconds: scalar(lhs.elapsedSeconds, rhs.elapsedSeconds),
-            heartRateBPM: optional(lhs.heartRateBPM, rhs.heartRateBPM),
             accelerationG: optional(lhs.accelerationG, rhs.accelerationG)
         )
     }
@@ -1617,8 +1596,7 @@ struct RideTelemetryReducer: Sendable {
     @discardableResult
     mutating func consume(
         _ input: RideTelemetryInput,
-        now: Date? = nil,
-        heartRateBPM: Double? = nil
+        now: Date? = nil
     ) -> RideTelemetryState? {
         guard input.latitude.isFinite,
               input.longitude.isFinite,
@@ -1668,9 +1646,6 @@ struct RideTelemetryReducer: Sendable {
                   input.verticalAccuracy.map({ $0 >= 0 && $0 <= 50 }) ?? false else { return nil }
             return altitude
         }
-        let validHeartRate = heartRateBPM.flatMap { bpm in
-            bpm.isFinite && (20...260).contains(bpm) ? bpm : nil
-        }
         let next = RideTelemetryState(
             timestamp: input.timestamp,
             latitude: input.latitude,
@@ -1681,8 +1656,7 @@ struct RideTelemetryReducer: Sendable {
             courseDegrees: validCourse,
             distanceMeters: distance,
             gradePercent: grade,
-            elapsedSeconds: max(0, input.timestamp.timeIntervalSince(sessionStart)),
-            heartRateBPM: validHeartRate
+            elapsedSeconds: max(0, input.timestamp.timeIntervalSince(sessionStart))
         )
         previousInput = input
         state = next

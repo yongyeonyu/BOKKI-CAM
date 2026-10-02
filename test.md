@@ -2527,3 +2527,39 @@ python3 /private/tmp/SG2801-devlogs/TFBUP1001E/asc_poll.py 2
 python3 /private/tmp/SG2801-devlogs/TFBUP1001E/publish_group.py
 ```
 - deliver.py는 archive/IPA 검증, 기존 ASC API 키로 xcodebuild -exportArchive, IPA 배포 서명 검증, xcrun altool --upload-app을 순차 실행한다. 실제 인자와 모든 Git/API readback 명령은 artifact commands.txt, 키·토큰 내용은 저장소/로그에 출력하지 않음.
+
+### TFBUP1001E — 웹 최종 검증 완료 (2026-10-02)
+- 재로그인된 IAB 실제 화면 readback: build9 상세에 ShotGuide Internal / 내부 테스터1명 및 그룹 모든 테스터 접근 안내. 그룹 빌드 목록 첫 행1.0.1(9) / 테스트 중 / iOS 확인. 그룹 테스터 화면 설치됨1.0.1(9),2026-10-02 표시 확인. 이 집계 표시만으로11/18 두 기기 각각의 다운로드/기능 통과로 확대하지 않음.
+- TFINT82901의 그룹 목록·테스터 웹 접근 최종 검증 충족. TFBUP1001E만 temp.md에서 완료 처리, 다른 기능/심사 대기 기록 보존. App Review는 별도로1.0.1(4) 거절 상태. 심사 제출/회신/기존 빌드 변경 없음.
+- 새 화면 산출물: /private/tmp/SG2801-devlogs/TFBUP1001E/의 build-testers-web-readback, tester-web-readback, group-web-readback 이미지 및 web-readback-complete.json / web-readback-commands.txt. 이전 /private/tmp archive/API helper 파일은 현재 없으므로 지난 빌드·서명·업로드 근거는 기존 커밋된 기록과 분리하며 새로 실행한 것으로 쓰지 않음.
+
+## HKCHK1002A — App Review 2.5.1 재거절 분석 (2026-10-02)
+- 사용자 제공 Apple 메시지와 실제 웹 페이지 일치: 제출694162e0-4fc7-4130-aba3-fac5d0e42440, 심사일2026-10-01, iPad Air11-inch(M3),1.0.1(4), HealthKit/CareKit 기능 UI 표시 불명확. 최신 TestFlight9는 해당 App Review 심사본과 별개.
+- 소스 확인: RideHeartRateProvider.swift에서 HealthKit으로 최근 Apple Watch 심박수만 읽고 requestAuthorization(toShare:[], read:[heartRateType]). 범위 내CareKit 의존성/import 없음. DeviceHealthKit 모듈명은 카메라 열/자원 상태 정책과 별개이며 실제 Apple Health 접근은 RideHeartRateProvider가 담당.
+- 고지 접근 조건: ShotGuideCameraView의 DualPreviewLayoutBar는 멀티카메라 계열/dualAspect/Creator에만 있고 Creator는 GPS HUD 대신Prompt. GPS HUD 메뉴의 rideHUDEnabled && Dashboard 조건에서만 Apple Health Heart Rate/HealthKit 및 저장 정책 고지. 기본Photo에서 항상 찾을 수 있는 건강 연동 항목은 없음. 활성 dualCapture Dashboard면 provider 권한 요청이 자동 시작되며 이 UI 고지를 먼저 보도록 보장하는 단계는 없음. 빌드9도 같은 구조.
+- 과거 testHKREV3001AHealthKitDisclosureIsShownForDashboard는 simulator 전용 RideHUD fixture로 초기Dashboard가 켜진 조건에서 문구 존재만 검증. 실제 초기Photo→멀티카메라→HUD→Dashboard/권한·Watch/No sample 및 iPad 호환 경로의 실기기 심사 녹화 근거는 현재 기록에서 미확인. 이전심사 Notes의 상세 원본 /private/tmp 파일은 없어 전문 재확인은 못했고 test.md HKRETRY3001의 경로 기록만 대조.
+- 판단: 심사자가 조건부 메뉴 고지까지 도달하지 못했을 가능성은 있지만 실제 심사 이동 영상이 없어 확정하지 않음. 유지 방향에서는 설정의 찾기 쉬운Apple Health 안내, 권한 요청 전 목적·읽기/쓰기·영상 저장 선택 설명, 권한/Watch/샘플 유무와 무관한 고지 접근, 실기기 경로 녹화와 심사 Notes 근거 보완을 권고. 건강 기능 제거는 별도 제품 선택이며 사용자 선호 질문 전달.
+- 확인 단계에서 앱 소스/UI 변경, 새로운 빌드/실기기 기능 테스트, Apple 회신/재제출은 수행하지 않음. 산출물 /private/tmp/SG2801-devlogs/HKCHK1002A/findings.json, commands.txt, rejection-screen 이미지. 관련 명령은 commands.txt, git diff --check로 기록 변경 점검.
+- 공식 근거: https://developer.apple.com/app-store/review/guidelines/ (2.5.1 API 목적·앱 설명 통합 표시), https://developer.apple.com/documentation/HealthKit/protecting-user-privacy (건강/피트니스 목적 및UI/마케팅 설명). 실제 실기기 녹화 요청은 이번 Apple 심사 메시지에 명시.
+
+
+## HKDEL1002A — 심박수·Apple HealthKit 완전 제거 (2026-10-02)
+- 요청: 대표님 ‘심박수 제외, 핼스킷 자체를 지우자’. 소스·권한·UI·영상 표시 제거와 빌드/관련 회귀 검증. main 커밋/push·새 업로드·Apple 회신/재심사는 이번 요청에서 수행하지 않았다.
+- 제거: RideHeartRateProvider 및 CameraContracts의 RideHeartRateSamples/정책, controller 생성/활성화/콜백/fixture BPM, telemetry 필드/보간/수집, Dashboard 위젯/편집/기본 위치, 두 저장 renderer, GPS 메뉴 Apple Health 고지와 해당 영어/한국어 문자열, NSHealthShare/UpdateUsageDescription, 앱 com.apple.developer.healthkit entitlement, Debug/Release SHOTGUIDE_HEALTHKIT 조건·Xcode source 참조. 심박수 전용 테스트는 폐기하고 GPS/수평계 테스트는 유지했다.
+- 보존: GPS·지도·거리·고도·경사·속도/페이스·가속도, 원본 사진/영상·이전에 저장된 HUD 영상. DeviceHealthKit은 Apple SDK가 아닌 Foundation/CameraContracts 기반 열·메모리·카메라 자원 정책 모듈이라 보존했다.
+- 호환성: 기존 layout의 unknown/retired widget ID를 건너뛰어 지도/고도 위치·scale를 복원. 기존 deferred job의 heartRateBPM JSON은 decode 시 무시하고 재인코딩에서는 제거되며 ID·원본 경로·GPS 수치는 유지. 기존 민감 journal 보호가 사라지지 않도록 백업 제외를 HUD journal 전체에 적용, HUD 없는 작업의 정책은 유지. 사용자 기존 파일 삭제/초기화는 하지 않았다.
+- PASS: `swift test --package-path Packages/CameraContracts` — Swift Testing42 + XCTest2 = 44/44, failure0. iPhone18 Pro Max(iOS27.2beta) 기기 unit14/14·skip0. layout6·journal호환1/백업제외1/nonHUD1·GPS/단위/보간4·HUD 영상 epoch/원본 보존1. Debug 기기 앱/테스트 컴파일 및 **TEST SUCCEEDED**.
+- PASS: 기기 UI1/1·skip0. 카메라 제한 UI fixture + 합성 GPS telemetry에서 고도/페이스·GPS ON/OFF/저장 옵션 유지, Heart Rate/Apple Watch·HealthKit 고지/저장 설명 없음 확인. 첫 실행은 저장 메뉴를 Two Originals + HUD Video 한 label로 가정해 실패(실제 Save Two Originals). 제품 수정 없이 현재 저장 상태의 두 label을 허용하도록 test만 보완한 뒤 최종 통과. screenshot 두 개를 실제로 열어 심박수 없음/지도·GPS 메뉴 유지 확인. 실제 카메라/GPS 센서 측정 증거로 해석하지 않는다.
+- PASS: Release 기기용 **BUILD SUCCEEDED**. Debug/Release 각 앱 + Controls + Capture 확장의 Info.plist 건강 사용 key0, 서명 HealthKit entitlement0, otool HealthKit/CareKit 링크0, nm 건강 API/provider/policy 심볼0, 관련 binary 문자열0, codesign deep/strict 유효. 최종 소스 manifest297개 drift0. 현재 개발본 번호는1.0.1(9)이며 기존 배포된 TestFlight9와 바이너리는 다르다.
+- PASS: iPhone18에 제거된 Release 개발본 설치 및 launch 일반 실행 응답 success. 실촬영/GPS 실제 수신·저장본 확인은 이번 기능 제거 회귀 범위와 구분. 최신 로그 복사는 CoreDevice7000/POSIX60 소켓 종료로 실패, 10MB 접두부에는 예전 build5 기록이 있어 최신 ready/크래시 증거로 사용하지 않았다. unit 실행 중 MapLibre MDB_MAP_FULL 및 WatchAppNotInstalled 로그가 관찰됐으며 해당 캐시/Watch 상태의 해결을 주장하지 않는다.
+- 정리: HKCHK1002A의 방향 결정 대기는 본 제거 지시로 해결. HKDEL3001A/HKGEN3001A의 Watch 표본·콜백 경로는 기능 폐기로 종료하고 과거 Watch 동기화/권한 왕복 미검증을 통과로 바꾸지 않는다. HKBKP3001A의 사용자 기존 대기분 복구 확인은 별도 남긴다.
+- 배포 제한: 원격 main은31770aa 기준, 로컬 제거 변경은 미커밋. 최신 TestFlight1.0.1(9)에는 아직 HealthKit이 있으며 심사본1.0.1(4)도 교체하지 않았다. 다음 배포 때 새 빌드 번호로 업로드/심사 교체가 필요하다.
+- 실행 명령: `/private/tmp/SG2801-devlogs/HKDEL1002A/commands.txt` (전체 xcodebuild test/Release build, 대상 테스트 목록, 서명/binary 검사, 설치/실행/로그복사). 검증 script `/private/tmp/SG2801-devlogs/HKDEL1002A/verify-app.py`.
+- 산출물: `/private/tmp/SG2801-devlogs/HKDEL1002A/`의 contracts.log, unit-device.xcresult/unit-summary.json, ui-device-final.xcresult/ui-final-summary.json, dashboard-no-heart-rate.png/gps-menu-no-healthkit.png, release-build.log, debug-binary-check.json/release-binary-check.json, source-sha256.json, install18.json/launch18.json, final-readback.json. 앱 `/private/tmp/HZBLK92301-device-derived/Build/Products/Release-iphoneos/ShotGuide.app`.
+
+
+## TFRVW1002A — HealthKit 제거본 main/TestFlight/재심사 (2026-10-02)
+- 요청: 워크트리 clean, main commit/push, 새 TestFlight 빌드업, 내용 수정·최신 빌드 교체 후 재제출. Apple 회신 추가 전송은 별도 하지 않으며 심사 Notes/앱 메타데이터와 연결 빌드를 갱신한다.
+- 시작: main=origin/main=실제 refs/heads/main31770aa, fetch 후 ahead/behind0/0. HKDEL1002A와 이전 심사/배포 기록을 포함한 알려진22파일만 수정·삭제, 다른 사용자 변경 없음. diff-check PASS. ASC 최신1.0.1 IOS build9 VALID, 빌드10 선택. 앱/확장/별도 Watch8개 CURRENT_PROJECT_VERSION을10으로 일치, 아카이브는 iPhone 앱/확장만.
+- 기존 검증 재사용: HKDEL1002A 계약44/44·아이폰18 unit14/14·카메라 제한/합성GPS UI1/1, Debug/Release HealthKit 부재 서명/binary 검사. 새 빌드 번호만 바꾸므로 기능 테스트를 반복하지 않고 신규 배포 archive/IPA를 별도 검증한다. 원본/이전 저장본 보존.
+- 명령·산출물: /private/tmp/SG2801-devlogs/TFRVW1002A/. 커밋/push·archive/export/upload·그룹/테스터·Notes/빌드 연결/재제출 결과는 실제 성공 뒤 후속 기록한다.

@@ -4,6 +4,26 @@ import XCTest
 @testable import ShotGuide
 
 final class RideHUDLayoutTests: XCTestCase {
+    func testHKDEL1002ARetiredWidgetDoesNotResetSavedMapAndMetrics() throws {
+        let suiteName = "RideHUDLayoutTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let legacy = Data(#"{"widgets":["heartRate",{"normalizedX":0.8,"normalizedY":0.5,"scale":1},"map",{"normalizedX":0.73,"normalizedY":0.28,"scale":0.8},"altitude",{"normalizedX":0.37,"normalizedY":0.62,"scale":1.25}]}"#.utf8)
+        defaults.set(legacy, forKey: RideHUDLayoutSnapshot.persistenceKey)
+
+        let restored = RideHUDLayoutSnapshot.load(defaults: defaults)
+        XCTAssertEqual(restored.layout(for: .map), .init(normalizedX: 0.73, normalizedY: 0.28, scale: 0.8))
+        XCTAssertEqual(restored.layout(for: .altitude), .init(normalizedX: 0.37, normalizedY: 0.62, scale: 1.25))
+        let exported = restored.exportLayout(style: .dashboard, opacity: 1)
+        XCTAssertEqual(exported.widgets.count, 7)
+        XCTAssertFalse(exported.widgets.contains { $0.id == "heartRate" })
+        restored.save(defaults: defaults)
+        XCTAssertEqual(RideHUDLayoutSnapshot.load(defaults: defaults), restored)
+        XCTAssertEqual(defaults.data(forKey: RideHUDLayoutSnapshot.persistenceKey).map {
+            String(decoding: $0, as: UTF8.self).contains("heartRate")
+        }, false)
+    }
+
     func testMAPHUD1001MapCannotCoverDistanceTextInSavedHUD() throws {
         let size = CGSize(width: 390, height: 844)
         let format = UIGraphicsImageRendererFormat()
@@ -17,7 +37,7 @@ final class RideHUDLayoutTests: XCTestCase {
         let state = RideTelemetryState(
             timestamp: Date(), latitude: 0, longitude: 0, speedMetersPerSecond: 3,
             altitudeMeters: 21, horizontalAccuracy: 1, courseDegrees: 0,
-            distanceMeters: 1620, gradePercent: 3, elapsedSeconds: 10, heartRateBPM: nil
+            distanceMeters: 1620, gradePercent: 3, elapsedSeconds: 10
         )
         let rendered = UIGraphicsImageRenderer(size: size, format: format).image {
             RideHUDDashboardRenderer.draw(

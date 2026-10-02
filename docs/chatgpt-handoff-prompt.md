@@ -5,12 +5,12 @@
 ```text
 대표님 Mac의 로컬 저장소 /Users/u_mo_c/Documents/taption cam (GitHub https://github.com/yongyeonyu/ShotGuide, 브랜치 main)에서 iOS 카메라 앱 ShotGuide(표시 이름 YYY CAM) 작업을 이어받아 주세요. 사용자는 "대표님"이며 한국어 존댓말로, 결론 먼저 짧게 보고합니다.
 
-## 현재 상태 (2026-10-01 — TFBUP1001A)
-- 배포 소스는 49e0dba, main 정상 push 완료. 최신 문서 커밋은 git log/status로 확인한다. FIXRV3001A 리뷰 수정 4건과 빌드 번호 1.0.1(5) 반영.
-- TestFlight 1.0.1(5) 업로드·VALID·ShotGuide Internal 그룹 빌드 목록 및 테스터 화면 노출 확인 완료. build ID 0b064d38-2504-44a9-88e1-121978d36c9b. 최종 근거는 test.md TFBUP1001A.
-- 두 iPhone에 Release 개발본 1.0.1(5) 설치·버전 확인 완료. 11 실행 확인, 18 실행은 잠금 해제 대기. TestFlight 앱으로 다운로드한 것은 별도 확인한다.
-- App Store 심사: 1.0.1(4) WAITING_FOR_REVIEW, 1.0.1(2) 거절 대응은 완료한 HKRETRY3001을 따른다. 이번 TestFlight 빌드업은 심사 빌드 교체 요청이 아니다.
-- FIXRV3001A 자동 검증: 패키지 7/7, 시뮬레이터 4/4, 11 Pro 4/4. 실제 Watch 심박·수평계 화면·기존 처리 journal은 미검증.
+## 현재 상태 (2026-10-02)
+- main 최신 배포/기록 커밋은 31770aa. 현재 로컬 변경·검증은 development-status.md와 test.md의 최신 HKDEL1002A 기록을 먼저 확인한다.
+- TestFlight 1.0.1(9) VALID/IN_BETA_TESTING, ShotGuide Internal 그룹 목록 및 테스터 화면 readback 완료. 실제 두 기기의 촬영·저장 검증과 구분한다.
+- App Review 심사본1.0.1(4)는 2.5.1 HealthKit 고지 문제로 재거절. TestFlight9는 심사본 교체가 아니다.
+- 대표님은 심박수·Apple HealthKit 완전 제거를 지시했다. 로컬 코드/권한/capability/영상 표시를 HKDEL1002A로 제거했다. 계약44/44·18 unit14/14·UI1/1·Release 및 최종 앱 HealthKit 미포함 검사 통과. 18에는 제거된 Release 개발본을 설치/일반 실행했다. 실촬영/GPS 실제 수신은 별도 확인한다. 기존 TestFlight9는 HealthKit이 남아 있으므로 제거본을 새로 배포하기 전까지 혼동하지 않는다.
+- 파노라마는 PANDEL1001로 제거했다. 파노라마·Watch 심박 기능 재추가/실촬영 검증은 대상이 아니다. GPS 지도·수치 HUD는 유지한다.
 - temp.md는 Git 제외 요청 기록이며, test.md는 추적하는 검증 기록이다. 최신 미커밋 여부는 git status로 확인한다.
 
 ## 이번 인계의 목표 = 실기기 기능 검증 (코드/배포 아님)
@@ -25,7 +25,7 @@ AGENTS.md → docs/README.md → docs/development-status.md → docs/engineering
 - 앱 번들: com.taption.shotguide. 검증된 Debug 산출물 재사용 가능: /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app (버전과 소스 일치 여부 확인 필요).
 
 ## 최우선 미확정 항목 (실촬영으로만 판정 가능)
-1. PANOFX2901 파노라마 실촬영: 파노라마 한 번 찍은 뒤 기기 로그의 panorama_engine_rejections에서 converted_format_* / conversion_failed 카운트 확인. 프레임이 실제로 stitch에 들어가 결과 이미지가 나오는지. (a936e80이 10비트/미지원 포맷을 BGRA로 변환하도록 고쳤으나 18에서 실효 미확인)
+1. HKDEL1002A 제거본 검증: 최신 test.md의 서명 entitlement·HealthKit 링크/API 심볼·HUD 회귀 결과를 확인하고 실제 GPS 수치/지도 및 새 저장 영상에 심박 항목이 없는지 검증. 기존 영상/대기 처리 원본을 삭제하지 않는다.
 2. CHNHNG2901 멀티캠→Dual Aspect: 11 Pro에서 손으로 PiP↔상하 레이아웃을 여러 번 오간 뒤 다른 모드로 정상 전환되는지(자동 스트레스 40회는 통과, 손조작 미확인). 18 Pro Max(렌즈 2개 Dual Aspect)에서도 확인.
 3. 모드 전환 속도(MODSPD2901): 11 Pro에서 멀티→단일/단일→멀티/멀티→멀티 각 5회. 기존값 0.87/0.91/0.96초 대비 개선 여부를 기기 로그로 측정.
 

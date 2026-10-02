@@ -2603,8 +2603,7 @@ final class CameraProcessingTests: XCTestCase {
                 courseDegrees: 180,
                 distanceMeters: 1_620,
                 gradePercent: 3,
-                elapsedSeconds: 12,
-                heartRateBPM: 142
+                elapsedSeconds: 12
             )
         ))
 

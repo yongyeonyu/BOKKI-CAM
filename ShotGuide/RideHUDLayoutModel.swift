@@ -8,7 +8,6 @@ enum RideHUDWidgetID: String, CaseIterable, Codable, Hashable, Identifiable, Sen
     case acceleration
     case distance
     case pace
-    case heartRate
     case map
 
     var id: String { rawValue }
@@ -21,7 +20,6 @@ enum RideHUDWidgetID: String, CaseIterable, Codable, Hashable, Identifiable, Sen
         case .acceleration: "Acceleration"
         case .distance: "Total Distance"
         case .pace: "Pace"
-        case .heartRate: "Heart Rate"
         case .map: "Map"
         }
     }
@@ -78,12 +76,28 @@ struct RideHUDLayoutSnapshot: Codable, Equatable, Sendable {
         .acceleration: .init(normalizedX: 0.16, normalizedY: 0.60),
         .distance: .init(normalizedX: 0.16, normalizedY: 0.70),
         .pace: .init(normalizedX: 0.84, normalizedY: 0.30),
-        .heartRate: .init(normalizedX: 0.84, normalizedY: 0.50),
         .map: .init(normalizedX: 0.50, normalizedY: 0.70)
     ])
 
     init(widgets: [RideHUDWidgetID: RideHUDWidgetLayout]) {
         self.widgets = widgets
+    }
+
+    private enum CodingKeys: String, CodingKey { case widgets }
+
+    // HKDEL1002A: ignore retired widget IDs without resetting the remaining saved layout.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        var entries = try container.nestedUnkeyedContainer(forKey: .widgets)
+        var restored: [RideHUDWidgetID: RideHUDWidgetLayout] = [:]
+        while !entries.isAtEnd {
+            let rawID = try entries.decode(String.self)
+            let layout = try entries.decode(RideHUDWidgetLayout.self)
+            if let widget = RideHUDWidgetID(rawValue: rawID) {
+                restored[widget] = layout
+            }
+        }
+        widgets = restored
     }
 
     func layout(for widget: RideHUDWidgetID) -> RideHUDWidgetLayout {
