@@ -1,17 +1,20 @@
-## TF1021002A — 1.0.2(11) 배포 진행 (2026-10-02)
-
-아이폰11 MODBEN1002 검증 완료 소스와 HealthKit 제거를 포함해1.0.2(11)로 배포한다. TestFlight 그룹·테스터 노출 및 최신 버전 심사 제출은 실제 완료 뒤 기록한다.
-
 # ShotGuide / YYY CAM 개발 현황 — 2026-10-02
 
+## 현재 App Review / TestFlight — TF1021002A (2026-10-02 17:40 KST)
+
+- **1.0.2(11) 재심사 제출 완료, WAITING_FOR_REVIEW**. 제출 `ddbe7a1d-2908-455f-8bcd-626e7a56b4a8`, 앱/버전/빌드 API와 웹 표시 일치. 기존1.0.1(10) 심사 대기 제출은 사용자 요청으로 회수하고 기존 빈 IOS 초안을 재사용했다. 승인 후 자동 출시(AFTER_APPROVAL)는 유지한다.
+- 배포 소스 main `6bf811b`: MODBEN1002 전환 최적화·공유 Dual Aspect 렌즈 판정과 버전1.0.2(11)를 commit/push. 최종 기록은 후속 main 커밋이며 test.md TF1021002A/final-readback.json으로 최종 clean을 확인한다.
+- TestFlight 빌드 `e5aeff31-df3e-4360-b970-464a57f42362` VALID/IN_BETA_TESTING. ShotGuide Internal API·웹 빌드 목록 테스트 중, 테스터 화면 설치됨1.0.2(11) 확인. 각 기기 실촬영/저장본 검증과 구분한다.
+- HealthKit/심박수 제거를 심사 Notes에 명시하고 정확한 GET·웹 확인. 앱·확장 archive/IPA 건강 API/권한/링크/entitlement0, iPhone 전용/Watch 없음/배포 서명 정상. 배포 입력317파일 drift0. 한·영 설명/스크린샷6개씩/연락처/로그인 정보 보존. whatsNew는 ASC 상태상 수정 불가하여 TestFlight 테스트 설명·심사 Notes에 반영했다.
+- MODBEN1002 아이폰11 Pro 대상30테스트와126회 모드 전환/연속9회 성공 소스와 일치. 저장 촬영·장시간 테스트·앱 시작 시간·18 전환 성능은 추가 검증으로 남는다. 실행 명령과 artifact는 test.md TF1021002A 및 `/private/tmp/SG2801-devlogs/TF1021002A/commands.txt` 참조.
 
 ## iPhone 11 모드 전환 검증 — MODBEN1002 (2026-10-02)
 - 개발본에 공유 Dual Aspect의 잘못된 warm 렌즈/표시 그래프 수정, 같은 물리 single 세션 재사용, warm 프레임/출력 구성 합치기 반영. 전환/행렬 정책은 CameraInteractionKit, 실제 멀티캠 포맷 재사용 판정은 MultiCameraModeRuntime에 분리. HW only 기본 유지.
 - 7엔진 모드42방향×3회=126회와 연속 요청9회 통과, 기준9건의 단일/공유 렌즈 불일치→0. 실제 UI6표시 모드·메뉴/부분 실패 복구/Video 재진입3/3, 앱 단위5/5, 패키지21/21. 최종 진단에서 멀티캠 구성 재사용3회(준비 전환 포함), 실패/timeout0.
 - 실측 중앙값: 전체892→836ms, Multi Camera→Creator1295→642ms, Dual Aspect→Photo1161→865ms. p951291→1163ms. 같은 계열 전체 중앙값은544→674ms로 증가한 조합도 있으며, 렌즈 오류 수정·상이한 발열 분포를 고려해 모든 전환 속도 개선으로 일반화하지 않는다. 350/600ms 목표는 일부 미달. native 첫 화면 시간/저장 촬영/18/앱 시작 시간은 이번 검증 범위 밖.
-- Debug 개발본11 설치·검증 후 일반 실행. 소스는 미커밋 개발 변경이며 아래 TestFlight10/심사 제출은 이전 배포 상태다. 근거·전체 명령: test.md MODBEN1002 및 `/private/tmp/SG2801-devlogs/MODBEN1002/comparison.csv`, `commands.txt`, `verified11-matrix.xcresult`, `verified11-ui.xcresult`.
+- Debug 개발본을 아이폰11에 설치·검증 후 일반 실행. 검증된 소스는 후속 TF1021002A에서 main6bf811b 및 TestFlight1.0.2(11)에 포함했다. 아래 TestFlight10 기록은 이전 배포 이력이다. 근거·전체 명령: test.md MODBEN1002 및 `/private/tmp/SG2801-devlogs/MODBEN1002/comparison.csv`, `commands.txt`, `verified11-matrix.xcresult`, `verified11-ui.xcresult`.
 
-## 현재 App Review / TestFlight — TFRVW1002A (2026-10-02)
+## 이전 App Review / TestFlight — TFRVW1002A (2026-10-02)
 - **1.0.1(10) 재심사 제출 완료, WAITING_FOR_REVIEW**. 기존 제출694162e0-4fc7-4130-aba3-fac5d0e42440의 거절 항목을 resolved 처리하고2026-10-02 14:13 KST 재제출. API와 웹의 제출 항목1.0.1(10)·심사 대기 표시 일치. 승인 후 자동 출시(AFTER_APPROVAL)는 유지했고 별도 메시지 회신은 전송하지 않았다.
 - TestFlight 신규 빌드 `2bdddfc4-0962-48d5-940c-301924d8d854` VALID / IN_BETA_TESTING. ShotGuide Internal 연결204·API 그룹 목록·웹 빌드1.0.1(10) 테스트 중·테스터 화면의 설치됨1.0.1(10) 표시 확인. 두 iPhone 각각의 다운로드/촬영 통과를 의미하지 않는다.
 - 배포 소스 main `ad68ab4`: 검증된 심박수·HealthKit 제거 및 빌드10을 알려진22파일만 커밋·정상 push. 앱/Controls/Capture 버전1.0.1(10), iPhone family=[1], Watch 미포함, 배포 서명 유효. 최종 archive와 IPA의 HealthKit/CareKit 링크·건강 API·사용 권한 키·서명 HealthKit entitlement0, 앱 binary/dSYM UUID 일치. 소스297파일 해시 drift0.
