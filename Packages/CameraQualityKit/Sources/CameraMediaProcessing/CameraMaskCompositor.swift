@@ -2,6 +2,18 @@ import CoreImage
 import Foundation
 
 public enum CameraMaskCompositor {
+    // PORMAT1003: normalized depth is a relative plane, not a person silhouette.
+    // In particular, missing depth becomes zero/near and can keep background
+    // islands sharp. Portrait therefore requires a matte or semantic person mask.
+    public static func selectPortraitBackgroundMask(
+        portraitEffectsMatteMask: CIImage?,
+        visionMask: @autoclosure () -> CIImage?
+    ) -> (mask: CIImage, source: PortraitLightingMaskSource)? {
+        if let portraitEffectsMatteMask { return (portraitEffectsMatteMask, .portraitEffectsMatte) }
+        guard let visionMask = visionMask() else { return nil }
+        return (visionMask, .personSegmentation)
+    }
+
     public static func selectBackgroundMask(
         depthMask: CIImage?,
         portraitEffectsMatteMask: CIImage?,

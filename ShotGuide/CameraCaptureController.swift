@@ -10,6 +10,7 @@ import CameraInteractionKit
 import CameraMediaProcessing
 import CameraPreviewKit
 import CameraSessionRuntime
+import SingleCameraModeRuntime
 import enum CameraCore.CameraMode
 import enum CameraCore.HorizonLockMode
 import enum CameraCore.CameraPhysicalOrientation
@@ -703,8 +704,10 @@ final class CameraCaptureController {
     /// Session mutations remain serialized inside `CameraCaptureService`.
     var previewSession: AVCaptureSession { captureService.session }
 
-    func detachSinglePreview(_ reference: CameraNativePreviewLayerReference) {
-        Task { [captureService] in await captureService.detachPreviewLayer(reference) }
+    func updateSinglePreviewBinding(
+        _ reference: CameraNativePreviewLayerReference
+    ) async -> SingleCameraNativePreviewBinding.Outcome {
+        await captureService.updatePreviewBinding(reference)
     }
     var dualPreviewSession: AVCaptureMultiCamSession { multiCamService.session }
     var dualPreviewService: MultiCamCaptureService { multiCamService }

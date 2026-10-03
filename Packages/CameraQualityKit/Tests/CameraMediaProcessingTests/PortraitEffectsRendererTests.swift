@@ -79,6 +79,116 @@ final class PortraitEffectsRendererTests: XCTestCase {
         XCTAssertTrue(CameraPersonMaskRenderer.containsPerson(buffer))
     }
 
+    // PORMAT1003: blurring the entire RGB frame leaks skin/shirt color into
+    // nearby background, even when the subject mask is otherwise correct.
+    func testPORMAT1003BrightSubjectDoesNotBleedIntoBackgroundBlur() {
+        let extent = CGRect(x: 0, y: 0, width: 512, height: 256)
+        let background = CIImage(color: CIColor(red: 0, green: 0.7, blue: 0.2)).cropped(to: extent)
+        let subject = CIImage(color: CIColor(red: 1, green: 0, blue: 0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 256, height: 256))
+        let source = subject.composited(over: background)
+        let mask = CIImage(color: .white).cropped(to: CGRect(x: 256, y: 0, width: 256, height: 256))
+            .composited(over: CIImage(color: .black).cropped(to: extent))
+        let output = PortraitEffectsRenderer.render(image: source, backgroundMask: mask,
+            apertureFNumber: 1.4, lighting: .natural, lightingIntensity: 1)
+        XCTAssertTrue(output.backgroundBlurApplied)
+        for x in [261, 267, 280] {
+            let actual = pixel(output.image, x: x, y: 128)
+            let expected = pixel(background, x: x, y: 128)
+            for channel in 0..<3 {
+                XCTAssertEqual(Double(actual[channel]), Double(expected[channel]), accuracy: 2,
+                    "Subject color must not contaminate background \(x - 256) pixels past the outline")
+            }
+        }
+        XCTAssertEqual(pixel(output.image, x: 200, y: 128), pixel(source, x: 200, y: 128))
+    }
+
+    func testPORMAT1003HardMatteBoundaryReceivesSmallSmoothTransition() {
+        let extent = CGRect(x: 0, y: 0, width: 1920, height: 64)
+        let mask = CIImage(color: .white).cropped(to: CGRect(x: 960, y: 0, width: 960, height: 64))
+            .composited(over: CIImage(color: .black).cropped(to: extent))
+        // A narrow bright stripe exposes whether the final blend jumps at the
+        // matte boundary instead of making a small transition in both directions.
+        let source = CIImage(color: .white).cropped(to: CGRect(x: 950, y: 0, width: 20, height: 64))
+            .composited(over: CIImage(color: .black).cropped(to: extent))
+        let output = PortraitEffectsRenderer.render(image: source, backgroundMask: mask,
+            apertureFNumber: 1.4, lighting: .natural, lightingIntensity: 1)
+        let inside = pixel(output.image, x: 959, y: 32)[0]
+        let outside = pixel(output.image, x: 960, y: 32)[0]
+        XCTAssertLessThan(inside, 250, "The last subject edge pixel should be gently feathered")
+        XCTAssertLessThan(abs(Int(inside) - Int(outside)), 85, "No hard cutout step at the matte boundary")
+        XCTAssertEqual(pixel(output.image, x: 930, y: 32), pixel(source, x: 930, y: 32))
+    }
+
+    func testPORMAT1003BackgroundConfidenceCannotExtrapolateBlur() {
+        let extent = CGRect(x: 0, y: 0, width: 256, height: 64)
+        let source = CIImage(color: .white).cropped(to: CGRect(x: 128, y: 0, width: 4, height: 64))
+            .composited(over: CIImage(color: .black).cropped(to: extent))
+        for (weight, endpoint) in [(-0.25, 0.0), (1.25, 1.0)] {
+            let mask = CIImage(color: CIColor(red: weight, green: weight, blue: weight)).cropped(to: extent)
+            let valid = CIImage(color: CIColor(red: endpoint, green: endpoint, blue: endpoint)).cropped(to: extent)
+            let actual = PortraitEffectsRenderer.render(image: source, backgroundMask: mask,
+                apertureFNumber: 1.4, lighting: .natural, lightingIntensity: 1)
+            let expected = PortraitEffectsRenderer.render(image: source, backgroundMask: valid,
+                apertureFNumber: 1.4, lighting: .natural, lightingIntensity: 1)
+            for x in [118, 129, 143] {
+                var a = [Float](repeating: 0, count: 4)
+                var b = a
+                let context = CIContext(options: [.cacheIntermediates: false])
+                for (image, which) in [(actual.image, 0), (expected.image, 1)] {
+                    var values = [Float](repeating: 0, count: 4)
+                    context.render(image, toBitmap: &values, rowBytes: 16,
+                        bounds: CGRect(x: x, y: 32, width: 1, height: 1), format: .RGBAf,
+                        colorSpace: CGColorSpace(name: CGColorSpace.linearSRGB))
+                    if which == 0 { a = values } else { b = values }
+                }
+                for (a, b) in zip(a, b) {
+                    XCTAssertEqual(Double(a), Double(b), accuracy: 0.0001)
+                    XCTAssertTrue(a.isFinite)
+                }
+            }
+        }
+    }
+
+    func testPORMAT1003BackgroundBlurKeepsLinearHDRHighlights() throws {
+        let extent = CGRect(x: 0, y: 0, width: 128, height: 64)
+        let colorSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+        let color = try XCTUnwrap(CIColor(red: 2.4, green: 1.2, blue: 0.3, alpha: 1, colorSpace: colorSpace))
+        let source = CIImage(color: color)
+            .cropped(to: extent)
+        let output = PortraitEffectsRenderer.render(image: source,
+            backgroundMask: CIImage(color: .white).cropped(to: extent),
+            apertureFNumber: 1.4, lighting: .natural, lightingIntensity: 1)
+        XCTAssertTrue(output.backgroundBlurApplied)
+        let actual = floatPixel(output.image)
+        let expected = floatPixel(source)
+        XCTAssertGreaterThan(actual[0], 2, "The weighted blur must not clamp HDR to SDR")
+        for (actual, expected) in zip(actual, expected) {
+            XCTAssertEqual(Double(actual), Double(expected), accuracy: 0.002)
+        }
+    }
+
+    func testPORMAT1003BlurPreservesUniformPremultipliedAlpha() {
+        let extent = CGRect(x: 0, y: 0, width: 128, height: 64)
+        let source = CIImage(color: CIColor(red: 0.8, green: 0.2, blue: 0.1, alpha: 0.35)).cropped(to: extent)
+        for weight in [CGFloat(0), CGFloat(1)] {
+            let output = PortraitEffectsRenderer.render(image: source,
+                backgroundMask: CIImage(color: CIColor(red: weight, green: weight, blue: weight)).cropped(to: extent),
+                apertureFNumber: 1.4, lighting: .natural, lightingIntensity: 1)
+            for (actual, expected) in zip(floatPixel(output.image), floatPixel(source)) {
+                XCTAssertEqual(Double(actual), Double(expected), accuracy: 0.002)
+            }
+        }
+    }
+
+    private func floatPixel(_ image: CIImage) -> [Float] {
+        var values = [Float](repeating: 0, count: 4)
+        CIContext(options: [.cacheIntermediates: false]).render(image, toBitmap: &values, rowBytes: 16,
+            bounds: CGRect(x: 64, y: 32, width: 1, height: 1), format: .RGBAf,
+            colorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        return values
+    }
+
     private func pixel(_ image: CIImage, x: Int, y: Int) -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: 4)
         CIContext(options: [.cacheIntermediates: false]).render(image, toBitmap: &bytes, rowBytes: 4,

@@ -17,6 +17,7 @@ import MultiCameraModeRuntime
 import QuartzCore
 import SensorEngine
 import UniformTypeIdentifiers
+import UIKit
 import VideoModes
 import XCTest
 @testable import MultiPhotoModeRuntime
@@ -1131,6 +1132,230 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(raw.status.unavailableReason, .unsupportedCodec)
     }
 
+
+    // PORFIX1003: exercise the still-photo PNG matte and codec boundary, not
+    // only the in-memory lighting filter. The opaque subject must retain shadows.
+    func testPORFIX1003HighKeyMonoPreservesShadowDetailInJPEGAndHEIF() throws {
+        let extent = CGRect(x: 0, y: 0, width: 96, height: 64)
+        let source = portraitIntegritySource(extent: extent)
+        let sourceData = try portraitIntegrityPNG(source)
+        let matte = portraitIntegrityMatte(extent: extent)
+        let matteData = try portraitIntegrityPNG(matte)
+        for codec in [CapturePhotoCodec.jpeg, .heif] {
+            let result = PortraitLightingRenderer.renderPortraitPhoto(imageData: sourceData,
+                apertureFNumber: nil, effect: .highKeyMono, intensity: 1,
+                portraitEffectsMatteData: matteData, codec: codec)
+            XCTAssertTrue(result.status.applied)
+            XCTAssertEqual(result.status.maskSource, .portraitEffectsMatte)
+            XCTAssertFalse(result.backgroundBlurApplied)
+            let decoded = try XCTUnwrap(CIImage(data: result.data, options: [.applyOrientationProperty: true]))
+            XCTAssertEqual(decoded.extent.size, extent.size)
+            let subject = try pixel(from: decoded, at: CGPoint(x: 16, y: 32))
+            let background = try pixel(from: decoded, at: CGPoint(x: 80, y: 32))
+            XCTAssertGreaterThan(subject[0], 40, "High-key must lift dark hair/skin instead of clipping it to black")
+            XCTAssertLessThan(subject[0], 90, "Subject shadow detail must remain distinct from the bright background")
+            XCTAssertGreaterThan(background[0], 170)
+            XCTAssertEqual(Double(subject[0]), Double(subject[1]), accuracy: 2)
+            XCTAssertEqual(Double(subject[1]), Double(subject[2]), accuracy: 2)
+            let imageSource = try XCTUnwrap(CGImageSourceCreateWithData(result.data as CFData, nil))
+            let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [String: Any])
+            XCTAssertEqual((properties[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue, 1)
+        }
+    }
+
+    func testPORFIX1003OrientedPhotoAndUprightMatteStayAligned() throws {
+        let extent = CGRect(x: 0, y: 0, width: 96, height: 64)
+        let sourceData = try portraitIntegrityPNG(portraitIntegritySource(extent: extent), orientation: 6)
+        // AVCapturePhoto's matte is already oriented before it is persisted.
+        let matte = portraitIntegrityMatte(extent: extent).oriented(.right)
+        let result = PortraitLightingRenderer.renderPortraitPhoto(imageData: sourceData,
+            apertureFNumber: nil, effect: .highKeyMono, intensity: 1,
+            portraitEffectsMatteData: try portraitIntegrityPNG(matte), codec: .jpeg)
+        let original = try XCTUnwrap(CIImage(data: sourceData, options: [.applyOrientationProperty: true]))
+        let output = try XCTUnwrap(CIImage(data: result.data, options: [.applyOrientationProperty: true]))
+        XCTAssertEqual(output.extent.size, CGSize(width: 64, height: 96))
+        XCTAssertEqual(output.extent.size, original.extent.size)
+        var subjectCount = 0
+        var backgroundCount = 0
+        for point in [CGPoint(x: 32, y: 16), CGPoint(x: 32, y: 80)] {
+            let before = try pixel(from: original, at: point)
+            let after = try pixel(from: output, at: point)
+            if before[1] < 40 {
+                subjectCount += 1
+                XCTAssertGreaterThan(after[0], 40)
+                XCTAssertLessThan(after[0], 90)
+            } else {
+                backgroundCount += 1
+                XCTAssertGreaterThan(after[0], 170)
+            }
+        }
+        XCTAssertEqual(subjectCount, 1)
+        XCTAssertEqual(backgroundCount, 1)
+    }
+
+    func testPORFIX1003NaturalLightingOffReturnsOriginalBytes() throws {
+        let extent = CGRect(x: 0, y: 0, width: 96, height: 64)
+        let sourceData = try portraitIntegrityPNG(portraitIntegritySource(extent: extent))
+        let result = PortraitLightingRenderer.renderPortraitPhoto(imageData: sourceData,
+            apertureFNumber: nil, effect: .natural, intensity: 1,
+            portraitEffectsMatteData: try portraitIntegrityPNG(portraitIntegrityMatte(extent: extent)), codec: .jpeg)
+        XCTAssertEqual(result.data, sourceData)
+        XCTAssertFalse(result.status.applied)
+        XCTAssertFalse(result.backgroundBlurApplied)
+    }
+
+    private func portraitIntegritySource(extent: CGRect) -> CIImage {
+        let background = CIImage(color: CIColor(red: 0.12, green: 0.36, blue: 0.08)).cropped(to: extent)
+        let subject = CIImage(color: CIColor(red: 0.08, green: 0.06, blue: 0.04))
+            .cropped(to: CGRect(x: 0, y: 0, width: 48, height: 64))
+        return subject.composited(over: background)
+    }
+
+    private func portraitIntegrityMatte(extent: CGRect) -> CIImage {
+        CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 48, height: 64))
+            .composited(over: CIImage(color: .black).cropped(to: extent))
+    }
+
+    private func portraitIntegrityPNG(_ image: CIImage, orientation: Int = 1) throws -> Data {
+        let context = CIContext(options: [.cacheIntermediates: false])
+        let cgImage = try XCTUnwrap(context.createCGImage(image, from: image.extent,
+            format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!))
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data,
+            UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, cgImage, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    // PORMAT1003: normalized depth, even with background holes, cannot invent
+    // a person when a semantic person mask is unavailable.
+    func testPORMAT1003InvalidDepthCannotInventPersonOrApplyBlur() throws {
+        let extent = CGRect(x: 0, y: 0, width: 128, height: 64)
+        let background = CIImage(color: CIColor(red: 0.1, green: 0.4, blue: 0.1)).cropped(to: extent)
+        let sourceData = try portraitIntegrityPNG(background)
+        var buffer: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 128, 64,
+            kCVPixelFormatType_DepthFloat32, nil, &buffer), kCVReturnSuccess)
+        let depth = try XCTUnwrap(buffer)
+        CVPixelBufferLockBaseAddress(depth, [])
+        let values = try XCTUnwrap(CVPixelBufferGetBaseAddress(depth)).assumingMemoryBound(to: Float.self)
+        let stride = CVPixelBufferGetBytesPerRow(depth) / MemoryLayout<Float>.stride
+        for y in 0..<64 { for x in 0..<128 {
+            values[y * stride + x] = x < 48 ? 1 : 5
+            if x >= 64 && x < 88 { values[y * stride + x] = y < 32 ? .nan : 0 }
+        } }
+        CVPixelBufferUnlockBaseAddress(depth, [])
+        let normalized = try XCTUnwrap(PhotoDepthMapNormalizer.encode(depth))
+        XCTAssertGreaterThan(normalized.validPixelRatio, 0.7)
+        let result = PortraitLightingRenderer.renderPortraitPhoto(imageData: sourceData,
+            apertureFNumber: 1.4, effect: .natural, intensity: 1,
+            depthData: normalized.data, codec: .jpeg)
+        XCTAssertFalse(result.backgroundBlurApplied)
+        XCTAssertEqual(result.status.unavailableReason, .personMaskUnavailable)
+        XCTAssertEqual(result.maskSource, "unavailable")
+        XCTAssertEqual(result.data, sourceData)
+    }
+
+    func testPORMAT1003MatteBackgroundRemainsCleanInJPEGAndHEIF() throws {
+        let extent = CGRect(x: 0, y: 0, width: 512, height: 256)
+        let background = CIImage(color: CIColor(red: 0, green: 0.7, blue: 0.2)).cropped(to: extent)
+        let foreground = CIImage(color: CIColor(red: 1, green: 0, blue: 0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 256, height: 256))
+        let source = foreground.composited(over: background)
+        let matte = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 256, height: 256))
+            .composited(over: CIImage(color: .black).cropped(to: extent))
+        let sourceData = try portraitIntegrityPNG(source)
+        let maskData = try portraitIntegrityPNG(matte)
+        for codec in [CapturePhotoCodec.jpeg, .heif] {
+            let result = PortraitLightingRenderer.renderPortraitPhoto(imageData: sourceData,
+                apertureFNumber: 1.4, effect: .natural, intensity: 1,
+                depthData: maskData, portraitEffectsMatteData: maskData, codec: codec)
+            XCTAssertEqual(result.maskSource, PortraitLightingMaskSource.portraitEffectsMatte.rawValue)
+            XCTAssertTrue(result.backgroundBlurApplied)
+            let output = try XCTUnwrap(CIImage(data: result.data, options: [.applyOrientationProperty: true]))
+            XCTAssertEqual(output.extent, extent)
+            for x in [268, 280, 330] {
+                let after = try pixel(from: output, at: CGPoint(x: x, y: 128))
+                let before = try pixel(from: background, at: CGPoint(x: x, y: 128))
+                for channel in 0..<3 { XCTAssertEqual(Double(after[channel]), Double(before[channel]), accuracy: 5) }
+            }
+            let subject = try pixel(from: output, at: CGPoint(x: 200, y: 128))
+            XCTAssertGreaterThan(subject[0], 245)
+            XCTAssertLessThan(subject[1], 5)
+        }
+    }
+
+    func testPORMAT1003ProvidedPersonFixtureSegmentationAndEdgeIntegrity() throws {
+        guard let relativePath = ProcessInfo.processInfo.environment["SHOTGUIDE_PORTRAIT_FIXTURE_RELATIVE_PATH"] else {
+            throw XCTSkip("An external person fixture must be explicitly provided; no private photo is in Git")
+        }
+        let path = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(relativePath)
+        let input = try XCTUnwrap(CIImage(data: Data(contentsOf: path)))
+        let image = CameraPersonMaskRenderer.analysisImage(input, maximumDimension: 512)
+        let context = CIContext(options: [.cacheIntermediates: false])
+        let quality = CameraPersonMaskQualityPolicy.quality(for: .portraitPreview)
+        XCTAssertEqual(quality, .balanced)
+        var latencies: [Double] = []
+        var lastMask: CIImage?
+        for _ in 0..<4 {
+            let started = ProcessInfo.processInfo.systemUptime
+            lastMask = try XCTUnwrap(CameraPersonMaskRenderer.backgroundMask(for: image,
+                quality: quality, maximumDimension: 512, requiresPerson: true))
+            latencies.append((ProcessInfo.processInfo.systemUptime - started) * 1000)
+        }
+        let mask = try XCTUnwrap(lastMask)
+        // The external fixture is a portrait crop: face at upper center, sky
+        // in its upper corners. This checks actual Vision execution on device.
+        // The screenshot includes crosshair/face-guide graphics. Those pixels
+        // are not camera input and Vision legitimately treats them as non-person;
+        // sample two cheek areas clear of the overlays instead of the center line.
+        let facePoints = [CGPoint(x: image.extent.width * 0.4, y: image.extent.height * 0.60),
+            CGPoint(x: image.extent.width * 0.6, y: image.extent.height * 0.60)]
+        let sky = CGPoint(x: image.extent.width * 0.08, y: image.extent.height * 0.92)
+        for face in facePoints { XCTAssertLessThan(try pixel(from: mask, at: face)[0], 64) }
+        XCTAssertGreaterThan(try pixel(from: mask, at: sky)[0], 190)
+        let result = PortraitEffectsRenderer.render(image: image, backgroundMask: mask,
+            apertureFNumber: 1.4, lighting: .natural, lightingIntensity: 1)
+        XCTAssertTrue(result.backgroundBlurApplied)
+        let started = ProcessInfo.processInfo.systemUptime
+        for _ in 0..<4 {
+            _ = try XCTUnwrap(context.createCGImage(result.image, from: image.extent))
+        }
+        let meanRenderMs = (ProcessInfo.processInfo.systemUptime - started) * 1000 / 4
+        print("PORMAT1003_FIXTURE balanced_ms=\(latencies) render_mean_ms=\(meanRenderMs) extent=\(image.extent)")
+        let attachment = XCTAttachment(image: UIImage(cgImage: try XCTUnwrap(context.createCGImage(result.image, from: image.extent))))
+        attachment.name = "PORMAT1003-external-preview-fixture-reprocessed-not-camera-capture"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testPORMAT1003RendererKeepsLinearHDRAndAlphaOnDevice() throws {
+        let extent = CGRect(x: 0, y: 0, width: 128, height: 64)
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        let context = CIContext(options: [.cacheIntermediates: false])
+        for alpha in [CGFloat(1), CGFloat(0.35)] {
+            let color = try XCTUnwrap(CIColor(red: 2.4, green: 1.2, blue: 0.3, alpha: alpha, colorSpace: colorSpace))
+            let source = CIImage(color: color)
+                .cropped(to: extent)
+            let output = PortraitEffectsRenderer.render(image: source,
+                backgroundMask: CIImage(color: .white).cropped(to: extent),
+                apertureFNumber: 1.4, lighting: .natural, lightingIntensity: 1)
+            XCTAssertTrue(output.backgroundBlurApplied)
+            var actual = [Float](repeating: 0, count: 4)
+            var expected = actual
+            let sample = CGRect(x: 64, y: 32, width: 1, height: 1)
+            context.render(output.image, toBitmap: &actual, rowBytes: 16,
+                bounds: sample, format: .RGBAf, colorSpace: colorSpace)
+            context.render(source, toBitmap: &expected, rowBytes: 16,
+                bounds: sample, format: .RGBAf, colorSpace: colorSpace)
+            for (actual, expected) in zip(actual, expected) {
+                XCTAssertEqual(Double(actual), Double(expected), accuracy: 0.002)
+                XCTAssertTrue(actual.isFinite)
+            }
+            if alpha == 1 { XCTAssertGreaterThan(actual[0], 2) }
+        }
+    }
 
     @MainActor
     func testLUTPreviewResidualRotationKeepsAsymmetricCorners() async throws {

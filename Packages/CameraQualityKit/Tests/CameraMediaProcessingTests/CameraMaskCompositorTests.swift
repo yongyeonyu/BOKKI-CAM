@@ -116,6 +116,31 @@ final class CameraMaskCompositorTests: XCTestCase {
         ))
     }
 
+    func testPORMAT1003PortraitOutlineUsesSemanticMaskWithoutDepthIslands() throws {
+        let extent = CGRect(x: 0, y: 0, width: 128, height: 64)
+        let semantic = CIImage(color: .white).cropped(to: CGRect(x: 64, y: 0, width: 64, height: 64))
+            .composited(over: CIImage(color: .black).cropped(to: extent))
+        // A missing/falsely-near depth patch in the background is not a person.
+        let far = CIImage(color: CIColor(red: 0.9, green: 0.9, blue: 0.9)).cropped(to: extent)
+        let hole = CIImage(color: .black).cropped(to: CGRect(x: 80, y: 8, width: 32, height: 48))
+        let invalidDepth = hole.composited(over: far)
+        let legacy = try XCTUnwrap(CameraMaskCompositor.depthBackgroundMask(invalidDepth,
+            threshold: 0.5, isDisparity: false, to: extent))
+        let resolved = try XCTUnwrap(CameraMaskCompositor.selectPortraitBackgroundMask(
+            portraitEffectsMatteMask: nil, visionMask: semantic))
+        XCTAssertEqual(resolved.source, .personSegmentation)
+        XCTAssertGreaterThan(try pixel(from: resolved.mask, at: CGPoint(x: 96, y: 32))[0], 240)
+        XCTAssertLessThan(try pixel(from: resolved.mask, at: CGPoint(x: 32, y: 32))[0], 15)
+        XCTAssertGreaterThan(try pixel(from: resolved.mask, at: CGPoint(x: 96, y: 32))[0],
+            try pixel(from: legacy, at: CGPoint(x: 96, y: 32))[0] + 200)
+        var invoked = false
+        let matte = CameraMaskCompositor.selectPortraitBackgroundMask(portraitEffectsMatteMask: semantic,
+            visionMask: { invoked = true; return nil }())
+        XCTAssertEqual(matte?.source, .portraitEffectsMatte)
+        XCTAssertFalse(invoked, "A native person matte should avoid an unnecessary Vision request")
+        XCTAssertNil(CameraMaskCompositor.selectPortraitBackgroundMask(portraitEffectsMatteMask: nil, visionMask: nil))
+    }
+
     func testRegionalRendererAppliesPersonAndBackgroundLooksSeparately() throws {
         let personCube = try solidCube(identifier: "person-blue", red: 0, green: 0, blue: 1)
         let backgroundCube = try solidCube(identifier: "background-green", red: 0, green: 1, blue: 0)

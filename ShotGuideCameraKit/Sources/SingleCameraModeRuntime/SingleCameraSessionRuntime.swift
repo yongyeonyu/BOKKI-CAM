@@ -8,6 +8,7 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
     private struct State {
         var active: AVCaptureSession
         var retired: [AVCaptureSession] = []
+        var previews: [ObjectIdentifier: SingleCameraNativePreviewBinding] = [:]
     }
 
     private static let retiredSessionGenerations = 3
@@ -58,6 +59,9 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
         _ oldSession: AVCaptureSession,
         multiCam: Bool
     ) -> AVCaptureSession {
+        // PRVCRS1003: remove previews before stripping their old graph. A view
+        // may still exist, but no queued bind may attach to this retired identity.
+        detachPreviews(from: oldSession)
         // CRASH1001A: retain outputs alongside quarantined sessions. Pending
         // Fig configuration notifications must not observe deallocated outputs.
         if #available(iOS 26.7, *) {
@@ -127,12 +131,53 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
     /// Calls that mutate the session are serialized by the app capture-service actor.
     public func tearDownActiveGraph() {
         lifecycleLock.withLock { _ in
+            detachPreviews(from: session)
             Self.teardown(session)
         }
     }
 
     deinit {
+        detachPreviews(from: session)
         Self.teardown(session)
+    }
+
+    /// Called only on the same capture-service executor as graph configuration.
+    /// Never enter from a UIView update; setSession itself commits the graph.
+    @discardableResult
+    public func applyPreviewBinding(
+        _ binding: SingleCameraNativePreviewBinding,
+        request: SingleCameraNativePreviewBinding.Request
+    ) -> SingleCameraNativePreviewBinding.Outcome {
+        lifecycleLock.withLock { _ in
+            guard binding.isCurrent(request) else { return .superseded }
+            let key = ObjectIdentifier(binding)
+            guard let requestedSession = request.session else {
+                if binding.layer.session != nil { binding.layer.session = nil }
+                state.withLock { $0.previews.removeValue(forKey: key) }
+                return .detached
+            }
+            guard requestedSession === session else { return .retiredSession }
+            let changed = binding.layer.session !== requestedSession
+            if changed { binding.layer.session = requestedSession }
+            // Cancellation can arrive while AVFoundation is committing. Drain
+            // the superseded attachment here before the next actor operation.
+            guard binding.isCurrent(request) else {
+                binding.layer.session = nil
+                state.withLock { $0.previews.removeValue(forKey: key) }
+                return .superseded
+            }
+            state.withLock { $0.previews[key] = binding }
+            return changed ? .attached : .unchanged
+        }
+    }
+
+    private func detachPreviews(from session: AVCaptureSession) {
+        let previews = state.withLock { state in
+            let matching = state.previews.filter { $0.value.layer.session === session }
+            for key in matching.keys { state.previews.removeValue(forKey: key) }
+            return Array(matching.values)
+        }
+        for preview in previews { preview.layer.session = nil }
     }
 
     private static func teardown(_ session: AVCaptureSession) {

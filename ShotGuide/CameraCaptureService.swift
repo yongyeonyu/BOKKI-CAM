@@ -97,10 +97,26 @@ enum PendingPhotoLibraryMediaStore {
 /// Serializes camera-session mutations and capture requests behind an actor.
 /// Guide layers are not part of this service and are never written into media.
 actor CameraCaptureService {
-    // MODLAY1003: never synchronously tear down a native preview on the main
-    // thread while this actor is starting, stopping, or reconfiguring its session.
-    func detachPreviewLayer(_ reference: CameraNativePreviewLayerReference) {
-        reference.layer.session = nil
+    // PRVCRS1003: both attach and detach are graph mutations, serialized with
+    // configure/start/stop/reset. UI readiness alone cannot protect setSession.
+    func updatePreviewBinding(
+        _ reference: CameraNativePreviewLayerReference
+    ) -> SingleCameraNativePreviewBinding.Outcome {
+        let outcome: SingleCameraNativePreviewBinding.Outcome
+        if reference.request.session === session
+            && (!isConfigured || lifecycle == .configuring || lifecycle == .idle || lifecycle == .failed) {
+            outcome = .notReady
+        } else {
+            outcome = sessionRuntime.applyPreviewBinding(reference.binding, request: reference.request)
+        }
+        CameraDiagnostics.shared.record("single_preview_binding_applied", fields: [
+            "outcome": outcome.rawValue,
+            "request_revision": String(reference.request.revision),
+            "session_current": String(reference.request.session === session),
+            "session_bound": String(reference.layer.session != nil),
+            "execution": "capture_service_actor"
+        ])
+        return outcome
     }
 
     private struct CameraVideoFormatInventory {
@@ -176,10 +192,8 @@ actor CameraCaptureService {
 
     /// The preview layer or a custom renderer may attach to this session.
     nonisolated private let sessionRuntime = SingleCameraSessionRuntime()
-    /// Hands out the live session without entering the actor, because a
-    /// preview layer has to be built with it synchronously on the main
-    /// thread. It is a read-only escape hatch: every configuration, teardown
-    /// and swap runs on the actor. Nothing obtained here may be mutated.
+    /// Read-only identity for UI binding requests. Even preview attachment must
+    /// return to this actor; setSession can synchronously commit the graph.
     nonisolated var session: AVCaptureSession { sessionRuntime.session }
     /// SESRACE925 verification readback: number of retired sessions held for the
     /// process lifetime on iOS 27 (the eviction path that previously crashed on
@@ -8082,7 +8096,8 @@ private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegat
         if let value = photo.portraitEffectsMatte {
             let orientedMatte = exifOrientation.map(value.applyingExifOrientation) ?? value
             portraitEffectsMatte = auxiliaryImageData(from: orientedMatte.mattingImage)
-            metadata["portraitEffectsMatteAvailable"] = "true"
+            // PORFIX1003: report the mask actually serialized for processing.
+            metadata["portraitEffectsMatteAvailable"] = String(portraitEffectsMatte != nil)
         } else {
             metadata["portraitEffectsMatteAvailable"] = "false"
         }

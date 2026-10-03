@@ -299,8 +299,14 @@ public enum PortraitLightingRenderer {
         ))
         return aligned
             .applyingFilter("CIColorControls", parameters: [
-                kCIInputSaturationKey: 0,
-                kCIInputContrastKey: 1.2
+                kCIInputSaturationKey: 0
+            ])
+            // PORFIX1003: confidence is a blend weight, not image contrast.
+            // Contrast 1.2 changed opaque/empty masks to 1.1/-0.1, making
+            // high-key backgrounds subtract from dark faces and clip to black.
+            .applyingFilter("CIColorClamp", parameters: [
+                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
             ])
             .cropped(to: extent)
     }

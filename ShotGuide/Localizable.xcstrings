@@ -106,6 +106,13 @@
         "ko" : { "stringUnit" : { "state" : "translated", "value" : "인물 효과 적용 중" } }
       }
     },
+    "Portrait · effects unavailable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Portrait · effects unavailable" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "인물 효과를 적용할 수 없습니다." } }
+      }
+    },
     "Portrait · finding subject" : {
       "extractionState" : "manual",
       "localizations" : {

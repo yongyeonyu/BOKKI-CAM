@@ -4,6 +4,7 @@ import CameraContracts
 import CameraModesKit
 import CameraPreviewKit
 import CameraSessionRuntime
+import SingleCameraModeRuntime
 import DualAspectModeRuntime
 import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CameraOrientationResolution
@@ -2024,9 +2025,12 @@ final class CameraSensorDriver: NSObject,
 /// The user-facing preview stays on the session's native preview layer. The
 /// sensor driver is enabled only for paths that actually consume copied frames,
 /// such as panorama, quality processing, LUT, or analysis overlays.
-/// Session access for a dismantled layer is serialized by its capture-service actor.
+/// Session attachment and removal are serialized by the capture-service actor.
 struct CameraNativePreviewLayerReference: @unchecked Sendable {
-    let layer: AVCaptureVideoPreviewLayer
+    let binding: SingleCameraNativePreviewBinding
+    let request: SingleCameraNativePreviewBinding.Request
+
+    var layer: AVCaptureVideoPreviewLayer { binding.layer }
 }
 
 struct CameraPreview: UIViewRepresentable {
@@ -2034,7 +2038,7 @@ struct CameraPreview: UIViewRepresentable {
     let sensorDriver: CameraSensorDriver?
     let connectionGeneration: Int
     let allowsSessionBinding: Bool
-    let onDisconnect: ((CameraNativePreviewLayerReference) -> Void)?
+    let onBindingRequest: (CameraNativePreviewLayerReference) async -> SingleCameraNativePreviewBinding.Outcome
     let fillsBounds: Bool
     let mirrored: Bool
     let rotationAngle: CGFloat
@@ -2046,7 +2050,7 @@ struct CameraPreview: UIViewRepresentable {
         sensorDriver: CameraSensorDriver? = nil,
         connectionGeneration: Int = 0,
         allowsSessionBinding: Bool = true,
-        onDisconnect: ((CameraNativePreviewLayerReference) -> Void)? = nil,
+        onBindingRequest: @escaping (CameraNativePreviewLayerReference) async -> SingleCameraNativePreviewBinding.Outcome,
         fillsBounds: Bool = true,
         mirrored: Bool = false,
         rotationAngle: CGFloat = 90,
@@ -2057,7 +2061,7 @@ struct CameraPreview: UIViewRepresentable {
         self.sensorDriver = sensorDriver
         self.connectionGeneration = connectionGeneration
         self.allowsSessionBinding = allowsSessionBinding
-        self.onDisconnect = onDisconnect
+        self.onBindingRequest = onBindingRequest
         self.fillsBounds = fillsBounds
         self.mirrored = mirrored
         self.rotationAngle = rotationAngle
@@ -2067,7 +2071,7 @@ struct CameraPreview: UIViewRepresentable {
 
     func makeUIView(context: Context) -> CameraPreviewView {
         let view = CameraPreviewView(frame: .zero)
-        view.onDisconnect = onDisconnect
+        view.onBindingRequest = onBindingRequest
         view.setFillsBounds(fillsBounds)
         view.configure(
             session: session,
@@ -2084,7 +2088,7 @@ struct CameraPreview: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: CameraPreviewView, context: Context) {
-        uiView.onDisconnect = onDisconnect
+        uiView.onBindingRequest = onBindingRequest
         uiView.setFillsBounds(fillsBounds)
         uiView.configure(
             session: session,
@@ -2145,7 +2149,7 @@ final class CameraPreviewCoordinateConverter {
 }
 
 final class CameraPreviewView: UIView {
-    var onDisconnect: ((CameraNativePreviewLayerReference) -> Void)?
+    var onBindingRequest: ((CameraNativePreviewLayerReference) async -> SingleCameraNativePreviewBinding.Outcome)?
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
 
     private var previewLayer: AVCaptureVideoPreviewLayer {
@@ -2160,6 +2164,9 @@ final class CameraPreviewView: UIView {
     private var rotationObservation: NSKeyValueObservation?
     private var rotationDeviceID: String?
     private var connectionGeneration = -1
+    private lazy var nativeBinding = SingleCameraNativePreviewBinding(layer: previewLayer)
+    private var bindingTask: Task<Void, Never>?
+    private var pendingBindingSession: AVCaptureSession?
     private weak var sensorDriver: CameraSensorDriver?
     private var sensorOrientationObserverID: UUID?
     private weak var coordinateConverter: CameraPreviewCoordinateConverter?
@@ -2194,49 +2201,84 @@ final class CameraPreviewView: UIView {
         rotationAngle: CGFloat,
         usesHorizonLevelRotation: Bool
     ) {
-        // MODLAY1003: mount the target viewport immediately, but attach its
-        // native layer only after configuration commits. Keep an existing
-        // same-session binding during warm changes.
-        guard allowsSessionBinding else { return }
+        // PRVCRS1003: a stale representable snapshot cannot roll back the
+        // committed generation, orientation, or a newer pending bind.
+        guard connectionGeneration >= self.connectionGeneration else { return }
+        isMirrored = mirrored
+        bindSensorDriver(sensorDriver)
+        self.rotationAngle = rotationAngle
+        self.usesHorizonLevelRotation = usesHorizonLevelRotation
+        // PRVCRS1003: invalidate a pending attachment immediately, while
+        // retaining an existing same-session preview during warm transitions.
+        guard allowsSessionBinding else {
+            cancelPendingBinding()
+            return
+        }
         let needsSessionRebind = previewLayer.session !== session
             || self.connectionGeneration != connectionGeneration
         if needsSessionRebind {
             let sessionChanged = previewLayer.session !== session
             let previousGeneration = self.connectionGeneration
             invalidateRotationCoordinator()
-            // Assigning previewLayer.session synchronously commits the capture
-            // graph on the main thread via _removeVideoPreviewLayer /
-            // _buildAndRunGraph, which acquires the session lock. When the
-            // capture queue is mid setSpatialVideoCaptureEnabled it holds that
-            // lock, and the two deadlock (watchdog 0x8BADF00D, SPCRSH9231D).
-            // A generation-only bump on the SAME session needs no reassignment
-            // at all — the layer is already bound; only the connection/rotation
-            // refresh below must run. Reassign solely on a real session swap,
-            // as a single assignment (never the =nil teardown that forced a
-            // full rebuild).
-            if sessionChanged {
-                previewLayer.session = session
-            }
             self.connectionGeneration = connectionGeneration
-            var bindFields = diagnosticVisibilityFields()
-            bindFields["generation"] = String(connectionGeneration)
-            bindFields["previous_generation"] = String(previousGeneration)
-            // rebind_reason distinguishes a real camera/session swap from a
-            // generation-only bump on the same session; a burst of the latter
-            // for one logical flip is the PTFLSH9231 duplicate-rebind flicker.
-            bindFields["rebind_reason"] = sessionChanged ? "session_changed" : "generation_only"
-            bindFields["session_bound"] = String(previewLayer.session === session)
-            bindFields["session_running"] = String(session.isRunning)
-            bindFields["session_interrupted"] = String(session.isInterrupted)
-            CameraDiagnostics.shared.record("single_preview_layer_bound", fields: bindFields)
-            scheduleReadbacks(for: session, generation: connectionGeneration)
+            // setSession is a capture-graph mutation, even though the layer is
+            // hosted by UIKit. Main-thread binding caused PRVCRS1003 SIGABRT.
+            if sessionChanged {
+                requestBinding(to: session, previousGeneration: previousGeneration)
+                return
+            }
+            recordBinding(to: session, previousGeneration: previousGeneration, reason: "generation_only")
         }
-        isMirrored = mirrored
-        bindSensorDriver(sensorDriver)
-        self.rotationAngle = rotationAngle
-        self.usesHorizonLevelRotation = usesHorizonLevelRotation
         configureRotationCoordinator(for: session)
         updateConnection()
+    }
+
+    private func requestBinding(to session: AVCaptureSession, previousGeneration: Int) {
+        guard pendingBindingSession !== session, let onBindingRequest else { return }
+        cancelPendingBinding()
+        let binding = nativeBinding
+        let request = binding.request(session: session)
+        let reference = CameraNativePreviewLayerReference(binding: binding, request: request)
+        pendingBindingSession = session
+        bindingTask = Task { [weak self] in
+            let outcome = await onBindingRequest(reference)
+            guard let self, binding.isCurrent(request), !Task.isCancelled else { return }
+            self.pendingBindingSession = nil
+            self.bindingTask = nil
+            guard outcome.isBound, self.previewLayer.session === session else { return }
+            self.configureRotationCoordinator(for: session)
+            self.updateConnection()
+            self.recordBinding(to: session, previousGeneration: previousGeneration, reason: "session_changed")
+        }
+    }
+
+    private func cancelPendingBinding() {
+        guard bindingTask != nil else { return }
+        let reference = CameraNativePreviewLayerReference(
+            binding: nativeBinding,
+            request: nativeBinding.request(session: nil)
+        )
+        bindingTask?.cancel()
+        bindingTask = nil
+        pendingBindingSession = nil
+        // PRVCRS1003: invalidating the token alone cannot drain an attachment
+        // whose actor operation already finished but UI completion is pending.
+        // A later ready request supersedes this nil command, preserving its bind.
+        if let onBindingRequest {
+            Task { _ = await onBindingRequest(reference) }
+        }
+    }
+
+    private func recordBinding(to session: AVCaptureSession, previousGeneration: Int, reason: String) {
+        var fields = diagnosticVisibilityFields()
+        fields["generation"] = String(connectionGeneration)
+        fields["previous_generation"] = String(previousGeneration)
+        fields["rebind_reason"] = reason
+        fields["session_bound"] = String(previewLayer.session === session)
+        fields["session_running"] = String(session.isRunning)
+        fields["session_interrupted"] = String(session.isInterrupted)
+        CameraDiagnostics.shared.record("single_preview_layer_bound", fields: fields)
+        scheduleReadbacks(for: session, generation: connectionGeneration)
     }
 
     func setCoordinateConverter(_ converter: CameraPreviewCoordinateConverter?) {
@@ -2262,10 +2304,13 @@ final class CameraPreviewView: UIView {
         coordinateConverter = nil
         bindSensorDriver(nil)
         invalidateRotationCoordinator()
-        if let onDisconnect {
-            onDisconnect(CameraNativePreviewLayerReference(layer: previewLayer))
-        } else {
-            previewLayer.session = nil
+        cancelPendingBinding()
+        let binding = nativeBinding
+        let request = binding.request(session: nil)
+        let reference = CameraNativePreviewLayerReference(binding: binding, request: request)
+        if let onBindingRequest {
+            // A retained reference keeps the layer alive until actor teardown.
+            Task { _ = await onBindingRequest(reference) }
         }
     }
 
@@ -3078,7 +3123,11 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         var segmentationFrameToSchedule: SegmentationFrame?
         var changedMaskSource: String?
         if requiresMask {
-            let depth = sourceDriver.currentDepthFrame(matching: timestamp)?.pixelBuffer
+            // PORMAT1003: a normalized depth plane (including invalid zero
+            // samples) is not a person silhouette. Portrait uses semantic Vision
+            // masks; generic LUT/aperture previews keep their existing depth path.
+            let depth = segmentationFrame.requiresPerson ? nil
+                : sourceDriver.currentDepthFrame(matching: timestamp)?.pixelBuffer
             if let depth,
                let sample = Self.depthSegmentationSample(
                    frame: segmentationFrame,
@@ -3299,8 +3348,17 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                     maskSource: segmentationSample?.source == "avdepthdata_preview" ? .depth : .personSegmentation
                 )
                 filtered = effects.image
-                state = segmentationSample?.source == "avdepthdata_preview" ? "depth_ready" : "person_mask_ready"
-                lightingStatusLabel.text = String(localized: "Portrait · effects ready")
+                if effects.lightingStatus.unavailableReason != nil {
+                    // PORMAT1003: a failed blur/kernel must not announce success.
+                    state = "effects_unavailable"
+                    lightingStatusLabel.text = String(localized: "Portrait · effects unavailable")
+                } else if effects.backgroundBlurApplied || effects.lightingStatus.applied {
+                    state = "person_mask_ready"
+                    lightingStatusLabel.text = String(localized: "Portrait · effects ready")
+                } else {
+                    state = "effects_off"
+                    lightingStatusLabel.text = nil
+                }
             } else if requiresMask {
                 state = "subject_pending"
                 lightingStatusLabel.text = String(localized: "Portrait · finding subject")
@@ -3433,7 +3491,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             )
             let mask = (try? CameraPersonMaskRenderer.backgroundMask(
                 for: analysisImage,
-                quality: CameraPersonMaskQualityPolicy.quality(for: .livePreview),
+                quality: CameraPersonMaskQualityPolicy.quality(for: frame.requiresPerson ? .portraitPreview : .livePreview),
                 requiresPerson: frame.requiresPerson
             )).map {
                 CameraMaskCompositor.normalizedMask($0, to: oriented.extent)

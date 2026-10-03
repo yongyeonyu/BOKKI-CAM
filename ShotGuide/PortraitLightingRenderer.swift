@@ -31,29 +31,26 @@ extension PortraitLightingRenderer {
         guard apertureFNumber != nil || (effect != .natural && amount > 0) else {
             return (imageData, PortraitLightingRenderer.render(image: image, effect: effect, intensity: amount).status, false, "off")
         }
-        let mask: CIImage?
-        let source: PortraitLightingMaskSource
-        if let matte = portraitEffectsMatteData.flatMap({ CIImage(data: $0) }) {
-            mask = CameraMaskCompositor.normalizedMask(matte, to: image.extent)
+        let portraitMask = portraitEffectsMatteData.flatMap({ CIImage(data: $0) }).map {
+            CameraMaskCompositor.normalizedMask($0, to: image.extent)
                 .applyingFilter("CIColorInvert")
-            source = .portraitEffectsMatte
-        } else if let depth = depthData.flatMap({ CIImage(data: $0) }) {
-            mask = CameraMaskCompositor.depthBackgroundMask(
-                depth, threshold: 0.5, isDisparity: depthIsDisparity, to: image.extent
-            )
-            source = .depth
-        } else {
-            mask = try? CameraPersonMaskRenderer.backgroundMask(
+        }
+        // PORMAT1003: depth metadata remains available to the capture pipeline,
+        // but its normalized midpoint/invalid holes cannot define a person.
+        let resolvedMask = CameraMaskCompositor.selectPortraitBackgroundMask(
+            portraitEffectsMatteMask: portraitMask,
+            visionMask: try? CameraPersonMaskRenderer.backgroundMask(
                 for: image,
                 quality: CameraPersonMaskQualityPolicy.quality(for: .stillPhoto),
                 maximumDimension: 2048,
                 requiresPerson: true
             )
-            source = .personSegmentation
-        }
-        guard let mask else {
+        )
+        guard let resolvedMask else {
             return (imageData, .unavailable(effect: effect, intensity: amount, reason: .personMaskUnavailable), false, "unavailable")
         }
+        let mask = resolvedMask.mask
+        let source = resolvedMask.source
         let result = PortraitEffectsRenderer.render(
             image: image, backgroundMask: mask, apertureFNumber: apertureFNumber,
             lighting: effect, lightingIntensity: amount, maskSource: source

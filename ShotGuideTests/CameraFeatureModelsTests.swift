@@ -135,10 +135,12 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     @MainActor
-    func testMODLAY1003NativePreviewWaitsForCommitAndDefersTeardown() {
-        let session = AVCaptureSession()
+    func testMODLAY1003NativePreviewWaitsForCommitAndDefersTeardown() async throws {
+        let executor = PRVCRS1003PreviewExecutor()
+        let session = await executor.session
         let view = CameraPreviewView(frame: CGRect(x: 0, y: 0, width: 200, height: 300))
         let layer = view.layer as! AVCaptureVideoPreviewLayer
+        view.onBindingRequest = { await executor.apply($0) }
         func configure(allowed: Bool, generation: Int) {
             view.configure(session: session, sensorDriver: nil, connectionGeneration: generation,
                            allowsSessionBinding: allowed, mirrored: false, rotationAngle: 90,
@@ -147,15 +149,16 @@ final class CameraFeatureModelsTests: XCTestCase {
         configure(allowed: false, generation: 0)
         XCTAssertNil(layer.session, "Mounting a target viewport must not attach a preparing session")
         configure(allowed: true, generation: 1)
+        XCTAssertNil(layer.session, "UIView configure cannot commit an AVFoundation graph on main")
+        try await waitForPRVCRS1003 { layer.session === session }
         XCTAssertTrue(layer.session === session)
         configure(allowed: false, generation: 2)
         XCTAssertTrue(layer.session === session, "A warm transition must retain its existing native binding")
-        var outgoing: CameraNativePreviewLayerReference?
-        view.onDisconnect = { outgoing = $0 }
         view.disconnect()
-        XCTAssertTrue(outgoing?.layer === layer)
         XCTAssertTrue(layer.session === session, "Dismantling must defer session teardown to its owner actor")
-        layer.session = nil // Empty fixture session cleanup; no camera graph is running.
+        try await waitForPRVCRS1003 { layer.session == nil }
+        let appliedOnMain = await executor.appliedOnMain
+        XCTAssertFalse(appliedOnMain)
     }
 
     func testCRAUTO1002CreatorAlwaysSavesOtherModesKeepPreference() {
@@ -5622,5 +5625,264 @@ extension CameraFeatureModelsTests {
         ordinary.horizonLockMode = .off
         XCTAssertTrue(CameraCaptureService.requiresStoppedHorizonTransition(previous: resolved, next: ordinary))
         XCTAssertFalse(CameraCaptureService.requiresStoppedHorizonTransition(previous: nil, next: ordinary))
+    }
+}
+
+// PRVCRS1003: real AVFoundation binding runs on a capture executor; UIKit only
+// issues requests. Camera-input tests use preview only and never press a shutter.
+private actor PRVCRS1003PreviewExecutor {
+    let runtime = SingleCameraSessionRuntime()
+    var appliedOnMain = false
+    var session: AVCaptureSession { runtime.session }
+
+    func apply(_ reference: CameraNativePreviewLayerReference) -> SingleCameraNativePreviewBinding.Outcome {
+        appliedOnMain = appliedOnMain || Thread.isMainThread
+        return runtime.applyPreviewBinding(reference.binding, request: reference.request)
+    }
+
+    func replace() -> AVCaptureSession { runtime.recreateSessionPreservingFamily() }
+
+    func prepareCamera() throws {
+        let session = runtime.session
+        let device = try XCTUnwrap(AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back))
+        let input = try AVCaptureDeviceInput(device: device)
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        if session.canSetSessionPreset(.hd1280x720) { session.sessionPreset = .hd1280x720 }
+        XCTAssertTrue(session.canAddInput(input))
+        session.addInput(input)
+    }
+
+    func start() -> Bool {
+        runtime.startRunning()
+        return runtime.session.isRunning
+    }
+
+    func finish() { runtime.tearDownActiveGraph() }
+}
+
+extension CameraFeatureModelsTests {
+    @MainActor
+    private func waitForPRVCRS1003(_ predicate: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !predicate(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(predicate(), "Timed out waiting for a native preview binding/readback")
+    }
+
+    @MainActor
+    func testPRVCRS1003UnconfiguredCurrentSessionIsRejectedByCaptureOwner() async {
+        let service = CameraCaptureService()
+        let binding = SingleCameraNativePreviewBinding(layer: AVCaptureVideoPreviewLayer())
+        let request = binding.request(session: service.session)
+        let outcome = await service.updatePreviewBinding(.init(binding: binding, request: request))
+        XCTAssertEqual(outcome, .notReady)
+        XCTAssertNil(binding.layer.session)
+    }
+
+    @MainActor
+    func testPRVCRS1003DismantledViewCannotBeResurrectedByQueuedAttach() async throws {
+        let executor = PRVCRS1003PreviewExecutor()
+        let session = await executor.session
+        let view = CameraPreviewView(frame: .zero)
+        var requests: [CameraNativePreviewLayerReference] = []
+        view.onBindingRequest = { reference in
+            requests.append(reference)
+            return .superseded // Hold application until the test delivers it explicitly.
+        }
+        view.configure(session: session, sensorDriver: nil, connectionGeneration: 1,
+                       mirrored: false, rotationAngle: 90, usesHorizonLevelRotation: false)
+        try await waitForPRVCRS1003 { !requests.isEmpty }
+        let stale = try XCTUnwrap(requests.first)
+        view.disconnect()
+        let staleResult = await executor.apply(stale)
+        XCTAssertEqual(staleResult, .superseded)
+        XCTAssertNil(stale.layer.session)
+        try await waitForPRVCRS1003 { requests.count == 2 }
+        let detached = await executor.apply(requests[1])
+        XCTAssertEqual(detached, .detached)
+    }
+
+    @MainActor
+    func testPRVCRS1003ReorderedRequestsKeepLatestBindingAndWarmIdentity() async {
+        let executor = PRVCRS1003PreviewExecutor()
+        let session = await executor.session
+        let binding = SingleCameraNativePreviewBinding(layer: AVCaptureVideoPreviewLayer())
+        let first = CameraNativePreviewLayerReference(binding: binding, request: binding.request(session: session))
+        let oldDetach = CameraNativePreviewLayerReference(binding: binding, request: binding.request(session: nil))
+        let latest = CameraNativePreviewLayerReference(binding: binding, request: binding.request(session: session))
+        let applied = await executor.apply(latest)
+        let staleAttach = await executor.apply(first)
+        let staleDetach = await executor.apply(oldDetach)
+        XCTAssertEqual(applied, .attached)
+        XCTAssertEqual(staleAttach, .superseded)
+        XCTAssertEqual(staleDetach, .superseded)
+        XCTAssertTrue(binding.layer.session === session)
+        let connection = binding.layer.connection
+        let warm = CameraNativePreviewLayerReference(binding: binding, request: binding.request(session: session))
+        let unchanged = await executor.apply(warm)
+        XCTAssertEqual(unchanged, .unchanged)
+        XCTAssertTrue(binding.layer.connection === connection)
+        let cleanup = CameraNativePreviewLayerReference(binding: binding, request: binding.request(session: nil))
+        _ = await executor.apply(cleanup)
+    }
+
+    @MainActor
+    func testPRVCRS1003SessionRetirementDetachesEveryViewAndRejectsOldIdentity() async {
+        let executor = PRVCRS1003PreviewExecutor()
+        let oldSession = await executor.session
+        let bindings = (0..<2).map { _ in SingleCameraNativePreviewBinding(layer: AVCaptureVideoPreviewLayer()) }
+        for binding in bindings {
+            _ = await executor.apply(.init(binding: binding, request: binding.request(session: oldSession)))
+        }
+        let queued = CameraNativePreviewLayerReference(binding: bindings[0], request: bindings[0].request(session: oldSession))
+        let newSession = await executor.replace()
+        XCTAssertFalse(newSession === oldSession)
+        for binding in bindings { XCTAssertNil(binding.layer.session) }
+        let rejected = await executor.apply(queued)
+        XCTAssertEqual(rejected, .retiredSession)
+        XCTAssertNil(bindings[0].layer.session)
+    }
+
+    @MainActor
+    func testPRVCRS1003DismantleReleasesRegistryLayerOwnership() async throws {
+        let executor = PRVCRS1003PreviewExecutor()
+        let session = await executor.session
+        weak var releasedLayer: AVCaptureVideoPreviewLayer?
+        weak var releasedView: CameraPreviewView?
+        do {
+            let view = CameraPreviewView(frame: .zero)
+            releasedLayer = view.layer as? AVCaptureVideoPreviewLayer
+            releasedView = view
+            view.onBindingRequest = { await executor.apply($0) }
+            view.configure(session: session, sensorDriver: nil, connectionGeneration: 1,
+                           mirrored: false, rotationAngle: 90, usesHorizonLevelRotation: false)
+            try await waitForPRVCRS1003 { releasedLayer?.session === session }
+            view.disconnect()
+        }
+        try await waitForPRVCRS1003 { releasedLayer == nil && releasedView == nil }
+    }
+
+    @MainActor
+    func testPRVCRS1003RunningCameraPreviewSurvivesRepeatedSessionRetirement() async throws {
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            throw XCTSkip("Physical preview stress requires previously granted camera access; no prompt/shutter automation.")
+        }
+        let executor = PRVCRS1003PreviewExecutor()
+        let binding = SingleCameraNativePreviewBinding(layer: AVCaptureVideoPreviewLayer())
+        let began = ContinuousClock.now
+        for _ in 0..<4 {
+            try await executor.prepareCamera()
+            let session = await executor.session
+            let request = CameraNativePreviewLayerReference(binding: binding, request: binding.request(session: session))
+            let applied = await executor.apply(request)
+            XCTAssertEqual(applied, .attached)
+            let running = await executor.start()
+            XCTAssertTrue(running)
+            try await waitForPRVCRS1003 { binding.layer.isPreviewing }
+            let replacement = await executor.replace()
+            XCTAssertNil(binding.layer.session, "Retire must detach before removing the camera input")
+            XCTAssertFalse(replacement === session)
+            let old = await executor.apply(request)
+            XCTAssertEqual(old, .retiredSession)
+        }
+        await executor.finish()
+        let onMain = await executor.appliedOnMain
+        XCTAssertFalse(onMain)
+        print("PRVCRS1003_PHYSICAL_PREVIEW cycles=4 runtime=\(began.duration(to: .now)) setter_main=\(onMain)")
+    }
+}
+
+extension CameraFeatureModelsTests {
+    @MainActor
+    func testPRVCRS1003OlderViewportGenerationCannotRollbackOrCancelCurrentBinding() async throws {
+        let executor = PRVCRS1003PreviewExecutor()
+        let session = await executor.session
+        let view = CameraPreviewView(frame: .zero)
+        var delivered: [CameraNativePreviewLayerReference] = []
+        view.onBindingRequest = { reference in
+            delivered.append(reference)
+            return await executor.apply(reference)
+        }
+        view.configure(session: session, sensorDriver: nil, connectionGeneration: 5,
+                       mirrored: false, rotationAngle: 90, usesHorizonLevelRotation: false)
+        view.configure(session: AVCaptureSession(), sensorDriver: nil, connectionGeneration: 4,
+                       allowsSessionBinding: false, mirrored: true, rotationAngle: 180, usesHorizonLevelRotation: false)
+        let layer = view.layer as! AVCaptureVideoPreviewLayer
+        try await waitForPRVCRS1003 { layer.session === session }
+        view.configure(session: AVCaptureSession(), sensorDriver: nil, connectionGeneration: 4,
+                       mirrored: true, rotationAngle: 180, usesHorizonLevelRotation: false)
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(delivered.count, 1, "A stale viewport must not enqueue a new session bind")
+        XCTAssertTrue(layer.session === session)
+        view.disconnect()
+        try await waitForPRVCRS1003 { layer.session == nil }
+    }
+
+    @MainActor
+    func testPRVCRS1003PreparingTransitionCancelsPendingRequestThenBindsReadyGeneration() async throws {
+        let executor = PRVCRS1003PreviewExecutor()
+        let session = await executor.session
+        let view = CameraPreviewView(frame: .zero)
+        var delivered: [CameraNativePreviewLayerReference] = []
+        view.onBindingRequest = { reference in
+            delivered.append(reference)
+            return .superseded
+        }
+        func configure(allowed: Bool, generation: Int) {
+            view.configure(session: session, sensorDriver: nil, connectionGeneration: generation,
+                           allowsSessionBinding: allowed, mirrored: false, rotationAngle: 90,
+                           usesHorizonLevelRotation: false)
+        }
+        configure(allowed: true, generation: 1)
+        configure(allowed: false, generation: 2)
+        try await waitForPRVCRS1003 { delivered.contains { $0.request.session != nil } }
+        let staleRequest = try XCTUnwrap(delivered.first { $0.request.session != nil })
+        let stale = await executor.apply(staleRequest)
+        XCTAssertEqual(stale, .superseded)
+        configure(allowed: true, generation: 2)
+        try await waitForPRVCRS1003 { delivered.filter { $0.request.session != nil }.count == 2 }
+        let readyRequest = try XCTUnwrap(delivered.last { $0.request.session != nil })
+        let ready = await executor.apply(readyRequest)
+        XCTAssertEqual(ready, .attached)
+        XCTAssertTrue((view.layer as! AVCaptureVideoPreviewLayer).session === session)
+        view.disconnect()
+        try await waitForPRVCRS1003 { delivered.last?.request.session == nil }
+        _ = await executor.apply(try XCTUnwrap(delivered.last))
+    }
+}
+
+private actor PRVCRS1003PreviewCompletionGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    func wait() async { await withCheckedContinuation { continuation = $0 } }
+    func release() { continuation?.resume(); continuation = nil }
+}
+
+extension CameraFeatureModelsTests {
+    @MainActor
+    func testPRVCRS1003CancellationAfterActorAttachDrainsBeforeUICompletion() async throws {
+        let executor = PRVCRS1003PreviewExecutor()
+        let gate = PRVCRS1003PreviewCompletionGate()
+        let session = await executor.session
+        let view = CameraPreviewView(frame: .zero)
+        view.onBindingRequest = { reference in
+            let outcome = await executor.apply(reference)
+            if reference.request.session != nil { await gate.wait() }
+            return outcome
+        }
+        view.configure(session: session, sensorDriver: nil, connectionGeneration: 1,
+                       mirrored: false, rotationAngle: 90, usesHorizonLevelRotation: false)
+        let layer = view.layer as! AVCaptureVideoPreviewLayer
+        try await waitForPRVCRS1003 { layer.session === session }
+        // The actor has registered the attachment, but its UI completion is
+        // deliberately blocked. Cancellation must still enqueue a nil command.
+        view.configure(session: session, sensorDriver: nil, connectionGeneration: 2,
+                       allowsSessionBinding: false, mirrored: false, rotationAngle: 90,
+                       usesHorizonLevelRotation: false)
+        try await waitForPRVCRS1003 { layer.session == nil }
+        await gate.release()
+        view.disconnect()
+        try await waitForPRVCRS1003 { layer.session == nil }
     }
 }

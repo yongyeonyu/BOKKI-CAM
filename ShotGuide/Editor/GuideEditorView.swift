@@ -30,6 +30,9 @@ struct GuideCanvasEditorView: View {
                 ZStack {
                     CameraPreview(
                         session: camera.previewSession,
+                        connectionGeneration: camera.singlePreviewGeneration,
+                        allowsSessionBinding: camera.hasActiveCaptureSession && !camera.isModeTransitioning,
+                        onBindingRequest: camera.updateSinglePreviewBinding,
                         mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera
                     )
                         .ignoresSafeArea()

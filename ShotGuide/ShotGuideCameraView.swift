@@ -1216,7 +1216,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         sensorDriver: camera.sensorDriver,
                         connectionGeneration: camera.singlePreviewGeneration,
                         allowsSessionBinding: nativePreviewReady,
-                        onDisconnect: camera.detachSinglePreview,
+                        onBindingRequest: camera.updateSinglePreviewBinding,
                         fillsBounds: fitsLandscapeVideoCapture || !preservesSourceBounds,
                         mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                         rotationAngle: singleSensorPreviewRotation,

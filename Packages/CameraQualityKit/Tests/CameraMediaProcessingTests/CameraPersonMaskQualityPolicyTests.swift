@@ -17,6 +17,11 @@ final class CameraPersonMaskQualityPolicyTests: XCTestCase {
         )
     }
 
+    func testPORMAT1003PortraitPreviewUsesBalancedSegmentation() {
+        XCTAssertEqual(CameraPersonMaskQualityPolicy.quality(for: .portraitPreview),
+            VNGeneratePersonSegmentationRequest.QualityLevel.balanced)
+    }
+
     func testVideoFrameUsesFastSegmentation() {
         XCTAssertEqual(
             CameraPersonMaskQualityPolicy.quality(for: .videoFrame),
