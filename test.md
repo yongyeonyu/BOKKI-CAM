@@ -1,5 +1,14 @@
 # ShotGuide 검증 근거
 
+## MAINGT1003 — main 커밋·푸시 및 워크트리 정리 (2026-10-03)
+
+- 요청/보존: 최신 검증 수정과 TestFlight13 배포 기록을 main 커밋·푸시하고 워크트리 클린 확인. 사용자 원본/Photos·설정 및 기존 변경을 보존. temp는 Git 제외 로컬 요청이며 PRVCRS/PORFIX/PORMAT 등 실기기 acceptance 미완료 ID는 유지.
+- 사전 대조: origin fetch 후 HEAD/origin main878ee617a263787a4fe84f04188be2042d473c05·ahead/behind0/0. Git worktree list는 primary main1개, 채팅 artifact 목록은 비어 있어 제거할 별도 worktree 없음. 배포13 source/test/resource391개 및 기능19개 SHA 일치. 기존독립 리뷰·11 native24PASS·CameraQualityKit79PASS·Release/HealthKit/signing/dSYM·Internal API/웹 group/테스터 readback 근거 재사용, 새 기능/실기기 검사로 과장하지 않음.
+- 소스 반영: source commit 437d544b00b444b07dd95bac306e8898a6e78d7a (23files). 미리보기 actor binding/cancellation/lifecycle와 인물 confidence/semantic mask/background-only blur, 회귀 테스트·1.0.2(13) metadata 및 배포 기록 포함. 일반 `git push origin main` 성공 뒤 `git ls-remote origin refs/heads/main` 및 origin/main/HEAD 일치·status clean readback(`source-git-readback.json`).
+- 문서 마무리: 개발 상태/새 채팅 인계의 현재 미커밋 표시를 main 반영 상태로 교정·이 기록 추가 후 별도 docs commit 및 일반 main push. 최종 문서 commit·main=origin/main=remote·clean·primary worktree1개·배포391SHA 유지 결과는 final-git-readback.json·accepted-results.json에 기록. temp에서는 이 Git 작업 ID만 완료 처리.
+- 검사/명령: `git diff --check`, xcstrings JSON parse, `git add -- <검증된23파일>`, `git diff --cached --check`, `git commit -F <source-commit-message.txt>`, `git push origin main`, `git ls-remote origin refs/heads/main`; 문서도 명시적3파일 stage·diff check·commit·push. actual argv/출력은 commands.txt 및 source-commit.log/source-push.log/docs-commit.log/docs-push.log. 실행 스크립트는 finalize-main.py. 전체 검증을 반복 실행하거나 release를 다시 올리지 않음.
+- artifact: `/private/tmp/SG2801-devlogs/MAINGT1003/`의 starting-status.txt·starting-worktrees.txt·starting.diff·validated-release-sources.json·source-staged-stat.txt·source-commit.txt·source-git-readback.json·final-git-readback.json·accepted-results.json·verification-status.md. TestFlight13은 TFUPLD1003의 기존 배포 산출물이며 원18/iOS27.2 crash 및 실제 인물 재촬영은 별도 pending.
+
 ## TFUPLD1003 — 최신 수정 TestFlight 1.0.2(13) (2026-10-03)
 
 - 요청/소스: PRVCRS1003 미리보기 연결 크래시·PORFIX1003 High-key Mono 암부·PORMAT1003 인물 경계/배경 개선을 포함한 최신 TestFlight 빌드업. main 기준878ee617a263787a4fe84f04188be2042d473c05의 미커밋 작업 소스를 보존하며 프로젝트8개 CURRENT_PROJECT_VERSION만12→13. 새 commit/push 또는 심사 변경 없음.
