@@ -6,7 +6,7 @@
 | [engineering-rules.md](engineering-rules.md) | 코드 변경 규칙: 요청 흐름, 완료 정의, 성능, 구조, 빌드 |
 | [development-validation.md](development-validation.md) | 빌드·설치·로그·테스트 명령, 기기 ID |
 | [shotguide-session-protocol.md](shotguide-session-protocol.md) | 채팅 경계(ShotGuide 전용), 제품 결정 |
-| [chatgpt-handoff-prompt.md](chatgpt-handoff-prompt.md) | 새 채팅 인계: 최신 Git·TestFlight 상태와 남은 실기기 검증 |
+| [chatgpt-handoff-prompt.md](chatgpt-handoff-prompt.md) | 새 채팅에 보낼 코드 블록: 1.0.2(12) 배포 완료·최종 Git 근거·남은 실기기 검증 |
 | [camera-package-architecture.md](camera-package-architecture.md) | 패키지·모듈 구조 |
 | [review-2026-10-03/multidimensional-review.md](review-2026-10-03/multidimensional-review.md) | FINREV1003 다방면 코드 리뷰·4개 구조 변경·검증 한계 |
 | [review-2026-10-03/pending-validation.md](review-2026-10-03/pending-validation.md) | 오래된 미완료 요청의 원인·해결·검증 기준 원문 |

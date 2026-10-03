@@ -11,6 +11,7 @@
 - 기기: native 테스트는 synthetic media/queue/clock 범위입니다. 촬영 버튼 손조작·저장본의 실제 품질은 대표님 실기기 확인 게이트를 유지합니다.
 - Release archive: `ci/ExportOptions-AppStore.plist`는 upload destination입니다. 검증용 IPA export가 필요하면 artifact 디렉터리에 export destination의 옵션 사본을 만들고, 서명된 앱·확장 HealthKit 부재/GPU entitlement/버전·iPhone family·Watch 제외와 dSYM UUID를 검사한 뒤 업로드합니다. 인증값은 실행 argv로만 전달하고 명령 기록에는 마스킹합니다.
 - 처리 완료 빌드는 `ShotGuide Internal`에 연결하고 API 관계 + 웹 그룹 목록 + 테스터 화면 최신 빌드 노출을 모두 readback합니다. 진행 중인 심사 제출은 별도 사용자 요청 없이 변경하지 않습니다.
+- ASC 빌드 선택은 build number만으로 확정하지 않습니다. altool Delivery UUID와 build ID, preReleaseVersion(앱 버전), uploadedDate를 함께 대조한 뒤 안내·그룹을 변경합니다. 같은 번호의 과거 버전이 조회될 수 있습니다. FINREV1003은1.0.2(12)/`64a0410a-a506-40aa-bc0d-2505baac4673`로 대조 완료했습니다.
 
 ## 기기
 | 기기 | CoreDevice ID | 비고 |

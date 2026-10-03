@@ -2,12 +2,13 @@
 
 ## 현재 상태
 
-- 저장소 main 기준414080d 이후 누적 기능 변경을 함께 검토했습니다. 현재1.0.2(12) 검증·배포 중이며 완료 상태는 test.md FINREV1003과 최종 Git/API readback을 따릅니다.
-- 현재 심사 제출은1.0.2(11), 제출ID `ddbe7a1d-2908-455f-8bcd-626e7a56b4a8`입니다. 이번 요청은 TestFlight 빌드업이며 진행 중인 심사 제출은 변경하지 않습니다.
-- 파노라마·공간 카메라·심박수/Apple HealthKit은 제거 상태를 유지합니다. iPhone 전용 앱 archive에 Watch가 포함되지 않는지 검증합니다.
+- main 기준414080d 이후 누적 기능 변경·리뷰·추가 리팩토링4개를 소스 커밋 `a3b5725`로 main push했습니다. 그 소스의1.0.2(12) Release archive/export/upload와 TestFlight 내부 배포가 완료되었습니다. 최종 문서 커밋 및 main=origin/main=remote·clean 근거는 `/private/tmp/SG2801-devlogs/FINREV1003/final-git-readback.json`과 test.md FINREV1003을 따릅니다.
+- TestFlight 빌드ID `64a0410a-a506-40aa-bc0d-2505baac4673`: VALID·IN_BETA_TESTING. ShotGuide Internal 웹 최신 목록 및 테스터1명 접근 가능·한국어/영어 안내 readback 완료. 테스터의 설치 기록은 아직1.0.2(11)이며12의 TestFlight 다운로드 완료와 구분합니다.
+- 현재 심사 제출은1.0.2(11), 제출ID `ddbe7a1d-2908-455f-8bcd-626e7a56b4a8`, WAITING_FOR_REVIEW입니다. 이번 TestFlight 배포로 심사 취소·빌드 변경·메시지 전송하지 않았습니다.
+- 파노라마·공간 카메라·심박수/Apple HealthKit은 제거 상태를 유지합니다. 배포 IPA는 앱·확장1.0.2(12)·iPhone 전용·Watch 미포함·건강 API/권한/usage 부재, signed/profile GPU entitlement 및 dSYM UUID 검사 통과입니다. GPU 실제 실행은 지원 기기 별도 확인 대상입니다.
 - 기존 사용자 삭제 `.kiro/settings/cli.json`, `docs/kiro-handoff-prompt.md`를 보존합니다. temp.md는 Git 제외 로컬 요청 목록, test.md는 추적 검증 근거입니다.
 
-## 이번 배포에 포함할 누적 변경
+## 이번 배포에 포함된 누적 변경
 
 | 기능 | 현재 구현 | 기능 통과와 분리할 실기기 확인 |
 |---|---|---|
@@ -23,8 +24,8 @@
 
 ## 검증과 기기
 
-- 이번 최종 자동 검증 결과는 test.md FINREV1003에 실행 명령·artifact와 함께 기록합니다. 과거 검사와 이번 실행을 합쳐 단일 suite 통과라고 표시하지 않습니다.
-- iPhone11 Pro는 개발 빌드 설치·정상 실행 및 허용된 native 테스트에 사용합니다. 촬영 조작은 대표님이 합니다. UI Automation 허용이 막히면 본문0건으로 기록하며 simulator UI와 구분합니다.
+- 최종 자동 검증: 호스트603 PASS, 앱 simulator317 PASS/7SKIP, simulator UI5PASS/1fixtureSKIP, iPhone11 native26PASS 및 별도 Main10 HLG1PASS. 실패0·제외 사유·실행 명령·artifact는 test.md FINREV1003과 `verification-status.md`에 기록했습니다. 서로 다른 suite를 한 번의 전체 기능 통과로 표시하지 않습니다.
+- iPhone11 Pro에 개발 앱1.0.2(12) 설치·버전 확인 후 테스트 인자 없이 정상 실행(PID1954)했습니다. 촬영 조작은 대표님이 합니다. native27건은 synthetic 미디어/큐/clock/haptics 검사이며 실제 카메라 화면 손조작·완성 촬영본 품질 통과와 구분합니다.
 - iPhone18 Pro Max는 사용자가 현재 연결 어렵다고 답했습니다. 다시 연결을 반복 요청하거나 설치/기능 통과로 보고하지 않고 pending으로 인계합니다.
 - 모드 전환 성능 기준은 MODBEN1002의11 Pro42방향×3회입니다. 전체 중앙값892→836ms, MultiCamera→Creator1295→642ms였으며 모든 전환350/600ms 목표 달성은 미확인입니다. 이번 구조 추출을 별도 실기기 속도 개선으로 주장하지 않습니다.
 
