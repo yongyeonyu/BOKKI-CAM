@@ -1,0 +1,56 @@
+import XCTest
+@testable import CameraCore
+
+// FINREV1003: timing cases that decide whether a live derivative is safe to append.
+final class RealtimeVideoPairingPolicyTests: XCTestCase {
+    private func select(_ sub: [Double], main: Double = 1,
+                        mainRate: Double = 30, subRate: Double = 30) -> RealtimeVideoPairingPolicy.Decision {
+        RealtimeVideoPairingPolicy.select(mainSeconds: main, mainFrameRate: mainRate,
+                                         subFrameRate: subRate, subSampleCount: sub.count,
+                                         timestamp: { sub[$0] })
+    }
+
+    func testEmptySubStreamWaitsWithoutTakingAMainFrame() {
+        XCTAssertEqual(select([]), .waitForSubframe)
+    }
+
+    func testSameTimestampIsReadyWithoutLookahead() {
+        XCTAssertEqual(select([1]), .pair(subIndex: 0, skewSeconds: 0))
+    }
+
+    func testLookaheadSelectsNewestPastFrameInsteadOfFutureFrame() {
+        guard case .pair(let index, let skew) = select([0.96, 0.98, 1.01]) else {
+            return XCTFail("The newest frame at or before the main clock must be chosen")
+        }
+        XCTAssertEqual(index, 1)
+        XCTAssertEqual(skew, 0.02, accuracy: 0.000_001)
+    }
+
+    func testRecentPastFrameWaitsForLookahead() {
+        XCTAssertEqual(select([0.98]), .waitForSubframe)
+    }
+
+    func testTooOldFrameFailsWithOrWithoutLookahead() {
+        XCTAssertEqual(select([0.9]), .failure(.staleSubframe))
+        XCTAssertEqual(select([0.9, 1.01]), .failure(.staleSubframe))
+    }
+
+    func testFutureOnlyStreamCannotBePairedToEarlierMainFrame() {
+        XCTAssertEqual(select([1.01, 1.02]), .failure(.futureSubframe))
+    }
+
+    func testDifferentCadencesUseTheSlowerCameraTolerance() {
+        guard case .pair(_, let skew) = select([0.95, 1.01], mainRate: 60, subRate: 15) else {
+            return XCTFail("A 15fps sub-camera permits one sub-frame of skew")
+        }
+        XCTAssertEqual(skew, 0.05, accuracy: 0.000_001)
+        XCTAssertEqual(select([0.95, 1.01], mainRate: 60, subRate: 60), .failure(.staleSubframe))
+    }
+
+    func testInvalidClockOrCadenceCannotReachTheWriter() {
+        XCTAssertEqual(select([1], main: .nan), .failure(.invalidClock))
+        XCTAssertEqual(select([1], mainRate: 0), .failure(.invalidClock))
+        XCTAssertEqual(select([1], subRate: .infinity), .failure(.invalidClock))
+        XCTAssertEqual(select([1, .infinity]), .failure(.invalidClock))
+    }
+}

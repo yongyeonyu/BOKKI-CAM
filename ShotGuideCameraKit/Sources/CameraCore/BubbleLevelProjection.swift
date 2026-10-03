@@ -1,0 +1,43 @@
+import CoreGraphics
+import Foundation
+import CameraContracts
+
+/// BUBHAP1003: the level drawing and haptics use the same displayed coordinates.
+public enum BubbleLevelProjection {
+    public static let fullScaleGravity = sin(15.0 * .pi / 180)
+
+    public static func offset(
+        bubbleX: Double, bubbleY: Double, gravity: SIMD3<Double>,
+        physicalOrientation: CameraPhysicalOrientation? = nil,
+        contentRotationDegrees: Double = 0
+    ) -> CGPoint {
+        guard contentRotationDegrees.isFinite else { return CGPoint(x: Double.nan, y: Double.nan) }
+        let horizontal: Double
+        let vertical: Double
+        if let physicalOrientation {
+            guard gravity.x.isFinite, gravity.y.isFinite, gravity.z.isFinite else {
+                return CGPoint(x: Double.nan, y: Double.nan)
+            }
+            let projection = hypot(gravity.x, gravity.y)
+            if projection < 0.25 { horizontal = 0 }
+            else {
+                switch physicalOrientation {
+                case .portrait: horizontal = gravity.x / projection
+                case .portraitUpsideDown: horizontal = -gravity.x / projection
+                case .landscapeLeft: horizontal = -gravity.y / projection
+                case .landscapeRight: horizontal = gravity.y / projection
+                }
+            }
+            vertical = gravity.z
+        } else {
+            guard bubbleX.isFinite, bubbleY.isFinite else { return CGPoint(x: Double.nan, y: Double.nan) }
+            horizontal = bubbleX
+            vertical = bubbleY
+        }
+        let x = min(1, max(-1, horizontal / fullScaleGravity))
+        let y = min(1, max(-1, vertical / fullScaleGravity))
+        let angle = contentRotationDegrees * .pi / 180
+        return CGPoint(x: x * cos(angle) - y * sin(angle),
+                       y: x * sin(angle) + y * cos(angle))
+    }
+}

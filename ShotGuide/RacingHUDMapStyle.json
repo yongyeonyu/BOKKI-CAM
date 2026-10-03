@@ -14,7 +14,8 @@
       "id": "background",
       "type": "background",
       "paint": {
-        "background-color": "#030B19"
+        "background-color": "#030B19",
+        "background-opacity": 0
       }
     },
     {

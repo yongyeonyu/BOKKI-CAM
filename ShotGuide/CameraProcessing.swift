@@ -706,6 +706,16 @@ struct ClearSceneFinalMixReport: Equatable, Sendable {
     let noiseAttenuationBlocks: Int
     let singleReferenceBlocks: Int
     let outputWriteCount: Int
+    /// Media-relative presentation time of the earliest selected source route.
+    /// The WAV sample at t=0 corresponds to the recording manifest's common
+    /// start epoch plus this offset.
+    let commonOriginSeconds: Double
+}
+
+struct FinalMixMovieResult: Equatable, Sendable {
+    let movieURL: URL
+    /// Media-relative offset used as WAV sample zero by ClearScene.
+    let commonOriginSeconds: Double
 }
 
 private final class ClearScenePCMStream {
@@ -998,6 +1008,22 @@ actor AudioCompanionMovieProcessor {
         controls: ClearSceneFusionControls = .default,
         displayLines: [String] = []
     ) async throws -> URL {
+        try await processFinalMixWithReport(
+            sources: sources,
+            outputURL: outputURL,
+            metadataSnapshot: metadataSnapshot,
+            controls: controls,
+            displayLines: displayLines
+        ).movieURL
+    }
+
+    func processFinalMixWithReport(
+        sources: [DualCaptureAudioOutputSource],
+        outputURL: URL,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        controls: ClearSceneFusionControls = .default,
+        displayLines: [String] = []
+    ) async throws -> FinalMixMovieResult {
         guard !sources.isEmpty else {
             throw CaptureError.captureFailed("최종 믹스에 사용할 실제 마이크 입력이 없습니다.")
         }
@@ -1073,7 +1099,44 @@ actor AudioCompanionMovieProcessor {
                 max(0, completedAt - beganAt) * 1_000
             )
         ])
-        return outputURL
+        return FinalMixMovieResult(
+            movieURL: outputURL,
+            commonOriginSeconds: report.commonOriginSeconds
+        )
+    }
+
+    /// Returns the same media-relative origin used to place sample zero in a
+    /// ClearScene mix. This is safe to call when reusing an already-rendered mix
+    /// after recovering its journal entry.
+    func finalMixCommonOriginSeconds(
+        sources: [DualCaptureAudioOutputSource]
+    ) async throws -> Double {
+        let selection = try selectClearSceneSources(sources)
+        var routeStartSeconds: [Double] = []
+        for source in selection.selected {
+            try Task.checkCancellation()
+            routeStartSeconds.append(try await ClearScenePCMStream.firstAudioPTS(source: source))
+        }
+        guard let commonOriginSeconds = routeStartSeconds.min(), commonOriginSeconds.isFinite else {
+            throw CaptureError.captureFailed("최종 믹스의 공통 오디오 시작 시각을 계산할 수 없습니다.")
+        }
+        return commonOriginSeconds
+    }
+
+    private func selectClearSceneSources(
+        _ sources: [DualCaptureAudioOutputSource]
+    ) throws -> (unique: [DualCaptureAudioOutputSource], selected: [DualCaptureAudioOutputSource]) {
+        var seenRouteIDs = Set<String>()
+        var seenURLs = Set<URL>()
+        let uniqueSources = sources.filter {
+            !$0.routeID.isEmpty
+                && seenRouteIDs.insert($0.routeID).inserted
+                && seenURLs.insert($0.sourceURL).inserted
+        }
+        guard !uniqueSources.isEmpty else {
+            throw CaptureError.captureFailed("최종 믹스에 사용할 고유 마이크 입력이 없습니다.")
+        }
+        return (uniqueSources, Array(uniqueSources.prefix(3)))
     }
 
     private func renderClearSceneMix(
@@ -1081,17 +1144,9 @@ actor AudioCompanionMovieProcessor {
         outputURL: URL,
         controls: ClearSceneFusionControls
     ) async throws -> ClearSceneFinalMixReport {
-        var seenRouteIDs = Set<String>()
-        var seenURLs = Set<URL>()
-        let uniqueSources = Array(sources.filter {
-            !$0.routeID.isEmpty
-                && seenRouteIDs.insert($0.routeID).inserted
-                && seenURLs.insert($0.sourceURL).inserted
-        })
-        guard !uniqueSources.isEmpty else {
-            throw CaptureError.captureFailed("최종 믹스에 사용할 고유 마이크 입력이 없습니다.")
-        }
-        let selectedSources = Array(uniqueSources.prefix(3))
+        let selection = try selectClearSceneSources(sources)
+        let uniqueSources = selection.unique
+        let selectedSources = selection.selected
         let overflowRouteIDs = uniqueSources.dropFirst(selectedSources.count).map(\.routeID)
         var routeStartSeconds: [Double] = []
         for source in selectedSources {
@@ -1219,7 +1274,8 @@ actor AudioCompanionMovieProcessor {
             fallbackReasons: fallbackReasons,
             noiseAttenuationBlocks: noiseAttenuationBlocks,
             singleReferenceBlocks: singleReferenceBlocks,
-            outputWriteCount: outputWriteCount
+            outputWriteCount: outputWriteCount,
+            commonOriginSeconds: commonOriginSeconds
         )
     }
 
@@ -2939,6 +2995,67 @@ private final class RideHUDOverlayCache: @unchecked Sendable {
     }
 }
 
+/// PIPBG1003A: Immutable HUD inputs shared with the fused PiP video compositor.
+/// It evaluates telemetry and uses the same 5 Hz overlay cache as the standalone
+/// HUD export, so the fused path keeps the existing HUD drawing and map contract.
+struct RideHUDVideoCompositingContext: Sendable {
+    let style: RideHUDStyle
+    let measurementSystem: RideMeasurementSystem
+    let timeline: RideTelemetryTimeline
+    let commonStartSeconds: Double
+    let layout: RideHUDVideoLayout
+    let mapSnapshots: RideHUDMapSnapshotProvider.Snapshots?
+    private let overlayCache: RideHUDOverlayCache
+
+    init(
+        style: RideHUDStyle,
+        measurementSystem: RideMeasurementSystem,
+        timeline: RideTelemetryTimeline,
+        commonStartSeconds: Double,
+        layout: RideHUDVideoLayout,
+        mapSnapshots: RideHUDMapSnapshotProvider.Snapshots? = nil
+    ) {
+        self.style = style
+        self.measurementSystem = measurementSystem
+        self.timeline = timeline
+        self.commonStartSeconds = commonStartSeconds
+        self.layout = layout
+        self.mapSnapshots = mapSnapshots
+        overlayCache = RideHUDOverlayCache(countLimit: 24)
+    }
+
+    func overlay(atMediaSeconds mediaSeconds: Double, sourceExtent: CGRect) -> CIImage? {
+        guard let state = timeline.state(
+            atMediaSeconds: mediaSeconds,
+            commonStartSeconds: commonStartSeconds
+        ) else { return nil }
+        let cacheKey = "\(style.rawValue)-\(Int((mediaSeconds * 5).rounded(.down)))" as NSString
+        return overlayCache.image(for: cacheKey) {
+            RideHUDVideoProcessor.makeOverlayFrame(
+                style: style,
+                state: state,
+                measurementSystem: measurementSystem,
+                sourceExtent: sourceExtent,
+                layout: layout,
+                mapImage: mapSnapshots?.value(
+                    atHostSeconds: commonStartSeconds + mediaSeconds
+                )
+            )
+        }
+    }
+
+    func rebased(by seconds: Double) -> Self {
+        Self(
+            style: style,
+            measurementSystem: measurementSystem,
+            timeline: timeline,
+            commonStartSeconds: commonStartSeconds + seconds,
+            layout: layout,
+            mapSnapshots: mapSnapshots
+        )
+    }
+}
+
 actor RideHUDVideoProcessor {
     private let context: CIContext
 
@@ -2956,6 +3073,24 @@ actor RideHUDVideoProcessor {
 
     init(usesSoftwareRenderer: Bool = false) {
         context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer])
+    }
+
+    nonisolated static func makeOverlayFrame(
+        style: RideHUDStyle,
+        state: RideTelemetryState,
+        measurementSystem: RideMeasurementSystem,
+        sourceExtent: CGRect,
+        layout: RideHUDVideoLayout,
+        mapImage: CGImage?
+    ) -> CIImage {
+        makeOverlay(
+            style: style,
+            state: state,
+            measurementSystem: measurementSystem,
+            sourceExtent: sourceExtent,
+            layout: layout,
+            mapImage: mapImage
+        )
     }
 
     func process(

@@ -598,7 +598,7 @@ struct MultiCamAudioWaveformOverlay: View {
             let pipFrame = configuration.pipRect.resolvedPiP(
                 in: bounds,
                 mask: configuration.pipMask ?? .roundedRectangle,
-                presentationScale: configuration.pipMask == .circle ? 1.12 : 1
+                referenceCanvasAspectRatio: configuration.pipReferenceCanvasAspectRatio
             )
             return [configuration.mainPane: bounds, configuration.mainPane.opposite: pipFrame]
         case .speaker:
@@ -2024,10 +2024,17 @@ final class CameraSensorDriver: NSObject,
 /// The user-facing preview stays on the session's native preview layer. The
 /// sensor driver is enabled only for paths that actually consume copied frames,
 /// such as panorama, quality processing, LUT, or analysis overlays.
+/// Session access for a dismantled layer is serialized by its capture-service actor.
+struct CameraNativePreviewLayerReference: @unchecked Sendable {
+    let layer: AVCaptureVideoPreviewLayer
+}
+
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
     let sensorDriver: CameraSensorDriver?
     let connectionGeneration: Int
+    let allowsSessionBinding: Bool
+    let onDisconnect: ((CameraNativePreviewLayerReference) -> Void)?
     let fillsBounds: Bool
     let mirrored: Bool
     let rotationAngle: CGFloat
@@ -2038,6 +2045,8 @@ struct CameraPreview: UIViewRepresentable {
         session: AVCaptureSession,
         sensorDriver: CameraSensorDriver? = nil,
         connectionGeneration: Int = 0,
+        allowsSessionBinding: Bool = true,
+        onDisconnect: ((CameraNativePreviewLayerReference) -> Void)? = nil,
         fillsBounds: Bool = true,
         mirrored: Bool = false,
         rotationAngle: CGFloat = 90,
@@ -2047,6 +2056,8 @@ struct CameraPreview: UIViewRepresentable {
         self.session = session
         self.sensorDriver = sensorDriver
         self.connectionGeneration = connectionGeneration
+        self.allowsSessionBinding = allowsSessionBinding
+        self.onDisconnect = onDisconnect
         self.fillsBounds = fillsBounds
         self.mirrored = mirrored
         self.rotationAngle = rotationAngle
@@ -2056,11 +2067,13 @@ struct CameraPreview: UIViewRepresentable {
 
     func makeUIView(context: Context) -> CameraPreviewView {
         let view = CameraPreviewView(frame: .zero)
+        view.onDisconnect = onDisconnect
         view.setFillsBounds(fillsBounds)
         view.configure(
             session: session,
             sensorDriver: sensorDriver,
             connectionGeneration: connectionGeneration,
+            allowsSessionBinding: allowsSessionBinding,
             mirrored: mirrored,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation
@@ -2071,11 +2084,13 @@ struct CameraPreview: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: CameraPreviewView, context: Context) {
+        uiView.onDisconnect = onDisconnect
         uiView.setFillsBounds(fillsBounds)
         uiView.configure(
             session: session,
             sensorDriver: sensorDriver,
             connectionGeneration: connectionGeneration,
+            allowsSessionBinding: allowsSessionBinding,
             mirrored: mirrored,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation
@@ -2130,6 +2145,7 @@ final class CameraPreviewCoordinateConverter {
 }
 
 final class CameraPreviewView: UIView {
+    var onDisconnect: ((CameraNativePreviewLayerReference) -> Void)?
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
 
     private var previewLayer: AVCaptureVideoPreviewLayer {
@@ -2173,10 +2189,15 @@ final class CameraPreviewView: UIView {
         session: AVCaptureSession,
         sensorDriver: CameraSensorDriver?,
         connectionGeneration: Int,
+        allowsSessionBinding: Bool = true,
         mirrored: Bool,
         rotationAngle: CGFloat,
         usesHorizonLevelRotation: Bool
     ) {
+        // MODLAY1003: mount the target viewport immediately, but attach its
+        // native layer only after configuration commits. Keep an existing
+        // same-session binding during warm changes.
+        guard allowsSessionBinding else { return }
         let needsSessionRebind = previewLayer.session !== session
             || self.connectionGeneration != connectionGeneration
         if needsSessionRebind {
@@ -2241,7 +2262,11 @@ final class CameraPreviewView: UIView {
         coordinateConverter = nil
         bindSensorDriver(nil)
         invalidateRotationCoordinator()
-        previewLayer.session = nil
+        if let onDisconnect {
+            onDisconnect(CameraNativePreviewLayerReference(layer: previewLayer))
+        } else {
+            previewLayer.session = nil
+        }
     }
 
     private func bindSensorDriver(_ driver: CameraSensorDriver?) {
@@ -2436,6 +2461,7 @@ struct LUTCameraPreview: UIViewRepresentable {
     let item: CameraLUTItem?
     let portraitLighting: PortraitLightingEffect
     let portraitLightingIntensity: Double
+    let portraitMode: Bool
     let intensity: Double
     let usesVideoColorProfile: Bool
     let rotationAngle: CGFloat
@@ -2455,6 +2481,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         item: CameraLUTItem?,
         portraitLighting: PortraitLightingEffect = .natural,
         portraitLightingIntensity: Double = 1,
+        portraitMode: Bool = false,
         intensity: Double,
         usesVideoColorProfile: Bool = true,
         rotationAngle: CGFloat,
@@ -2470,6 +2497,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         self.sensorDriver = sensorDriver
         self.portraitLighting = portraitLighting
         self.portraitLightingIntensity = portraitLightingIntensity
+        self.portraitMode = portraitMode
         self.item = item
         self.intensity = intensity
         self.usesVideoColorProfile = usesVideoColorProfile
@@ -2491,6 +2519,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             item: item,
             portraitLighting: portraitLighting,
             portraitLightingIntensity: portraitLightingIntensity,
+            portraitMode: portraitMode,
             intensity: intensity,
             usesVideoColorProfile: usesVideoColorProfile,
             rotationAngle: rotationAngle,
@@ -2513,6 +2542,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             item: item,
             portraitLighting: portraitLighting,
             portraitLightingIntensity: portraitLightingIntensity,
+            portraitMode: portraitMode,
             intensity: intensity,
             usesVideoColorProfile: usesVideoColorProfile,
             rotationAngle: rotationAngle,
@@ -2543,6 +2573,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let colorPlan: CameraPreviewDisplayColorPlan
         let inputUptime: TimeInterval
         let maximumAnalysisDimension: CGFloat
+        let requiresPerson: Bool
     }
 
     private struct SegmentationSample {
@@ -2553,6 +2584,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
 
     private var portraitLighting: PortraitLightingEffect = .natural
     private var portraitLightingIntensity: Double = 1
+    private var portraitMode = false
+    private var lastPortraitPreviewState: String?
     private let lightingStatusLabel = UILabel()
     /// The delivered colour profile and its resolved source colour space only
     /// change with the buffer format, so both are resolved once per format.
@@ -2707,6 +2740,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         item: CameraLUTItem?,
         portraitLighting: PortraitLightingEffect = .natural,
         portraitLightingIntensity: Double = 1,
+        portraitMode: Bool = false,
         intensity: Double,
         usesVideoColorProfile: Bool = true,
         rotationAngle: CGFloat = 0,
@@ -2735,16 +2769,23 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             || self.usesHorizonLevelRotation != usesHorizonLevelRotation
             || self.mirrored != mirrored
         let regionalChanged = self.regionalLUT != regionalLUT
+        let lightingChanged = self.portraitLighting != portraitLighting
+            || self.portraitLightingIntensity != portraitLightingIntensity
+            || self.portraitMode != portraitMode
         let scopeChanged = self.backgroundOnly != backgroundOnly
         // APRALL2801: the software blur reuses the person/background mask, so it
         // must trigger segmentation just like the regional/background LUT paths.
         let newSoftwareApertureActive = softwareApertureFNumber
-            .map { SoftwareApertureRenderer.hasEffect(fNumber: $0) } ?? false
+            .map { portraitMode ? $0.isFinite && $0 >= 1.4 && $0 < 16
+                : SoftwareApertureRenderer.hasEffect(fNumber: $0) } ?? false
         let softwareApertureChanged = self.softwareApertureActive != newSoftwareApertureActive
             || self.softwareApertureFNumber != softwareApertureFNumber
         let maskRequirementChanged = scopeChanged
             || (self.regionalLUT?.hasEffect == true) != (regionalLUT?.hasEffect == true)
             || self.softwareApertureActive != newSoftwareApertureActive
+            || (self.portraitLighting != .natural && self.portraitLightingIntensity > 0)
+                != (portraitLighting != .natural && portraitLightingIntensity > 0)
+            || self.portraitMode != portraitMode
         let clampedIntensity = min(max(intensity, 0), 1)
         let intensityChanged = self.intensity != clampedIntensity
         let fillChanged = self.fillsBounds != fillsBounds
@@ -2758,9 +2799,11 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             || fillChanged
             || colorProfileChanged
             || softwareApertureChanged
+            || lightingChanged
 
         self.portraitLighting = portraitLighting
         self.portraitLightingIntensity = portraitLightingIntensity
+        self.portraitMode = portraitMode
         self.item = item
         if itemChanged {
             preparedCubeData = item.flatMap { CameraLUTRenderer.prepareCubeData(for: $0) }
@@ -3019,6 +3062,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         latestImageUptime = now
         let requiresRegionalMask = regionalLUT?.hasEffect == true
         let requiresMask = backgroundOnly || requiresRegionalMask || softwareApertureActive
+            || (portraitLighting != .natural && portraitLightingIntensity > 0)
         let segmentationFrame = SegmentationFrame(
             source: previewImage,
             timestamp: timestamp,
@@ -3027,7 +3071,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             mirrored: frameOrientation?.mirror ?? mirrored,
             colorPlan: colorPlan,
             inputUptime: now,
-            maximumAnalysisDimension: cadence.maximumSegmentationDimension
+            maximumAnalysisDimension: cadence.maximumSegmentationDimension,
+            requiresPerson: portraitMode
         )
         let segmentationGeneration = self.segmentationGeneration
         var segmentationFrameToSchedule: SegmentationFrame?
@@ -3108,8 +3153,14 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let backgroundOnly = backgroundOnly
         let softwareApertureActive = softwareApertureActive
         let softwareApertureFNumber = softwareApertureFNumber
+        let portraitMode = portraitMode
+        let portraitLighting = portraitLighting
+        let portraitLightingIntensity = portraitLightingIntensity
         let requiresMask = backgroundOnly || regionalLUT?.hasEffect == true || softwareApertureActive
-        let segmentationSample = requiresMask ? latestSegmentationSample : nil
+            || (portraitLighting != .natural && portraitLightingIntensity > 0)
+        let segmentationSample = requiresMask ? latestSegmentationSample.flatMap {
+            ProcessInfo.processInfo.systemUptime - $0.frame.inputUptime <= 0.75 ? $0 : nil
+        } : nil
         let source = segmentationSample?.frame.source ?? latestImage
         let rotationAngle = segmentationSample?.frame.rotationAngle
             ?? latestOrientation.map { CGFloat($0.previewRotationDegrees) }
@@ -3167,7 +3218,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             return
         }
         var oriented = Self.orientedImage(source, rotationAngle: rotationAngle, mirrored: mirrored)
-        if portraitLighting != .natural, portraitLightingIntensity > 0 {
+        if !portraitMode, portraitLighting != .natural, portraitLightingIntensity > 0 {
             if let backgroundMask {
                 let result = PortraitLightingRenderer.render(image: oriented, effect: portraitLighting,
                     intensity: portraitLightingIntensity, personMask: backgroundMask.applyingFilter("CIColorInvert"))
@@ -3238,13 +3289,38 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         // already-graded image using the same segmentation mask the LUT paths
         // use. Skipped while the LUT mask is still preparing so the blur never
         // runs against a placeholder frame.
-        if !preparingLUT, softwareApertureActive, let fNumber = softwareApertureFNumber,
-           let backgroundMask,
-           let blurred = SoftwareApertureRenderer.blurredBackground(
-               source: filtered,
-               backgroundMask: backgroundMask,
-               fNumber: fNumber
-           ) {
+        if portraitMode {
+            let state: String
+            if !preparingLUT, let backgroundMask, requiresMask {
+                let effects = PortraitEffectsRenderer.render(
+                    image: filtered, backgroundMask: backgroundMask,
+                    apertureFNumber: softwareApertureFNumber,
+                    lighting: portraitLighting, lightingIntensity: portraitLightingIntensity,
+                    maskSource: segmentationSample?.source == "avdepthdata_preview" ? .depth : .personSegmentation
+                )
+                filtered = effects.image
+                state = segmentationSample?.source == "avdepthdata_preview" ? "depth_ready" : "person_mask_ready"
+                lightingStatusLabel.text = String(localized: "Portrait · effects ready")
+            } else if requiresMask {
+                state = "subject_pending"
+                lightingStatusLabel.text = String(localized: "Portrait · finding subject")
+            } else {
+                state = "effects_off"
+                lightingStatusLabel.text = nil
+            }
+            if lastPortraitPreviewState != state {
+                lastPortraitPreviewState = state
+                CameraDiagnostics.shared.record("portrait_preview_effects_state", fields: [
+                    "state": state, "mask": segmentationSample?.source ?? "unavailable",
+                    "aperture": softwareApertureFNumber.map { String(format: "f/%.1f", $0) } ?? "off",
+                    "lighting": portraitLighting.rawValue
+                ])
+            }
+        } else if !preparingLUT, softwareApertureActive, let fNumber = softwareApertureFNumber,
+                  let backgroundMask,
+                  let blurred = SoftwareApertureRenderer.blurredBackground(
+                      source: filtered, backgroundMask: backgroundMask, fNumber: fNumber
+                  ) {
             filtered = blurred
         }
         if preparingLUT {
@@ -3355,10 +3431,11 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 oriented,
                 maximumDimension: frame.maximumAnalysisDimension
             )
-            let mask = CinematicBackgroundLUTRenderer.visionBackgroundMask(
+            let mask = (try? CameraPersonMaskRenderer.backgroundMask(
                 for: analysisImage,
-                quality: CameraPersonMaskQualityPolicy.quality(for: .livePreview)
-            ).map {
+                quality: CameraPersonMaskQualityPolicy.quality(for: .livePreview),
+                requiresPerson: frame.requiresPerson
+            )).map {
                 CameraMaskCompositor.normalizedMask($0, to: oriented.extent)
             }
             var nextFrame: SegmentationFrame?
@@ -3366,7 +3443,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             var sourceChanged = false
             self.renderLock.lock()
             guard self.segmentationGeneration == generation,
-                  self.backgroundOnly || self.regionalLUT?.hasEffect == true else {
+                  self.backgroundOnly || self.regionalLUT?.hasEffect == true
+                    || self.softwareApertureActive
+                    || (self.portraitLighting != .natural && self.portraitLightingIntensity > 0) else {
                 self.renderLock.unlock()
                 return
             }
@@ -3380,6 +3459,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 sourceChanged = self.latestBackgroundMaskSource != sample.source
                 self.latestSegmentationSample = sample
                 self.latestBackgroundMaskSource = sample.source
+                didPublish = true
+            }
+            if mask == nil, frame.requiresPerson,
+               (self.latestSegmentationSample?.frame.sequence ?? 0) <= frame.sequence {
+                self.latestSegmentationSample = nil
+                self.latestBackgroundMaskSource = "unavailable"
                 didPublish = true
             }
             if let pending = self.pendingSegmentationFrame,
@@ -6218,69 +6303,29 @@ struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
         in bounds: CGRect,
         mask: MultiCamPreviewMask,
         presentationScale: CGFloat = 1,
-        edgeInset: CGFloat = 12,
-        outputAspectRatio: CGFloat? = nil
+        edgeInset: CGFloat = 0,
+        outputAspectRatio: CGFloat? = nil,
+        referenceCanvasAspectRatio: CGFloat? = nil
     ) -> CGRect {
-        guard !bounds.isEmpty else { return .zero }
-        let requestedInset = edgeInset.isFinite ? max(edgeInset, 0) : 0
-        let horizontalInset = min(requestedInset, bounds.width / 2)
-        let verticalInset = min(requestedInset, bounds.height / 2)
-        let safeBounds = bounds.insetBy(dx: horizontalInset, dy: verticalInset)
-        let scale = presentationScale.isFinite ? max(1, presentationScale) : 1
-        var frame = normalized(for: mask).resolved(in: safeBounds)
-        let center = CGPoint(x: frame.midX, y: frame.midY)
-
-        if mask == .circle {
-            let side = min(frame.width, frame.height)
-            frame = CGRect(
-                x: frame.midX - side / 2,
-                y: frame.midY - side / 2,
-                width: side,
-                height: side
-            )
-        } else if let outputAspectRatio,
-                  outputAspectRatio.isFinite,
-                  outputAspectRatio > 0,
-                  frame.width > 0,
-                  frame.height > 0 {
-            let area = frame.width * frame.height
-            let width = sqrt(area * outputAspectRatio)
-            let height = width / outputAspectRatio
-            frame = CGRect(
-                x: center.x - width / 2,
-                y: center.y - height / 2,
-                width: width,
-                height: height
-            )
-        }
-
-        let maximumWidth = safeBounds.width / scale
-        let maximumHeight = safeBounds.height / scale
-        if mask == .circle {
-            let side = min(frame.width, frame.height, maximumWidth, maximumHeight)
-            frame.size = CGSize(width: side, height: side)
-        } else if let outputAspectRatio,
-                  outputAspectRatio.isFinite,
-                  outputAspectRatio > 0 {
-            let width = min(frame.width, maximumWidth, maximumHeight * outputAspectRatio)
-            let height = width / outputAspectRatio
-            frame.size = CGSize(width: width, height: height)
-        } else {
-            frame.size.width = min(frame.width, maximumWidth)
-            frame.size.height = min(frame.height, maximumHeight)
-        }
-
-        let minimumCenterX = safeBounds.minX + frame.width * scale / 2
-        let maximumCenterX = safeBounds.maxX - frame.width * scale / 2
-        let minimumCenterY = safeBounds.minY + frame.height * scale / 2
-        let maximumCenterY = safeBounds.maxY - frame.height * scale / 2
-        let centerX = min(max(frame.midX, minimumCenterX), maximumCenterX)
-        let centerY = min(max(frame.midY, minimumCenterY), maximumCenterY)
-        frame.origin = CGPoint(
-            x: centerX - frame.width / 2,
-            y: centerY - frame.height / 2
+        let value = clamped(minimumSize: .zero)
+        return PiPLayoutGeometry.resolvedFrame(
+            normalizedRect: CGRect(x: value.x, y: value.y, width: value.width, height: value.height),
+            in: bounds, isCircle: mask == .circle, outputAspectRatio: outputAspectRatio,
+            referenceCanvasAspectRatio: referenceCanvasAspectRatio,
+            edgeInset: edgeInset, presentationScale: presentationScale
         )
-        return frame
+    }
+
+    func resizedPiP(in bounds: CGRect, scale: CGFloat, mask: MultiCamPreviewMask,
+                    outputAspectRatio: CGFloat? = nil, referenceCanvasAspectRatio: CGFloat? = nil) -> Self {
+        let value = clamped(minimumSize: .zero)
+        let rect = PiPLayoutGeometry.resizedNormalizedRect(
+            CGRect(x: value.x, y: value.y, width: value.width, height: value.height),
+            in: bounds, scale: scale, isCircle: mask == .circle, outputAspectRatio: outputAspectRatio,
+            referenceCanvasAspectRatio: referenceCanvasAspectRatio
+        )
+        return Self(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height)
+            .clamped(minimumSize: .zero)
     }
 
     static func rotatedOutputAspectRatio(
@@ -6310,7 +6355,7 @@ struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
     func normalized(for mask: MultiCamPreviewMask) -> Self {
         let value = clamped()
         guard mask == .circle else { return value }
-        let side = min(max(min(value.width, value.height), 0.16), 0.55)
+        let side = min(max(min(value.width, value.height), 0.16), 1)
         return Self(
             x: value.x + (value.width - side) / 2,
             y: value.y + (value.height - side) / 2,
@@ -6334,6 +6379,8 @@ struct MultiCamPreviewConfiguration: Equatable, Codable, Sendable {
     var mode: MultiCamPreviewLayoutMode
     var mainPane: MultiCamPreviewPane
     var pipRect: MultiCamPreviewNormalizedRect
+    // PIPMAX1003: preserve resized physical proportions across preview/movie canvas aspect ratios.
+    var pipReferenceCanvasAspectRatio: CGFloat?
     var frontGridEnabled: Bool
     var backGridEnabled: Bool
     var frontGridPreset: CameraGridPreset?
@@ -6362,6 +6409,7 @@ struct MultiCamPreviewConfiguration: Equatable, Codable, Sendable {
         mode: MultiCamPreviewLayoutMode = .pictureInPicture,
         mainPane: MultiCamPreviewPane = .back,
         pipRect: MultiCamPreviewNormalizedRect = .defaultPiP,
+        pipReferenceCanvasAspectRatio: CGFloat? = nil,
         frontGridEnabled: Bool = true,
         backGridEnabled: Bool = true,
         frontGridPreset: CameraGridPreset? = nil,
@@ -6373,6 +6421,7 @@ struct MultiCamPreviewConfiguration: Equatable, Codable, Sendable {
         self.mode = mode
         self.mainPane = mainPane
         self.pipRect = pipRect.clamped()
+        self.pipReferenceCanvasAspectRatio = pipReferenceCanvasAspectRatio
         self.frontGridEnabled = frontGridEnabled
         self.backGridEnabled = backGridEnabled
         self.frontGridPreset = frontGridPreset ?? (frontGridEnabled ? .thirds : .off)
@@ -7057,8 +7106,8 @@ final class MultiCamPreviewView: UIView {
             let pipFrame = configuration.pipRect.resolvedPiP(
                 in: bounds,
                 mask: configuration.pipMask ?? .roundedRectangle,
-                presentationScale: configuration.pipMask == .circle && !horizonLockMode.isEnabled ? 1.12 : 1,
-                outputAspectRatio: outputAspectRatio(for: configuration.mainPane.opposite)
+                outputAspectRatio: outputAspectRatio(for: configuration.mainPane.opposite),
+                referenceCanvasAspectRatio: configuration.pipReferenceCanvasAspectRatio
             )
             return [
                 configuration.mainPane: mainFrame,
@@ -7204,17 +7253,26 @@ final class MultiCamPreviewView: UIView {
         let pipPane = configuration.mainPane.opposite
         switch recognizer.state {
         case .began:
-            pipPanStartRect = configuration.pipRect
+            guard bounds.width > 0, bounds.height > 0 else { return }
+            pipPanStartRect = configuration.pipRect.resizedPiP(
+                in: bounds, scale: 1, mask: configuration.pipMask ?? .roundedRectangle,
+                outputAspectRatio: outputAspectRatio(for: pipPane),
+                referenceCanvasAspectRatio: configuration.pipReferenceCanvasAspectRatio)
+            if let start = pipPanStartRect { configuration.pipRect = start }
+            configuration.pipReferenceCanvasAspectRatio = bounds.width / bounds.height
         case .changed:
             guard let start = pipPanStartRect, bounds.width > 0, bounds.height > 0 else { return }
             let translation = recognizer.translation(in: self)
             var updated = configuration
+            // PIPMAX1003: simultaneous pan must not overwrite the pinch's current size.
+            let width = configuration.pipRect.width
+            let height = configuration.pipRect.height
             updated.pipRect = MultiCamPreviewNormalizedRect(
-                x: start.x + translation.x / bounds.width,
-                y: start.y + translation.y / bounds.height,
-                width: start.width,
-                height: start.height
-            ).clamped()
+                x: start.x + start.width / 2 + translation.x / bounds.width - width / 2,
+                y: start.y + start.height / 2 + translation.y / bounds.height - height / 2,
+                width: width,
+                height: height
+            ).clamped(minimumSize: .zero)
             configuration = updated
             setNeedsLayout()
             onConfigurationChanged?(updated)
@@ -7232,29 +7290,21 @@ final class MultiCamPreviewView: UIView {
         guard configuration.mode == .pictureInPicture else { return }
         switch recognizer.state {
         case .began:
-            pipPinchStartRect = configuration.pipRect
+            guard bounds.width > 0, bounds.height > 0 else { return }
+            pipPinchStartRect = configuration.pipRect.resizedPiP(
+                in: bounds, scale: 1, mask: configuration.pipMask ?? .roundedRectangle,
+                outputAspectRatio: outputAspectRatio(for: configuration.mainPane.opposite),
+                referenceCanvasAspectRatio: configuration.pipReferenceCanvasAspectRatio)
         case .changed:
             guard let start = pipPinchStartRect else { return }
-            let scale = min(max(recognizer.scale, 0.55), 1.8)
-            let width: CGFloat
-            let height: CGFloat
-            if configuration.pipMask == .circle {
-                let side = min(max(min(start.width, start.height) * scale, 0.16), 0.55)
-                width = side
-                height = side
-            } else {
-                width = min(max(start.width * scale, 0.16), 0.55)
-                height = min(max(start.height * scale, 0.12), 0.48)
-            }
-            let centerX = start.x + start.width / 2
-            let centerY = start.y + start.height / 2
             var updated = configuration
-            updated.pipRect = MultiCamPreviewNormalizedRect(
-                x: centerX - width / 2,
-                y: centerY - height / 2,
-                width: width,
-                height: height
-            ).clamped()
+            // PIPMAX1003: the visible mask reaches the first canvas edge without changing aspect.
+            updated.pipRect = start.resizedPiP(
+                in: bounds, scale: recognizer.scale,
+                mask: configuration.pipMask ?? .roundedRectangle,
+                outputAspectRatio: outputAspectRatio(for: configuration.mainPane.opposite)
+            )
+            updated.pipReferenceCanvasAspectRatio = bounds.width / bounds.height
             configuration = updated
             setNeedsLayout()
             onConfigurationChanged?(updated)
@@ -7623,6 +7673,11 @@ extension MultiCamPreviewView: UIGestureRecognizerDelegate {
         }
         if gestureRecognizer === pipPanRecognizer || gestureRecognizer === pipPinchRecognizer {
             if customization?.enabled.contains("multi") == true { return false }
+            // PIPMAX1003: pinch can start at the mask's bounding corners, including a circle's clear corners.
+            if gestureRecognizer === pipPinchRecognizer {
+                return paneFrames(in: bounds)[configuration.mainPane.opposite]?
+                    .contains(touch.location(in: self)) == true
+            }
             return pipContains(touch.location(in: self))
         }
         return true

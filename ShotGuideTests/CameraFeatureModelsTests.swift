@@ -1,3 +1,4 @@
+import enum CameraCore.RecordingPhotoLibraryPolicy
 import CameraModesKit
 import AVFoundation
 import struct CameraContracts.MultiPhotoDimensions
@@ -47,6 +48,124 @@ import XCTest
 @testable import SingleCameraModeRuntime
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testHUDSPD1003RealtimeHUDClearsLostLocationAndResumesOnNewFix() throws {
+        let configuration = MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: .back,
+            pipRect: .init(x: 0.05, y: 0.05, width: 0.3, height: 0.3), pipMask: .circle)
+        let state = RealtimeMultiCameraPiPState(configuration: configuration, hudStyle: .dashboard,
+            measurementSystem: .metric, hudLayout: .init(normalizedX: 0.5, normalizedY: 0.7, scale: 1, opacity: 1))
+        let telemetry = RideTelemetryState(timestamp: Date(), latitude: 37.5, longitude: 127,
+            speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: 90,
+            distanceMeters: 20, gradePercent: 0, elapsedSeconds: 1)
+        state.update(hudState: telemetry)
+        XCTAssertEqual(state.snapshot(atHostTimeSeconds: .greatestFiniteMagnitude)?.hudState, telemetry)
+        state.update(hudState: nil)
+        let lost = try XCTUnwrap(state.snapshot(atHostTimeSeconds: .greatestFiniteMagnitude))
+        XCTAssertNil(lost.hudState)
+        XCTAssertNil(lost.mapImage)
+        XCTAssertEqual(lost.configuration, configuration)
+        state.update(hudState: telemetry)
+        XCTAssertEqual(state.snapshot(atHostTimeSeconds: .greatestFiniteMagnitude)?.hudState, telemetry)
+    }
+
+    func testHUDSPD1003GPSOutageIsPersistedAndDoesNotReuseOrInterpolateOldPosition() throws {
+        func state(_ offset: Double, _ latitude: Double) -> RideTelemetryState {
+            RideTelemetryState(timestamp: Date(timeIntervalSince1970: 1800000000 + offset),
+                latitude: latitude, longitude: 127, speedMetersPerSecond: 5, altitudeMeters: 21,
+                horizontalAccuracy: 4, courseDegrees: 90, distanceMeters: offset * 5,
+                gradePercent: 0, elapsedSeconds: offset)
+        }
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: 100, state: state(0, 37.5)))
+        timeline.markLocationUnavailable(atHostSeconds: 100.5)
+        timeline.markLocationUnavailable(atHostSeconds: 102)
+        timeline.append(.init(hostTimeSeconds: 103, state: state(3, 37.51)))
+        let restored = try JSONDecoder().decode(RideTelemetryTimeline.self, from: JSONEncoder().encode(timeline))
+        XCTAssertEqual(restored, timeline)
+        XCTAssertEqual(restored.state(atMediaSeconds: 0.25, commonStartSeconds: 100)?.latitude, 37.5)
+        XCTAssertNil(restored.state(atMediaSeconds: 0.5, commonStartSeconds: 100))
+        XCTAssertNil(restored.state(atMediaSeconds: 2.99, commonStartSeconds: 100))
+        XCTAssertEqual(restored.state(atMediaSeconds: 3, commonStartSeconds: 100)?.latitude, 37.51)
+        XCTAssertEqual(restored.state(atMediaSeconds: 4, commonStartSeconds: 100)?.latitude, 37.51)
+        var noInitialFix = RideTelemetryTimeline()
+        noInitialFix.markLocationUnavailable(atHostSeconds: 100)
+        noInitialFix.append(.init(hostTimeSeconds: 101, state: state(1, 37.51)))
+        XCTAssertNil(noInitialFix.state(atMediaSeconds: 0.5, commonStartSeconds: 100),
+            "The first GPS fix must not be applied backwards to a recording that began without GPS")
+        XCTAssertEqual(noInitialFix.state(atMediaSeconds: 1, commonStartSeconds: 100)?.latitude, 37.51)
+    }
+
+    func testHUDSPD1003ExistingTimelineWithoutGPSAvailabilityStillDecodes() throws {
+        let state = RideTelemetryState(timestamp: Date(), latitude: 37.5, longitude: 127,
+            speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: 90,
+            distanceMeters: 20, gradePercent: 0, elapsedSeconds: 1)
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: 100, state: state))
+        let encoded = try JSONEncoder().encode(timeline)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNil(object["locationAvailability"])
+        let restored = try JSONDecoder().decode(RideTelemetryTimeline.self, from: encoded)
+        XCTAssertEqual(restored.state(atMediaSeconds: 1, commonStartSeconds: 100), state)
+    }
+
+    func testMODLAY1003PreviewSurfaceKeepsSharedLensAspectAndCreatorPolicies() {
+        XCTAssertEqual(CameraPreviewSurface.resolve(mode: .dualAspect, usesMultiCamSession: false), .dualAspect)
+        XCTAssertEqual(CameraPreviewSurface.resolve(mode: .dualAspect, usesMultiCamSession: true), .dualAspect)
+        XCTAssertEqual(CameraPreviewSurface.resolve(mode: .creator, usesMultiCamSession: false), .single)
+        XCTAssertEqual(CameraPreviewSurface.resolve(mode: .creator, usesMultiCamSession: true), .multiCam)
+        XCTAssertEqual(CameraPreviewSurface.resolve(mode: .multiPhoto, usesMultiCamSession: false), .multiPhoto)
+        XCTAssertEqual(CameraPreviewSurface.resolve(mode: .multiPhoto, usesMultiCamSession: false,
+                                                     usesDegradedMultiPhotoPreview: true), .single)
+        XCTAssertEqual(CameraPreviewSurface.resolve(mode: .dualCapture, usesMultiCamSession: true,
+                                                     usesDegradedMultiPhotoPreview: true), .multiCam)
+        XCTAssertFalse(CameraPreviewSurface.requiresSingleMultiPhotoPreview(
+            hasActiveMultiPhotoPreview: true, hasSettledSingleFallback: false, multiPhotoAllowed: false),
+            "Pressure throttles an active Multi-photo preview without replacing its graph")
+        XCTAssertTrue(CameraPreviewSurface.requiresSingleMultiPhotoPreview(
+            hasActiveMultiPhotoPreview: false, hasSettledSingleFallback: false, multiPhotoAllowed: false),
+            "Preflight denial must mount the single fallback immediately")
+        XCTAssertTrue(CameraPreviewSurface.requiresSingleMultiPhotoPreview(
+            hasActiveMultiPhotoPreview: false, hasSettledSingleFallback: true, multiPhotoAllowed: true),
+            "Resource recovery keeps the single fallback until advanced restart begins")
+        XCTAssertFalse(CameraPreviewSurface.requiresSingleMultiPhotoPreview(
+            hasActiveMultiPhotoPreview: false, hasSettledSingleFallback: false, multiPhotoAllowed: true),
+            "An allowed restart must mount the target Multi-photo surface immediately")
+        for mode in [CameraMode.photo, .portrait, .video, .cinematic, .slowMotion, .timeLapse] {
+            XCTAssertEqual(CameraPreviewSurface.resolve(mode: mode, usesMultiCamSession: false), .single)
+        }
+    }
+
+    @MainActor
+    func testMODLAY1003NativePreviewWaitsForCommitAndDefersTeardown() {
+        let session = AVCaptureSession()
+        let view = CameraPreviewView(frame: CGRect(x: 0, y: 0, width: 200, height: 300))
+        let layer = view.layer as! AVCaptureVideoPreviewLayer
+        func configure(allowed: Bool, generation: Int) {
+            view.configure(session: session, sensorDriver: nil, connectionGeneration: generation,
+                           allowsSessionBinding: allowed, mirrored: false, rotationAngle: 90,
+                           usesHorizonLevelRotation: false)
+        }
+        configure(allowed: false, generation: 0)
+        XCTAssertNil(layer.session, "Mounting a target viewport must not attach a preparing session")
+        configure(allowed: true, generation: 1)
+        XCTAssertTrue(layer.session === session)
+        configure(allowed: false, generation: 2)
+        XCTAssertTrue(layer.session === session, "A warm transition must retain its existing native binding")
+        var outgoing: CameraNativePreviewLayerReference?
+        view.onDisconnect = { outgoing = $0 }
+        view.disconnect()
+        XCTAssertTrue(outgoing?.layer === layer)
+        XCTAssertTrue(layer.session === session, "Dismantling must defer session teardown to its owner actor")
+        layer.session = nil // Empty fixture session cleanup; no camera graph is running.
+    }
+
+    func testCRAUTO1002CreatorAlwaysSavesOtherModesKeepPreference() {
+        for mode in CameraMode.allCases {
+            XCTAssertEqual(RecordingPhotoLibraryPolicy.shouldSave(mode: mode, saveToPhotos: false),
+                           mode == .creator, mode.rawValue)
+            XCTAssertTrue(RecordingPhotoLibraryPolicy.shouldSave(mode: mode, saveToPhotos: true), mode.rawValue)
+        }
+    }
+
     func testCRASH1001AResetReplacesEverySessionOutput() async {
         let service = CameraCaptureService()
         let before = await service.sessionOutputIdentityReadback()
@@ -2294,7 +2413,8 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         XCTAssertGreaterThan(walking, cycling)
         XCTAssertGreaterThan(cycling, driving)
-        XCTAssertEqual(RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: nil), 16.2)
+        // FINREV1003: HUDSPD1003's stationary baseline replaces the retired zoom default.
+        XCTAssertEqual(RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: nil), 18.6)
     }
 
     func testMultiCamProcessingModeRoundTripsAndKeepsExplicitSelection() throws {
@@ -3524,15 +3644,18 @@ final class CameraFeatureModelsTests: XCTestCase {
     func testMultiCamPreviewMaskRoundTripsAndOlderConfigurationStillDecodes() throws {
         var configuration = MultiCamPreviewConfiguration.backMain
         configuration.pipMask = .circle
+        configuration.pipReferenceCanvasAspectRatio = 375.0 / 812.0
         let decoded = try JSONDecoder().decode(
             MultiCamPreviewConfiguration.self,
             from: JSONEncoder().encode(configuration)
         )
         XCTAssertEqual(decoded.pipMask, .circle)
+        XCTAssertEqual(decoded.pipReferenceCanvasAspectRatio, configuration.pipReferenceCanvasAspectRatio)
 
         let legacy = Data(#"{"mode":"pictureInPicture","mainPane":"back","pipRect":{"x":0.66,"y":0.04,"width":0.3,"height":0.24},"frontGridEnabled":true,"backGridEnabled":true,"pipCornerRadius":18,"paneSpacing":1}"#.utf8)
         let legacyDecoded = try JSONDecoder().decode(MultiCamPreviewConfiguration.self, from: legacy)
         XCTAssertNil(legacyDecoded.pipMask)
+        XCTAssertNil(legacyDecoded.pipReferenceCanvasAspectRatio)
     }
 
     func testMultiCamPreviewCirclePiPFrameStaysInsideSafeBoundsAfterPresentationScale() {
@@ -3545,7 +3668,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         ).resolvedPiP(
             in: bounds,
             mask: .circle,
-            presentationScale: 1.12
+            presentationScale: 1.12,
+            edgeInset: 12
         )
         let safeBounds = bounds.insetBy(dx: 12, dy: 12)
         let presentedFrame = CGRect(
@@ -3560,6 +3684,74 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(presentedFrame.minY, safeBounds.minY - 0.001)
         XCTAssertLessThanOrEqual(presentedFrame.maxX, safeBounds.maxX + 0.001)
         XCTAssertLessThanOrEqual(presentedFrame.maxY, safeBounds.maxY + 0.001)
+    }
+
+    func testPIPMAX1003PinchReachesFirstCanvasEdgeWithoutChangingAspect() throws {
+        for bounds in [CGRect(x: 20, y: 40, width: 390, height: 640),
+                       CGRect(x: 20, y: 40, width: 640, height: 390)] {
+            for mask in MultiCamPreviewMask.allCases {
+                for ratio in [CGFloat(9.0 / 16.0), 16.0 / 9.0, 4.0 / 3.0] {
+                    let start = MultiCamPreviewNormalizedRect.defaultPiP
+                    let resized = start.resizedPiP(in: bounds, scale: 100, mask: mask, outputAspectRatio: ratio)
+                    let frame = resized.resolvedPiP(in: bounds, mask: mask, outputAspectRatio: ratio)
+                    XCTAssertEqual(frame.width / frame.height, mask == .circle ? 1 : ratio, accuracy: 0.0001)
+                    XCTAssertTrue(abs(frame.width - bounds.width) < 0.001 || abs(frame.height - bounds.height) < 0.001)
+                    XCTAssertGreaterThanOrEqual(frame.minX, bounds.minX - 0.001)
+                    XCTAssertGreaterThanOrEqual(frame.minY, bounds.minY - 0.001)
+                    XCTAssertLessThanOrEqual(frame.maxX, bounds.maxX + 0.001)
+                    XCTAssertLessThanOrEqual(frame.maxY, bounds.maxY + 0.001)
+                    let restored = try JSONDecoder().decode(MultiCamPreviewNormalizedRect.self,
+                        from: JSONEncoder().encode(resized))
+                    XCTAssertEqual(restored.resolvedPiP(in: bounds, mask: mask, outputAspectRatio: ratio), frame)
+                    let small = resized.resizedPiP(in: bounds, scale: 0.5, mask: mask, outputAspectRatio: ratio)
+                        .resolvedPiP(in: bounds, mask: mask, outputAspectRatio: ratio)
+                    XCTAssertEqual(small.width, frame.width / 2, accuracy: 0.001)
+                    XCTAssertEqual(small.height, frame.height / 2, accuracy: 0.001)
+                }
+            }
+        }
+    }
+
+    func testPIPMAX1003CircleKeepsPhysicalSquareForDifferentNormalizedAxes() {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 800)
+        let resized = MultiCamPreviewNormalizedRect.defaultPiP.resizedPiP(in: bounds, scale: 100, mask: .circle)
+        XCTAssertEqual(resized.width, 1, accuracy: 0.0001)
+        XCTAssertEqual(resized.height, 390.0 / 800.0, accuracy: 0.0001)
+        let frame = resized.resolvedPiP(in: bounds, mask: .circle)
+        XCTAssertEqual(frame.width, 390, accuracy: 0.0001)
+        XCTAssertEqual(frame.height, 390, accuracy: 0.0001)
+        let tiny = resized.resizedPiP(in: bounds, scale: 0.001, mask: .circle)
+        let tinyFrame = tiny.resolvedPiP(in: bounds, mask: .circle)
+        XCTAssertEqual(tinyFrame.width, 390 * 0.16, accuracy: 0.001)
+        XCTAssertEqual(tinyFrame.width, tinyFrame.height, accuracy: 0.001)
+        XCTAssertEqual(tiny.resizedPiP(in: bounds, scale: 100, mask: .circle)
+            .resolvedPiP(in: bounds, mask: .circle).width, 390, accuracy: 0.001)
+    }
+
+    func testPIPMAX1003MaximumAndScaledSizeSurviveDifferentMovieCanvasAspect() {
+        for preview in [CGRect(x: 0, y: 0, width: 375, height: 812),
+                        CGRect(x: 0, y: 0, width: 812, height: 375)] {
+            let movie = preview.width < preview.height
+                ? CGRect(x: 0, y: 0, width: 2_160, height: 3_840)
+                : CGRect(x: 0, y: 0, width: 3_840, height: 2_160)
+            for mask in MultiCamPreviewMask.allCases {
+                for ratio in [CGFloat(9.0 / 16.0), 16.0 / 9.0, 4.0 / 3.0] {
+                    let maximum = MultiCamPreviewNormalizedRect.defaultPiP.resizedPiP(
+                        in: preview, scale: 100, mask: mask, outputAspectRatio: ratio)
+                    let saved = maximum.resolvedPiP(in: movie, mask: mask, outputAspectRatio: ratio,
+                        referenceCanvasAspectRatio: preview.width / preview.height)
+                    XCTAssertEqual(saved.width / saved.height, mask == .circle ? 1 : ratio, accuracy: 0.0001)
+                    XCTAssertTrue(abs(saved.width - movie.width) < 0.001 || abs(saved.height - movie.height) < 0.001)
+                    XCTAssertTrue(movie.insetBy(dx: -0.001, dy: -0.001).contains(saved))
+                    // 75% stays above the legacy minimum size even for a portrait pane on a wide canvas.
+                    let scaled = maximum.resizedPiP(in: preview, scale: 0.75, mask: mask, outputAspectRatio: ratio)
+                    let savedScaled = scaled.resolvedPiP(in: movie, mask: mask, outputAspectRatio: ratio,
+                        referenceCanvasAspectRatio: preview.width / preview.height)
+                    XCTAssertEqual(savedScaled.width, saved.width * 0.75, accuracy: 0.001)
+                    XCTAssertEqual(savedScaled.height, saved.height * 0.75, accuracy: 0.001)
+                }
+            }
+        }
     }
 
     func testCirclePiPNormalizationPersistsSquareRectAroundOriginalCenter() {

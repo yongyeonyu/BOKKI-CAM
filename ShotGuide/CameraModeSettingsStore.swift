@@ -50,6 +50,17 @@ final class CameraModeSettingsStore {
     private var lastWrittenData: Data?
     enum StoreError: Error { case unsupportedVersion }
 
+    private static let backgroundCompositionPreferenceKey = "camera.processing.backgroundCompositionEnabled"
+
+    static var backgroundCompositionEnabled: Bool {
+        get {
+            UserDefaults.standard.object(forKey: backgroundCompositionPreferenceKey) as? Bool ?? true
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: backgroundCompositionPreferenceKey)
+        }
+    }
+
     init(url: URL) {
         self.url = url
         guard FileManager.default.fileExists(atPath: url.path) else { return }

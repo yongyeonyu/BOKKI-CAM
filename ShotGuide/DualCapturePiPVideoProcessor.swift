@@ -1,7 +1,10 @@
 @preconcurrency import AVFoundation
+import CameraUI
+import CameraMediaProcessing
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
+import VideoToolbox
 
 actor DualCapturePiPVideoProcessor {
     private let usesSoftwareRenderer: Bool
@@ -15,18 +18,29 @@ actor DualCapturePiPVideoProcessor {
         configuration: MultiCamPreviewConfiguration,
         finalMixAudioURL: URL?,
         metadataSnapshot: CaptureMetadataSnapshot?,
-        correctedOffsetsFromCommonStart: [Double]? = nil
+        correctedOffsetsFromCommonStart: [Double]? = nil,
+        finalMixAudioOffsetFromCommonStart: Double? = nil,
+        hudContext: RideHUDVideoCompositingContext? = nil,
+        configurationTimeline: [PiPVideoLayoutSample] = [],
+        requestedBitRate: Int? = nil,
+        onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
-        let mainURL = configuration.mainPane == .front ? frontURL : backURL
-        let subURL = configuration.mainPane == .front ? backURL : frontURL
+        try Task.checkCancellation()
+        if let hudContext,
+           hudContext.style == .dashboard,
+           hudContext.layout.dashboardLayout != nil,
+           hudContext.mapSnapshots == nil {
+            throw CaptureError.captureFailed("HUD 지도 준비가 필요합니다. 앱을 열어 처리를 재개해 주세요.")
+        }
+        let startConfiguration = configurationTimeline.first?.configuration ?? configuration
+        let mainURL = startConfiguration.mainPane == .front ? frontURL : backURL
+        let subURL = startConfiguration.mainPane == .front ? backURL : frontURL
         let mainAsset = AVURLAsset(url: mainURL)
         let subAsset = AVURLAsset(url: subURL)
         guard let mainSource = try await mainAsset.loadTracks(withMediaType: .video).first,
               let subSource = try await subAsset.loadTracks(withMediaType: .video).first else {
             throw CaptureError.captureFailed("PiP 원본 영상 트랙을 찾을 수 없습니다.")
         }
-        let mainAssetDuration = try await mainAsset.load(.duration)
-        let subAssetDuration = try await subAsset.load(.duration)
         let audioAsset = finalMixAudioURL.map(AVURLAsset.init(url:)) ?? mainAsset
         let audioSource = try await audioAsset.loadTracks(withMediaType: .audio).first
         let mainTimeRange: CMTimeRange
@@ -57,6 +71,9 @@ actor DualCapturePiPVideoProcessor {
         let mainSourceRange: CMTimeRange
         let subSourceRange: CMTimeRange
         let audioSourceRange: CMTimeRange?
+        var audioDestinationStart = CMTime.zero
+        var compositionTimelineOriginSeconds = 0.0
+        var resolvedHUDContext = hudContext
         if let correctedOffsetsFromCommonStart {
             guard correctedOffsetsFromCommonStart.count == 2,
                   correctedOffsetsFromCommonStart.allSatisfy(\.isFinite) else {
@@ -65,10 +82,10 @@ actor DualCapturePiPVideoProcessor {
             // DeferredCaptureJob's stable order is [back, front].
             let backOffset = correctedOffsetsFromCommonStart[0]
             let frontOffset = correctedOffsetsFromCommonStart[1]
-            let mainOffset = configuration.mainPane == .front ? frontOffset : backOffset
-            let backTimeRange = configuration.mainPane == .front ? subTimeRange : mainTimeRange
-            let frontTimeRange = configuration.mainPane == .front ? mainTimeRange : subTimeRange
-            let audioOffset = finalMixAudioURL == nil ? mainOffset : 0
+            let mainOffset = startConfiguration.mainPane == .front ? frontOffset : backOffset
+            let backTimeRange = startConfiguration.mainPane == .front ? subTimeRange : mainTimeRange
+            let frontTimeRange = startConfiguration.mainPane == .front ? mainTimeRange : subTimeRange
+            let audioOffset = finalMixAudioURL == nil ? mainOffset : (finalMixAudioOffsetFromCommonStart ?? 0)
             let window = Self.alignedTimelineWindow(
                 backOffset: backOffset,
                 backTrackStart: backTimeRange.start.seconds,
@@ -83,11 +100,13 @@ actor DualCapturePiPVideoProcessor {
             guard let window else {
                 throw CaptureError.captureFailed("Corrected PiP videos and audio have no common timeline; preserving the inputs.")
             }
+            compositionTimelineOriginSeconds = window.commonStartSeconds
+            resolvedHUDContext = hudContext?.rebased(by: window.commonStartSeconds)
             let timescale: CMTimeScale = 60_000
             duration = CMTime(seconds: window.durationSeconds, preferredTimescale: timescale)
-            let mainSourceStart = configuration.mainPane == .front
+            let mainSourceStart = startConfiguration.mainPane == .front
                 ? window.frontSourceStartSeconds : window.backSourceStartSeconds
-            let subSourceStart = configuration.mainPane == .front
+            let subSourceStart = startConfiguration.mainPane == .front
                 ? window.backSourceStartSeconds : window.frontSourceStartSeconds
             mainSourceRange = CMTimeRange(
                 start: CMTime(seconds: mainSourceStart, preferredTimescale: timescale),
@@ -112,13 +131,26 @@ actor DualCapturePiPVideoProcessor {
             }
         } else {
             // The raw-capture path keeps its original zero-start policy.
-            duration = CMTimeMinimum(mainAssetDuration, subAssetDuration)
+            // Audio can extend beyond the final video frame in a raw movie.
+            // Keep the real video window instead of asking for absent frames.
+            duration = CMTimeMinimum(mainTimeRange.end, subTimeRange.end)
             guard duration.isNumeric, duration > .zero else {
                 throw CaptureError.captureFailed("PiP 원본 영상 길이가 유효하지 않습니다.")
             }
             mainSourceRange = CMTimeRange(start: .zero, duration: duration)
             subSourceRange = CMTimeRange(start: .zero, duration: duration)
-            if let audioSource {
+            if audioSource != nil, let mixOffset = finalMixAudioOffsetFromCommonStart, finalMixAudioURL != nil,
+               let audioTimeRange {
+                guard mixOffset.isFinite else { throw CaptureError.captureFailed("Invalid final microphone mix origin") }
+                let sourceStart = max(audioTimeRange.start.seconds, max(0, -mixOffset))
+                let destinationStart = max(0, sourceStart + mixOffset)
+                let available = min(duration.seconds - destinationStart, audioTimeRange.end.seconds - sourceStart)
+                if available > 0 {
+                    audioSourceRange = CMTimeRange(start: CMTime(seconds: sourceStart, preferredTimescale: 60_000),
+                        duration: CMTime(seconds: available, preferredTimescale: 60_000))
+                    audioDestinationStart = CMTime(seconds: destinationStart, preferredTimescale: 60_000)
+                } else { throw CaptureError.captureFailed("Final microphone mix does not overlap PiP video; originals retained") }
+            } else if let audioSource {
                 let audioAssetDuration = try await audioAsset.load(.duration)
                 let audioDuration = CMTimeMinimum(duration, audioAssetDuration)
                 audioSourceRange = CMTimeRange(start: .zero, duration: audioDuration)
@@ -143,7 +175,7 @@ actor DualCapturePiPVideoProcessor {
                withMediaType: .audio,
                preferredTrackID: kCMPersistentTrackID_Invalid
            ) {
-            try audioTrack.insertTimeRange(audioSourceRange, of: audioSource, at: .zero)
+            try audioTrack.insertTimeRange(audioSourceRange, of: audioSource, at: audioDestinationStart)
         }
 
         let mainSize = try await mainSource.load(.naturalSize)
@@ -151,14 +183,26 @@ actor DualCapturePiPVideoProcessor {
         let subSize = try await subSource.load(.naturalSize)
         let subTransform = try await subSource.load(.preferredTransform)
         let displayRect = CGRect(origin: .zero, size: mainSize).applying(mainTransform).standardized
-        let subDisplayRect = CGRect(origin: .zero, size: subSize).applying(subTransform).standardized
-        guard let renderSize = Self.boundedRenderSize(
-            main: displayRect.size,
-            sub: subDisplayRect.size,
-            pipRect: configuration.pipRect
-        ) else {
+        // PIPBG1003A: Keep the selected main source's display raster. The
+        // previous bounded canvas reduced high-resolution main recordings to
+        // fit the smaller inset, which made the composed export lower quality.
+        guard displayRect.width.isFinite, displayRect.height.isFinite,
+              displayRect.width >= 2, displayRect.height >= 2 else {
             throw CaptureError.captureFailed("PiP source dimensions are invalid; preserving the captured inputs.")
         }
+        let renderSize = CGSize(
+            width: max(2, floor(abs(displayRect.width) / 2) * 2),
+            height: max(2, floor(abs(displayRect.height) / 2) * 2)
+        )
+        let mainFormatDescriptions = try await mainSource.load(.formatDescriptions)
+        guard let mainFormatDescription = mainFormatDescriptions.first else {
+            throw CaptureError.captureFailed("선택된 메인 카메라의 출력 형식을 읽을 수 없습니다.")
+        }
+        let mainFormatExtensions = CMFormatDescriptionGetExtensions(mainFormatDescription) as NSDictionary? ?? [:]
+        let mainTransferFunction = mainFormatExtensions[
+            kCMFormatDescriptionExtension_TransferFunction
+        ] as? String
+        let sourceEstimatedBitRate = try await mainSource.load(.estimatedDataRate)
         let instruction = DualCapturePiPInstruction(
             timeRange: CMTimeRange(start: .zero, duration: duration),
             mainTrackID: mainTrack.trackID,
@@ -167,31 +211,88 @@ actor DualCapturePiPVideoProcessor {
             subTransform: subTransform,
             mainNaturalSize: mainSize,
             subNaturalSize: subSize,
-            configuration: configuration,
+            configuration: startConfiguration,
             renderSize: renderSize,
-            usesSoftwareRenderer: usesSoftwareRenderer
+            usesSoftwareRenderer: usesSoftwareRenderer,
+            hudContext: resolvedHUDContext,
+            configurationTimeline: configurationTimeline,
+            timelineOriginSeconds: compositionTimelineOriginSeconds,
+            mainTransferFunction: mainTransferFunction
         )
+        let isHDRSource = CompositedVideoWriter.isHDR(mainFormatDescription)
         let videoComposition = AVMutableVideoComposition()
-        videoComposition.customVideoCompositorClass = DualCapturePiPCompositor.self
+        videoComposition.customVideoCompositorClass = isHDRSource
+            ? DualCapturePiPHDRCompositor.self
+            : DualCapturePiPCompositor.self
         videoComposition.instructions = [instruction]
         videoComposition.renderSize = renderSize
+        videoComposition.colorPrimaries = mainFormatExtensions[
+            kCMFormatDescriptionExtension_ColorPrimaries
+        ] as? String
+        videoComposition.colorTransferFunction = mainTransferFunction
+        videoComposition.colorYCbCrMatrix = mainFormatExtensions[
+            kCMFormatDescriptionExtension_YCbCrMatrix
+        ] as? String
+        videoComposition.perFrameHDRDisplayMetadataPolicy = isHDRSource ? .generate : .propagate
         let nominalRate = try await mainSource.load(.nominalFrameRate)
-        videoComposition.frameDuration = CMTime(value: 1, timescale: max(1, CMTimeScale(nominalRate.rounded())))
+        videoComposition.frameDuration = nominalRate.isFinite && nominalRate > 0
+            ? CMTime(seconds: 1 / Double(nominalRate), preferredTimescale: 60_000)
+            : CMTime(value: 1, timescale: 30)
 
         let directory = frontURL.deletingLastPathComponent()
         let outputURL = directory.appendingPathComponent("pip.mov")
         try? FileManager.default.removeItem(at: outputURL)
-        guard let exporter = AVAssetExportSession(
-            asset: composition,
-            presetName: AVAssetExportPresetHEVCHighestQuality
-        ) else { throw CaptureError.captureFailed("PiP 영상 인코더를 만들 수 없습니다.") }
-        exporter.videoComposition = videoComposition
-        exporter.metadata = metadataSnapshot?.addingMediaFields([
+        var metadataFields = [
             "outputRole": "pip",
-            "pipMainRole": configuration.mainPane.rawValue,
-            "pipMask": (configuration.pipMask ?? .roundedRectangle).rawValue
-        ]).quickTimeMetadataItems ?? []
-        try await exporter.export(to: outputURL, as: .mov)
+            "pipMainRole": startConfiguration.mainPane.rawValue,
+            "pipMask": (startConfiguration.pipMask ?? .roundedRectangle).rawValue
+        ]
+        if let hudContext = resolvedHUDContext {
+            metadataFields["rideHUDStyle"] = hudContext.style.rawValue
+            metadataFields["rideHUDTelemetrySampleCount"] = String(hudContext.timeline.samples.count)
+            metadataFields["rideHUDCommonStartSeconds"] = String(hudContext.commonStartSeconds)
+            metadataFields["rideHUDUnits"] = hudContext.measurementSystem.rawValue
+            metadataFields["pipHUDComposited"] = "true"
+        }
+        metadataFields["pipSourceCodec"] = String(CMFormatDescriptionGetMediaSubType(mainFormatDescription))
+        if let sourceBits = mainFormatExtensions[kCMFormatDescriptionExtension_BitsPerComponent] as? NSNumber {
+            metadataFields["pipSourceBitsPerComponent"] = sourceBits.stringValue
+        }
+        let sourceEstimatedBitRateValue = sourceEstimatedBitRate.isFinite
+            ? max(0, Int(sourceEstimatedBitRate.rounded()))
+            : 0
+        metadataFields["pipSourceEstimatedBitRate"] = String(sourceEstimatedBitRateValue)
+        if let requestedBitRate, requestedBitRate > 0 {
+            metadataFields["pipRequestedBitRate"] = String(requestedBitRate)
+        }
+        let exportMetadata = metadataSnapshot?.addingMediaFields(metadataFields).quickTimeMetadataItems ?? []
+        do {
+            try await CompositedVideoWriter.export(
+                composition: composition,
+                videoComposition: videoComposition,
+                mainVideoTrack: mainSource,
+                duration: duration,
+                outputURL: outputURL,
+                metadata: exportMetadata,
+                requestedBitRate: requestedBitRate,
+                progress: onProgress
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: outputURL)
+            // FINREV1003: keep the app's capture-error contract at the package boundary.
+            if let exportError = error as? CompositedVideoWriter.ExportError {
+                throw CaptureError.captureFailed(exportError.message)
+            }
+            throw error
+        }
+        try Task.checkCancellation()
+        if resolvedHUDContext?.mapSnapshots?.hasReadbackFailure == true {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw CaptureError.captureFailed(
+                resolvedHUDContext?.mapSnapshots?.readbackFailure?.localizedDescription
+                    ?? "Ride HUD map cache readback failed"
+            )
+        }
         let outputAsset = AVURLAsset(url: outputURL)
         guard try await !outputAsset.loadTracks(withMediaType: .video).isEmpty else {
             throw CaptureError.captureFailed("PiP 결과 영상 검증에 실패했습니다.")
@@ -248,7 +349,8 @@ actor DualCapturePiPVideoProcessor {
         backURL: URL,
         finalMixAudioURL: URL?,
         configuration: MultiCamPreviewConfiguration,
-        offsetsFromCommonStart: [Double]
+        offsetsFromCommonStart: [Double],
+        finalMixAudioOffsetFromCommonStart: Double? = nil
     ) async throws -> DualCapturePiPAlignedTimelineWindow? {
         guard offsetsFromCommonStart.count == 2,
               offsetsFromCommonStart.allSatisfy(\.isFinite) else { return nil }
@@ -273,7 +375,7 @@ actor DualCapturePiPVideoProcessor {
         guard let audioRange = try await firstContinuousMediaRange(on: audioTrack) else { return nil }
         let audioOffset = finalMixAudioURL == nil
             ? (configuration.mainPane == .front ? offsetsFromCommonStart[1] : offsetsFromCommonStart[0])
-            : 0
+            : (finalMixAudioOffsetFromCommonStart ?? 0)
         return alignedTimelineWindow(
             backOffset: offsetsFromCommonStart[0],
             backTrackStart: backRange.start.seconds,
@@ -323,33 +425,19 @@ actor DualCapturePiPVideoProcessor {
         return CMTimeRange(start: first.start, duration: duration)
     }
 
-    /// Keeps the requested main-pane aspect and normalized PiP layout while
-    /// shrinking the shared canvas enough that neither source is enlarged.
+    /// PIPBG1003A: A large inset must not reduce the selected main raster.
     nonisolated static func boundedRenderSize(
         main: CGSize,
         sub: CGSize,
-        pipRect: MultiCamPreviewNormalizedRect
+        pipRect: MultiCamPreviewNormalizedRect,
+        mask: MultiCamPreviewMask = .roundedRectangle,
+        referenceCanvasAspectRatio: CGFloat? = nil
     ) -> CGSize? {
         guard main.width.isFinite, main.height.isFinite, sub.width.isFinite, sub.height.isFinite,
-              main.width >= 2, main.height >= 2, sub.width >= 2, sub.height >= 2 else {
-            return nil
-        }
-        let normalized = pipRect.clamped()
-        let pipWidth = min(max(normalized.width, 0), 1)
-        let pipHeight = min(max(normalized.height, 0), 1)
-        let scale = min(
-            1,
-            min(
-                sub.width / max(main.width * pipWidth, 1),
-                sub.height / max(main.height * pipHeight, 1)
-            )
-        )
-        let result = evenSize(CGSize(width: main.width * scale, height: main.height * scale))
-        guard result.width <= main.width, result.height <= main.height,
-              result.width * pipWidth <= sub.width,
-              result.height * pipHeight <= sub.height else { return nil }
-        return result
+              main.width >= 2, main.height >= 2, sub.width >= 2, sub.height >= 2 else { return nil }
+        return evenSize(main)
     }
+
 }
 
 struct DualCapturePiPAlignedTimelineWindow: Equatable, Sendable {
@@ -361,7 +449,7 @@ struct DualCapturePiPAlignedTimelineWindow: Equatable, Sendable {
     let audioSourceStartSeconds: Double?
 }
 
-private final class DualCapturePiPInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable {
+final class DualCapturePiPInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable {
     let timeRange: CMTimeRange
     let enablePostProcessing = true
     let containsTweening = false
@@ -376,6 +464,10 @@ private final class DualCapturePiPInstruction: NSObject, AVVideoCompositionInstr
     let configuration: MultiCamPreviewConfiguration
     let renderSize: CGSize
     let usesSoftwareRenderer: Bool
+    let hudContext: RideHUDVideoCompositingContext?
+    let configurationTimeline: [PiPVideoLayoutSample]
+    let timelineOriginSeconds: Double
+    let mainTransferFunction: String?
 
     init(
         timeRange: CMTimeRange,
@@ -387,7 +479,11 @@ private final class DualCapturePiPInstruction: NSObject, AVVideoCompositionInstr
         subNaturalSize: CGSize,
         configuration: MultiCamPreviewConfiguration,
         renderSize: CGSize,
-        usesSoftwareRenderer: Bool
+        usesSoftwareRenderer: Bool,
+        hudContext: RideHUDVideoCompositingContext?,
+        configurationTimeline: [PiPVideoLayoutSample],
+        timelineOriginSeconds: Double,
+        mainTransferFunction: String?
     ) {
         self.timeRange = timeRange
         self.mainTrackID = mainTrackID
@@ -399,17 +495,27 @@ private final class DualCapturePiPInstruction: NSObject, AVVideoCompositionInstr
         self.configuration = configuration
         self.renderSize = renderSize
         self.usesSoftwareRenderer = usesSoftwareRenderer
+        self.hudContext = hudContext
+        self.configurationTimeline = configurationTimeline
+        self.timelineOriginSeconds = timelineOriginSeconds
+        self.mainTransferFunction = mainTransferFunction
         self.requiredSourceTrackIDs = [NSNumber(value: mainTrackID), NSNumber(value: subTrackID)]
     }
 }
 
-private final class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+    class var outputPixelFormat: OSType { kCVPixelFormatType_32BGRA }
     let sourcePixelBufferAttributes: [String: any Sendable]? = [
-        kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
+        kCVPixelBufferPixelFormatTypeKey as String: [
+            NSNumber(value: kCVPixelFormatType_32BGRA),
+            NSNumber(value: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        ]
     ]
-    let requiredPixelBufferAttributesForRenderContext: [String: any Sendable] = [
-        kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
-    ]
+    var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
+        [kCVPixelBufferPixelFormatTypeKey as String: Int(type(of: self).outputPixelFormat)]
+    }
+    var supportsHDRSourceFrames: Bool { true }
+    var supportsWideColorSourceFrames: Bool { true }
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let softwareContext = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: true])
 
@@ -423,46 +529,87 @@ private final class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unc
             request.finish(with: CaptureError.captureFailed("PiP 프레임을 구성할 수 없습니다."))
             return
         }
-        let output = Self.compose(
-            main: CIImage(cvPixelBuffer: mainBuffer),
-            sub: CIImage(cvPixelBuffer: subBuffer),
-            instruction: instruction
+        let compositionSeconds = request.compositionTime.seconds
+        let commonTimelineSeconds = instruction.timelineOriginSeconds + compositionSeconds
+        let frameConfiguration = PiPVideoLayoutSample.configuration(
+            at: commonTimelineSeconds,
+            samples: instruction.configurationTimeline,
+            fallback: instruction.configuration
         )
+        let swapsMainAndInset = frameConfiguration.mainPane != instruction.configuration.mainPane
+        let mainImage = CIImage(cvPixelBuffer: swapsMainAndInset ? subBuffer : mainBuffer)
+        let subImage = CIImage(cvPixelBuffer: swapsMainAndInset ? mainBuffer : subBuffer)
+        let mainTransform = swapsMainAndInset ? instruction.subTransform : instruction.mainTransform
+        let subTransform = swapsMainAndInset ? instruction.mainTransform : instruction.subTransform
+        var output = Self.composeFrame(
+            main: mainImage,
+            sub: subImage,
+            canvasExtent: CGRect(origin: .zero, size: instruction.renderSize),
+            configuration: frameConfiguration,
+            mainTransform: mainTransform,
+            subTransform: subTransform
+        )
+        if let hudContext = instruction.hudContext,
+           let overlay = hudContext.overlay(
+               atMediaSeconds: compositionSeconds,
+               sourceExtent: output.extent
+           ) {
+            output = overlay.composited(over: output).cropped(to: output.extent)
+        }
+        let outputColorSpace: CGColorSpace?
+        if instruction.mainTransferFunction == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) {
+            outputColorSpace = CGColorSpace(name: CGColorSpace.itur_2100_HLG)
+        } else if instruction.mainTransferFunction == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) {
+            outputColorSpace = CGColorSpace(name: CGColorSpace.itur_2100_PQ)
+        } else {
+            outputColorSpace = CGColorSpaceCreateDeviceRGB()
+        }
         (instruction.usesSoftwareRenderer ? softwareContext : context).render(
             output,
             to: destination,
             bounds: CGRect(origin: .zero, size: instruction.renderSize),
-            colorSpace: CGColorSpaceCreateDeviceRGB()
+            colorSpace: outputColorSpace
         )
         request.finish(withComposedVideoFrame: destination)
     }
 
-    private static func compose(
+    static func composeFrame(
         main: CIImage,
         sub: CIImage,
-        instruction: DualCapturePiPInstruction
+        canvasExtent: CGRect,
+        configuration: MultiCamPreviewConfiguration,
+        mainTransform: CGAffineTransform = .identity,
+        subTransform: CGAffineTransform = .identity
     ) -> CIImage {
-        let canvas = CGRect(origin: .zero, size: instruction.renderSize)
+        let canvas = canvasExtent
         let mainImage = aspectFill(
-            oriented(main, transform: instruction.mainTransform),
+            oriented(main, transform: mainTransform),
             into: canvas
         )
-        let normalized = instruction.configuration.pipRect.clamped()
+        let maskKind = configuration.pipMask ?? .roundedRectangle
+        let orientedSub = oriented(sub, transform: subTransform)
+        let subAspectRatio = orientedSub.extent.width / max(orientedSub.extent.height, 1)
+        let normalized = configuration.pipRect.clamped(minimumSize: .zero)
+        let resolvedFrame = PiPLayoutGeometry.resolvedFrame(
+            normalizedRect: CGRect(x: normalized.x, y: normalized.y,
+                                   width: normalized.width, height: normalized.height),
+            in: canvas,
+            isCircle: maskKind == .circle,
+            outputAspectRatio: subAspectRatio,
+            referenceCanvasAspectRatio: configuration.pipReferenceCanvasAspectRatio
+        )
+        // PiPLayoutGeometry follows UIKit's top-left origin; Core Image uses bottom-left.
         let pipRect = CGRect(
-            x: normalized.x * canvas.width,
-            y: (1 - normalized.y - normalized.height) * canvas.height,
-            width: normalized.width * canvas.width,
-            height: normalized.height * canvas.height
+            x: resolvedFrame.minX,
+            y: canvas.maxY - resolvedFrame.maxY,
+            width: resolvedFrame.width,
+            height: resolvedFrame.height
         ).intersection(canvas)
         guard pipRect.width > 1, pipRect.height > 1 else { return mainImage }
-        let subImage = aspectFill(
-            oriented(sub, transform: instruction.subTransform),
-            into: pipRect
-        )
-        let maskKind = instruction.configuration.pipMask ?? .roundedRectangle
+        let subImage = aspectFill(orientedSub, into: pipRect)
         let radius = maskKind == .circle
             ? min(pipRect.width, pipRect.height) / 2
-            : min(CGFloat(instruction.configuration.pipCornerRadius), min(pipRect.width, pipRect.height) / 2)
+            : min(CGFloat(configuration.pipCornerRadius), min(pipRect.width, pipRect.height) / 2)
         let mask = CIFilter.roundedRectangleGenerator()
         mask.extent = pipRect
         mask.radius = Float(radius)
@@ -503,4 +650,8 @@ private final class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unc
         )
         return scaled.transformed(by: translation).cropped(to: target)
     }
+}
+
+final class DualCapturePiPHDRCompositor: DualCapturePiPCompositor {
+    override class var outputPixelFormat: OSType { kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange }
 }

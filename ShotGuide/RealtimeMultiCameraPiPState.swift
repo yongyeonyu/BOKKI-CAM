@@ -1,0 +1,131 @@
+@preconcurrency import CoreImage
+import CoreMedia
+import Foundation
+
+/// PIPBG1003A: The capture callbacks read one immutable snapshot and never
+/// touch SwiftUI state. Updates are timestamped on the host clock so a frame
+/// never picks a layout or HUD value which arrived after its presentation time.
+final class RealtimeMultiCameraPiPState: @unchecked Sendable {
+    struct Snapshot: @unchecked Sendable {
+        let hostTimeSeconds: Double
+        let configuration: MultiCamPreviewConfiguration
+        let hudStyle: RideHUDStyle?
+        let measurementSystem: RideMeasurementSystem
+        let hudLayout: RideHUDVideoLayout
+        let hudState: RideTelemetryState?
+        let mapImage: CGImage?
+    }
+
+    private let lock = NSLock()
+    private let mapContext = CIContext(options: [.cacheIntermediates: false])
+    private var snapshots: [Snapshot]
+    private let maximumSnapshots = 240
+
+    init(
+        configuration: MultiCamPreviewConfiguration,
+        hudStyle: RideHUDStyle?,
+        measurementSystem: RideMeasurementSystem,
+        hudLayout: RideHUDVideoLayout
+    ) {
+        snapshots = [Snapshot(
+            hostTimeSeconds: Self.hostTimeSeconds(),
+            configuration: configuration,
+            hudStyle: hudStyle,
+            measurementSystem: measurementSystem,
+            hudLayout: hudLayout,
+            hudState: nil,
+            mapImage: nil
+        )]
+    }
+
+    func update(configuration: MultiCamPreviewConfiguration) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let current = snapshots.last else { return }
+        append(Snapshot(
+            hostTimeSeconds: Self.hostTimeSeconds(),
+            configuration: configuration,
+            hudStyle: current.hudStyle,
+            measurementSystem: current.measurementSystem,
+            hudLayout: current.hudLayout,
+            hudState: current.hudState,
+            mapImage: current.mapImage
+        ))
+    }
+
+    func update(hudState: RideTelemetryState?, mapImage: CIImage? = nil) {
+        let mapCGImage: CGImage?
+        if let mapImage, !mapImage.extent.isNull, !mapImage.extent.isInfinite,
+           mapImage.extent.width > 0, mapImage.extent.height > 0 {
+            mapCGImage = self.mapContext.createCGImage(mapImage, from: mapImage.extent)
+        } else {
+            mapCGImage = nil
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let current = snapshots.last else { return }
+        append(Snapshot(
+            hostTimeSeconds: Self.hostTimeSeconds(),
+            configuration: current.configuration,
+            hudStyle: current.hudStyle,
+            measurementSystem: current.measurementSystem,
+            hudLayout: current.hudLayout,
+            hudState: hudState,
+            mapImage: mapCGImage
+        ))
+    }
+
+    func snapshot(atHostTimeSeconds hostTimeSeconds: Double) -> Snapshot? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !snapshots.isEmpty else { return nil }
+
+        // The list is normally small and append-only. Binary search keeps the
+        // per-frame lookup bounded even during long recordings.
+        var lower = 0
+        var upper = snapshots.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if snapshots[middle].hostTimeSeconds <= hostTimeSeconds {
+                lower = middle + 1
+            } else {
+                upper = middle
+            }
+        }
+        return snapshots[max(0, lower - 1)]
+    }
+
+    private func append(_ snapshot: Snapshot) {
+        if let last = snapshots.last, snapshot.hostTimeSeconds < last.hostTimeSeconds {
+            let index = snapshots.partitioningIndex { $0.hostTimeSeconds > snapshot.hostTimeSeconds }
+            snapshots.insert(snapshot, at: index)
+        } else if snapshots.last?.hostTimeSeconds == snapshot.hostTimeSeconds {
+            snapshots[snapshots.count - 1] = snapshot
+        } else {
+            snapshots.append(snapshot)
+        }
+        if snapshots.count > maximumSnapshots {
+            snapshots.removeFirst(snapshots.count - maximumSnapshots)
+        }
+    }
+
+    private static func hostTimeSeconds() -> Double {
+        CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+    }
+}
+
+private extension Array where Element == RealtimeMultiCameraPiPState.Snapshot {
+    func partitioningIndex(where predicate: (Element) -> Bool) -> Int {
+        var lower = 0
+        var upper = count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if predicate(self[middle]) {
+                upper = middle
+            } else {
+                lower = middle + 1
+            }
+        }
+        return lower
+    }
+}

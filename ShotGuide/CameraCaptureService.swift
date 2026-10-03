@@ -97,6 +97,12 @@ enum PendingPhotoLibraryMediaStore {
 /// Serializes camera-session mutations and capture requests behind an actor.
 /// Guide layers are not part of this service and are never written into media.
 actor CameraCaptureService {
+    // MODLAY1003: never synchronously tear down a native preview on the main
+    // thread while this actor is starting, stopping, or reconfiguring its session.
+    func detachPreviewLayer(_ reference: CameraNativePreviewLayerReference) {
+        reference.layer.session = nil
+    }
+
     private struct CameraVideoFormatInventory {
         let nativeFormats: [AVCaptureDevice.Format]
         let formatFacts: [CameraDeviceVideoFormatFacts]
@@ -1664,7 +1670,8 @@ actor CameraCaptureService {
     func capturePhoto(
         settings: ShotGuideCaptureSettings? = nil,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
-        horizonRollRadians: Double? = nil
+        horizonRollRadians: Double? = nil,
+        defersPortraitEffects: Bool = false
     ) async throws -> CaptureResult {
         pendingHorizonPhotoRoll = horizonRollRadians
         let previousSettings = currentSettings
@@ -1724,7 +1731,7 @@ actor CameraCaptureService {
         let result: CaptureResult
         do {
             result = embedPhotoMetadata(
-                in: try await performPhotoCapture(requested),
+                in: try await performPhotoCapture(requested, defersPortraitEffects: defersPortraitEffects),
                 snapshot: metadataSnapshot,
                 codec: requested.photoCodec
             )
@@ -1934,7 +1941,8 @@ actor CameraCaptureService {
     private func performPhotoCapture(
         _ settings: ShotGuideCaptureSettings,
         prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality,
-        allowsFocusStack: Bool = true
+        allowsFocusStack: Bool = true,
+        defersPortraitEffects: Bool = false
     ) async throws -> CaptureResult {
         guard session.isRunning else { throw CaptureError.notConfigured }
         let focusPlan = makeFocusStackPlan(settings: settings)
@@ -1957,14 +1965,14 @@ actor CameraCaptureService {
                }
            ) {
             let stacked = try await performFocusStackCapture(settings, plan: focusPlan)
-            return finalizedPhotoResult(stacked, settings: settings)
+            return finalizedPhotoResult(stacked, settings: settings, defersPortraitEffects: defersPortraitEffects)
         }
         let native = try await performNativePhotoCapture(
             settings,
             prioritization: prioritization,
             focusStackPlan: focusPlan
         )
-        return finalizedPhotoResult(native, settings: settings)
+        return finalizedPhotoResult(native, settings: settings, defersPortraitEffects: defersPortraitEffects)
     }
 
     private func performNativePhotoCapture(
@@ -2017,12 +2025,14 @@ actor CameraCaptureService {
 
     private func finalizedPhotoResult(
         _ result: CaptureResult,
-        settings: ShotGuideCaptureSettings
+        settings: ShotGuideCaptureSettings,
+        defersPortraitEffects: Bool = false
     ) -> CaptureResult {
         var transformed = horizonLevelledPhotoResult(result, settings: settings)
         transformed = transformedPhotoResult(transformed, settings: settings)
-        transformed = portraitProcessedResult(transformed, settings: settings)
-        transformed = portraitLightingProcessedResult(transformed, settings: settings)
+        if !defersPortraitEffects {
+            transformed = portraitLightingProcessedResult(transformed, settings: settings)
+        }
         if settings.photoCodec == .raw,
            let data = transformed.data,
            let profile = CameraDNGMetadataReader.profile(
@@ -2052,19 +2062,29 @@ actor CameraCaptureService {
         settings: ShotGuideCaptureSettings
     ) -> CaptureResult {
         guard settings.mode == .portrait,
+              result.pairedVideoURL == nil,
+              result.metadata["resourceType"] != "photoProxy",
               let payload = result.photoPayload else {
             return result
         }
         let sourceData = result.data ?? payload.imageData
-        let rendered = PortraitLightingRenderer.render(
+        let auxiliaryGeometryMatches = result.metadata["shotguideHorizonLevelledDegrees"] == nil
+        let formats: Set<OSType> = [kCVPixelFormatType_DisparityFloat16, kCVPixelFormatType_DisparityFloat32]
+        let rendered = PortraitLightingRenderer.renderPortraitPhoto(
             imageData: sourceData,
+            apertureFNumber: settings.portraitEffects.effectiveApertureFNumber,
             effect: settings.portraitLightingEffect,
             intensity: Double(settings.portraitLightingIntensity),
-            depthData: payload.depthData,
-            portraitEffectsMatteData: payload.portraitEffectsMatte,
+            depthData: auxiliaryGeometryMatches ? payload.depthData : nil,
+            depthIsDisparity: result.metadata["depthDataPixelFormat"].flatMap(UInt32.init).map(formats.contains) ?? false,
+            portraitEffectsMatteData: auxiliaryGeometryMatches ? payload.portraitEffectsMatte : nil,
             codec: settings.photoCodec
         )
         var metadata = result.metadata
+        metadata["shotguideDepthBokehApplied"] = String(rendered.backgroundBlurApplied)
+        metadata["portraitBackgroundMaskSource"] = rendered.maskSource
+        metadata["portraitAperture"] = settings.portraitEffects.effectiveApertureFNumber.map { String(format: "f/%.1f", $0) } ?? "off"
+        metadata["nativeOriginalPreserved"] = "true"
         metadata["portraitLightingEffect"] = rendered.status.effect.rawValue
         metadata["portraitLightingIntensity"] = String(rendered.status.intensity)
         metadata["portraitLightingApplied"] = String(rendered.status.applied)
@@ -2074,7 +2094,7 @@ actor CameraCaptureService {
         metadata["portraitLightingStatus"] = rendered.status.readbackValue
         return CaptureResult(
             kind: result.kind,
-            data: rendered.status.applied ? rendered.data : sourceData,
+            data: rendered.data,
             fileURL: result.fileURL,
             pairedVideoURL: result.pairedVideoURL,
             mode: result.mode,
@@ -2329,38 +2349,6 @@ actor CameraCaptureService {
         } else if device.isFocusModeSupported(.autoFocus) {
             device.focusMode = .autoFocus
         }
-    }
-
-    private func portraitProcessedResult(
-        _ result: CaptureResult,
-        settings: ShotGuideCaptureSettings
-    ) -> CaptureResult {
-        guard settings.mode == .portrait,
-              settings.photoCodec != .raw,
-              result.metadata["resourceType"] != "photoProxy",
-              result.pairedVideoURL == nil,
-              let payload = result.photoPayload,
-              let depthData = payload.depthData,
-              let processed = DepthBokehRenderer().render(
-                  imageData: payload.imageData,
-                  depthData: depthData,
-                  portraitEffectsMatteData: payload.portraitEffectsMatte,
-                  radius: max(2, min(16, 22 / max(Double(settings.simulatedAperture), 1.2)))
-              ) else { return result }
-        var metadata = result.metadata
-        metadata["shotguideDepthBokehApplied"] = "true"
-        metadata["nativeOriginalPreserved"] = "true"
-        return CaptureResult(
-            kind: result.kind,
-            data: processed,
-            fileURL: result.fileURL,
-            pairedVideoURL: result.pairedVideoURL,
-            mode: result.mode,
-            capturedAt: result.capturedAt,
-            metadata: metadata,
-            photoPayload: payload,
-            savedToPhotos: result.savedToPhotos
-        )
     }
 
     private func transformedPhotoResult(
@@ -3986,6 +3974,7 @@ actor CameraCaptureService {
         currentSettings.whiteBalanceControlMode = settings.whiteBalanceControlMode
         currentSettings.whiteBalanceTemperature = settings.whiteBalanceTemperature
         currentSettings.whiteBalanceTint = settings.whiteBalanceTint
+        currentSettings.portraitEffects = settings.portraitEffects
         try configureDevice(device, for: currentSettings)
     }
 
@@ -5015,6 +5004,34 @@ actor CameraCaptureService {
         }
 
         if settings.mode != .cinematic {
+            // PORTRA1003: documented face-driven AF/AE, applied under the
+            // existing device lock before setting focus/exposure mode.
+            let portrait = settings.mode == .portrait
+            let facePriority = settings.portraitEffects.facePriorityEnabled
+            let previousFaceFocus = device.isFaceDrivenAutoFocusEnabled
+            let previousFaceExposure = device.isFaceDrivenAutoExposureEnabled
+            if device.isFocusModeSupported(.continuousAutoFocus) || device.isFocusModeSupported(.autoFocus) {
+                device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = !portrait
+                if portrait {
+                    device.isFaceDrivenAutoFocusEnabled = facePriority
+                        && settings.focusControlMode == .automatic && !settings.focusExposureLocked
+                }
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) || device.isExposureModeSupported(.autoExpose) {
+                device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = !portrait
+                if portrait {
+                    device.isFaceDrivenAutoExposureEnabled = facePriority
+                        && settings.exposureControlMode == .automatic && !settings.focusExposureLocked
+                }
+            }
+            if portrait || previousFaceFocus != device.isFaceDrivenAutoFocusEnabled
+                || previousFaceExposure != device.isFaceDrivenAutoExposureEnabled {
+                CameraDiagnostics.shared.record("portrait_face_priority_applied", fields: [
+                    "mode": settings.mode.rawValue, "requested": String(portrait && facePriority),
+                    "face_focus": String(device.isFaceDrivenAutoFocusEnabled),
+                    "face_exposure": String(device.isFaceDrivenAutoExposureEnabled)
+                ])
+            }
             // Horizon Lock keeps continuous autofocus (and smooth AF) engaged
             // regardless of the manual/locked focus setting. The frame is being
             // rotated and cropped every frame, and a locked or manual focus

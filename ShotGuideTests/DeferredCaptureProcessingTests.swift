@@ -1,3 +1,4 @@
+import DeviceHealthKit
 import CameraContracts
 import CameraMediaProcessing
 import Foundation
@@ -7,6 +8,92 @@ import UIKit
 @testable import ShotGuide
 
 final class DeferredCaptureProcessingTests: XCTestCase {
+    func testPIPBG1003ACompositionJournalKeepsLayoutQualityAndLegacyDefaults() throws {
+        let directory = URL(fileURLWithPath: "/captures/pip-bg")
+        var configuration = MultiCamPreviewConfiguration.backMain
+        let samples = [PiPVideoLayoutSample(mediaSeconds: 0, configuration: configuration)]
+        let job = DeferredCaptureJob(directory: directory, originalVideoURLs: [directory.appendingPathComponent("back.mov"), directory.appendingPathComponent("front.mov")],
+            backgroundCompositionEnabled: false, pipLayoutTimeline: samples,
+            realtimeCompositionURL: directory.appendingPathComponent("live.mov"), compositionVideoBitRate: 12_000_000,
+            realtimeCompositionHostStartSeconds: 100.25,
+            finalMixHostStartSeconds: 100.30,
+            pipConfiguration: configuration)
+        let encoded = try JSONEncoder().encode(job)
+        let restored = try JSONDecoder().decode(DeferredCaptureJob.self, from: encoded)
+        XCTAssertFalse(restored.backgroundCompositionEnabled)
+        XCTAssertEqual(restored.compositionVideoBitRate, 12_000_000)
+        XCTAssertEqual(restored.realtimeCompositionURL, job.realtimeCompositionURL)
+        XCTAssertEqual(restored.realtimeCompositionHostStartSeconds, 100.25)
+        XCTAssertEqual(restored.finalMixHostStartSeconds, 100.30)
+        XCTAssertEqual(restored.pipLayoutTimeline.count, 1)
+        configuration.pipMask = .circle
+        XCTAssertEqual(PiPVideoLayoutSample.configuration(at: 0, samples: restored.pipLayoutTimeline, fallback: configuration).pipMask, job.pipConfiguration?.pipMask)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        for key in ["backgroundCompositionEnabled", "pipLayoutTimeline", "realtimeCompositionURL", "compositionVideoBitRate", "realtimeCompositionHostStartSeconds", "finalMixHostStartSeconds"] { object.removeValue(forKey: key) }
+        let legacy = try JSONDecoder().decode(DeferredCaptureJob.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertTrue(legacy.backgroundCompositionEnabled)
+        XCTAssertTrue(legacy.pipLayoutTimeline.isEmpty)
+        XCTAssertNil(legacy.realtimeCompositionURL)
+        XCTAssertNil(legacy.compositionVideoBitRate)
+        XCTAssertNil(legacy.realtimeCompositionHostStartSeconds)
+        XCTAssertNil(legacy.finalMixHostStartSeconds)
+    }
+    func testRESOPT1002ResourcePlanUsesCoresMemoryAndCaptureState() {
+        let mib = UInt64(1_024 * 1_024)
+        func plan(_ snapshot: ResourceSnapshot, recording: Bool = false, foreground: Bool = true) -> MediaProcessingResourcePlan {
+            .resolve(snapshot: snapshot, inputCount: 2, estimatedMemoryPerExport: 256 * mib,
+                     isForeground: foreground, isRecording: recording, hasGPU: true)
+        }
+        let nominal = ResourceSnapshot(activeProcessorCount: 8, availableMemoryBytes: 2_048 * mib, hardwareEncoderCount: 2)
+        XCTAssertEqual(plan(nominal).maximumConcurrentVideoExports, 2)
+        XCTAssertTrue(plan(nominal).usesGPU)
+        XCTAssertEqual(plan(nominal, recording: true).maximumConcurrentVideoExports, 1)
+        XCTAssertFalse(plan(nominal, recording: true).usesGPU)
+        XCTAssertFalse(plan(nominal, foreground: false).usesGPU)
+        for snapshot in [
+            ResourceSnapshot(activeProcessorCount: 1, availableMemoryBytes: 2_048 * mib, hardwareEncoderCount: 2),
+            ResourceSnapshot(activeProcessorCount: 8, availableMemoryBytes: 512 * mib, hardwareEncoderCount: 2),
+            ResourceSnapshot(activeProcessorCount: 8, memoryPressure: .warning, availableMemoryBytes: 2_048 * mib, hardwareEncoderCount: 2),
+            ResourceSnapshot(activeProcessorCount: 8, lowPowerMode: true, availableMemoryBytes: 2_048 * mib, hardwareEncoderCount: 2),
+            ResourceSnapshot(activeProcessorCount: 8, thermalState: .fair, availableMemoryBytes: 2_048 * mib, hardwareEncoderCount: 2),
+            ResourceSnapshot(activeProcessorCount: 8, hardwareCost: 0.9, availableMemoryBytes: 2_048 * mib, hardwareEncoderCount: 2),
+            ResourceSnapshot(activeProcessorCount: 8, availableMemoryBytes: 0, hardwareEncoderCount: 2)
+        ] { XCTAssertEqual(plan(snapshot).maximumConcurrentVideoExports, 1) }
+        XCTAssertFalse(plan(ResourceSnapshot(thermalState: .serious, availableMemoryBytes: 2_048 * mib)).usesGPU)
+        XCTAssertTrue(plan(ResourceSnapshot(activeProcessorCount: 8, thermalState: .fair,
+                                           availableMemoryBytes: 2_048 * mib, hardwareEncoderCount: 2)).usesGPU)
+    }
+
+    func testRESOPT1002RecordingActivityTracksOwnersIndependently() {
+        let activity = CameraProcessingActivity()
+        let first = NSObject(), second = NSObject()
+        activity.setRecording(true, owner: ObjectIdentifier(first))
+        activity.setRecording(true, owner: ObjectIdentifier(second))
+        activity.setRecording(false, owner: ObjectIdentifier(first))
+        XCTAssertTrue(activity.isRecording)
+        activity.setRecording(false, owner: ObjectIdentifier(second))
+        XCTAssertFalse(activity.isRecording)
+    }
+
+    func testCRAUTO1002ForegroundIntentSurvivesJournalAndLegacyDefaultsToIdle() throws {
+        let directory = URL(fileURLWithPath: "/creator-take")
+        let job = DeferredCaptureJob(directory: directory,
+            originalVideoURLs: [directory.appendingPathComponent("back.mov"), directory.appendingPathComponent("front.mov")],
+            completesCompositionInForeground: true,
+            pipConfiguration: MultiCamPreviewConfiguration(mode: .pictureInPicture))
+        let encoded = try JSONEncoder().encode(job)
+        let restored = try JSONDecoder().decode(DeferredCaptureJob.self, from: encoded)
+        XCTAssertTrue(restored.completesCompositionInForeground)
+        XCTAssertEqual(restored.pipConfiguration?.mode, .pictureInPicture)
+        XCTAssertEqual(restored.originalVideoURLs, job.originalVideoURLs)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacy.removeValue(forKey: "completesCompositionInForeground")
+        let migrated = try JSONDecoder().decode(DeferredCaptureJob.self,
+            from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertFalse(migrated.completesCompositionInForeground)
+        XCTAssertEqual(migrated.pipConfiguration?.mode, .pictureInPicture)
+    }
+
     func testHKDEL1002ALegacyHUDJobDecodesWithoutReencodingHeartRate() throws {
         let original = URL(fileURLWithPath: "/preserved-take/original.mov")
         let state = RideTelemetryState(timestamp: Date(), latitude: 37, longitude: 127,

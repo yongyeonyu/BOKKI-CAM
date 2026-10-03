@@ -1368,7 +1368,8 @@ private final class DualAspectAudioSampleBufferDelegate: NSObject,
         case .frontCamera: "Vertical"
         case .backCamera: "Horizontal"
         case .aggregate: "Shared"
-        case .unused: "Unused"
+        // MICNAM1003: keep the routing role; present the extra input as auxiliary.
+        case .unused: "Aux"
         }
         isShared = route.role == .aggregate
             || (audioRoutingPlan.verticalRouteID == route.routeID

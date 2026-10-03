@@ -9,6 +9,64 @@ import Vision
 /// Keeps capture-codec and image-metadata work at the app boundary while the
 /// reusable CIImage renderer lives in CameraMediaProcessing.
 extension PortraitLightingRenderer {
+    // PORTRA1003: resolve one subject mask, then blur and light in one encode.
+    // The native payload remains untouched for the original-first save queue.
+    static func renderPortraitPhoto(
+        imageData: Data,
+        apertureFNumber: Double?,
+        effect: PortraitLightingEffect,
+        intensity: Double,
+        depthData: Data? = nil,
+        depthIsDisparity: Bool = false,
+        portraitEffectsMatteData: Data? = nil,
+        codec: CapturePhotoCodec
+    ) -> (data: Data, status: PortraitLightingStatus, backgroundBlurApplied: Bool, maskSource: String) {
+        let amount = intensity.isFinite ? min(max(intensity, 0), 1) : 0
+        guard codec != .raw else {
+            return (imageData, .unavailable(effect: effect, intensity: amount, reason: .unsupportedCodec), false, "unavailable")
+        }
+        guard let image = CIImage(data: imageData, options: [.applyOrientationProperty: true]) else {
+            return (imageData, .unavailable(effect: effect, intensity: amount, reason: .invalidSource), false, "unavailable")
+        }
+        guard apertureFNumber != nil || (effect != .natural && amount > 0) else {
+            return (imageData, PortraitLightingRenderer.render(image: image, effect: effect, intensity: amount).status, false, "off")
+        }
+        let mask: CIImage?
+        let source: PortraitLightingMaskSource
+        if let matte = portraitEffectsMatteData.flatMap({ CIImage(data: $0) }) {
+            mask = CameraMaskCompositor.normalizedMask(matte, to: image.extent)
+                .applyingFilter("CIColorInvert")
+            source = .portraitEffectsMatte
+        } else if let depth = depthData.flatMap({ CIImage(data: $0) }) {
+            mask = CameraMaskCompositor.depthBackgroundMask(
+                depth, threshold: 0.5, isDisparity: depthIsDisparity, to: image.extent
+            )
+            source = .depth
+        } else {
+            mask = try? CameraPersonMaskRenderer.backgroundMask(
+                for: image,
+                quality: CameraPersonMaskQualityPolicy.quality(for: .stillPhoto),
+                maximumDimension: 2048,
+                requiresPerson: true
+            )
+            source = .personSegmentation
+        }
+        guard let mask else {
+            return (imageData, .unavailable(effect: effect, intensity: amount, reason: .personMaskUnavailable), false, "unavailable")
+        }
+        let result = PortraitEffectsRenderer.render(
+            image: image, backgroundMask: mask, apertureFNumber: apertureFNumber,
+            lighting: effect, lightingIntensity: amount, maskSource: source
+        )
+        guard result.backgroundBlurApplied || result.lightingStatus.applied else {
+            return (imageData, result.lightingStatus, false, source.rawValue)
+        }
+        guard let encoded = encode(result.image, codec: codec, sourceData: imageData) else {
+            return (imageData, .unavailable(effect: effect, intensity: amount, reason: .renderFailed), false, source.rawValue)
+        }
+        return (encoded, result.lightingStatus, result.backgroundBlurApplied, source.rawValue)
+    }
+
     static func render(
         imageData: Data,
         effect: PortraitLightingEffect,

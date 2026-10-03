@@ -18,23 +18,8 @@ import VideoModes
 enum PhotoLevelBubbleProjection {
     static func offset(gravity: SIMD3<Double>, orientation: CameraPhysicalOrientation,
                        contentRotationDegrees: Double) -> CGPoint {
-        let projection = hypot(gravity.x, gravity.y)
-        let horizontal: Double
-        if projection < 0.25 { horizontal = 0 }
-        else {
-            switch orientation {
-            case .portrait: horizontal = gravity.x / projection
-            case .portraitUpsideDown: horizontal = -gravity.x / projection
-            case .landscapeLeft: horizontal = -gravity.y / projection
-            case .landscapeRight: horizontal = gravity.y / projection
-            }
-        }
-        let fullScale = sin(15.0 * .pi / 180)
-        let x = min(1, max(-1, horizontal / fullScale))
-        let y = min(1, max(-1, gravity.z / fullScale))
-        let angle = contentRotationDegrees * .pi / 180
-        return CGPoint(x: x * cos(angle) - y * sin(angle),
-                       y: x * sin(angle) + y * cos(angle))
+        BubbleLevelProjection.offset(bubbleX: 0, bubbleY: 0, gravity: gravity,
+            physicalOrientation: orientation, contentRotationDegrees: contentRotationDegrees)
     }
 }
 
@@ -1507,7 +1492,17 @@ struct RideTelemetryTimelineSample: Codable, Equatable, Sendable {
 
 struct RideTelemetryTimeline: Codable, Equatable, Sendable {
     private(set) var samples: [RideTelemetryTimelineSample] = []
+    // HUDSPD1003: optional for compatibility with existing capture journals.
+    private var locationAvailability: RideHUDMapCameraPolicy.LocationAvailability?
     static let maximumSampleCount = 21_600
+
+    init() {}
+
+    mutating func markLocationUnavailable(atHostSeconds seconds: Double) {
+        var availability = locationAvailability ?? .init()
+        availability.markUnavailable(at: seconds, latestFixHostTime: samples.last?.hostTimeSeconds)
+        locationAvailability = availability
+    }
 
     mutating func append(_ sample: RideTelemetryTimelineSample) {
         guard sample.hostTimeSeconds.isFinite else { return }
@@ -1526,6 +1521,12 @@ struct RideTelemetryTimeline: Codable, Equatable, Sendable {
         guard mediaSeconds.isFinite, commonStartSeconds.isFinite, !samples.isEmpty else { return nil }
         let target = commonStartSeconds + max(0, mediaSeconds)
         guard target >= samples[0].hostTimeSeconds - 2 else { return nil }
+        if let availability = locationAvailability {
+            let fixIndex = MediaTimelineSelection.latestIndex(sampleCount: samples.count, at: target,
+                timestamp: { samples[$0].hostTimeSeconds })
+            guard !availability.isUnavailable(at: target,
+                latestFixHostTime: fixIndex.map { samples[$0].hostTimeSeconds }) else { return nil }
+        }
         if target >= samples[samples.count - 1].hostTimeSeconds {
             let last = samples[samples.count - 1]
             return target - last.hostTimeSeconds <= 10 ? last.state : nil
@@ -1543,6 +1544,9 @@ struct RideTelemetryTimeline: Codable, Equatable, Sendable {
         }
         let lhs = samples[lower]
         let rhs = samples[upper]
+        if locationAvailability?.interruptsSegment(from: lhs.hostTimeSeconds, to: rhs.hostTimeSeconds) == true {
+            return lhs.state // Never interpolate future movement backwards across a GPS outage.
+        }
         let duration = rhs.hostTimeSeconds - lhs.hostTimeSeconds
         guard duration > 0 else { return lhs.state }
         if duration > 10 {
@@ -1757,6 +1761,7 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     /// the software blur is applied in non-Cinematic modes. Cinematic ignores it.
     var softwareApertureEnabled: Bool = false
     var portraitLightingEffect: PortraitLightingEffect = .natural
+    var portraitEffects: PortraitEffectsConfiguration = .init()
     var portraitLightingIntensity: Float = 1
     var cinematicFocusBehavior: CaptureCinematicFocusBehavior
     var exposureControlMode: CaptureExposureControlMode
@@ -1813,6 +1818,7 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var rideHUDEnabled: Bool
     var rideHUDStyle: RideHUDStyle
     var rideHUDDerivedOutput: RideHUDDerivedOutputPolicy
+    var backgroundCompositionEnabled: Bool = true
     var saveToPhotos: Bool
     var outputStoragePolicy: CaptureOutputStoragePolicy
     var savePerRouteWAV: Bool
@@ -1906,6 +1912,7 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
         rideHUDEnabled: false,
         rideHUDStyle: .dashboard,
         rideHUDDerivedOutput: .originalsOnly,
+        backgroundCompositionEnabled: true,
         saveToPhotos: true,
         outputStoragePolicy: .processedOnly,
         savePerRouteWAV: false
@@ -1989,7 +1996,8 @@ extension ShotGuideCaptureSettings {
             hdrEnabled: hdrEnabled,
             stabilizationEnabled: stabilization != .off,
             includeAudio: includeAudio,
-            saveToPhotos: saveToPhotos
+            saveToPhotos: saveToPhotos,
+            backgroundCompositionEnabled: backgroundCompositionEnabled
         )
     }
 
@@ -2014,6 +2022,7 @@ extension ShotGuideCaptureSettings {
         aspectRatio = CameraAspectRatio(rawValue: selection.aspectRatio.rawValue) ?? .fourByThree
         hdrEnabled = selection.hdrEnabled
         includeAudio = selection.includeAudio
+        backgroundCompositionEnabled = selection.backgroundCompositionEnabled
         enforcePortraitColorAdaptation()
         if selection.mode == .cinematic || selection.mode == .spatialVideo {
             stabilization = .cinematic

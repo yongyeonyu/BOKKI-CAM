@@ -537,8 +537,8 @@ struct MultiPhotoPreview: View {
             }
             .clipped()
             .overlay {
-                // FLTCRN1001: settings follow the image corner, including filmstrip
-                // letterboxing, instead of occupying the controls below the tile.
+                // MFLTBT1002: keep the media viewport accessible while sensor settings
+                // live beside the selection control below the preview.
                 GeometryReader { proxy in
                     let content = multiPhotoContentRect(
                         sourceAspectRatio: sourceAspectRatio,
@@ -552,12 +552,6 @@ struct MultiPhotoPreview: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityIdentifier("shotguide.multi-photo.viewport.\(role.rawValue)")
                         .accessibilityLabel("\(role.displayName) camera preview")
-                    if let sensorMenu = sensorMenus[role] {
-                        SensorPreviewFrameMenuOverlay(frame: content, menu: sensorMenu)
-                            .id("shotguide.multi-photo.sensor-menu.\(role.rawValue).\(layout.rawValue)")
-                            .allowsHitTesting(!customization.editing)
-                            .accessibilityHidden(customization.editing)
-                    }
                 }
             }
             }
@@ -567,6 +561,7 @@ struct MultiPhotoPreview: View {
                 selectionFill: selectionFill,
                 selectionStroke: selectionStroke,
                 resolutionLabel: savedPhotoResolutionTitle(for: role),
+                sensorMenu: sensorMenus[role],
                 compact: tileProxy.size.width < 164
             )
             .padding(.horizontal, 4)
@@ -697,9 +692,9 @@ struct MultiPhotoPreview: View {
         selectionFill: Color,
         selectionStroke: Color,
         resolutionLabel: String?,
+        sensorMenu: AnyView?,
         compact: Bool
     ) -> some View {
-        let controlsLayout = compact ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
         VStack(spacing: 2) {
             if let resolutionLabel {
                 Text(resolutionLabel)
@@ -711,47 +706,40 @@ struct MultiPhotoPreview: View {
                     .accessibilityIdentifier("shotguide.multi-photo.resolution.\(role.rawValue)")
             }
 
-            controlsLayout {
-                Button {
-                    repositioningRole = role
-                } label: {
-                    VStack(spacing: 0) {
-                        Text(zoomLabels[role] ?? "—")
-                            .font(.caption2.weight(.bold).monospacedDigit())
-                        Text(role.displayName)
-                            .font(.caption2.weight(.medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                    }
-                    .foregroundStyle(.white)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("shotguide.multi-photo.position.\(role.rawValue)")
-                .accessibilityLabel("Change \(zoomLabels[role] ?? "—") \(role.displayName) position")
-
-                Button {
-                    recordRoleInteraction("selection_toggle", role: role)
-                    onToggleSelection(role)
-                } label: {
-                    Image(systemName: isSelected ? "checkmark" : "circle")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(isSelected ? Color.black : Color.white)
-                        .frame(width: 36, height: 36)
-                        .background(selectionFill, in: Circle())
-                        .overlay {
-                            Circle()
-                                .stroke(selectionStroke, lineWidth: 1)
+            if compact {
+                VStack(spacing: 2) {
+                    positionControl(for: role)
+                    HStack(spacing: 2) {
+                        selectionControl(
+                            for: role,
+                            isSelected: isSelected,
+                            selectionFill: selectionFill,
+                            selectionStroke: selectionStroke
+                        )
+                        if let sensorMenu {
+                            sensorMenu
+                                .id("shotguide.multi-photo.sensor-menu.\(role.rawValue).\(layout.rawValue)")
+                                .allowsHitTesting(!customization.editing)
+                                .accessibilityHidden(customization.editing)
                         }
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("shotguide.multi-photo.selection.\(role.rawValue)")
-                .accessibilityLabel("Select \(role.displayName) for capture")
-                .accessibilityValue(isSelected ? "Selected" : "Not selected")
-
+            } else {
+                HStack(spacing: 2) {
+                    positionControl(for: role)
+                    selectionControl(
+                        for: role,
+                        isSelected: isSelected,
+                        selectionFill: selectionFill,
+                        selectionStroke: selectionStroke
+                    )
+                    if let sensorMenu {
+                        sensorMenu
+                            .id("shotguide.multi-photo.sensor-menu.\(role.rawValue).\(layout.rawValue)")
+                            .allowsHitTesting(!customization.editing)
+                            .accessibilityHidden(customization.editing)
+                    }
+                }
             }
         }
         .padding(.horizontal, 4)
@@ -759,6 +747,55 @@ struct MultiPhotoPreview: View {
         .background(.black.opacity(0.68), in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.multi-photo.controls.\(role.rawValue)")
+    }
+
+    private func positionControl(for role: MultiCameraRole) -> some View {
+        Button {
+            repositioningRole = role
+        } label: {
+            VStack(spacing: 0) {
+                Text(zoomLabels[role] ?? "—")
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                Text(role.displayName)
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(.white)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("shotguide.multi-photo.position.\(role.rawValue)")
+        .accessibilityLabel("Change \(zoomLabels[role] ?? "—") \(role.displayName) position")
+    }
+
+    private func selectionControl(
+        for role: MultiCameraRole,
+        isSelected: Bool,
+        selectionFill: Color,
+        selectionStroke: Color
+    ) -> some View {
+        Button {
+            recordRoleInteraction("selection_toggle", role: role)
+            onToggleSelection(role)
+        } label: {
+            Image(systemName: isSelected ? "checkmark" : "circle")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(isSelected ? Color.black : Color.white)
+                .frame(width: 36, height: 36)
+                .background(selectionFill, in: Circle())
+                .overlay {
+                    Circle()
+                        .stroke(selectionStroke, lineWidth: 1)
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("shotguide.multi-photo.selection.\(role.rawValue)")
+        .accessibilityLabel("Select \(role.displayName) for capture")
+        .accessibilityValue(isSelected ? "Selected" : "Not selected")
     }
 
     private func tileAccessibilityValue(

@@ -8,7 +8,8 @@ public enum CameraPersonMaskRenderer {
         for source: CIImage,
         quality: VNGeneratePersonSegmentationRequest.QualityLevel,
         usesCPUOnly: Bool = false,
-        maximumDimension: CGFloat = 0
+        maximumDimension: CGFloat = 0,
+        requiresPerson: Bool = false
     ) throws -> CIImage? {
         guard !source.extent.isEmpty else { return nil }
 
@@ -22,12 +23,35 @@ public enum CameraPersonMaskRenderer {
         )
         try handler.perform([request])
         guard let observation = request.results?.first else { return nil }
+        // PORTRA1003: Vision can return an empty person mask. Portrait must
+        // leave the scene sharp rather than treating the entire scene as background.
+        if requiresPerson, !containsPerson(observation.pixelBuffer) { return nil }
 
         let personMask = CIImage(cvPixelBuffer: observation.pixelBuffer)
         return CameraMaskCompositor.normalizedMask(personMask, to: source.extent)
             .applyingFilter("CIColorInvert")
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.5])
             .cropped(to: source.extent)
+    }
+
+    public static func containsPerson(_ mask: CVPixelBuffer) -> Bool {
+        guard CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8,
+              CVPixelBufferLockBaseAddress(mask, .readOnly) == kCVReturnSuccess else { return false }
+        defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(mask) else { return false }
+        let width = CVPixelBufferGetWidth(mask)
+        let height = CVPixelBufferGetHeight(mask)
+        let stride = CVPixelBufferGetBytesPerRow(mask)
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        var foreground = 0
+        var samples = 0
+        for y in Swift.stride(from: 0, to: height, by: max(1, height / 64)) {
+            for x in Swift.stride(from: 0, to: width, by: max(1, width / 64)) {
+                samples += 1
+                if bytes[y * stride + x] >= 128 { foreground += 1 }
+            }
+        }
+        return samples > 0 && foreground >= max(3, samples / 200)
     }
 
     public static func analysisImage(_ source: CIImage, maximumDimension: CGFloat) -> CIImage {

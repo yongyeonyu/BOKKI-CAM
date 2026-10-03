@@ -14,13 +14,13 @@ final class TeleprompterPerformanceTests: XCTestCase {
                 let start = ProcessInfo.processInfo.systemUptime
                 let document = TeleprompterDocument(script: script)
                 let first = TeleprompterReadingPlan(document: document, charactersPerLine: 12,
-                    visibleLines: 2, lineHeight: 36, pointsPerSecond: 38)
+                    visibleLines: 1, secondsPerCharacter: TeleprompterCadence.defaultSecondsPerCharacter)
                 let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
                 if iteration > 0 { initial.append(elapsed) }
                 XCTAssertFalse(first.passages.isEmpty)
                 let reflowStart = ProcessInfo.processInfo.systemUptime
                 let second = TeleprompterReadingPlan(document: document, charactersPerLine: 28,
-                    visibleLines: 1, lineHeight: 28, pointsPerSecond: 38)
+                    visibleLines: 1, secondsPerCharacter: TeleprompterCadence.defaultSecondsPerCharacter)
                 let reflowElapsed = (ProcessInfo.processInfo.systemUptime - reflowStart) * 1000
                 if iteration > 0 { reflow.append(reflowElapsed) }
                 count = second.passages.count
@@ -30,7 +30,7 @@ final class TeleprompterPerformanceTests: XCTestCase {
                 "initial_ms": initial, "reflow_ms": reflow, "passages": count,
                 "thermal_state": ProcessInfo.processInfo.thermalState.rawValue
             ], options: [.sortedKeys])
-            print("PRMBEN1002 " + String(decoding: data, as: UTF8.self))
+            print("PRMKAR1003 " + String(decoding: data, as: UTF8.self))
         }
     }
 }

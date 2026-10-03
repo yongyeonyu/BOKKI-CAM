@@ -8,7 +8,8 @@ public enum SingleCameraPreviewFrameDeliveryPolicy {
         lutRequiresFrames: Bool,
         qualityLabEnabled: Bool,
         analysisOverlaysEnabled: Bool,
-        portraitLightingEnabled: Bool
+        portraitLightingEnabled: Bool,
+        softwareApertureEnabled: Bool = false
     ) -> Bool {
         guard !mode.usesMultiCamSession, mode != .multiPhoto, mode != .pano else { return false }
 
@@ -23,6 +24,7 @@ public enum SingleCameraPreviewFrameDeliveryPolicy {
         return lutRequiresFrames
             || qualityLabEnabled
             || analysisOverlaysEnabled
+            || softwareApertureEnabled
             || (mode == .portrait && portraitLightingEnabled)
     }
 }

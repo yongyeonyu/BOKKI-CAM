@@ -1,25 +1,39 @@
 import CameraOverlayKit
 import SwiftUI
+import UIKit
 
-// PRMCEN1002: a centered reading surface; capture and script editing stay outside.
+// PRMKAR1003: keep the selected passage centered while its timed characters fill progressively.
 struct CreatorTeleprompterReader: View {
     let script: String
     let fontSize: Double
-    let speed: Double
+    let secondsPerCharacter: Double
     let textColor: Color
     let isRecording: Bool
+    let isPreparingRecording: Bool
     let onEdit: () -> Void
+
     @Environment(\.scenePhase) private var scenePhase
     @State private var plan: TeleprompterReadingPlan?
     @State private var playback = TeleprompterPlayback()
     @State private var schedulerMetrics = SchedulerMetrics()
     @State private var documentCache: DocumentCache?
     @State private var scheduleRevision = 0
+    @State private var planGeneration = 0
     @State private var intervalStarted: TimeInterval?
+    @State private var recordingStartPending = false
+    @State private var glyphWipes: [Int: GlyphWipe] = [:]
+
+    private let visibleLineCount = 5
+    private var readerActive: Bool { !isPreparingRecording || isRecording }
 
     private struct DocumentCache: Sendable {
         let script: String
         let document: TeleprompterDocument
+    }
+
+    private struct GlyphWipe: Sendable {
+        let prefixWidths: [CGFloat]
+        let renderedWidth: CGFloat
     }
 
     private struct ScheduleKey: Equatable {
@@ -28,142 +42,305 @@ struct CreatorTeleprompterReader: View {
         let active: Bool
     }
 
+    private struct PlanKey: Equatable {
+        let script: String
+        let columns: Int
+        let fontSize: Double
+        let secondsPerCharacter: Double
+    }
+
+    private struct WipeKey: Equatable {
+        let generation: Int
+        let index: Int
+        let fontSize: Double
+        let width: CGFloat
+    }
+
     @MainActor private final class SchedulerMetrics {
         let started = ProcessInfo.processInfo.systemUptime
         var wakeups = 0
     }
 
-    private struct PlanKey: Equatable {
-        let script: String
-        let columns: Int
-        let lines: Int
-        let fontSize: Double
-        let speed: Double
-    }
-
     var body: some View {
         GeometryReader { proxy in
-            let compact = proxy.size.width < 260
-            let footerHeight: CGFloat = compact ? 88 : 44
-            let readingHeight = max(20, proxy.size.height - 2 * footerHeight - 16)
-            // Keep the saved font preference, but fit large text into a short landscape strip.
-            let rowHeight = readingHeight / 5
+            let width = max(proxy.size.width, 1)
+            let height = max(proxy.size.height, 1)
+            let footerHeight: CGFloat = 52
+            let availableReadingHeight = max(CGFloat(visibleLineCount), height - footerHeight * 2)
+            let rowHeight = max(1, min(fontSize * 1.25, availableReadingHeight / CGFloat(visibleLineCount)))
+            let readingHeight = rowHeight * CGFloat(visibleLineCount)
             let readingFontSize = min(fontSize, max(8, rowHeight / 1.25))
-            let lines = 1
+            let readingWidth = max(1, width - 104)
             let key = PlanKey(script: script,
-                              columns: max(1, Int((proxy.size.width - 40) / max(readingFontSize, 1))),
-                              lines: lines, fontSize: readingFontSize, speed: speed)
+                              columns: max(1, Int(readingWidth / max(readingFontSize, 1))),
+                              fontSize: readingFontSize,
+                              secondsPerCharacter: secondsPerCharacter)
             let passages = plan?.passages ?? []
+
             ZStack {
                 RoundedRectangle(cornerRadius: 10)
                     .fill(.white.opacity(0.06))
-                    .frame(width: max(1, proxy.size.width - 16), height: rowHeight)
-                    .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                    .frame(width: readingWidth + 16, height: rowHeight)
+                    .position(x: width / 2, y: height / 2)
                     .allowsHitTesting(false)
+
                 if passages.indices.contains(playback.index) {
-                    VStack(spacing: 0) {
-                        ForEach(-2...2, id: \.self) { offset in
-                            let index = playback.index + offset
-                            if passages.indices.contains(index) {
-                                Text(passages[index].text)
-                                    .font(.system(size: readingFontSize,
-                                                  weight: offset == 0 ? .semibold : .regular, design: .rounded))
-                                    .foregroundStyle(textColor.opacity(offset == 0 ? 1 : (abs(offset) == 1 ? 0.65 : 0.4)))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                                    .frame(width: max(1, proxy.size.width - 40), height: rowHeight)
-                                    .accessibilityIdentifier(offset == 0 ? "shotguide.creator.reader.current"
-                                        : "shotguide.creator.reader.line.\(offset)")
-                            } else {
-                                Color.clear.frame(height: rowHeight).accessibilityHidden(true)
+                    TimelineView(.periodic(from: .now, by: playback.isPlaying && scenePhase == .active && readerActive ? 0.05 : 3600)) { _ in
+                        let now = ProcessInfo.processInfo.systemUptime
+                        let elapsed = playback.isFinished ? passages[playback.index].duration
+                            : playback.elapsed + (playback.isPlaying && scenePhase == .active && readerActive
+                                ? max(0, now - (intervalStarted ?? now)) : 0)
+                        VStack(spacing: 0) {
+                            ForEach(-2...2, id: \.self) { offset in
+                                let index = playback.index + offset
+                                if passages.indices.contains(index) {
+                                    passageRow(passages[index], isCurrent: offset == 0,
+                                               font: readingFontSize, height: rowHeight,
+                                               elapsed: offset == 0 ? elapsed : 0,
+                                               width: readingWidth, wipe: glyphWipes[index])
+                                        .accessibilityIdentifier(offset == 0 ? "shotguide.creator.reader.current"
+                                            : "shotguide.creator.reader.line.\(offset)")
+                                } else {
+                                    Color.clear.frame(height: rowHeight).accessibilityHidden(true)
+                                }
                             }
                         }
+                        .frame(width: readingWidth, height: readingHeight)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 12).onEnded { drag in
+                            guard abs(drag.translation.height) > abs(drag.translation.width), !passages.isEmpty else { return }
+                            let distance = min(5, max(1, Int((abs(drag.translation.height) / max(28, rowHeight)).rounded())))
+                            settleInterval()
+                            moveToLine(by: drag.translation.height < 0 ? distance : -distance,
+                                       count: passages.count, startImmediately: false,
+                                       action: drag.translation.height < 0 ? "swipe_next" : "swipe_previous")
+                        })
+                        .onTapGesture(count: 2) {
+                            if !isRecording && !isPreparingRecording { settleInterval(); playback.pause(); onEdit() }
+                        }
                     }
-                    .frame(width: proxy.size.width, height: readingHeight)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 12).onEnded { drag in
-                        guard abs(drag.translation.height) > abs(drag.translation.width) else { return }
-                        let distance = min(5, max(1, Int((abs(drag.translation.height) / max(28, rowHeight)).rounded())))
-                        intervalStarted = nil
-                        playback.move(by: drag.translation.height < 0 ? distance : -distance,
-                                      count: passages.count, preservingPlayback: true)
-                        scheduleRevision += 1
-                        recordAction(drag.translation.height < 0 ? "swipe_next" : "swipe_previous")
-                    })
-                    .onTapGesture(count: 2) { if !isRecording { settleInterval(); playback.pause(); onEdit() } }
-                    .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                    .position(x: width / 2, y: height / 2)
+
                     Text("\(playback.index + 1) / \(passages.count)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(textColor.opacity(0.7))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .padding(.top, 5)
                         .accessibilityIdentifier("shotguide.creator.reader.progress")
+                        .accessibilityLabel("\(playback.index + 1) / \(passages.count)")
                         .allowsHitTesting(false)
+                } else {
+                    Text(script.isEmpty ? cameraUIString("camera.creator.prompt") : script)
+                        .font(.system(size: readingFontSize, weight: .semibold, design: .rounded))
+                        .foregroundStyle(textColor.opacity(0.68))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .frame(width: readingWidth, height: rowHeight)
+                        .position(x: width / 2, y: height / 2)
                 }
-                controls(compact: compact)
+
+                VStack(spacing: 0) { previousButton; nextButton }
+                    .position(x: 22, y: height / 2)
+                VStack(spacing: 0) { previousRightButton; nextRightButton }
+                    .position(x: width - 22, y: height / 2)
+
+                controls()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
+            .frame(width: width, height: height)
             .task(id: key) {
                 let preparationStarted = ProcessInfo.processInfo.systemUptime
                 let cached = documentCache?.script == key.script ? documentCache : nil
+                let lineCount = 1
                 let prepared = await Task.detached(priority: .userInitiated) {
                     let cache = cached ?? DocumentCache(script: key.script, document: TeleprompterDocument(script: key.script))
-                    let result = TeleprompterReadingPlan(document: cache.document, charactersPerLine: key.columns,
-                        visibleLines: key.lines, lineHeight: key.fontSize * 1.25, pointsPerSecond: key.speed)
+                    let result = TeleprompterReadingPlan(document: cache.document,
+                                                         charactersPerLine: key.columns,
+                                                         visibleLines: lineCount,
+                                                         secondsPerCharacter: key.secondsPerCharacter)
                     return (cache, result)
                 }.value
                 guard !Task.isCancelled else { return }
-                let (cache, result) = prepared
                 settleInterval()
-                documentCache = cache
-                // Respect pause/stop actions that happened while a long script was prepared.
+                let oldPassages = plan?.passages ?? []
+                let position = documentCache?.script == key.script ? playback.position(in: oldPassages) : nil
                 let wasPlaying = playback.isPlaying
-                let previousIndex = playback.index
-                let oldCount = plan?.passages.count ?? 0
+                let wasFinished = playback.isFinished
+                let (cache, result) = prepared
+                documentCache = cache
+                glyphWipes = [:]
                 CameraDiagnostics.shared.record("creator_prompter_plan_ready", fields: [
                     "passage_count": String(result.passages.count),
-                    "previous_index": String(previousIndex),
-                    "columns": String(key.columns), "lines": "5", "document_reused": String(cached != nil),
+                    "previous_index": String(playback.index),
+                    "columns": String(key.columns), "lines": String(lineCount),
+                    "document_reused": String(cached != nil),
                     "preparation_ms": String((ProcessInfo.processInfo.systemUptime - preparationStarted) * 1000)
                 ])
                 plan = result
-                playback.restart(playing: false)
-                if oldCount > 0 {
-                    let index = Int(Double(previousIndex) / Double(oldCount) * Double(result.passages.count))
-                    playback.move(by: index, count: result.passages.count)
+                planGeneration += 1
+                if let position {
+                    playback.restore(position: position, in: result.passages, playing: wasPlaying || wasFinished)
+                    if wasFinished { playback.advance(by: 1, passages: result.passages) }
+                } else {
+                    playback.restart(playing: false)
                 }
-                if wasPlaying, !result.passages.isEmpty { playback.toggle() }
+                if recordingStartPending && isRecording {
+                    startCurrentLine(count: result.passages.count)
+                    recordingStartPending = false
+                }
                 scheduleRevision += 1
+            }
+            .task(id: WipeKey(generation: planGeneration, index: playback.index,
+                              fontSize: readingFontSize, width: readingWidth)) {
+                guard let passages = plan?.passages, !passages.isEmpty else { glyphWipes = [:]; return }
+                let first = max(0, playback.index - 2)
+                let last = min(passages.count - 1, playback.index + 2)
+                let visiblePassages = Array(passages[first...last].enumerated().map { (first + $0.offset, $0.element) })
+                let fontSize = readingFontSize
+                let availableWidth = readingWidth
+                let wipes = await Task.detached(priority: .userInitiated) {
+                    let semibold = UIFont.systemFont(ofSize: CGFloat(fontSize), weight: .semibold)
+                    let rounded = UIFont(descriptor: semibold.fontDescriptor.withDesign(.rounded) ?? semibold.fontDescriptor,
+                                        size: CGFloat(fontSize))
+                    var result: [Int: GlyphWipe] = [:]
+                    for (index, passage) in visiblePassages {
+                        let visibleCues = passage.cues.indices.filter {
+                            !passage.cues[$0].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        }
+                        let firstVisible = visibleCues.first ?? passage.cues.endIndex
+                        let lastVisible = visibleCues.last ?? (passage.cues.startIndex - 1)
+                        var prefix = ""
+                        var widths = Array(repeating: CGFloat.zero, count: passage.cues.count + 1)
+                        for cueIndex in passage.cues.indices {
+                            if cueIndex >= firstVisible && cueIndex <= lastVisible { prefix += passage.cues[cueIndex].text }
+                            widths[cueIndex + 1] = (prefix as NSString).size(withAttributes: [.font: rounded]).width
+                        }
+                        let measuredWidth = widths.last ?? 0
+                        let scale = measuredWidth > availableWidth ? max(0.75, availableWidth / measuredWidth) : 1
+                        result[index] = GlyphWipe(prefixWidths: widths.map { $0 * scale }, renderedWidth: measuredWidth * scale)
+                    }
+                    return result
+                }.value
+                guard !Task.isCancelled else { return }
+                glyphWipes = wipes
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.creator.reader")
         .accessibilityValue(playback.isFinished ? "Finished" : (playback.isPlaying ? "Playing" : "Paused"))
         .task(id: ScheduleKey(playback: playback, revision: scheduleRevision, active: scenePhase == .active)) {
-            guard scenePhase == .active, let duration = playback.remainingDuration(in: plan?.passages ?? []) else { return }
+            guard scenePhase == .active, readerActive,
+                  let duration = playback.remainingDuration(in: plan?.passages ?? []) else { return }
             intervalStarted = ProcessInfo.processInfo.systemUptime
             do { try await Task.sleep(for: .seconds(duration)) } catch { return }
             guard !Task.isCancelled else { return }
             schedulerMetrics.wakeups += 1
             settleInterval()
         }
-        .onAppear { if isRecording { playback.restart(playing: true); scheduleRevision += 1 } }
+        .onAppear {
+            if isPreparingRecording { settleInterval(); playback.pause() }
+            if isRecording {
+                if let plan { startCurrentLine(count: plan.passages.count) }
+                else { recordingStartPending = true }
+            }
+        }
+        .onChange(of: isPreparingRecording) { _, preparing in
+            if preparing && !isRecording { settleInterval(); playback.pause() }
+            scheduleRevision += 1
+        }
         .onChange(of: isRecording) { _, recording in
             settleInterval()
-            if recording { playback.restart(playing: true) }
-            else { playback.pause() }
+            if recording {
+                recordingStartPending = true
+                if let plan { startCurrentLine(count: plan.passages.count) }
+                if plan != nil { recordingStartPending = false }
+            } else {
+                playback.pause()
+                recordingStartPending = false
+            }
             scheduleRevision += 1
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { settleInterval(); playback.pause() }
+            if phase != .active { settleInterval(); playback.pause(); scheduleRevision += 1 }
         }
         .onDisappear { intervalStarted = nil; playback.pause() }
+    }
+
+    private func passageRow(_ passage: TeleprompterPassage, isCurrent: Bool,
+                            font: Double, height: CGFloat, elapsed: TimeInterval, width: CGFloat,
+                            wipe: GlyphWipe?) -> some View {
+        let progress = passage.progress(at: elapsed)
+        let maskWidth: CGFloat = {
+            guard isCurrent, let wipe else { return 0 }
+            let completed = min(progress.completedCharacterCount, passage.cues.count)
+            var value = wipe.prefixWidths[min(completed, wipe.prefixWidths.count - 1)]
+            if let active = progress.activeCharacterIndex,
+               passage.cues.indices.contains(active),
+               active + 1 < wipe.prefixWidths.count {
+                let begin = wipe.prefixWidths[active]
+                let end = wipe.prefixWidths[active + 1]
+                value = begin + (end - begin) * progress.activeCharacterFraction
+            }
+            if playback.isFinished, plan.map({ playback.index == $0.passages.count - 1 }) == true {
+                value = wipe.renderedWidth
+            }
+            return min(width, max(0, value))
+        }()
+        return Text(passage.text)
+        .foregroundStyle(textColor.opacity(isCurrent ? 0.42 : 0.46))
+        .overlay(alignment: .leading) {
+            if isCurrent {
+                GeometryReader { geometry in
+                    Text(passage.text)
+                        .foregroundStyle(textColor)
+                        .frame(width: geometry.size.width, height: height, alignment: .leading)
+                        .mask(alignment: .leading) {
+                            Rectangle().frame(width: maskWidth)
+                        }
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .font(.system(size: font, weight: isCurrent ? .semibold : .regular, design: .rounded))
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+        .frame(width: max(1, width), height: height, alignment: .center)
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityLabel(passage.text)
+        .accessibilityValue(isCurrent ? karaokeValue(for: passage, elapsed: elapsed) : "")
+    }
+
+    private func karaokeValue(for passage: TeleprompterPassage, elapsed: TimeInterval) -> String {
+        let progress = passage.progress(at: elapsed)
+        let activeFraction = progress.activeCharacterIndex == nil ? 0 : progress.activeCharacterFraction
+        return String(format: "%.2f / %d", Double(progress.completedCharacterCount) + activeFraction, passage.cues.count)
     }
 
     private func settleInterval() {
         guard let started = intervalStarted else { return }
         intervalStarted = nil
-        playback.advance(by: ProcessInfo.processInfo.systemUptime - started, passages: plan?.passages ?? [])
+        let elapsed = max(0, ProcessInfo.processInfo.systemUptime - started)
+        playback.advance(by: elapsed, passages: plan?.passages ?? [])
+    }
+
+    private func startCurrentLine(count: Int) {
+        guard count > 0 else { recordingStartPending = true; return }
+        recordingStartPending = false
+        intervalStarted = nil
+        playback.startCurrentLine(count: count)
+        scheduleRevision += 1
+        recordAction("recording_start_current_line")
+    }
+
+    private func moveToLine(by delta: Int, count: Int, startImmediately: Bool, action: String) {
+        guard count > 0 else { return }
+        intervalStarted = nil
+        let wasPlaying = playback.isPlaying
+        playback.move(by: delta, count: count, preservingPlayback: wasPlaying)
+        if startImmediately && readerActive { playback.startCurrentLine(count: count) }
+        scheduleRevision += 1
+        recordAction(action)
     }
 
     private func recordAction(_ id: String) {
@@ -176,64 +353,117 @@ struct CreatorTeleprompterReader: View {
     }
 
     @ViewBuilder
-    private func controls(compact: Bool) -> some View {
-        if compact {
-            VStack(spacing: 0) {
-                HStack(spacing: 0) { previousButton; playButton; nextButton }
-                HStack(spacing: 0) { restartButton; editButton }
+    private func controls() -> some View {
+        HStack(spacing: 0) {
+            restartButton
+            Spacer(minLength: 0)
+            // PRMJMP1003: boundary navigation stays paused; only Play resumes it.
+            HStack(spacing: 8) {
+                firstButton
+                playButton
+                lastButton
             }
-        } else {
-            HStack(spacing: 0) { restartButton; previousButton; playButton; nextButton; editButton }
+            Spacer(minLength: 0)
+            editButton
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
     private func control(_ title: String, symbol: String, id: String, disabled: Bool = false,
-                         action: @escaping () -> Void) -> some View {
-        Button {
+                         play: Bool = false, action: @escaping () -> Void) -> some View {
+        let isArrow = id.hasPrefix("previous") || id.hasPrefix("next") || id == "first" || id == "last"
+        return Button {
             action()
             scheduleRevision += 1
             recordAction(id)
         } label: {
-            Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+            Image(systemName: symbol)
+                .font(.system(size: play ? 30 : 19, weight: .semibold))
+                .frame(width: play ? 52 : 44, height: play ? 52 : 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(textColor)
+        .foregroundStyle(disabled ? Color(white: 0.6)
+                         : (isArrow && playback.isPlaying && readerActive ? .yellow : textColor))
+        .background {
+            if isArrow {
+                Circle().fill(Color(white: disabled ? 0.34 : 0.18))
+            } else if play {
+                Circle().fill(Color.black.opacity(0.72))
+            }
+        }
         .accessibilityLabel(Text(title))
         .accessibilityIdentifier("shotguide.creator.reader.\(id)")
         .disabled(disabled)
-        .opacity(disabled ? 0.3 : 1)
     }
 
-    private var previousButton: some View {
-        control("Previous Sentence", symbol: "backward.end.fill", id: "previous", disabled: playback.index == 0) {
-            intervalStarted = nil
-            playback.move(by: -1, count: plan?.passages.count ?? 0)
+    // FINREV1003: both rails share the same bounds, playback and navigation policy.
+    private func lineNavigationButton(previous: Bool, right: Bool = false) -> some View {
+        let baseID = previous ? "previous" : "next"
+        let count = plan?.passages.count ?? 0
+        return control(previous ? "Previous Sentence" : "Next Sentence",
+                       symbol: previous ? "chevron.up" : "chevron.down",
+                       id: baseID + (right ? ".right" : ""),
+                       disabled: previous ? playback.index <= 0 : playback.index + 1 >= count) {
+            settleInterval()
+            moveToLine(by: previous ? -1 : 1, count: count, startImmediately: true,
+                       action: baseID + (right ? "_right" : ""))
         }
     }
-    private var nextButton: some View {
-        control("Next Sentence", symbol: "forward.end.fill", id: "next",
-                disabled: playback.index + 1 >= (plan?.passages.count ?? 0)) {
-            intervalStarted = nil
-            playback.move(by: 1, count: plan?.passages.count ?? 0)
-        }
-    }
+
+    private var previousButton: some View { lineNavigationButton(previous: true) }
+    private var nextButton: some View { lineNavigationButton(previous: false) }
+    private var previousRightButton: some View { lineNavigationButton(previous: true, right: true) }
+    private var nextRightButton: some View { lineNavigationButton(previous: false, right: true) }
+
     private var playButton: some View {
         control(playback.isPlaying ? "Pause Prompter" : "Play Prompter",
                 symbol: playback.isPlaying ? "pause.fill" : "play.fill", id: "play",
-                disabled: plan?.passages.isEmpty != false) {
-            let wasPlaying = playback.isPlaying
-            settleInterval()
-            if wasPlaying { playback.pause() } else { playback.toggle() }
+                disabled: (isPreparingRecording && !isRecording) || plan?.passages.isEmpty != false, play: true) {
+            if playback.isPlaying {
+                settleInterval()
+                playback.pause()
+            } else {
+                playback.toggle()
+            }
         }
     }
+
+    private func jumpToBoundary(last: Bool) {
+        let count = plan?.passages.count ?? 0
+        guard count > 0 else { return }
+        intervalStarted = nil
+        recordingStartPending = false
+        let target = last ? count - 1 : 0
+        playback.move(by: target - playback.index, count: count)
+    }
+
+    private var firstButton: some View {
+        control(String(localized: "Go to First Line"), symbol: "arrow.up.to.line", id: "first",
+                disabled: !readerActive || plan?.passages.isEmpty != false) {
+            jumpToBoundary(last: false)
+        }
+    }
+
+    private var lastButton: some View {
+        control(String(localized: "Go to Last Line"), symbol: "arrow.down.to.line", id: "last",
+                disabled: !readerActive || plan?.passages.isEmpty != false) {
+            jumpToBoundary(last: true)
+        }
+    }
+
     private var restartButton: some View {
         control("Restart Prompter", symbol: "arrow.counterclockwise", id: "restart") {
             intervalStarted = nil
             playback.restart(playing: false)
         }
     }
+
     private var editButton: some View {
-        control("Edit Prompt", symbol: "pencil", id: "edit", disabled: isRecording) { settleInterval(); playback.pause(); onEdit() }
+        control("Edit Prompt", symbol: "pencil", id: "edit", disabled: isRecording || isPreparingRecording) {
+            settleInterval()
+            playback.pause()
+            onEdit()
+        }
     }
 }

@@ -1,5 +1,20 @@
 # ShotGuide camera package architecture
 
+## Current boundaries — 2026-10-03 (FINREV1003)
+
+| Owner | Current responsibility |
+|---|---|
+| `CameraOverlayCore` | Unicode/grapheme reading plan, per-character cadence, cursor restoration and cancellable monotonic recording countdown. The app assembles the reader view and recording lifecycle. |
+| `CameraCore` | Live video timestamp pairing/lookahead, step-wise media timeline selection, persisted mixed processing order, Creator Photos policy, bubble projection/center haptics and speed-sensitive north-up map policy. |
+| `CameraMediaProcessing` | Portrait mask/blur/lighting transforms, compressed-video/audio passthrough muxing and composited-video export preserving source codec, raster, cadence, target bitrate and HDR color tags. App-only HUD and layout adapters build the composition. |
+| `CameraUI` | Shared target preview surface, PiP fitting/clamping and extended map fade geometry used by live and saved rendering. |
+| `DeviceHealthKit` | Local CPU/core/memory/thermal resource decisions. This is a project module, not Apple HealthKit; it imports no health framework and reads no heart rate. |
+| `ShotGuide` | Capture/session integration, durable journals, queue reservations, OS background-task delivery, Photos writes and UI. GPU selection uses advertised OS resources plus the signed entitlement; unsupported devices retain CPU recovery. |
+
+FINREV1003 adds four structural changes: countdown extraction, frame-pairing policy extraction, media-writer extraction, and shared left/right reader navigation. It reuses existing packages rather than adding another dependency layer. The app maps media-library export failures back to its existing capture-error contract. Physical capture, color/audio fidelity and continued-task delivery remain separate device checks; a successful build does not establish those results.
+
+The sections below preserve earlier architecture decisions and their dates. Removed panorama/spatial/heart-rate features are historical references, not active app modes.
+
 Reviewed: 2026-09-21 (`DVCHK920B1`, `DEVCHK2601`, `PKGMOD2601`, `DEVCHK2602`, `FMTINV2601`, `DISCOV2601`, `DISCOV2602`, `HLGEOM2601`, `VIDSEL9201`, `VIDSEL9202`, `CINSEL9201`, `OPTINV9201`, `DOCCHK2601`, `SINGCAM001`, `SCTEAR2601`, `SCOUTP2601`, `DEVREV2601`, `DVCHK920C2`, `SCDEVY2601`, `DOCREV2601`, `CAPRDY2601`, `DOCUDT2601`, `PKGSHR2601`, `DOCCHK9201`, `STILLFP921`, `DOCREV92B1`, `DOCCHK9202`, `VIDBUF9201`, `ZOOMPL9201`, `FSTACK2601`, `SHSCAN9201`, `PRCAD92101`, `SCPFR92101`, `FMTRD9210A`, `HZCORE9210`, `SLOWRD9210`, `COLPOL9210`, `VMFRP9210A`, `SMFMT92101`, `RECST92101`, `HZFMT92101`, `HZPRE92201`, `ENHPF92201`, `EXVID92101`, `VCPOL92101`, `BITPOL9210`, `FSCAP9210A`, `MODEG9210A`, `VDFMT9210A`, `DADISC921A`, `DACONF921A`, `DASOPT921A`, `DASRES921A`, `MPROLE921A`, `AUDPOL921A`, `DASTART921`; replaces the 2026-08-29 snapshot)
 
 Current addendum: 2026-09-23 (`HWRORI9210`, `VIDCON9210`, `MOTENG9221`, `MCCOST9221`, `PVROUTE921`, `PVGEN0922A`, `STQPLN9221`, `SPSET9221A`, `DFPKG9221A`, `PVRTRY922A`, `PVCOPY922A`, `PRVSNK922A`, `SCREC922A1`, `MEDGEO922A`, `PVSEQ922A1`, `SCGEN922A1`, `RDMODE922A`, `RFPKG9221A`, `HZBLK92301`, `HZHOLD9231`, `ORTRAN9231`, `ORIMAP9231`).

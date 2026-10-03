@@ -1,0 +1,37 @@
+import Foundation
+
+/// FINREV1003: select the newest sub-camera sample at or before the main clock.
+/// Sample storage, startup audio and writer backpressure remain in the capture adapter.
+public enum RealtimeVideoPairingPolicy {
+    public enum Failure: String, Equatable, Sendable {
+        case invalidClock = "invalid_pairing_clock"
+        case futureSubframe = "future_subframe_timestamp"
+        case staleSubframe = "stale_subframe_timestamp"
+    }
+
+    public enum Decision: Equatable, Sendable {
+        case waitForSubframe
+        case pair(subIndex: Int, skewSeconds: Double)
+        case failure(Failure)
+    }
+
+    public static func select(mainSeconds: Double, mainFrameRate: Double, subFrameRate: Double,
+                              subSampleCount: Int, timestamp: (Int) -> Double) -> Decision {
+        guard mainSeconds.isFinite, mainFrameRate.isFinite, subFrameRate.isFinite,
+              mainFrameRate > 0, subFrameRate > 0 else { return .failure(.invalidClock) }
+        guard subSampleCount > 0 else { return .waitForSubframe }
+        guard let index = MediaTimelineSelection.latestIndex(sampleCount: subSampleCount,
+                                                             at: mainSeconds, timestamp: timestamp) else {
+            return .failure(.futureSubframe)
+        }
+        let selectedSeconds = timestamp(index)
+        let newestSeconds = timestamp(subSampleCount - 1)
+        guard selectedSeconds.isFinite, newestSeconds.isFinite else { return .failure(.invalidClock) }
+        let tolerance = max(1 / mainFrameRate, 1 / subFrameRate)
+        let skew = mainSeconds - selectedSeconds
+        guard skew <= tolerance else { return .failure(.staleSubframe) }
+        // Lookahead proves that no newer sub sample belongs to this main frame.
+        guard newestSeconds >= mainSeconds else { return .waitForSubframe }
+        return .pair(subIndex: index, skewSeconds: skew)
+    }
+}

@@ -1,6 +1,16 @@
-# ShotGuide 검증 명령 — 2026-09-29 기준
+# ShotGuide 검증 명령 — 2026-10-03 기준
 
 과거 날짜별 검증 기록은 `git show 4b5e4f6:docs/development-validation.md`로 본다. 과거 성공을 현재 소스의 성공으로 쓰지 않는다. 규칙은 [engineering-rules.md](engineering-rules.md).
+
+## FINREV1003 최종 회귀·배포 근거
+
+- 고정 DerivedData는 아래와 같이 하나만 사용하고 Xcode 작업은 직렬 실행합니다. 호스트 SwiftPM 테스트는 `--jobs 4`로 제한했습니다.
+- 최근 명령·테스트·빌드·서명·ASC readback: `/private/tmp/SG2801-devlogs/FINREV1003/commands.txt`와 같은 디렉터리의 `verification-status.md`.
+- 호스트: `swift test --package-path <Packages/CameraContracts | Packages/CameraOverlayKit | Packages/CameraQualityKit | ShotGuideCameraKit> --jobs 4`. macOS 제외 테스트와 iOS 실행을 구분합니다.
+- Simulator: ShotGuide scheme `build-for-testing` 뒤 생성된 `.xctestrun`으로 `test-without-building`; 선택 범위와 결과는 `simulator-runs-r2.json`·xcresult를 따릅니다. 새 source 목록을 추가할 때 Package.swift의 명시적 `sources`를 확인합니다.
+- 기기: native 테스트는 synthetic media/queue/clock 범위입니다. 촬영 버튼 손조작·저장본의 실제 품질은 대표님 실기기 확인 게이트를 유지합니다.
+- Release archive: `ci/ExportOptions-AppStore.plist`는 upload destination입니다. 검증용 IPA export가 필요하면 artifact 디렉터리에 export destination의 옵션 사본을 만들고, 서명된 앱·확장 HealthKit 부재/GPU entitlement/버전·iPhone family·Watch 제외와 dSYM UUID를 검사한 뒤 업로드합니다. 인증값은 실행 argv로만 전달하고 명령 기록에는 마스킹합니다.
+- 처리 완료 빌드는 `ShotGuide Internal`에 연결하고 API 관계 + 웹 그룹 목록 + 테스터 화면 최신 빌드 노출을 모두 readback합니다. 진행 중인 심사 제출은 별도 사용자 요청 없이 변경하지 않습니다.
 
 ## 기기
 | 기기 | CoreDevice ID | 비고 |

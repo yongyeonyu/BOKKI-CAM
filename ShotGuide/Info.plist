@@ -47,6 +47,7 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.taption.shotguide.media-processing</string>
+		<string>com.taption.shotguide.continued-composition.*</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>

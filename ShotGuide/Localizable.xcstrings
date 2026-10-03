@@ -1,6 +1,765 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Go to First Line" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Go to First Line" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "맨 위로 이동" } }
+      }
+    },
+    "Go to Last Line" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Go to Last Line" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "맨 아래로 이동" } }
+      }
+    },
+    "Background blur" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Background blur" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "배경 흐림" } }
+      }
+    },
+    "Blur off" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Blur off" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "흐림 끔" } }
+      }
+    },
+    "Portrait background blur" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Portrait background blur" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "인물 배경 흐림" } }
+      }
+    },
+    "Depth of field" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Depth of field" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "배경 흐림 강도" } }
+      }
+    },
+    "Portrait depth of field" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Portrait depth of field" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "인물 배경 흐림 강도" } }
+      }
+    },
+    "More blur" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "More blur" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "더 흐리게" } }
+      }
+    },
+    "Less blur" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Less blur" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "덜 흐리게" } }
+      }
+    },
+    "Face priority" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Face priority" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "얼굴 우선 초점·노출" } }
+      }
+    },
+    "Composition guide" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Composition guide" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "인물 구도 가이드" } }
+      }
+    },
+    "Portrait composition guide" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Portrait composition guide" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "인물 구도 가이드" } }
+      }
+    },
+    "Portrait effects require HEIF or JPEG with Live Photo off." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Portrait effects require HEIF or JPEG with Live Photo off." } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "인물 효과는 Live Photo를 끈 HEIF 또는 JPEG에서 적용됩니다." } }
+      }
+    },
+    "Keep the subject separate from the background for a clearer portrait." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Keep the subject separate from the background for a clearer portrait." } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "인물과 배경 사이에 거리를 두면 배경 흐림이 더 선명해집니다." } }
+      }
+    },
+    "Portrait · effects ready" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Portrait · effects ready" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "인물 효과 적용 중" } }
+      }
+    },
+    "Portrait · finding subject" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Portrait · finding subject" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "인물 효과 · 피사체 찾는 중" } }
+      }
+    },
+    "camera.processing.operation.portraitLighting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Apply recorded portrait lighting" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "촬영 시 선택한 인물 조명 적용" } }
+      }
+    },
+    "camera.creator.characterTime" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Time per character" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "글자당 시간" } }
+      }
+    },
+    "camera.creator.characterTime.value" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ s / character" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%@초 / 글자" } }
+      }
+    },
+    "camera.creator.characterTime.help" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Lower values read faster. Spaces take half the time of a character." } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "값이 작을수록 빠르게 읽습니다. 공백은 일반 글자의 절반 시간입니다." } }
+      }
+    },
+    "camera.creator.characterCount" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Characters" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "글자 수" } }
+      }
+    },
+    "camera.creator.characterRate" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Reading speed" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "읽기 속도" } }
+      }
+    },
+    "camera.creator.characterRate.value" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ characters / second" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "초당 %@글자" } }
+      }
+    },
+    "camera.creator.readingDuration" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Reading time" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "예상 읽기 시간" } }
+      }
+    },
+    "camera.creator.readingDuration.value" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "%@ s" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "%@초" } }
+      }
+    },
+    "camera.processing.originalUnknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original save status unavailable"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본 저장 상태 확인 불가"
+          }
+        }
+      }
+    },
+    "camera.processing.metadataUnavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the app to read this job’s processing settings."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 작업의 처리 설정을 읽으려면 앱을 업데이트해 주세요."
+          }
+        }
+      }
+    },
+    "camera.processing.stage.waitingForBackground": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for background processing"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "백그라운드 처리 대기 중"
+          }
+        }
+      }
+    },
+    "camera.processing.originalLocal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original retained locally"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본을 로컬에 보관 중"
+          }
+        }
+      }
+    },
+    "camera.processing.start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "진행"
+          }
+        }
+      }
+    },
+    "camera.processing.retry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 진행"
+          }
+        }
+      }
+    },
+    "camera.processing.moveUp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move earlier"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앞으로 이동"
+          }
+        }
+      }
+    },
+    "camera.processing.moveDown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move later"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "뒤로 이동"
+          }
+        }
+      }
+    },
+    "camera.processing.sources": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d source(s)"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본 %d개"
+          }
+        }
+      }
+    },
+    "camera.processing.saveLocal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save processed files in the app"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "처리 파일을 앱에 저장"
+          }
+        }
+      }
+    },
+    "camera.processing.saveBoth": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save originals and processed outputs to Photos"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본과 처리 결과를 앨범에 저장"
+          }
+        }
+      }
+    },
+    "camera.processing.saveProcessed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save processed outputs to Photos"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "처리 결과를 앨범에 저장"
+          }
+        }
+      }
+    },
+    "camera.processing.orderHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move waiting jobs with the arrows or drag in Edit. The current job continues. Start runs the selected job next."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "화살표 또는 편집 화면의 드래그로 대기 순서를 변경합니다. 현재 작업은 계속 진행됩니다. 진행 버튼을 누르면 선택한 작업을 다음에 처리합니다."
+          }
+        }
+      }
+    },
+    "camera.processing.stage.waitingForJob": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for current job"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 작업이 끝나기를 기다리는 중"
+          }
+        }
+      }
+    },
+    "camera.processing.unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This job is already running or cannot be started."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미 진행 중이거나 진행할 수 없는 작업입니다."
+          }
+        }
+      }
+    },
+    "camera.processing.waitForRecording": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Processing will resume after recording stops."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "녹화 종료 후 작업을 진행할 수 있습니다."
+          }
+        }
+      }
+    },
+    "camera.processing.deferred": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The job is still waiting. Check its status and device resources."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업이 아직 대기 중입니다. 작업 상태와 기기 상태를 확인해 주세요."
+          }
+        }
+      }
+    },
+    "camera.processing.deleteProtected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some items could not be deleted. Jobs already processing are kept."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "일부 항목을 삭제하지 못했습니다. 처리 중인 작업은 유지합니다."
+          }
+        }
+      }
+    },
+    "camera.processing.deleteSavedMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove pending processing and its local files. Items already saved to Photos are kept. Active jobs are kept."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대기 작업과 해당 로컬 파일을 삭제합니다. 앨범에 저장된 항목과 처리 중인 작업은 유지합니다."
+          }
+        }
+      }
+    },
+    "camera.processing.deleteUnsavedMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some originals are not saved to Photos. Deleting their local files may permanently lose them. Items already in Photos and active jobs are kept."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앨범에 저장되지 않은 원본이 있습니다. 로컬 파일을 삭제하면 복구할 수 없을 수 있습니다. 앨범에 이미 저장된 항목과 처리 중인 작업은 유지합니다."
+          }
+        }
+      }
+    },
+    "camera.processing.operation.encodePhoto": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create processed photo outputs"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사진 처리 결과 생성"
+          }
+        }
+      }
+    },
+    "camera.processing.operation.colorGrading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply recorded color grading"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "촬영 시 선택한 색보정 적용"
+          }
+        }
+      }
+    },
+    "camera.processing.operation.aperture": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply background depth-of-field blur"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "배경 심도 흐림 효과 적용"
+          }
+        }
+      }
+    },
+    "camera.processing.operation.photoComposition": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Combine Multi Photo sensor images"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "멀티포토 센서 이미지 합성"
+          }
+        }
+      }
+    },
+    "camera.processing.operation.livePhoto": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preserve the Live Photo still and paired video"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live Photo 사진과 짝 영상을 함께 저장"
+          }
+        }
+      }
+    },
+    "camera.processing.operation.pip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Combine camera videos with recorded PIP position and size"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "카메라 영상을 촬영 당시 PIP 위치·크기로 합성"
+          }
+        }
+      }
+    },
+    "camera.processing.operation.hud": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synchronize the recorded HUD data and map"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "촬영 당시 HUD 데이터·지도 동기화"
+          }
+        }
+      }
+    },
+    "camera.processing.operation.audioMix": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mix and synchronize recorded microphone audio"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "촬영한 마이크 오디오 믹싱·동기화"
+          }
+        }
+      }
+    },
+    "camera.processing.operation.dualAspect": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create portrait and landscape outputs"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "세로·가로 비율 영상 생성"
+          }
+        }
+      }
+    },
+    "camera.processing.operation.denoise": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reduce video noise"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "영상 노이즈 감소"
+          }
+        }
+      }
+    },
+    "camera.processing.operation.slowMotion": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply slow-motion timing"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "슬로모션 재생 속도 적용"
+          }
+        }
+      }
+    },
+    "camera.processing.operation.timeLapse": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create time-lapse output"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "타임랩스 결과 생성"
+          }
+        }
+      }
+    },
+    "Drag to move. Pinch to resize." : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "드래그하여 이동하고 두 손가락으로 크기를 조절합니다."
+          }
+        }
+      }
+    },
+    "Edit Widget" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "위젯 편집"
+          }
+        }
+      }
+    },
+    "Finish Editing HUD" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HUD 편집 완료"
+          }
+        }
+      }
+    },
+    "Touch and hold to edit the HUD." : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "길게 눌러 HUD를 편집합니다."
+          }
+        }
+      }
+    },
     "%@" : {
       "comment" : "A countdown timer that counts down from a given number of seconds.",
       "isCommentAutoGenerated" : true
@@ -3373,6 +4132,329 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iPhone의 수평을 맞추세요"
+          }
+        }
+      }
+    },
+    "camera.processing.backgroundComposition" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Background PIP + HUD composition"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PIP + HUD 백그라운드 합성"
+          }
+        }
+      }
+    },
+    "camera.processing.backgroundComposition.detail" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Composition can continue in the background or while the screen is locked. If you force quit ShotGuide, the saved job resumes when you next open it. iOS controls background time, so work may pause."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "화면이 잠기거나 앱이 백그라운드에 있어도 합성을 진행할 수 있습니다. ShotGuide를 강제 종료하면 저장된 작업은 다음에 앱을 열 때 다시 시작됩니다. 백그라운드 처리 시간은 iOS가 관리하므로 작업이 일시 중지될 수 있습니다."
+          }
+        }
+      }
+    },
+    "camera.processing.detail.pip" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PIP composition"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PIP 합성"
+          }
+        }
+      }
+    },
+    "camera.processing.detail.pipHUD" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PIP + Ride HUD composition"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PIP + 주행 HUD 합성"
+          }
+        }
+      }
+    },
+    "camera.processing.progress" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Progress"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "진행률"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.colorGrading" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Color Grading"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "색 보정"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.composing" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Composing"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "합성 중"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.failed" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Failed"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "실패"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.noiseReduction" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noise Reduction"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "노이즈 감소"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.preparing" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparing"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "준비 중"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.preparingMap" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparing Map"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지도 준비 중"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.processingPhoto" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Processing Photo"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사진 처리 중"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.queued" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Queued"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대기열에 있음"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.retrying" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retrying"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "재시도 중"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.retiming" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retiming"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "시간축 보정 중"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.savingOriginal" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saving Original"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "원본 저장 중"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.savingProcessedVideo" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saving Processed Video"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "처리 영상 저장 중"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.unsupportedVersion" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsupported Version"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지원하지 않는 버전"
+          }
+        }
+      }
+    },
+    "camera.processing.stage.waiting" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대기 중"
           }
         }
       }

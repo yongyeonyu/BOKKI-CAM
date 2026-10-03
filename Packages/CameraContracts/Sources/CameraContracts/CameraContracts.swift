@@ -800,8 +800,9 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
     public var stabilizationEnabled: Bool
     public var includeAudio: Bool
     public var saveToPhotos: Bool
+    public var backgroundCompositionEnabled: Bool
 
-    public init(mode: CameraMode = .photo, position: CameraPosition = .back, lensID: String? = nil, zoomFactor: Double = 1, exposureEV: Double = 0, focusPosition: Double? = nil, frameRate: Double = 30, width: Int = 1920, height: Int = 1080, photoCodec: PhotoCodec = .heif, videoCodec: VideoCodec = .hevc, aspectRatio: AspectRatio = .fourByThree, hdrEnabled: Bool = true, stabilizationEnabled: Bool = true, includeAudio: Bool = true, saveToPhotos: Bool = true) {
+    public init(mode: CameraMode = .photo, position: CameraPosition = .back, lensID: String? = nil, zoomFactor: Double = 1, exposureEV: Double = 0, focusPosition: Double? = nil, frameRate: Double = 30, width: Int = 1920, height: Int = 1080, photoCodec: PhotoCodec = .heif, videoCodec: VideoCodec = .hevc, aspectRatio: AspectRatio = .fourByThree, hdrEnabled: Bool = true, stabilizationEnabled: Bool = true, includeAudio: Bool = true, saveToPhotos: Bool = true, backgroundCompositionEnabled: Bool = true) {
         self.schemaVersion = Self.currentSchemaVersion
         self.mode = mode
         self.position = position
@@ -819,6 +820,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
         self.stabilizationEnabled = stabilizationEnabled
         self.includeAudio = includeAudio
         self.saveToPhotos = saveToPhotos
+        self.backgroundCompositionEnabled = backgroundCompositionEnabled
         enforceAudioPolicy()
     }
 
@@ -842,6 +844,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
         case stabilizationEnabled
         case includeAudio
         case saveToPhotos
+        case backgroundCompositionEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -873,6 +876,8 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
             ?? defaults.stabilizationEnabled
         includeAudio = try values.decodeIfPresent(Bool.self, forKey: .includeAudio) ?? defaults.includeAudio
         saveToPhotos = try values.decodeIfPresent(Bool.self, forKey: .saveToPhotos) ?? defaults.saveToPhotos
+        backgroundCompositionEnabled = try values.decodeIfPresent(Bool.self, forKey: .backgroundCompositionEnabled)
+            ?? defaults.backgroundCompositionEnabled
         enforceAudioPolicy()
     }
 
@@ -895,6 +900,7 @@ public struct CaptureSettings: Codable, Equatable, Sendable {
         try values.encode(stabilizationEnabled, forKey: .stabilizationEnabled)
         try values.encode(includeAudio, forKey: .includeAudio)
         try values.encode(saveToPhotos, forKey: .saveToPhotos)
+        try values.encode(backgroundCompositionEnabled, forKey: .backgroundCompositionEnabled)
     }
 
     private mutating func enforceAudioPolicy() {

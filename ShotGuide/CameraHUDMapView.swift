@@ -1,4 +1,6 @@
 import CoreLocation
+import enum CameraCore.RideHUDMapCameraPolicy
+import CameraUI
 @preconcurrency import MapLibre
 import SwiftUI
 import UIKit
@@ -6,6 +8,7 @@ import UIKit
 enum RacingHUDMapStyle {
     static let resourceName = "RacingHUDMapStyle"
     static let attribution = "© OpenFreeMap · © OpenMapTiles · © OpenStreetMap"
+    static let dimColor = UIColor(red: 3 / 255, green: 11 / 255, blue: 25 / 255, alpha: 1)
 
     static func data(bundle: Bundle = .main) -> Data? {
         guard let url = bundle.url(forResource: resourceName, withExtension: "json") else {
@@ -36,23 +39,20 @@ enum RacingHUDMapStyle {
     }
 
     static func zoomLevel(speedMetersPerSecond: Double?) -> Double {
-        guard let speedMetersPerSecond, speedMetersPerSecond.isFinite else { return 16.2 }
-        switch speedMetersPerSecond {
-        case ..<3: return 16.6
-        case ..<8: return 16.0
-        case ..<15: return 15.3
-        default: return 14.7
-        }
+        RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: speedMetersPerSecond)
     }
-}
 
-// MAPHUD1001: both live map and export use the same gradual edge opacity.
-enum RacingHUDMapFade {
-    static let stops: [(location: CGFloat, alpha: CGFloat)] = [
-        (0, 0), (0.05, 0.043), (0.10, 0.156), (0.15, 0.316),
-        (0.20, 0.5), (0.25, 0.684), (0.30, 0.844), (0.35, 0.957),
-        (0.40, 1), (0.88, 1), (0.94, 0.5), (1, 0)
-    ]
+    // HUDSPD1003: use the same filtered GPS speed as the recorded HUD, while
+    // keeping the current geographic fix directly beneath the position marker.
+    static func mapLocation(_ location: RideLocationSnapshot?, telemetry: RideTelemetryState?) -> RideLocationSnapshot? {
+        guard let location else { return nil }
+        guard let telemetry, telemetry.timestamp == location.timestamp else { return location }
+        return RideLocationSnapshot(latitude: location.latitude, longitude: location.longitude,
+            speedMetersPerSecond: telemetry.speedMetersPerSecond, altitude: location.altitude,
+            horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy,
+            courseDegrees: location.courseDegrees, isFullAccuracy: location.isFullAccuracy,
+            timestamp: location.timestamp)
+    }
 }
 
 struct RacingHUDMapSurface: View {
@@ -65,27 +65,28 @@ struct RacingHUDMapSurface: View {
 
     var body: some View {
         ZStack {
-            Group {
-                if location != nil {
-                    if forceRadar || !mapAvailable {
-                        RacingHUDRadar(track: track)
-                    } else {
-                        RacingHUDVectorMap(
-                            location: location,
-                            track: track,
-                            onAvailabilityChange: { mapAvailable = $0 }
-                        )
+            if location != nil {
+                // HUDFADE03A: the dim stays inside the card; map features extend above it.
+                Color(uiColor: RacingHUDMapStyle.dimColor)
+                    .mask(fade(HUDMapFadeLayout.backgroundStops))
+                GeometryReader { proxy in
+                    let renderSize = HUDMapFadeLayout.renderSize(for: proxy.size)
+                    Group {
+                        if forceRadar || !mapAvailable {
+                            RacingHUDRadar(location: location, track: track)
+                        } else {
+                            RacingHUDVectorMap(
+                                location: location,
+                                track: track,
+                                onAvailabilityChange: { mapAvailable = $0 }
+                            )
+                        }
                     }
+                    .frame(width: renderSize.width, height: renderSize.height)
+                    .mask(fade(HUDMapFadeLayout.featureStops))
+                    .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                    .allowsHitTesting(false)
                 }
-            }
-            .mask {
-                LinearGradient(
-                    stops: RacingHUDMapFade.stops.map {
-                        .init(color: .black.opacity(Double($0.alpha)), location: $0.location)
-                    },
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
             }
 
             if location != nil {
@@ -94,6 +95,9 @@ struct RacingHUDMapSurface: View {
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, Color(red: 0.02, green: 0.78, blue: 0.96))
                     .shadow(color: .black.opacity(0.92), radius: 3)
+                    .rotationEffect(.degrees(RideHUDMapCameraPolicy.markerRotationDegrees(
+                        courseDegrees: location?.courseDegrees
+                    )))
                     .offset(y: 7)
                     .accessibilityHidden(true)
             }
@@ -106,7 +110,6 @@ struct RacingHUDMapSurface: View {
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                         Image(systemName: "location.north.fill")
                             .font(.system(size: 11, weight: .bold))
-                            .rotationEffect(.degrees(-(location?.courseDegrees ?? 0)))
                     }
                     .frame(width: 26)
 
@@ -146,9 +149,14 @@ struct RacingHUDMapSurface: View {
         .accessibilityValue(layoutAccessibilityValue ?? (location == nil ? "Waiting for GPS" : headingText))
     }
 
+    private func fade(_ stops: [HUDMapFadeLayout.Stop]) -> LinearGradient {
+        LinearGradient(stops: stops.map {
+            .init(color: .black.opacity(Double($0.alpha)), location: $0.location)
+        }, startPoint: .top, endPoint: .bottom)
+    }
+
     private var headingText: String {
-        guard let course = location?.courseDegrees, course.isFinite else { return "N" }
-        return "\(Int(course.rounded()))°"
+        RideHUDMapCameraPolicy.headingText(courseDegrees: location?.courseDegrees)
     }
 }
 
@@ -176,9 +184,13 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
         mapView.showsLogoView = false
         mapView.showsAttributionButton = false
         mapView.prefetchesTiles = false
+        mapView.isOpaque = false
+        mapView.backgroundColor = .clear
         mapView.preferredFramesPerSecond = MLNMapViewPreferredFramesPerSecond(rawValue: 10)
-        mapView.minimumZoomLevel = 12
-        mapView.maximumZoomLevel = 18
+        // HUDSPD1003: use the HUD's symmetric canvas, never navigation-bar padding.
+        mapView.automaticallyAdjustsContentInset = false
+        mapView.minimumZoomLevel = RideHUDMapCameraPolicy.minimumZoomLevel
+        mapView.maximumZoomLevel = RideHUDMapCameraPolicy.stationaryZoomLevel
         mapView.tintColor = UIColor(red: 0.02, green: 0.78, blue: 0.96, alpha: 1)
         context.coordinator.attach(to: mapView)
         if RacingHUDMapStyle.json() == nil {
@@ -203,6 +215,8 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
         private var lastRouteSignature = ""
         private var lastRouteUpdateUptime: TimeInterval = 0
         private var lastCameraUpdateUptime: TimeInterval = 0
+        private var lastCameraLocation: RideLocationSnapshot?
+        private var pendingCameraUpdate: DispatchWorkItem?
         private var lastPublishedAvailability: Bool?
 
         init(parent: RacingHUDVectorMap) {
@@ -215,6 +229,8 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
         }
 
         func detach() {
+            pendingCameraUpdate?.cancel()
+            pendingCameraUpdate = nil
             mapView = nil
         }
 
@@ -233,20 +249,36 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
                 lastRouteUpdateUptime = uptime
                 updateRoute(parent.track, in: mapView)
             }
-            guard uptime - lastCameraUpdateUptime >= 0.2,
-                  let location = parent.location else { return }
+            guard let location = parent.location,
+                  location != lastCameraLocation else { return }
+            let elapsed = uptime - lastCameraUpdateUptime
+            guard elapsed >= 0.2 else {
+                // HUDSPD1003: coalesce rapid fixes without dropping the final fix
+                // when GPS pauses before another SwiftUI update can arrive.
+                if pendingCameraUpdate == nil {
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self, let mapView = self.mapView else { return }
+                        self.pendingCameraUpdate = nil
+                        self.updateContent(in: mapView)
+                    }
+                    pendingCameraUpdate = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (0.2 - elapsed), execute: work)
+                }
+                return
+            }
+            pendingCameraUpdate?.cancel()
+            pendingCameraUpdate = nil
+            let animate = lastCameraLocation != nil && mapView.style != nil
             lastCameraUpdateUptime = uptime
+            lastCameraLocation = location
             mapView.setCenter(
                 location.coordinate,
                 zoomLevel: RacingHUDMapStyle.zoomLevel(
                     speedMetersPerSecond: location.speedMetersPerSecond
                 ),
-                animated: false
+                direction: RideHUDMapCameraPolicy.mapBearingDegrees,
+                animated: animate
             )
-            let course = location.courseDegrees.flatMap {
-                $0.isFinite && (0..<360).contains($0) ? $0 : nil
-            } ?? 0
-            mapView.setDirection(course, animated: false)
         }
 
         func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
@@ -354,13 +386,14 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
       "name": "ShotGuide Radar Fallback",
       "sources": {},
       "layers": [
-        {"id":"background","type":"background","paint":{"background-color":"#061015"}}
+        {"id":"background","type":"background","paint":{"background-color":"#061015","background-opacity":0}}
       ]
     }
     """
 }
 
 private struct RacingHUDRadar: View {
+    let location: RideLocationSnapshot?
     let track: [RideCoordinate]
 
     var body: some View {
@@ -389,21 +422,15 @@ private struct RacingHUDRadar: View {
     }
 
     private func projectedPoints(in size: CGSize) -> [CGPoint] {
-        let coordinates = Array(track.suffix(600))
-        guard let minimumLatitude = coordinates.map(\.latitude).min(),
-              let maximumLatitude = coordinates.map(\.latitude).max(),
-              let minimumLongitude = coordinates.map(\.longitude).min(),
-              let maximumLongitude = coordinates.map(\.longitude).max() else { return [] }
-        let latitudeRange = max(maximumLatitude - minimumLatitude, 0.000_01)
-        let longitudeRange = max(maximumLongitude - minimumLongitude, 0.000_01)
-        let inset: CGFloat = 22
-        return coordinates.map { coordinate in
-            CGPoint(
-                x: inset + CGFloat((coordinate.longitude - minimumLongitude) / longitudeRange)
-                    * max(1, size.width - inset * 2),
-                y: inset + CGFloat((maximumLatitude - coordinate.latitude) / latitudeRange)
-                    * max(1, size.height - inset * 2)
-            )
+        guard let location else { return [] }
+        let zoom = RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: location.speedMetersPerSecond)
+        return track.suffix(600).compactMap { coordinate in
+            guard let offset = RideHUDMapCameraPolicy.routeOffset(
+                latitude: coordinate.latitude, longitude: coordinate.longitude,
+                centerLatitude: location.latitude, centerLongitude: location.longitude,
+                zoomLevel: zoom
+            ) else { return nil }
+            return CGPoint(x: size.width / 2 + offset.x, y: size.height / 2 + offset.y)
         }
     }
 }

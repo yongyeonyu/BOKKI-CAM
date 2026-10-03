@@ -11,6 +11,7 @@ struct ShotGuideApp: App {
     init() {
         if CameraPerformanceProbe.enabled { CameraPerformanceProbe.shared.markAppStart() }
         CaptureIdleScheduler.register()
+        BackgroundCompositionCoordinator.register()
         // BUBHAP2801: the capture audio session holds the mic in Video/Multi, which
         // silences haptics (level centre feedback) unless explicitly allowed.
         try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
@@ -30,10 +31,13 @@ struct ShotGuideApp: App {
                 if phase == .active {
                     CaptureIdleScheduler.cancelCurrentWork()
                     CaptureIdleScheduler.resumePriorityWhenActive()
+                    BackgroundCompositionCoordinator.resumeForegroundOnlyWork()
                     presentsCamera = true
                 } else if phase == .background {
                     // REVCOD2901: drain queued diagnostics before a possible suspension/kill.
                     CameraDiagnostics.shared.flush()
+                    BackgroundCompositionCoordinator.cancelPendingPreflights()
+                    BackgroundCompositionCoordinator.cancelForegroundOnlyWork()
                     CaptureIdleScheduler.cancelPriorityRecovery()
                     CaptureIdleScheduler.schedule()
                 } else if phase == .inactive {
@@ -72,13 +76,8 @@ enum CaptureIdleScheduler {
                     Task { @MainActor in cancelCurrentWork() }
                 }
                 processingTask = Task(priority: .utility) {
-                    await DeferredCaptureProcessing.shared.savePendingOriginals()
-                    _ = await DeferredPhotoProcessing.shared.savePendingOriginals()
-                    let videosComplete = await DeferredCaptureProcessing.shared.processPending()
-                    let photosComplete = !Task.isCancelled
-                        ? await DeferredPhotoProcessing.shared.processPending()
-                        : false
-                    task.setTaskCompleted(success: videosComplete && photosComplete && !Task.isCancelled)
+                    let complete = await CaptureProcessingQueue.shared.runPending(mode: .background)
+                    task.setTaskCompleted(success: complete && !Task.isCancelled)
                     processingTask = nil
                     schedule()
                 }
@@ -96,11 +95,7 @@ enum CaptureIdleScheduler {
         priorityRecoveryTask = Task {
             await interruptedWork?.value
             guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
-            await DeferredCaptureProcessing.shared.savePendingOriginals()
-            _ = await DeferredPhotoProcessing.shared.savePendingOriginals()
-            await DeferredCaptureProcessing.shared.processPendingPriority()
-            guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
-            await DeferredPhotoProcessing.shared.processPendingPriority()
+            _ = await CaptureProcessingQueue.shared.runPending(mode: .priorityRecovery)
             startAutoRetry()
             schedule()
         }
@@ -112,8 +107,10 @@ enum CaptureIdleScheduler {
     static func startAutoRetry() {
         guard autoRetryTask == nil else { return }
         autoRetryTask = Task(priority: .utility) {
-            await DeferredCaptureProcessing.shared.autoRetryFailedJobs()
-            await DeferredPhotoProcessing.shared.autoRetryFailedJobs()
+            for _ in 0..<DeferredCaptureProcessing.maximumAutoRetryAttempts {
+                guard !Task.isCancelled else { break }
+                _ = await CaptureProcessingQueue.shared.runPending(mode: .automaticRetry)
+            }
             autoRetryTask = nil
         }
     }

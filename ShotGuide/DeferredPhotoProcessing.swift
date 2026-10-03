@@ -152,6 +152,11 @@ actor DeferredPhotoProcessing {
         /// APRALL2801: requested software depth-of-field f-number, nil when the
         /// effect is off. Applied as a masked background blur during processing.
         let softwareApertureFNumber: Double?
+        /// PORTRA1003: portrait-only controls, independent from the generic
+        /// photo software-aperture path.
+        let portraitEffects: PortraitEffectsConfiguration?
+        let portraitLightingEffect: PortraitLightingEffect?
+        let portraitLightingIntensity: Double?
         let legacyOutputStoragePolicy: String?
 
         var derivativeFiles: [String: String]
@@ -194,6 +199,9 @@ actor DeferredPhotoProcessing {
             storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
             regionalLUT: RegionLUTSnapshot? = nil,
             softwareApertureFNumber: Double? = nil,
+            portraitEffects: PortraitEffectsConfiguration? = nil,
+            portraitLightingEffect: PortraitLightingEffect? = nil,
+            portraitLightingIntensity: Double? = nil,
             legacyOutputStoragePolicy: String? = nil,
             derivativeFiles: [String: String] = [:],
             derivativePairedVideoFiles: [String: String] = [:],
@@ -227,6 +235,11 @@ actor DeferredPhotoProcessing {
             self.storagePolicy = storagePolicy
             self.regionalLUT = regionalLUT
             self.softwareApertureFNumber = softwareApertureFNumber
+            self.portraitEffects = portraitEffects
+            self.portraitLightingEffect = portraitLightingEffect
+            self.portraitLightingIntensity = portraitLightingIntensity.map {
+                min(max($0.isFinite ? $0 : 0, 0), 1)
+            }
             self.legacyOutputStoragePolicy = legacyOutputStoragePolicy
             self.derivativeFiles = derivativeFiles
             self.derivativePairedVideoFiles = derivativePairedVideoFiles
@@ -245,7 +258,8 @@ actor DeferredPhotoProcessing {
             case lutIdentifier, backgroundOnly, standardIntensity, metadataSnapshot, nativeMetadata
             case originalFiles, auxiliaryFiles, lutFile, saveToPhotos, createdAt
             case storagePolicy, regionalLUT, legacyOutputStoragePolicy
-            case softwareApertureFNumber
+            case softwareApertureFNumber, portraitEffects, portraitLightingEffect
+            case portraitLightingIntensity
             case derivativeFiles, derivativePairedVideoFiles, compositionFiles
             case originalPhotoLibraryIdentifiers, derivativePhotoLibraryIdentifiers
             case compositionPhotoLibraryIdentifiers, failures, stage, missingLUTIdentifier
@@ -282,6 +296,18 @@ actor DeferredPhotoProcessing {
             ) ?? Self.legacyDefaultStoragePolicy(for: decodedSchema)
             regionalLUT = try values.decodeIfPresent(RegionLUTSnapshot.self, forKey: .regionalLUT)
             softwareApertureFNumber = try values.decodeIfPresent(Double.self, forKey: .softwareApertureFNumber)
+            portraitEffects = try values.decodeIfPresent(
+                PortraitEffectsConfiguration.self,
+                forKey: .portraitEffects
+            )
+            portraitLightingEffect = try values.decodeIfPresent(
+                PortraitLightingEffect.self,
+                forKey: .portraitLightingEffect
+            )
+            portraitLightingIntensity = try values.decodeIfPresent(
+                Double.self,
+                forKey: .portraitLightingIntensity
+            ).map { min(max($0.isFinite ? $0 : 0, 0), 1) }
             legacyOutputStoragePolicy = try values.decodeIfPresent(
                 String.self,
                 forKey: .legacyOutputStoragePolicy
@@ -331,12 +357,32 @@ actor DeferredPhotoProcessing {
                     )
                 } ?? (intensity.isFinite && intensity > 0))
                     || regionalLUT?.hasEffect == true
-                return storagePolicy == .processedOnly || requestsLUT ? ["processed"] : []
+                let requestsAperture = softwareApertureFNumber.map {
+                    SoftwareApertureRenderer.hasEffect(fNumber: $0)
+                } ?? false
+                return storagePolicy == .processedOnly || requestsLUT || requiresPortraitRender || requestsAperture
+                    ? ["processed"] : []
             }
         }
 
         var expectedCompositionKeys: [String] {
             compositionRequest.map { [$0.targetFOV.rawValue] } ?? []
+        }
+
+        var hasPortraitEffectsConfiguration: Bool {
+            portraitEffects != nil || portraitLightingEffect != nil
+        }
+
+        var requiresPortraitRender: Bool {
+            if let portraitEffects {
+                return portraitEffects.requiresRendering(
+                    lighting: portraitLightingEffect ?? .natural,
+                    intensity: portraitLightingIntensity ?? 1
+                )
+            }
+            guard let portraitLightingEffect else { return false }
+            let intensity = portraitLightingIntensity ?? 1
+            return portraitLightingEffect != .natural && intensity.isFinite && intensity > 0
         }
     }
 
@@ -608,7 +654,10 @@ actor DeferredPhotoProcessing {
         regionalLUT: RegionLUTSnapshot? = nil,
         storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
         saveToPhotos: Bool = true,
-        softwareApertureFNumber: Double? = nil
+        softwareApertureFNumber: Double? = nil,
+        portraitEffects: PortraitEffectsConfiguration? = nil,
+        portraitLightingEffect: PortraitLightingEffect? = nil,
+        portraitLightingIntensity: Double? = nil
     ) async throws -> String {
         guard nativeResult.kind == .photo else {
             throw DeferredPhotoProcessingError.invalidJob("photo result required")
@@ -688,6 +737,11 @@ actor DeferredPhotoProcessing {
             storagePolicy: storagePolicy,
             regionalLUT: regionalLUT,
             softwareApertureFNumber: softwareApertureFNumber,
+            portraitEffects: nativeResult.pairedVideoURL == nil ? portraitEffects : nil,
+            portraitLightingEffect: nativeResult.pairedVideoURL == nil
+                ? portraitLightingEffect : nil,
+            portraitLightingIntensity: nativeResult.pairedVideoURL == nil
+                ? portraitLightingIntensity : nil,
             stage: unsupportedRawLUT ? .blocked : .originalsPersisted,
             missingLUTIdentifier: nil
         )
@@ -1105,8 +1159,10 @@ actor DeferredPhotoProcessing {
             || job.regionalLUT?.hasEffect == true
         // APRALL2801: software depth-of-field also needs a processed derivative.
         let wantsSoftwareAperture = codec != .raw
+            && !job.hasPortraitEffectsConfiguration
             && (job.softwareApertureFNumber.map { SoftwareApertureRenderer.hasEffect(fNumber: $0) } ?? false)
-        let requiresDerivative = job.storagePolicy == .processedOnly || wantsLUT || wantsSoftwareAperture
+        let requiresDerivative = job.storagePolicy == .processedOnly || wantsLUT
+            || wantsSoftwareAperture || job.requiresPortraitRender
         if codec == .raw && wantsLUT {
             job.stage = .blocked
             job.failures["lut"] = DeferredPhotoProcessingError.unsupportedRawLUT.localizedDescription
@@ -1164,15 +1220,20 @@ actor DeferredPhotoProcessing {
                 kCVPixelFormatType_DisparityFloat32
             ]
             let depthIsDisparity = depthPixelFormat.map(disparityFormats.contains) ?? false
+            // PORTRA1003: both mask-based LUT and Portrait effects need maps
+            // matching the transformed image, otherwise segment that image again.
+            let auxiliaryGeometryMatches = job.nativeMetadata["shotguideHorizonLevelledDegrees"] == nil
             let output: Data
             if !wantsLUT {
-                output = original
+                // PORTRA1003: keep horizon leveling and other native transforms
+                // while leaving the journal's original bytes/checkpoint intact.
+                output = job.hasPortraitEffectsConfiguration ? processingInput : original
             } else {
                 output = try await renderer.processSinglePhoto(
                     original: processingInput, cube: cube, intensity: intensity, codec: codec,
                     backgroundOnly: job.backgroundOnly, regionalLUT: job.regionalLUT,
-                    depthData: depthData, depthIsDisparity: depthIsDisparity,
-                    matteData: matteData, usesSoftwareRenderer: usesSoftwareRenderer
+                    depthData: auxiliaryGeometryMatches ? depthData : nil, depthIsDisparity: depthIsDisparity,
+                    matteData: auxiliaryGeometryMatches ? matteData : nil, usesSoftwareRenderer: usesSoftwareRenderer
                 )
             }
             try Task.checkCancellation()
@@ -1180,7 +1241,37 @@ actor DeferredPhotoProcessing {
             // saved still matches the preview. No-op when the aperture is off.
             var blurMaskSource: String?
             var apertureOutput = output
-            if wantsSoftwareAperture, let fNumber = job.softwareApertureFNumber {
+            var portraitMetadata: [String: String] = [:]
+            if job.hasPortraitEffectsConfiguration {
+                // Depth/matte were captured in the original sensor geometry.
+                // Horizon leveling can crop/rotate `processingInput`, so avoid
+                // applying a misregistered auxiliary map in that case.
+                let rendered = PortraitLightingRenderer.renderPortraitPhoto(
+                    imageData: output,
+                    apertureFNumber: job.portraitEffects?.effectiveApertureFNumber,
+                    effect: job.portraitLightingEffect ?? .natural,
+                    intensity: job.portraitLightingIntensity ?? 1,
+                    depthData: auxiliaryGeometryMatches ? depthData : nil,
+                    depthIsDisparity: depthIsDisparity,
+                    portraitEffectsMatteData: auxiliaryGeometryMatches ? matteData : nil,
+                    codec: Self.captureCodec(for: codec)
+                )
+                apertureOutput = rendered.data
+                blurMaskSource = rendered.maskSource
+                portraitMetadata = [
+                    "portraitEffectsApertureFNumber": job.portraitEffects?.effectiveApertureFNumber
+                        .map { String(format: "%.1f", $0) } ?? "off",
+                    "portraitEffectsBackgroundBlurApplied": String(rendered.backgroundBlurApplied),
+                    "portraitEffectsMaskSource": rendered.maskSource,
+                    "portraitLightingEffect": (job.portraitLightingEffect ?? .natural).rawValue,
+                    "portraitLightingIntensity": String(job.portraitLightingIntensity ?? 1),
+                    "portraitLightingApplied": String(rendered.status.applied),
+                    "portraitLightingMaskSource": rendered.status.maskSource.rawValue,
+                    "portraitLightingFallbackReason": rendered.status.fallbackReason?.rawValue ?? "none",
+                    "portraitLightingUnavailableReason": rendered.status.unavailableReason?.rawValue ?? "none",
+                    "portraitLightingStatus": rendered.status.readbackValue
+                ]
+            } else if wantsSoftwareAperture, let fNumber = job.softwareApertureFNumber {
                 let blurred = try await renderer.applySoftwareAperture(
                     imageData: output, fNumber: fNumber, codec: codec,
                     depthData: depthData, depthIsDisparity: depthIsDisparity,
@@ -1190,30 +1281,33 @@ actor DeferredPhotoProcessing {
                 blurMaskSource = blurred.maskSource
             }
             try Task.checkCancellation()
+            var derivativeMetadata = [
+                "outputRole": "processed",
+                "lutIdentifier": job.regionalLUT?.metadataIdentifier
+                    ?? cube.descriptor.identifier,
+                "lutIntensity": String(
+                    job.regionalLUT?.maximumIntensity ?? intensity
+                ),
+                "lutScope": job.regionalLUT?.hasEffect == true
+                    ? "regional"
+                    : (job.backgroundOnly ? "depth_background" : "full_frame"),
+                "softwareAperture": job.softwareApertureFNumber.map {
+                    String(format: "f/%.1f", $0)
+                } ?? "off",
+                "softwareApertureMaskSource": blurMaskSource ?? "none",
+                "pipeline": job.backgroundOnly
+                    ? "shotguide_deferred_cinematic_background_lut"
+                    : (wantsLUT ? "shotguide_deferred_lut"
+                        : (job.hasPortraitEffectsConfiguration ? "shotguide_deferred_portrait"
+                            : (wantsSoftwareAperture ? "shotguide_deferred_software_aperture"
+                                : "shotguide_deferred_identity")))
+            ]
+            derivativeMetadata.merge(portraitMetadata) { _, new in new }
             var processed = Self.embedMetadata(
                 apertureOutput,
                 snapshot: job.metadataSnapshot,
                 codec: codec,
-                fields: [
-                    "outputRole": "processed",
-                    "lutIdentifier": job.regionalLUT?.metadataIdentifier
-                        ?? cube.descriptor.identifier,
-                    "lutIntensity": String(
-                        job.regionalLUT?.maximumIntensity ?? intensity
-                    ),
-                    "lutScope": job.regionalLUT?.hasEffect == true
-                        ? "regional"
-                        : (job.backgroundOnly ? "depth_background" : "full_frame"),
-                    "softwareAperture": job.softwareApertureFNumber.map {
-                        String(format: "f/%.1f", $0)
-                    } ?? "off",
-                    "softwareApertureMaskSource": blurMaskSource ?? "none",
-                    "pipeline": job.backgroundOnly
-                        ? "shotguide_deferred_cinematic_background_lut"
-                        : (wantsLUT ? "shotguide_deferred_lut"
-                            : (wantsSoftwareAperture ? "shotguide_deferred_software_aperture"
-                                : "shotguide_deferred_identity"))
-                ]
+                fields: derivativeMetadata
             )
             if pairedVideoURL != nil {
                 let pairPath = "derivatives/ShotGuide-\(safeFilename(job.takeID))-processed-paired.mov"
@@ -1486,12 +1580,19 @@ actor DeferredPhotoProcessing {
     private func processPendingJob(
         jobID: String,
         at directory: URL,
-        includeComposition: Bool
+        includeComposition: Bool,
+        retryFailures: Bool = false,
+        usesSoftwareRenderer: Bool = true
     ) async -> Bool {
         guard let validatedID = try? validatedTakeID(jobID) else { return false }
         await acquireTakeLock(validatedID)
         defer { releaseTakeLock(validatedID) }
         guard var job = try? Self.loadJob(at: directory) else { return false }
+        if retryFailures, job.stage != .completed {
+            job.stage = .originalsPersisted
+            job.failures.removeAll()
+            try? Self.persist(job, at: directory)
+        }
         guard job.isRunnable else { return true }
         do {
             try Task.checkCancellation()
@@ -1504,7 +1605,7 @@ actor DeferredPhotoProcessing {
                 job: &job,
                 at: directory,
                 includeComposition: includeComposition,
-                usesSoftwareRenderer: true
+                usesSoftwareRenderer: usesSoftwareRenderer
             )
             try Task.checkCancellation()
             try Self.persist(job, at: directory)
@@ -1529,12 +1630,70 @@ actor DeferredPhotoProcessing {
         let saved = !job.originalKeys.isEmpty && job.originalKeys.allSatisfy { job.originalPhotoLibraryIdentifiers[$0] != nil }
         let active = activeTakeIDs.contains(job.takeID)
         let reason = active ? nil : job.failures.values.sorted().first
-        let stage = job.stage == .completed ? "Completed" : active ? (saved ? "Processing Photo" : "Saving Original")
+        let savingOriginals = !saved && job.saveToPhotos && job.storagePolicy == .originalAndProcessed
+        let stage = job.stage == .completed ? "Completed" : active ? (savingOriginals ? "Saving Original" : "Processing Photo")
             : job.stage == .blocked || reason != nil
                 ? DeferredCaptureProcessing.failureStage(autoRetryAttempts[job.takeID, default: 0]) : "Queued"
         return CaptureProcessingQueueItem(id: "photo:" + job.takeID, kind: "Photo", capturedAt: job.createdAt,
             originalsSaved: saved, stage: stage, reason: reason,
-            canRetry: !active && job.stage != .completed && (job.stage == .blocked || reason != nil), completed: job.stage == .completed)
+            canRetry: !active && job.stage != .completed && (job.stage == .blocked || reason != nil), completed: job.stage == .completed,
+            isProcessing: active, canStart: !active && job.stage != .completed, canDelete: !active,
+            sourceCount: job.originalKeys.count,
+            outputFormat: (job.photoCodec?.rawValue ?? job.outputFormat?.rawValue)?.uppercased(),
+            operations: queueOperations(for: job), storagePolicy: job.storagePolicy, savesToPhotos: job.saveToPhotos)
+    }
+
+    private func queueOperations(for job: DeferredPhotoJob) -> [CaptureProcessingOperation] {
+        var result: [CaptureProcessingOperation] = [.init(kind: .encodePhoto)]
+        if let request = job.compositionRequest {
+            let dimensions = request.outputDimensions.map { "\($0.width) × \($0.height)" }
+            result.append(.init(kind: .photoComposition, value: dimensions))
+        }
+        if job.lutIdentifier != "identity" && (job.standardIntensity ?? 0) > 0
+            || job.lutConfiguration.map(Self.requestsLUT) == true || job.regionalLUT?.hasEffect == true {
+            result.append(.init(kind: .colorGrading))
+        }
+        if job.hasPortraitEffectsConfiguration {
+            let fNumber = job.portraitEffects?.effectiveApertureFNumber
+            let effect = job.portraitLightingEffect ?? .natural
+            let intensity = job.portraitLightingIntensity ?? 1
+            if let fNumber {
+                result.append(.init(
+                    kind: .aperture,
+                    value: "Portrait f/\(String(format: "%.1f", fNumber))"
+                ))
+            }
+            if effect != .natural && intensity > 0 {
+                result.append(.init(
+                    kind: .portraitLighting,
+                    value: "\(effect.rawValue) \(Int((intensity * 100).rounded()))%"
+                ))
+            }
+        } else if let fNumber = job.softwareApertureFNumber {
+            result.append(.init(kind: .aperture, value: String(format: "f/%.1f", fNumber)))
+        }
+        if job.auxiliaryFiles["pairedVideo"] != nil { result.append(.init(kind: .livePhoto)) }
+        return result
+    }
+
+    // QUECTL1003: queued and failed photos share the existing per-take lock and checkpoints.
+    func runQueueJob(_ takeID: String, mode: CaptureProcessingQueue.RunMode) async throws -> Bool {
+        let id = try validatedTakeID(takeID)
+        guard !activeTakeIDs.contains(id) else { return false }
+        let directory = try jobDirectory(for: id, create: false)
+        let job = try Self.loadJob(at: directory)
+        if job.stage == .completed { return true }
+        if mode == .automaticRetry {
+            guard queueItem(for: job).canRetry,
+                  autoRetryAttempts[id, default: 0] < DeferredCaptureProcessing.maximumAutoRetryAttempts else { return false }
+            autoRetryAttempts[id, default: 0] += 1
+            try await Task.sleep(for: .seconds(2 * autoRetryAttempts[id, default: 1]))
+            try Task.checkCancellation()
+        }
+        let software = mode == .manual ? await Self.usesSoftwareRendererForPriority() : true
+        return await processPendingJob(jobID: id, at: directory, includeComposition: mode != .priorityRecovery,
+                                       retryFailures: mode == .manual || mode == .automaticRetry,
+                                       usesSoftwareRenderer: software)
     }
 
     func queueSnapshot() -> [CaptureProcessingQueueItem] {
@@ -1558,6 +1717,8 @@ actor DeferredPhotoProcessing {
             }
         }
     }
+
+    func prepareQueueInventory() -> Bool { migrateLegacyJobsIfNeeded() }
 
     func autoRetryFailedJobs() async {
         for directory in jobDirectories() ?? [] {
@@ -1879,13 +2040,16 @@ actor DeferredPhotoProcessing {
         return cube
     }
 
-    private func migrateLegacyJobsIfNeeded() {
-        guard let legacyRoot = try? legacyPendingRoot(),
-              let directories = try? FileManager.default.contentsOfDirectory(
+    @discardableResult
+    private func migrateLegacyJobsIfNeeded() -> Bool {
+        guard let legacyRoot = try? legacyPendingRoot() else { return false }
+        guard FileManager.default.fileExists(atPath: legacyRoot.path) else { return true }
+        guard let directories = try? FileManager.default.contentsOfDirectory(
                   at: legacyRoot,
                   includingPropertiesForKeys: [.isDirectoryKey],
                   options: [.skipsHiddenFiles]
-              ) else { return }
+              ) else { return false }
+        var succeeded = true
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         for legacyDirectory in directories {
@@ -1893,14 +2057,18 @@ actor DeferredPhotoProcessing {
                 continue
             }
             let journalURL = legacyDirectory.appendingPathComponent("staging.json")
+            guard FileManager.default.fileExists(atPath: journalURL.path) else { continue }
             guard let data = try? Data(contentsOf: journalURL),
                   let legacy = try? decoder.decode(StoredMultiPhotoStagingManifest.self, from: data),
                   let takeID = try? validatedTakeID(legacy.take.takeID) else {
+                succeeded = false
                 continue
             }
-            guard let destination = try? jobDirectory(for: takeID, create: true),
-                  !FileManager.default.fileExists(atPath: destination.appendingPathComponent("manifest.json").path)
-            else {
+            guard let destination = try? jobDirectory(for: takeID, create: true) else {
+                succeeded = false
+                continue
+            }
+            if FileManager.default.fileExists(atPath: destination.appendingPathComponent("manifest.json").path) {
                 moveLegacyDirectoryAside(legacyDirectory, takeID: takeID)
                 continue
             }
@@ -1992,6 +2160,8 @@ actor DeferredPhotoProcessing {
                 try Self.persist(job, at: destination)
                 moveLegacyDirectoryAside(legacyDirectory, takeID: takeID)
             } catch {
+                succeeded = false
+                CameraDiagnostics.shared.record(error: error, event: "processing_queue_migration_failed")
                 if !FileManager.default.fileExists(
                     atPath: destination.appendingPathComponent("manifest.json").path
                 ) {
@@ -2000,6 +2170,7 @@ actor DeferredPhotoProcessing {
                 continue
             }
         }
+        return succeeded
     }
 
     private static func persistLegacyLUTSnapshot(

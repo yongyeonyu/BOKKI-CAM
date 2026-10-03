@@ -92,10 +92,12 @@ enum RideHUDDashboardRenderer {
         let opacity = layout.opacity
         // MAPHUD1001: match the live HUD's map-behind-metrics ordering.
         if let mapImage {
-            context.draw(
-                mapImage,
-                in: RideHUDDashboardLayoutMetrics.frame(for: .map, layout: layout, in: canvasSize)
-            )
+            context.saveGState()
+            context.setAlpha(CGFloat(opacity))
+            // HUDFADE03A: use the same UIKit orientation as the text renderer.
+            UIImage(cgImage: mapImage).draw(in: HUDMapFadeLayout.renderFrame(for:
+                RideHUDDashboardLayoutMetrics.frame(for: .map, layout: layout, in: canvasSize)))
+            context.restoreGState()
         }
         let dateFormatter = DateFormatter()
         dateFormatter.locale = Locale(identifier: "en_US_POSIX")
@@ -111,7 +113,8 @@ enum RideHUDDashboardRenderer {
                 scale: scale(for: .date, layout: layout)
             ),
             color: UIColor.white.withAlphaComponent(CGFloat(opacity)),
-            alignment: .left,
+            alignment: HUDMetricAlignment(normalizedCenterX:
+                layout.widgets.first { $0.id == RideHUDWidgetID.date.rawValue }?.normalizedX ?? 0.5) == .leading ? .left : .right,
             context: context
         )
 

@@ -487,6 +487,26 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
     }
 }
 
+private struct CameraExpandedPanelBoundsKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+/// SETCLS1003: only the area outside the visible card accepts dismissal taps.
+private struct CameraSettingsOutsideShape: Shape {
+    let panelBounds: CGRect
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        path.addRoundedRect(in: panelBounds, cornerSize: CGSize(width: 28, height: 28))
+        return path
+    }
+}
+
 /// iOS 26-inspired controls for the live ShotGuide camera surface.
 ///
 /// The view only mutates bindings and calls closures. It does not own an
@@ -740,6 +760,19 @@ struct CameraControlsView: View {
                 bottomControls
             }
             .frame(width: width, height: height)
+            .overlayPreferenceValue(CameraExpandedPanelBoundsKey.self) { panelAnchor in
+                if isExpanded, !modeSwitchOnly, let panelAnchor {
+                    GeometryReader { dismissProxy in
+                        Color.clear
+                            .contentShape(
+                                CameraSettingsOutsideShape(panelBounds: dismissProxy[panelAnchor]),
+                                eoFill: true
+                            )
+                            .onTapGesture { isExpanded = false }
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
         }
         .foregroundStyle(.white)
         .safeAreaPadding(.top, 0)
@@ -752,10 +785,8 @@ struct CameraControlsView: View {
     }
 
     private var topBar: some View {
-        // Two independent elements, NOT sharing one row's width:
-        //  • the action-icon menu bar uses the FULL phone width (below the notch)
-        //  • the resolution chip is a leading overlay in the Dynamic Island band
-        //    (top-left of the notch), so its width never steals from the bar.
+        // RESROW1003: resolution lives beside the bottom lens readback. The
+        // action bar and trailing codec/status/settings retain their positions.
         ZStack(alignment: .topLeading) {
             // Full-width action/menu bar.
             HStack(alignment: .center, spacing: 10) {
@@ -767,14 +798,6 @@ struct CameraControlsView: View {
             .padding(.horizontal, CameraUIControlMetrics.topBarContentHorizontalPadding)
             .background(.black.opacity(0.42), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
-
-            // Resolution chip: pinned top-leading, lifted into the Dynamic
-            // Island band. Sits to the LEFT of the Island only.
-            topFormatControl
-                .fixedSize(horizontal: true, vertical: false)
-                .background(.black.opacity(0.42), in: Capsule())
-                .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
-                .offset(y: -46)
 
             // Format + frame chip + device status: pinned top-trailing, lifted
             // into the Dynamic Island band, to the RIGHT of the Island. Shows
@@ -893,8 +916,7 @@ struct CameraControlsView: View {
         .accessibilityIdentifier("shotguide.camera.focus.manualSlider")
     }
 
-    // Status items that stay in the action-menu capsule (the format readout
-    // moved out to its own chip — see topBar / RESDISP919F).
+    // Status items that stay in the action-menu capsule.
     private var topStatusGroup: some View {
         HStack(alignment: .center, spacing: 4) {
             exposureStatus
@@ -904,12 +926,6 @@ struct CameraControlsView: View {
         }
         .frame(height: 38)
         .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var topFormatControlWidth: CGFloat {
-        // RESDISP919F: widened so the chip fills the band left of the Dynamic
-        // Island (was 124/144 which clipped the "· 3:4" readout).
-        mode == .portrait ? 168 : 184
     }
 
     private var resourceStatusButton: some View {
@@ -976,7 +992,7 @@ struct CameraControlsView: View {
     }
 
     @ViewBuilder
-    private var topFormatControl: some View {
+    private var captureFormatReadback: some View {
         if mode.requiresVideoRecording && settings.usesMultiCamSession {
             dualVideoSummaryControl
         } else {
@@ -984,22 +1000,19 @@ struct CameraControlsView: View {
         }
     }
 
-    // Leading Dynamic-Island chip for single-camera modes. Read-only display of
-    // the current resolution (video adds " · <fps>"). Values are changed from
-    // the settings panel, not by tapping this chip.
+    // RESROW1003: compact bottom readback of resolution (video adds FPS).
+    // Values are still changed from the settings panel.
     private var singleCameraFormatChip: some View {
         let isVideo = mode.requiresVideoRecording && !settings.usesMultiCamSession
         let label: String = isVideo
             ? "\(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle)"
             : photoResolutionTitle
         return Text(label)
-            .font(.system(size: isVideo ? 9 : 12, weight: .semibold).monospacedDigit())
+            .font(.caption2.weight(.semibold).monospacedDigit())
             .lineLimit(1)
             .minimumScaleFactor(0.72)
             .allowsTightening(true)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .frame(height: 38, alignment: .leading)
+            .foregroundStyle(.white.opacity(0.82))
             .accessibilityIdentifier("shotguide.camera.resolutionChip")
             .accessibilityLabel("\(cameraUIString("camera.menu.resolution")), \(label)")
     }
@@ -1037,15 +1050,15 @@ struct CameraControlsView: View {
     }
 
     private var dualVideoSummaryControl: some View {
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .center, spacing: 1) {
             Text(dualVideoSummaryLine(for: .front))
             Text(dualVideoSummaryLine(for: .back))
         }
         .font(.caption2.weight(.semibold).monospacedDigit())
         .lineLimit(1)
         .minimumScaleFactor(0.72)
-        .padding(.horizontal, 8)
-        .frame(width: topFormatControlWidth, height: 38, alignment: .leading)
+        .foregroundStyle(.white.opacity(0.82))
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("camera.dual.video.format.summary")
         .accessibilityLabel(
             "\(cameraUIString("camera.accessibility.videoFormat")), "
@@ -1055,7 +1068,7 @@ struct CameraControlsView: View {
     }
 
     private func dualVideoSummaryLine(for side: DualCaptureCameraSide) -> String {
-        // Short F / R labels so the summary fits beside the Dynamic Island.
+        // Short F / R labels distinguish both streams in the bottom readback.
         let title = side == .front ? "F" : "R"
         let pane: MultiCamPreviewPane = side == .front ? .front : .back
         if settings.usesMultiCamSession {
@@ -1583,6 +1596,7 @@ struct CameraControlsView: View {
                         }
                     }
                 }
+                .accessibilityIdentifier("shotguide.camera.output.storagePolicy")
                 .disabled(isRecording)
                 if settings.mode == .dualAspect {
                     actionButton(
@@ -1630,6 +1644,27 @@ struct CameraControlsView: View {
                             notifySettingsChanged()
                         }
                     }
+                    .disabled(isRecording)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(
+                            LocalizedStringKey("camera.processing.backgroundComposition"),
+                            isOn: Binding(
+                                get: { CameraModeSettingsStore.backgroundCompositionEnabled },
+                                set: { enabled in
+                                    CameraModeSettingsStore.backgroundCompositionEnabled = enabled
+                                    settings.backgroundCompositionEnabled = enabled
+                                    notifySettingsChanged()
+                                }
+                            )
+                        )
+                        .accessibilityIdentifier("shotguide.camera.backgroundComposition")
+                        Text(LocalizedStringKey("camera.processing.backgroundComposition.detail"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .disabled(isRecording)
                 }
                 if mode.isPhotoMode {
@@ -1687,6 +1722,8 @@ struct CameraControlsView: View {
         .frame(height: maxHeight)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .accessibilityIdentifier(CameraUIAccessibilityID.expandedPanel)
+        .accessibilityAction(.escape) { isExpanded = false }
+        .anchorPreference(key: CameraExpandedPanelBoundsKey.self, value: .bounds) { $0 }
         .padding(.horizontal, 12)
         .padding(.bottom, CameraUIControlMetrics.expandedPanelBottomSpacing)
     }
@@ -1696,6 +1733,7 @@ struct CameraControlsView: View {
             // Flash, Timer and Live Photo live in the top bar; removed here to
             // avoid duplicating those controls in the settings menu.
             if mode == .portrait {
+                PortraitBackgroundControls(settings: $settings, onSettingsChanged: notifySettingsChanged)
                 portraitLightingControls
             }
         }
@@ -1811,23 +1849,34 @@ struct CameraControlsView: View {
             .accessibilityIdentifier("shotguide.camera.lensStrip")
         }
         .frame(height: 50)
-        .overlay(alignment: .bottom) {
-            // ZMRDBK2801: lens · zoom · physical/digital readback, also in the
-            // other single-camera modes.
-            if [.cinematic, .video, .photo, .portrait, .spatialVideo, .pano].contains(mode) {
+        .frame(maxWidth: .infinity)
+        .offset(y: 6)
+        .disabled(isRecording)
+    }
+
+    // RESROW1003: center the combined content, with resolution to the right of
+    // the existing lens description. This also reserves room for two streams.
+    private var captureInfoRow: some View {
+        HStack(alignment: .center, spacing: 10) {
+            if !settings.usesMultiCamSession,
+               [.cinematic, .video, .photo, .portrait, .spatialVideo, .pano].contains(mode) {
                 Text(cinematicZoomReadbackTitle)
                     .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.82))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .allowsTightening(true)
                     .accessibilityLabel(cameraUIString("camera.cinematic.zoomReadback"))
                     .accessibilityValue(cinematicZoomReadbackAccessibilityValue)
                     .accessibilityIdentifier("shotguide.camera.cinematic.zoomReadback")
-                    .offset(y: 18)
             }
+            captureFormatReadback
         }
+        .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
-        .offset(y: 6)
-        .disabled(isRecording)
+        .frame(minHeight: 28)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.camera.captureInfoRow")
     }
 
     // Selectable video resolutions come from the active lens and mode policy.
@@ -1877,9 +1926,7 @@ struct CameraControlsView: View {
         }).sorted(by: >)
     }
 
-    // Unified top-left chip popover: Resolution + Aspect + (video) Frame rate.
-    // Used across all single-camera modes so the resolution chip always opens a
-    // resolution/aspect/frame list.
+    // Unified format popover: Resolution + Aspect + (video) Frame rate.
     private var topLeftFormatPopover: some View {
         let isVideo = mode.requiresVideoRecording && !settings.usesMultiCamSession
         return VStack(spacing: 0) {
@@ -2748,6 +2795,14 @@ struct CameraControlsView: View {
                     .accessibilityHidden(modeSwitchOnly)
             }
             .frame(height: 160)
+            .overlay(alignment: .top) {
+                captureInfoRow
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(height: 28, alignment: .bottom)
+                    .offset(y: -12)
+                    .allowsHitTesting(!modeSwitchOnly)
+                    .accessibilityHidden(modeSwitchOnly)
+            }
             .background(alignment: .center) {
                 RoundedRectangle(
                     cornerRadius: CameraUIControlMetrics.bottomControlsCornerRadius,
@@ -3464,7 +3519,14 @@ struct CameraControlsView: View {
 
     private var portraitLightingStatusTitle: String {
         let effect = settings.portraitLightingEffect
-        guard effect != .natural else { return "Natural · native capture" }
+        if settings.photoCodec == .raw || settings.livePhotoEnabled {
+            return String(localized: "Portrait effects require HEIF or JPEG with Live Photo off.")
+        }
+        guard effect != .natural else {
+            return settings.portraitEffects.effectiveApertureFNumber.map {
+                String(localized: "Background blur") + " · " + String(format: "f/%.1f", $0)
+            } ?? String(localized: "Blur off")
+        }
         guard capability.supportsPortraitLighting else {
             return "Unavailable · person mask unavailable"
         }
@@ -3530,7 +3592,7 @@ struct CameraControlsView: View {
     }
 
     /// Drops the " · A:B" aspect suffix that displayLabel appends, so the
-    /// top-bar resolution chip shows the pixel dimensions only.
+    /// resolution readback shows the pixel dimensions only.
     private static func resolutionOnly(_ label: String) -> String {
         if let range = label.range(of: " · ") {
             return String(label[..<range.lowerBound])

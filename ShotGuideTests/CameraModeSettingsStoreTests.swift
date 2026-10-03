@@ -5,6 +5,41 @@ import CameraCore
 
 @MainActor
 final class CameraModeSettingsStoreTests: XCTestCase {
+    func testPORTRA1003OldPortraitProfileGetsDedicatedDefaults() throws {
+        try withURL { url in
+            try Data(#"{"version":1,"lastMode":"portrait","modes":{"portrait":{"settings":{"mode":"portrait","softwareApertureEnabled":false}}}}"#.utf8).write(to: url)
+            let settings = try XCTUnwrap(CameraModeSettingsStore(url: url).lastProfile?.settings)
+            XCTAssertFalse(settings.softwareApertureEnabled)
+            XCTAssertTrue(settings.portraitEffects.backgroundBlurEnabled)
+            XCTAssertEqual(settings.portraitEffects.effectiveApertureFNumber, 2.8)
+            XCTAssertTrue(settings.portraitEffects.facePriorityEnabled)
+        }
+    }
+
+    func testPORTRA1003PortraitPreferencesRemainSeparateFromPhotoOnRelaunch() throws {
+        try withURL { url in
+            let store = CameraModeSettingsStore(url: url)
+            var portrait = ShotGuideCaptureSettings.default
+            portrait.mode = .portrait
+            portrait.portraitEffects.apertureFNumber = 1.8
+            portrait.portraitEffects.compositionGuideEnabled = false
+            portrait.portraitLightingEffect = .studio
+            try store.save(CameraModeSettingsProfile(settings: portrait))
+            var photo = ShotGuideCaptureSettings.default
+            photo.mode = .photo
+            photo.softwareApertureEnabled = false
+            photo.simulatedAperture = 8
+            try store.save(CameraModeSettingsProfile(settings: photo))
+            let reopened = CameraModeSettingsStore(url: url)
+            XCTAssertEqual(reopened.profile(for: .portrait)?.settings.portraitEffects.effectiveApertureFNumber, 1.8)
+            XCTAssertEqual(reopened.profile(for: .portrait)?.settings.portraitEffects.compositionGuideEnabled, false)
+            XCTAssertEqual(reopened.profile(for: .portrait)?.settings.portraitLightingEffect, .studio)
+            XCTAssertEqual(reopened.profile(for: .photo)?.settings.simulatedAperture, 8)
+            XCTAssertEqual(reopened.profile(for: .photo)?.settings.softwareApertureEnabled, false)
+            XCTAssertEqual(reopened.profile(for: .photo)?.settings.portraitLightingEffect, .natural)
+        }
+    }
+
     func testCreatorSingleSensorProfileRestoresChosenPhysicalSensor() throws {
         try withURL { url in
             var settings = ShotGuideCaptureSettings.default

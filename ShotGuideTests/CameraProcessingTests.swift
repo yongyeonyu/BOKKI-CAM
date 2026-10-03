@@ -1,7 +1,10 @@
 @preconcurrency import AVFoundation
+import BackgroundTasks
+import VideoToolbox
 import CoreImage
 import CameraContracts
 import CameraCore
+import CameraUI
 import CameraMediaProcessing
 import CameraPreviewKit
 import CoreVideo
@@ -20,6 +23,714 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    func testPIPBG1003AContinuedTaskConcreteRegistrationAndCompletion() async throws {
+        let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(authorization == .authorized || authorization == .limited, "Requires Photos access")
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let directory = support.appendingPathComponent("ShotGuide/PIPBG1003A-continued-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sources = [directory.appendingPathComponent("back.mov"), directory.appendingPathComponent("front.mov")]
+        for url in sources { try makeVideo(at: url, width: 320, height: 240, transform: .identity, frameCount: 60) }
+        let job = DeferredCaptureJob(directory: directory, originalVideoURLs: sources,
+            backgroundCompositionEnabled: true, compositionVideoBitRate: 500_000, pipConfiguration: .backMain)
+        try await DeferredCaptureProcessing.shared.enqueue(job)
+        let completed = expectation(description: "Concrete continued task completes one durable take")
+        let observer = NotificationCenter.default.addObserver(forName: .shotGuideCompositionCompleted, object: nil, queue: nil) { note in
+            if note.object as? UUID == job.id { completed.fulfill() }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        // BGGPU1003A: verify the OS resource grant reaches the actual renderer.
+        let supportsGPU = BGTaskScheduler.supportedResources.contains(.gpu)
+        await MainActor.run { BackgroundCompositionCoordinator.start(jobID: job.id, enabled: true) }
+        await fulfillment(of: [completed], timeout: 45)
+        let result = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+        XCTAssertEqual(result.urls.count, 1); XCTAssertEqual(result.photoLibraryIdentifiers.count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("deferred-processing.json").path))
+        func jobEvents() throws -> [CameraDiagnosticEntry] {
+            CameraDiagnostics.shared.flush()
+            let handle = try FileHandle(forReadingFrom: CameraDiagnostics.shared.logURL)
+            defer { try? handle.close() }
+            let end = try handle.seekToEnd()
+            try handle.seek(toOffset: end > 1_048_576 ? end - 1_048_576 : 0)
+            let data = try handle.readToEnd() ?? Data()
+            return data.split(separator: 0x0A).compactMap {
+                try? JSONDecoder().decode(CameraDiagnosticEntry.self, from: Data($0))
+            }.filter { $0.fields["job_id"] == job.id.uuidString }
+        }
+        var events = try jobEvents()
+        for _ in 0..<30 {
+            if events.contains(where: { $0.event == "composition_continued_task_completed" }) { break }
+            try await Task.sleep(for: .milliseconds(100))
+            events = try jobEvents()
+        }
+        let accepted = try XCTUnwrap(events.first { $0.event == "composition_continued_task_accepted" })
+        let started = try XCTUnwrap(events.first { $0.event == "composition_continued_task_started" })
+        let rendered = try XCTUnwrap(events.first {
+            $0.event == "video_processing_resources_selected" && $0.fields["stage"] == "pip"
+        })
+        let finished = try XCTUnwrap(events.first { $0.event == "composition_continued_task_completed" })
+        let resource = try XCTUnwrap(accepted.fields["resource"])
+        XCTAssertEqual(started.fields["resource"], resource)
+        XCTAssertEqual(rendered.fields["renderer"], resource)
+        XCTAssertEqual(finished.fields["resource"], resource)
+        XCTAssertEqual(finished.fields["cancelled"], "false")
+        if supportsGPU {
+            XCTAssertTrue(events.contains {
+                $0.event == "composition_continued_resources_requested" && $0.fields["resource"] == "gpu"
+            })
+            if resource == "cpu" {
+                XCTAssertTrue(events.contains {
+                    $0.event == "composition_continued_task_submit_failed" && $0.fields["resource"] == "gpu"
+                }, "CPU fallback on a GPU-capable device must have a recorded GPU rejection")
+            }
+        } else {
+            XCTAssertEqual(resource, "cpu")
+        }
+        let asset = AVURLAsset(url: try XCTUnwrap(result.urls.first))
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let size = try await track.load(.naturalSize), fps = try await track.load(.nominalFrameRate)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(size, CGSize(width: 320, height: 240))
+        XCTAssertEqual(fps, 30, accuracy: 0.2)
+        XCTAssertEqual(duration.seconds, 2, accuracy: 0.02)
+        let logAttachment = XCTAttachment(data: try JSONEncoder().encode(events), uniformTypeIdentifier: UTType.json.identifier)
+        logAttachment.name = "BGGPU1003A-OS-resource-renderer-events.json"
+        logAttachment.lifetime = .keepAlways; add(logAttachment)
+        let movieAttachment = XCTAttachment(contentsOfFile: try XCTUnwrap(result.urls.first))
+        movieAttachment.name = "BGGPU1003A-OS-granted-composition.mov"
+        movieAttachment.lifetime = .keepAlways; add(movieAttachment)
+        print("BGGPU1003A supportedGPU=\(supportsGPU) OSGranted=\(resource) renderer=\(resource) 320x240@30 duration=\(duration.seconds) Photos=1")
+        print("PIPBG1003A continued coordinator completion=1 Photos=1; verify accepted/started/completed OS events in this test log")
+    }
+
+    func testPIPBG1003AQueueProgressCancellationAndPhotosRecovery() async throws {
+        let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(authorization == .authorized || authorization == .limited, "Requires Photos access")
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let directory = support.appendingPathComponent("ShotGuide/PIPBG1003A-recovery-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let back = directory.appendingPathComponent("back.mov"), front = directory.appendingPathComponent("front.mov")
+        for (url, color) in [(back, CIColor(red: 0, green: 0, blue: 1)), (front, CIColor(red: 1, green: 0, blue: 0))] {
+            let buffer = try makePixelBuffer(width: 320, height: 240)
+            CIContext().render(CIImage(color: color).cropped(to: .init(x: 0, y: 0, width: 320, height: 240)), to: buffer)
+            try makeVideo(at: url, width: 320, height: 240, transform: .identity, pixelBuffer: buffer, frameCount: 30)
+        }
+        let originals = try [back, front].map { try Data(contentsOf: $0) }
+        var telemetry = RideTelemetryTimeline()
+        telemetry.append(.init(hostTimeSeconds: 100, state: RideTelemetryState(timestamp: Date(), latitude: 37, longitude: 127,
+            speedMetersPerSecond: 10, altitudeMeters: 20, horizontalAccuracy: 3, courseDegrees: 0,
+            distanceMeters: 100, gradePercent: 2, elapsedSeconds: 10)))
+        let configuration = MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: .back,
+            pipRect: .init(x: 0.05, y: 0.05, width: 0.25, height: 0.25), pipMask: .circle)
+        let job = DeferredCaptureJob(directory: directory, originalVideoURLs: [back, front],
+            backgroundCompositionEnabled: false, pipLayoutTimeline: [.init(mediaSeconds: 0, configuration: configuration)],
+            compositionVideoBitRate: 500_000, pipConfiguration: configuration,
+            hud: .init(style: .speedometer, measurementSystem: .metric, timeline: telemetry, commonStartSeconds: 100,
+                layout: .init(normalizedX: 0.5, normalizedY: 0.7, scale: 1, opacity: 1)), denoise: false)
+        try await DeferredCaptureProcessing.shared.enqueue(job)
+        let cancelled = Task { await DeferredCaptureProcessing.shared.processComposition(jobID: job.id, progress: { _ in }) }
+        cancelled.cancel()
+        let cancelledResult = await cancelled.value
+        XCTAssertFalse(cancelledResult)
+        let journal = directory.appendingPathComponent("deferred-processing.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: journal.path), "Interrupted work must preserve its durable journal")
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        let restored = try decoder.decode(DeferredCaptureJob.self, from: Data(contentsOf: journal))
+        XCTAssertEqual(restored.pipLayoutTimeline.count, 1); XCTAssertEqual(restored.hud?.timeline.samples.count, 1)
+        let progress = Progress(totalUnitCount: 1000)
+        let recovered = await DeferredCaptureProcessing.shared.processComposition(jobID: restored.id,
+            progress: { progress.completedUnitCount = Int64($0 * 1000) })
+        XCTAssertTrue(recovered); XCTAssertEqual(progress.completedUnitCount, 1000)
+        let repeated = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+        XCTAssertEqual(repeated.urls.count, 1); XCTAssertEqual(repeated.photoLibraryIdentifiers.count, 1)
+        let second = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+        XCTAssertEqual(second.photoLibraryIdentifiers, repeated.photoLibraryIdentifiers, "Retry must not duplicate Photos saves")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path))
+        XCTAssertEqual(try [back, front].map { try Data(contentsOf: $0) }, originals)
+        let photo = try XCTUnwrap(PHAsset.fetchAssets(withLocalIdentifiers: repeated.photoLibraryIdentifiers, options: nil).firstObject)
+        let resource = try XCTUnwrap(PHAssetResource.assetResources(for: photo).first { $0.type == .video })
+        let readback = directory.appendingPathComponent("photos-final.mov")
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: readback, options: nil) { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
+        let image = try AVAssetImageGenerator(asset: AVURLAsset(url: readback)).copyCGImage(at: .zero, actualTime: nil)
+        XCTAssertTrue(isRed(pixel(in: image, x: 56, y: 198))); XCTAssertTrue(isBlue(pixel(in: image, x: 300, y: 200)))
+        let attachment = XCTAttachment(contentsOfFile: readback); attachment.name = "PIPBG1003A-recovered-Photos-PiP-HUD.mov"; attachment.lifetime = .keepAlways; add(attachment)
+        print("PIPBG1003A recovery journal+HUD+layout+originals preserved, progress=100%, Photos=1 and retry deduplicated")
+    }
+
+    func testPIPBG1003APassthroughMuxPreservesVideoPacketsAndAlignsCompleteAudio() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("PIPBG1003A-mux-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("video.mov"), audio = root.appendingPathComponent("mix.wav")
+        try makeVideo(at: video, width: 320, height: 240, transform: .identity, frameCount: 30, codec: .hevc)
+        try makeWAV(at: audio, duration: 1.2, frequency: 880)
+        let output = try await VideoAudioPassthroughMuxer.replaceAudio(videoURL: video, audioURL: audio,
+            destination: root.appendingPathComponent("mux.mov"), audioStartSeconds: 0.2)
+        func packets(_ url: URL) async throws -> [Data] {
+            let asset = AVURLAsset(url: url)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: try XCTUnwrap(tracks.first), outputSettings: nil)
+            reader.add(output); XCTAssertTrue(reader.startReading())
+            var result: [Data] = []
+            while let sample = output.copyNextSampleBuffer() {
+                guard CMSampleBufferGetTotalSampleSize(sample) > 0 else {
+                    XCTAssertNil(CMSampleBufferGetImageBuffer(sample), "Packet readback must remain compressed")
+                    continue
+                }
+                let block = try XCTUnwrap(CMSampleBufferGetDataBuffer(sample))
+                var bytes = Data(count: CMBlockBufferGetDataLength(block))
+                let byteCount = bytes.count
+                let status = bytes.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: byteCount, destination: $0.baseAddress!) }
+                XCTAssertEqual(status, noErr); result.append(bytes)
+            }
+            XCTAssertEqual(reader.status, .completed)
+            return result
+        }
+        let sourcePackets = try await packets(video), finalPackets = try await packets(output)
+        XCTAssertEqual(finalPackets, sourcePackets, "Compressed video must remain byte-identical after replacing microphone mix")
+        XCTAssertEqual(finalPackets.count, 30)
+        let asset = AVURLAsset(url: output)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let size = try await track.load(.naturalSize), fps = try await track.load(.nominalFrameRate)
+        XCTAssertEqual(size, CGSize(width: 320, height: 240)); XCTAssertEqual(fps, 30, accuracy: 0.2)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(audioTracks.count, 1)
+        let reader = try AVAssetReader(asset: asset)
+        let audioOutput = AVAssetReaderTrackOutput(track: try XCTUnwrap(audioTracks.first), outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false])
+        reader.add(audioOutput); XCTAssertTrue(reader.startReading())
+        var count = 0, energy = 0.0
+        while let sample = audioOutput.copyNextSampleBuffer() {
+            let block = try XCTUnwrap(CMSampleBufferGetDataBuffer(sample))
+            var values = [Int16](repeating: 0, count: CMBlockBufferGetDataLength(block) / 2)
+            let bytesCount = values.count * 2
+            _ = values.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytesCount, destination: $0.baseAddress!) }
+            for value in values { energy += Double(value) * Double(value) }; count += values.count
+        }
+        XCTAssertEqual(count, 48_000, accuracy: 100)
+        XCTAssertGreaterThan(sqrt(energy / Double(count)), 8_000)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 1, accuracy: 0.02)
+        let lateOutput = try await VideoAudioPassthroughMuxer.replaceAudio(videoURL: video, audioURL: audio,
+            destination: root.appendingPathComponent("late-mux.mov"), audioOffsetSeconds: 0.2)
+        let latePackets = try await packets(lateOutput)
+        XCTAssertEqual(latePackets, sourcePackets, "Late audio must leave the full video untouched")
+        let lateAsset = AVURLAsset(url: lateOutput)
+        let lateTracks = try await lateAsset.loadTracks(withMediaType: .audio)
+        let lateTrack = try XCTUnwrap(lateTracks.first)
+        let lateRange = try await lateTrack.load(.timeRange)
+        let lateSegments = try await lateTrack.load(.segments)
+        let firstAudioMedia = try XCTUnwrap(lateSegments.first { !$0.isEmpty })
+        XCTAssertEqual(firstAudioMedia.timeMapping.target.start.seconds, 0.2, accuracy: 0.003)
+        XCTAssertEqual(lateRange.end.seconds, 1, accuracy: 0.003)
+        let attachment = XCTAttachment(contentsOfFile: output); attachment.name = "PIPBG1003A-passthrough-complete-mix.mov"; attachment.lifetime = .keepAlways; add(attachment)
+        print("PIPBG1003A mux byteIdenticalPackets=true videoFrames=\(finalPackets.count) audioSamples=\(count)")
+    }
+
+    func testPIPBG1003AHEVCMain10HLGSurvivesFusedComposition() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("PIPBG1003A-hdr-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let back = root.appendingPathComponent("back.mov"), front = root.appendingPathComponent("front.mov")
+        var buffer: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 320, 240, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer), kCVReturnSuccess)
+        let frame = try XCTUnwrap(buffer)
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.itur_2100_HLG))
+        CVBufferSetAttachment(frame, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+        CVBufferSetAttachment(frame, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_2100_HLG, .shouldPropagate)
+        CVBufferSetAttachment(frame, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+        CIContext().render(CIImage(color: .init(red: 0.3, green: 0.5, blue: 0.7)).cropped(to: .init(x: 0, y: 0, width: 320, height: 240)),
+            to: frame, bounds: .init(x: 0, y: 0, width: 320, height: 240), colorSpace: colorSpace)
+        for url in [back, front] { try makeVideo(at: url, width: 320, height: 240, transform: .identity,
+            pixelBuffer: frame, frameCount: 15, codec: .hevc, hdr: true) }
+        let output = try await DualCapturePiPVideoProcessor().process(frontURL: front, backURL: back,
+            configuration: .backMain, finalMixAudioURL: nil, metadataSnapshot: nil, requestedBitRate: 500_000)
+        for url in [back, output] {
+            let asset = AVURLAsset(url: url)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let formats = try await track.load(.formatDescriptions)
+            let format = try XCTUnwrap(formats.first)
+            XCTAssertEqual(CMFormatDescriptionGetMediaSubType(format), kCMVideoCodecType_HEVC)
+            let extensions = try XCTUnwrap(CMFormatDescriptionGetExtensions(format)) as NSDictionary
+            XCTAssertEqual(extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String, AVVideoColorPrimaries_ITU_R_2020)
+            XCTAssertEqual(extensions[kCMFormatDescriptionExtension_TransferFunction] as? String, AVVideoTransferFunction_ITU_R_2100_HLG)
+            let atoms = try XCTUnwrap(extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] as? [String: Data])
+            let hvcc = try XCTUnwrap(atoms["hvcC"])
+            XCTAssertGreaterThan(hvcc.count, 2); XCTAssertEqual(hvcc[1] & 0x1f, 2, "Must retain HEVC Main10, not silently convert to 8-bit")
+            let size = try await track.load(.naturalSize), fps = try await track.load(.nominalFrameRate)
+            XCTAssertEqual(size, CGSize(width: 320, height: 240)); XCTAssertEqual(fps, 30, accuracy: 0.2)
+        }
+        let attachment = XCTAttachment(contentsOfFile: output); attachment.name = "PIPBG1003A-HEVC-Main10-HLG.mov"; attachment.lifetime = .keepAlways; add(attachment)
+        print("PIPBG1003A HDR=HEVC Main10 Rec2020 HLG 320x240@30")
+    }
+
+    func testPIPBG1003ARealtimeWriterAndBadSynchronizationFallback() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("PIPBG1003A-live-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: .back,
+            pipRect: .init(x: 0.05, y: 0.05, width: 0.3, height: 0.3), pipMask: .circle)
+        let state = RealtimeMultiCameraPiPState(configuration: configuration, hudStyle: .speedometer,
+            measurementSystem: .metric, hudLayout: .init(normalizedX: 0.5, normalizedY: 0.7, scale: 1, opacity: 1))
+        state.update(hudState: RideTelemetryState(timestamp: Date(), latitude: 37, longitude: 127,
+            speedMetersPerSecond: 10, altitudeMeters: 20, horizontalAccuracy: 3, courseDegrees: 0,
+            distanceMeters: 100, gradePercent: 2, elapsedSeconds: 10))
+        func recorder(_ name: String, audioRoute: String? = nil) throws -> RealtimeMultiCameraPiPRecorder {
+            try RealtimeMultiCameraPiPRecorder(state: state, outputURL: root.appendingPathComponent(name),
+                mainSide: .back, mainAudioRouteID: audioRoute, frontSize: .init(width: 320, height: 240),
+                backSize: .init(width: 320, height: 240), frontRotationDegrees: 0, backRotationDegrees: 0,
+                frontFrameRate: 30, backFrameRate: 30, codec: .h264, bitrate: 500_000, metadata: [])
+        }
+        let blue = try makePixelBuffer(width: 320, height: 240), red = try makePixelBuffer(width: 320, height: 240)
+        let context = CIContext()
+        for (buffer, color) in [(blue, CIColor(red: 0, green: 0, blue: 1)), (red, CIColor(red: 1, green: 0, blue: 0))] {
+            context.render(CIImage(color: color).cropped(to: .init(x: 0, y: 0, width: 320, height: 240)), to: buffer)
+        }
+        func sample(_ buffer: CVPixelBuffer, _ seconds: Double) throws -> CMSampleBuffer {
+            let format = try XCTUnwrap(makeFormatDescription(for: buffer))
+            var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30),
+                presentationTimeStamp: CMTime(seconds: seconds, preferredTimescale: 60_000), decodeTimeStamp: .invalid)
+            var result: CMSampleBuffer?
+            XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer,
+                formatDescription: format, sampleTiming: &timing, sampleBufferOut: &result), noErr)
+            return try XCTUnwrap(result)
+        }
+        let live = try recorder("live.mov")
+        let raw = DualCaptureRecordingCoordinator(frontURL: root.appendingPathComponent("front-raw.mov"),
+            backURL: root.appendingPathComponent("back-raw.mov"), audioRoutes: [], frontAudioRouteID: nil,
+            backAudioRouteID: nil, stemURLs: [:], videoCodec: .h264, hdrEnabled: false,
+            frontFrameRate: 30, backFrameRate: 30, videoRotationAngle: 0)
+        let origin = CMClockGetTime(CMClockGetHostTimeClock()).seconds + 0.05
+        for frame in 0..<15 {
+            let seconds = origin + Double(frame) / 30
+            let frontSample = try sample(red, seconds), backSample = try sample(blue, seconds)
+            raw.appendVideo(frontSample, side: .front); raw.appendVideo(backSample, side: .back)
+            live.enqueueVideo(frontSample, side: .front); live.enqueueVideo(backSample, side: .back)
+            // Allow lazy hardware encoder setup, then exercise continuous delivery.
+            try await Task.sleep(for: .milliseconds(frame == 0 ? 300 : 34))
+        }
+        let output = await live.finish()
+        let rawResult = try await raw.finish()
+        XCTAssertEqual(rawResult.frontFrameCount, 15); XCTAssertEqual(rawResult.backFrameCount, 15)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rawResult.frontVideoURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rawResult.backVideoURL.path))
+        XCTAssertNil(live.failureReason)
+        let asset = AVURLAsset(url: try XCTUnwrap(output))
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let liveSize = try await track.load(.naturalSize)
+        let liveRate = try await track.load(.nominalFrameRate)
+        XCTAssertEqual(liveSize, CGSize(width: 320, height: 240))
+        XCTAssertEqual(liveRate, 30, accuracy: 0.2)
+        let descriptions = try await track.load(.formatDescriptions)
+        XCTAssertEqual(CMFormatDescriptionGetMediaSubType(try XCTUnwrap(descriptions.first)), kCMVideoCodecType_H264)
+        XCTAssertEqual(try XCTUnwrap(live.hostStartSeconds), origin, accuracy: 0.0001)
+        let image = try AVAssetImageGenerator(asset: asset).copyCGImage(at: .zero, actualTime: nil)
+        XCTAssertTrue(isRed(pixel(in: image, x: 64, y: 192)))
+        XCTAssertTrue(isBlue(pixel(in: image, x: 300, y: 200)))
+        let readback = XCTAttachment(contentsOfFile: try XCTUnwrap(output)); readback.name = "PIPBG1003A-realtime-synthetic.mov"; readback.lifetime = .keepAlways; add(readback)
+        // Startup audio may arrive after two synchronized video pairs. Keep
+        // the first pair instead of failing or silently dropping its frame.
+        let delayedAudio = try recorder("audio-start.mov", audioRoute: "back")
+        for frame in 0..<2 {
+            let seconds = origin + Double(frame) / 30
+            delayedAudio.enqueueVideo(try sample(red, seconds), side: .front)
+            delayedAudio.enqueueVideo(try sample(blue, seconds), side: .back)
+            try await Task.sleep(for: .milliseconds(34))
+        }
+        let audioURL = root.appendingPathComponent("audio-start.wav")
+        try makeWAV(at: audioURL, duration: 0.25)
+        let audioAsset = AVURLAsset(url: audioURL)
+        let audioTracks = try await audioAsset.loadTracks(withMediaType: .audio)
+        let audioReader = try AVAssetReader(asset: audioAsset)
+        let audioOutput = AVAssetReaderTrackOutput(track: try XCTUnwrap(audioTracks.first), outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsNonInterleaved: false])
+        audioReader.add(audioOutput); XCTAssertTrue(audioReader.startReading())
+        let audioSample = try XCTUnwrap(audioOutput.copyNextSampleBuffer())
+        var audioTiming = CMSampleTimingInfo()
+        XCTAssertEqual(CMSampleBufferGetSampleTimingInfo(audioSample, at: 0, timingInfoOut: &audioTiming), noErr)
+        audioTiming.presentationTimeStamp = CMTime(seconds: origin + 1 / 30, preferredTimescale: 60_000)
+        var timedAudio: CMSampleBuffer?
+        XCTAssertEqual(CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: audioSample,
+            sampleTimingEntryCount: 1, sampleTimingArray: &audioTiming, sampleBufferOut: &timedAudio), noErr)
+        delayedAudio.enqueueAudio(try XCTUnwrap(timedAudio), routeID: "back")
+        try await Task.sleep(for: .milliseconds(300))
+        delayedAudio.enqueueVideo(try sample(red, origin + 2 / 30), side: .front)
+        delayedAudio.enqueueVideo(try sample(blue, origin + 2 / 30), side: .back)
+        let audioMovie = await delayedAudio.finish()
+        XCTAssertNil(delayedAudio.failureReason, "Delayed initial audio must keep the live candidate")
+        let delayedAsset = AVURLAsset(url: try XCTUnwrap(audioMovie))
+        let delayedVideoTracks = try await delayedAsset.loadTracks(withMediaType: .video)
+        let delayedVideo = try XCTUnwrap(delayedVideoTracks.first)
+        let delayedRange = try await delayedVideo.load(.timeRange)
+        let delayedAudioTracks = try await delayedAsset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(delayedRange.start.seconds, 0, accuracy: 0.0001)
+        XCTAssertEqual(delayedRange.duration.seconds, 3 / 30, accuracy: 0.002)
+        XCTAssertEqual(delayedAudioTracks.count, 1)
+        XCTAssertEqual(try XCTUnwrap(delayedAudio.hostStartSeconds), origin, accuracy: 0.0001)
+        let rejected = try recorder("rejected.mov")
+        rejected.enqueueVideo(try sample(red, origin), side: .front)
+        rejected.enqueueVideo(try sample(blue, origin + 0.2), side: .back)
+        let failed = await rejected.finish()
+        XCTAssertNil(failed)
+        XCTAssertNotNil(rejected.failureReason)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("rejected.mov").path))
+        print("PIPBG1003A realtime=320x240@30 alongsideRawWriters=2 rawFrames=15/15 fallback=\(rejected.failureReason ?? "none") bgGPU=\(BGTaskScheduler.supportedResources.contains(.gpu))")
+    }
+
+    func testPIPBG1003AFused720pCPUAndGPUBenchmark() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("PIPBG1003A-720p-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sources = [root.appendingPathComponent("back.mov"), root.appendingPathComponent("front.mov")]
+        for (index, url) in sources.enumerated() {
+            let frame = try makePixelBuffer(width: 1280, height: 720)
+            CIContext().render(CIImage(color: index == 0 ? .init(red: 0.1, green: 0.3, blue: 0.7) : .init(red: 0.7, green: 0.3, blue: 0.1))
+                .cropped(to: .init(x: 0, y: 0, width: 1280, height: 720)), to: frame)
+            try makeVideo(at: url, width: 1280, height: 720, transform: .identity, pixelBuffer: frame, frameCount: 60)
+        }
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: 100, state: .init(timestamp: Date(), latitude: 37, longitude: 127,
+            speedMetersPerSecond: 10, altitudeMeters: 20, horizontalAccuracy: 3, courseDegrees: 0,
+            distanceMeters: 100, gradePercent: 2, elapsedSeconds: 10)))
+        let hud = RideHUDVideoCompositingContext(style: .speedometer, measurementSystem: .metric, timeline: timeline,
+            commonStartSeconds: 100, layout: .init(normalizedX: 0.5, normalizedY: 0.7, scale: 1, opacity: 1), mapSnapshots: nil)
+        for software in [false, true] {
+            let start = ProcessInfo.processInfo.systemUptime
+            let output = try await DualCapturePiPVideoProcessor(usesSoftwareRenderer: software).process(frontURL: sources[1],
+                backURL: sources[0], configuration: .backMain, finalMixAudioURL: nil, metadataSnapshot: nil,
+                hudContext: hud, requestedBitRate: 6_000_000)
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            let asset = AVURLAsset(url: output)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let size = try await track.load(.naturalSize), fps = try await track.load(.nominalFrameRate), duration = try await asset.load(.duration)
+            XCTAssertEqual(size, CGSize(width: 1280, height: 720)); XCTAssertEqual(fps, 30, accuracy: 0.2)
+            XCTAssertEqual(duration.seconds, 2, accuracy: 0.03)
+            print("PIPBG1003A 720p fused PIP+HUD renderer=\(software ? "CPU" : "GPU") videoSeconds=2 encodeSeconds=\(elapsed) requestedBitrate=6000000")
+        }
+    }
+
+    func testPIPBG1003AFusedUsesVideoTailInsteadOfLongerAudioAssetDuration() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("PIPBG1003A-tail-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("video.mov"), audio = root.appendingPathComponent("audio.wav"), source = root.appendingPathComponent("source.mov")
+        try makeVideo(at: video, width: 320, height: 240, transform: .identity, frameCount: 30)
+        try makeWAV(at: audio, duration: 1.2)
+        try await makeMovieWithDelayedAudio(videoURL: video, audioURL: audio, outputURL: source, audioStartSeconds: 0)
+        let sourceDuration = try await AVURLAsset(url: source).load(.duration)
+        XCTAssertGreaterThan(sourceDuration.seconds, 1.15)
+        let output = try await DualCapturePiPVideoProcessor().process(frontURL: source, backURL: source,
+            configuration: .backMain, finalMixAudioURL: nil, metadataSnapshot: nil)
+        let duration = try await AVURLAsset(url: output).load(.duration)
+        XCTAssertEqual(duration.seconds, 1, accuracy: 0.03, "Extra audio must not request nonexistent video frames")
+    }
+
+    func testPIPBG1003AFusedHUDLayoutCodecProgressAndCancellation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("PIPBG1003A-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let back = root.appendingPathComponent("back.mov"), front = root.appendingPathComponent("front.mov")
+        for (url, color) in [(back, CIColor(red: 0, green: 0, blue: 1)), (front, CIColor(red: 1, green: 0, blue: 0))] {
+            let buffer = try makePixelBuffer(width: 320, height: 240)
+            CIContext().render(CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 320, height: 240)), to: buffer)
+            try makeVideo(at: url, width: 320, height: 240, transform: .identity, pixelBuffer: buffer, frameCount: 30)
+        }
+        let originalBytes = try [back, front].map { try Data(contentsOf: $0) }
+        var layout = MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: .back,
+            pipRect: .init(x: 0.05, y: 0.05, width: 0.25, height: 0.25), pipMask: .circle)
+        let firstLayout = layout
+        layout.pipRect = .init(x: 0.70, y: 0.05, width: 0.25, height: 0.25)
+        let layouts = [PiPVideoLayoutSample(mediaSeconds: 0, configuration: firstLayout),
+                       PiPVideoLayoutSample(mediaSeconds: 0.5, configuration: layout)]
+        let state = RideTelemetryState(timestamp: Date(), latitude: 37, longitude: 127, speedMetersPerSecond: 10,
+            altitudeMeters: 20, horizontalAccuracy: 3, courseDegrees: 0, distanceMeters: 100,
+            gradePercent: 2, elapsedSeconds: 10)
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: 100, state: state))
+        let hud = RideHUDVideoCompositingContext(style: .speedometer, measurementSystem: .metric,
+            timeline: timeline, commonStartSeconds: 100,
+            layout: .init(normalizedX: 0.5, normalizedY: 0.7, scale: 1, opacity: 1), mapSnapshots: nil)
+        let progress = Progress(totalUnitCount: 1000)
+        let start = ProcessInfo.processInfo.systemUptime
+        let output = try await DualCapturePiPVideoProcessor().process(frontURL: front, backURL: back,
+            configuration: firstLayout, finalMixAudioURL: nil, metadataSnapshot: nil, hudContext: hud,
+            configurationTimeline: layouts, requestedBitRate: 500_000,
+            onProgress: { fraction in progress.completedUnitCount = Int64(fraction * 1000) })
+        let asset = AVURLAsset(url: output)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let size = try await track.load(.naturalSize), rate = try await track.load(.nominalFrameRate)
+        let descriptions = try await track.load(.formatDescriptions)
+        XCTAssertEqual(size, CGSize(width: 320, height: 240))
+        XCTAssertEqual(rate, 30, accuracy: 0.2)
+        XCTAssertEqual(CMFormatDescriptionGetMediaSubType(try XCTUnwrap(descriptions.first)), kCMVideoCodecType_H264)
+        XCTAssertEqual(progress.completedUnitCount, 1000)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
+        let before = try generator.copyCGImage(at: CMTime(seconds: 0.2, preferredTimescale: 30), actualTime: nil)
+        let after = try generator.copyCGImage(at: CMTime(seconds: 0.8, preferredTimescale: 30), actualTime: nil)
+        let leftX: CGFloat = 56, rightX: CGFloat = 264, pipY: CGFloat = 198
+        XCTAssertTrue(isRed(pixel(in: before, x: leftX, y: pipY)))
+        XCTAssertTrue(isBlue(pixel(in: before, x: rightX, y: pipY)))
+        XCTAssertTrue(isBlue(pixel(in: after, x: leftX, y: pipY)))
+        XCTAssertTrue(isRed(pixel(in: after, x: rightX, y: pipY)))
+        var bytes = [UInt8](repeating: 0, count: before.width * before.height * 4)
+        CIContext().render(CIImage(cgImage: before), toBitmap: &bytes, rowBytes: before.width * 4,
+            bounds: CGRect(x: 0, y: 0, width: before.width, height: before.height), format: .RGBA8,
+            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        let nonSourcePixels = stride(from: 0, to: bytes.count, by: 4).filter {
+            bytes[$0 + 1] > 80 && bytes[$0] > 80
+        }.count
+        XCTAssertGreaterThan(nonSourcePixels, 50, "The HUD must appear in the same encoded movie")
+        XCTAssertEqual(try [back, front].map { try Data(contentsOf: $0) }, originalBytes)
+        let movie = XCTAttachment(contentsOfFile: output); movie.name = "PIPBG1003A-fused-hud-dynamic-layout.mov"; movie.lifetime = .keepAlways; add(movie)
+        print("PIPBG1003A fused encode seconds=\(ProcessInfo.processInfo.systemUptime - start) raster=320x240 fps=\(rate) hudPixels=\(nonSourcePixels)")
+        let cancelled = Task {
+            try await DualCapturePiPVideoProcessor().process(frontURL: front, backURL: back,
+                configuration: firstLayout, finalMixAudioURL: nil, metadataSnapshot: nil)
+        }
+        cancelled.cancel()
+        do { _ = try await cancelled.value; XCTFail("Cancelled encoding must not publish a movie") }
+        catch { XCTAssertTrue(cancelled.isCancelled) }
+        XCTAssertEqual(try [back, front].map { try Data(contentsOf: $0) }, originalBytes)
+    }
+
+    func testPIPBG1003ATimelineUsesLatestPastConfiguration() {
+        let times = [0.0, 0.5, 0.5, 10.0]
+        let cases: [(Double, Int?)] = [(-1.0, nil), (0.0, 0), (0.499, 0), (0.5, 2), (11.0, 3)]
+        for (time, expected) in cases {
+            XCTAssertEqual(MediaTimelineSelection.latestIndex(sampleCount: times.count, at: time, timestamp: { times[$0] }), expected)
+        }
+        XCTAssertNil(MediaTimelineSelection.latestIndex(sampleCount: times.count, at: .nan, timestamp: { times[$0] }))
+    }
+    // RESOPT1002: Identical fixture and end-to-end save path before/after changes.
+    func testRESOPT1002TwoSensorLUTAndPiPBenchmark() async throws {
+        let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(authorization == .authorized || authorization == .limited, "Requires Photos access")
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                  appropriateFor: nil, create: true)
+        let root = support.appendingPathComponent("ShotGuide/RESOPT1002-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sources = [root.appendingPathComponent("back.mov"), root.appendingPathComponent("front.mov")]
+        for (index, url) in sources.enumerated() {
+            let buffer = try makePixelBuffer(width: 1280, height: 720)
+            let color = index == 0 ? CIColor(red: 0.1, green: 0.35, blue: 0.8) : CIColor(red: 0.8, green: 0.2, blue: 0.1)
+            CIContext().render(CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 1280, height: 720)), to: buffer)
+            try makeVideo(at: url, width: 1280, height: 720, transform: .identity, pixelBuffer: buffer, frameCount: 60)
+        }
+        let originalBytes = try sources.map { try Data(contentsOf: $0) }
+        let items = try await CameraLUTLibrary().load()
+        let lut = try XCTUnwrap(items.first { $0.id == "shotguide-teal_punch" })
+        for iteration in 0..<4 {
+            let directory = root.appendingPathComponent("take-\(iteration)")
+            let job = DeferredCaptureJob(directory: directory, originalVideoURLs: sources, lutCube: lut.cube,
+                completesCompositionInForeground: true,
+                pipConfiguration: MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: .back,
+                    pipRect: MultiCamPreviewNormalizedRect(x: 0.1, y: 0.1, width: 0.35, height: 0.35), pipMask: .circle))
+            try await DeferredCaptureProcessing.shared.enqueue(job)
+            var row = CameraPerformanceProbe.environment()
+            let began = ProcessInfo.processInfo.systemUptime
+            let result = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+            row["iteration"] = String(iteration)
+            row["elapsed_ms"] = String((ProcessInfo.processInfo.systemUptime - began) * 1000)
+            row["end_thermal"] = String(ProcessInfo.processInfo.thermalState.rawValue)
+            row["end_peak_rss_bytes"] = CameraPerformanceProbe.environment()["peak_rss_bytes"]
+            XCTAssertEqual(result.urls.count, 1)
+            XCTAssertEqual(result.photoLibraryIdentifiers.count, 1)
+            XCTAssertEqual(PHAsset.fetchAssets(withLocalIdentifiers: result.photoLibraryIdentifiers, options: nil).count, 1)
+            let asset = AVURLAsset(url: try XCTUnwrap(result.urls.first))
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let duration = try await asset.load(.duration)
+            XCTAssertEqual(tracks.count, 1)
+            XCTAssertEqual(duration.seconds, 2, accuracy: 0.05)
+            XCTAssertEqual(try sources.map { try Data(contentsOf: $0) }, originalBytes)
+            print("RESOPT1002 benchmark " + String(decoding: try JSONEncoder().encode(row), as: UTF8.self))
+        }
+    }
+
+    func testRESOPT1002RecoveryCompletionCanBeReadByForegroundCaller() async throws {
+        let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(authorization == .authorized || authorization == .limited, "Requires Photos access")
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                  appropriateFor: nil, create: true)
+        let directory = support.appendingPathComponent("ShotGuide/RESOPT1002-recovery-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source.mov")
+        try makeVideo(at: source, width: 160, height: 120, transform: .identity)
+        let bytes = try Data(contentsOf: source)
+        let job = DeferredCaptureJob(directory: directory, originalVideoURLs: [source], completesCompositionInForeground: true)
+        try await DeferredCaptureProcessing.shared.enqueue(job)
+        await DeferredCaptureProcessing.shared.processPendingPriority()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("deferred-processing.json").path))
+        let result = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+        XCTAssertEqual(result.urls.count, 1)
+        XCTAssertEqual(result.photoLibraryIdentifiers.count, 1)
+        XCTAssertEqual(PHAsset.fetchAssets(withLocalIdentifiers: result.photoLibraryIdentifiers, options: nil).count, 1)
+        let originals = try await DeferredCaptureProcessing.shared.saveOriginals(jobID: job.id)
+        XCTAssertEqual(originals, result.photoLibraryIdentifiers)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+
+    func testRESOPT1002ParallelExportYieldsToRecordingAndRecovers() async throws {
+        let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(authorization == .authorized || authorization == .limited, "Requires Photos access")
+        try XCTSkipUnless(ProcessInfo.processInfo.thermalState == .nominal, "Parallel admission requires nominal thermal state")
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                  appropriateFor: nil, create: true)
+        let directory = support.appendingPathComponent("ShotGuide/RESOPT1002-yield-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source.mov")
+        let buffer = try makePixelBuffer(width: 1280, height: 720)
+        CIContext().render(CIImage(color: CIColor(red: 0.2, green: 0.4, blue: 0.8))
+            .cropped(to: CGRect(x: 0, y: 0, width: 1280, height: 720)), to: buffer)
+        try makeVideo(at: source, width: 1280, height: 720, transform: .identity, pixelBuffer: buffer, frameCount: 180)
+        let secondSource = directory.appendingPathComponent("second.mov")
+        try FileManager.default.copyItem(at: source, to: secondSource)
+        let bytes = try Data(contentsOf: source)
+        let items = try await CameraLUTLibrary().load()
+        let lut = try XCTUnwrap(items.first { $0.id == "shotguide-teal_punch" })
+        let job = DeferredCaptureJob(directory: directory, originalVideoURLs: [source, secondSource], lutCube: lut.cube,
+                                    completesCompositionInForeground: true)
+        try await DeferredCaptureProcessing.shared.enqueue(job)
+        let processing = Task { try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id) }
+        let scratch = directory.appendingPathComponent(".scratch")
+        var admitted = false
+        for _ in 0..<500 {
+            let contents = (try? FileManager.default.contentsOfDirectory(at: scratch, includingPropertiesForKeys: nil)) ?? []
+            if contents.count >= 2 { admitted = true; break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard admitted else {
+            processing.cancel()
+            _ = try? await processing.value
+            throw XCTSkip("Runtime policy did not admit two independent exports")
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        let owner = NSObject()
+        CameraProcessingActivity.shared.setRecording(true, owner: ObjectIdentifier(owner))
+        defer { CameraProcessingActivity.shared.setRecording(false, owner: ObjectIdentifier(owner)) }
+        do {
+            _ = try await processing.value
+            XCTFail("A new recording must interrupt parallel processing")
+        } catch DeferredCaptureProcessing.ProcessingError.resourceConstrained { }
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+        let journal = directory.appendingPathComponent("deferred-processing.json")
+        let checkpoint = try JSONDecoder().decode(DeferredCaptureJob.self, from: Data(contentsOf: journal))
+        XCTAssertFalse(checkpoint.priorityCompleted)
+        XCTAssertFalse(checkpoint.idleCompleted)
+        XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: scratch.path)) ?? [], [])
+        XCTAssertFalse(checkpoint.photoIdentifiers.isEmpty, "Original Photos save remains durable")
+        // Simulate a delayed finish notification followed immediately by a new take.
+        CameraProcessingActivity.shared.setRecording(false, owner: ObjectIdentifier(owner))
+        CameraProcessingActivity.shared.setRecording(true, owner: ObjectIdentifier(owner))
+        await DeferredCaptureProcessing.shared.processPendingPriority()
+        try await Task.sleep(for: .milliseconds(300))
+        let duringRecording = try JSONDecoder().decode(DeferredCaptureJob.self, from: Data(contentsOf: journal))
+        XCTAssertFalse(duringRecording.priorityCompleted, "A stale finish notification must not process a new take")
+        XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: scratch.path)) ?? [], [])
+        CameraProcessingActivity.shared.setRecording(false, owner: ObjectIdentifier(owner))
+        // The recording-finished notification resumes the durable job automatically.
+        let deadline = Date().addingTimeInterval(30)
+        while FileManager.default.fileExists(atPath: journal.path), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: journal.path), "Recording completion must resume the saved job")
+        let recovered = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+        XCTAssertEqual(recovered.urls.count, 2)
+        XCTAssertEqual(recovered.photoLibraryIdentifiers.count, 2)
+        XCTAssertEqual(PHAsset.fetchAssets(withLocalIdentifiers: recovered.photoLibraryIdentifiers, options: nil).count, 2)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+        XCTAssertEqual(try Data(contentsOf: secondSource), bytes)
+        print("RESOPT1002 recording yield and recovery passed")
+    }
+
+    // CRAUTO1002: Exercise the actual foreground queue and read the Photos copy,
+    // using synthetic camera colors so the test never films the user's surroundings.
+    func testCRAUTO1002CreatorPiPSavesToPhotosWithoutIdlePass() async throws {
+        let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(authorization == .authorized || authorization == .limited,
+                          "Requires granted Photos access for real save/readback")
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                  appropriateFor: nil, create: true)
+        let directory = support.appendingPathComponent("ShotGuide/CRAUTO1002-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let back = directory.appendingPathComponent("back.mov")
+        let front = directory.appendingPathComponent("front.mov")
+        for (url, color) in [(back, CIColor(red: 0, green: 0, blue: 1)),
+                             (front, CIColor(red: 1, green: 0, blue: 0))] {
+            let buffer = try makePixelBuffer(width: 160, height: 120)
+            CIContext().render(CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 160, height: 120)), to: buffer)
+            try makeVideo(at: url, width: 160, height: 120, transform: .identity, pixelBuffer: buffer, frameCount: 15)
+        }
+        let originalBytes = try [back, front].map { try Data(contentsOf: $0) }
+        let job = DeferredCaptureJob(directory: directory, originalVideoURLs: [back, front],
+            completesCompositionInForeground: true,
+            pipConfiguration: MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: .back,
+                pipRect: MultiCamPreviewNormalizedRect(x: 0.1, y: 0.1, width: 0.35, height: 0.35), pipMask: .circle),
+            denoise: false)
+        try await DeferredCaptureProcessing.shared.enqueue(job)
+        let processed = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+        // RESOPT1002: A foreground caller arriving after recovery retired the journal
+        // must receive the same complete composition, without a second Photos save.
+        let repeated = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+        XCTAssertEqual(repeated.urls, processed.urls)
+        XCTAssertEqual(repeated.photoLibraryIdentifiers, processed.photoLibraryIdentifiers)
+        XCTAssertEqual(processed.urls.count, 1, "Foreground completion must return the PiP composite")
+        XCTAssertEqual(processed.photoLibraryIdentifiers.count, 1)
+        XCTAssertEqual(try [back, front].map { try Data(contentsOf: $0) }, originalBytes)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("deferred-processing.json").path))
+        let asset = try XCTUnwrap(PHAsset.fetchAssets(withLocalIdentifiers: processed.photoLibraryIdentifiers, options: nil).firstObject)
+        let resource = try XCTUnwrap(PHAssetResource.assetResources(for: asset).first { $0.type == .video })
+        let savedCopy = directory.appendingPathComponent("photos-readback.mov")
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = false
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: savedCopy, options: options) { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+        }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: savedCopy))
+        generator.appliesPreferredTrackTransform = true
+        let image = try generator.copyCGImage(at: .zero, actualTime: nil)
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        CIContext().render(CIImage(cgImage: image), toBitmap: &pixels, rowBytes: image.width * 4,
+            bounds: CGRect(x: 0, y: 0, width: image.width, height: image.height), format: .RGBA8,
+            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        var red = 0
+        var blue = 0
+        for offset in stride(from: 0, to: pixels.count, by: 4) {
+            if pixels[offset] > 180 && pixels[offset + 2] < 80 { red += 1 }
+            if pixels[offset + 2] > 180 && pixels[offset] < 80 { blue += 1 }
+        }
+        XCTAssertGreaterThan(red, 100, "Front PiP must be visible in the Photos copy")
+        XCTAssertGreaterThan(blue, 100, "Back camera must be visible in the Photos copy")
+        let attachment = XCTAttachment(contentsOfFile: savedCopy)
+        attachment.name = "CRAUTO1002-Photos-PiP-readback.mov"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        print("CRAUTO1002 Photos readback \(image.width)x\(image.height) red=\(red) blue=\(blue) assets=\(processed.photoLibraryIdentifiers)")
+    }
+
     func testLAND432801LeveledVideoKeepsUprightPixelsAndLocksOnlyCropShape() {
         for locked in [CameraInterfaceOrientation.portrait, .portraitUpsideDown, .landscapeLeft, .landscapeRight] {
             var settings = ShotGuideCaptureSettings.default
@@ -796,7 +1507,7 @@ final class CameraProcessingTests: XCTestCase {
             outputAspectRatio: 9.0 / 16.0
         )
         XCTAssertEqual(portraitFrame.width / portraitFrame.height, 9.0 / 16.0, accuracy: 0.0001)
-        XCTAssertTrue(bounds.insetBy(dx: 12, dy: 12).contains(portraitFrame))
+        XCTAssertTrue(bounds.contains(portraitFrame))
 
         let circleFrame = normalized.resolvedPiP(
             in: bounds,
@@ -806,20 +1517,141 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(circleFrame.width, circleFrame.height, accuracy: 0.0001)
     }
 
-    func testPiPBoundedCanvasShrinksWithoutUpscalingEitherInput() throws {
+    func testPiPCompositionKeepsSelectedMainCanvasForLargeInset() throws {
         let main = CGSize(width: 1_920, height: 1_080)
         let sub = CGSize(width: 600, height: 400)
         let rect = MultiCamPreviewNormalizedRect(x: 0.1, y: 0.1, width: 0.4, height: 0.4)
         let canvas = try XCTUnwrap(
             DualCapturePiPVideoProcessor.boundedRenderSize(main: main, sub: sub, pipRect: rect)
         )
-        let normalized = rect.clamped()
+        let normalized = rect.clamped(minimumSize: .zero)
+        let resolved = PiPLayoutGeometry.resolvedFrame(
+            normalizedRect: CGRect(x: normalized.x, y: normalized.y,
+                                   width: normalized.width, height: normalized.height),
+            in: CGRect(origin: .zero, size: canvas),
+            isCircle: false,
+            outputAspectRatio: sub.width / sub.height
+        )
 
-        XCTAssertLessThanOrEqual(canvas.width, main.width)
-        XCTAssertLessThanOrEqual(canvas.height, main.height)
-        XCTAssertLessThanOrEqual(canvas.width * normalized.width, sub.width)
-        XCTAssertLessThanOrEqual(canvas.height * normalized.height, sub.height)
+        XCTAssertEqual(canvas.width, main.width)
+        XCTAssertEqual(canvas.height, main.height)
+        XCTAssertGreaterThan(resolved.width, sub.width, "Large PiP must not shrink the entire main movie")
+        XCTAssertGreaterThan(resolved.height, sub.height)
         XCTAssertEqual(canvas.width / canvas.height, main.width / main.height, accuracy: 0.005)
+    }
+
+    func testPiPExportResolvedGeometryAndPixelsAtPortraitAndLandscapeBounds() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PIPMAX1003-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let subSize = CGSize(width: 320, height: 240)
+        let mainColors = [UInt8](arrayLiteral: 255, 0, 0, 255) // BGRA blue
+        let subColors = [UInt8](arrayLiteral: 0, 0, 255, 255) // BGRA red
+        let subBuffer = try makeSolidPixelBuffer(width: 320, height: 240, bgra: subColors)
+        let seed = MultiCamPreviewNormalizedRect.defaultPiP
+        let documentsURL = try FileManager.default.url(
+            for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+        let readbackDirectory = documentsURL.appendingPathComponent("PIPMAX1003", isDirectory: true)
+        try FileManager.default.createDirectory(at: readbackDirectory, withIntermediateDirectories: true)
+
+        for (name, mainSize) in [("landscape", CGSize(width: 800, height: 450)),
+                                 ("portrait", CGSize(width: 400, height: 800))] {
+            for mask in [MultiCamPreviewMask.circle, .roundedRectangle] {
+                let suffix = mask == .circle ? "circle" : "rounded"
+                let caseName = "\(name)-\(suffix)"
+                // Use real phone-shaped preview bounds that differ from the movie's aspect.
+                let bounds = name == "portrait"
+                    ? CGRect(x: 0, y: 0, width: 375, height: 812)
+                    : CGRect(x: 0, y: 0, width: 812, height: 375)
+                let referenceAspect = bounds.width / bounds.height
+                let pipRect = seed.resizedPiP(
+                    in: bounds,
+                    scale: 100,
+                    mask: mask,
+                    outputAspectRatio: subSize.width / subSize.height
+                )
+                let mainURL = directory.appendingPathComponent("\(caseName)-main.mov")
+                let subURL = directory.appendingPathComponent("\(caseName)-sub.mov")
+                try makeVideo(
+                    at: mainURL, width: Int(mainSize.width), height: Int(mainSize.height),
+                    transform: .identity,
+                    pixelBuffer: try makeSolidPixelBuffer(width: Int(mainSize.width),
+                                                          height: Int(mainSize.height), bgra: mainColors)
+                )
+                try makeVideo(at: subURL, width: 320, height: 240,
+                              transform: .identity, pixelBuffer: subBuffer)
+                let originalBytes = try [mainURL, subURL].map { try Data(contentsOf: $0) }
+                let configuration = MultiCamPreviewConfiguration(
+                    mode: .pictureInPicture,
+                    mainPane: .back,
+                    pipRect: pipRect,
+                    pipReferenceCanvasAspectRatio: referenceAspect,
+                    pipMask: mask
+                )
+
+                let outputURL = try await DualCapturePiPVideoProcessor().process(
+                    frontURL: subURL,
+                    backURL: mainURL,
+                    configuration: configuration,
+                    finalMixAudioURL: nil,
+                    metadataSnapshot: nil
+                )
+                XCTAssertEqual(try [mainURL, subURL].map { try Data(contentsOf: $0) }, originalBytes,
+                               "PiP export must preserve both captured input files: \(caseName)")
+                let readbackURL = readbackDirectory.appendingPathComponent("\(caseName).mov")
+                try Data(contentsOf: outputURL).write(to: readbackURL, options: .atomic)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: readbackURL.path))
+                let asset = AVURLAsset(url: outputURL)
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                let videoTrack = try XCTUnwrap(tracks.first)
+                let outputSize = try await videoTrack.load(.naturalSize)
+                let expectedCanvas = try XCTUnwrap(DualCapturePiPVideoProcessor.boundedRenderSize(
+                    main: mainSize, sub: subSize, pipRect: pipRect, mask: mask,
+                    referenceCanvasAspectRatio: referenceAspect
+                ))
+                XCTAssertEqual(outputSize.width, expectedCanvas.width, accuracy: 2)
+                XCTAssertEqual(outputSize.height, expectedCanvas.height, accuracy: 2)
+
+                let frame = try AVAssetImageGenerator(asset: asset).copyCGImage(at: .zero, actualTime: nil)
+                let frameAttachment = XCTAttachment(image: UIImage(cgImage: frame))
+                frameAttachment.name = "PIPMAX1003-\(caseName)"
+                frameAttachment.lifetime = .keepAlways
+                add(frameAttachment)
+                XCTAssertEqual(Double(frame.width), Double(expectedCanvas.width), accuracy: 2)
+                XCTAssertEqual(Double(frame.height), Double(expectedCanvas.height), accuracy: 2)
+                let expectedFrame = PiPLayoutGeometry.resolvedFrame(
+                    normalizedRect: CGRect(x: pipRect.x, y: pipRect.y,
+                                           width: pipRect.width, height: pipRect.height),
+                    in: CGRect(origin: .zero, size: expectedCanvas),
+                    isCircle: mask == .circle,
+                    outputAspectRatio: subSize.width / subSize.height,
+                    referenceCanvasAspectRatio: referenceAspect
+                )
+                XCTAssertTrue(CGRect(origin: .zero, size: expectedCanvas).contains(expectedFrame))
+                XCTAssertTrue(
+                    abs(expectedFrame.maxX - expectedCanvas.width) <= 1
+                        || abs(expectedFrame.maxY - expectedCanvas.height) <= 1,
+                    "The enlarged PiP should reach the first canvas edge: \(name), \(mask)"
+                )
+                if mask == .circle {
+                    XCTAssertEqual(expectedFrame.width, expectedFrame.height, accuracy: 1)
+                } else {
+                    XCTAssertEqual(expectedFrame.width / expectedFrame.height,
+                                   subSize.width / subSize.height, accuracy: 0.02)
+                }
+                // PIPMAX1003: pixel(in:) reads bottom-left rows; this frame uses UIKit top-left coordinates.
+                func topLeftPixel(x: CGFloat, y: CGFloat) -> (red: UInt8, green: UInt8, blue: UInt8) {
+                    pixel(in: frame, x: x, y: CGFloat(frame.height) - 1 - y)
+                }
+                XCTAssertTrue(isRed(topLeftPixel(x: expectedFrame.midX, y: expectedFrame.midY)),
+                              "PiP center must contain the sub source: \(name), \(mask)")
+                XCTAssertTrue(isBlue(topLeftPixel(x: expectedFrame.minX + 1, y: expectedFrame.minY + 1)),
+                              "Mask corner must reveal the main source: \(name), \(mask)")
+            }
+        }
     }
 
     func testFullViewDualAspectPreservesRequestedSizeOnlyWhenSourceCanSupplyIt() {
@@ -3694,6 +4526,59 @@ final class CameraProcessingTests: XCTestCase {
         return buffer
     }
 
+    private func makeSolidPixelBuffer(width: Int, height: Int, bgra: [UInt8]) throws -> CVPixelBuffer {
+        XCTAssertEqual(bgra.count, 4)
+        let buffer = try makePixelBuffer(width: width, height: height)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        for y in 0..<height {
+            let row = base.advanced(by: y * bytesPerRow)
+            for x in 0..<width {
+                let pixel = row.advanced(by: x * 4)
+                pixel[0] = bgra[0]
+                pixel[1] = bgra[1]
+                pixel[2] = bgra[2]
+                pixel[3] = bgra[3]
+            }
+        }
+        return buffer
+    }
+
+    private func pixel(in image: CGImage, x: CGFloat, y: CGFloat) -> (red: UInt8, green: UInt8, blue: UInt8) {
+        let width = image.width
+        let height = image.height
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        rgba.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(
+                data: bytes.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: bitmapInfo
+            ) else { return }
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: 1, y: -1)
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        let px = min(max(Int(x.rounded(.down)), 0), width - 1)
+        let py = min(max(Int(y.rounded(.down)), 0), height - 1)
+        let offset = (py * width + px) * 4
+        return (rgba[offset], rgba[offset + 1], rgba[offset + 2])
+    }
+
+    private func isRed(_ pixel: (red: UInt8, green: UInt8, blue: UInt8)) -> Bool {
+        Int(pixel.red) > 100 && Int(pixel.red) > Int(pixel.blue) + 35
+    }
+
+    private func isBlue(_ pixel: (red: UInt8, green: UInt8, blue: UInt8)) -> Bool {
+        Int(pixel.blue) > 100 && Int(pixel.blue) > Int(pixel.red) + 35
+    }
+
     private func makePiPOrientationMarkerBuffer() throws -> CVPixelBuffer {
         let width = 120
         let height = 120
@@ -4102,20 +4987,22 @@ final class CameraProcessingTests: XCTestCase {
         transform: CGAffineTransform,
         pixelBuffer: CVPixelBuffer? = nil,
         firstPresentationTimeSeconds: Double = 0,
-        frameCount: Int = 3
+        frameCount: Int = 3,
+        codec: AVVideoCodecType = .h264,
+        hdr: Bool = false
     ) throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        var compression: [String: Any] = [AVVideoAverageBitRateKey: 500_000, AVVideoExpectedSourceFrameRateKey: 30]
+        if hdr { compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel }
+        var settings: [String: Any] = [AVVideoCodecKey: codec, AVVideoWidthKey: width,
+            AVVideoHeightKey: height, AVVideoCompressionPropertiesKey: compression]
+        if hdr { settings[AVVideoColorPropertiesKey] = [
+            AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+            AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+            AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020] }
         let input = AVAssetWriterInput(
             mediaType: .video,
-            outputSettings: [
-                AVVideoCodecKey: AVVideoCodecType.h264,
-                AVVideoWidthKey: width,
-                AVVideoHeightKey: height,
-                AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: 500_000,
-                    AVVideoExpectedSourceFrameRateKey: 30
-                ]
-            ]
+            outputSettings: settings
         )
         input.transform = transform
         input.expectsMediaDataInRealTime = false

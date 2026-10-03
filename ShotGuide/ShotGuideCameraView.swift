@@ -76,7 +76,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var focusPoint: CGPoint?
     @StateObject private var previewCustomization = CameraPreviewCustomization()
     @State private var showingCreatorSettings = false
-    @State private var showingCreatorResultHub = false
     @State private var showingLUTPicker = false
     @State private var showingResourceStatus = false
     @State private var isRideHUDEditing = false
@@ -102,7 +101,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var sensorMenuPages: [String: SensorPreviewMenuPage] = [:]
     @AppStorage("shotguide.creator.script") private var creatorScript = ""
     @AppStorage("shotguide.creator.fontSize") private var creatorFontSize = 30.0
-    @AppStorage("shotguide.creator.speed") private var creatorSpeed = 38.0
+    // PRMKAR1003: Studio's Korean TXT default is 6 characters/second. Keep the old points/sec preference untouched.
+    @AppStorage("shotguide.creator.secondsPerCharacter") private var creatorSecondsPerCharacter = TeleprompterCadence.defaultSecondsPerCharacter
     @AppStorage("shotguide.creator.opacity") private var creatorOpacity = 0.82
     @AppStorage("shotguide.creator.textColor") private var creatorTextColor = "#FFFFFF"
     @AppStorage("shotguide.creator.backgroundColor") private var creatorBackgroundColor = ""
@@ -200,7 +200,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 guard let request = actionCaptureRequest.id else { return }
                 showingRecentCapture = false
                 showingAdvancedSettings = false
-                showingCreatorResultHub = false
                 showingCreatorSettings = false
                 controlsExpanded = false
                 await camera.captureFromActionIntent(request)
@@ -270,10 +269,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .onAppear(perform: camera.stop)
                 }
             }
-            .modifier(CreatorResultHubPresenter(
-                camera: camera,
-                isPresented: $showingCreatorResultHub
-            ))
             .sheet(isPresented: diagnosticsSharePresented) {
                 if let url = camera.diagnosticsShareURL {
                     DiagnosticsShareFallbackView(url: url) {
@@ -394,7 +389,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .frame(width: safeWidth, height: max(1, multiPhotoPreviewBottom - multiPhotoPreviewTop))
                         .position(x: safeLeading + safeWidth / 2,
                                   y: (multiPhotoPreviewTop + multiPhotoPreviewBottom) / 2)
-                    } else if camera.activeCaptureGraph == .multiPhoto {
+                    } else if previewSurface == .multiPhoto {
                         MultiPhotoPreview(
                             service: camera.multiPhotoCaptureService,
                             levelMonitor: camera.levelMonitor,
@@ -447,7 +442,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             x: safeLeading + safeWidth / 2,
                             y: (multiPhotoPreviewTop + multiPhotoPreviewBottom) / 2
                         )
-                    } else if camera.activeCaptureGraph == .dualAspect {
+                    } else if previewSurface == .dualAspect {
                         DualAspectPreview(
                             sensorDriver: camera.dualAspectPreviewSensorDriver,
                             secondarySensorDriver: camera.dualAspectPreviewSecondarySensorDriver,
@@ -474,7 +469,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             x: proxy.size.width / 2,
                             y: proxy.size.height / 2
                         )
-                    } else if camera.activeCaptureGraph == .multiCam {
+                    } else if previewSurface == .multiCam {
                         MultiCamPreview(
                             session: camera.dualPreviewSession,
                             captureSessionCoordinator: camera.captureSessionCoordinator,
@@ -482,7 +477,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             allowsCustomization: camera.settings.mode != .creator,
                             fillsPreviewBounds: camera.settings.mode == .creator,
                             graphGeneration: camera.dualPreviewGeneration,
-                            attachesPreviewConnections: camera.multiCamPreviewAttachAllowed,
+                            attachesPreviewConnections: camera.multiCamPreviewAttachAllowed
+                                && nativePreviewReady,
                             rotationAngle: camera.videoRotationAngle,
                             usesHorizonLevelRotation: camera.orientationLock == .automatic,
                             horizonLockMode: camera.settings.horizonLockMode,
@@ -544,7 +540,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         } action: { origin in
                             multiPreviewOrigin = origin
                         }
-                    } else if camera.activeCaptureGraph == .single {
+                    } else if previewSurface == .single {
                         singleCameraPreview()
                             .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("shotguide.camera.single.preview")
@@ -553,8 +549,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     }
                 }
                     .ignoresSafeArea(
-                        edges: camera.activeCaptureGraph == .multiPhoto
-                            || camera.activeCaptureGraph == .dualAspect
+                        edges: previewSurface == .multiPhoto
+                            || previewSurface == .dualAspect
                             ? Edge.Set() : .all
                     )
                     .onCameraCaptureEvent(
@@ -564,10 +560,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         await cameraCaptureEvent(event)
                     }
                     .contentShape(Path(CGRect(
-                        x: camera.activeCaptureGraph == .multiPhoto ? safeLeading : 0,
-                        y: camera.activeCaptureGraph == .multiPhoto ? multiPhotoPreviewTop : 0,
-                        width: camera.activeCaptureGraph == .multiPhoto ? safeWidth : proxy.size.width,
-                        height: camera.activeCaptureGraph == .multiPhoto
+                        x: previewSurface == .multiPhoto ? safeLeading : 0,
+                        y: previewSurface == .multiPhoto ? multiPhotoPreviewTop : 0,
+                        width: previewSurface == .multiPhoto ? safeWidth : proxy.size.width,
+                        height: previewSurface == .multiPhoto
                             ? max(1, multiPhotoPreviewBottom - multiPhotoPreviewTop) : proxy.size.height
                     )))
                     .frame(
@@ -586,7 +582,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     // FLTCRN1001: the image-corner menus must stay above the
                     // controls' full-canvas touch surface, even with HUD enabled.
                     // Expanded settings retain their overlay priority.
-                    .zIndex(camera.activeCaptureGraph == .multiPhoto ? (controlsExpanded ? 1 : 3) : 0)
+                    .zIndex(previewSurface == .multiPhoto ? (controlsExpanded ? 1 : 3) : 0)
+                    // Do not inherit the mode rail's animation for viewport geometry.
+                    .transaction { transaction in
+                        transaction.animation = nil
+                    }
 
 
                 // Keep the camera controls' full-canvas gesture surface below
@@ -614,10 +614,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
                         ? nil : (editingOverlayGridSlot == nil ? activeOverlayPhoto : nil),
-                    levelEnabled: camera.settings.usesMultiCamSession
-                        || camera.settings.mode == .dualAspect
-                        || camera.settings.mode == .multiPhoto
-                        ? false : camera.settings.levelEnabled,
+                    // BUBCTR1003: the same bubble and center feedback in every mode.
+                    levelEnabled: camera.settings.levelEnabled,
                     monitor: camera.levelMonitor,
                     hapticsEnabled: camera.levelHapticsAllowed,
                     visibleAspectRatio: activeSinglePreviewAspectRatio,
@@ -637,6 +635,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 .clipped()
                 .position(x: camera.settings.mode == .creator ? creatorCameraFrame.midX : proxy.size.width / 2,
                           y: camera.settings.mode == .creator ? creatorCameraFrame.midY : proxy.size.height / 2)
+                // BUBHAP1003: MultiPhoto's preview is raised above the controls;
+                // keep the noninteractive level above its images and below later menus.
+                .zIndex(previewSurface == .multiPhoto ? (controlsExpanded ? 1 : 3) : 0)
+                .allowsHitTesting(false)
 
                 if !camera.settings.usesMultiCamSession,
                    camera.settings.mode != .dualAspect,
@@ -697,8 +699,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         onToggleRideHUD: { setRideHUDEnabled(!camera.settings.rideHUDEnabled) },
                         onSelectRideHUDStyle: setRideHUDStyle,
                         onToggleRideHUDDerivedOutput: toggleRideHUDDerivedOutput,
-                        onBeginRideHUDEditing: beginRideHUDEditing,
-                        onEndRideHUDEditing: endRideHUDEditing,
                         onSetRideHUDOpacity: setRideHUDOpacity,
                         onPromptEdit: {
                             guard camera.settings.mode == .creator, !camera.isRecording else { return }
@@ -720,17 +720,40 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .padding(.top, 52)
                     .padding(.horizontal, 8)
                     .zIndex(5)
+                    .allowsHitTesting(!isRideHUDEditing)
+                }
+
+                if camera.settings.mode == .portrait {
+                    PortraitModeBar(
+                        settings: settingsBinding,
+                        onSettingsChanged: {
+                            CameraDiagnostics.shared.record("portrait_controls_changed", fields: [
+                                "blur": String(camera.settings.portraitEffects.backgroundBlurEnabled),
+                                "aperture": String(camera.settings.portraitEffects.sanitizedApertureFNumber),
+                                "lighting": camera.settings.portraitLightingEffect.rawValue,
+                                "face_priority": String(camera.settings.portraitEffects.facePriorityEnabled),
+                                "composition_guide": String(camera.settings.portraitEffects.compositionGuideEnabled)
+                            ])
+                        }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 52)
+                    .padding(.horizontal, 12)
+                    .zIndex(5)
+                    .disabled(camera.isBusy || camera.isModeTransitioning)
                 }
 
                 if isRideHUDEditing {
+                    // HUDLNG1003: a touch outside widgets commits their layout
+                    // and exits without forwarding the touch to camera controls.
                     Color.clear
                         .contentShape(Rectangle())
                         .ignoresSafeArea()
                         .onTapGesture {
-                            setRideHUDSelection(nil)
+                            endRideHUDEditing()
                         }
                         .accessibilityIdentifier("shotguide.ride.hud.deselect")
-                        .accessibilityLabel("Deselect HUD Widget")
+                        .accessibilityLabel("Finish Editing HUD")
                         .zIndex(3)
                 }
 
@@ -752,6 +775,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 isEditing: isRideHUDEditing,
                                 layout: $rideHUDLayout,
                                 selectedWidget: $rideHUDSelectedWidget,
+                                onBeginEditing: { beginRideHUDEditing(selecting: $0) },
                                 onSelectionChanged: setRideHUDSelection,
                                 onLayoutChanged: saveRideHUDLayout
                             )
@@ -771,28 +795,27 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                     RoundedRectangle(cornerRadius: 15, style: .continuous)
                                         .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                                         .frame(width: width)
-                                        .overlay(alignment: .topLeading) {
-                                            Label("Edit HUD", systemImage: "hand.draw")
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundStyle(.black)
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 4)
-                                                .background(.yellow, in: Capsule())
-                                                .offset(x: 8, y: -14)
-                                        }
+                                        .allowsHitTesting(false)
                                 }
                             }
                             .simultaneousGesture(rideHUDDragGesture(in: hudProxy.size))
                             .simultaneousGesture(rideHUDMagnificationGesture(in: hudProxy.size))
                             .contentShape(Rectangle())
-                            .onTapGesture(count: 2) { beginRideHUDEditing() }
+                            .onLongPressGesture(minimumDuration: 0.45) { beginRideHUDEditing() }
                             .onTapGesture { }
-                            .accessibilityHint(isRideHUDEditing ? "Drag to move. Pinch to resize." : "Double-tap to edit the HUD.")
+                            .accessibilityHint(isRideHUDEditing
+                                ? Text("Drag to move. Pinch to resize.")
+                                : Text("Touch and hold to edit the HUD."))
+                            .accessibilityAction(named: Text("Edit Widget")) { beginRideHUDEditing() }
                             .position(rideHUDCenter(in: hudProxy.size, width: width))
                         }
                     }
                     .ignoresSafeArea()
-                    .zIndex(isRideHUDEditing ? 4 : 1)
+                    // HUDLNG1003: clear bottom-control bounds must not intercept
+                    // widget holds. Preview-corner menus keep priority at zIndex 3.
+                    .zIndex(isRideHUDEditing ? 4 : 2.5)
+                    .allowsHitTesting(!previewCustomization.editing)
+                    .accessibilityAction(.escape, endRideHUDEditing)
                 }
 
                 multiPhotoLayoutMenu(safeTop: safeTop, cameraLayout: cameraLayout, isCreatorPromptEditing: isCreatorPromptEditing)
@@ -803,7 +826,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     CreatorTeleprompterOverlay(
                         script: $creatorScript,
                         fontSize: creatorFontSize,
-                        speed: creatorSpeed,
+                        secondsPerCharacter: creatorSecondsPerCharacter,
                         opacity: creatorOpacity,
                         textColor: Color(storedHex: creatorTextColor),
                         backgroundColor: Color(storedHex: creatorBackgroundColor, fallback: .blue),
@@ -811,6 +834,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             ? .black
                             : Color(storedHex: creatorBackgroundColor, fallback: .black),
                         isRecording: camera.isRecording,
+                        isPreparingRecording: camera.countdown != nil,
                         isEditing: $creatorPromptEditing,
                         editorFocused: $creatorEditorFocused
                     )
@@ -839,24 +863,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         canvasSize: controlsCanvasSize
                     )
                     .zIndex(
-                        isRideHUDEditing || previewCustomization.editing
+                        controlsExpanded
+                            ? 10
+                            : isRideHUDEditing || previewCustomization.editing
                             ? 6
                             : (camera.settings.rideHUDEnabled ? 2 : 0)
                     )
-                    // HUDEDIT919H: while editing the Ride HUD, the controls
-                    // surface sits at zIndex 6 (above the HUD at 4) so its own
-                    // top bar renders on top. But that full-canvas surface then
-                    // swallowed the taps meant for the HUD widgets underneath —
-                    // so widget selection/move/resize did nothing. Its own
-                    // controls are already disabled during HUD editing
-                    // (modeSwitchOnly) and the Edit-HUD affordances live in the
-                    // separate DualPreviewLayoutBar (zIndex 5), so make the
-                    // whole surface transparent to touches while editing the HUD
-                    // and let the widgets (and the zIndex-5 bar) receive them.
+                    // Keep toolbar rendering above the HUD, but let outside
+                    // touches reach the save-and-finish surface during editing.
                     .allowsHitTesting(!isRideHUDEditing)
                 }
 
-                if camera.activeCaptureGraph == .single,
+                if previewSurface == .single,
                    !isCreatorPromptEditing,
                    editingOverlayGridSlot == nil,
                    !singleMenuFrame.isEmpty {
@@ -892,7 +910,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .accessibilityHidden(isRideHUDEditing || previewCustomization.editing)
                 }
 
-                if camera.activeCaptureGraph == .dualAspect,
+                if previewSurface == .dualAspect,
                    !isCreatorPromptEditing,
                    let layout = dualAspectMenuLayout {
                     let horizontalCenter = SensorPreviewMenuLayout.center(in: layout.horizontalFrame)
@@ -961,6 +979,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             overlayGridPhotoLibrary.configuredSlots.contains(slot)
                                 ? "Imported · 50% Opacity" : "None"
                         )
+                }
+
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestModeTransitionDelay") {
+                    Text(verbatim: "preview presentation")
+                        .font(.system(size: 1))
+                        .foregroundStyle(.clear)
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("shotguide.camera.presentation.readback")
+                        .accessibilityValue("mode=\(camera.settings.mode.rawValue);surface=\(previewSurface.rawValue);hardware=\(camera.activeCaptureGraph.rawValue);transitioning=\(camera.isModeTransitioning)")
                 }
 
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") {
@@ -1087,6 +1115,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
 
                 captureStatusOverlay
+                    .zIndex(camera.countdown != nil ? 7 : 0)
                 if camera.settings.mode == .dualAspect,
                    !camera.isCameraUIOnly,
                    !camera.dualAspectLensCaptureEnabled,
@@ -1133,6 +1162,17 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
     }
 
+    private var previewSurface: CameraPreviewSurface {
+        CameraPreviewSurface.resolve(mode: camera.settings.mode,
+                                     usesMultiCamSession: camera.settings.usesMultiCamSession,
+                                     usesDegradedMultiPhotoPreview: camera.usesDegradedMultiPhotoPreview)
+    }
+
+    private var nativePreviewReady: Bool {
+        camera.hasActiveCaptureSession && !camera.isModeTransitioning
+            && camera.activeCaptureGraph.rawValue == previewSurface.rawValue
+    }
+
     private func singleCameraPreview() -> some View {
         GeometryReader { proxy in
             let viewport = singlePreviewViewport(in: proxy.size)
@@ -1152,8 +1192,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     LUTCameraPreview(
                         sensorDriver: camera.sensorDriver,
                         item: camera.activePreviewLUT,
-                        portraitLighting: camera.settings.mode == .portrait ? camera.settings.portraitLightingEffect : .natural,
+                        portraitLighting: camera.settings.mode == .portrait && camera.settings.photoCodec != .raw
+                            && !camera.settings.livePhotoEnabled ? camera.settings.portraitLightingEffect : .natural,
                         portraitLightingIntensity: Double(camera.settings.portraitLightingIntensity),
+                        portraitMode: camera.settings.mode == .portrait,
                         intensity: camera.previewLUTIntensity,
                         usesVideoColorProfile: !camera.settings.mode.isPhotoMode,
                         rotationAngle: singleSensorPreviewRotation,
@@ -1173,6 +1215,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         session: camera.previewSession,
                         sensorDriver: camera.sensorDriver,
                         connectionGeneration: camera.singlePreviewGeneration,
+                        allowsSessionBinding: nativePreviewReady,
+                        onDisconnect: camera.detachSinglePreview,
                         fillsBounds: fitsLandscapeVideoCapture || !preservesSourceBounds,
                         mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                         rotationAngle: singleSensorPreviewRotation,
@@ -1206,6 +1250,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .frame(width: sourceSize.width, height: sourceSize.height)
             .rotationEffect(.degrees(displayRotation))
             .frame(width: viewport.width, height: viewport.height)
+            .overlay {
+                if camera.settings.mode == .portrait, camera.settings.portraitEffects.compositionGuideEnabled {
+                    PortraitCompositionGuide()
+                }
+            }
             .onAppear {
                 recordSingleCameraPreviewRoute(routeDecision)
                 recordSinglePreviewDisplayRotation(displayRotation, sourceSize: sourceSize, viewport: viewport)
@@ -1352,6 +1401,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             hasRegionalLUT: camera.activeRegionalLUT != nil,
             horizonLockEnabled: camera.settings.horizonLockMode.isEnabled,
             portraitLightingEnabled: camera.settings.mode == .portrait
+                && camera.settings.photoCodec != .raw && !camera.settings.livePhotoEnabled
                 && camera.settings.portraitLightingEffect != .natural
                 && camera.settings.portraitLightingIntensity > 0
         )
@@ -1452,11 +1502,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private var customPreviewKey: String {
-        camera.settings.mode == .multiPhoto ? "photo" : (camera.activeCaptureGraph == .dualAspect ? "aspect" : "multi")
+        camera.settings.mode == .multiPhoto ? "photo" : (previewSurface == .dualAspect ? "aspect" : "multi")
     }
 
     private var customPreviewFrames: [String: CGRect] {
-        if camera.activeCaptureGraph == .dualAspect, let layout = dualAspectMenuLayout {
+        if previewSurface == .dualAspect, let layout = dualAspectMenuLayout {
             return ["vertical": layout.verticalFrame, "horizontal": layout.horizontalFrame]
         }
         return Dictionary(uniqueKeysWithValues: dualMenuFrames.map { ($0.key.rawValue, dualMenuFrame($0.value, pane: $0.key)) })
@@ -1930,12 +1980,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         CreatorTeleprompterSettingsView(
                             script: $creatorScript,
                             fontSize: $creatorFontSize,
-                            speed: $creatorSpeed,
+                            secondsPerCharacter: $creatorSecondsPerCharacter,
                             opacity: $creatorOpacity,
                             textColor: $creatorTextColor,
                             backgroundColor: $creatorBackgroundColor,
                             openFileRequest: $creatorPromptOpenFileRequest,
-                            isRecording: camera.isRecording,
+                            isRecording: camera.isRecording || camera.countdown != nil,
                             onDone: closeSettingsPanels
                         )
                     } else if showingDualRecordingSettings {
@@ -2324,6 +2374,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private var photoCaptureSourceRaster: CGSize? {
         guard camera.settings.mode == .photo || camera.settings.mode == .portrait,
+              nativePreviewReady,
               let resolution = camera.capability.activePhotoResolution else { return nil }
         return CGSize(width: resolution.width, height: resolution.height)
     }
@@ -2470,7 +2521,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     private var videoCaptureSourceSize: CGSize? {
         guard [.video, .cinematic, .slowMotion, .timeLapse].contains(camera.settings.singleCameraMode) else { return nil }
         let raster: CGSize
-        if camera.settings.horizonLockMode.isEnabled {
+        if !nativePreviewReady {
+            let requested = camera.settings.videoResolution
+            guard !requested.isAutomatic, requested.width > 0, requested.height > 0 else { return nil }
+            raster = CGSize(width: requested.width, height: requested.height)
+        } else if camera.settings.horizonLockMode.isEnabled {
             raster = camera.processedPreviewRaster
         } else if let applied = camera.capability.activeVideoResolution {
             raster = CGSize(width: applied.width, height: applied.height)
@@ -2799,19 +2854,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
     }
 
-    private func beginRideHUDEditing() {
-        guard !isRideHUDEditing,
-              !camera.isRecording,
+    private func beginRideHUDEditing(selecting widget: RideHUDWidgetID? = nil) {
+        guard !camera.isRecording,
+              !previewCustomization.editing,
+              camera.settings.rideHUDEnabled,
               camera.settings.mode == .dualCapture || camera.settings.mode == .dualAspect else { return }
-        if !camera.settings.rideHUDEnabled {
-            var updated = camera.settings
-            updated.rideHUDEnabled = true
-            camera.applySettings(updated)
+        if !isRideHUDEditing {
+            isRideHUDEditing = true
+            CameraDiagnostics.shared.record("ride_hud_editing_changed", fields: [
+                "state": "entered"
+            ])
         }
-        isRideHUDEditing = true
-        CameraDiagnostics.shared.record("ride_hud_editing_changed", fields: [
-            "state": "entered"
-        ])
+        setRideHUDSelection(widget)
     }
 
     private var creatorPromptLayout: CreatorPromptLayout {
@@ -3034,6 +3088,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.6), radius: 8)
                 .accessibilityLabel("\(countdown) \(cameraUIString("camera.value.seconds"))")
+                .accessibilityIdentifier("shotguide.capture.countdown")
+                .accessibilityValue(String(countdown))
+                .rotationEffect(.degrees(cameraContentRotationDegrees))
+                .allowsHitTesting(false)
         } else if let progress = camera.multiPhotoProgress {
             VStack(spacing: 8) {
                 Text(multiPhotoProgressTitle(progress.stage))
@@ -3507,8 +3565,6 @@ private struct DualPreviewLayoutBar: View {
     let onToggleRideHUD: () -> Void
     let onSelectRideHUDStyle: (RideHUDStyle) -> Void
     let onToggleRideHUDDerivedOutput: () -> Void
-    let onBeginRideHUDEditing: () -> Void
-    let onEndRideHUDEditing: () -> Void
     let onSetRideHUDOpacity: (Double) -> Void
     let onPromptEdit: () -> Void
     let onPromptOpenTextFile: () -> Void
@@ -3567,6 +3623,7 @@ private struct DualPreviewLayoutBar: View {
                 .accessibilityLabel(mask == .circle
                     ? cameraUIString("camera.dual.maskCircle")
                     : cameraUIString("camera.dual.maskRounded"))
+                .accessibilityIdentifier("shotguide.camera.dual.mask")
             }
             if isCreator {
                 Button {
@@ -3661,13 +3718,6 @@ private struct DualPreviewLayoutBar: View {
                 )
             }
             .disabled(isRecording || isRideHUDEditing)
-            Button(action: performRideHUDEditingAction) {
-                Label(
-                    isRideHUDEditing ? "Done Editing HUD" : "Edit HUD",
-                    systemImage: isRideHUDEditing ? "checkmark" : "arrow.up.left.and.arrow.down.right"
-                )
-            }
-            .disabled(isRecording)
             if rideHUDEnabled {
                 Section("HUD Style") {
                     ForEach(RideHUDStyle.allCases, id: \.self) { style in
@@ -3734,15 +3784,6 @@ private struct DualPreviewLayoutBar: View {
 
     private func toggleRideHUDAndDismiss() {
         onToggleRideHUD()
-        isRideHUDMenuPresented = false
-    }
-
-    private func performRideHUDEditingAction() {
-        if isRideHUDEditing {
-            onEndRideHUDEditing()
-        } else {
-            onBeginRideHUDEditing()
-        }
         isRideHUDMenuPresented = false
     }
 
@@ -3872,12 +3913,13 @@ private struct CreatorScriptTextView: UIViewRepresentable {
 private struct CreatorTeleprompterOverlay: View {
     @Binding var script: String
     let fontSize: Double
-    let speed: Double
+    let secondsPerCharacter: Double
     let opacity: Double
     let textColor: Color
     let backgroundColor: Color
     let recordingBackgroundColor: Color
     let isRecording: Bool
+    let isPreparingRecording: Bool
     @Binding var isEditing: Bool
     @Binding var editorFocused: Bool
     var body: some View {
@@ -3887,6 +3929,9 @@ private struct CreatorTeleprompterOverlay: View {
                 editorFocused = false
                 isEditing = false
             }
+        }
+        .onChange(of: isPreparingRecording) { _, preparing in
+            if preparing { editorFocused = false; isEditing = false }
         }
         .onChange(of: editorFocused) { _, focused in
             isEditing = focused
@@ -3917,11 +3962,12 @@ private struct CreatorTeleprompterOverlay: View {
                     .accessibilityLabel("Prompter Editor")
                     .allowsHitTesting(false)
             }
-            if isRecording || (!isEditing && !editorFocused && !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            if isRecording || isPreparingRecording || (!isEditing && !editorFocused && !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                 CreatorTeleprompterReader(
                     script: script.isEmpty ? cameraUIString("camera.creator.prompt") : script,
-                    fontSize: fontSize, speed: speed, textColor: textColor,
+                    fontSize: fontSize, secondsPerCharacter: secondsPerCharacter, textColor: textColor,
                     isRecording: isRecording,
+                    isPreparingRecording: isPreparingRecording,
                     onEdit: { isEditing = true; editorFocused = true }
                 )
             } else {
@@ -3947,23 +3993,7 @@ private struct CreatorTeleprompterOverlay: View {
                     })
                 }
             }
-            if !isRecording && editorFocused {
-                Button {
-                    editorFocused = false
-                    isEditing = false
-                } label: {
-                    Image(systemName: "keyboard.chevron.compact.down")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 48, height: 48)
-                        .background(.black.opacity(0.72), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Hide Keyboard")
-                .accessibilityIdentifier("shotguide.creator.keyboardDismiss")
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .padding(12)
-            }
+            // KBDBTN1002: keyboard dismissal lives only in the UITextView accessory bar.
         }
         .clipShape(Rectangle())
     }
@@ -4037,7 +4067,7 @@ private extension Color {
 private struct CreatorTeleprompterSettingsView: View {
     @Binding var script: String
     @Binding var fontSize: Double
-    @Binding var speed: Double
+    @Binding var secondsPerCharacter: Double
     @Binding var opacity: Double
     @Binding var textColor: String
     @Binding var backgroundColor: String
@@ -4049,6 +4079,23 @@ private struct CreatorTeleprompterSettingsView: View {
     @State private var promptImportError: String?
     @State private var pendingImportedScript: String?
     @State private var pendingImportedFilename = ""
+    @State private var scriptStatistics: TeleprompterScriptStatistics?
+    @State private var statisticsDocument: StatisticsDocument?
+
+    private struct StatisticsDocument: Sendable {
+        let script: String
+        let document: TeleprompterDocument
+    }
+
+    private struct StatisticsKey: Equatable {
+        let script: String
+        let secondsPerCharacter: Double
+    }
+
+    private var cadenceValue: String {
+        String(format: cameraUIString("camera.creator.characterTime.value"),
+               String(format: "%.3f", TeleprompterCadence(secondsPerCharacter: secondsPerCharacter).secondsPerCharacter))
+    }
 
     private func storedColorBinding(
         for storage: Binding<String>,
@@ -4066,8 +4113,27 @@ private struct CreatorTeleprompterSettingsView: View {
                 Section(cameraUIString("camera.creator.display")) {
                     LabeledContent(cameraUIString("camera.creator.fontSize"), value: "\(Int(fontSize))")
                     Slider(value: $fontSize, in: 20...60, step: 1)
-                    LabeledContent(cameraUIString("camera.creator.scrollSpeed"), value: "\(Int(speed))")
-                    Slider(value: $speed, in: 12...100, step: 1)
+                    LabeledContent(cameraUIString("camera.creator.characterTime"), value: cadenceValue)
+                    Slider(value: $secondsPerCharacter,
+                           in: TeleprompterCadence.minimumSecondsPerCharacter...TeleprompterCadence.maximumSecondsPerCharacter,
+                           step: 0.01)
+                        .accessibilityLabel(cameraUIString("camera.creator.characterTime"))
+                        .accessibilityValue(cadenceValue)
+                        .accessibilityIdentifier("shotguide.creator.characterTime")
+                    Text(cameraUIString("camera.creator.characterTime.help"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    LabeledContent(cameraUIString("camera.creator.characterRate"),
+                                   value: String(format: cameraUIString("camera.creator.characterRate.value"),
+                                                 String(format: "%.1f", 1 / TeleprompterCadence(secondsPerCharacter: secondsPerCharacter).secondsPerCharacter)))
+                        .accessibilityIdentifier("shotguide.creator.characterRate")
+                    if let statistics = scriptStatistics {
+                        LabeledContent(cameraUIString("camera.creator.characterCount"), value: String(statistics.characterCount))
+                            .accessibilityIdentifier("shotguide.creator.characterCount")
+                        LabeledContent(cameraUIString("camera.creator.readingDuration"),
+                                       value: String(format: cameraUIString("camera.creator.readingDuration.value"),
+                                                     String(format: "%.1f", statistics.duration)))
+                            .accessibilityIdentifier("shotguide.creator.readingDuration")
+                    }
                     LabeledContent(cameraUIString("camera.creator.backgroundOpacity"), value: "\(Int(opacity * 100))%")
                     Slider(value: $opacity, in: 0.35...1, step: 0.05)
                     ColorPicker("Text Color", selection: storedColorBinding(for: $textColor), supportsOpacity: false)
@@ -4081,6 +4147,18 @@ private struct CreatorTeleprompterSettingsView: View {
                 }
             }
             .disabled(isRecording)
+            .task(id: StatisticsKey(script: script, secondsPerCharacter: secondsPerCharacter)) {
+                let value = script
+                let cadence = secondsPerCharacter
+                let cached = statisticsDocument?.script == value ? statisticsDocument : nil
+                let result = await Task.detached(priority: .userInitiated) {
+                    let document = cached ?? StatisticsDocument(script: value, document: TeleprompterDocument(script: value))
+                    return (document, TeleprompterScriptStatistics(document: document.document, secondsPerCharacter: cadence))
+                }.value
+                guard !Task.isCancelled else { return }
+                statisticsDocument = result.0
+                scriptStatistics = result.1
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -5247,6 +5325,7 @@ private struct OverlayGridEditorView: View {
 
 private struct CameraLevelFramingOverlay: View {
     @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var levelHaptics = BubbleLevelHapticDriver()
     let gridLayers: [CameraGridLayer]
     let overlayDocument: OverlayVectorDocument?
     let overlayPhoto: CGImage?
@@ -5261,6 +5340,22 @@ private struct CameraLevelFramingOverlay: View {
     /// orientation, matching what portrait feels like.
     var contentRotationDegrees: Double = 0
     var photoPhysicalOrientation: CameraPhysicalOrientation?
+
+    private var bubbleOffset: CGPoint {
+        BubbleLevelProjection.offset(bubbleX: monitor.bubbleX, bubbleY: monitor.bubbleY,
+            gravity: monitor.levelGravity, physicalOrientation: photoPhysicalOrientation,
+            contentRotationDegrees: contentRotationDegrees)
+    }
+
+    private var hapticGuidanceActive: Bool {
+        levelEnabled && hapticsEnabled && monitor.isAvailable && scenePhase == .active
+            && levelHaptics.supportsHaptics
+    }
+
+    private var hapticGuidanceContext: BubbleLevelHapticContext {
+        .init(active: hapticGuidanceActive, physicalOrientation: photoPhysicalOrientation,
+              rotationDegrees: contentRotationDegrees)
+    }
 
     var body: some View {
         ZStack {
@@ -5283,7 +5378,8 @@ private struct CameraLevelFramingOverlay: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
-            if levelEnabled && monitor.isAvailable {
+            if levelEnabled && monitor.isAvailable && monitor.hasDeviceMotionSample
+                && bubbleOffset.x.isFinite && bubbleOffset.y.isFinite {
                 GeometryReader { proxy in
                     // 1:1 square level frame centred in the preview.
                     let side = min(proxy.size.width, proxy.size.height) * 0.34
@@ -5294,22 +5390,11 @@ private struct CameraLevelFramingOverlay: View {
                     // full-scale gives readable travel per degree near centre
                     // (a wider range would make the bubble barely move for a
                     // 1–2° tilt, which is exactly the range users correct).
-                    let fullScaleG = sin(15.0 * .pi / 180) // ≈0.259
+                    let fullScaleG = BubbleLevelProjection.fullScaleGravity
                     let half = side / 2
-                    // Map gravity components to bubble offset; clamp to the edge.
-                    let nx = max(-1, min(1, monitor.bubbleX / fullScaleG))
-                    let ny = max(-1, min(1, monitor.bubbleY / fullScaleG))
-                    // Rotate the offset into the physically-held frame so the
-                    // ball's left/right and up/down match the way the phone is
-                    // held (the preview content stays portrait-rendered, so a
-                    // landscape hold swaps the visual axes without this).
-                    let rot = contentRotationDegrees * .pi / 180
-                    let photoOffset = photoPhysicalOrientation.map {
-                        PhotoLevelBubbleProjection.offset(gravity: monitor.levelGravity,
-                            orientation: $0, contentRotationDegrees: contentRotationDegrees)
-                    }
-                    let rnx = photoOffset.map { Double($0.x) } ?? (nx * cos(rot) - ny * sin(rot))
-                    let rny = photoOffset.map { Double($0.y) } ?? (nx * sin(rot) + ny * cos(rot))
+                    // BUBHAP1003: draw the exact coordinates passed to haptic guidance.
+                    let rnx = Double(bubbleOffset.x)
+                    let rny = Double(bubbleOffset.y)
                     let bubbleColor = levelAlignmentColor(monitor.alignment)
                     let arm = side / 2 // crosshair arm length = half the (former) box side
                     // Per-axis colour: an axis is BLUE only when its own offset
@@ -5354,9 +5439,26 @@ private struct CameraLevelFramingOverlay: View {
                 .accessibilityHidden(true)
             }
         }
-        .sensoryFeedback(.impact(weight: .medium), trigger: monitor.isBubbleCentered) { wasCentered, centered in
-            !wasCentered && centered && hapticsEnabled && levelEnabled && monitor.isAvailable && scenePhase == .active
+        .task(id: hapticGuidanceContext) {
+            guard hapticGuidanceActive else { return }
+            let token = levelHaptics.beginSession()
+            defer { levelHaptics.endSession(token) }
+            // BUBCTR1003: check fresh stored coordinates at 10 Hz for center
+            // arrival; off-center positions never request haptic playback.
+            while !Task.isCancelled && levelHaptics.isCurrentSession(token) {
+                let offset = bubbleOffset
+                let now = ProcessInfo.processInfo.systemUptime
+                let hasFreshSample = monitor.lastSampleUptime.map { now - $0 < 0.5 } ?? false
+                await levelHaptics.update(x: Double(offset.x), y: Double(offset.y),
+                    at: now, enabled: monitor.hasDeviceMotionSample && hasFreshSample && hapticGuidanceActive)
+                do { try await Task.sleep(for: .milliseconds(100)) }
+                catch { return }
+            }
         }
+        .onChange(of: hapticGuidanceContext) { _, context in
+            if !context.active { levelHaptics.pause() }
+        }
+        .onDisappear { levelHaptics.pause() }
     }
 }
 
@@ -5925,6 +6027,7 @@ private struct RideDashboardHUD: View {
     let isEditing: Bool
     @Binding var layout: RideHUDLayoutSnapshot
     @Binding var selectedWidget: RideHUDWidgetID?
+    let onBeginEditing: (RideHUDWidgetID) -> Void
     let onSelectionChanged: (RideHUDWidgetID?) -> Void
     let onLayoutChanged: () -> Void
 
@@ -5935,21 +6038,16 @@ private struct RideDashboardHUD: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                if isEditing {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            onSelectionChanged(nil)
-                        }
-                        .accessibilityHidden(true)
-                        // MAPHUD1001: keep deselection behind the editable map.
-                        .zIndex(-2)
-                }
                 editableWidget(
                     .date,
                     in: proxy.size,
                     baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .date, in: proxy.size)
                 ) {
+                    // HUDFADE03A: align the full-width date text to its canvas-center side.
+                    let dateEdge = HUDMetricAlignment(
+                        normalizedCenterX: layout.layout(for: .date).normalizedX
+                    )
+                    let dateAlignment: Alignment = dateEdge == .leading ? .leading : .trailing
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         Text(Self.dateFormatter.string(from: context.date))
                             .font(.system(
@@ -5958,6 +6056,9 @@ private struct RideDashboardHUD: View {
                                 design: .rounded
                             ).italic())
                             .monospacedDigit()
+                            .multilineTextAlignment(dateEdge == .leading ? .leading : .trailing)
+                            .accessibilityIdentifier("shotguide.ride.hud.date.text")
+                            .frame(maxWidth: .infinity, alignment: dateAlignment)
                     }
                 }
                 editableWidget(
@@ -6007,7 +6108,7 @@ private struct RideDashboardHUD: View {
                     baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .map, in: proxy.size)
                 ) {
                     RideMapCard(
-                        location: location,
+                        location: RacingHUDMapStyle.mapLocation(location, telemetry: telemetry),
                         track: track,
                         forceRadar: forceMapRadar,
                         layoutAccessibilityValue: isEditing ? dashboardMapPositionAccessibilityValue : nil
@@ -6037,16 +6138,18 @@ private struct RideDashboardHUD: View {
         ZStack {
             content()
                 .frame(width: baseSize.width, height: baseSize.height)
-            if isEditing {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        onSelectionChanged(widget)
-                    }
-                    .simultaneousGesture(widgetDragGesture(for: widget, in: size, baseSize: baseSize))
-                    .simultaneousGesture(widgetMagnificationGesture(for: widget))
-                    .accessibilityHidden(true)
-            }
+                .allowsHitTesting(false)
+            Color.clear
+                .contentShape(Rectangle())
+                .onLongPressGesture(minimumDuration: 0.45) {
+                    onBeginEditing(widget)
+                }
+                .onTapGesture {
+                    if isEditing { onSelectionChanged(widget) }
+                }
+                .simultaneousGesture(widgetDragGesture(for: widget, in: size, baseSize: baseSize))
+                .simultaneousGesture(widgetMagnificationGesture(for: widget))
+                .accessibilityHidden(true)
             if isEditing && selectedWidget == widget {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(.yellow, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
@@ -6066,12 +6169,16 @@ private struct RideDashboardHUD: View {
         }
         .frame(width: baseSize.width, height: baseSize.height)
         .contentShape(Rectangle())
-        .allowsHitTesting(isEditing)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.ride.hud.widget.\(widget.rawValue)")
         .accessibilityLabel(widget.title)
         .accessibilityValue(widgetAccessibilityValue(for: widget))
-        .accessibilityHint(isEditing ? "Drag to move. Pinch to resize." : "")
+        .accessibilityHint(isEditing
+            ? Text("Drag to move. Pinch to resize.")
+            : Text("Touch and hold to edit the HUD."))
+        .accessibilityAction(named: Text("Edit Widget")) {
+            onBeginEditing(widget)
+        }
         .accessibilityAction(named: Text("Move Left")) {
             moveWidget(widget, byX: -0.04, y: 0, in: size, baseSize: baseSize)
         }
@@ -6509,275 +6616,6 @@ private final class SceneOrientationReaderView: UIView {
               orientation != lastOrientation else { return }
         lastOrientation = orientation
         onChange?(orientation)
-    }
-}
-
-private struct CameraResourceStatusPanel: View {
-    @State private var queueItems: [CaptureProcessingQueueItem] = []
-    @State private var retrying: Set<String> = []
-    @State private var retryError: String?
-    @State private var pendingDelete: [CaptureProcessingQueueItem] = []
-    let health: CameraResourceHealth
-    let history: [CameraResourceHistorySample]
-    let onDismiss: () -> Void
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("Current Status") {
-                    LabeledContent("Status", value: health.statusTitle)
-                    LabeledContent("Thermal State", value: health.thermalState)
-                    LabeledContent("Memory", value: health.memoryPressure)
-                    LabeledContent("Quality Level", value: health.tier)
-                    LabeledContent("Dropped Frames", value: String(health.droppedFrameCount))
-                    LabeledContent("writer back-pressure", value: String(health.writerBackPressureCount))
-                    LabeledContent("Originals Awaiting Save", value: String(queueItems.filter { !$0.originalsSaved && !$0.completed }.count))
-                    LabeledContent("Processing", value: String(queueItems.filter { !$0.completed && !["Queued", "Waiting", "Failed", "Saving Original"].contains($0.stage) && !$0.stage.hasPrefix("Retrying") }.count))
-                    LabeledContent("Failed / Waiting", value: String(queueItems.filter { $0.stage == "Failed" || $0.stage.hasPrefix("Retrying") || $0.stage == "Waiting" || $0.stage == "Queued" }.count))
-                }
-
-                Section("Processing Queue") {
-                    if queueItems.isEmpty { Text("No pending captures") }
-                    ForEach(queueItems) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(item.kind)
-                                Spacer()
-                                Text(item.capturedAt, format: .dateTime.month().day().hour().minute().second())
-                            }
-                            Text(item.originalsSaved ? "Original saved" : "Original not yet saved")
-                            Text(item.stage).font(.subheadline)
-                            if let reason = item.reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
-                            if item.canRetry {
-                                Button("Retry") { retry(item) }
-                                    .disabled(retrying.contains(item.id))
-                                    .accessibilityIdentifier("shotguide.processing.retry." + item.id)
-                            }
-                        }
-                        .accessibilityIdentifier("shotguide.processing.job." + item.id)
-                        .swipeActions {
-                            Button("Delete", role: .destructive) { pendingDelete = [item] }
-                                .accessibilityIdentifier("shotguide.processing.delete." + item.id)
-                        }
-                    }
-                    if !queueItems.isEmpty {
-                        Button("Delete All", role: .destructive) { pendingDelete = queueItems }
-                            .accessibilityIdentifier("shotguide.processing.deleteAll")
-                    }
-                    if let retryError { Text(retryError).foregroundStyle(.red) }
-                }
-                .confirmationDialog(
-                    pendingDelete.count > 1 ? "Delete \(pendingDelete.count) items?" : "Delete this item?",
-                    isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } }),
-                    titleVisibility: .visible
-                ) {
-                    Button("Delete", role: .destructive) { delete(pendingDelete) }
-                    Button("Cancel", role: .cancel) { pendingDelete = [] }
-                } message: {
-                    Text(pendingDelete.contains { !$0.originalsSaved }
-                         ? "Some originals are not saved to Photos yet and will be permanently lost. Items still processing are kept."
-                         : "Processing for these items will be cancelled. Items still processing are kept.")
-                }
-
-                Section("Last 5 Minutes") {
-                    CameraResourceHistoryGraph(samples: history)
-                        .frame(height: 110)
-                        .accessibilityLabel("Device Status Over the Last 5 Minutes")
-                        .accessibilityValue(
-                            history.isEmpty ? "Waiting for Samples" : "\(history.count) status samples"
-                        )
-                }
-            }
-            .task {
-                while !Task.isCancelled {
-                    await refreshQueue()
-                    do { try await Task.sleep(for: .seconds(1)) } catch { break }
-                }
-            }
-            .navigationTitle("Device Status")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close", action: onDismiss)
-                        .accessibilityIdentifier("shotguide.resource.status.close")
-                }
-            }
-        }
-    }
-    private func refreshQueue() async {
-        let video = await DeferredCaptureProcessing.shared.queueSnapshot()
-        let photo = await DeferredPhotoProcessing.shared.queueSnapshot()
-        let all = video + photo
-        queueItems = all.filter { !$0.completed }.sorted { $0.capturedAt < $1.capturedAt }
-    }
-
-    private func retry(_ item: CaptureProcessingQueueItem) {
-        guard retrying.insert(item.id).inserted else { return }
-        retryError = nil
-        Task {
-            defer { retrying.remove(item.id) }
-            do {
-                if item.id.hasPrefix("video:"), let id = UUID(uuidString: String(item.id.dropFirst(6))) {
-                    try await DeferredCaptureProcessing.shared.retryQueueJob(id)
-                } else if item.id.hasPrefix("photo:") {
-                    try await DeferredPhotoProcessing.shared.retryQueueJob(String(item.id.dropFirst(6)))
-                }
-            } catch { retryError = error.localizedDescription }
-            await refreshQueue()
-        }
-    }
-
-    private func delete(_ items: [CaptureProcessingQueueItem]) {
-        pendingDelete = []
-        Task {
-            for item in items {
-                if item.id.hasPrefix("video:"), let id = UUID(uuidString: String(item.id.dropFirst(6))) {
-                    await DeferredCaptureProcessing.shared.deleteQueueJob(id)
-                } else if item.id.hasPrefix("photo:") {
-                    await DeferredPhotoProcessing.shared.deleteQueueJob(String(item.id.dropFirst(6)))
-                }
-            }
-            await refreshQueue()
-        }
-    }
-
-}
-
-private struct CameraResourceHistoryGraph: View {
-    let samples: [CameraResourceHistorySample]
-
-    var body: some View {
-        GeometryReader { proxy in
-            let points = samples.enumerated().map { index, sample in
-                CGPoint(
-                    x: samples.count <= 1
-                        ? proxy.size.width / 2
-                        : proxy.size.width * CGFloat(index) / CGFloat(samples.count - 1),
-                    y: proxy.size.height * (1 - CGFloat(levelValue(sample.health.level)) / 4)
-                )
-            }
-            ZStack {
-                VStack(spacing: 0) {
-                    ForEach(0..<5, id: \.self) { index in
-                        Rectangle()
-                            .fill(.secondary.opacity(0.18))
-                            .frame(height: 1)
-                        if index < 4 { Spacer() }
-                    }
-                }
-                Path { path in
-                    guard let first = points.first else { return }
-                    path.move(to: first)
-                    for point in points.dropFirst() { path.addLine(to: point) }
-                }
-                .stroke(.yellow, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
-            }
-        }
-    }
-
-    private func levelValue(_ level: CameraResourceHealthLevel) -> Int {
-        switch level {
-        case .stable: 0
-        case .attention: 1
-        case .highLoad: 2
-        case .limiting: 3
-        case .critical: 4
-        }
-    }
-}
-
-private struct CreatorResultHubPresenter: ViewModifier {
-    let camera: CameraCaptureController
-    @Binding var isPresented: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: camera.creatorCaptureSet?.capturedAt) { _, capturedAt in
-                isPresented = capturedAt != nil
-            }
-            .fullScreenCover(
-                isPresented: $isPresented,
-                onDismiss: camera.dismissCreatorResultHub
-            ) {
-                if let result = camera.creatorCaptureSet {
-                    CreatorCaptureSetHubView(result: result) { isPresented = false }
-                }
-            }
-    }
-}
-
-private struct CreatorCaptureSetHubView: View {
-    let result: CaptureResult
-    let onDone: () -> Void
-    @State private var player: AVPlayer
-
-    init(result: CaptureResult, onDone: @escaping () -> Void) {
-        self.result = result
-        self.onDone = onDone
-        _player = State(initialValue: AVPlayer(url: result.fileURL ?? URL(fileURLWithPath: "/dev/null")))
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if result.fileURL != nil {
-                    VideoPlayer(player: player)
-                        .frame(minHeight: 260)
-                        .listRowInsets(EdgeInsets())
-                        .accessibilityIdentifier("shotguide.creator.result.preview")
-                }
-                Section("Capture Set") {
-                    captureRow("Picture-in-Picture Video", url: result.fileURL, primary: true)
-                    captureRow("Main Original", url: mainOriginalURL)
-                    captureRow("Secondary Original", url: subOriginalURL)
-                    captureRow("Mixed Audio", url: metadataURL("finalMixAudioURL"))
-                    if let identifiers = result.metadata["photoLibraryVideoIdentifiers"],
-                       !identifiers.isEmpty {
-                        LabeledContent("Photo Library", value: "\(identifiers.split(separator: ";").count) saved")
-                    }
-                }
-            }
-            .navigationTitle("Creator Results")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done", action: onDone)
-                        .accessibilityIdentifier("shotguide.creator.result.done")
-                }
-            }
-            .onAppear { player.play() }
-            .onDisappear { player.pause() }
-        }
-        .accessibilityIdentifier("shotguide.creator.result.hub")
-    }
-
-    @ViewBuilder
-    private func captureRow(_ title: String, url: URL?, primary: Bool = false) -> some View {
-        if let url, FileManager.default.fileExists(atPath: url.path) {
-            HStack {
-                Label(title, systemImage: primary ? "rectangle.inset.filled" : "film")
-                Spacer()
-                ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
-                    .accessibilityLabel("Share \(title)")
-            }
-        }
-    }
-
-    private var mainOriginalURL: URL? {
-        metadataURL(result.metadata["pipMainRole"] == MultiCamPreviewPane.front.rawValue
-            ? "frontVideoURL"
-            : "backVideoURL")
-    }
-
-    private var subOriginalURL: URL? {
-        metadataURL(result.metadata["pipMainRole"] == MultiCamPreviewPane.front.rawValue
-            ? "backVideoURL"
-            : "frontVideoURL")
-    }
-
-    private func metadataURL(_ key: String) -> URL? {
-        guard let path = result.metadata[key], !path.isEmpty else { return nil }
-        return URL(fileURLWithPath: path)
     }
 }
 

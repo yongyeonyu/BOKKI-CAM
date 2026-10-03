@@ -10,6 +10,7 @@ import DualCameraEngine
 import MultiCameraModes
 import MultiCameraRuntime
 import MultiCameraModeRuntime
+import MultiCameraRecordingPolicy
 import DualAspectModeRuntime
 import Foundation
 import Metal
@@ -273,6 +274,13 @@ struct DualCaptureTake: Equatable, Sendable {
     var frontHorizonFirstSourceSeconds: Double? = nil
     var backHorizonFirstSourceSeconds: Double? = nil
     var horizonOutputErrors: [String: String] = [:]
+    var realtimePiPVideoURL: URL? = nil
+    var realtimePiPFailure: String? = nil
+    /// Host-clock timestamp of the first encoded realtime PiP video frame.
+    /// Used to align the live-composed video track with the take's common
+    /// capture timeline when its provisional audio is replaced after capture.
+    var realtimePiPHostStartSeconds: Double? = nil
+    var compositionVideoBitRate: Int? = nil
 }
 
 struct DualCaptureAudioOutputSource: Codable, Equatable, Sendable {
@@ -803,6 +811,9 @@ actor MultiCamCaptureService {
     private var frontVideoDelegate: MultiCameraSampleBufferDelegate?
     private var backVideoDelegate: MultiCameraSampleBufferDelegate?
     private var recorder: DualCaptureRecordingCoordinator?
+    private var realtimePiPRecorder: RealtimeMultiCameraPiPRecorder?
+    private var realtimePiPStartFailure: String?
+    private var compositionVideoBitRate: Int?
     private var horizonProcessors: [DualCaptureCameraSide: HorizonLockFrameProcessor] = [:]
     private var horizonRecorders: [DualCaptureCameraSide: HorizonLockRecorder] = [:]
     private var horizonOutputStates: [DualCaptureCameraSide: MultiCamHorizonOutputState] = [:]
@@ -1780,7 +1791,8 @@ actor MultiCamCaptureService {
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
         previewFrameDelivery: Bool = true,
         storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
-        savePerRouteWAV: Bool = false
+        savePerRouteWAV: Bool = false,
+        realtimePiPRequest: RealtimeMultiCameraPiPRecordingRequest? = nil
     ) throws -> (
         frontVideoURL: URL,
         backVideoURL: URL,
@@ -1850,6 +1862,31 @@ actor MultiCamCaptureService {
             savesPerRouteWAV: savePerRouteWAV,
             storagePolicy: storagePolicy
         )
+        let storageBudget = currentStorageBudget()
+        let bitrateAggregateLimit = min(
+            DualCaptureBitratePlanner.maximumAggregateBitsPerSecond,
+            storageBudget.maximumVideoBitsPerSecond.map {
+                max(DualCaptureBitratePlanner.minimumStreamBitsPerSecond * 2, $0)
+            } ?? DualCaptureBitratePlanner.maximumAggregateBitsPerSecond
+        )
+        let compositionBitratePlan = DualCaptureBitratePlanner.plan(
+            frontDimensions: DualCaptureVideoDimensions(
+                width: appliedVideoConfiguration.frontWidth,
+                height: appliedVideoConfiguration.frontHeight
+            ),
+            frontFrameRate: appliedVideoConfiguration.applied.frameRate(for: .front),
+            backDimensions: DualCaptureVideoDimensions(
+                width: appliedVideoConfiguration.backWidth,
+                height: appliedVideoConfiguration.backHeight
+            ),
+            backFrameRate: appliedVideoConfiguration.applied.frameRate(for: .back),
+            codec: writerCodec == .hevc ? .hevc : .other,
+            bitrateMultiplier: appliedVideoConfiguration.applied.encodingQuality.bitrateMultiplier,
+            maximumAggregateBitsPerSecond: bitrateAggregateLimit
+        )
+        let selectedCompositionBitRate = appliedVideoConfiguration.applied.mainPane == .front
+            ? compositionBitratePlan.appliedFrontBitsPerSecond
+            : compositionBitratePlan.appliedBackBitsPerSecond
         let recorder = DualCaptureRecordingCoordinator(
             frontURL: frontURL,
             backURL: backURL,
@@ -1883,7 +1920,7 @@ actor MultiCamCaptureService {
             },
             captureErrorFactory: { CaptureError.captureFailed($0) },
             recordingConfiguration: recordingConfiguration,
-            storageBudget: currentStorageBudget(),
+            storageBudget: storageBudget,
             synchronizationClock: session.synchronizationClock
         )
         var horizonOutputs: [DualCaptureCameraSide: HorizonLockRecorder] = [:]
@@ -1938,6 +1975,79 @@ actor MultiCamCaptureService {
         }
         horizonRecorders = horizonOutputs
         self.horizonOutputStates = outputStates
+        let realtimeSnapshot = realtimePiPRequest?.state.snapshot(
+            atHostTimeSeconds: CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+        )
+        var realtimeRecorder: RealtimeMultiCameraPiPRecorder?
+        var realtimeFailure = realtimePiPRequest?.admissionFailure
+        if let realtimePiPRequest, realtimeFailure == nil {
+            if horizonMode.isEnabled {
+                realtimeFailure = "horizon_processed_frames_not_supported"
+            } else if appliedVideoConfiguration.applied.hdrEnabled {
+                realtimeFailure = "hdr_realtime_renderer_unsupported"
+            } else if ProcessInfo.processInfo.thermalState == .serious
+                        || ProcessInfo.processInfo.thermalState == .critical {
+                realtimeFailure = "thermal_pressure"
+            } else if let realtimeSnapshot,
+                      realtimeSnapshot.configuration.mode != .pictureInPicture {
+                realtimeFailure = "layout_is_not_picture_in_picture"
+            } else if let realtimeSnapshot,
+                      (realtimeSnapshot.configuration.mainPane == .front) !=
+                        (appliedVideoConfiguration.applied.mainPane == .front) {
+                realtimeFailure = "preview_and_capture_main_pane_mismatch"
+            } else if let realtimeSnapshot,
+                      realtimeSnapshot.hudStyle == .dashboard,
+                      realtimeSnapshot.mapImage == nil {
+                realtimeFailure = "dashboard_map_snapshot_unavailable"
+            } else if case nil = realtimeSnapshot {
+                realtimeFailure = "pip_state_unavailable"
+            }
+
+            if realtimeFailure == nil, let realtimeSnapshot {
+                let mainSide = appliedVideoConfiguration.applied.mainPane
+                let selectedAudioRouteID = mainSide == .front
+                    ? (frontAudioRouteID ?? backAudioRouteID)
+                    : (backAudioRouteID ?? frontAudioRouteID)
+                do {
+                    realtimeRecorder = try RealtimeMultiCameraPiPRecorder(
+                        state: realtimePiPRequest.state,
+                        outputURL: takeDirectory.appendingPathComponent("pip-live.mov"),
+                        mainSide: mainSide,
+                        mainAudioRouteID: selectedAudioRouteID,
+                        frontSize: CGSize(
+                            width: appliedVideoConfiguration.frontWidth,
+                            height: appliedVideoConfiguration.frontHeight
+                        ),
+                        backSize: CGSize(
+                            width: appliedVideoConfiguration.backWidth,
+                            height: appliedVideoConfiguration.backHeight
+                        ),
+                        frontRotationDegrees: frontWriterRotation,
+                        backRotationDegrees: backWriterRotation,
+                        frontFrameRate: appliedVideoConfiguration.applied.frameRate(for: .front),
+                        backFrameRate: appliedVideoConfiguration.applied.frameRate(for: .back),
+                        codec: writerCodec,
+                        bitrate: selectedCompositionBitRate,
+                        metadata: dualCaptureMetadataItems(
+                            snapshot: metadataSnapshot,
+                            cameraFields: publicCameraMetadataFields(
+                                for: mainSide == .front ? frontInput?.device : backInput?.device
+                            ),
+                            role: "pip"
+                        )([
+                            "outputRole": "pip_live",
+                            "pipMainRole": mainSide.rawValue,
+                            "pipMask": (realtimeSnapshot.configuration.pipMask ?? .roundedRectangle).rawValue
+                        ])
+                    )
+                } catch {
+                    realtimeFailure = "writer_admission_failed: \(error.localizedDescription)"
+                }
+            }
+        }
+        realtimePiPRecorder = realtimeRecorder
+        realtimePiPStartFailure = realtimeFailure
+        compositionVideoBitRate = selectedCompositionBitRate
         self.recorder = recorder
         frameTelemetry.reset()
         let generation = horizonGeneration
@@ -1999,6 +2109,12 @@ actor MultiCamCaptureService {
         } else {
             frameStatusHandler = nil
         }
+        let realtimeVideoSampleHandler: MultiCameraRealtimeVideoSampleHandler? = realtimeRecorder.map { sink in
+            { sampleBuffer, side in sink.enqueueVideo(sampleBuffer, side: side) }
+        }
+        let realtimeAudioSampleHandler: MultiCameraRealtimeAudioSampleHandler? = realtimeRecorder.map { sink in
+            { sampleBuffer, routeID in sink.enqueueAudio(sampleBuffer, routeID: routeID) }
+        }
         let frontDelegate = MultiCameraSampleBufferDelegate(
             side: .front,
             recorder: recorder,
@@ -2007,6 +2123,7 @@ actor MultiCamCaptureService {
             horizonFrameProcessor: frameProcessorForSide(.front),
             horizonFrameSink: frameSinkForSide(.front),
             horizonFrameStatusHandler: frameStatusHandler,
+            realtimeVideoSampleHandler: realtimeVideoSampleHandler,
             horizonGeneration: generation,
             recordDiagnostic: { event, fields in
                 CameraDiagnostics.shared.record(event, fields: fields)
@@ -2020,6 +2137,7 @@ actor MultiCamCaptureService {
             horizonFrameProcessor: frameProcessorForSide(.back),
             horizonFrameSink: frameSinkForSide(.back),
             horizonFrameStatusHandler: frameStatusHandler,
+            realtimeVideoSampleHandler: realtimeVideoSampleHandler,
             horizonGeneration: generation,
             recordDiagnostic: { event, fields in
                 CameraDiagnostics.shared.record(event, fields: fields)
@@ -2049,6 +2167,7 @@ actor MultiCamCaptureService {
                 audioRouteID: route.descriptor.routeID,
                 recorder: recorder,
                 horizonAudioSampleHandler: horizonAudioHandler,
+                realtimeAudioSampleHandler: realtimeAudioSampleHandler,
                 waveformSampleHandler: audioWaveformMeter.map {
                     makeWaveformSampleHandler(for: $0)
                 },
@@ -2113,7 +2232,11 @@ actor MultiCamCaptureService {
             "recording_contract": "DualRecordingConfiguration",
             "horizon_lock_mode": horizonMode.rawValue,
             "horizon_generation": String(generation),
-            "video_sink": "direct_append",
+            "video_sink": realtimeRecorder == nil ? "direct_append" : "direct_append_plus_realtime_pip",
+            "realtime_pip_requested": String(realtimePiPRequest != nil),
+            "realtime_pip_started": String(realtimeRecorder != nil),
+            "realtime_pip_start_failure": realtimeFailure ?? "none",
+            "composition_video_bitrate": String(selectedCompositionBitRate),
             "preview_frame_delivery": String(previewFrameDelivery),
             "rotation_angle": String(describing: recordingRotationAngle)
         ]
@@ -2141,6 +2264,10 @@ actor MultiCamCaptureService {
     func stopRecording(validateReadback: Bool = false) async throws -> DualCaptureTake {
         guard isRecording, let recorder else { throw CaptureError.notRecording }
         isRecording = false
+        let realtimeRecorder = self.realtimePiPRecorder
+        let realtimeWasRequested = realtimeRecorder != nil || realtimePiPStartFailure != nil
+        let realtimeStartFailure = realtimePiPStartFailure
+        let compositionBitRate = compositionVideoBitRate
         frontVideoDelegate?.stopAcceptingVideoCallbacks()
         backVideoDelegate?.stopAcceptingVideoCallbacks()
         frontOutput.setSampleBufferDelegate(frontSensorDriver, queue: frontQueue)
@@ -2154,6 +2281,9 @@ actor MultiCamCaptureService {
         recorder.stopAcceptingSamples()
         defer {
             self.recorder = nil
+            self.realtimePiPRecorder = nil
+            self.realtimePiPStartFailure = nil
+            self.compositionVideoBitRate = nil
             installAudioWaveformDelegates()
         }
         let frameTotals = frameTelemetry.totals()
@@ -2163,6 +2293,7 @@ actor MultiCamCaptureService {
             manifest = try await recorder.finish().syncManifest
             lastAirPodsVideoOrigin = recordingAudioHostOrigin(sourceSeconds: manifest.commonStartSeconds)
         } catch {
+            realtimeRecorder?.cancel()
             horizonRecorders.values.forEach { $0.cancel() }
             horizonRecorders.removeAll()
             horizonOutputStates.removeAll()
@@ -2205,6 +2336,17 @@ actor MultiCamCaptureService {
         installHorizonPreviewDelegatesIfNeeded()
         let takeDirectory = manifest.frontVideoURL.deletingLastPathComponent()
         manifest.writeSidecar(in: takeDirectory)
+        let realtimePiPURL = await realtimeRecorder?.finish()
+        let realtimePiPHostStartSeconds = realtimeRecorder?.hostStartSeconds
+        let realtimePiPFailure = realtimeWasRequested && realtimePiPURL == nil
+            ? (realtimeRecorder?.failureReason ?? realtimeStartFailure ?? "realtime_pip_incomplete")
+            : nil
+        CameraDiagnostics.shared.record("multicam_realtime_pip_finished", fields: [
+            "requested": String(realtimeWasRequested),
+            "completed": String(realtimePiPURL != nil),
+            "failure": realtimePiPFailure ?? "none",
+            "originals_preserved": "true"
+        ])
         let durableTake = DualCaptureTake(
             frontVideoURL: manifest.frontVideoURL,
             backVideoURL: manifest.backVideoURL,
@@ -2217,7 +2359,11 @@ actor MultiCamCaptureService {
             backHorizonVideoURL: finishedHorizonURLs[.back],
             frontHorizonFirstSourceSeconds: finishedHorizonOrigins[.front],
             backHorizonFirstSourceSeconds: finishedHorizonOrigins[.back],
-            horizonOutputErrors: horizonOutputErrors
+            horizonOutputErrors: horizonOutputErrors,
+            realtimePiPVideoURL: realtimePiPURL,
+            realtimePiPFailure: realtimePiPFailure,
+            realtimePiPHostStartSeconds: realtimePiPHostStartSeconds,
+            compositionVideoBitRate: compositionBitRate
         )
         guard validateReadback else {
             CameraDiagnostics.shared.record("multicam_recording_readback_deferred", fields: [
@@ -2326,7 +2472,11 @@ actor MultiCamCaptureService {
                 backHorizonVideoURL: finishedHorizonURLs[.back],
                 frontHorizonFirstSourceSeconds: finishedHorizonOrigins[.front],
                 backHorizonFirstSourceSeconds: finishedHorizonOrigins[.back],
-                horizonOutputErrors: horizonOutputErrors
+                horizonOutputErrors: horizonOutputErrors,
+                realtimePiPVideoURL: realtimePiPURL,
+                realtimePiPFailure: realtimePiPFailure,
+                realtimePiPHostStartSeconds: realtimePiPHostStartSeconds,
+                compositionVideoBitRate: compositionBitRate
             )
         } catch {
             CameraDiagnostics.shared.record("multicam_failed_staging_preserved", fields: [
@@ -2646,7 +2796,8 @@ actor MultiCamCaptureService {
         case .frontCamera: "Front"
         case .backCamera: "Rear"
         case .aggregate: "Shared"
-        case .unused: "Unused"
+        // MICNAM1003: this extra input is still metered/recorded; name its UI role.
+        case .unused: "Aux"
         }
     }
 

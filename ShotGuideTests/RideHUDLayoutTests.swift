@@ -1,4 +1,5 @@
 import SwiftUI
+import enum CameraCore.RideHUDMapCameraPolicy
 import MapLibre
 import Foundation
 import UIKit
@@ -6,6 +7,139 @@ import XCTest
 @testable import ShotGuide
 
 final class RideHUDLayoutTests: XCTestCase {
+    @MainActor
+    func testHUDSPD1003LiveMapFollowsPositionAtEverySpeedWithNorthFixed() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 280)
+        window.backgroundColor = .black
+        func location(_ kmh: Double, _ index: Int) -> RideLocationSnapshot {
+            RideLocationSnapshot(latitude: 37.56648 + Double(index) * 0.00003,
+                longitude: 126.97795 + Double(index) * 0.00003, speedMetersPerSecond: kmh / 3.6,
+                altitude: 21, horizontalAccuracy: 4, verticalAccuracy: 4,
+                courseDegrees: Double(index) * 60, isFullAccuracy: true, timestamp: Date())
+        }
+        func surface(_ location: RideLocationSnapshot) -> RacingHUDMapSurface {
+            RacingHUDMapSurface(location: location, track: [], forceRadar: false, layoutAccessibilityValue: nil)
+        }
+        let host = UIHostingController(rootView: surface(location(0, 0)))
+        host.view.backgroundColor = .black
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previousKeyWindow?.makeKeyAndVisible() }
+        func findMap(_ view: UIView) -> MLNMapView? {
+            if let map = view as? MLNMapView { return map }
+            return view.subviews.lazy.compactMap { findMap($0) }.first
+        }
+        for (index, kmh) in [0.0, 10, 25, 50, 100, 140].enumerated() {
+            let fix = location(kmh, index)
+            host.rootView = surface(fix)
+            let expectedZoom = RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: fix.speedMetersPerSecond)
+            var currentMap: MLNMapView?
+            for _ in 0..<60 {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                currentMap = findMap(host.view)
+                if let map = currentMap, map.style != nil,
+                   abs(map.zoomLevel - expectedZoom) < 0.001,
+                   abs(map.centerCoordinate.latitude - fix.latitude) < 0.000001,
+                   abs(map.centerCoordinate.longitude - fix.longitude) < 0.000001 { break }
+            }
+            let map = try XCTUnwrap(currentMap)
+            XCTAssertEqual(map.zoomLevel, expectedZoom, accuracy: 0.001)
+            XCTAssertEqual(map.direction, 0, accuracy: 0.001, "GPS course must not rotate north")
+            XCTAssertEqual(map.centerCoordinate.latitude, fix.latitude, accuracy: 0.000001)
+            XCTAssertEqual(map.centerCoordinate.longitude, fix.longitude, accuracy: 0.000001)
+            XCTAssertEqual(map.maximumZoomLevel, 18.6, accuracy: 0.001)
+            let probe = CLLocationCoordinate2D(latitude: fix.latitude + 0.00002,
+                longitude: fix.longitude + 0.00002)
+            let point = map.convert(probe, toPointTo: map)
+            let offset = try XCTUnwrap(RideHUDMapCameraPolicy.routeOffset(latitude: probe.latitude,
+                longitude: probe.longitude, centerLatitude: fix.latitude, centerLongitude: fix.longitude,
+                zoomLevel: map.zoomLevel))
+            XCTAssertEqual(point.x - map.bounds.midX, offset.x, accuracy: 0.05)
+            XCTAssertEqual(point.y - map.bounds.midY, offset.y, accuracy: 0.05,
+                "Offline radar and vector map must share the actual centered pixel scale")
+            print("HUDSPD1003 live speed_kmh=\(kmh) applied_zoom=\(map.zoomLevel) north=\(map.direction) coordinate=\(map.centerCoordinate)")
+            try await Task.sleep(nanoseconds: 600_000_000) // Allow tile rendering before the visual attachment.
+            let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            })
+            attachment.name = "HUDSPD1003-live-\(Int(kmh))kmh"; attachment.lifetime = .keepAlways; add(attachment)
+        }
+
+        // More than one fix inside the throttle window must still apply the final fix.
+        host.rootView = surface(location(20, 6))
+        try await Task.sleep(nanoseconds: 40_000_000)
+        let finalFix = location(45, 7)
+        host.rootView = surface(finalFix)
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let finalMap = try XCTUnwrap(findMap(host.view))
+        XCTAssertEqual(finalMap.centerCoordinate.latitude, finalFix.latitude, accuracy: 0.000001)
+        XCTAssertEqual(finalMap.centerCoordinate.longitude, finalFix.longitude, accuracy: 0.000001)
+        XCTAssertEqual(finalMap.zoomLevel, RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: 45 / 3.6), accuracy: 0.001)
+    }
+
+    func testHUDSPD1003LiveUsesRecordedFilteredSpeedWithoutMovingFix() throws {
+        let timestamp = Date()
+        let location = RideLocationSnapshot(latitude: 37.5, longitude: 127,
+            speedMetersPerSecond: 12, altitude: 21, horizontalAccuracy: 4, verticalAccuracy: 4,
+            courseDegrees: 90, isFullAccuracy: true, timestamp: timestamp)
+        let telemetry = RideTelemetryState(timestamp: timestamp, latitude: 37.5, longitude: 127,
+            speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: 90,
+            distanceMeters: 20, gradePercent: 0, elapsedSeconds: 1)
+        let filtered = try XCTUnwrap(RacingHUDMapStyle.mapLocation(location, telemetry: telemetry))
+        XCTAssertEqual(filtered.speedMetersPerSecond, 5)
+        XCTAssertEqual(filtered.coordinate.latitude, location.latitude)
+        XCTAssertEqual(filtered.coordinate.longitude, location.longitude)
+        XCTAssertEqual(filtered.courseDegrees, 90)
+        XCTAssertEqual(RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: filtered.speedMetersPerSecond),
+            RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: telemetry.speedMetersPerSecond))
+        XCTAssertEqual(RacingHUDMapStyle.mapLocation(location, telemetry: nil), location)
+        XCTAssertNil(RacingHUDMapStyle.mapLocation(nil, telemetry: telemetry))
+    }
+
+    @MainActor
+    func testHUDFADE03ASavedDateFollowsBothEdges() throws {
+        let size = CGSize(width: 600, height: 1000)
+        let state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 0, longitude: 0,
+            speedMetersPerSecond: 3, altitudeMeters: 1, horizontalAccuracy: 1, courseDegrees: 0,
+            distanceMeters: 10, gradePercent: 0, elapsedSeconds: 1)
+        for center in [0.25, 0.5, 0.75] {
+            var snapshot = RideHUDLayoutSnapshot.dashboardDefault
+            var date = snapshot.layout(for: .date); date.normalizedX = center
+            snapshot.set(date, for: .date)
+            let layout = snapshot.exportLayout(style: .dashboard, opacity: 1)
+            let frame = RideHUDDashboardLayoutMetrics.frame(for: .date, layout: layout, in: size)
+            let format = UIGraphicsImageRendererFormat(); format.scale = 1
+            let image = UIGraphicsImageRenderer(size: size, format: format).image {
+                RideHUDDashboardRenderer.draw(in: $0.cgContext, canvasSize: size, state: state,
+                    measurementSystem: .metric, layout: layout)
+            }
+            let cg = try XCTUnwrap(image.cgImage)
+            var rgba = [UInt8](repeating: 0, count: 600 * 1000 * 4)
+            let context = try XCTUnwrap(CGContext(data: &rgba, width: 600, height: 1000, bitsPerComponent: 8,
+                bytesPerRow: 600 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(cg, in: CGRect(origin: .zero, size: size))
+            var xs: [Int] = []
+            for y in Int(frame.minY)..<Int(frame.maxY) {
+                for x in max(0, Int(frame.minX) - 2)..<min(600, Int(frame.maxX) + 2) {
+                    let offset = (y * 600 + x) * 4
+                    if rgba[offset] > 180 && rgba[offset + 1] > 180 && rgba[offset + 2] > 180 { xs.append(x) }
+                }
+            }
+            XCTAssertFalse(xs.isEmpty)
+            if center > 0.5 {
+                XCTAssertEqual(Double(try XCTUnwrap(xs.max())), frame.maxX, accuracy: 5)
+            } else {
+                XCTAssertEqual(Double(try XCTUnwrap(xs.min())), frame.minX, accuracy: 5)
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "HUDFADE03A-saved-date-\(center)"; attachment.lifetime = .keepAlways; add(attachment)
+        }
+    }
+
     @MainActor
     func testMAPNEO1002LiveMapRendersRoads() async throws {
         let location = RideLocationSnapshot(

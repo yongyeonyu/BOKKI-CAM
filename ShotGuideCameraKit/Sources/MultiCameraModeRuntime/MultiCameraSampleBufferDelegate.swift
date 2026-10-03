@@ -4,6 +4,16 @@ import Foundation
 import MultiCameraModes
 import MultiCameraRuntime
 
+public typealias MultiCameraRealtimeVideoSampleHandler = @Sendable (
+    CMSampleBuffer,
+    DualCaptureCameraSide
+) -> Void
+
+public typealias MultiCameraRealtimeAudioSampleHandler = @Sendable (
+    CMSampleBuffer,
+    String
+) -> Void
+
 public final class MultiCameraFrameTelemetry: @unchecked Sendable {
     public struct Totals: Sendable {
         public let delivered: Int
@@ -89,6 +99,8 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
     private let horizonFrameSink: MultiCameraHorizonFrameSink?
     private let horizonFrameStatusHandler: MultiCameraHorizonFrameStatusHandler?
     private let horizonAudioSampleHandler: MultiCameraHorizonAudioSampleHandler?
+    private let realtimeVideoSampleHandler: MultiCameraRealtimeVideoSampleHandler?
+    private let realtimeAudioSampleHandler: MultiCameraRealtimeAudioSampleHandler?
     private let horizonGeneration: UInt64
     private let waveformSampleHandler: MultiCameraWaveformSampleHandler?
     private let waveformRouteID: String?
@@ -110,6 +122,8 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
         horizonFrameSink: MultiCameraHorizonFrameSink? = nil,
         horizonFrameStatusHandler: MultiCameraHorizonFrameStatusHandler? = nil,
         horizonAudioSampleHandler: MultiCameraHorizonAudioSampleHandler? = nil,
+        realtimeVideoSampleHandler: MultiCameraRealtimeVideoSampleHandler? = nil,
+        realtimeAudioSampleHandler: MultiCameraRealtimeAudioSampleHandler? = nil,
         horizonGeneration: UInt64 = 0,
         waveformSampleHandler: MultiCameraWaveformSampleHandler? = nil,
         waveformRouteID: String? = nil,
@@ -127,6 +141,8 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
         self.horizonFrameSink = horizonFrameSink
         self.horizonFrameStatusHandler = horizonFrameStatusHandler
         self.horizonAudioSampleHandler = horizonAudioSampleHandler
+        self.realtimeVideoSampleHandler = realtimeVideoSampleHandler
+        self.realtimeAudioSampleHandler = realtimeAudioSampleHandler
         self.horizonGeneration = horizonGeneration
         self.waveformSampleHandler = waveformSampleHandler
         self.waveformRouteID = waveformRouteID
@@ -146,6 +162,9 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
             // The original stream is committed first and stays independent of
             // Horizon processing failures or delayed render work.
             recorder?.appendVideo(sampleBuffer, side: side)
+            // PIPBG1003A realtime rendering only enqueues this retained sample on its
+            // own bounded queue; it never renders or waits on the camera queue.
+            realtimeVideoSampleHandler?(sampleBuffer, side)
             frameTelemetry?.recordDelivered(side: side)
             guard let horizonFrameProcessor else {
                 previewFrameSink?.captureOutput(output, didOutput: sampleBuffer, from: connection)
@@ -178,6 +197,9 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
                 )
             }
             let appendResult = recorder?.appendAudio(sampleBuffer, routeID: audioRouteID)
+            if appendResult == .accepted {
+                realtimeAudioSampleHandler?(sampleBuffer, audioRouteID)
+            }
             horizonAudioSampleHandler?(sampleBuffer, audioRouteID)
             if !didRecordWaveformWriterBridge,
                waveformSampleHandler != nil,

@@ -1,4 +1,5 @@
 import CameraCore
+import CameraMediaProcessing
 import LUTKit
 import CoreGraphics
 import CoreImage
@@ -10,6 +11,214 @@ import UIKit
 @testable import ShotGuide
 
 final class DeferredPhotoProcessingTests: XCTestCase {
+    @MainActor
+    func testPORTRA1003PhotoApertureOnlyRetainsProcessedCheckpoint() async throws {
+        let processing = DeferredPhotoProcessing()
+        let data = try makeSyntheticJPEG()
+        let id = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: data, mode: .photo,
+                photoPayload: PhotoCapturePayload(imageData: data, portraitEffectsMatte: makePersonMattePNG())),
+            lutCube: LUTCatalog.identity3D(size: 2), intensity: 0, codec: .jpeg,
+            backgroundOnly: false, metadataSnapshot: CaptureMetadataSnapshot.current(location: nil),
+            storagePolicy: .originalAndProcessed, saveToPhotos: false, softwareApertureFNumber: 2.8
+        )
+        defer { removeJobDirectory(id) }
+        _ = try await processing.processPriority(takeID: id)
+        let manifest = try readManifest(id)
+        XCTAssertEqual(manifest["stage"] as? String, "completed")
+        XCTAssertEqual((manifest["derivativeFiles"] as? [String: String])?.count, 1)
+        XCTAssertNotNil((manifest["derivativeFiles"] as? [String: String])?["processed"])
+        let path = try XCTUnwrap((manifest["originalFiles"] as? [String: String])?["original"])
+        XCTAssertEqual(try Data(contentsOf: jobDirectory(id).appendingPathComponent(path)), data)
+    }
+
+    @MainActor
+    func testQUECTL1003QueuedPhotoStartsAndRepeatedStartKeepsOriginalAndOutput() async throws {
+        let processing = DeferredPhotoProcessing()
+        let data = makeTestImageData()
+        let id = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: data, mode: .photo),
+            lutCube: LUTCatalog.identity3D(size: 2), intensity: 0, codec: .jpeg,
+            backgroundOnly: false, metadataSnapshot: nil, saveToPhotos: false)
+        defer { removeJobDirectory(id) }
+        let items = await processing.queueSnapshot()
+        let queued = try XCTUnwrap(items.first { $0.id == "photo:" + id })
+        XCTAssertTrue(queued.canStart)
+        XCTAssertFalse(queued.canRetry)
+        XCTAssertTrue(queued.canDelete)
+        XCTAssertEqual(queued.sourceCount, 1)
+        XCTAssertEqual(queued.outputFormat, "JPEG")
+        XCTAssertEqual(queued.operations.map(\.kind), [.encodePhoto])
+        let finished = try await processing.runQueueJob(id, mode: .manual)
+        XCTAssertTrue(finished)
+        let manifest = try readManifest(id)
+        XCTAssertEqual(manifest["stage"] as? String, "completed")
+        let original = try XCTUnwrap((manifest["originalFiles"] as? [String: String])?["original"])
+        XCTAssertEqual(try Data(contentsOf: jobDirectory(id).appendingPathComponent(original)), data)
+        let outputs = try XCTUnwrap(manifest["derivativeFiles"] as? [String: String])
+        XCTAssertEqual(outputs.count, 1)
+        let output = try XCTUnwrap(outputs["processed"])
+        let before = try Data(contentsOf: jobDirectory(id).appendingPathComponent(output))
+        let repeated = try await processing.runQueueJob(id, mode: .manual)
+        XCTAssertTrue(repeated)
+        XCTAssertEqual(try Data(contentsOf: jobDirectory(id).appendingPathComponent(output)), before)
+        XCTAssertEqual((try readManifest(id))["derivativeFiles"] as? [String: String], outputs)
+    }
+
+    @MainActor
+    func testPORTRA1003OlderPhotoManifestDecodesWithoutPortraitFields() async throws {
+        let processing = DeferredPhotoProcessing()
+        let id = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: makeTestImageData(), mode: .photo),
+            lutCube: LUTCatalog.identity3D(size: 2), intensity: 0, codec: .jpeg,
+            backgroundOnly: false, metadataSnapshot: nil, saveToPhotos: false)
+        defer { removeJobDirectory(id) }
+
+        let manifestURL = try jobDirectory(id).appendingPathComponent("manifest.json")
+        var manifest = try readManifest(id)
+        manifest.removeValue(forKey: "portraitEffects")
+        manifest.removeValue(forKey: "portraitLightingEffect")
+        manifest.removeValue(forKey: "portraitLightingIntensity")
+        try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
+            .write(to: manifestURL, options: .atomic)
+
+        let items = await processing.queueSnapshot()
+        let queued = try XCTUnwrap(items.first { $0.id == "photo:" + id })
+        XCTAssertEqual(queued.stage, "Queued")
+        XCTAssertEqual(queued.operations.map(\.kind), [.encodePhoto])
+    }
+
+    @MainActor
+    func testPORTRA1003LightingOnlyCreatesOneDerivativeAndPreservesOriginal() async throws {
+        let processing = DeferredPhotoProcessing()
+        let originalData = try makeSyntheticJPEG()
+        let matteData = try makePersonMattePNG()
+        let configuration = PortraitEffectsConfiguration(
+            backgroundBlurEnabled: false,
+            apertureFNumber: 16,
+            facePriorityEnabled: true,
+            compositionGuideEnabled: true
+        )
+        let snapshot = CaptureMetadataSnapshot.current(location: nil)
+        let id = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(
+                kind: .photo,
+                data: originalData,
+                mode: .portrait,
+                photoPayload: PhotoCapturePayload(
+                    imageData: originalData,
+                    portraitEffectsMatte: matteData
+                )
+            ),
+            lutCube: LUTCatalog.identity3D(size: 2),
+            intensity: 0,
+            codec: .jpeg,
+            backgroundOnly: false,
+            metadataSnapshot: snapshot,
+            storagePolicy: .originalAndProcessed,
+            saveToPhotos: false,
+            portraitEffects: configuration,
+            portraitLightingEffect: .stage,
+            portraitLightingIntensity: 1
+        )
+        defer { removeJobDirectory(id) }
+
+        let items = await processing.queueSnapshot()
+        let queued = try XCTUnwrap(items.first { $0.id == "photo:" + id })
+        XCTAssertEqual(queued.operations.map(\.kind), [.encodePhoto, .portraitLighting])
+        XCTAssertEqual(
+            try XCTUnwrap(queued.operations.first { $0.kind == .portraitLighting }?.value),
+            "stage 100%"
+        )
+
+        _ = try await processing.processPriority(takeID: id)
+        let firstManifest = try readManifest(id)
+        let originalPath = try XCTUnwrap((firstManifest["originalFiles"] as? [String: String])?["original"])
+        XCTAssertEqual(
+            try Data(contentsOf: jobDirectory(id).appendingPathComponent(originalPath)),
+            originalData,
+            "The original checkpoint must stay byte-identical."
+        )
+        let derivativeFiles = try XCTUnwrap(firstManifest["derivativeFiles"] as? [String: String])
+        XCTAssertEqual(derivativeFiles.count, 1)
+        let derivativePath = try XCTUnwrap(derivativeFiles["processed"])
+        let derivativeURL = try jobDirectory(id).appendingPathComponent(derivativePath)
+        let firstDerivative = try Data(contentsOf: derivativeURL)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(firstDerivative as CFData, nil))
+        let originalSource = try XCTUnwrap(CGImageSourceCreateWithData(originalData as CFData, nil))
+        let originalImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(originalSource, 0, nil))
+        let derivativeImage = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(derivativeImage.width, originalImage.width)
+        XCTAssertEqual(derivativeImage.height, originalImage.height)
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any])
+        XCTAssertEqual((properties[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue, 1)
+        let exif = try XCTUnwrap(properties[kCGImagePropertyExifDictionary as String] as? [String: Any])
+        let readback = try XCTUnwrap(exif[kCGImagePropertyExifUserComment as String] as? String)
+        XCTAssertTrue(readback.contains("portraitLightingEffect=stage"))
+        XCTAssertTrue(readback.contains("portraitLightingApplied=true"))
+        XCTAssertTrue(readback.contains("portraitEffectsBackgroundBlurApplied=false"))
+        XCTAssertTrue(readback.contains("portraitEffectsApertureFNumber=off"))
+        let originalForeground = try rgbaPixel(from: originalData, at: CGPoint(x: 2, y: 2))
+        let processedForeground = try rgbaPixel(from: firstDerivative, at: CGPoint(x: 2, y: 2))
+        let foregroundDelta = (0..<3).map {
+            abs(Int(originalForeground[$0]) - Int(processedForeground[$0]))
+        }.max() ?? 0
+        XCTAssertGreaterThan(foregroundDelta, 5, "Portrait lighting must change the foreground pixels.")
+
+        _ = try await processing.processPriority(takeID: id)
+        let secondManifest = try readManifest(id)
+        XCTAssertEqual(secondManifest["derivativeFiles"] as? [String: String], derivativeFiles)
+        XCTAssertEqual(try Data(contentsOf: derivativeURL), firstDerivative)
+    }
+
+    @MainActor
+    func testQUECTL1003RetryUsesSameJournalAndDeleteRemovesOnlyItsWorkingDirectory() async throws {
+        let processing = DeferredPhotoProcessing()
+        let id = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: makeTestImageData(), mode: .photo),
+            lutCube: LUTCatalog.identity3D(size: 2), intensity: 0, codec: .jpeg,
+            backgroundOnly: false, metadataSnapshot: nil, saveToPhotos: false)
+        defer { removeJobDirectory(id) }
+        let directory = try jobDirectory(id)
+        let journal = directory.appendingPathComponent("manifest.json")
+        var manifest = try readManifest(id)
+        manifest["stage"] = "blocked"
+        manifest["failures"] = ["processing": "Interrupted test export"]
+        try JSONSerialization.data(withJSONObject: manifest, options: .sortedKeys).write(to: journal, options: .atomic)
+        let snapshot = await processing.queueSnapshot()
+        let item = try XCTUnwrap(snapshot.first { $0.id == "photo:" + id })
+        XCTAssertTrue(item.canRetry)
+        let finished = try await processing.runQueueJob(id, mode: .manual)
+        XCTAssertTrue(finished)
+        XCTAssertEqual(try readManifest(id)["takeID"] as? String, id)
+        let sentinel = directory.deletingLastPathComponent().appendingPathComponent("QUECTL1003-" + UUID().uuidString)
+        try Data([1, 2, 3]).write(to: sentinel)
+        defer { try? FileManager.default.removeItem(at: sentinel) }
+        let removed = await processing.deleteQueueJob(id)
+        XCTAssertTrue(removed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertEqual(try Data(contentsOf: sentinel), Data([1, 2, 3]))
+    }
+
+    @MainActor
+    func testQUECTL1003StageUIQueueFixture() async throws {
+        guard ProcessInfo.processInfo.environment["SHOTGUIDE_QUEUE_UI_FIXTURE"] == "1" else {
+            throw XCTSkip("Only stages isolated synthetic photos for the queue UI test")
+        }
+        let processing = DeferredPhotoProcessing()
+        var ids: [String] = []
+        for index in 0..<3 {
+            ids.append(try await processing.enqueueSinglePhoto(
+                nativeResult: CaptureResult(kind: .photo, data: makeTestImageData(), mode: .photo),
+                lutCube: LUTCatalog.identity3D(size: 2), intensity: 0, codec: .jpeg,
+                backgroundOnly: false, metadataSnapshot: CaptureMetadataSnapshot.current(
+                    capturedAt: Date(timeIntervalSince1970: 1790965000 + Double(index)), location: nil),
+                saveToPhotos: false))
+        }
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        try JSONEncoder().encode(ids).write(to: support.appendingPathComponent("ShotGuide/QUECTL1003-ui-fixture.json"), options: .atomic)
+    }
+
     @MainActor
     func testLUTRG913A1BundledLUTChangesEncodedPriorityPhotoPixels() async throws {
         let source = CIImage(color: CIColor(red: 0.55, green: 0.40, blue: 0.30))
@@ -291,7 +500,8 @@ final class DeferredPhotoProcessingTests: XCTestCase {
         defer { removeLegacyJobArtifacts(takeID) }
 
         let processing = DeferredPhotoProcessing()
-        _ = await processing.hasPendingJobs()
+        let inventoryPrepared = await processing.prepareQueueInventory()
+        XCTAssertFalse(inventoryPrepared, "A failed legacy migration must not report an empty queue as successful")
         XCTAssertTrue(
             FileManager.default.fileExists(
                 atPath: legacyDirectory.appendingPathComponent("staging.json").path

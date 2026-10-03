@@ -186,6 +186,24 @@ enum CameraPrivacySanitizer {
     }
 }
 
+// RESOPT1002: Synchronous capture activity readback for off-main export workers.
+final class CameraProcessingActivity: @unchecked Sendable {
+    static let shared = CameraProcessingActivity()
+    static let recordingDidFinish = Notification.Name("com.taption.shotguide.processing.recording-finished")
+    private let lock = NSLock()
+    private var recordingOwners = Set<ObjectIdentifier>()
+    var isRecording: Bool { lock.withLock { !recordingOwners.isEmpty } }
+    func setRecording(_ active: Bool, owner: ObjectIdentifier) {
+        let becameIdle = lock.withLock {
+            let wasRecording = !recordingOwners.isEmpty
+            if active { recordingOwners.insert(owner) }
+            else { recordingOwners.remove(owner) }
+            return wasRecording && recordingOwners.isEmpty
+        }
+        if becameIdle { NotificationCenter.default.post(name: Self.recordingDidFinish, object: nil) }
+    }
+}
+
 private enum RuntimeResourceProbe {
     static func capture(
         machineIdentifier: String,

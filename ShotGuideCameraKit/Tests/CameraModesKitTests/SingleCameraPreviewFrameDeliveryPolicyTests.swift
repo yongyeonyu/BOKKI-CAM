@@ -55,6 +55,21 @@ final class SingleCameraPreviewFrameDeliveryPolicyTests: XCTestCase {
         XCTAssertFalse(requiresFrames(.photo, portraitLighting: true))
     }
 
+    func testPORTRA1003ApertureAloneRequestsFramesWithoutLightingOrLUT() {
+        for mode: CameraMode in [.portrait, .photo] {
+            XCTAssertTrue(SingleCameraPreviewFrameDeliveryPolicy.requiresSoftwarePreviewFrames(
+                mode: mode, dualAspectUsesIndependentLenses: false, horizonLockEnabled: false,
+                lutRequiresFrames: false, qualityLabEnabled: false, analysisOverlaysEnabled: false,
+                portraitLightingEnabled: false, softwareApertureEnabled: true
+            ))
+        }
+        XCTAssertFalse(SingleCameraPreviewFrameDeliveryPolicy.requiresSoftwarePreviewFrames(
+            mode: .multiPhoto, dualAspectUsesIndependentLenses: false, horizonLockEnabled: false,
+            lutRequiresFrames: false, qualityLabEnabled: false, analysisOverlaysEnabled: false,
+            portraitLightingEnabled: false, softwareApertureEnabled: true
+        ))
+    }
+
     private func requiresFrames(
         _ mode: CameraMode,
         independentDualAspectLenses: Bool = false,
