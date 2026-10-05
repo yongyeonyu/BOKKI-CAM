@@ -3,6 +3,63 @@ import CoreMedia
 import Foundation
 import VideoToolbox
 
+/// The reader outputs and writer inputs have single-worker ownership: the video
+/// task alone reads/appends video, and the audio task alone reads/appends audio.
+/// AVFoundation objects cross the task boundary only through this owner; shared
+/// writer/reader status is observed read-only while each input is independently fed.
+private final class CompositedWriterStreams: @unchecked Sendable {
+    let reader: AVAssetReader
+    let writer: AVAssetWriter
+    let videoOutput: AVAssetReaderVideoCompositionOutput
+    let videoInput: AVAssetWriterInput
+    let videoAdaptor: AVAssetWriterInputPixelBufferAdaptor
+    let audioOutput: AVAssetReaderTrackOutput?
+    let audioInput: AVAssetWriterInput?
+    let progress: (@Sendable (Double) -> Void)?
+    let diagnostics: (@Sendable (String, [String: String]) -> Void)?
+    let duration: CMTime
+
+    private let audioCountLock = NSLock()
+    private var writtenAudioSamples = 0
+
+    init(
+        reader: AVAssetReader,
+        writer: AVAssetWriter,
+        videoOutput: AVAssetReaderVideoCompositionOutput,
+        videoInput: AVAssetWriterInput,
+        videoAdaptor: AVAssetWriterInputPixelBufferAdaptor,
+        audioOutput: AVAssetReaderTrackOutput?,
+        audioInput: AVAssetWriterInput?,
+        duration: CMTime,
+        progress: (@Sendable (Double) -> Void)?,
+        diagnostics: (@Sendable (String, [String: String]) -> Void)?
+    ) {
+        self.reader = reader
+        self.writer = writer
+        self.videoOutput = videoOutput
+        self.videoInput = videoInput
+        self.videoAdaptor = videoAdaptor
+        self.audioOutput = audioOutput
+        self.audioInput = audioInput
+        self.duration = duration
+        self.progress = progress
+        self.diagnostics = diagnostics
+    }
+
+    func recordAudioSample() -> Int {
+        audioCountLock.lock()
+        defer { audioCountLock.unlock() }
+        writtenAudioSamples += 1
+        return writtenAudioSamples
+    }
+
+    var audioSampleCount: Int {
+        audioCountLock.lock()
+        defer { audioCountLock.unlock() }
+        return writtenAudioSamples
+    }
+}
+
 /// FINREV1003: One reader/writer pass for PiP plus HUD. It keeps the selected
 /// main camera's codec, canvas, nominal cadence, color tags and estimated rate;
 /// compressed audio samples pass through without a second audio encode.
@@ -30,7 +87,8 @@ public enum CompositedVideoWriter {
         outputURL: URL,
         metadata: [AVMetadataItem],
         requestedBitRate: Int?,
-        progress: (@Sendable (Double) -> Void)?
+        progress: (@Sendable (Double) -> Void)?,
+        diagnostics: (@Sendable (String, [String: String]) -> Void)? = nil
     ) async throws {
         let descriptions = try await mainVideoTrack.load(.formatDescriptions)
         guard let sourceFormat = descriptions.first else {
@@ -60,6 +118,9 @@ public enum CompositedVideoWriter {
             videoTracks: videoTracks,
             videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)]
         )
+        // LOG11O1005: samples remain immutable and retained through append.
+        // Avoid another full-frame copy after the compositor has rendered them.
+        videoOutput.alwaysCopiesSampleData = false
         videoOutput.videoComposition = videoComposition
         guard reader.canAdd(videoOutput) else {
             throw ExportError("PiP 영상 reader 출력을 추가할 수 없습니다.")
@@ -71,6 +132,7 @@ public enum CompositedVideoWriter {
         let audioInput: AVAssetWriterInput?
         if let audioTrack {
             let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+            output.alwaysCopiesSampleData = false
             guard reader.canAdd(output) else {
                 throw ExportError("PiP 오디오 reader 출력을 추가할 수 없습니다.")
             }
@@ -164,107 +226,194 @@ public enum CompositedVideoWriter {
             throw reader.error ?? ExportError("PiP reader를 시작할 수 없습니다.")
         }
         writer.startSession(atSourceTime: .zero)
+        diagnostics?("writer_started", ["duration_seconds": String(duration.seconds),
+            "width": String(Double(videoComposition.renderSize.width)), "height": String(Double(videoComposition.renderSize.height)),
+            "audio": String(audioInput != nil), "codec": codec.rawValue])
 
+        let streams = CompositedWriterStreams(
+            reader: reader,
+            writer: writer,
+            videoOutput: videoOutput,
+            videoInput: videoInput,
+            videoAdaptor: adaptor,
+            audioOutput: audioOutput,
+            audioInput: audioInput,
+            duration: duration,
+            progress: progress,
+            diagnostics: diagnostics
+        )
         do {
             try await withTaskCancellationHandler {
-                var pendingAudio: CMSampleBuffer?
-                var audioEnded = audioOutput == nil
-                let clock = ContinuousClock()
-                var lastProgressAt = clock.now
-                while let videoSample = videoOutput.copyNextSampleBuffer() {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    group.addTask { try await Self.writeVideo(from: streams) }
+                    if streams.audioOutput != nil, streams.audioInput != nil {
+                        group.addTask { try await Self.writeAudio(from: streams) }
+                    }
+                    do {
+                        // Observe the first failed stream immediately. Waiting for
+                        // every child before throwing can strand its peer in writer
+                        // back-pressure after one input has already failed.
+                        while let _ = try await group.next() {}
+                    } catch {
+                        group.cancelAll()
+                        streams.reader.cancelReading()
+                        streams.writer.cancelWriting()
+                        throw error
+                    }
+                }
+                guard streams.reader.status == .completed else {
+                    throw streams.reader.error ?? ExportError("PiP reader가 완료되지 않았습니다.")
+                }
                 try Task.checkCancellation()
-                guard let imageBuffer = CMSampleBufferGetImageBuffer(videoSample) else {
-                    throw ExportError("PiP 합성 결과 프레임에 픽셀 버퍼가 없습니다.")
-                }
-                while !videoInput.isReadyForMoreMediaData {
-                    try Task.checkCancellation()
-                    if writer.status == .failed {
-                        throw writer.error ?? ExportError("PiP video writer stopped accepting frames.")
-                    }
-                    try await Task.sleep(for: .milliseconds(2))
-                }
-                let presentationTime = CMSampleBufferGetPresentationTimeStamp(videoSample)
-                guard adaptor.append(imageBuffer, withPresentationTime: presentationTime) else {
-                    throw writer.error ?? ExportError("PiP 영상 프레임을 저장할 수 없습니다.")
-                }
-                let now = clock.now
-                if duration.seconds > 0,
-                   presentationTime.isNumeric,
-                   lastProgressAt.duration(to: now) >= .milliseconds(100) {
-                    progress?(min(0.99, max(0, presentationTime.seconds / duration.seconds)))
-                    lastProgressAt = now
-                }
-
-                while let audioOutput, let audioInput, !audioEnded {
-                    if pendingAudio == nil {
-                        pendingAudio = audioOutput.copyNextSampleBuffer()
-                        if pendingAudio == nil {
-                            audioEnded = true
-                            break
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    diagnostics?("writer_finishing", [:])
+                    streams.writer.finishWriting {
+                        if streams.writer.status == .completed {
+                            continuation.resume()
+                        } else {
+                            continuation.resume(throwing: streams.writer.error ?? ExportError("PiP 파일을 마무리하지 못했습니다."))
                         }
                     }
-                    guard let sample = pendingAudio else { break }
-                    let audioPTS = CMSampleBufferGetPresentationTimeStamp(sample)
-                    let videoEnd = CMTimeAdd(presentationTime, CMSampleBufferGetDuration(videoSample))
-                    if audioPTS.isNumeric, CMTimeCompare(audioPTS, videoEnd) > 0 { break }
-                    while !audioInput.isReadyForMoreMediaData {
-                        try Task.checkCancellation()
-                        if writer.status == .failed {
-                            throw writer.error ?? ExportError("PiP audio writer stopped accepting samples.")
-                        }
-                        try await Task.sleep(for: .milliseconds(2))
-                    }
-                    guard audioInput.append(sample) else {
-                        throw writer.error ?? ExportError("PiP 오디오 샘플을 저장할 수 없습니다.")
-                    }
-                    pendingAudio = nil
                 }
-            }
-            while let audioOutput, let audioInput, !audioEnded {
-                if pendingAudio == nil {
-                    pendingAudio = audioOutput.copyNextSampleBuffer()
-                    if pendingAudio == nil {
-                        audioEnded = true
-                        break
-                    }
-                }
-                guard let sample = pendingAudio else { break }
-                while !audioInput.isReadyForMoreMediaData {
-                    try Task.checkCancellation()
-                    if writer.status == .failed {
-                        throw writer.error ?? ExportError("PiP audio writer stopped accepting samples.")
-                    }
-                    try await Task.sleep(for: .milliseconds(2))
-                }
-                guard audioInput.append(sample) else {
-                    throw writer.error ?? ExportError("PiP 오디오 샘플을 저장할 수 없습니다.")
-                }
-                pendingAudio = nil
-            }
-            guard reader.status == .completed else {
-                throw reader.error ?? ExportError("PiP reader가 완료되지 않았습니다.")
-            }
-            try Task.checkCancellation()
-            videoInput.markAsFinished()
-            audioInput?.markAsFinished()
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                writer.finishWriting {
-                    if writer.status == .completed {
-                        continuation.resume()
-                    } else {
-                        continuation.resume(throwing: writer.error ?? ExportError("PiP 파일을 마무리하지 못했습니다."))
-                    }
-                }
-            }
-            progress?(1)
+                streams.progress?(1)
             } onCancel: {
-                reader.cancelReading()
-                writer.cancelWriting()
+                streams.reader.cancelReading()
+                streams.writer.cancelWriting()
             }
         } catch {
-            reader.cancelReading()
-            writer.cancelWriting()
+            streams.reader.cancelReading()
+            streams.writer.cancelWriting()
             throw error
         }
+    }
+
+    private static func writeVideo(from streams: CompositedWriterStreams) async throws {
+        let clock = ContinuousClock()
+        let startedAt = clock.now
+        var lastProgressAt = clock.now
+        var lastDiagnosticAt = clock.now
+        var readDuration: Duration = .zero
+        var waitDuration: Duration = .zero
+        var appendDuration: Duration = .zero
+        var videoFrames = 0
+        streams.diagnostics?("before_first_video_read", [:])
+        while true {
+            try Task.checkCancellation()
+            let readStart = clock.now
+            let nextSample = streams.videoOutput.copyNextSampleBuffer()
+            readDuration += readStart.duration(to: clock.now)
+            guard let sample = nextSample else { break }
+            if videoFrames == 0 { streams.diagnostics?("first_video_read", [:]) }
+            guard let imageBuffer = CMSampleBufferGetImageBuffer(sample) else {
+                throw ExportError("PiP 합성 결과 프레임에 픽셀 버퍼가 없습니다.")
+            }
+            let waitStart = clock.now
+            var waitLogged = false
+            while !streams.videoInput.isReadyForMoreMediaData {
+                try Task.checkCancellation()
+                if streams.writer.status == .failed || streams.writer.status == .cancelled {
+                    throw streams.writer.error ?? ExportError("PiP video writer stopped accepting frames.")
+                }
+                if !waitLogged, waitStart.duration(to: clock.now) >= .seconds(1) {
+                    streams.diagnostics?("video_back_pressure", [
+                        "video_frames": String(videoFrames),
+                        "audio_samples": String(streams.audioSampleCount)
+                    ])
+                    waitLogged = true
+                }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            waitDuration += waitStart.duration(to: clock.now)
+            let presentationTime = CMSampleBufferGetPresentationTimeStamp(sample)
+            let appendStart = clock.now
+            guard streams.videoAdaptor.append(imageBuffer, withPresentationTime: presentationTime) else {
+                throw streams.writer.error ?? ExportError("PiP 영상 프레임을 저장할 수 없습니다.")
+            }
+            appendDuration += appendStart.duration(to: clock.now)
+            videoFrames += 1
+            let now = clock.now
+            if streams.duration.seconds > 0,
+               presentationTime.isNumeric,
+               lastProgressAt.duration(to: now) >= .milliseconds(100) {
+                streams.progress?(min(0.99, max(0, presentationTime.seconds / streams.duration.seconds)))
+                lastProgressAt = now
+            }
+            if lastDiagnosticAt.duration(to: now) >= .seconds(1) {
+                streams.diagnostics?("frames_written", [
+                    "video_frames": String(videoFrames),
+                    "audio_samples": String(streams.audioSampleCount),
+                    "pts_seconds": String(presentationTime.seconds)
+                ])
+                lastDiagnosticAt = now
+            }
+        }
+        streams.videoInput.markAsFinished()
+        streams.diagnostics?("video_read_complete", [
+            "video_frames": String(videoFrames),
+            "audio_samples": String(streams.audioSampleCount),
+            "elapsed_seconds": durationSeconds(startedAt.duration(to: clock.now)),
+            "sample_read_seconds": durationSeconds(readDuration),
+            "writer_wait_seconds": durationSeconds(waitDuration),
+            "append_seconds": durationSeconds(appendDuration)
+        ])
+    }
+
+    private static func writeAudio(from streams: CompositedWriterStreams) async throws {
+        guard let output = streams.audioOutput, let input = streams.audioInput else { return }
+        let clock = ContinuousClock()
+        let startedAt = clock.now
+        var lastDiagnosticAt = clock.now
+        var readDuration: Duration = .zero
+        var waitDuration: Duration = .zero
+        var appendDuration: Duration = .zero
+        var audioSamples = 0
+        streams.diagnostics?("before_first_audio_read", [:])
+        while true {
+            try Task.checkCancellation()
+            let readStart = clock.now
+            let nextSample = output.copyNextSampleBuffer()
+            readDuration += readStart.duration(to: clock.now)
+            guard let sample = nextSample else { break }
+            let waitStart = clock.now
+            var waitLogged = false
+            while !input.isReadyForMoreMediaData {
+                try Task.checkCancellation()
+                if streams.writer.status == .failed || streams.writer.status == .cancelled {
+                    throw streams.writer.error ?? ExportError("PiP audio writer stopped accepting samples.")
+                }
+                if !waitLogged, waitStart.duration(to: clock.now) >= .seconds(1) {
+                    streams.diagnostics?("audio_back_pressure", ["audio_samples": String(audioSamples)])
+                    waitLogged = true
+                }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            waitDuration += waitStart.duration(to: clock.now)
+            let appendStart = clock.now
+            guard input.append(sample) else {
+                throw streams.writer.error ?? ExportError("PiP 오디오 샘플을 저장할 수 없습니다.")
+            }
+            appendDuration += appendStart.duration(to: clock.now)
+            audioSamples += 1
+            _ = streams.recordAudioSample()
+            let now = clock.now
+            if lastDiagnosticAt.duration(to: now) >= .seconds(1) {
+                streams.diagnostics?("audio_samples_written", ["audio_samples": String(audioSamples),
+                    "pts_seconds": String(CMSampleBufferGetPresentationTimeStamp(sample).seconds)])
+                lastDiagnosticAt = now
+            }
+        }
+        input.markAsFinished()
+        streams.diagnostics?("audio_read_complete", [
+            "audio_samples": String(audioSamples),
+            "elapsed_seconds": durationSeconds(startedAt.duration(to: clock.now)),
+            "sample_read_seconds": durationSeconds(readDuration),
+            "writer_wait_seconds": durationSeconds(waitDuration),
+            "append_seconds": durationSeconds(appendDuration)
+        ])
+    }
+
+    private static func durationSeconds(_ duration: Duration) -> String {
+        let parts = duration.components
+        return String(Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
     }
 }

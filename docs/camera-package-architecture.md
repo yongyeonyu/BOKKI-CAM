@@ -1,17 +1,21 @@
 # ShotGuide camera package architecture
 
-## Current boundaries — 2026-10-03 (FINREV1003)
+## Current boundaries — 2026-10-05 (RELPKG1005)
 
-| Owner | Current responsibility |
+| Owner | Responsibility |
 |---|---|
-| `CameraOverlayCore` | Unicode/grapheme reading plan, per-character cadence, cursor restoration and cancellable monotonic recording countdown. The app assembles the reader view and recording lifecycle. |
-| `CameraCore` | Live video timestamp pairing/lookahead, step-wise media timeline selection, persisted mixed processing order, Creator Photos policy, bubble projection/center haptics and speed-sensitive north-up map policy. |
-| `CameraMediaProcessing` | Portrait mask/blur/lighting transforms, compressed-video/audio passthrough muxing and composited-video export preserving source codec, raster, cadence, target bitrate and HDR color tags. App-only HUD and layout adapters build the composition. |
-| `CameraUI` | Shared target preview surface, PiP fitting/clamping and extended map fade geometry used by live and saved rendering. |
-| `DeviceHealthKit` | Local CPU/core/memory/thermal resource decisions. This is a project module, not Apple HealthKit; it imports no health framework and reads no heart rate. |
-| `ShotGuide` | Capture/session integration, durable journals, queue reservations, OS background-task delivery, Photos writes and UI. GPU selection uses advertised OS resources plus the signed entitlement; unsupported devices retain CPU recovery. |
+| `CameraContracts` / `CameraCore` | Capture values, media timeline/wall clock, queue order, bubble and north-up speed-sensitive map policy. |
+| `MultiPhotoModeKit` | Platform-neutral exact hardware-budget key, finite-cost eligibility, bounded FIFO16 rejection cache and complete role/device sequential phases. |
+| `MultiPhotoModeRuntime` | Native capture graph, actual committed cost and callback/queue ownership. Uses the policy without lowering selected photo quality. |
+| `CameraPreviewCore` | Bounded preview pool accounting for history plus actual consumer leases; lazy allocation. |
+| `CameraMediaProcessing` | Portrait mask/lighting, PCM boundary trim with cancellation/source preservation, passthrough audio/video mux and PIP export retaining codec/raster/cadence/bitrate/HDR. |
+| `CameraUI` | Shared PIP/HUD geometry, full-width fade/road extents, metric alignment, raster/bounds and orientation-aware portrait guide. |
+| `CameraHardwareKit` | Shared public shutter suppression configuration based on actual output support. Unsupported is recorded separately. |
+| `CameraOverlayCore` | Character cadence, reading cursor and cancellable Creator countdown. |
+| `DeviceHealthKit` | CPU/core/memory/thermal scheduling policy. No Apple HealthKit or heart-rate API. Noncritical keeps selected capabilities and quality. |
+| `ShotGuide` | UI, camera/Photos adapters, diagnostics, durable journals, OS task delivery and integration. |
 
-FINREV1003 adds four structural changes: countdown extraction, frame-pairing policy extraction, media-writer extraction, and shared left/right reader navigation. It reuses existing packages rather than adding another dependency layer. The app maps media-library export failures back to its existing capture-error contract. Physical capture, color/audio fidelity and continued-task delivery remain separate device checks; a successful build does not establish those results.
+RELPKG1005 consolidates existing libraries and extracts the budget decision into an existing package. No new external dependency is added. Exact cache/pool/copy/cancellation costs are bounded; whole-device speedups require new measurements. Physical output and quality acceptance remain separate from package/build checks. See [current review](review-2026-10-05/multidimensional-review.md) and [current pending checks](review-2026-10-05/pending-validation.md).
 
 The sections below preserve earlier architecture decisions and their dates. Removed panorama/spatial/heart-rate features are historical references, not active app modes.
 
@@ -251,3 +255,7 @@ For `MCOPT82901`, source/build/package evidence is complete, while selection tou
 
 - `CameraQualityCore.CameraProcessingQualityPolicy` now owns the pure economy/balanced/enhanced/maximum quality ladder, thermal clamp, low-power clamp, and native-fallback decision. `ShotGuide` keeps persisted settings, `ProcessInfo` mapping, metadata, rendering, and UI through an adapter, so output behavior is unchanged.
 - `CameraQualityCoreTests` passed 11/11, including the two new policy cases; the boundary audit passed with 8 manifests/0 cycles/0 prohibited ownership/import violations, and the generic iOS Debug build passed for `com.taption.shotguide`/1.0.0/90920/arm64 with the iOS 27.0 SDK. Physical thermal/runtime-cost behavior remains unmeasured.
+
+### Hosted test ownership — RELPKG1005
+
+앱 통합 테스트는 앱이 링크한 package class를 host loader로 재사용합니다. `ShotGuideTests`의 직접 package product link를 제거하여 MultiCameraRuntime·SensorEngine·CameraEngineCore class 사본이 test bundle에 들어가지 않게 했습니다. Debug 구현은 앱 debug.dylib가 소유하고 테스트는 실제 앱 심볼에 바인딩합니다. 독립 package 테스트 target은 그대로 유지합니다.

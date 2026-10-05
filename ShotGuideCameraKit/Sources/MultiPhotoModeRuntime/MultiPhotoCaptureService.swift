@@ -10,6 +10,7 @@ import Foundation
 import ImageIO
 import ImagePipeline
 import LUTKit
+import MultiPhotoModeKit
 
 public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
     case multiCamUnavailable
@@ -201,6 +202,18 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let output: AVCapturePhotoOutput
     }
 
+    private struct CaptureInputConfiguration {
+        let role: MultiCameraRole
+        let deviceID: String
+        let device: AVCaptureDevice
+        let sustainableFormat: AVCaptureDevice.Format
+        let requestedDimensionsOverride: MultiPhotoDimensions?
+        let effectiveRequestedDimensions: MultiPhotoDimensions?
+        let maximumPixelCountOverride: Int?
+        let effectiveMaximumPixelCount: Int?
+        let selectedPhotoDimensions: CMVideoDimensions?
+    }
+
     private struct ConfiguredPreviewInput {
         let role: MultiCameraRole
         let deviceID: String
@@ -297,6 +310,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewMaximumPhotoPixelCount: Int?
     private var requestedPhotoDimensionsByRole: [MultiCameraRole: MultiPhotoDimensions] = [:]
     private var maximumPhotoPixelCountsByRole: [MultiCameraRole: Int] = [:]
+    // Access is confined to `queue`. Rejections are scoped to the exact
+    // capture graph inputs and photo geometry that produced the overage.
+    private var hardwareBudgetRejections = MultiPhotoHardwareBudgetRejectionCache()
     private var videoRotationAngle: CGFloat = 90
     private var physicalOrientation = CameraPhysicalOrientation.portrait
     private var usesHorizonLevelRotation = true
@@ -308,6 +324,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewCycleTransitionActive = false
     private let operationLock = NSLock()
     private let eventLock = NSLock()
+    private var sessionNotificationObservers: [NSObjectProtocol] = []
     private var activeOperationID: UUID?
     private var operationGeneration: UInt64 = 0
     private var activePhaseCoordinator: (id: UUID, coordinator: CapturePhaseCoordinator)?
@@ -420,6 +437,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         session = AVCaptureMultiCamSession()
         self.maxInMemoryBytes = max(1, maxInMemoryBytes)
         super.init()
+        observeSessionNotifications()
+    }
+
+    deinit {
+        sessionNotificationObservers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
     /// Reads the current public AVFoundation discovery snapshot. Virtual
@@ -1223,7 +1245,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         if compositionPreviewEnabled,
            let compositionHandler = previewHandlers.2,
            now - (previewCompositionLastEncodedUptime[role] ?? 0) >= 200_000_000,
-           ProcessInfo.processInfo.thermalState != .serious,
            ProcessInfo.processInfo.thermalState != .critical,
            let previewData = makeCompositionPreviewData(
                from: pixelBuffer,
@@ -1421,14 +1442,21 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         previewRequestedPhotoDimensions = requestedPhotoDimensions
         previewMaximumPhotoPixelCount = maximumPhotoPixelCount
 
-        var plan = self.plan(for: roles)
-        let originalPlan = plan
+        let originalPlan = self.plan(for: roles)
+        var plan = await avoidingKnownHardwareBudgetRejections(
+            in: originalPlan,
+            requestedPhotoDimensions: requestedPhotoDimensions,
+            maximumPhotoPixelCount: maximumPhotoPixelCount,
+            operationID: operation.id
+        )
         guard plan.kind != .unavailable else { throw MultiPhotoCaptureError.noSupportedPlan }
         emit("capture_originals_begin", [
             "operation_id": operation.id.uuidString,
             "roles": roles.map(\.rawValue).joined(separator: ","),
             "strategy": plan.strategy?.rawValue ?? "unknown",
-            "phase_count": String(plan.phases.count)
+            "phase_count": String(plan.phases.count),
+            "planned_phases": capturePlanDescription(plan),
+            "plan_reason": plan.reason ?? "none"
         ])
 
         let takeID = UUID().uuidString
@@ -1439,6 +1467,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         var retainedBytes = 0
 
         var didUseSequentialFallback = false
+        var currentPhase: MultiPhotoCapturePhase?
         while true {
             do {
                 try validate(operation)
@@ -1459,6 +1488,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     try await stopSession()
                 }
                 for (phaseIndex, phase) in plan.phases.enumerated() {
+                    currentPhase = phase
                     let manifestPhaseIndex = phaseIndexBase + phaseIndex
                     emit("phase_prepare_begin", [
                         "operation_id": operation.id.uuidString,
@@ -1470,7 +1500,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     if phaseIndex != 0 || !canReusePreparedFirstPhase {
                         try await configure(
                             phase: phase,
-                            maximumPhotoPixelCount: maximumPhotoPixelCount
+                            maximumPhotoPixelCount: maximumPhotoPixelCount,
+                            requestedPhotoDimensions: requestedPhotoDimensions,
+                            operationID: operation.id,
+                            phaseIndex: manifestPhaseIndex
                         )
                         try validate(operation)
                         try await startSession()
@@ -1516,6 +1549,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         ))
                     }
                     completedPhases.append(phase)
+                    currentPhase = nil
                 }
                 break
             } catch let captureError {
@@ -1534,30 +1568,45 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 }
                 let completedRoles = Set(capturedPhotos.map(\.role))
                 let remainingRoles = roles.filter { !completedRoles.contains($0) }
+                let canFallback = shouldFallBackToSequential(captureError)
+                    && !isSingleRoleHardwareBudgetFailure(captureError, phase: currentPhase)
                 guard delegatesDrained,
                       !didUseSequentialFallback,
-                      shouldFallBackToSequential(captureError),
+                      canFallback,
                       !remainingRoles.isEmpty else {
                     emit("capture_originals_failed", [
                         "operation_id": operation.id.uuidString,
-                        "error": captureError.localizedDescription
+                        "error": captureError.localizedDescription,
+                        "failed_phase": currentPhase.map { $0.roles.map(\.rawValue).joined(separator: ",") } ?? "unknown",
+                        "actual_plan": capturePlanDescription(plan),
+                        "exact_simultaneous": String(plan.isExactSimultaneous),
+                        "unsupported_single_role_hardware_cost": String(
+                            isSingleRoleHardwareBudgetFailure(captureError, phase: currentPhase)
+                        )
                     ])
                     throw captureError
                 }
                 didUseSequentialFallback = true
                 previewMaximumPhotoPixelCount = maximumPhotoPixelCount
-                emit("capture_sequential_fallback", [
-                    "operation_id": operation.id.uuidString,
-                    "error": captureError.localizedDescription,
-                    "remaining_roles": remainingRoles.map(\.rawValue).joined(separator: ",")
-                ])
-                plan = remainingRoles.count == roles.count
-                    ? (sequentialPlan(for: remainingRoles) ?? MultiPhotoCapturePlan(
+                let fallbackPlan: MultiPhotoCapturePlan
+                if isHardwareBudgetOverage(captureError) || remainingRoles.count == roles.count {
+                    fallbackPlan = sequentialPlan(for: remainingRoles) ?? MultiPhotoCapturePlan(
                         kind: .unavailable,
                         isExactSimultaneous: false,
                         reason: "requested_roles_not_supported"
-                    ))
-                    : self.plan(for: remainingRoles)
+                    )
+                } else {
+                    fallbackPlan = self.plan(for: remainingRoles)
+                }
+                emit("capture_sequential_fallback", [
+                    "operation_id": operation.id.uuidString,
+                    "error": captureError.localizedDescription,
+                    "remaining_roles": remainingRoles.map(\.rawValue).joined(separator: ","),
+                    "plan_reason": fallbackPlan.reason ?? "none",
+                    "actual_plan": capturePlanDescription(fallbackPlan),
+                    "exact_simultaneous": String(fallbackPlan.isExactSimultaneous)
+                ])
+                plan = fallbackPlan
                 guard plan.kind != .unavailable else {
                     throw MultiPhotoCaptureError.noSupportedPlan
                 }
@@ -2023,8 +2072,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private func sequentialPlan(for roles: [MultiCameraRole]) -> MultiPhotoCapturePlan? {
         let capability = discoverCapability()
-        let ordered = MultiCameraRole.allCases.filter { roles.contains($0) }
-        guard ordered.count == roles.count else { return nil }
+        let ordered = roles
+        guard !ordered.isEmpty, Set(ordered).count == ordered.count else { return nil }
         let phases = ordered.compactMap { role -> MultiPhotoCapturePhase? in
             guard let deviceID = capability.deviceID(for: role) else { return nil }
             return MultiPhotoCapturePhase(roles: [role], deviceIDs: [deviceID])
@@ -2092,6 +2141,19 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         default:
             return false
         }
+    }
+
+    private func isSingleRoleHardwareBudgetFailure(
+        _ error: Error,
+        phase: MultiPhotoCapturePhase?
+    ) -> Bool {
+        isHardwareBudgetOverage(error) && phase?.roles.count == 1
+    }
+
+    private func isHardwareBudgetOverage(_ error: Error) -> Bool {
+        guard let captureError = error as? MultiPhotoCaptureError,
+              case .hardwareBudgetExceeded(let cost) = captureError else { return false }
+        return cost > 1
     }
 
     private func makeDiscoverySession() -> AVCaptureDevice.DiscoverySession {
@@ -4086,9 +4148,234 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         operationLock.withLock { activeOperationID != nil }
     }
 
+    private func avoidingKnownHardwareBudgetRejections(
+        in plan: MultiPhotoCapturePlan,
+        requestedPhotoDimensions: MultiPhotoDimensions?,
+        maximumPhotoPixelCount: Int?,
+        operationID: UUID
+    ) async -> MultiPhotoCapturePlan {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                var phases: [MultiPhotoCapturePhase] = []
+                var hits: [(MultiPhotoCapturePhase, Float, MultiPhotoHardwareBudgetKey)] = []
+                for phase in plan.phases {
+                    guard phase.roles.count > 1,
+                          let key = try? self.hardwareBudgetKey(
+                            for: phase,
+                            requestedPhotoDimensions: requestedPhotoDimensions,
+                            maximumPhotoPixelCount: maximumPhotoPixelCount
+                          ) else {
+                        phases.append(phase)
+                        continue
+                    }
+                    guard let rejectedCost = self.hardwareBudgetRejections[key] else {
+                        self.emit("capture_hardware_budget_cache_miss", [
+                            "operation_id": operationID.uuidString,
+                            "roles": phase.roles.map(\.rawValue).joined(separator: ","),
+                            "device_ids": phase.deviceIDs.joined(separator: ","),
+                            "configuration_key": Self.hardwareBudgetKeyDescription(key),
+                            "reason": "no_prior_hardware_budget_overage_for_exact_configuration",
+                            "actual_plan": self.capturePlanDescription(plan)
+                        ])
+                        phases.append(phase)
+                        continue
+                    }
+                    hits.append((phase, rejectedCost, key))
+                    phases.append(contentsOf:
+                        MultiPhotoHardwareBudgetPolicy.sequentialPhases(for: phase) ?? [phase]
+                    )
+                }
+                guard !hits.isEmpty else {
+                    continuation.resume(returning: plan)
+                    return
+                }
+                for (phase, cost, key) in hits {
+                    self.emit("capture_hardware_budget_cache_hit", [
+                        "operation_id": operationID.uuidString,
+                        "rejected_roles": phase.roles.map(\.rawValue).joined(separator: ","),
+                        "device_ids": phase.deviceIDs.joined(separator: ","),
+                        "requested_dimensions": Self.dimensionDescription(requestedPhotoDimensions),
+                        "maximum_pixel_count": maximumPhotoPixelCount.map { String($0) } ?? "none",
+                        "configuration_key": Self.hardwareBudgetKeyDescription(key),
+                        "prior_hardware_cost": String(cost),
+                        "reason": "same_capture_configuration_previously_exceeded_hardware_budget",
+                        "actual_plan": "sequential_single_role_phases"
+                    ])
+                }
+                let allSingleRolePhases = phases.allSatisfy { $0.roles.count == 1 }
+                continuation.resume(returning: MultiPhotoCapturePlan(
+                    kind: .sequential,
+                    phases: phases,
+                    isExactSimultaneous: false,
+                    reason: "cached_hardware_budget_sequential_fallback",
+                    strategy: allSingleRolePhases ? .sequential : self.strategy(for: phases)
+                ))
+            }
+        }
+    }
+
+    private func hardwareBudgetKey(
+        for phase: MultiPhotoCapturePhase,
+        requestedPhotoDimensions: MultiPhotoDimensions?,
+        maximumPhotoPixelCount: Int?
+    ) throws -> MultiPhotoHardwareBudgetKey {
+        let inputs = try captureInputConfigurations(
+            for: phase,
+            requestedPhotoDimensions: requestedPhotoDimensions,
+            maximumPhotoPixelCount: maximumPhotoPixelCount
+        )
+        return hardwareBudgetKey(
+            for: phase,
+            inputs: inputs,
+            requestedPhotoDimensions: requestedPhotoDimensions,
+            maximumPhotoPixelCount: maximumPhotoPixelCount
+        )
+    }
+
+    private func captureInputConfigurations(
+        for phase: MultiPhotoCapturePhase,
+        requestedPhotoDimensions: MultiPhotoDimensions?,
+        maximumPhotoPixelCount: Int?
+    ) throws -> [CaptureInputConfiguration] {
+        guard phase.roles.count == phase.deviceIDs.count else {
+            throw MultiPhotoCaptureError.noSupportedPlan
+        }
+        var inputs: [CaptureInputConfiguration] = []
+        for (role, deviceID) in zip(phase.roles, phase.deviceIDs) {
+            guard let device = device(withID: deviceID) else {
+                throw MultiPhotoCaptureError.deviceNotFound(deviceID)
+            }
+            guard self.role(for: device) == role else {
+                throw MultiPhotoCaptureError.roleDeviceMismatch(role: role.rawValue, deviceID: deviceID)
+            }
+            let requestedOverride = requestedPhotoDimensionsByRole[role]
+            let effectiveRequested = requestedOverride ?? requestedPhotoDimensions
+            let maximumOverride = maximumPhotoPixelCountsByRole[role]
+            let effectiveMaximum = maximumOverride ?? maximumPhotoPixelCount
+            let sustainableFormat = try preferredSustainableFormat(
+                for: device,
+                preferLowestCost: false,
+                requested: effectiveRequested
+            )
+            let selectedPhotoDimensions = Self.selectPhotoDimensions(
+                sustainableFormat.supportedMaxPhotoDimensions,
+                requested: effectiveRequested,
+                preferLowestCost: false,
+                maximumPixelCount: effectiveMaximum
+            )
+            inputs.append(CaptureInputConfiguration(
+                role: role,
+                deviceID: deviceID,
+                device: device,
+                sustainableFormat: sustainableFormat,
+                requestedDimensionsOverride: requestedOverride,
+                effectiveRequestedDimensions: effectiveRequested,
+                maximumPixelCountOverride: maximumOverride,
+                effectiveMaximumPixelCount: effectiveMaximum,
+                selectedPhotoDimensions: selectedPhotoDimensions
+            ))
+        }
+        return inputs
+    }
+
+    private func hardwareBudgetKey(
+        for phase: MultiPhotoCapturePhase,
+        inputs: [CaptureInputConfiguration],
+        requestedPhotoDimensions: MultiPhotoDimensions?,
+        maximumPhotoPixelCount: Int?
+    ) -> MultiPhotoHardwareBudgetKey {
+        let roleConfigurations = inputs.map { input in
+            let format = input.sustainableFormat
+            let supportedPhotoDimensions = format.supportedMaxPhotoDimensions
+                .filter { $0.width > 0 && $0.height > 0 }
+                .map { MultiPhotoDimensions(width: Int($0.width), height: Int($0.height)) }
+                .sorted {
+                    if $0.width != $1.width { return $0.width < $1.width }
+                    return $0.height < $1.height
+                }
+            let selectedPhotoDimensions = input.selectedPhotoDimensions.map {
+                MultiPhotoDimensions(width: Int($0.width), height: Int($0.height))
+            }
+            let videoDimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return MultiPhotoHardwareBudgetRoleConfiguration(
+                role: input.role,
+                deviceID: input.deviceID,
+                requestedDimensionsOverride: input.requestedDimensionsOverride,
+                effectiveRequestedDimensions: input.effectiveRequestedDimensions,
+                maximumPixelCountOverride: input.maximumPixelCountOverride,
+                effectiveMaximumPixelCount: input.effectiveMaximumPixelCount,
+                selectedVideoWidth: Int(videoDimensions.width),
+                selectedVideoHeight: Int(videoDimensions.height),
+                selectedVideoMediaSubtype: CMFormatDescriptionGetMediaSubType(format.formatDescription),
+                selectedVideoFormatIndex: input.device.formats.firstIndex(where: { $0 === format }) ?? -1,
+                supportedFrameRateRanges: format.videoSupportedFrameRateRanges.map {
+                    MultiPhotoFrameRateRange(
+                        minimumFPS: $0.minFrameRate,
+                        maximumFPS: $0.maxFrameRate
+                    )
+                }.sorted {
+                    if $0.minimumFPS != $1.minimumFPS { return $0.minimumFPS < $1.minimumFPS }
+                    return $0.maximumFPS < $1.maximumFPS
+                },
+                configuredFrameRate: 30,
+                captureRotationDegrees: Double(captureRotationAngle(for: input.role)),
+                supportedPhotoDimensions: supportedPhotoDimensions,
+                selectedPhotoDimensions: selectedPhotoDimensions
+            )
+        }
+        return MultiPhotoHardwareBudgetKey(
+            roles: phase.roles,
+            deviceIDs: phase.deviceIDs,
+            requestedPhotoDimensions: requestedPhotoDimensions,
+            maximumPhotoPixelCount: maximumPhotoPixelCount,
+            roleConfigurations: roleConfigurations
+        )
+    }
+
+    private static func dimensionDescription(_ dimensions: MultiPhotoDimensions?) -> String {
+        guard let dimensions else { return "none" }
+        return "\(dimensions.width)x\(dimensions.height)"
+    }
+
+    private static func hardwareBudgetKeyDescription(_ key: MultiPhotoHardwareBudgetKey) -> String {
+        let roles = key.roleConfigurations.map { configuration in
+            "\(configuration.role.rawValue)=\(configuration.deviceID){" +
+            "roleRequest=\(dimensionDescription(configuration.requestedDimensionsOverride))," +
+            "request=\(dimensionDescription(configuration.effectiveRequestedDimensions))," +
+                "roleMaxPixels=\(configuration.maximumPixelCountOverride.map { String($0) } ?? "none")," +
+                "maxPixels=\(configuration.effectiveMaximumPixelCount.map { String($0) } ?? "none")," +
+            "video=\(configuration.selectedVideoWidth)x\(configuration.selectedVideoHeight)#\(configuration.selectedVideoFormatIndex)," +
+            "subtype=\(configuration.selectedVideoMediaSubtype)," +
+            "frameRates=\(configuration.supportedFrameRateRanges.map { "\($0.minimumFPS)-\($0.maximumFPS)" }.joined(separator: "+"))@\(configuration.configuredFrameRate)," +
+            "supportedPhoto=\(configuration.supportedPhotoDimensions.map { dimensionDescription($0) }.joined(separator: "+"))," +
+            "photo=\(dimensionDescription(configuration.selectedPhotoDimensions))," +
+            "rotation=\(configuration.captureRotationDegrees)}"
+        }.joined(separator: "|")
+        return "globalRequest=\(dimensionDescription(key.requestedPhotoDimensions));" +
+            "globalMaxPixels=\(key.maximumPhotoPixelCount.map { String($0) } ?? "none");" + roles
+    }
+
+    private func capturePlanDescription(_ plan: MultiPhotoCapturePlan) -> String {
+        plan.phases.map { phase in
+            zip(phase.roles, phase.deviceIDs).map { role, deviceID in
+                "\(role.rawValue)=\(deviceID)"
+            }.joined(separator: "+")
+        }.joined(separator: "|")
+    }
+
+    private func rememberHardwareBudgetRejection(
+        _ key: MultiPhotoHardwareBudgetKey,
+        cost: Float
+    ) {
+        hardwareBudgetRejections.remember(key, cost: cost)
+    }
+
     private func configure(
         phase: MultiPhotoCapturePhase,
-        maximumPhotoPixelCount: Int?
+        maximumPhotoPixelCount: Int?,
+        requestedPhotoDimensions: MultiPhotoDimensions?,
+        operationID: UUID,
+        phaseIndex: Int
     ) async throws {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
@@ -4096,6 +4383,31 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 do {
                     guard AVCaptureMultiCamSession.isMultiCamSupported else {
                         throw MultiPhotoCaptureError.multiCamUnavailable
+                    }
+                    let inputConfigurations = try self.captureInputConfigurations(
+                        for: phase,
+                        requestedPhotoDimensions: requestedPhotoDimensions,
+                        maximumPhotoPixelCount: maximumPhotoPixelCount
+                    )
+                    let budgetKey = self.hardwareBudgetKey(
+                        for: phase,
+                        inputs: inputConfigurations,
+                        requestedPhotoDimensions: requestedPhotoDimensions,
+                        maximumPhotoPixelCount: maximumPhotoPixelCount
+                    )
+                    if phase.roles.count > 1,
+                       let previousCost = self.hardwareBudgetRejections[budgetKey] {
+                        self.emit("capture_hardware_budget_cache_hit", [
+                            "operation_id": operationID.uuidString,
+                            "phase": String(phaseIndex),
+                            "rejected_roles": phase.roles.map(\.rawValue).joined(separator: ","),
+                            "device_ids": phase.deviceIDs.joined(separator: ","),
+                            "configuration_key": Self.hardwareBudgetKeyDescription(budgetKey),
+                            "prior_hardware_cost": String(previousCost),
+                            "reason": "same_capture_configuration_previously_exceeded_hardware_budget",
+                            "actual_plan": "sequential_fallback_before_configuration"
+                        ])
+                        throw MultiPhotoCaptureError.hardwareBudgetExceeded(previousCost)
                     }
                     self.session.beginConfiguration()
                     configurationOpen = true
@@ -4114,21 +4426,13 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     self.configuredOutputs.removeAll(keepingCapacity: true)
                     self.configuredPreviewInputs.removeAll(keepingCapacity: false)
 
-                    for (role, deviceID) in zip(phase.roles, phase.deviceIDs) {
-                        guard let device = self.device(withID: deviceID) else {
-                            throw MultiPhotoCaptureError.deviceNotFound(deviceID)
-                        }
-                        guard self.role(for: device) == role else {
-                            throw MultiPhotoCaptureError.roleDeviceMismatch(
-                                role: role.rawValue,
-                                deviceID: deviceID
-                            )
-                        }
-                        try self.setSustainableFormat(
-                            on: device,
-                            role: role,
-                            preferLowestCost: false,
-                            requested: self.previewRequestedPhotoDimensions
+                    for inputConfiguration in inputConfigurations {
+                        let role = inputConfiguration.role
+                        let deviceID = inputConfiguration.deviceID
+                        let device = inputConfiguration.device
+                        try self.applySustainableFormat(
+                            inputConfiguration.sustainableFormat,
+                            on: device
                         )
                         let input = try AVCaptureDeviceInput(device: device)
                         guard self.session.canAddInput(input) else {
@@ -4162,13 +4466,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         }
                         self.session.addConnection(connection)
                         self.configureFastPhotoCapture(on: output)
-                        if let dimensions = self.preferredPhotoDimensions(
-                            for: device,
-                            role: role,
-                            preferLowestCost: false,
-                            requested: self.previewRequestedPhotoDimensions,
-                            maximumPixelCount: maximumPhotoPixelCount
-                        ) {
+                        if let dimensions = inputConfiguration.selectedPhotoDimensions {
                             output.maxPhotoDimensions = dimensions
                         }
                         let configuredOutput = ConfiguredPhotoOutput(
@@ -4183,11 +4481,25 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     }
                     self.session.commitConfiguration()
                     configurationOpen = false
-                    if self.session.hardwareCost > 1 {
-                        try self.reduceHardwareCost(maximumPhotoPixelCount: maximumPhotoPixelCount)
-                    }
-                    guard self.session.hardwareCost <= 1 else {
-                        throw MultiPhotoCaptureError.hardwareBudgetExceeded(self.session.hardwareCost)
+                    let hardwareCost = self.session.hardwareCost
+                    guard hardwareCost <= 1 else {
+                        let error = MultiPhotoCaptureError.hardwareBudgetExceeded(hardwareCost)
+                        if MultiPhotoHardwareBudgetPolicy.shouldRemember(cost: hardwareCost, phase: phase) {
+                            self.rememberHardwareBudgetRejection(budgetKey, cost: hardwareCost)
+                            self.emit("capture_hardware_budget_rejection_cached", [
+                                "operation_id": operationID.uuidString,
+                                "phase": String(phaseIndex),
+                                "roles": phase.roles.map(\.rawValue).joined(separator: ","),
+                                "device_ids": phase.deviceIDs.joined(separator: ","),
+                                "requested_dimensions": Self.dimensionDescription(requestedPhotoDimensions),
+                                "maximum_pixel_count": maximumPhotoPixelCount.map { String($0) } ?? "none",
+                                "configuration_key": Self.hardwareBudgetKeyDescription(budgetKey),
+                                "hardware_cost": String(hardwareCost),
+                                "reason": "committed_capture_graph_hardware_cost_exceeded_one",
+                                "actual_plan": "rejected_before_start_running"
+                            ])
+                        }
+                        throw error
                     }
                     continuation.resume()
                 } catch {
@@ -4203,9 +4515,70 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 if !self.session.isRunning { self.session.startRunning() }
+                self.emit("capture_session_start_result", [
+                    "is_running": String(self.session.isRunning),
+                    "is_interrupted": String(self.session.isInterrupted),
+                    "input_count": String(self.session.inputs.count),
+                    "output_count": String(self.session.outputs.count),
+                    "hardware_cost": String(self.session.hardwareCost),
+                    "system_pressure_cost": self.sessionSystemPressureCostDescription,
+                    "multi_cam_supported": String(AVCaptureMultiCamSession.isMultiCamSupported)
+                ])
                 continuation.resume()
             }
         }
+    }
+
+    private func observeSessionNotifications() {
+        let center = NotificationCenter.default
+        sessionNotificationObservers = [
+            center.addObserver(
+                forName: AVCaptureSession.runtimeErrorNotification,
+                object: session,
+                queue: nil
+            ) { [weak self] notification in
+                let error = notification.userInfo?[AVCaptureSessionErrorKey] as? NSError
+                self?.emit("capture_session_runtime_error", [
+                    "domain": error?.domain ?? "unknown",
+                    "code": error.map { String($0.code) } ?? "unknown",
+                    "description": error?.localizedDescription ?? "unknown",
+                    "is_running": String(self?.session.isRunning ?? false),
+                    "is_interrupted": String(self?.session.isInterrupted ?? false),
+                    "hardware_cost": self.map { String($0.session.hardwareCost) } ?? "unknown",
+                    "system_pressure_cost": self?.sessionSystemPressureCostDescription ?? "unknown"
+                ])
+            },
+            center.addObserver(
+                forName: AVCaptureSession.wasInterruptedNotification,
+                object: session,
+                queue: nil
+            ) { [weak self] notification in
+                let reason = notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber
+                self?.emit("capture_session_interrupted", [
+                    "reason": reason?.stringValue ?? "unknown",
+                    "is_running": String(self?.session.isRunning ?? false),
+                    "hardware_cost": self.map { String($0.session.hardwareCost) } ?? "unknown",
+                    "system_pressure_cost": self?.sessionSystemPressureCostDescription ?? "unknown"
+                ])
+            },
+            center.addObserver(
+                forName: AVCaptureSession.interruptionEndedNotification,
+                object: session,
+                queue: nil
+            ) { [weak self] _ in
+                self?.emit("capture_session_interruption_ended", [
+                    "is_running": String(self?.session.isRunning ?? false)
+                ])
+            }
+        ]
+    }
+
+    private var sessionSystemPressureCostDescription: String {
+        #if os(visionOS)
+        return "unavailable"
+        #else
+        return String(session.systemPressureCost)
+        #endif
     }
 
     private func preparedCaptureGraphMatches(
@@ -4270,6 +4643,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let settings = AVCapturePhotoSettings()
         settings.maxPhotoDimensions = configured.output.maxPhotoDimensions
         settings.photoQualityPrioritization = configured.output.maxPhotoQualityPrioritization
+        let shutterSound = PhotoShutterSoundConfiguration.apply(
+            to: settings,
+            output: configured.output
+        )
         let role = configured.role.rawValue
         let dimensions = configured.output.maxPhotoDimensions
         emit("photo_dimensions_applied", [
@@ -4282,7 +4659,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 "height": String(dimensions.height),
                 "prepared": String(prepared),
                 "error": error?.localizedDescription ?? ""
-            ])
+            ].merging(shutterSound.diagnosticFields) { _, value in value })
         }
     }
 
@@ -4448,6 +4825,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         let settings = AVCapturePhotoSettings()
                         settings.maxPhotoDimensions = configured.output.maxPhotoDimensions
                         settings.photoQualityPrioritization = configured.output.maxPhotoQualityPrioritization
+                        let shutterSound = PhotoShutterSoundConfiguration.apply(
+                            to: settings,
+                            output: configured.output
+                        )
                         self.emit("photo_request_begin", [
                             "operation_id": operation.id.uuidString,
                             "role": configured.role.rawValue,
@@ -4462,7 +4843,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             "zero_shutter_lag": String(configured.output.isZeroShutterLagEnabled),
                             "responsive_capture": String(configured.output.isResponsiveCaptureEnabled),
                             "fast_capture": String(configured.output.isFastCapturePrioritizationEnabled)
-                        ])
+                        ].merging(shutterSound.diagnosticFields) { _, value in value })
                         configured.output.capturePhoto(with: settings, delegate: delegate)
                     }
                 }
@@ -4599,7 +4980,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         case [3, 1]: return .threePlusOne
         case [2, 2]: return .twoPlusTwo
         case [2, 1, 1]: return .twoPlusOnePlusOne
-        case [1, 1, 1, 1]: return .sequential
+        case [1, 1, 1], [1, 1, 1, 1]: return .sequential
         default: return .unavailable
         }
     }
@@ -4739,6 +5120,13 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             for: device, preferLowestCost: preferLowestCost,
             requested: role.flatMap { requestedPhotoDimensionsByRole[$0] } ?? requested
         )
+        try applySustainableFormat(target, on: device)
+    }
+
+    private func applySustainableFormat(
+        _ target: AVCaptureDevice.Format,
+        on device: AVCaptureDevice
+    ) throws {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         device.activeFormat = target
@@ -4825,33 +5213,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         return abs(actual - target) < 0.01
     }
 
-    private func reduceHardwareCost(maximumPhotoPixelCount: Int?) throws {
-        session.beginConfiguration()
-        do {
-            for configured in configuredOutputs {
-                try setSustainableFormat(
-                    on: configured.device,
-                    role: configured.role,
-                    preferLowestCost: true,
-                    requested: previewRequestedPhotoDimensions
-                )
-                if let dimensions = preferredPhotoDimensions(
-                    for: configured.device,
-                    role: configured.role,
-                    preferLowestCost: true,
-                    requested: previewRequestedPhotoDimensions,
-                    maximumPixelCount: maximumPhotoPixelCount
-                ) {
-                    configured.output.maxPhotoDimensions = dimensions
-                }
-                preparePhotoSettings(for: configured)
-            }
-            session.commitConfiguration()
-        } catch {
-            session.commitConfiguration()
-            throw error
-        }
-    }
 }
 
 private struct CapturedPhoto: Sendable {

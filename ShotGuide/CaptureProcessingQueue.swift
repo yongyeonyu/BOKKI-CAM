@@ -123,6 +123,9 @@ actor CaptureProcessingQueue {
 
     /// Refresh before each dispatch so edits made during an encode affect the very next pending job.
     func runPending(mode: RunMode) async -> Bool {
+        // REC11T1004: skip bulk recovery only in the explicit device benchmark;
+        // leave every existing journal and PhotoKit asset untouched.
+        if usesSystemInventory && CameraPerformanceProbe.isolatesPendingWork { return false }
         #if targetEnvironment(simulator)
         // Simulator queue fixtures retain real journals until the test presses Start.
         let arguments = ProcessInfo.processInfo.arguments

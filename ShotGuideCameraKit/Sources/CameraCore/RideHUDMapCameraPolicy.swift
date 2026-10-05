@@ -4,6 +4,8 @@ import Foundation
 public enum RideHUDMapCameraPolicy {
     public static let stationaryZoomLevel = 18.6 // Previous stationary 16.6 + two levels.
     public static let minimumZoomLevel = 14.7
+    /// HUDINT1004: logical width at which no renderer zoom correction is needed.
+    public static let referenceViewportWidth = 390.0
     public static let maximumSpeedKilometersPerHour = 100.0
     public static let stationarySpeedMetersPerSecond = 0.35
     public static let mapBearingDegrees = 0.0 // North stays at the top, independent of phone/course.
@@ -60,6 +62,36 @@ public enum RideHUDMapCameraPolicy {
             - (stationaryZoomLevel - minimumZoomLevel) * coverage / maximumCoverage
     }
 
+    /// MAPEXP1004: preserve the logical speed curve while giving shallow strips
+    /// more north/south coverage. Aspect correction alone does not make viewports
+    /// with different point counts show the same geographic extent.
+    public static func zoomLevel(speedMetersPerSecond: Double?, viewportSize: CGSize) -> Double {
+        let base = zoomLevel(speedMetersPerSecond: speedMetersPerSecond)
+        guard viewportSize.width.isFinite, viewportSize.height.isFinite,
+              viewportSize.width > 0, viewportSize.height > 0 else { return base }
+        let aspect = min(1, Double(viewportSize.height / viewportSize.width))
+        let stopped = max(minimumZoomLevel,
+            stationaryZoomLevel + log2(min(1, aspect / 0.55)))
+        let progress = (stationaryZoomLevel - base) / (stationaryZoomLevel - minimumZoomLevel)
+        return stopped - (stopped - minimumZoomLevel) * progress
+    }
+
+    /// HUDINT1004: convert a logical camera zoom to the renderer zoom for the
+    /// actual point-sized viewport. A 390-point-wide view keeps the logical
+    /// value; wider/narrower views adjust by their MapLibre 512-point scale.
+    public static func rendererZoomLevel(logicalZoomLevel: Double, viewportSize: CGSize) -> Double {
+        let logicalZoom = logicalZoomLevel.isFinite
+            ? min(max(logicalZoomLevel, minimumZoomLevel), stationaryZoomLevel)
+            : stationaryZoomLevel
+        guard viewportSize.width.isFinite, viewportSize.height.isFinite,
+              viewportSize.width > 0, viewportSize.height > 0 else { return logicalZoom }
+        let width = Double(viewportSize.width)
+        let correction = log2(width / referenceViewportWidth)
+        guard correction.isFinite else { return logicalZoom }
+        let rendererZoom = logicalZoom + correction
+        return rendererZoom.isFinite ? rendererZoom : logicalZoom
+    }
+
     public static func speedKilometersPerHour(_ metersPerSecond: Double?) -> Double {
         guard let metersPerSecond, metersPerSecond.isFinite, metersPerSecond >= 0 else { return 0 }
         // Clamp before multiplying so even very large finite input stays finite.
@@ -90,14 +122,20 @@ public enum RideHUDMapCameraPolicy {
     public static func routeOffset(
         latitude: Double, longitude: Double,
         centerLatitude: Double, centerLongitude: Double,
-        zoomLevel: Double
+        zoomLevel: Double,
+        viewportSize: CGSize? = nil
     ) -> Offset? {
         guard latitude.isFinite, longitude.isFinite,
               centerLatitude.isFinite, centerLongitude.isFinite,
               (-90...90).contains(latitude), (-180...180).contains(longitude),
               (-90...90).contains(centerLatitude), (-180...180).contains(centerLongitude),
               zoomLevel.isFinite else { return nil }
-        let world = 512 * pow(2, min(max(zoomLevel, minimumZoomLevel), stationaryZoomLevel))
+        let logicalZoom = min(max(zoomLevel, minimumZoomLevel), stationaryZoomLevel)
+        let rendererZoom = viewportSize.map {
+            rendererZoomLevel(logicalZoomLevel: logicalZoom, viewportSize: $0)
+        } ?? logicalZoom
+        let world = 512 * pow(2, rendererZoom)
+        guard world.isFinite, world > 0 else { return nil }
         var deltaLongitude = longitude - centerLongitude
         if deltaLongitude > 180 { deltaLongitude -= 360 }
         if deltaLongitude < -180 { deltaLongitude += 360 }

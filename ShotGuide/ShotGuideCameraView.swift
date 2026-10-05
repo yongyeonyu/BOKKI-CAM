@@ -360,13 +360,25 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 width: CGFloat(creatorPromptAvailable.width) * proxy.size.width,
                 height: CGFloat(creatorPromptAvailable.height) * proxy.size.height
             )
-            let creatorCameraFrame = isCreatorPromptEditing
+            let creatorCameraPane = isCreatorPromptEditing
                 ? creatorAvailableFrame
                 : CGRect(
                     x: CGFloat(creatorPromptGeometry.camera.x) * proxy.size.width,
                     y: CGFloat(creatorPromptGeometry.camera.y) * proxy.size.height,
                     width: CGFloat(creatorPromptGeometry.camera.width) * proxy.size.width,
                     height: CGFloat(creatorPromptGeometry.camera.height) * proxy.size.height
+            )
+            // CRTPVW1005: expand the upper single-sensor pane behind its
+            // context bar without moving the reader's existing boundary.
+            let creatorCameraTop = camera.settings.isSingleSensorCreator
+                && !isCreatorPromptEditing
+                && creatorPromptGeometry.camera.y <= creatorPromptAvailable.y
+                ? min(creatorCameraPane.minY, CameraUIControlMetrics.topActionRowHeight + 4)
+                : creatorCameraPane.minY
+            let creatorCameraFrame = CGRect(
+                x: creatorCameraPane.minX, y: creatorCameraTop,
+                width: creatorCameraPane.width,
+                height: creatorCameraPane.maxY - creatorCameraTop
             )
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -1178,7 +1190,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             let viewport = singlePreviewViewport(in: proxy.size)
             let routeDecision = singleCameraPreviewRouteDecision
             let previewBounds = CGRect(origin: .zero, size: viewport.size)
-            let captureBox = videoCaptureBox(in: previewBounds) ?? photoCaptureBox(in: previewBounds)
+            let fillsCreatorPane = camera.settings.mode == .creator && camera.settings.isSingleSensorCreator
+            // The regular crop guide projects onto a source-fit canvas. Creator
+            // now fills its pane, so that guide would misstate the saved frame.
+            let captureBox = fillsCreatorPane ? nil
+                : videoCaptureBox(in: previewBounds) ?? photoCaptureBox(in: previewBounds)
             let preservesSourceBounds = showsVideoCaptureCropBox
                 || ((camera.settings.mode == .photo || camera.settings.mode == .portrait)
                     && photoCaptureSourceRaster != nil)
@@ -1206,7 +1222,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         backgroundOnly: false,
                         regionalLUT: camera.activeRegionalLUT,
                         softwareApertureFNumber: camera.activeSoftwareApertureFNumber,
-                        fillsBounds: fitsLandscapeVideoCapture || !preservesSourceBounds,
+                        fillsBounds: fillsCreatorPane || fitsLandscapeVideoCapture || !preservesSourceBounds,
                         coordinateConverter: camera.previewCoordinateConverter,
                         onRendererFailure: camera.reportLUTPreviewFailure
                     )
@@ -1217,7 +1233,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         connectionGeneration: camera.singlePreviewGeneration,
                         allowsSessionBinding: nativePreviewReady,
                         onBindingRequest: camera.updateSinglePreviewBinding,
-                        fillsBounds: fitsLandscapeVideoCapture || !preservesSourceBounds,
+                        fillsBounds: fillsCreatorPane || fitsLandscapeVideoCapture || !preservesSourceBounds,
                         mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                         rotationAngle: singleSensorPreviewRotation,
                         usesHorizonLevelRotation: camera.settings.singleCameraMode != .video && camera.settings.mode != .cinematic && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
@@ -1252,7 +1268,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .frame(width: viewport.width, height: viewport.height)
             .overlay {
                 if camera.settings.mode == .portrait, camera.settings.portraitEffects.compositionGuideEnabled {
-                    PortraitCompositionGuide()
+                    PortraitCompositionGuide(contentRotationDegrees: cameraContentRotationDegrees)
                 }
             }
             .onAppear {
@@ -1491,7 +1507,13 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private func singlePreviewViewport(in size: CGSize) -> CGRect {
-        AVMakeRect(
+        if camera.settings.mode == .creator && camera.settings.isSingleSensorCreator {
+            // CRTPVW1005: Creator already bounds this view to the camera pane
+            // above the prompt. Use that full pane as the preview viewport;
+            // CameraPreview's existing fill mapping crops the live image to it.
+            return CGRect(origin: .zero, size: size)
+        }
+        return AVMakeRect(
             aspectRatio: CGSize(width: activeSinglePreviewAspectRatio ?? 0.75, height: 1),
             insideRect: CGRect(origin: .zero, size: size)
         )
@@ -6111,6 +6133,8 @@ private struct RideDashboardHUD: View {
                         location: RacingHUDMapStyle.mapLocation(location, telemetry: telemetry),
                         track: track,
                         forceRadar: forceMapRadar,
+                        placement: RideHUDDashboardLayoutMetrics.mapPlacement(
+                            layout: layout.exportLayout(style: .dashboard, opacity: opacity), in: proxy.size),
                         layoutAccessibilityValue: isEditing ? dashboardMapPositionAccessibilityValue : nil
                     )
                 }
@@ -6268,18 +6292,20 @@ private struct RideDashboardHUD: View {
         let value = layout.layout(for: widget)
         let halfWidth = baseSize.width * CGFloat(value.scale) / 2
         let halfHeight = baseSize.height * CGFloat(value.scale) / 2
-        let minX = max(18, halfWidth + 6)
-        let maxX = max(minX, size.width - max(18, halfWidth + 6))
-        let minY = max(72, halfHeight + 6)
-        let maxY = max(minY, size.height - max(170, halfHeight + 6))
+        let textCenter = HUDWidgetBounds.center(
+            normalizedCenter: CGPoint(x: value.normalizedX, y: value.normalizedY),
+            widgetSize: CGSize(width: halfWidth * 2, height: halfHeight * 2), canvasSize: size)
         return CGPoint(
             x: widget == .map
                 ? RideHUDDashboardLayoutMetrics.mapCenterX(
                     normalizedX: value.normalizedX,
                     mapWidth: halfWidth * 2, canvasWidth: size.width
                 )
-                : min(max(value.normalizedX * size.width, minX), maxX),
-            y: min(max(value.normalizedY * size.height, minY), maxY)
+                : textCenter.x,
+            y: widget == .map
+                ? RideHUDDashboardLayoutMetrics.mapCenterY(normalizedY: value.normalizedY,
+                    mapHeight: halfHeight * 2, canvasSize: size)
+                : textCenter.y
         )
     }
 
@@ -6438,7 +6464,9 @@ private struct RideDashboardHUD: View {
         let xUpper = max(xLower, min(1, Double(size.width - horizontalInset) / Double(max(size.width, 1))))
         let yLower = min(0.5, max(0, Double(max(72, halfHeight + 6) / max(size.height, 1))))
         let yUpper = max(yLower, min(1, Double((size.height - max(170, halfHeight + 6)) / max(size.height, 1))))
-        return (xLower...xUpper, yLower...yUpper)
+        return (xLower...xUpper, widget == .map
+            ? HUDMapFadeLayout.verticalCenterLimits(cardHeight: halfHeight * 2, canvasSize: size)
+            : yLower...yUpper)
     }
 
     private var dashboardMapPositionAccessibilityValue: String {
@@ -6555,6 +6583,7 @@ private struct RideMapCard: View {
     let location: RideLocationSnapshot?
     let track: [RideCoordinate]
     let forceRadar: Bool
+    let placement: HUDMapFadeLayout.Placement
     let layoutAccessibilityValue: String?
 
     var body: some View {
@@ -6562,7 +6591,8 @@ private struct RideMapCard: View {
             location: location,
             track: track,
             forceRadar: forceRadar,
-            layoutAccessibilityValue: layoutAccessibilityValue
+            layoutAccessibilityValue: layoutAccessibilityValue,
+            placement: placement
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

@@ -36,6 +36,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private let backFrameRate: Double
     private let bitrateMultiplier: Double
     private let storageBudget: DualCaptureStorageBudget
+    private let isCriticalResourcePressure: @Sendable () -> Bool
     private let synchronizationClock: CMClock?
     private let videoRotationAngle: CGFloat
     private let frontVideoRotationAngle: CGFloat
@@ -137,6 +138,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         captureErrorFactory: @escaping (String) -> Error = { MultiCameraRuntimeError.captureFailed($0) },
         recordingConfiguration: DualRecordingConfiguration? = nil,
         storageBudget: DualCaptureStorageBudget? = nil,
+        isCriticalResourcePressure: @escaping @Sendable () -> Bool = {
+            ProcessInfo.processInfo.thermalState == .critical
+        },
         synchronizationClock: CMClock? = nil
     ) {
         self.frontURL = frontURL
@@ -157,6 +161,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         self.storageBudget = storageBudget ?? DualCaptureStorageBudget(
             measuredWriteBytesPerSecond: nil
         )
+        self.isCriticalResourcePressure = isCriticalResourcePressure
         self.videoRotationAngle = videoRotationAngle
         self.frontVideoRotationAngle = frontVideoRotationAngle ?? videoRotationAngle
         self.backVideoRotationAngle = backVideoRotationAngle ?? videoRotationAngle
@@ -585,15 +590,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 || Int(frontDimensions.height) != frontOutputHeight
             let backNeedsResize = Int(backDimensions.width) != backOutputWidth
                 || Int(backDimensions.height) != backOutputHeight
-            let minimumAggregateBitsPerSecond =
-                DualCaptureBitratePlanner.minimumStreamBitsPerSecond * 2
-            let storageAggregateLimit = storageBudget.maximumVideoBitsPerSecond.map {
-                max(minimumAggregateBitsPerSecond, $0)
-            }
-            let aggregateLimit = min(
-                DualCaptureBitratePlanner.maximumAggregateBitsPerSecond,
-                storageAggregateLimit ?? DualCaptureBitratePlanner.maximumAggregateBitsPerSecond
-            )
+            // CRITFL1005: a startup write estimate is advisory, not permission
+            // to lower the selected recording quality before actual critical pressure.
             let bitratePlan = DualCaptureBitratePlanner.plan(
                 frontDimensions: DualCaptureVideoDimensions(
                     width: frontOutputWidth,
@@ -606,8 +604,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 ),
                 backFrameRate: backFrameRate,
                 codec: videoCodec == .hevc ? .hevc : .other,
-                bitrateMultiplier: bitrateMultiplier,
-                maximumAggregateBitsPerSecond: aggregateLimit
+                bitrateMultiplier: bitrateMultiplier
             )
             let appliedAggregateBitsPerSecond =
                 bitratePlan.appliedFrontBitsPerSecond + bitratePlan.appliedBackBitsPerSecond
@@ -656,9 +653,10 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 "back_requested_bps": String(bitratePlan.requestedBackBitsPerSecond),
                 "front_applied_bps": String(bitratePlan.appliedFrontBitsPerSecond),
                 "back_applied_bps": String(bitratePlan.appliedBackBitsPerSecond),
-                "aggregate_limit_bps": String(aggregateLimit),
+                "aggregate_limit_bps": "none",
                 "constrained": String(bitratePlan.wasConstrained),
                 "storage_budget_state": storageState,
+                "storage_budget_advisory": "true",
                 "video_sink": "direct_append",
                 "encoder_realtime": "true",
                 "prioritize_encoding_speed": String(bitratePlan.wasConstrained)
@@ -1531,7 +1529,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             ),
             safeVideoBitsPerSecond: storageBudget.maximumVideoBitsPerSecond,
             backPressureRate: rate,
-            now: now
+            now: now,
+            critical: isCriticalResourcePressure()
         )
         if let transition {
             scheduleSegmentAdaptationLocked(for: transition.to)

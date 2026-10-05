@@ -29,6 +29,7 @@ actor DualCapturePiPVideoProcessor {
         if let hudContext,
            hudContext.style == .dashboard,
            hudContext.layout.dashboardLayout != nil,
+           !hudContext.timeline.samples.isEmpty,
            hudContext.mapSnapshots == nil {
             throw CaptureError.captureFailed("HUD 지도 준비가 필요합니다. 앱을 열어 처리를 재개해 주세요.")
         }
@@ -62,8 +63,12 @@ actor DualCapturePiPVideoProcessor {
                 audioTimeRange = nil
             }
         } else {
-            mainTimeRange = try await mainSource.load(.timeRange)
-            subTimeRange = try await subSource.load(.timeRange)
+            guard let mainRange = try await Self.firstContinuousMediaRange(on: mainSource),
+                  let subRange = try await Self.firstContinuousMediaRange(on: subSource) else {
+                throw CaptureError.captureFailed("PiP 원본 영상에 연속으로 디코딩 가능한 구간이 없습니다.")
+            }
+            mainTimeRange = mainRange
+            subTimeRange = subRange
             audioTimeRange = try await audioSource?.load(.timeRange)
         }
 
@@ -130,30 +135,75 @@ actor DualCapturePiPVideoProcessor {
                 audioSourceRange = nil
             }
         } else {
-            // The raw-capture path keeps its original zero-start policy.
-            // Audio can extend beyond the final video frame in a raw movie.
-            // Keep the real video window instead of asking for absent frames.
-            duration = CMTimeMinimum(mainTimeRange.end, subTimeRange.end)
-            guard duration.isNumeric, duration > .zero else {
-                throw CaptureError.captureFailed("PiP 원본 영상 길이가 유효하지 않습니다.")
+            // Raw movie tracks can contain leading empty edit segments too.
+            // Start each inserted range at its first real media sample, then
+            // use their shared take-relative window as the output origin.
+            if finalMixAudioURL != nil, let finalMixAudioOffsetFromCommonStart,
+               !finalMixAudioOffsetFromCommonStart.isFinite {
+                throw CaptureError.captureFailed("Invalid final microphone mix origin")
             }
-            mainSourceRange = CMTimeRange(start: .zero, duration: duration)
-            subSourceRange = CMTimeRange(start: .zero, duration: duration)
-            if audioSource != nil, let mixOffset = finalMixAudioOffsetFromCommonStart, finalMixAudioURL != nil,
-               let audioTimeRange {
-                guard mixOffset.isFinite else { throw CaptureError.captureFailed("Invalid final microphone mix origin") }
-                let sourceStart = max(audioTimeRange.start.seconds, max(0, -mixOffset))
-                let destinationStart = max(0, sourceStart + mixOffset)
-                let available = min(duration.seconds - destinationStart, audioTimeRange.end.seconds - sourceStart)
-                if available > 0 {
-                    audioSourceRange = CMTimeRange(start: CMTime(seconds: sourceStart, preferredTimescale: 60_000),
-                        duration: CMTime(seconds: available, preferredTimescale: 60_000))
-                    audioDestinationStart = CMTime(seconds: destinationStart, preferredTimescale: 60_000)
-                } else { throw CaptureError.captureFailed("Final microphone mix does not overlap PiP video; originals retained") }
-            } else if let audioSource {
-                let audioAssetDuration = try await audioAsset.load(.duration)
-                let audioDuration = CMTimeMinimum(duration, audioAssetDuration)
-                audioSourceRange = CMTimeRange(start: .zero, duration: audioDuration)
+            let window = Self.alignedTimelineWindow(
+                backOffset: 0,
+                backTrackStart: (startConfiguration.mainPane == .front ? subTimeRange : mainTimeRange).start.seconds,
+                backDuration: (startConfiguration.mainPane == .front ? subTimeRange : mainTimeRange).duration.seconds,
+                frontOffset: 0,
+                frontTrackStart: (startConfiguration.mainPane == .front ? mainTimeRange : subTimeRange).start.seconds,
+                frontDuration: (startConfiguration.mainPane == .front ? mainTimeRange : subTimeRange).duration.seconds
+            )
+            guard let window else {
+                throw CaptureError.captureFailed("PiP 원본 영상에 공통 녹화 구간이 없습니다.")
+            }
+            compositionTimelineOriginSeconds = window.commonStartSeconds
+            resolvedHUDContext = hudContext?.rebased(by: window.commonStartSeconds)
+            let timescale: CMTimeScale = 60_000
+            duration = CMTime(seconds: window.durationSeconds, preferredTimescale: timescale)
+            let mainStart = startConfiguration.mainPane == .front
+                ? window.frontSourceStartSeconds : window.backSourceStartSeconds
+            let subStart = startConfiguration.mainPane == .front
+                ? window.backSourceStartSeconds : window.frontSourceStartSeconds
+            mainSourceRange = CMTimeRange(
+                start: CMTime(seconds: mainStart, preferredTimescale: timescale),
+                duration: duration
+            )
+            subSourceRange = CMTimeRange(
+                start: CMTime(seconds: subStart, preferredTimescale: timescale),
+                duration: duration
+            )
+            if audioSource != nil {
+                guard let audioTimeRange,
+                      audioTimeRange.start.isNumeric,
+                      audioTimeRange.end.isNumeric else {
+                    throw CaptureError.captureFailed("PiP 오디오 구간을 읽을 수 없습니다.")
+                }
+                let audioOffset = finalMixAudioURL == nil
+                    ? 0
+                    : (finalMixAudioOffsetFromCommonStart ?? 0)
+                let sourceStartSeconds = max(
+                    audioTimeRange.start.seconds,
+                    window.commonStartSeconds - audioOffset
+                )
+                let destinationStartSeconds = max(
+                    0,
+                    sourceStartSeconds + audioOffset - window.commonStartSeconds
+                )
+                let availableSeconds = min(
+                    window.durationSeconds - destinationStartSeconds,
+                    audioTimeRange.end.seconds - sourceStartSeconds
+                )
+                guard sourceStartSeconds.isFinite,
+                      destinationStartSeconds.isFinite,
+                      availableSeconds.isFinite,
+                      availableSeconds > 0 else {
+                    throw CaptureError.captureFailed("오디오가 PiP 영상 구간과 겹치지 않습니다.")
+                }
+                audioSourceRange = CMTimeRange(
+                    start: CMTime(seconds: sourceStartSeconds, preferredTimescale: timescale),
+                    duration: CMTime(seconds: availableSeconds, preferredTimescale: timescale)
+                )
+                audioDestinationStart = CMTime(
+                    seconds: destinationStartSeconds,
+                    preferredTimescale: timescale
+                )
             } else {
                 audioSourceRange = nil
             }
@@ -275,7 +325,10 @@ actor DualCapturePiPVideoProcessor {
                 outputURL: outputURL,
                 metadata: exportMetadata,
                 requestedBitRate: requestedBitRate,
-                progress: onProgress
+                progress: onProgress,
+                diagnostics: { stage, fields in
+                    CameraDiagnostics.shared.record("pip_export_" + stage, fields: fields)
+                }
             )
         } catch {
             try? FileManager.default.removeItem(at: outputURL)
@@ -518,16 +571,63 @@ class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unchecked Sendabl
     var supportsWideColorSourceFrames: Bool { true }
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let softwareContext = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: true])
+    private let missingFrameLogLock = NSLock()
+    private var didLogMissingFrame = false
+    private var didLogFirstRender = false
 
     func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
 
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
-        guard let instruction = request.videoCompositionInstruction as? DualCapturePiPInstruction,
-              let destination = request.renderContext.newPixelBuffer(),
-              let mainBuffer = request.sourceFrame(byTrackID: instruction.mainTrackID),
-              let subBuffer = request.sourceFrame(byTrackID: instruction.subTrackID) else {
-            request.finish(with: CaptureError.captureFailed("PiP 프레임을 구성할 수 없습니다."))
+        guard let instruction = request.videoCompositionInstruction as? DualCapturePiPInstruction else {
+            recordMissingFrame(
+                compositionSeconds: request.compositionTime.seconds,
+                instructionMissing: true,
+                destinationMissing: false,
+                mainFrameMissing: false,
+                subFrameMissing: false,
+                mainTrackID: nil,
+                subTrackID: nil
+            )
+            request.finish(with: CaptureError.captureFailed(
+                "PiP 프레임을 구성할 수 없습니다. compositionTime=\(request.compositionTime.seconds), instructionMissing=true"
+            ))
             return
+        }
+        let destination = request.renderContext.newPixelBuffer()
+        let mainBuffer = request.sourceFrame(byTrackID: instruction.mainTrackID)
+        let subBuffer = request.sourceFrame(byTrackID: instruction.subTrackID)
+        guard let destination, let mainBuffer, let subBuffer else {
+            let compositionSeconds = request.compositionTime.seconds
+            let mainMissing = mainBuffer == nil
+            let subMissing = subBuffer == nil
+            let destinationMissing = destination == nil
+            recordMissingFrame(
+                compositionSeconds: compositionSeconds,
+                instructionMissing: false,
+                destinationMissing: destinationMissing,
+                mainFrameMissing: mainMissing,
+                subFrameMissing: subMissing,
+                mainTrackID: instruction.mainTrackID,
+                subTrackID: instruction.subTrackID
+            )
+            request.finish(with: CaptureError.captureFailed(
+                "PiP 프레임을 구성할 수 없습니다. compositionTime=\(compositionSeconds), " +
+                    "mainFrameMissing=\(mainMissing), subFrameMissing=\(subMissing), " +
+                    "destinationMissing=\(destinationMissing)"
+            ))
+            return
+        }
+        let shouldLogFirstRender = missingFrameLogLock.withLock {
+            if didLogFirstRender { return false }
+            didLogFirstRender = true
+            return true
+        }
+        let renderStarted = ProcessInfo.processInfo.systemUptime
+        if shouldLogFirstRender {
+            CameraDiagnostics.shared.record("pip_compositor_first_render_started", fields: [
+                "width": String(Double(instruction.renderSize.width)), "height": String(Double(instruction.renderSize.height)),
+                "software": String(instruction.usesSoftwareRenderer), "hud": String(instruction.hudContext != nil)
+            ])
         }
         let compositionSeconds = request.compositionTime.seconds
         let commonTimelineSeconds = instruction.timelineOriginSeconds + compositionSeconds
@@ -571,6 +671,36 @@ class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unchecked Sendabl
             colorSpace: outputColorSpace
         )
         request.finish(withComposedVideoFrame: destination)
+        if shouldLogFirstRender {
+            CameraDiagnostics.shared.record("pip_compositor_first_render_completed", fields: [
+                "milliseconds": String((ProcessInfo.processInfo.systemUptime - renderStarted) * 1_000)
+            ])
+        }
+    }
+
+    private func recordMissingFrame(
+        compositionSeconds: Double,
+        instructionMissing: Bool,
+        destinationMissing: Bool,
+        mainFrameMissing: Bool,
+        subFrameMissing: Bool,
+        mainTrackID: CMPersistentTrackID?,
+        subTrackID: CMPersistentTrackID?
+    ) {
+        missingFrameLogLock.lock()
+        let shouldRecord = !didLogMissingFrame
+        didLogMissingFrame = true
+        missingFrameLogLock.unlock()
+        guard shouldRecord else { return }
+        CameraDiagnostics.shared.record("pip_compositor_frame_unavailable", fields: [
+            "composition_time_seconds": String(format: "%.6f", compositionSeconds),
+            "instruction_missing": String(instructionMissing),
+            "destination_missing": String(destinationMissing),
+            "main_frame_missing": String(mainFrameMissing),
+            "sub_frame_missing": String(subFrameMissing),
+            "main_track_id": mainTrackID.map(String.init) ?? "none",
+            "sub_track_id": subTrackID.map(String.init) ?? "none"
+        ])
     }
 
     static func composeFrame(

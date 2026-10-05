@@ -833,8 +833,6 @@ actor MultiCamCaptureService {
     private var requestedBackDeviceID: String?
     private var recordingRotationAngle: CGFloat = 90
     private var physicalOrientation = CameraPhysicalOrientation.portrait
-    private var usesHorizonLevelRotation = true
-    private var sensorRotationOverrides: [MultiCameraRole: Double] = [:]
     private var frontRotationOverride: Double?
     private var backRotationOverride: Double?
     private var orientationEpoch: UInt64 = 0
@@ -1437,7 +1435,7 @@ actor MultiCamCaptureService {
             wasResourceLimited: wasResourceLimited,
             tier: decision.tier,
             isRecording: isRecording,
-            memoryWarning: receivedMemoryWarning
+            memoryWarning: decision.reasons.contains("memory_critical")
         )
         if shouldAttemptRestore {
             Task { [weak self] in
@@ -1460,7 +1458,7 @@ actor MultiCamCaptureService {
             wasResourceLimited: stillResourceLimited,
             tier: recoveredDecision.tier,
             isRecording: false,
-            memoryWarning: receivedMemoryWarning
+            memoryWarning: recoveredDecision.reasons.contains("memory_critical")
         ) else { return }
         await restoreRequestedVideoConfiguration()
     }
@@ -1509,16 +1507,12 @@ actor MultiCamCaptureService {
     func setRecordingRotationAngle(
         _ angle: CGFloat,
         physicalOrientation: CameraPhysicalOrientation = .portrait,
-        usesHorizonLevelRotation: Bool = true,
-        sensorRotationOverrides: [MultiCameraRole: Double] = [:],
         frontRotationOverride: Double? = nil,
         backRotationOverride: Double? = nil
     ) {
         guard !isRecording, [0, 90, 180, 270].contains(angle) else { return }
         recordingRotationAngle = angle
         self.physicalOrientation = physicalOrientation
-        self.usesHorizonLevelRotation = usesHorizonLevelRotation
-        self.sensorRotationOverrides = sensorRotationOverrides
         self.frontRotationOverride = frontRotationOverride
         self.backRotationOverride = backRotationOverride
         refreshSensorOrientationResolutions()
@@ -1632,7 +1626,8 @@ actor MultiCamCaptureService {
             systemPressureCost: resourceCosts?.systemPressureCost,
             droppedFrameRate: frameTelemetry.intervalDroppedFrameRateAndReset(),
             encoderBackPressure: recorder?.backPressureRate() ?? 0,
-            memoryWarning: receivedMemoryWarning
+            memoryWarning: receivedMemoryWarning,
+            memoryPressure: CameraDiagnostics.currentMemoryPressure
         ))
     }
 
@@ -1863,12 +1858,8 @@ actor MultiCamCaptureService {
             storagePolicy: storagePolicy
         )
         let storageBudget = currentStorageBudget()
-        let bitrateAggregateLimit = min(
-            DualCaptureBitratePlanner.maximumAggregateBitsPerSecond,
-            storageBudget.maximumVideoBitsPerSecond.map {
-                max(DualCaptureBitratePlanner.minimumStreamBitsPerSecond * 2, $0)
-            } ?? DualCaptureBitratePlanner.maximumAggregateBitsPerSecond
-        )
+        // CRITFL1005: preserve the requested quality for direct and PIP writers.
+        // Initial storage throughput is advisory; critical pressure is sampled live.
         let compositionBitratePlan = DualCaptureBitratePlanner.plan(
             frontDimensions: DualCaptureVideoDimensions(
                 width: appliedVideoConfiguration.frontWidth,
@@ -1881,8 +1872,7 @@ actor MultiCamCaptureService {
             ),
             backFrameRate: appliedVideoConfiguration.applied.frameRate(for: .back),
             codec: writerCodec == .hevc ? .hevc : .other,
-            bitrateMultiplier: appliedVideoConfiguration.applied.encodingQuality.bitrateMultiplier,
-            maximumAggregateBitsPerSecond: bitrateAggregateLimit
+            bitrateMultiplier: appliedVideoConfiguration.applied.encodingQuality.bitrateMultiplier
         )
         let selectedCompositionBitRate = appliedVideoConfiguration.applied.mainPane == .front
             ? compositionBitratePlan.appliedFrontBitsPerSecond
@@ -1921,6 +1911,10 @@ actor MultiCamCaptureService {
             captureErrorFactory: { CaptureError.captureFailed($0) },
             recordingConfiguration: recordingConfiguration,
             storageBudget: storageBudget,
+            isCriticalResourcePressure: {
+                ProcessInfo.processInfo.thermalState == .critical
+                    || CameraDiagnostics.currentMemoryPressure == .critical
+            },
             synchronizationClock: session.synchronizationClock
         )
         var horizonOutputs: [DualCaptureCameraSide: HorizonLockRecorder] = [:]
@@ -1985,8 +1979,7 @@ actor MultiCamCaptureService {
                 realtimeFailure = "horizon_processed_frames_not_supported"
             } else if appliedVideoConfiguration.applied.hdrEnabled {
                 realtimeFailure = "hdr_realtime_renderer_unsupported"
-            } else if ProcessInfo.processInfo.thermalState == .serious
-                        || ProcessInfo.processInfo.thermalState == .critical {
+            } else if ProcessInfo.processInfo.thermalState == .critical {
                 realtimeFailure = "thermal_pressure"
             } else if let realtimeSnapshot,
                       realtimeSnapshot.configuration.mode != .pictureInPicture {
@@ -1996,8 +1989,7 @@ actor MultiCamCaptureService {
                         (appliedVideoConfiguration.applied.mainPane == .front) {
                 realtimeFailure = "preview_and_capture_main_pane_mismatch"
             } else if let realtimeSnapshot,
-                      realtimeSnapshot.hudStyle == .dashboard,
-                      realtimeSnapshot.mapImage == nil {
+                      realtimeSnapshot.hasMissingRequiredDashboardMap {
                 realtimeFailure = "dashboard_map_snapshot_unavailable"
             } else if case nil = realtimeSnapshot {
                 realtimeFailure = "pip_state_unavailable"
@@ -2172,7 +2164,7 @@ actor MultiCamCaptureService {
                     makeWaveformSampleHandler(for: $0)
                 },
                 waveformRouteID: waveformRouteID(for: route.descriptor),
-                waveformLabel: waveformLabel(for: route.descriptor),
+                waveformLabel: waveformLabel(for: route.descriptor.role),
                 waveformIsShared: waveformIsShared(route.descriptor),
                 waveformGeneration: waveformGeneration,
                 recordDiagnostic: { event, fields in
@@ -2237,6 +2229,12 @@ actor MultiCamCaptureService {
             "realtime_pip_started": String(realtimeRecorder != nil),
             "realtime_pip_start_failure": realtimeFailure ?? "none",
             "composition_video_bitrate": String(selectedCompositionBitRate),
+            "composition_video_bitrate_requested": String(
+                appliedVideoConfiguration.applied.mainPane == .front
+                    ? compositionBitratePlan.requestedFrontBitsPerSecond
+                    : compositionBitratePlan.requestedBackBitsPerSecond
+            ),
+            "composition_video_bitrate_constrained": String(compositionBitratePlan.wasConstrained),
             "preview_frame_delivery": String(previewFrameDelivery),
             "rotation_angle": String(describing: recordingRotationAngle)
         ]
@@ -2254,6 +2252,14 @@ actor MultiCamCaptureService {
 
     private var lastAirPodsVideoOrigin: Double?
     func recordingAudioHostOrigin() -> Double? { lastAirPodsVideoOrigin }
+
+    #if SHOTGUIDE_RECORDING_ACCEPTANCE
+    // WAVFIX1004: begin short-take measurement after the writers establish
+    // their capture epoch, rather than the earlier recording UI state.
+    func recordingAcceptanceWriterHasStarted() -> Bool {
+        isRecording && recorder?.commonStartSeconds != nil
+    }
+    #endif
 
     func recordingAudioHostOrigin(sourceSeconds: Double) -> Double? {
         guard sourceSeconds.isFinite, let clock = session.synchronizationClock else { return nil }
@@ -2287,10 +2293,14 @@ actor MultiCamCaptureService {
             installAudioWaveformDelegates()
         }
         let frameTotals = frameTelemetry.totals()
-        let stagingAudioFilesByRouteID = recorder.stagingAudioFilesByRouteID()
+        var stagingAudioFilesByRouteID = recorder.stagingAudioFilesByRouteID()
         let manifest: DualCaptureSyncManifest
         do {
-            manifest = try await recorder.finish().syncManifest
+            let finishedManifest = try await recorder.finish().syncManifest
+            let alignment = try await MultiCamCaptureAudioAlignment.align(
+                manifest: finishedManifest, stagingFiles: stagingAudioFilesByRouteID)
+            manifest = alignment.manifest
+            stagingAudioFilesByRouteID = alignment.stagingFiles
             lastAirPodsVideoOrigin = recordingAudioHostOrigin(sourceSeconds: manifest.commonStartSeconds)
         } catch {
             realtimeRecorder?.cancel()
@@ -2402,7 +2412,8 @@ actor MultiCamCaptureService {
                 let readback = try await MediaTrackReadback.validateAudio(
                     at: fileURL,
                     expectedDurationSeconds: expectedStemDuration,
-                    label: "\(stem.role.rawValue) 마이크 WAV"
+                    // WAVFIX1004: use the same Front/Rear/Aux name as the meter.
+                    label: "\(waveformLabel(for: stem.role)) 마이크 WAV"
                 )
                 audioStemReadbackCount += 1
                 audioStemSampleCount += readback.sampleCount
@@ -2758,7 +2769,7 @@ actor MultiCamCaptureService {
                 audioRouteID: route.descriptor.routeID,
                 waveformSampleHandler: waveformSampleHandler,
                 waveformRouteID: waveformRouteID(for: route.descriptor),
-                waveformLabel: waveformLabel(for: route.descriptor),
+                waveformLabel: waveformLabel(for: route.descriptor.role),
                 waveformIsShared: waveformIsShared(route.descriptor),
                 waveformGeneration: waveformGeneration,
                 recordDiagnostic: { event, fields in
@@ -2791,8 +2802,8 @@ actor MultiCamCaptureService {
         }
     }
 
-    private func waveformLabel(for descriptor: DualCaptureAudioRouteDescriptor) -> String {
-        switch descriptor.role {
+    private func waveformLabel(for role: DualCaptureAudioRole) -> String {
+        switch role {
         case .frontCamera: "Front"
         case .backCamera: "Rear"
         case .aggregate: "Shared"
@@ -2808,7 +2819,13 @@ actor MultiCamCaptureService {
 
     private func refreshSensorOrientationResolutions() {
         orientationEpoch &+= 1
-        if let device = frontInput?.device {
+        let sensors: [(device: AVCaptureDevice?, driver: CameraSensorDriver,
+                       slot: String, override: Double?)] = [
+            (frontInput?.device, frontSensorDriver, "front", frontRotationOverride),
+            (backInput?.device, backSensorDriver, "back", backRotationOverride)
+        ]
+        for (device, driver, slot, paneOverride) in sensors {
+            guard let device else { continue }
             let role = sensorRole(for: device)
             let isPhysicallyFront = device.position == .front
             let sensor = sensorOrientationRegistry.snapshot(
@@ -2818,73 +2835,35 @@ actor MultiCamCaptureService {
                 supportsMirroring: isPhysicallyFront,
                 mirrorsByDefault: isPhysicallyFront
             )
-            frontSensorDriver.setPreviewOrientationTarget(CameraOrientationResolution(
-                sensor: sensor,
-                canvas: .followDevice,
-                mirror: isPhysicallyFront,
-                physicalOrientation: physicalOrientation,
-                previewRotationDegrees: frontRotationOverride
-                    ?? sensorRotationOverrides[role]
-                    ?? (usesHorizonLevelRotation
-                        ? sensor.captureAngle
-                        : sensorOrientationRegistry.captureRotationAngle(
-                            for: device, deviceOrientationAngle: Double(recordingRotationAngle)
-                        )),
-                captureRotationDegrees: frontRotationOverride
-                    ?? sensorRotationOverrides[role]
-                    ?? (usesHorizonLevelRotation
-                        ? sensor.captureAngle
-                        : sensorOrientationRegistry.captureRotationAngle(
-                            for: device, deviceOrientationAngle: Double(recordingRotationAngle)
-                        )),
-                orientationEpoch: orientationEpoch
-            ))
-            CameraDiagnostics.shared.record("multicam_sensor_orientation_resolved", fields: [
-                "role": role.rawValue,
-                "position": "front",
-                "coordinator_capture_angle": String(sensor.captureAngle),
-                "coordinator_preview_angle": String(sensor.previewAngle),
-                "target_capture_angle": String(frontSensorDriver.previewOrientationTargetSnapshot?.captureRotationDegrees ?? -1),
-                "physical_orientation": physicalOrientation.rawValue
-            ])
-        }
-        if let device = backInput?.device {
-            let role = sensorRole(for: device)
-            let isPhysicallyFront = device.position == .front
-            let sensor = sensorOrientationRegistry.snapshot(
-                device: device,
-                role: role,
-                orientationEpoch: orientationEpoch,
-                supportsMirroring: isPhysicallyFront,
-                mirrorsByDefault: isPhysicallyFront
+            // ROTAUT1005: Auto follows the committed physical cardinal, not an
+            // earlier gravity snapshot. Manual angles use the same per-sensor
+            // mapping: upright 0° is not raw AVFoundation 90° on every camera.
+            let manualAngle = paneOverride
+            let requestedAngle = manualAngle ?? Double(recordingRotationAngle)
+            let resolvedAngle = sensorOrientationRegistry.captureRotationAngle(
+                for: device, deviceOrientationAngle: requestedAngle
             )
-            backSensorDriver.setPreviewOrientationTarget(CameraOrientationResolution(
+            driver.setPreviewOrientationTarget(CameraOrientationResolution(
                 sensor: sensor,
                 canvas: .followDevice,
                 mirror: isPhysicallyFront,
                 physicalOrientation: physicalOrientation,
-                previewRotationDegrees: backRotationOverride
-                    ?? sensorRotationOverrides[role]
-                    ?? (usesHorizonLevelRotation
-                        ? sensor.captureAngle
-                        : sensorOrientationRegistry.captureRotationAngle(
-                            for: device, deviceOrientationAngle: Double(recordingRotationAngle)
-                        )),
-                captureRotationDegrees: backRotationOverride
-                    ?? sensorRotationOverrides[role]
-                    ?? (usesHorizonLevelRotation
-                        ? sensor.captureAngle
-                        : sensorOrientationRegistry.captureRotationAngle(
-                            for: device, deviceOrientationAngle: Double(recordingRotationAngle)
-                        )),
+                previewRotationDegrees: resolvedAngle,
+                captureRotationDegrees: resolvedAngle,
                 orientationEpoch: orientationEpoch
             ))
             CameraDiagnostics.shared.record("multicam_sensor_orientation_resolved", fields: [
                 "role": role.rawValue,
-                "position": "back",
+                "position": slot,
+                "rotation_selection": manualAngle.map {
+                    String(Int(($0 + 270).truncatingRemainder(dividingBy: 360)))
+                } ?? "auto",
+                "requested_device_angle": String(requestedAngle),
+                "sensor_upright_angle": sensor.portraitCaptureAngle.map { String($0) } ?? "unknown",
                 "coordinator_capture_angle": String(sensor.captureAngle),
                 "coordinator_preview_angle": String(sensor.previewAngle),
-                "target_capture_angle": String(backSensorDriver.previewOrientationTargetSnapshot?.captureRotationDegrees ?? -1),
+                "target_preview_angle": String(resolvedAngle),
+                "target_capture_angle": String(resolvedAngle),
                 "physical_orientation": physicalOrientation.rawValue
             ])
         }

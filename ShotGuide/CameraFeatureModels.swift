@@ -610,6 +610,17 @@ struct CaptureCapability: Equatable, Sendable {
 
     static let unavailable = CaptureCapability()
 
+    /// A single-sensor readback does not rediscover the other capture graphs.
+    /// Preserve their last authoritative support report while replacing the
+    /// active sensor's formats, zoom and cinematic controls with fresh values.
+    func preservingCoordinatedModeSupport(from previous: CaptureCapability) -> CaptureCapability {
+        var result = self
+        result.supportsDualCapture = previous.supportsDualCapture
+        result.supportsCreator = previous.supportsCreator
+        result.supportsMultiPhoto = previous.supportsMultiPhoto
+        return result
+    }
+
     var availableModes: [CameraMode] {
         CameraModePolicyRegistry.standard.availableModes(for: modePolicyCapability)
     }
@@ -1492,11 +1503,27 @@ struct RideTelemetryTimelineSample: Codable, Equatable, Sendable {
 
 struct RideTelemetryTimeline: Codable, Equatable, Sendable {
     private(set) var samples: [RideTelemetryTimelineSample] = []
+    // GPSHUD1004: optional for older journals; no synthetic GPS sample is added.
+    private(set) var presentationClock: MediaWallClock?
     // HUDSPD1003: optional for compatibility with existing capture journals.
     private var locationAvailability: RideHUDMapCameraPolicy.LocationAvailability?
     static let maximumSampleCount = 21_600
 
     init() {}
+
+    mutating func beginPresentation(atHostSeconds seconds: Double, timestamp: Date) {
+        presentationClock = MediaWallClock(hostTimeSeconds: seconds, timestamp: timestamp)
+    }
+
+    var hasPresentation: Bool { presentationClock != nil || !samples.isEmpty }
+
+    func presentationTimestamp(atMediaSeconds seconds: Double, commonStartSeconds: Double) -> Date? {
+        guard seconds.isFinite, commonStartSeconds.isFinite else { return nil }
+        let anchor = presentationClock ?? samples.first.flatMap {
+            MediaWallClock(hostTimeSeconds: $0.hostTimeSeconds, timestamp: $0.state.timestamp)
+        }
+        return anchor?.timestamp(atHostSeconds: commonStartSeconds + max(0, seconds))
+    }
 
     mutating func markLocationUnavailable(atHostSeconds seconds: Double) {
         var availability = locationAvailability ?? .init()

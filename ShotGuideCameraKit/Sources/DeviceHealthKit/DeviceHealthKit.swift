@@ -169,8 +169,11 @@ public struct CameraResourceHealth: Equatable, Sendable {
         let level: CameraResourceHealthLevel
         if thermal == "critical" || memory == "critical" {
             level = .critical
-        } else if thermal == "serious" || memory == "warning" || plan?.tier == .survival {
+        } else if plan?.tier == .survival {
             level = .limiting
+        } else if thermal == "serious" || memory == "warning" {
+            // CRITFL1005: high load is observable; functions remain available.
+            level = .highLoad
         } else if snapshot.droppedFrameCount > 0 || snapshot.writerBackPressureCount > 0 {
             level = .highLoad
         } else if thermal == "fair" || cameraLoadNearThermalLimit {
@@ -320,10 +323,17 @@ public struct ResourceDecision: Codable, Equatable, Sendable {
 /// Deterministic capture and device-allocation policy. It returns a decision;
 /// the caller remains the sole authority for any session mutation.
 public struct DeviceHealthPolicy: Sendable {
-    private static let minimumStorageBytes = UInt64(512 * 1_024 * 1_024)
-    private static let slowStorageBytesPerSecond = 8.0 * 1_024 * 1_024
-
     public init() {}
+
+    // CRITFL1005: one process-headroom classification for capture and processing.
+    public static func memoryPressure(availableMemoryBytes: UInt64,
+                                      physicalMemoryBytes: UInt64) -> DeviceMemoryPressureState {
+        guard physicalMemoryBytes > 0 else { return .unknown }
+        let ratio = Double(availableMemoryBytes) / Double(physicalMemoryBytes)
+        if ratio < 0.05 { return .critical }
+        if ratio < 0.15 { return .warning }
+        return .normal
+    }
 
     public func decide(
         requested: CaptureResourceTier = .maximum,
@@ -341,90 +351,17 @@ public struct DeviceHealthPolicy: Sendable {
             appendReason(reason)
         }
 
-        switch snapshot.thermalState {
-        case .nominal:
-            break
-        case .fair:
-            applyCaptureCap(.enhanced, reason: "thermal_fair")
-            allocationTier = .balanced
-        case .serious:
-            applyCaptureCap(.balanced, reason: "thermal_serious")
-            allocationTier = .resolutionPriority
-        case .critical:
+        // CRITFL1005: warning bands tune scheduling, never drop selected functions
+        // or capture quality. Real unsupported graphs are rejected by capability checks.
+        let isCritical = snapshot.thermalState == .critical || snapshot.memoryPressure == .critical
+        if snapshot.thermalState == .critical {
             applyCaptureCap(.survival, reason: "thermal_critical")
-            allocationTier = .survival
         }
-
-        if snapshot.lowPowerMode {
-            applyCaptureCap(.enhanced, reason: "low_power_mode")
-            if allocationTier == .maximum { allocationTier = .balanced }
+        if snapshot.memoryPressure == .critical {
+            applyCaptureCap(.survival, reason: "memory_critical")
         }
-        applyCapForLoad(
-            snapshot.hardwareCost,
-            reasonPrefix: "hardware_cost",
-            applyCap: applyCaptureCap
-        )
-        applyCapForLoad(
-            snapshot.systemPressureCost,
-            reasonPrefix: "system_pressure",
-            applyCap: applyCaptureCap
-        )
-        applyCapForRate(
-            snapshot.droppedFrameRate,
-            reasonPrefix: "dropped_frames",
-            applyCap: applyCaptureCap
-        )
-        applyCapForRate(
-            snapshot.encoderBackPressure,
-            reasonPrefix: "encoder_back_pressure",
-            applyCap: applyCaptureCap
-        )
-
-        if snapshot.memoryWarning {
-            applyCaptureCap(.survival, reason: "memory_warning")
-        }
-        switch snapshot.memoryPressure {
-        case .normal, .unknown:
-            break
-        case .warning:
-            if allocationTier != .survival { allocationTier = .resolutionPriority }
-            appendReason("memory_warning")
-        case .critical:
-            allocationTier = .survival
-            appendReason("memory_critical")
-        }
-
-        let storageConstrained = snapshot.availableStorageBytes.map {
-            $0 > 0 && $0 < Self.minimumStorageBytes
-        } ?? false
-        let storageSlow = snapshot.storageWriteBytesPerSecond.map {
-            !$0.isFinite || $0 < Self.slowStorageBytesPerSecond
-        } ?? false
-        if storageSlow, allocationTier != .survival {
-            allocationTier = .resolutionPriority
-            appendReason("storage_write_slow")
-        }
-        if storageConstrained {
-            allocationTier = .survival
-            appendReason("storage_low")
-        }
-
-        var allowed = Set(DeviceResourceFeature.allCases)
-        switch allocationTier {
-        case .maximum:
-            break
-        case .balanced:
-            allowed.subtract([.highFrameRate, .expensiveProcessing, .previewAnalysis])
-        case .resolutionPriority:
-            allowed.subtract([
-                .highFrameRate,
-                .expensiveProcessing,
-                .previewAnalysis,
-                .lutProcessing
-            ])
-        case .survival:
-            allowed.removeAll()
-        }
+        if isCritical { allocationTier = .survival }
+        let allowed = isCritical ? Set<DeviceResourceFeature>() : Set(DeviceResourceFeature.allCases)
 
         let workers: Int
         switch captureTier {
@@ -433,6 +370,8 @@ public struct DeviceHealthPolicy: Sendable {
         case .balanced: workers = min(2, snapshot.activeProcessorCount)
         case .survival: workers = 1
         }
+        let scheduledWorkers = snapshot.memoryWarning || snapshot.memoryPressure == .warning
+            ? 1 : workers
         let availableMemory = snapshot.availableMemoryBytes > 0
             ? snapshot.availableMemoryBytes
             : snapshot.physicalMemoryBytes
@@ -443,14 +382,12 @@ public struct DeviceHealthPolicy: Sendable {
 
         return ResourceDecision(
             tier: captureTier,
-            maxConcurrentWorkers: workers,
+            maxConcurrentWorkers: scheduledWorkers,
             usesHighCostPreview: captureTier.rank >= CaptureResourceTier.enhanced.rank,
             usesMachineLearning: captureTier.rank >= CaptureResourceTier.enhanced.rank,
             shouldReduceFrameRate: captureTier.rank <= CaptureResourceTier.balanced.rank,
             shouldReduceResolution: captureTier == .survival,
-            shouldSafelyFinishRecording: snapshot.thermalState == .critical
-                || snapshot.memoryWarning
-                || snapshot.memoryPressure == .critical,
+            shouldSafelyFinishRecording: isCritical,
             reasons: reasons,
             allocationTier: allocationTier,
             allowedFeatures: allowed,
@@ -463,34 +400,4 @@ public struct DeviceHealthPolicy: Sendable {
         )
     }
 
-    private func applyCapForLoad(
-        _ value: Float?,
-        reasonPrefix: String,
-        applyCap: (CaptureResourceTier, String) -> Void
-    ) {
-        guard let value else { return }
-        let load = value.isFinite ? max(value, 0) : 1.01
-        if load > 1 {
-            applyCap(.survival, "\(reasonPrefix)_over_budget")
-        } else if load >= 0.85 {
-            applyCap(.balanced, "\(reasonPrefix)_high")
-        } else if load >= 0.70 {
-            applyCap(.enhanced, "\(reasonPrefix)_elevated")
-        }
-    }
-
-    private func applyCapForRate(
-        _ value: Double,
-        reasonPrefix: String,
-        applyCap: (CaptureResourceTier, String) -> Void
-    ) {
-        let rate = value.isFinite ? min(max(value, 0), 1) : 1
-        if rate >= 0.20 {
-            applyCap(.survival, "\(reasonPrefix)_critical")
-        } else if rate >= 0.12 {
-            applyCap(.balanced, "\(reasonPrefix)_high")
-        } else if rate >= 0.08 {
-            applyCap(.enhanced, "\(reasonPrefix)_elevated")
-        }
-    }
 }

@@ -1,6 +1,7 @@
 @preconcurrency import CoreImage
 import CoreMedia
 import Foundation
+import CameraCore
 
 /// PIPBG1003A: The capture callbacks read one immutable snapshot and never
 /// touch SwiftUI state. Updates are timestamped on the host clock so a frame
@@ -14,6 +15,17 @@ final class RealtimeMultiCameraPiPState: @unchecked Sendable {
         let hudLayout: RideHUDVideoLayout
         let hudState: RideTelemetryState?
         let mapImage: CGImage?
+        let presentationClock: MediaWallClock?
+
+        // GPSHUD1004: absent location is an explicit HUD state, not a map error.
+        var hasMissingRequiredDashboardMap: Bool {
+            hudStyle == .dashboard && mapImage == nil
+                && (hudState != nil || presentationClock == nil)
+        }
+
+        func presentationTimestamp(atHostSeconds seconds: Double) -> Date? {
+            presentationClock?.timestamp(atHostSeconds: seconds) ?? hudState?.timestamp
+        }
     }
 
     private let lock = NSLock()
@@ -27,14 +39,16 @@ final class RealtimeMultiCameraPiPState: @unchecked Sendable {
         measurementSystem: RideMeasurementSystem,
         hudLayout: RideHUDVideoLayout
     ) {
+        let startedAt = Self.hostTimeSeconds()
         snapshots = [Snapshot(
-            hostTimeSeconds: Self.hostTimeSeconds(),
+            hostTimeSeconds: startedAt,
             configuration: configuration,
             hudStyle: hudStyle,
             measurementSystem: measurementSystem,
             hudLayout: hudLayout,
             hudState: nil,
-            mapImage: nil
+            mapImage: nil,
+            presentationClock: MediaWallClock(hostTimeSeconds: startedAt, timestamp: Date())
         )]
     }
 
@@ -49,13 +63,14 @@ final class RealtimeMultiCameraPiPState: @unchecked Sendable {
             measurementSystem: current.measurementSystem,
             hudLayout: current.hudLayout,
             hudState: current.hudState,
-            mapImage: current.mapImage
+            mapImage: current.mapImage,
+            presentationClock: current.presentationClock
         ))
     }
 
     func update(hudState: RideTelemetryState?, mapImage: CIImage? = nil) {
         let mapCGImage: CGImage?
-        if let mapImage, !mapImage.extent.isNull, !mapImage.extent.isInfinite,
+        if hudState != nil, let mapImage, !mapImage.extent.isNull, !mapImage.extent.isInfinite,
            mapImage.extent.width > 0, mapImage.extent.height > 0 {
             mapCGImage = self.mapContext.createCGImage(mapImage, from: mapImage.extent)
         } else {
@@ -71,7 +86,8 @@ final class RealtimeMultiCameraPiPState: @unchecked Sendable {
             measurementSystem: current.measurementSystem,
             hudLayout: current.hudLayout,
             hudState: hudState,
-            mapImage: mapCGImage
+            mapImage: mapCGImage,
+            presentationClock: current.presentationClock
         ))
     }
 

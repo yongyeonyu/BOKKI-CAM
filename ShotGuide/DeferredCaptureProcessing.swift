@@ -31,7 +31,8 @@ struct DeferredCaptureHUD: Codable, Sendable {
     let layout: RideHUDVideoLayout
 
     var requiresMapSnapshots: Bool {
-        style == .dashboard && layout.dashboardLayout != nil
+        // GPSHUD1004: a date/unavailable HUD has no recorded coordinate to map.
+        style == .dashboard && layout.dashboardLayout != nil && !timeline.samples.isEmpty
     }
 }
 
@@ -584,6 +585,24 @@ actor DeferredCaptureProcessing {
         validCompletedReadback(for: jobID) != nil || loadNewJob(withID: jobID)?.idleCompleted == true
     }
 
+    #if SHOTGUIDE_RECORDING_ACCEPTANCE
+    // Restored takes retain their original Photos creationDate. A physical
+    // recovery probe therefore uses the durable identifiers, not launch time.
+    func recordingAcceptanceCompletedPhotoIdentifiers(for jobID: UUID) -> [String]? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("-ShotGuideUITestRecordingRepeat"),
+              arguments.contains("-ShotGuideUITestNoPreferencePersistence") else { return nil }
+        if let completed = validCompletedReadback(for: jobID),
+           let originals = try? verifiedOriginalIdentifiers(in: completed) {
+            return Array(Set(completed.photoIdentifiers + originals)).sorted()
+        }
+        guard let job = loadNewJob(withID: jobID), job.idleCompleted else { return nil }
+        let identifiers = Array(Set(job.photoIdentifiers.values)).sorted()
+        guard !identifiers.isEmpty, identifiers.allSatisfy(photoAssetExists) else { return nil }
+        return identifiers
+    }
+    #endif
+
     /// One worker owns the journal through every stage. OS expiration cancels
     /// rendering, but cannot discard raw movies or the recorded layout/HUD data.
     func processComposition(jobID: UUID, allowsGPU: Bool = false, progress: @escaping @Sendable (Double) -> Void) async -> Bool {
@@ -600,6 +619,10 @@ actor DeferredCaptureProcessing {
         }
         guard let initial = loadNewJob(withID: jobID) else { return false }
         do {
+            // REC11T1004: another take's expensive composition must not delay
+            // this take's durable original Photos transaction.
+            _ = try await saveOriginals(jobID: jobID)
+            try Task.checkCancellation()
             try await acquireProcessingSlot(priority: true)
             defer { releaseProcessingSlot() }
             if validCompletedReadback(for: jobID) != nil { reportCompositionProgress(jobID, 1); return true }
@@ -703,13 +726,24 @@ actor DeferredCaptureProcessing {
 
     func saveOriginals(jobID: UUID) async throws -> [String] {
         if let completed = validCompletedReadback(for: jobID) {
-            return try verifiedOriginalIdentifiers(in: completed)
+            let identifiers = try verifiedOriginalIdentifiers(in: completed)
+            CameraPerformanceProbe.shared.videoOriginalsCompleted(jobID, identifiers: identifiers)
+            return identifiers
         }
-        if let task = originalSaveTasks[jobID] { return try await task.value }
+        if let task = originalSaveTasks[jobID] {
+            let identifiers = try await task.value
+            CameraPerformanceProbe.shared.videoOriginalsCompleted(jobID, identifiers: identifiers)
+            return identifiers
+        }
         let task = Task { try await self.saveOriginalJob(jobID) }
         originalSaveTasks[jobID] = task
         defer { originalSaveTasks.removeValue(forKey: jobID) }
-        return try await task.value
+        let identifiers = try await task.value
+        // REC11T1004: the composition worker also saves originals, without
+        // passing through the controller's priority-only callback. Timing is
+        // observational and the probe is inert during ordinary app execution.
+        CameraPerformanceProbe.shared.videoOriginalsCompleted(jobID, identifiers: identifiers)
+        return identifiers
     }
 
     private func saveOriginalJob(_ jobID: UUID) async throws -> [String] {
@@ -1253,7 +1287,8 @@ actor DeferredCaptureProcessing {
                 commonStartSeconds: mapTimeline.commonStartSeconds,
                 duration: mapTimeline.duration,
                 size: size,
-                cacheDirectory: cacheDirectory
+                cacheDirectory: cacheDirectory,
+                placement: hud.layout.dashboardLayout?.mapPlacement(snapshotSize: size) ?? .bottom
             )
             try Task.checkCancellation()
             guard try RideHUDMapSnapshotProvider.loadValidated(
@@ -1261,7 +1296,8 @@ actor DeferredCaptureProcessing {
                 timeline: hud.timeline,
                 commonStartSeconds: mapTimeline.commonStartSeconds,
                 duration: mapTimeline.duration,
-                size: size
+                size: size,
+                placement: hud.layout.dashboardLayout?.mapPlacement(snapshotSize: size) ?? .bottom
             ) != nil else {
                 throw ProcessingError.mapCacheUnavailable(
                     "Ride HUD map snapshot cache was not published"
@@ -1344,7 +1380,8 @@ actor DeferredCaptureProcessing {
             timeline: hud.timeline,
             commonStartSeconds: mapTimeline.commonStartSeconds,
             duration: mapTimeline.duration,
-            size: size
+            size: size,
+            placement: hud.layout.dashboardLayout?.mapPlacement(snapshotSize: size) ?? .bottom
         )
     }
 
@@ -1565,10 +1602,54 @@ actor DeferredCaptureProcessing {
             try writeJournal(job)
             return job
         }
+        // A18MIC1005: dualRoute can suspend AVCapture directional audio while
+        // AVAudioEngine captures the chosen AirPods/iPhone tracks independently.
+        // Retain the raw movies; restore only missing audio in the Photos copy.
+        var sources = job.originalVideoURLs
+        var originalIdentities: [String: URL] = [:]
+        if let plan = job.airPodsAudioPlan, plan.take.failure == nil {
+            for (index, raw) in job.originalVideoURLs.enumerated() {
+                try Task.checkCancellation()
+                guard try await AVURLAsset(url: raw).loadTracks(withMediaType: .audio).isEmpty else { continue }
+                let key = "original.\(index).independent-audio"
+                let destination = stageURL(job: job, key: key, fileExtension: "mov")
+                let prepared: URL
+                let reusable = try await reusableVideoOutput(job: job, key: key, expectedURL: destination)
+                if let reusable,
+                   !(try await AVURLAsset(url: reusable.url).loadTracks(withMediaType: .audio).isEmpty) {
+                    job = reusable.job
+                    prepared = reusable.url
+                } else {
+                    // A video-only checkpoint is not a completed audio recovery.
+                    // Remove this derived stage so copyGenerated can publish the
+                    // replacement; the raw movie and Photos identity stay intact.
+                    job.completedOutputs.removeValue(forKey: key)
+                    if fileManager.fileExists(atPath: destination.path) {
+                        try fileManager.removeItem(at: destination)
+                    }
+                    try writeJournal(job)
+                    let scratch = try makeScratchDirectory(job: job, label: key)
+                    defer { try? fileManager.removeItem(at: scratch) }
+                    let rendered = try await AirPodsMovieAudio.render(source: raw,
+                        destination: scratch.appendingPathComponent("microphones.mov"), plan: plan)
+                    let saved = try checkpointGeneratedStage(rendered, key: key,
+                                                             expectedURL: destination, job: job)
+                    job = saved.job
+                    prepared = saved.url
+                }
+                sources[index] = prepared
+                originalIdentities[prepared.path] = raw
+                CameraDiagnostics.shared.record("original_independent_audio_attached", fields: [
+                    "sensor_index": String(index), "video_reencoded": "false", "raw_source_preserved": "true",
+                    "sources": plan.take.tracks.map { $0.role.rawValue }.joined(separator: ",")
+                ])
+            }
+        }
         let updates = try await saveArtifacts(
-            job.originalVideoURLs,
+            sources,
             kind: .video,
-            job: job
+            job: job,
+            originalIdentities: originalIdentities
         )
         job.photoIdentifiers.merge(updates) { _, new in new }
         try writeJournal(job)
@@ -2338,7 +2419,8 @@ actor DeferredCaptureProcessing {
             thermalState: thermal, lowPowerMode: info.isLowPowerModeEnabled,
             hardwareCost: runtime.1?.cameraHardwareCost.map(Float.init),
             systemPressureCost: runtime.1?.cameraSystemPressureCost.map(Float.init),
-            memoryPressure: memory < 256 * 1_024 * 1_024 ? .warning : .normal,
+            memoryPressure: DeviceHealthPolicy.memoryPressure(availableMemoryBytes: memory,
+                                                              physicalMemoryBytes: info.physicalMemory),
             physicalMemoryBytes: info.physicalMemory, availableMemoryBytes: memory,
             hardwareEncoderCount: runtime.1?.codecs.filter(\.hardwareEncode).count ?? 1)
         let plan = MediaProcessingResourcePlan.resolve(snapshot: snapshot,
@@ -2417,9 +2499,8 @@ actor DeferredCaptureProcessing {
                                 let info = ProcessInfo.processInfo
                                 let active = await MainActor.run { UIApplication.shared.applicationState == .active }
                                 guard active, !CameraProcessingActivity.shared.isRecording,
-                                      info.thermalState != .serious, info.thermalState != .critical,
-                                      !info.isLowPowerModeEnabled,
-                                      os_proc_available_memory() >= 256 * 1_024 * 1_024 else {
+                                      info.thermalState != .critical,
+                                      CameraDiagnostics.currentMemoryPressure != .critical else {
                                     throw ProcessingError.resourceConstrained
                                 }
                             }
@@ -2693,32 +2774,36 @@ actor DeferredCaptureProcessing {
     private func saveArtifacts(
         _ urls: [URL],
         kind: MediaKind,
-        job: DeferredCaptureJob
+        job: DeferredCaptureJob,
+        originalIdentities: [String: URL] = [:]
     ) async throws -> [String: String] {
         var updates: [String: String] = [:]
-        var pending: [(url: URL, date: Date, filename: String)] = []
+        var pending: [(url: URL, identity: URL, date: Date, filename: String)] = []
         var seenPaths = Set<String>()
-        for url in urls where seenPaths.insert(url.path).inserted {
+        for url in urls {
+            let identity = originalIdentities[url.path] ?? url
+            guard seenPaths.insert(identity.path).inserted else { continue }
             try Task.checkCancellation()
             guard fileManager.fileExists(atPath: url.path) else {
                 throw ProcessingError.missingInput(url)
             }
-            if let identifier = job.photoIdentifiers[url.path],
+            if let identifier = job.photoIdentifiers[identity.path],
                photoAssetExists(identifier) {
-                updates[url.path] = identifier
+                updates[identity.path] = identifier
                 continue
             }
-            let filename = photoLibraryFilename(for: url)
+            let filename = photoLibraryFilename(for: identity)
             if let identifier = existingPhotoIdentifier(
                 filename: filename,
-                date: stableCreationDate(for: url, job: job)
+                date: stableCreationDate(for: identity, job: job)
             ) {
-                updates[url.path] = identifier
+                updates[identity.path] = identifier
                 continue
             }
             pending.append((
                 url: url,
-                date: stableCreationDate(for: url, job: job),
+                identity: identity,
+                date: stableCreationDate(for: identity, job: job),
                 filename: filename
             ))
         }
@@ -2752,7 +2837,7 @@ actor DeferredCaptureProcessing {
                         options: options
                     )
                     if let identifier = request.placeholderForCreatedAsset?.localIdentifier {
-                        placeholders[item.url.path] = identifier
+                        placeholders[item.identity.path] = identifier
                     }
                 }
             }
@@ -2761,14 +2846,14 @@ actor DeferredCaptureProcessing {
         }
 
         for item in pending {
-            if let placeholder = placeholders[item.url.path],
+            if let placeholder = placeholders[item.identity.path],
                photoAssetExists(placeholder) {
-                updates[item.url.path] = placeholder
+                updates[item.identity.path] = placeholder
             } else if let duplicate = existingPhotoIdentifier(
                 filename: item.filename,
                 date: item.date
             ) {
-                updates[item.url.path] = duplicate
+                updates[item.identity.path] = duplicate
             }
         }
         persistPhotoUpdates(updates, into: job)
@@ -2840,24 +2925,19 @@ actor DeferredCaptureProcessing {
     }
 
     private func checkPriorityResources() throws {
-        // Priority sensor work remains available in Low Power Mode. A serious
-        // or critical thermal state keeps the job journaled for retry instead
-        // of allowing an ungraded fallback to reach Photos.
+        // CRITFL1005: continue full-quality work below critical, including Low Power Mode.
+        // Capture still has scheduling priority; unfinished jobs remain journaled.
         try Task.checkCancellation()
         let thermal = ProcessInfo.processInfo.thermalState
         guard !CameraProcessingActivity.shared.isRecording,
-              thermal != .serious,
-              thermal != .critical else {
+              thermal != .critical,
+              CameraDiagnostics.currentMemoryPressure != .critical else {
             throw ProcessingError.resourceConstrained
         }
     }
 
     private func checkIdleResources() throws {
-        // Heavy compositions wait for both thermal headroom and normal power.
         try checkPriorityResources()
-        guard !ProcessInfo.processInfo.isLowPowerModeEnabled else {
-            throw ProcessingError.resourceConstrained
-        }
     }
 
     private func ensurePhotoLibraryAccess() async throws {

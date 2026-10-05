@@ -59,6 +59,13 @@ enum CaptureIdleScheduler {
     private static var processingTask: Task<Void, Never>?
     private static var priorityRecoveryTask: Task<Void, Never>?
 
+    // REC11T1004: keep pre-existing user jobs intact and out of the explicitly
+    // enabled recording benchmark. Newly recorded PiP jobs still use their
+    // normal continued-processing coordinator.
+    private static var isControlledRecordingTest: Bool {
+        CameraPerformanceProbe.isolatesPendingWork
+    }
+
     static func register() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
             guard let task = task as? BGProcessingTask else {
@@ -90,6 +97,7 @@ enum CaptureIdleScheduler {
     }
 
     static func resumePriorityWhenActive() {
+        guard !isControlledRecordingTest else { return }
         priorityRecoveryTask?.cancel()
         let interruptedWork = processingTask
         priorityRecoveryTask = Task {
@@ -105,6 +113,7 @@ enum CaptureIdleScheduler {
     private static var autoRetryTask: Task<Void, Never>?
 
     static func startAutoRetry() {
+        guard !isControlledRecordingTest else { return }
         guard autoRetryTask == nil else { return }
         autoRetryTask = Task(priority: .utility) {
             for _ in 0..<DeferredCaptureProcessing.maximumAutoRetryAttempts {
@@ -120,6 +129,7 @@ enum CaptureIdleScheduler {
     }
 
     static func schedule() {
+        guard !isControlledRecordingTest else { return }
         Task { @MainActor in
             if UIApplication.shared.applicationState == .active { startAutoRetry() }
         }

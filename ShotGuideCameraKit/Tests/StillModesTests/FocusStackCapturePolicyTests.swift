@@ -22,10 +22,14 @@ final class FocusStackCapturePolicyTests: XCTestCase {
         XCTAssertEqual(lowLight.frameCount, 7)
         XCTAssertEqual(lowLight.focusOffsets.count, 7)
 
+        // CRITFL1005: thermal warning bands retain the computational capture.
+        for thermal in [ProcessInfo.ThermalState.nominal, .fair, .serious] {
+            XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: true, thermalState: thermal), daylight)
+        }
         XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: true, motionScore: 0.8), .nativeSingleFrame)
         XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: false), .nativeSingleFrame)
         XCTAssertEqual(
-            AdaptiveFocusStackPlanner.plan(nearSubject: true, thermalState: .serious),
+            AdaptiveFocusStackPlanner.plan(nearSubject: true, thermalState: .critical),
             .nativeSingleFrame
         )
     }

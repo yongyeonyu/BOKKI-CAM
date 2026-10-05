@@ -149,20 +149,77 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         guard !wasActive else { throw RecorderError.alreadyRecording }
 
         let session = AVAudioSession.sharedInstance()
-        let bluetooth = Self.bluetoothInputs(in: session.availableInputs ?? [])
-            .first(where: { $0.channels?.isEmpty == false })
-        guard let bluetooth else { return nil }
+        let originalSession = SavedSession(
+            category: session.category, mode: session.mode,
+            options: session.categoryOptions, preferredInput: session.preferredInput
+        )
+        savedSession = originalSession
+        var preparedSessionForDiscovery = false
+
+        func restoreAfterFailure(_ error: Error) -> Error {
+            guard let restorationFailure = restoreSession() else { return error }
+            return RecorderError.unsupportedRoute(
+                "\(error.localizedDescription); audio session restoration failed: \(restorationFailure)"
+            )
+        }
+
+        // AIR18T1004: availableInputs depends on the active session category/mode.
+        // A capture-owned Video session may not list Bluetooth until this recorder
+        // selects a Bluetooth-capable category and activates the application session.
+        var bluetooth = Self.bluetoothInputs(in: session.availableInputs ?? []).first
+        if bluetooth == nil {
+            // Permission is never requested implicitly. With no already-visible
+            // Bluetooth input, an ungranted permission cannot produce a take.
+            guard AVAudioApplication.shared.recordPermission == .granted else {
+                savedSession = nil
+                return nil
+            }
+            preparedSessionForDiscovery = true
+            do {
+                let supportsBluetoothInput = session.category == .playAndRecord
+                    && session.mode == .videoRecording
+                    && session.categoryOptions.contains(.allowBluetoothHFP)
+                if !supportsBluetoothInput {
+                    try session.setCategory(
+                        .playAndRecord, mode: .videoRecording, options: [.allowBluetoothHFP]
+                    )
+                }
+                try session.setActive(true)
+            } catch {
+                throw restoreAfterFailure(error)
+            }
+            bluetooth = Self.bluetoothInputs(in: session.availableInputs ?? []).first
+            guard bluetooth != nil else {
+                if let restorationFailure = restoreSession() {
+                    throw RecorderError.unsupportedRoute(
+                        "No Bluetooth microphone was discovered; audio session restoration failed: \(restorationFailure)"
+                    )
+                }
+                return nil
+            }
+        }
+        guard let bluetooth else {
+            savedSession = nil
+            return nil
+        }
 
         guard AVAudioApplication.shared.recordPermission == .granted else {
-            // Permission is intentionally never requested implicitly. The app's normal capture flow
-            // must request it before calling this recorder.
+            if preparedSessionForDiscovery {
+                throw restoreAfterFailure(RecorderError.permissionDenied)
+            }
+            savedSession = nil
             throw RecorderError.permissionDenied
         }
 
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            if preparedSessionForDiscovery { throw restoreAfterFailure(error) }
+            savedSession = nil
+            throw error
+        }
         self.directory = directory
         journalURL = directory.appendingPathComponent("airpods-audio-take.json")
-        savedSession = SavedSession(category: session.category, mode: session.mode, options: session.categoryOptions, preferredInput: session.preferredInput)
         bluetoothUID = bluetooth.uid
         bluetoothDisconnected = false
         builtInUID = session.availableInputs?.first(where: { $0.portType == .builtInMic })?.uid
@@ -208,11 +265,17 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
                 mode = .bluetoothOnly
                 fallbackReason = error.localizedDescription
             } catch {
+                stopEngineAndCloseSegments()
                 setActive(false)
                 take = nil
-                _ = restoreSession()
+                let restorationFailure = restoreSession()
                 self.directory = nil
                 self.journalURL = nil
+                if let restorationFailure {
+                    throw RecorderError.unsupportedRoute(
+                        "\(error.localizedDescription); audio session restoration failed: \(restorationFailure)"
+                    )
+                }
                 throw error
             }
         }
@@ -558,20 +621,25 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         let session = AVAudioSession.sharedInstance()
         guard let savedSession else { return nil }
         var restorationErrors: [String] = []
-        do {
-            try session.setCategory(savedSession.category, mode: savedSession.mode, options: savedSession.options)
-        } catch {
-            restorationErrors.append("session category: \(error.localizedDescription)")
+        if session.category != savedSession.category || session.mode != savedSession.mode
+            || session.categoryOptions != savedSession.options {
+            do {
+                try session.setCategory(savedSession.category, mode: savedSession.mode, options: savedSession.options)
+            } catch {
+                restorationErrors.append("session category: \(error.localizedDescription)")
+            }
         }
         let preferredInput = savedSession.preferredInput.flatMap { saved in
             session.availableInputs?.first(where: { $0.uid == saved.uid })
         }
         // A physically disconnected prior port cannot be restored. Let the system
         // select an available input; this is an expected route change, not lost audio.
-        do {
-            try session.setPreferredInput(preferredInput)
-        } catch {
-            restorationErrors.append("preferred input: \(error.localizedDescription)")
+        if session.preferredInput?.uid != preferredInput?.uid {
+            do {
+                try session.setPreferredInput(preferredInput)
+            } catch {
+                restorationErrors.append("preferred input: \(error.localizedDescription)")
+            }
         }
         self.savedSession = nil
         return restorationErrors.isEmpty ? nil : restorationErrors.joined(separator: "; ")

@@ -64,7 +64,7 @@ struct RideHUDMapSnapshotProvider {
     private static let memoryCacheCount = 12
     private static let maximumSnapshotAttempts = 3
     // MAPHUD1001: old cached maps have a different alpha mask.
-    private static let manifestVersion = 4 // HUDSPD1003: speed-responsive scale and north-up camera.
+    private static let manifestVersion = 7 // HUDINT1004: renderer point scale matches logical coverage.
     // MAPNEO1002: cached exports must change when the bundled map style changes.
     private static let mapStyleSignature = SHA256.hash(data: RacingHUDMapStyle.data() ?? Data())
         .map { String(format: "%02x", $0) }.joined()
@@ -93,6 +93,7 @@ struct RideHUDMapSnapshotProvider {
         let height: Double
         let manifestVersion: Int
         let mapStyleSignature: String
+        let placement: HUDMapFadeLayout.Placement
     }
 
     /// A time-indexed, disk-backed map cache. A nil file URL is intentional: it
@@ -228,7 +229,8 @@ struct RideHUDMapSnapshotProvider {
         commonStartSeconds: Double,
         duration: Double,
         size: CGSize,
-        cacheDirectory: URL
+        cacheDirectory: URL,
+        placement: HUDMapFadeLayout.Placement = .bottom
     ) async throws -> Snapshots {
         guard commonStartSeconds.isFinite,
               duration.isFinite,
@@ -254,7 +256,8 @@ struct RideHUDMapSnapshotProvider {
             timeline: timeline,
             commonStartSeconds: commonStartSeconds,
             duration: duration,
-            size: size
+            size: size,
+            placement: placement
         )
         let samples = prepareSamples(
             timeline: timeline,
@@ -280,7 +283,8 @@ struct RideHUDMapSnapshotProvider {
                 let image = try await renderWithRetry(
                     state: state,
                     track: sample.track,
-                    size: size
+                    size: size,
+                    placement: placement
                 )
                 let url = try writeImage(
                     image,
@@ -337,7 +341,8 @@ struct RideHUDMapSnapshotProvider {
         timeline: RideTelemetryTimeline,
         commonStartSeconds: Double,
         duration: Double,
-        size: CGSize
+        size: CGSize,
+        placement: HUDMapFadeLayout.Placement = .bottom
     ) throws -> Snapshots? {
         guard commonStartSeconds.isFinite,
               duration.isFinite,
@@ -376,7 +381,8 @@ struct RideHUDMapSnapshotProvider {
             timeline: timeline,
             commonStartSeconds: commonStartSeconds,
             duration: duration,
-            size: size
+            size: size,
+            placement: placement
         )
         guard manifest.version == manifestVersion,
               manifest.inputSignature == inputSignature,
@@ -448,7 +454,8 @@ struct RideHUDMapSnapshotProvider {
         timeline: RideTelemetryTimeline,
         commonStartSeconds: Double,
         duration: Double,
-        size: CGSize
+        size: CGSize,
+        placement: HUDMapFadeLayout.Placement = .bottom
     ) throws -> String {
         let input = SignatureInput(
             timeline: timeline,
@@ -457,7 +464,8 @@ struct RideHUDMapSnapshotProvider {
             width: Double(size.width),
             height: Double(size.height),
             manifestVersion: manifestVersion,
-            mapStyleSignature: Self.mapStyleSignature
+            mapStyleSignature: Self.mapStyleSignature,
+            placement: placement
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -603,7 +611,8 @@ struct RideHUDMapSnapshotProvider {
     private static func renderWithRetry(
         state: RideTelemetryState,
         track: [RideCoordinate],
-        size: CGSize
+        size: CGSize,
+        placement: HUDMapFadeLayout.Placement
     ) async throws -> CGImage {
         var lastError: Swift.Error?
         for attempt in 0..<maximumSnapshotAttempts {
@@ -615,7 +624,7 @@ struct RideHUDMapSnapshotProvider {
                 throw ProviderError.foregroundMapPrecomputeRequired
             }
             do {
-                return try await render(state: state, track: track, size: size)
+                return try await render(state: state, track: track, size: size, placement: placement)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -632,7 +641,8 @@ struct RideHUDMapSnapshotProvider {
     private static func render(
         state: RideTelemetryState,
         track: [RideCoordinate],
-        size: CGSize
+        size: CGSize,
+        placement: HUDMapFadeLayout.Placement
     ) async throws -> CGImage {
         let cancellation = SnapshotCancellation()
         await MainActor.run { cancellation.startObserving() }
@@ -664,7 +674,7 @@ struct RideHUDMapSnapshotProvider {
                     let options = snapshotOptions(state: state, size: size, styleURL: styleURL)
 
                     let snapshotter = MLNMapSnapshotter(options: options)
-                    let delegate = SnapshotterDelegate()
+                    let delegate = SnapshotterDelegate(placement: placement)
                     snapshotter.delegate = delegate
                     cancellation.set(snapshotter)
                     guard !cancellation.isCancelled,
@@ -699,7 +709,7 @@ struct RideHUDMapSnapshotProvider {
                             return
                         }
                         do {
-                            let decorated = try decorate(image, state: state, size: size)
+                            let decorated = try decorate(image, state: state, size: size, placement: placement)
                             gate.resume(returning: decorated)
                         } catch {
                             gate.resume(throwing: error)
@@ -762,7 +772,8 @@ struct RideHUDMapSnapshotProvider {
     static func decorate(
         _ image: CGImage,
         state: RideTelemetryState,
-        size: CGSize
+        size: CGSize,
+        placement: HUDMapFadeLayout.Placement = .bottom
     ) throws -> CGImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -777,14 +788,14 @@ struct RideHUDMapSnapshotProvider {
             context.saveGState()
             context.translateBy(x: 0, y: renderSize.height)
             context.scaleBy(x: 1, y: -1)
-            if let mask = makeMapMask(size: size) {
+            if placement.hasBackground, let mask = makeMapMask(size: size, placement: placement) {
                 context.saveGState()
                 context.clip(to: cardBounds, mask: mask)
                 context.setFillColor(RacingHUDMapStyle.dimColor.cgColor)
                 context.fill(cardBounds)
                 context.restoreGState()
             }
-            if let mask = makeMask(size: renderSize, stops: HUDMapFadeLayout.featureStops) {
+            if let mask = makeMask(size: renderSize, stops: HUDMapFadeLayout.featureStops(for: placement)) {
                 context.saveGState()
                 context.clip(to: bounds, mask: mask)
                 context.draw(image, in: bounds)
@@ -809,8 +820,8 @@ struct RideHUDMapSnapshotProvider {
         return cgImage
     }
 
-    static func makeMapMask(size: CGSize) -> CGImage? {
-        makeMask(size: size, stops: HUDMapFadeLayout.backgroundStops)
+    static func makeMapMask(size: CGSize, placement: HUDMapFadeLayout.Placement = .bottom) -> CGImage? {
+        makeMask(size: size, stops: HUDMapFadeLayout.backgroundStops(for: placement))
     }
 
     private static func makeMask(size: CGSize, stops: [HUDMapFadeLayout.Stop]) -> CGImage? {
@@ -841,7 +852,7 @@ struct RideHUDMapSnapshotProvider {
     }
 
     private static func drawMarker(in context: CGContext, size: CGSize, course: Double?) {
-        let scale = max(size.width / 320, 0.01)
+        let scale = HUDMapFadeLayout.decorationScale(cardSize: size)
         let markerSize = 31 * scale
         let markerRect = CGRect(
             x: (size.width - markerSize) / 2,
@@ -866,7 +877,7 @@ struct RideHUDMapSnapshotProvider {
     }
 
     private static func drawAttribution(in context: CGContext, size: CGSize, course: Double?) {
-        let scale = max(size.width / 320, 0.01)
+        let scale = HUDMapFadeLayout.decorationScale(cardSize: size)
         let horizontalPadding = 7 * scale
         let bottom = size.height - 5 * scale
         let white = UIColor.white
@@ -940,7 +951,8 @@ struct RideHUDMapSnapshotProvider {
             heading: RideHUDMapCameraPolicy.mapBearingDegrees)
         let options = MLNMapSnapshotOptions(styleURL: styleURL, camera: camera,
             size: HUDMapFadeLayout.renderSize(for: size))
-        options.zoomLevel = RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: state.speedMetersPerSecond)
+        options.zoomLevel = RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: state.speedMetersPerSecond,
+            viewportSize: options.size)
         options.scale = 1
         options.showsLogo = false
         options.showsAttribution = false
@@ -1069,8 +1081,15 @@ struct RideHUDMapSnapshotProvider {
     }
 
     private final class SnapshotterDelegate: NSObject, MLNMapSnapshotterDelegate {
+        private let placement: HUDMapFadeLayout.Placement
         private let lock = NSLock()
         private var storedFailure: String?
+
+        init(placement: HUDMapFadeLayout.Placement) { self.placement = placement }
+
+        func mapSnapshotter(_ snapshotter: MLNMapSnapshotter, didFinishLoading style: MLNStyle) {
+            RacingHUDMapStyle.apply(placement: placement, to: style)
+        }
 
         var failure: String? {
             lock.lock()

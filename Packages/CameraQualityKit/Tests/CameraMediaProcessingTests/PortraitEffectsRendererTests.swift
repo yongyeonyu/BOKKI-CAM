@@ -4,6 +4,27 @@ import CoreVideo
 import XCTest
 
 final class PortraitEffectsRendererTests: XCTestCase {
+    // PORQLT1004: replacing the background must not blur the foreground a
+    // second time at a translucent hair/shoulder edge.
+    func testPORQLT1004IsolatedLightingKeepsSubjectTextureIndependentOfAperture() {
+        let extent = CGRect(x: 0, y: 0, width: 256, height: 128)
+        let stripe = CIImage(color: .white).cropped(to: CGRect(x: 127, y: 0, width: 2, height: 128))
+        let source = stripe.composited(over: CIImage(color: .black).cropped(to: extent))
+        let softMask = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: extent)
+        for style in [PortraitLightingEffect.stage, .stageMono, .highKeyMono] {
+            let sharp = PortraitEffectsRenderer.render(image: source, backgroundMask: softMask,
+                apertureFNumber: nil, lighting: style, lightingIntensity: 1).image
+            let blurred = PortraitEffectsRenderer.render(image: source, backgroundMask: softMask,
+                apertureFNumber: 1.4, lighting: style, lightingIntensity: 1).image
+            for x in [122, 126, 127, 128, 130, 134] {
+                for (actual, expected) in zip(pixel(blurred, x: x, y: 64), pixel(sharp, x: x, y: 64)) {
+                    XCTAssertEqual(Double(actual), Double(expected), accuracy: 1,
+                                   "\(style.rawValue) must light the original subject, not a pre-blended blur")
+                }
+            }
+        }
+    }
+
     func testPORTRA1003DefaultsAndOldPartialConfiguration() throws {
         let defaults = PortraitEffectsConfiguration()
         XCTAssertEqual(defaults.effectiveApertureFNumber, 2.8)
@@ -101,6 +122,28 @@ final class PortraitEffectsRendererTests: XCTestCase {
             }
         }
         XCTAssertEqual(pixel(output.image, x: 200, y: 128), pixel(source, x: 200, y: 128))
+    }
+
+    func testPORQLT1004MixedEdgeColorCannotSeedBackgroundBlur() {
+        let extent = CGRect(x: 0, y: 0, width: 512, height: 128)
+        let green = CIImage(color: CIColor(red: 0, green: 0.7, blue: 0.2)).cropped(to: extent)
+        let mixed = CIImage(color: CIColor(red: 0.5, green: 0.35, blue: 0.1))
+            .cropped(to: CGRect(x: 247, y: 0, width: 16, height: 128))
+        let red = CIImage(color: CIColor(red: 1, green: 0, blue: 0))
+            .cropped(to: CGRect(x: 0, y: 0, width: 247, height: 128))
+        let source = red.composited(over: mixed.composited(over: green))
+        let edge = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5))
+            .cropped(to: CGRect(x: 247, y: 0, width: 16, height: 128))
+        let mask = CIImage(color: .white).cropped(to: CGRect(x: 263, y: 0, width: 249, height: 128))
+            .composited(over: edge.composited(over: CIImage(color: .black).cropped(to: extent)))
+        let output = PortraitEffectsRenderer.render(image: source, backgroundMask: mask,
+            apertureFNumber: 1.4, lighting: .natural, lightingIntensity: 1)
+        for x in [268, 274, 280] {
+            for (actual, expected) in zip(pixel(output.image, x: x, y: 64), pixel(green, x: x, y: 64)) {
+                XCTAssertEqual(Double(actual), Double(expected), accuracy: 2,
+                               "A soft foreground edge must not tint the nearby green background red")
+            }
+        }
     }
 
     func testPORMAT1003HardMatteBoundaryReceivesSmallSmoothTransition() {

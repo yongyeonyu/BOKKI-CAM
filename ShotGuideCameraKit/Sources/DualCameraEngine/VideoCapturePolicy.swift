@@ -455,8 +455,8 @@ public struct VideoQualityPolicyDecision: Codable, Equatable, Sendable {
     }
 }
 
-/// Adjusts only the encoding quality first.  Capture format/FPS changes are
-/// deliberately outside this pure policy and can only happen before a clip.
+/// CRITFL1005: retains requested encoding quality until a critical condition.
+/// Capture format/FPS changes remain outside this pure policy.
 public struct DualVideoQualityPolicy: Sendable {
     public init() {}
 
@@ -470,32 +470,15 @@ public struct DualVideoQualityPolicy: Sendable {
         var quality = requestedFloor
         var reasons: [String] = []
 
-        if policy == .qualityPriority {
-            quality = .high
-        } else {
-            switch resource.thermalState {
-            case .nominal: break
-            case .fair:
-                quality = minQuality(quality, .balanced)
-                reasons.append("thermal_fair")
-            case .serious:
-                quality = minQuality(quality, .economy)
-                reasons.append("thermal_serious")
-            case .critical:
-                quality = .economy
-                reasons.append("thermal_critical")
-            }
-            if resource.memoryWarning {
-                quality = .economy
-                reasons.append("memory_warning")
-            }
-            if resource.encoderBackPressure >= 0.12 || resource.droppedFrameRate >= 0.12 {
-                quality = minQuality(quality, .economy)
-                reasons.append("encoder_or_frame_pressure")
-            }
+        // CRITFL1005: preserve the chosen bitrate/quality through warning bands.
+        // Backpressure can pace work, but must not silently rewrite media quality.
+        if policy == .qualityPriority { quality = .high }
+        let safeFinish = resource.thermalState == .critical || resource.memoryPressure == .critical
+        if safeFinish {
+            quality = .economy
+            reasons.append(resource.thermalState == .critical ? "thermal_critical" : "memory_critical")
         }
 
-        let safeFinish = resource.thermalState == .critical || resource.memoryWarning
         let keepsFormat = policy == .resolutionAndFrameRatePriority && !safeFinish
         return VideoQualityPolicyDecision(
             requested: policy,
@@ -508,10 +491,7 @@ public struct DualVideoQualityPolicy: Sendable {
         )
     }
 
-    private func minQuality(_ lhs: VideoEncodingQualityFloor, _ rhs: VideoEncodingQualityFloor) -> VideoEncodingQualityFloor {
-        let rank: [VideoEncodingQualityFloor: Int] = [.economy: 0, .balanced: 1, .high: 2]
-        return rank[lhs, default: 0] < rank[rhs, default: 0] ? lhs : rhs
-    }
+
 }
 
 public enum DualEncoderKind: String, Codable, Sendable {

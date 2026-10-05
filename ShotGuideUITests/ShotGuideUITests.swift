@@ -10,6 +10,38 @@ final class ShotGuideUITests: XCTestCase {
     private var app: XCUIApplication!
     private var systemDialogMonitor: NSObjectProtocol?
 
+    func testPORGRD1005PortraitGuideInActualLandscapePose() throws {
+        try XCTSkipIf(isSimulator, "Requires the physical phone held in landscape.")
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "portrait", "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestManualProcessingQueue", "-ShotGuideUITestOrientation",
+            "-camera.portrait.lighting.effect", "natural", "-camera.livePhoto", "NO",
+            "-camera.video.horizonLockMode", "off"
+        ]
+        // Do not force either the physical orientation or XCUIDevice orientation.
+        // This screen must use the live device value, as ordinary launches do.
+        app.launch()
+        allowSystemPermissionPromptsIfNeeded()
+        XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 20))
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+        let guide = app.buttons["shotguide.portrait.guide.toggle"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 10))
+        if guide.value as? String != "On" { guide.tap() }
+        XCTAssertEqual(guide.value as? String, "On")
+        let orientation = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.orientationReadback").firstMatch
+        XCTAssertTrue(orientation.waitForExistence(timeout: 10))
+        let landscape = NSPredicate(format: "value BEGINSWITH 'landscape'")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: landscape,
+            object: orientation)], timeout: 15), .completed, "Phone must actually be held in landscape.")
+        let readback = XCTAttachment(string: orientation.value as? String ?? "missing")
+        readback.name = "PORGRD1005-actual-device-orientation"
+        readback.lifetime = .keepAlways
+        add(readback)
+        keepScreenshot("PORGRD1005-actual-landscape-portrait-guide")
+    }
+
     func testPORTRA1003PortraitControlsAndPhotoIsolation() throws {
         // PORTRA1003: the simulator has no AVCapture device for face-driven
         // AF/AE. Exercise UI-only settings there, native hardware on iPhones.
@@ -772,10 +804,16 @@ final class ShotGuideUITests: XCTestCase {
         for cycle in 1...2 {
             toggle.tap()
             XCTAssertTrue(waitForAccessibilityValue("on", in: toggle, timeout: 30))
-            let omni = app.descendants(matching: .any)
-                .matching(identifier: "shotguide.audio.waveform.omni").firstMatch
+            // MICTST1004: the live card's identifier wins over its route wrapper
+            // in physical accessibility snapshots. Verify the actual live Omni
+            // card and advancing sample sequence instead of a hidden wrapper.
+            let omniWaveforms = waveforms.matching(NSPredicate(format: "label BEGINSWITH %@", "Omni"))
+            let omni = omniWaveforms.firstMatch
             XCTAssertTrue(omni.waitForExistence(timeout: 15))
+            let enhancedSequence = maximumWaveformSequence(in: omniWaveforms)
             RunLoop.current.run(until: Date().addingTimeInterval(2))
+            XCTAssertGreaterThan(maximumWaveformSequence(in: omniWaveforms), enhancedSequence,
+                                 "Enhanced microphone samples stalled in cycle \(cycle)")
             toggle.tap()
             XCTAssertTrue(waitForAccessibilityValue("off", in: toggle, timeout: 30))
             XCTAssertTrue(waitForElementCount(waveforms, minimum: 1, timeout: 20), "No standard waveform after OFF cycle \(cycle)")
@@ -1468,10 +1506,10 @@ final class ShotGuideUITests: XCTestCase {
             "SESRACE925: 스트레스 완료 readback의 alive 플래그가 true가 아닙니다: \(done)"
         )
 
-        let modeSwitches = captureIntegerField("modeSwitches", in: done) ?? 0
+        let modeRequests = captureIntegerField("modeRequests", in: done) ?? 0
         XCTAssertGreaterThan(
-            modeSwitches, 0,
-            "SESRACE925: 모드 전환이 한 번도 실행되지 않아 세션 교체 경로를 밟지 못했습니다: \(done)"
+            modeRequests, 0,
+            "SESRACE925: 모드 전환 요청이 한 번도 실행되지 않았습니다: \(done)"
         )
         let iterations = captureIntegerField("iterations", in: done) ?? 0
         XCTAssertGreaterThanOrEqual(
@@ -1479,19 +1517,11 @@ final class ShotGuideUITests: XCTestCase {
             "SESRACE925: 요청한 반복 횟수를 채우지 못했습니다: \(done)"
         )
 
-        // SPCRSH9231D: entering .spatialVideo runs setSpatialVideoCaptureEnabled
-        // on the capture queue while the following mode switch rebinds the
-        // preview layer on the main thread — the deadlock (0x8BADF00D) trigger.
-        // Reaching state=done without a hang proves the path is crash-free; a
-        // spatialEntries count > 0 proves the device actually exercised it (0 is
-        // acceptable only on hardware without spatial-video support).
-        if captureField("spatialSupported", in: done) == "true" {
-            let spatialEntries = captureIntegerField("spatialEntries", in: done) ?? 0
-            XCTAssertGreaterThan(
-                spatialEntries, 0,
-                "SPCRSH9231D: spatialVideo에 한 번도 진입하지 못해 프리뷰 리바인드 데드락 경로를 검증하지 못했습니다: \(done)"
-            )
-        }
+        // NAT18T1003: removed spatial capture must stay disabled regardless of
+        // hardware support. Successful graph/lens transitions are measured by
+        // testMODBEN1002ModePairBenchmarkOnRealDevice, not this request count.
+        XCTAssertEqual(captureField("spatialProductEnabled", in: done), "false")
+        XCTAssertGreaterThan(captureIntegerField("flips", in: done) ?? 0, 0)
 
         // SESCMT925: cinematic(FOA audio live) → video warm reconfigure is the
         // commitConfiguration NSException trigger. A completed run with at least
@@ -1842,7 +1872,7 @@ final class ShotGuideUITests: XCTestCase {
 
     func testMPHMENU909SettingsRemainUsableAcrossMultiPhotoLayouts() throws {
         XCUIDevice.shared.orientation = .portrait
-        app.launchArguments = ["-ShotGuideInitialMode", "multiPhoto", "-ShotGuideUITestSensorSelection", "-ShotGuideUITestMultiPhotoReliability", "-camera.preview.custom.enabled", "()", "-ShotGuideUITestNoPreferencePersistence"]
+        app.launchArguments = ["-ShotGuideInitialMode", "multiPhoto", "-ShotGuideUITestSensorSelection", "-ShotGuideUITestMultiPhotoReliability", "-camera.preview.custom.enabled", "()", "-ShotGuideUITestNoPreferencePersistence", "-ShotGuideSelectAllMultiPhotoRoles"]
         if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
@@ -2637,6 +2667,138 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Done Editing HUD"].exists)
     }
 
+    // HUDINT1004: opt-in real camera gestures keep the user's stored layout intact.
+    func testHUDINT1004PhysicalHUDDragResizeAndOutsideCommit() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_HUD_INTERACTION"] == "1",
+                          "실기기 HUD 제스처 검증에서만 실행합니다.")
+        try XCTSkipIf(isSimulator, "실제 카메라 화면에서 HUD를 조작합니다.")
+        app.launchArguments = hudInteractionArguments
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 20))
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+        let finish = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.deselect").firstMatch
+        func widget(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any)
+                .matching(identifier: "shotguide.ride.hud.widget.\(id)").firstMatch
+        }
+        let date = widget("date")
+        XCTAssertTrue(date.waitForExistence(timeout: 10))
+        date.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).tap()
+        XCTAssertFalse(finish.exists)
+        date.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).press(forDuration: 0.65)
+        XCTAssertTrue(finish.waitForExistence(timeout: 5))
+
+        // A different widget must select itself when dragged, without a preparatory tap.
+        let altitude = widget("altitude")
+        let altitudeBefore = try XCTUnwrap(altitude.value as? String)
+        let dragStart = altitude.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+        dragStart.press(forDuration: 0.05,
+                        thenDragTo: dragStart.withOffset(CGVector(dx: 42, dy: 24)),
+                        withVelocity: .slow, thenHoldForDuration: 0)
+        let altitudeMoved = try XCTUnwrap(waitForValueChange(in: altitude, from: altitudeBefore, timeout: 5))
+        XCTAssertNotEqual(altitudeMoved.components(separatedBy: ";").first,
+                          altitudeBefore.components(separatedBy: ";").first)
+        let handle = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.widget.altitude.resizeHandle").firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 5))
+        let handleStart = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        handleStart.press(forDuration: 0.05,
+                          thenDragTo: handleStart.withOffset(CGVector(dx: 16, dy: -16)),
+                          withVelocity: .slow, thenHoldForDuration: 0)
+        let altitudeResized = try XCTUnwrap(waitForValueChange(in: altitude, from: altitudeMoved, timeout: 5))
+        XCTAssertEqual(altitudeResized.components(separatedBy: ";").first,
+                       altitudeMoved.components(separatedBy: ";").first,
+                       "크기 핸들은 위젯 위치를 바꾸면 안 됩니다.")
+        keepScreenshot("HUDINT1004-altitude-drag-resize")
+
+        let map = widget("map")
+        let mapReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.map").firstMatch
+        XCTAssertTrue(mapReadback.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForMultiPhotoValue(in: mapReadback, containing: "map placement: bottom", timeout: 5))
+        let mapBefore = try XCTUnwrap(map.value as? String)
+        var mapStart = map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        mapStart.press(forDuration: 0.05,
+                       thenDragTo: mapStart.withOffset(CGVector(dx: 0, dy: -app.frame.height * 0.24)),
+                       withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertNotNil(waitForValueChange(in: map, from: mapBefore, timeout: 5))
+        XCTAssertTrue(waitForMultiPhotoValue(in: mapReadback, containing: "map placement: floating", timeout: 5))
+        keepScreenshot("HUDINT1004-map-floating")
+        mapStart = map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        mapStart.press(forDuration: 0.05,
+                       thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03)),
+                       withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(waitForMultiPhotoValue(in: mapReadback, containing: "map placement: top", timeout: 5))
+        keepScreenshot("HUDINT1004-map-top")
+        mapStart = map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        mapStart.press(forDuration: 0.05,
+                       thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.94)),
+                       withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(waitForMultiPhotoValue(in: mapReadback, containing: "map placement: bottom", timeout: 5))
+        let committedMap = try XCTUnwrap(map.value as? String)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
+        XCTAssertFalse(finish.waitForExistence(timeout: 1))
+        XCTAssertEqual(altitude.value as? String, altitudeResized)
+        XCTAssertEqual(map.value as? String, committedMap)
+        XCTAssertFalse(handle.exists)
+
+        let picker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker").firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        moveCameraModeOnRail(from: "dualCapture", to: "video", picker: picker)
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+        moveCameraModeOnRail(from: "video", to: "dualCapture", picker: picker)
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+        XCTAssertTrue(map.waitForExistence(timeout: 10))
+        XCTAssertEqual(map.value as? String, committedMap)
+        XCTAssertEqual(altitude.value as? String, altitudeResized)
+        XCTAssertFalse(finish.exists)
+        keepScreenshot("HUDINT1004-outside-commit-mode-roundtrip")
+    }
+
+    func testHUDINT1004HUDInActualDeviceOrientation() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_HUD_INTERACTION"] == "1",
+                          "실기기 HUD 방향 검증에서만 실행합니다.")
+        try XCTSkipIf(isSimulator, "실기기 방향 readback을 검증합니다.")
+        try XCTSkipUnless(physicalCaptureOrientation != nil,
+                          "실제 기기를 돌린 뒤 기대 방향을 지정해야 합니다.")
+        app.launchArguments = hudInteractionArguments
+        // launchAndAssertSurface exposes readback without replacing the actual phone pose.
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+        XCTAssertFalse(app.scrollViews["shotguide.camera.expandedPanel"].exists,
+                       "HUD touch validation must begin with the covering settings panel closed")
+        try recordPhysicalCaptureOrientation("HUDINT1004-ready")
+        let finish = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.deselect").firstMatch
+        let map = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.ride.hud.widget.map").firstMatch
+        XCTAssertTrue(map.waitForExistence(timeout: 10))
+        let originalLayout = try XCTUnwrap(map.value as? String)
+        map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.65)
+        XCTAssertTrue(finish.waitForExistence(timeout: 5))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
+        XCTAssertFalse(finish.waitForExistence(timeout: 1))
+        XCTAssertEqual(map.value as? String, originalLayout)
+        try recordPhysicalCaptureOrientation("HUDINT1004-committed")
+    }
+
+    private var hudInteractionArguments: [String] {
+        ["-ShotGuideInitialMode", "dualCapture",
+         "-ShotGuideUITestResetRideHUDLayout", "-ShotGuideUITestNoPreferencePersistence",
+         "-camera.rideHUD.enabled", "YES", "-camera.rideHUD.style", "dashboard",
+         "-camera.multicam.layout", "portraitOnTop",
+         "-camera.video.multiCamProcessingMode", "hardwareOnly",
+         "-camera.video.dual.front.resolution", "hd1080", "-camera.video.dual.front.frameRate", "30",
+         "-camera.video.dual.back.resolution", "hd1080", "-camera.video.dual.back.frameRate", "30",
+         "-camera.video.hdr", "NO"]
+    }
+
     func testHUDLNG1003SpeedometerLongPressOutsideEnds() throws {
         app.launchArguments = [
             isSimulator ? "-ShotGuideCameraDemo" : "-ShotGuideUITestCameraRestricted",
@@ -3284,6 +3446,11 @@ final class ShotGuideUITests: XCTestCase {
             let play = app.buttons["shotguide.creator.reader.play"]
             XCTAssertTrue(current.waitForExistence(timeout: 10))
             for button in [first, last] {
+                // RELPKG1005: the reader text can appear before the rotated
+                // controls finish layout. Keep the touch assertion strict.
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "hittable == true"), object: button
+                )], timeout: 5), .completed)
                 XCTAssertTrue(button.isHittable)
                 XCTAssertGreaterThanOrEqual(button.frame.width, 44)
                 XCTAssertGreaterThanOrEqual(button.frame.height, 44)
@@ -5648,11 +5815,23 @@ final class ShotGuideUITests: XCTestCase {
             XCUIDevice.shared.orientation = orientation
             app = XCUIApplication()
             app.launchArguments = ["-ShotGuideInitialMode", "dualCapture", "-ShotGuideUITestNoPreferencePersistence",
+                "-ShotGuideUITestPiPGestures",
                 "-camera.multicam.layout", "pictureInPicture", "-camera.preview.custom.enabled", "()",
                 "-camera.rideHUD.enabled", "NO", "-camera.video.horizonLockMode", "off"]
             launchAndAssertSurface()
             dismissDeviceStatusAlertIfNeeded()
             XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+            // PIPTST1004: persisted HUD widgets accept long presses even outside
+            // edit mode, so switch them off through the UI before testing pinch.
+            let hudMenu = app.buttons["shotguide.ride.hud.menu"]
+            XCTAssertTrue(hudMenu.waitForExistence(timeout: 10))
+            if (hudMenu.value as? String ?? "").hasPrefix("On") {
+                hudMenu.tap()
+                let hudOff = app.buttons["Turn GPS HUD Off"]
+                XCTAssertTrue(hudOff.waitForExistence(timeout: 5))
+                hudOff.tap()
+            }
+            XCTAssertTrue(waitForAccessibilityValue("Off", in: hudMenu, timeout: 5))
             let layoutMenu = app.buttons["shotguide.camera.dual.layout"]
             XCTAssertTrue(layoutMenu.waitForExistence(timeout: 10)); layoutMenu.tap()
             app.buttons["shotguide.camera.dual.layout.option.pictureInPicture"].tap()
@@ -5667,6 +5846,9 @@ final class ShotGuideUITests: XCTestCase {
                 if labelIsCircle != isCircle { maskToggle.tap() }
                 let pip = panes.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }!
                 let main = panes.first { $0.identifier != pip.identifier }!
+                let gestureArea = app.descendants(matching: .any)
+                    .matching(identifier: pip.identifier + ".gesture").firstMatch
+                XCTAssertTrue(gestureArea.waitForExistence(timeout: 5))
                 pip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).press(forDuration: 0.1,
                     thenDragTo: main.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5)),
                     withVelocity: .slow, thenHoldForDuration: 0)
@@ -5675,13 +5857,16 @@ final class ShotGuideUITests: XCTestCase {
                     // Verify rectangle shrink while both XCTest diagonal touch points are inside the preview.
                     // A maximized portrait pane overlaps the top and bottom camera controls.
                     let initialWidth = pip.frame.width
-                    pip.pinch(withScale: 0.5, velocity: -1)
+                    gestureArea.pinch(withScale: 0.5, velocity: -1)
                     XCTAssertLessThan(pip.frame.width, initialWidth * 0.8)
                     XCTAssertEqual(pip.frame.width / pip.frame.height, originalAspect, accuracy: 0.02)
                     keepScreenshot("PIPMAX1003-\(name)-rounded-shrunk")
                 }
-                for _ in 0..<3 {
-                    pip.pinch(withScale: 8, velocity: 2)
+                // PIPTST1004: large XCTest scales cannot be synthesized in a
+                // small landscape pane. Repeated modest gestures still have
+                // to reach the same first-edge maximum below.
+                for _ in 0..<8 {
+                    gestureArea.pinch(withScale: 1.5, velocity: 1)
                     let frame = pip.frame; let canvas = main.frame
                     if abs(frame.width - canvas.width) < 3 || abs(frame.height - canvas.height) < 3 { break }
                 }
@@ -5697,8 +5882,12 @@ final class ShotGuideUITests: XCTestCase {
                 keepScreenshot("PIPMAX1003-\(name)-\(isCircle ? "circle" : "rounded")-maximum")
                 // A full-width pane must still pan without changing its size.
                 if !isCircle, canvas.height > canvas.width {
-                    let targetY = canvas.minY + min(canvas.height * 0.11, canvas.height - large.height)
-                    let delta = targetY - large.minY
+                    // PIPTST1004: XCTest does not guarantee exact gesture
+                    // displacement after UIKit's pan recognition threshold.
+                    // Drag beyond the edge while keeping the finger on screen
+                    // and assert the real clamped pane bounds, not touch delta.
+                    let targetY = canvas.minY
+                    let delta = targetY - large.minY - min(32, large.height / 4)
                     let center = pip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                     center.press(forDuration: 0.1, thenDragTo: center.withOffset(CGVector(dx: 0, dy: delta)),
                                  withVelocity: .slow, thenHoldForDuration: 0)
@@ -5708,7 +5897,7 @@ final class ShotGuideUITests: XCTestCase {
                     keepScreenshot("PIPMAX1003-\(name)-rounded-maximum-moved")
                 }
                 if isCircle {
-                    pip.pinch(withScale: 0.5, velocity: -1)
+                    gestureArea.pinch(withScale: 0.5, velocity: -1)
                     XCTAssertLessThan(pip.frame.width, large.width * 0.8)
                     XCTAssertEqual(pip.frame.width / pip.frame.height, 1, accuracy: 0.02)
                     keepScreenshot("PIPMAX1003-\(name)-circle-shrunk")

@@ -483,7 +483,9 @@ public enum CameraUIControlMetrics {
     public static let photoShutterOuterDiameter: CGFloat = 82
     public static let photoShutterInnerDiameter: CGFloat = 68
     public static let videoShutterDiameter: CGFloat = 78
-    public static let topBarHeight: CGFloat = 60
+    public static let topActionRowHeight: CGFloat = 38
+    public static let topBarBottomSpacing: CGFloat = 22
+    public static let topBarHeight = topActionRowHeight + topBarBottomSpacing
     public static let topBarContentHorizontalPadding: CGFloat = 8
     public static let topBarOuterMargin: CGFloat = 8
     public static let bottomControlsHeight: CGFloat = 218

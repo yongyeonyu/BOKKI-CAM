@@ -3207,7 +3207,11 @@ actor CameraCaptureService {
             }
         }
         do {
-            if let url = result.fileURL, result.mode != .cinematic {
+            // SOAK301005: shared-sensor Dual Aspect crops each role from this
+            // source in its durable processing plan. A generic aspect crop
+            // here would discard source pixels and block staging on an extra
+            // full-length export before either role can be produced.
+            if let url = result.fileURL, result.mode != .cinematic, result.mode != .dualAspect {
                 let cropped = try await Self.applyVideoAspectCropIfNeeded(
                     at: url,
                     aspect: stoppedSettings.aspectRatio,
@@ -6836,6 +6840,11 @@ actor CameraCaptureService {
             photoSettings.isDepthDataDeliveryEnabled = plan.isDepthDataDeliveryEnabled
             photoSettings.embedsDepthDataInPhoto = plan.embedsDepthDataInPhoto
             photoSettings.embedsPortraitEffectsMatteInPhoto = plan.embedsPortraitEffectsMatteInPhoto
+            // PORQLT1004: embedding alone does not request a matte. Opt in
+            // for processed photos only; preserve the existing RAW pathway.
+            if settings.photoCodec != .raw {
+                photoSettings.isPortraitEffectsMatteDeliveryEnabled = plan.embedsPortraitEffectsMatteInPhoto
+            }
         }
         photoSettings.photoQualityPrioritization = avPhotoQualityPrioritization(
             from: plan.photoQualityPrioritization
@@ -6846,6 +6855,16 @@ actor CameraCaptureService {
         if plan.isAutoContentAwareDistortionCorrectionEnabled {
             photoSettings.isAutoContentAwareDistortionCorrectionEnabled = true
         }
+        let shutterSound = PhotoShutterSoundConfiguration.apply(
+            to: photoSettings,
+            output: photoOutput
+        )
+        CameraDiagnostics.shared.record("photo_shutter_sound_configured", fields:
+            shutterSound.diagnosticFields.merging([
+                "mode": settings.mode.rawValue,
+                "codec": settings.photoCodec.rawValue
+            ]) { _, value in value }
+        )
         return photoSettings
     }
 

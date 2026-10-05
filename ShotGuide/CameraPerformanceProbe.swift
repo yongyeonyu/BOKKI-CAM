@@ -8,12 +8,28 @@ import ImageIO
 /// IP11OPT001: inert unless explicitly launched by the real-device test plan.
 final class CameraPerformanceProbe: @unchecked Sendable {
     static let enabled = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformance")
+    // REC11T1004: keep restored user jobs out of explicitly isolated device
+    // benchmarks; new takes still use the normal per-job processing APIs.
+    static var isolatesPendingWork: Bool {
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        let arguments = ProcessInfo.processInfo.arguments
+        return arguments.contains("-ShotGuideUITestRecordingRepeat")
+            || (arguments.contains("-ShotGuideUITestCameraRestricted")
+                && arguments.contains("-ShotGuideUITestPerformanceManualStart"))
+        #else
+        false
+        #endif
+    }
     static let shared = CameraPerformanceProbe()
     private let lock = NSLock()
     private var assetIDs: Set<String> = []
     private var completedVideoJobs: Set<String> = []
     private var completedOriginalVideoJobs: Set<String> = []
     private var originalVideoIdentifiersByJob: [String: [String]] = [:]
+    // REC11T1004: retain per-take evidence so unrelated resumed jobs cannot
+    // satisfy a repeated recording's Photos readback.
+    private var videoIdentifiersByJob: [String: Set<String>] = [:]
+    private var originalSavedUptimeByJob: [String: Double] = [:]
     private var completedIdleVideoJobs: Set<String> = []
     private let runStartedAt = Date()
     private var frameTimes: [Double] = []
@@ -72,6 +88,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         guard Self.enabled else { return }
         saved(identifiers)
         lock.withLock {
+            videoIdentifiersByJob[jobID.uuidString, default: []].formUnion(identifiers)
             if !identifiers.isEmpty && identifiers.allSatisfy({ assetIDs.contains($0) }) {
                 completedVideoJobs.insert(jobID.uuidString)
             }
@@ -87,6 +104,10 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         lock.withLock {
             assetIDs.formUnion(identifiers)
             originalVideoIdentifiersByJob[jobID.uuidString] = identifiers
+            videoIdentifiersByJob[jobID.uuidString, default: []].formUnion(identifiers)
+            if originalSavedUptimeByJob[jobID.uuidString] == nil {
+                originalSavedUptimeByJob[jobID.uuidString] = ProcessInfo.processInfo.systemUptime
+            }
             completedOriginalVideoJobs.insert(jobID.uuidString)
         }
     }
@@ -96,12 +117,19 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     func originalVideoIdentifiers(for jobID: String) -> [String] {
         lock.withLock { originalVideoIdentifiersByJob[jobID] ?? [] }
     }
+    func videoIdentifiers(for jobID: String) -> [String] {
+        lock.withLock { Array(videoIdentifiersByJob[jobID] ?? []).sorted() }
+    }
+    func originalSavedUptime(for jobID: String) -> Double? {
+        lock.withLock { originalSavedUptimeByJob[jobID] }
+    }
     /// Distinguishes final composition completion from the earlier sensor
     /// stage so opt-in readback can wait for PiP/HUD assets as well.
     func videoJobIdleCompleted(_ jobID: UUID, identifiers: [String]) {
         guard Self.enabled else { return }
         saved(identifiers)
         lock.withLock {
+            videoIdentifiersByJob[jobID.uuidString, default: []].formUnion(identifiers)
             if !identifiers.isEmpty && identifiers.allSatisfy({ assetIDs.contains($0) }) {
                 completedIdleVideoJobs.insert(jobID.uuidString)
             }
@@ -156,8 +184,12 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     }
     /// Read back only assets whose PhotoKit transactions completed in this process.
     /// Resource export is after timing, so validation does not pollute capture latency.
-    func exportSavedAssets(to directory: URL, expectsAudio: Bool = true) async throws -> [[String: String]] {
-        let identifiers = lock.withLock { Array(assetIDs).sorted() }
+    func exportSavedAssets(
+        to directory: URL, expectsAudio: Bool = true, identifiers requestedIDs: [String]? = nil
+    ) async throws -> [[String: String]] {
+        let identifiers = lock.withLock {
+            requestedIDs.map { Array(Set($0)).sorted() } ?? Array(assetIDs).sorted()
+        }
         var results: [[String: String]] = []
         for (index, identifier) in identifiers.enumerated() {
             guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject else {
@@ -177,6 +209,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                 }
             }
             var row = ["file": url.lastPathComponent, "source": "PhotoKit_original_resource",
+                       "photo_library_identifier": identifier,
                        "original_filename": resource.originalFilename,
                        "width": String(asset.pixelWidth), "height": String(asset.pixelHeight)]
             if asset.mediaType == .video {
@@ -374,9 +407,6 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                     : encodedOutputPTSQuantum + 0.0001
                 let timestampMatchTolerance = encodedOutputPTSQuantum + 0.00001
                 let encodedFirstPTS = encodedOutputPTS[0]
-                let leadingDecoded = decodedFrames.prefix {
-                    $0.pts < encodedFirstPTS - timestampMatchTolerance
-                }
                 let firstMediaSegment = segments.first(where: { !$0.isEmpty })
                 let firstMediaStart = firstMediaSegment?.timeMapping.target.start.seconds ?? .nan
                 let leadingSegmentIsProven = leadingEmptySegment.map { _ in
@@ -387,6 +417,13 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                         && abs(firstMediaStart - leadingEmptyEnd) <= timestampMatchTolerance
                         && abs(encodedFirstPTS - leadingEmptyEnd) <= timestampMatchTolerance
                 } ?? false
+                // A one-tick empty edit is shorter than the timestamp matching
+                // tolerance. Classify only frames strictly inside the proven
+                // empty segment; the remaining real frames must still match
+                // every encoded sample one-to-one and contain no black frames.
+                let leadingDecoded = decodedFrames.prefix {
+                    leadingSegmentIsProven && $0.pts < leadingEmptyEnd - 0.000000001
+                }
                 let decodedAfterLead = Array(decodedFrames.dropFirst(leadingDecoded.count))
                 let timestampPairsMatch = decodedAfterLead.count == encodedOutputPTS.count
                     && zip(decodedAfterLead, encodedOutputPTS).allSatisfy { pair in

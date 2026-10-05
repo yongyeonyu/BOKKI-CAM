@@ -46,91 +46,27 @@ final class DualCameraEngineTests: XCTestCase {
         XCTAssertTrue(decision.reasons.isEmpty)
     }
 
-    func testResourceGovernorAppliesThermalAndPowerCaps() {
-        let fair = DualCaptureResourceGovernor().decide(
-            snapshot: DualCaptureResourceSnapshot(
-                activeProcessorCount: 8,
-                thermalState: .fair,
-                lowPowerMode: true
-            )
-        )
-        XCTAssertEqual(fair.tier, .enhanced)
-        XCTAssertTrue(fair.reasons.contains("thermal_fair"))
-        XCTAssertTrue(fair.reasons.contains("low_power_mode"))
-
-        let serious = DualCaptureResourceGovernor().decide(
-            snapshot: DualCaptureResourceSnapshot(
-                activeProcessorCount: 8,
-                thermalState: .serious
-            )
-        )
-        XCTAssertEqual(serious.tier, .balanced)
-        XCTAssertFalse(serious.usesHighCostPreview)
-        XCTAssertFalse(serious.usesMachineLearning)
-        XCTAssertTrue(serious.shouldReduceFrameRate)
-        XCTAssertFalse(serious.shouldReduceResolution)
-        XCTAssertFalse(serious.shouldSafelyFinishRecording)
-
-        let critical = DualCaptureResourceGovernor().decide(
-            snapshot: DualCaptureResourceSnapshot(
-                activeProcessorCount: 8,
-                thermalState: .critical
-            )
-        )
-        XCTAssertEqual(critical.tier, .survival)
-        XCTAssertEqual(critical.maxConcurrentWorkers, 1)
-        XCTAssertTrue(critical.shouldReduceFrameRate)
-        XCTAssertTrue(critical.shouldReduceResolution)
-        XCTAssertTrue(critical.shouldSafelyFinishRecording)
-    }
-
-    func testResourceGovernorCapsCostAndPressureAtTheirThresholds() {
-        let enhanced = DualCaptureResourceGovernor().decide(
-            snapshot: DualCaptureResourceSnapshot(hardwareCost: 0.70, systemPressureCost: 0.69)
-        )
-        XCTAssertEqual(enhanced.tier, .enhanced)
-
-        let balanced = DualCaptureResourceGovernor().decide(
-            snapshot: DualCaptureResourceSnapshot(hardwareCost: 0.85)
-        )
-        XCTAssertEqual(balanced.tier, .balanced)
-
-        let overBudget = DualCaptureResourceGovernor().decide(
-            snapshot: DualCaptureResourceSnapshot(systemPressureCost: 1.01)
-        )
-        XCTAssertEqual(overBudget.tier, .survival)
-        XCTAssertTrue(overBudget.reasons.contains("system_pressure_over_budget"))
-    }
-
-    func testResourceGovernorRespondsToDroppedFramesAndEncoderBackPressure() {
-        let elevated = DualCaptureResourceGovernor().decide(
-            snapshot: DualCaptureResourceSnapshot(droppedFrameRate: 0.08)
-        )
-        XCTAssertEqual(elevated.tier, .enhanced)
-
-        let high = DualCaptureResourceGovernor().decide(
-            snapshot: DualCaptureResourceSnapshot(encoderBackPressure: 0.12)
-        )
-        XCTAssertEqual(high.tier, .balanced)
-
-        let critical = DualCaptureResourceGovernor().decide(
-            snapshot: DualCaptureResourceSnapshot(droppedFrameRate: 0.20)
-        )
-        XCTAssertEqual(critical.tier, .survival)
-    }
-
-    func testResourceGovernorMemoryWarningForcesSafeSurvivalDecision() {
-        let decision = DualCaptureResourceGovernor().decide(
-            snapshot: DualCaptureResourceSnapshot(
-                activeProcessorCount: 4,
-                memoryWarning: true
-            )
-        )
-
-        XCTAssertEqual(decision.tier, .survival)
-        XCTAssertEqual(decision.maxConcurrentWorkers, 1)
-        XCTAssertTrue(decision.shouldSafelyFinishRecording)
-        XCTAssertTrue(decision.reasons.contains("memory_warning"))
+    func testCRITFL1005GovernorPreservesOutputUntilCritical() {
+        for thermal in [DualCaptureThermalState.nominal, .fair, .serious] {
+            let decision = DualCaptureResourceGovernor().decide(snapshot: DualCaptureResourceSnapshot(
+                activeProcessorCount: 8, thermalState: thermal, lowPowerMode: true,
+                hardwareCost: 0.95, systemPressureCost: 0.95,
+                droppedFrameRate: 0.20, encoderBackPressure: 0.20, memoryWarning: true))
+            XCTAssertEqual(decision.tier, .maximum)
+            XCTAssertTrue(decision.usesHighCostPreview)
+            XCTAssertTrue(decision.usesMachineLearning)
+            XCTAssertFalse(decision.shouldReduceFrameRate)
+            XCTAssertFalse(decision.shouldReduceResolution)
+            XCTAssertFalse(decision.shouldSafelyFinishRecording)
+        }
+        for snapshot in [DualCaptureResourceSnapshot(thermalState: .critical),
+                         DualCaptureResourceSnapshot(memoryPressure: .critical)] {
+            let decision = DualCaptureResourceGovernor().decide(snapshot: snapshot)
+            XCTAssertEqual(decision.tier, .survival)
+            XCTAssertTrue(decision.shouldSafelyFinishRecording)
+            XCTAssertTrue(decision.shouldReduceFrameRate)
+            XCTAssertTrue(decision.shouldReduceResolution)
+        }
     }
 
     func testResourceGovernorHonorsRequestedLowerTierAndProcessorBounds() {
@@ -357,7 +293,7 @@ final class DualCameraEngineTests: XCTestCase {
         XCTAssertEqual(result?.fallbackReasons, ["front_frame_rate_fallback"])
     }
 
-    func testResolutionPriorityReducesBitrateBeforeFormat() {
+    func testCRITFL1005SeriousKeepsResolutionFrameRateAndBitrate() {
         let front = PerStreamEncodingProfile(
             streamID: "front",
             deviceID: "f",
@@ -386,8 +322,39 @@ final class DualCameraEngineTests: XCTestCase {
         XCTAssertTrue(decision.keepsResolutionAndFrameRate)
         XCTAssertEqual(decision.front.width, front.width)
         XCTAssertEqual(decision.front.frameRate, front.frameRate)
-        XCTAssertLessThan(decision.front.targetBitrateMbps, front.targetBitrateMbps)
-        XCTAssertEqual(decision.appliedQuality, .economy)
+        XCTAssertEqual(decision.front.targetBitrateMbps, front.targetBitrateMbps)
+        XCTAssertEqual(decision.back.targetBitrateMbps, back.targetBitrateMbps)
+        XCTAssertEqual(decision.appliedQuality, .high)
+    }
+
+    func testCRITFL1005SelectedQualitySurvivesWarningAndEncoderPressure() {
+        let profile = PerStreamEncodingProfile(
+            streamID: "front", deviceID: "f", formatID: "f4k", width: 3_840,
+            height: 2_160, frameRate: 60, targetBitrateMbps: 80
+        )
+        for thermal in [DualCaptureThermalState.nominal, .fair, .serious] {
+            for performance in VideoPerformancePolicy.allCases {
+                for floor in VideoEncodingQualityFloor.allCases {
+                    let decision = DualVideoQualityPolicy().decide(
+                        policy: performance, requestedFloor: floor,
+                        resource: DualCaptureResourceSnapshot(
+                            thermalState: thermal, lowPowerMode: true,
+                            encoderBackPressure: 0.8, memoryWarning: true,
+                            memoryPressure: .warning),
+                        front: profile, back: profile
+                    )
+                    let expected = performance == .qualityPriority ? VideoEncodingQualityFloor.high : floor
+                    XCTAssertEqual(decision.appliedQuality, expected)
+                    XCTAssertEqual(decision.front.targetBitrateMbps,
+                                   profile.targetBitrateMbps * expected.bitrateMultiplier, accuracy: 0.000001)
+                    XCTAssertEqual(decision.front.width, profile.width)
+                    XCTAssertEqual(decision.front.height, profile.height)
+                    XCTAssertEqual(decision.front.frameRate, profile.frameRate)
+                    XCTAssertEqual(decision.back, decision.front)
+                    XCTAssertFalse(decision.shouldSafelyFinish)
+                }
+            }
+        }
     }
 
     func testCriticalResourceRequestsSafeFinish() {

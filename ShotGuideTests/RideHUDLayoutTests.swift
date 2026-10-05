@@ -1,3 +1,4 @@
+import CameraUI
 import SwiftUI
 import enum CameraCore.RideHUDMapCameraPolicy
 import MapLibre
@@ -7,6 +8,52 @@ import XCTest
 @testable import ShotGuide
 
 final class RideHUDLayoutTests: XCTestCase {
+    @MainActor
+    func testMAPEXP1004LiveViewportResizeUpdatesCoverageWithoutANewFix() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let fix = RideLocationSnapshot(latitude: 37.56648, longitude: 126.97795,
+            speedMetersPerSecond: 0, altitude: 21, horizontalAccuracy: 4, verticalAccuracy: 4,
+            courseDegrees: 90, isFullAccuracy: true, timestamp: Date())
+        let host = UIHostingController(rootView: RacingHUDMapSurface(location: fix, track: [],
+            forceRadar: false, layoutAccessibilityValue: nil))
+        host.view.backgroundColor = .black
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previousKeyWindow?.makeKeyAndVisible() }
+        func findMap(_ view: UIView) -> MLNMapView? {
+            if let map = view as? MLNMapView { return map }
+            return view.subviews.lazy.compactMap { findMap($0) }.first
+        }
+        var firstMap: MLNMapView?
+        var logicalZooms: [Double] = []
+        for size in [CGSize(width: 390, height: 280), CGSize(width: 844, height: 70), CGSize(width: 390, height: 280)] {
+            window.frame = CGRect(origin: .zero, size: size)
+            host.view.frame = window.bounds
+            window.layoutIfNeeded(); host.view.layoutIfNeeded()
+            var currentMap: MLNMapView?
+            for _ in 0..<60 {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                currentMap = findMap(host.view)
+                if let map = currentMap, map.bounds.width > 0, map.style != nil,
+                   abs(map.zoomLevel - RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: 0,
+                       viewportSize: map.bounds.size)) < 0.001 { break }
+            }
+            let map = try XCTUnwrap(currentMap)
+            if let firstMap { XCTAssertTrue(firstMap === map, "Resize must preserve map and loaded tile identity") }
+            else { firstMap = map }
+            XCTAssertEqual(map.bounds.width, size.width, accuracy: 1)
+            XCTAssertEqual(map.zoomLevel, RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: 0,
+                viewportSize: map.bounds.size), accuracy: 0.001)
+            XCTAssertEqual(map.direction, 0, accuracy: 0.001)
+            XCTAssertEqual(map.centerCoordinate.latitude, fix.latitude, accuracy: 0.000001)
+            XCTAssertEqual(map.centerCoordinate.longitude, fix.longitude, accuracy: 0.000001)
+            logicalZooms.append(RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: 0, viewportSize: map.bounds.size))
+        }
+        XCTAssertLessThan(logicalZooms[1], logicalZooms[0] - 1)
+        XCTAssertEqual(logicalZooms[2], logicalZooms[0], accuracy: 0.001)
+    }
     @MainActor
     func testHUDSPD1003LiveMapFollowsPositionAtEverySpeedWithNorthFixed() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
@@ -35,28 +82,27 @@ final class RideHUDLayoutTests: XCTestCase {
         for (index, kmh) in [0.0, 10, 25, 50, 100, 140].enumerated() {
             let fix = location(kmh, index)
             host.rootView = surface(fix)
-            let expectedZoom = RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: fix.speedMetersPerSecond)
             var currentMap: MLNMapView?
             for _ in 0..<60 {
                 try await Task.sleep(nanoseconds: 100_000_000)
                 currentMap = findMap(host.view)
                 if let map = currentMap, map.style != nil,
-                   abs(map.zoomLevel - expectedZoom) < 0.001,
+                   abs(map.zoomLevel - RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: fix.speedMetersPerSecond, viewportSize: map.bounds.size)) < 0.001,
                    abs(map.centerCoordinate.latitude - fix.latitude) < 0.000001,
                    abs(map.centerCoordinate.longitude - fix.longitude) < 0.000001 { break }
             }
             let map = try XCTUnwrap(currentMap)
-            XCTAssertEqual(map.zoomLevel, expectedZoom, accuracy: 0.001)
+            XCTAssertEqual(map.zoomLevel, RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: fix.speedMetersPerSecond, viewportSize: map.bounds.size), accuracy: 0.001)
             XCTAssertEqual(map.direction, 0, accuracy: 0.001, "GPS course must not rotate north")
             XCTAssertEqual(map.centerCoordinate.latitude, fix.latitude, accuracy: 0.000001)
             XCTAssertEqual(map.centerCoordinate.longitude, fix.longitude, accuracy: 0.000001)
-            XCTAssertEqual(map.maximumZoomLevel, 18.6, accuracy: 0.001)
+            XCTAssertEqual(map.maximumZoomLevel, RideHUDMapCameraPolicy.rendererZoomLevel(logicalZoomLevel: 18.6, viewportSize: map.bounds.size), accuracy: 0.001)
             let probe = CLLocationCoordinate2D(latitude: fix.latitude + 0.00002,
                 longitude: fix.longitude + 0.00002)
             let point = map.convert(probe, toPointTo: map)
             let offset = try XCTUnwrap(RideHUDMapCameraPolicy.routeOffset(latitude: probe.latitude,
                 longitude: probe.longitude, centerLatitude: fix.latitude, centerLongitude: fix.longitude,
-                zoomLevel: map.zoomLevel))
+                zoomLevel: RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: fix.speedMetersPerSecond, viewportSize: map.bounds.size), viewportSize: map.bounds.size))
             XCTAssertEqual(point.x - map.bounds.midX, offset.x, accuracy: 0.05)
             XCTAssertEqual(point.y - map.bounds.midY, offset.y, accuracy: 0.05,
                 "Offline radar and vector map must share the actual centered pixel scale")
@@ -77,7 +123,7 @@ final class RideHUDLayoutTests: XCTestCase {
         let finalMap = try XCTUnwrap(findMap(host.view))
         XCTAssertEqual(finalMap.centerCoordinate.latitude, finalFix.latitude, accuracy: 0.000001)
         XCTAssertEqual(finalMap.centerCoordinate.longitude, finalFix.longitude, accuracy: 0.000001)
-        XCTAssertEqual(finalMap.zoomLevel, RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: 45 / 3.6), accuracy: 0.001)
+        XCTAssertEqual(finalMap.zoomLevel, RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: 45 / 3.6, viewportSize: finalMap.bounds.size), accuracy: 0.001)
     }
 
     func testHUDSPD1003LiveUsesRecordedFilteredSpeedWithoutMovingFix() throws {
@@ -137,6 +183,59 @@ final class RideHUDLayoutTests: XCTestCase {
             }
             let attachment = XCTAttachment(image: image)
             attachment.name = "HUDFADE03A-saved-date-\(center)"; attachment.lifetime = .keepAlways; add(attachment)
+        }
+    }
+
+    @MainActor
+    func testHUDTXT1004SavedTextKeepsContrastOnWhiteAtBothEdgesAndRespectsOpacity() throws {
+        let size = CGSize(width: 600, height: 1000)
+        let widgets: [RideHUDWidgetID] = [.date, .altitude, .grade, .acceleration, .distance, .pace]
+        let state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 0, longitude: 0,
+            speedMetersPerSecond: 3, altitudeMeters: 21, horizontalAccuracy: 1, courseDegrees: 0,
+            distanceMeters: 260, gradePercent: -2, elapsedSeconds: 1)
+        for center in [0.25, 0.75] {
+            var snapshot = RideHUDLayoutSnapshot.dashboardDefault
+            for (index, widget) in widgets.enumerated() {
+                snapshot.set(.init(normalizedX: center, normalizedY: 0.15 + Double(index) * 0.12), for: widget)
+            }
+            for opacity in [0.0, 0.45, 1.0] {
+                let layout = RideHUDExportLayout(style: .dashboard, opacity: opacity,
+                    widgets: snapshot.exportLayout(style: .dashboard, opacity: 1).widgets)
+                let format = UIGraphicsImageRendererFormat(); format.scale = 1
+                let image = UIGraphicsImageRenderer(size: size, format: format).image {
+                    UIColor.white.setFill(); $0.fill(CGRect(origin: .zero, size: size))
+                    RideHUDDashboardRenderer.draw(in: $0.cgContext, canvasSize: size, state: state,
+                        measurementSystem: .metric, layout: layout, accelerationG: 0.08)
+                }
+                var rgba = [UInt8](repeating: 0, count: 600 * 1000 * 4)
+                let context = try XCTUnwrap(CGContext(data: &rgba, width: 600, height: 1000,
+                    bitsPerComponent: 8, bytesPerRow: 600 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(try XCTUnwrap(image.cgImage), in: CGRect(origin: .zero, size: size))
+                for widget in widgets {
+                    let frame = RideHUDDashboardLayoutMetrics.frame(for: widget, layout: layout, in: size)
+                    var darkNeutralPixels = 0
+                    for y in max(0, Int(frame.minY))..<min(1000, Int(frame.maxY)) {
+                        for x in max(0, Int(frame.minX))..<min(600, Int(frame.maxX)) {
+                            let offset = (y * 600 + x) * 4
+                            let channels = [rgba[offset], rgba[offset + 1], rgba[offset + 2]]
+                            let darkest = channels.min()!, brightest = channels.max()!
+                            // Exclude the cyan accent; white text alone is invisible on white.
+                            if brightest < 250 && brightest - darkest < 10 { darkNeutralPixels += 1 }
+                        }
+                    }
+                    if opacity == 0 {
+                        XCTAssertEqual(darkNeutralPixels, 0, "Hidden HUD must not leave a shadow")
+                    } else {
+                        XCTAssertGreaterThan(darkNeutralPixels, 20,
+                            "\(widget.rawValue) needs text contrast at x=\(center), opacity=\(opacity)")
+                    }
+                    print("HUDTXT1004 widget=\(widget.rawValue) x=\(center) opacity=\(opacity) contrast_pixels=\(darkNeutralPixels)")
+                }
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "HUDTXT1004-white-\(center)-\(opacity)"
+                attachment.lifetime = .keepAlways; add(attachment)
+            }
         }
     }
 
@@ -346,6 +445,86 @@ final class RideHUDLayoutTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testHUDPOS1004LiveMapReusesViewAndTogglesOnlyNonRoadLayers() async throws {
+        final class Presentation: ObservableObject {
+            @Published var placement = HUDMapFadeLayout.Placement.bottom
+        }
+        struct Surface: View {
+            @ObservedObject var presentation: Presentation
+            let location: RideLocationSnapshot
+            var body: some View {
+                RacingHUDMapSurface(location: location, track: [], forceRadar: false,
+                    layoutAccessibilityValue: nil, placement: presentation.placement)
+            }
+        }
+        let presentation = Presentation()
+        let location = RideLocationSnapshot(latitude: 37.56648, longitude: 126.97795,
+            speedMetersPerSecond: 2.58, altitude: 21, horizontalAccuracy: 4,
+            verticalAccuracy: 4, courseDegrees: 90, isFullAccuracy: true, timestamp: Date())
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previousWindow = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 200)
+        let host = UIHostingController(rootView: Surface(presentation: presentation, location: location))
+        host.view.backgroundColor = .clear
+        window.rootViewController = host; window.makeKeyAndVisible()
+        defer { window.isHidden = true; previousWindow?.makeKeyAndVisible() }
+        func findMap(_ view: UIView) -> MLNMapView? {
+            if let map = view as? MLNMapView { return map }
+            return view.subviews.lazy.compactMap { findMap($0) }.first
+        }
+        var originalMap: MLNMapView?
+        for _ in 0..<60 {
+            if let map = findMap(host.view), map.style != nil { originalMap = map; break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let map = try XCTUnwrap(originalMap)
+        for placement in [HUDMapFadeLayout.Placement.bottom, .floating, .top, .bottom] {
+            presentation.placement = placement
+            try await Task.sleep(nanoseconds: 250_000_000)
+            XCTAssertTrue(findMap(host.view) === map, "Dragging must preserve the MapLibre view and tiles")
+            let style = try XCTUnwrap(map.style)
+            for id in ["background", "water", "landuse", "building", "road-label"] {
+                XCTAssertEqual(try XCTUnwrap(style.layer(withIdentifier: id)).isVisible,
+                               placement.hasBackground, "Layer: " + id)
+            }
+            for id in ["road-casing", "road-glow", "road", "shotguide-route-line"] {
+                XCTAssertTrue(try XCTUnwrap(style.layer(withIdentifier: id)).isVisible, "Road layer: " + id)
+            }
+            XCTAssertEqual(map.direction, 0, accuracy: 0.001)
+            XCTAssertEqual(map.centerCoordinate.latitude, location.latitude, accuracy: 0.001)
+            let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            })
+            attachment.name = "HUDPOS1004-live-" + placement.rawValue
+            attachment.lifetime = .keepAlways; add(attachment)
+        }
+        print("HUDPOS1004 native live: bottom/floating/top/bottom; same MapLibre view; layer visibility and north fixed")
+    }
+
+    func testHUDPOS1004DefaultDockAndExportClassificationPreserveCustomPositions() throws {
+        let defaultLayout = RideHUDLayoutSnapshot.dashboardDefault
+        XCTAssertEqual(defaultLayout.layout(for: .map).normalizedY, 1)
+        for canvas in [CGSize(width: 390, height: 844), CGSize(width: 844, height: 390)] {
+            for scale in [0.55, 1.0, 1.6] {
+                for (y, expected) in [(0.0, HUDMapFadeLayout.Placement.top), (0.45, .floating), (1.0, .bottom)] {
+                    var snapshot = defaultLayout
+                    snapshot.set(.init(normalizedX: 0.5, normalizedY: y, scale: scale), for: .map)
+                    let export = snapshot.exportLayout(style: .dashboard, opacity: 1)
+                    let frame = RideHUDDashboardLayoutMetrics.frame(for: .map, layout: export, in: canvas)
+                    XCTAssertGreaterThanOrEqual(frame.minY, 0)
+                    XCTAssertLessThanOrEqual(frame.maxY, canvas.height)
+                    XCTAssertEqual(RideHUDDashboardLayoutMetrics.mapPlacement(layout: export, in: canvas), expected)
+                    XCTAssertEqual(export.mapPlacement(snapshotSize: frame.size), expected)
+                    let restored = try JSONDecoder().decode(RideHUDLayoutSnapshot.self,
+                        from: JSONEncoder().encode(snapshot))
+                    XCTAssertEqual(restored.layout(for: .map), snapshot.layout(for: .map))
+                }
+            }
+        }
+    }
+
     func testMapAndFontMetricsStayProportionalAcrossCanvasSizes() {
         let small = CGSize(width: 390, height: 844)
         let large = CGSize(width: 1920, height: 1080)
@@ -357,7 +536,9 @@ final class RideHUDLayoutTests: XCTestCase {
 
         let smallValueFont = RideHUDDashboardLayoutMetrics.fontSize(for: .value, in: small)
         let largeValueFont = RideHUDDashboardLayoutMetrics.fontSize(for: .value, in: large)
-        XCTAssertEqual(smallValueFont / small.width, largeValueFont / large.width, accuracy: 0.0001)
+        XCTAssertEqual(smallValueFont / small.width, largeValueFont / (large.height * 540 / 960), accuracy: 0.0001)
+        XCTAssertLessThan(largeValueFont, large.height * 0.083,
+            "Landscape values must fit the widget height instead of growing with width")
 
         let exported = RideHUDLayoutSnapshot.dashboardDefault.exportLayout(style: .dashboard, opacity: 1)
         let smallFrame = RideHUDDashboardLayoutMetrics.frame(for: .map, layout: exported, in: small)
@@ -368,7 +549,8 @@ final class RideHUDLayoutTests: XCTestCase {
         XCTAssertEqual(largeFrame.minX, 0, accuracy: 0.0001)
         XCTAssertEqual(largeFrame.maxX, large.width, accuracy: 0.0001)
         XCTAssertEqual(smallFrame.midX / small.width, largeFrame.midX / large.width, accuracy: 0.0001)
-        XCTAssertEqual(smallFrame.midY / small.height, largeFrame.midY / large.height, accuracy: 0.0001)
+        XCTAssertEqual(RideHUDDashboardLayoutMetrics.mapPlacement(layout: exported, in: small), .bottom)
+        XCTAssertEqual(RideHUDDashboardLayoutMetrics.mapPlacement(layout: exported, in: large), .bottom)
         XCTAssertEqual(smallFrame.width / small.width, largeFrame.width / large.width, accuracy: 0.0001)
         XCTAssertEqual(smallFrame.height / small.height, largeFrame.height / large.height, accuracy: 0.0001)
     }

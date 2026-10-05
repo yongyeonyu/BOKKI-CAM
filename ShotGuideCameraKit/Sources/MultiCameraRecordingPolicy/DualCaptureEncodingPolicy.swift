@@ -110,7 +110,7 @@ public enum DualCaptureBitratePlanner {
         backFrameRate: Double,
         codec: DualCaptureCodecFamily,
         bitrateMultiplier: Double,
-        maximumAggregateBitsPerSecond: Int = maximumAggregateBitsPerSecond
+        maximumAggregateBitsPerSecond: Int? = nil
     ) -> DualCaptureBitratePlan {
         let multiplier = min(max(bitrateMultiplier, 0.35), 1)
         let highFront = requestedBitsPerSecond(
@@ -127,6 +127,14 @@ public enum DualCaptureBitratePlanner {
         )
         let requestedFront = qualityAdjusted(highFront, multiplier: multiplier)
         let requestedBack = qualityAdjusted(highBack, multiplier: multiplier)
+        guard let maximumAggregateBitsPerSecond else {
+            return DualCaptureBitratePlan(
+                requestedFrontBitsPerSecond: requestedFront,
+                requestedBackBitsPerSecond: requestedBack,
+                appliedFrontBitsPerSecond: requestedFront,
+                appliedBackBitsPerSecond: requestedBack
+            )
+        }
         let aggregateLimit = max(
             maximumAggregateBitsPerSecond,
             minimumStreamBitsPerSecond * 2

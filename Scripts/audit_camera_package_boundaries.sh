@@ -225,14 +225,14 @@ check_sources \
   '(captureService|multiCamService|dualAspectLensService|multiPhotoCaptureService)\.(start|reconfigure|reset|stop|preparePreview)[[:space:]]*\(' \
   ShotGuide/CameraCaptureController.swift
 
-for module_name in CameraModesKit MultiCameraModes MultiCameraRuntime DualAspectModeRuntime VideoModes VideoModeRuntime MultiPhotoModeRuntime PanoramaModeKit CameraInteractionKit CameraUI SingleCameraModeRuntime; do
+for module_name in CameraModesKit MultiCameraModes MultiCameraRuntime DualAspectModeRuntime VideoModes VideoModeRuntime MultiPhotoModeRuntime CameraInteractionKit CameraUI SingleCameraModeRuntime; do
   if ! rg -q "^[[:space:]]*import[[:space:]]+${module_name}([[:space:]]|$)" ShotGuide; then
     print -u2 "Boundary violation: production app must import ${module_name}"
     (( failure_count += 1 ))
   fi
 done
 
-for module_name in StillModes MultiCameraModes MultiPhotoModeKit PanoramaModeKit VideoModes; do
+for module_name in StillModes MultiCameraModes MultiPhotoModeKit VideoModes; do
   if ! rg -q "^[[:space:]]*import[[:space:]]+${module_name}([[:space:]]|$)" \
     ShotGuideCameraKit/Sources/CameraModesKit; then
     print -u2 "Boundary violation: CameraModesKit registry must import ${module_name}"

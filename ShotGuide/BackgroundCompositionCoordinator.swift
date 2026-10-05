@@ -18,6 +18,9 @@ enum BackgroundCompositionCoordinator {
     private static var restorationTask: Task<Void, Never>?
 
     static func register() {
+        // REC11T1004: preserve persisted registrations for the next ordinary
+        // launch; the benchmark registers only its newly recorded jobs.
+        guard !CameraPerformanceProbe.isolatesPendingWork else { return }
         // Continued-processing handlers may be registered for their exact IDs
         // when the app launches; persist IDs before submitting requests so a
         // relaunch can restore these registrations before the OS delivers them.

@@ -43,7 +43,10 @@ enum RideHUDDashboardLayoutMetrics {
         case .value: widthFactor = 0.074
         case .unit: widthFactor = 0.028
         }
-        return max(1, canvasSize.width * widthFactor * CGFloat(scale))
+        // GPSHUD1004: typography must fit both axes of portrait/landscape HUD
+        // cards, including the date's two lines and narrow title/unit rows.
+        let referenceWidth = min(canvasSize.width, canvasSize.height * 540 / 960)
+        return max(1, referenceWidth * widthFactor * CGFloat(scale))
     }
 
     static func frame(
@@ -55,19 +58,38 @@ enum RideHUDDashboardLayoutMetrics {
         let baseSize = baseSize(for: widget, in: canvasSize)
         let scale = CGFloat(value?.scale ?? 1)
         let size = CGSize(width: baseSize.width * scale, height: baseSize.height * scale)
-        let center = CGPoint(
-            x: widget == .map
-                ? mapCenterX(normalizedX: value?.normalizedX ?? 0.5,
-                             mapWidth: size.width, canvasWidth: canvasSize.width)
-                : CGFloat(value?.normalizedX ?? 0.5) * canvasSize.width,
-            y: CGFloat(value?.normalizedY ?? 0.5) * canvasSize.height
-        )
+        let center = widget == .map
+            ? CGPoint(x: mapCenterX(normalizedX: value?.normalizedX ?? 0.5,
+                                   mapWidth: size.width, canvasWidth: canvasSize.width),
+                      y: mapCenterY(normalizedY: value?.normalizedY ?? 1,
+                                   mapHeight: size.height, canvasSize: canvasSize, canvas: .media))
+            : HUDWidgetBounds.center(normalizedCenter: CGPoint(x: value?.normalizedX ?? 0.5,
+                                                               y: value?.normalizedY ?? 0.5),
+                                     widgetSize: size, canvasSize: canvasSize, canvas: .media)
         return CGRect(
             x: center.x - size.width / 2,
             y: center.y - size.height / 2,
             width: size.width,
             height: size.height
         )
+    }
+
+    static func mapCenterY(normalizedY: Double, mapHeight: CGFloat, canvasSize: CGSize,
+                          canvas: HUDMapFadeLayout.Canvas = .preview) -> CGFloat {
+        if canvas == .media {
+            return CGFloat(HUDMapFadeLayout.mediaCenterY(normalizedCenterY: normalizedY,
+                cardHeight: mapHeight, canvasSize: canvasSize)) * canvasSize.height
+        }
+        let limits = HUDMapFadeLayout.verticalCenterLimits(cardHeight: mapHeight, canvasSize: canvasSize)
+        let y = normalizedY.isFinite ? normalizedY : 0.5
+        return CGFloat(min(max(y, limits.lowerBound), limits.upperBound)) * canvasSize.height
+    }
+
+    static func mapPlacement(layout: RideHUDExportLayout, in canvasSize: CGSize) -> HUDMapFadeLayout.Placement {
+        let map = layout.widgets.first { $0.id == RideHUDWidgetID.map.rawValue }
+        let height = baseSize(for: .map, in: canvasSize).height * CGFloat(map?.scale ?? 1)
+        return HUDMapFadeLayout.placement(normalizedCenterY: map?.normalizedY ?? 1,
+            verticalLimits: HUDMapFadeLayout.verticalCenterLimits(cardHeight: height, canvasSize: canvasSize))
     }
 
     // MAPHUD1001: no side inset for a full-width map; oversized maps stay centered.
@@ -83,15 +105,17 @@ enum RideHUDDashboardRenderer {
     static func draw(
         in context: CGContext,
         canvasSize: CGSize,
-        state: RideTelemetryState,
+        state: RideTelemetryState?,
         measurementSystem: RideMeasurementSystem,
         layout: RideHUDExportLayout,
         accelerationG: Double? = nil,
-        mapImage: CGImage? = nil
+        mapImage: CGImage? = nil,
+        timestamp: Date? = nil
     ) {
+        guard let timestamp = timestamp ?? state?.timestamp else { return }
         let opacity = layout.opacity
         // MAPHUD1001: match the live HUD's map-behind-metrics ordering.
-        if let mapImage {
+        if state != nil, let mapImage {
             context.saveGState()
             context.setAlpha(CGFloat(opacity))
             // HUDFADE03A: use the same UIKit orientation as the text renderer.
@@ -105,22 +129,23 @@ enum RideHUDDashboardRenderer {
         dateFormatter.dateFormat = "yyyy/MM/dd\nHH:mm:ss"
 
         drawText(
-            dateFormatter.string(from: state.timestamp),
+            dateFormatter.string(from: timestamp),
             in: RideHUDDashboardLayoutMetrics.frame(for: .date, layout: layout, in: canvasSize),
             fontSize: RideHUDDashboardLayoutMetrics.fontSize(
                 for: .date,
                 in: canvasSize,
                 scale: scale(for: .date, layout: layout)
             ),
+            weight: .bold,
             color: UIColor.white.withAlphaComponent(CGFloat(opacity)),
             alignment: HUDMetricAlignment(normalizedCenterX:
                 layout.widgets.first { $0.id == RideHUDWidgetID.date.rawValue }?.normalizedX ?? 0.5) == .leading ? .left : .right,
             context: context
         )
 
-        let altitude = state.altitudeMeters.map(measurementSystem.altitude(fromMeters:))
-        let distance = measurementSystem.distance(fromMeters: state.distanceMeters)
-        let pace = state.speedMetersPerSecond.flatMap(
+        let altitude = state?.altitudeMeters.map(measurementSystem.altitude(fromMeters:))
+        let distance = state.map { measurementSystem.distance(fromMeters: $0.distanceMeters) }
+        let pace = state?.speedMetersPerSecond.flatMap(
             measurementSystem.paceSecondsPerUnit(fromMetersPerSecond:)
         )
         drawMetric(
@@ -135,7 +160,7 @@ enum RideHUDDashboardRenderer {
         )
         drawMetric(
             "Grade",
-            value: state.gradePercent.map { String(format: "%.0f", $0) } ?? "--",
+            value: state?.gradePercent.map { String(format: "%.0f", $0) } ?? "--",
             unit: "%",
             widget: .grade,
             layout: layout,
@@ -155,7 +180,7 @@ enum RideHUDDashboardRenderer {
         )
         drawMetric(
             "Total Distance",
-            value: String(format: "%.2f", distance),
+            value: distance.map { String(format: "%.2f", $0) } ?? "--",
             unit: measurementSystem.distanceUnit,
             widget: .distance,
             layout: layout,
@@ -187,64 +212,98 @@ enum RideHUDDashboardRenderer {
     ) {
         let widgetFrame = RideHUDDashboardLayoutMetrics.frame(for: widget, layout: layout, in: canvasSize)
         let centerX = layout.widgets.first { $0.id == widget.rawValue }?.normalizedX ?? 0.5
-        let alignment: NSTextAlignment = HUDMetricAlignment(normalizedCenterX: centerX) == .leading ? .left : .right
+        let edge = HUDMetricAlignment(normalizedCenterX: centerX)
+        let alignment: NSTextAlignment = edge == .leading ? .left : .right
         let widgetScale = scale(for: widget, layout: layout)
-        let lineWidth = widgetFrame.width * 0.24
-        let lineHeight = widgetFrame.height * 0.03
-        let lineX = alignment == .left ? widgetFrame.minX : widgetFrame.maxX - lineWidth
+        let parts = HUDMetricRowLayout.frames(in: widgetFrame)
+        var accentFrame = parts.accent
+        if edge == .trailing { accentFrame.origin.x = widgetFrame.maxX - accentFrame.width }
         context.setFillColor(UIColor(red: 0.04, green: 0.90, blue: 0.92, alpha: CGFloat(opacity)).cgColor)
-        context.fill(CGRect(x: lineX, y: widgetFrame.minY, width: lineWidth, height: lineHeight))
+        context.fill(accentFrame)
         drawText(
             title,
-            in: CGRect(
-                x: widgetFrame.minX,
-                y: widgetFrame.minY + widgetFrame.height * 0.08,
-                width: widgetFrame.width,
-                height: widgetFrame.height * 0.28
-            ),
-            fontSize: RideHUDDashboardLayoutMetrics.fontSize(
-                for: .title,
-                in: canvasSize,
-                scale: widgetScale
-            ),
+            in: parts.title,
+            fontSize: fittedFontSize(title, in: parts.title,
+                requestedSize: RideHUDDashboardLayoutMetrics.fontSize(for: .title,
+                    in: canvasSize, scale: widgetScale), weight: .medium),
+            weight: .medium,
             color: UIColor.white.withAlphaComponent(CGFloat(0.82 * opacity)),
             alignment: alignment,
             context: context
         )
+        // HUDGAP1004: match the preview's value/unit HStack instead of drawing
+        // the unit beneath the value, where it could meet the next card's accent.
+        let unitText = unit.uppercased()
+        let unitFontSize = fittedFontSize(unitText, in: parts.valueRow,
+            requestedSize: RideHUDDashboardLayoutMetrics.fontSize(for: .unit,
+                in: canvasSize, scale: widgetScale), weight: .bold)
+        let unitFont = UIFont.systemFont(ofSize: unitFontSize, weight: .bold)
+        let unitSize = (unitText as NSString).size(withAttributes: [.font: unitFont])
+        let unitWidth = unitSize.width
+        let gap = max(1, unitFontSize * 0.32)
+        let availableValueFrame = CGRect(origin: parts.valueRow.origin,
+            size: CGSize(width: max(1, parts.valueRow.width - unitWidth - gap), height: parts.valueRow.height))
+        let valueFontSize = fittedFontSize(value, in: availableValueFrame,
+            requestedSize: RideHUDDashboardLayoutMetrics.fontSize(for: .value,
+                in: canvasSize, scale: widgetScale), weight: .bold)
+        let valueFont = UIFont.systemFont(ofSize: valueFontSize, weight: .bold)
+        let valueSize = (value as NSString).size(withAttributes: [.font: valueFont])
+        let textFrames = HUDMetricRowLayout.textFrames(in: parts.valueRow,
+            valueSize: CGSize(width: valueSize.width, height: max(valueSize.height, valueFont.lineHeight)),
+            valueAscender: valueFont.ascender,
+            unitSize: CGSize(width: unitWidth, height: max(unitSize.height, unitFont.lineHeight)),
+            unitAscender: unitFont.ascender,
+            alignment: edge, gap: gap)
         drawText(
             value,
-            in: CGRect(
-                x: widgetFrame.minX,
-                y: widgetFrame.minY + widgetFrame.height * 0.34,
-                width: widgetFrame.width,
-                height: widgetFrame.height * 0.34
-            ),
-            fontSize: RideHUDDashboardLayoutMetrics.fontSize(
-                for: .value,
-                in: canvasSize,
-                scale: widgetScale
-            ),
+            in: textFrames.value,
+            fontSize: valueFontSize,
+            weight: .bold,
             color: UIColor.white.withAlphaComponent(CGFloat(opacity)),
             alignment: alignment,
             context: context
         )
         drawText(
-            unit.uppercased(),
-            in: CGRect(
-                x: widgetFrame.minX,
-                y: widgetFrame.minY + widgetFrame.height * 0.72,
-                width: widgetFrame.width,
-                height: widgetFrame.height * 0.25
-            ),
-            fontSize: RideHUDDashboardLayoutMetrics.fontSize(
-                for: .unit,
-                in: canvasSize,
-                scale: widgetScale
-            ),
+            unitText,
+            in: textFrames.unit,
+            fontSize: unitFontSize,
+            weight: .bold,
             color: UIColor.white.withAlphaComponent(CGFloat(0.9 * opacity)),
             alignment: alignment,
             context: context
         )
+    }
+
+    private static func fittedFontSize(
+        _ value: String,
+        in frame: CGRect,
+        requestedSize: CGFloat,
+        weight: UIFont.Weight
+    ) -> CGFloat {
+        let baseFont = UIFont.systemFont(ofSize: max(1, requestedSize), weight: weight)
+        guard frame.width.isFinite, frame.height.isFinite,
+              frame.width > 0, frame.height > 0,
+              baseFont.lineHeight > 0 else {
+            return baseFont.pointSize
+        }
+
+        let measured = (value as NSString).size(withAttributes: [.font: baseFont])
+        guard measured.width.isFinite, measured.width > 0, measured.height.isFinite else {
+            return baseFont.pointSize
+        }
+        let fitRatio = min(1, min(frame.height / max(baseFont.lineHeight, measured.height), frame.width / measured.width))
+        var fittedFont = UIFont.systemFont(
+            ofSize: max(1, baseFont.pointSize * fitRatio),
+            weight: weight
+        )
+        while fittedFont.pointSize > 1 {
+            let fitted = (value as NSString).size(withAttributes: [.font: fittedFont])
+            if max(fittedFont.lineHeight, fitted.height) <= frame.height, fitted.width <= frame.width {
+                break
+            }
+            fittedFont = UIFont.systemFont(ofSize: max(1, fittedFont.pointSize - 0.25), weight: weight)
+        }
+        return fittedFont.pointSize
     }
 
     private static func scale(
@@ -258,6 +317,7 @@ enum RideHUDDashboardRenderer {
         _ text: String,
         in frame: CGRect,
         fontSize: CGFloat,
+        weight: UIFont.Weight,
         color: UIColor,
         alignment: NSTextAlignment,
         context: CGContext
@@ -265,11 +325,18 @@ enum RideHUDDashboardRenderer {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = alignment
         paragraph.lineBreakMode = .byClipping
+        // HUDTXT1004: match the live HUD's dark shadow over bright camera/PIP frames.
+        let shadow = NSShadow()
+        shadow.shadowOffset = .zero
+        shadow.shadowBlurRadius = max(1, fontSize * 0.18)
+        // The text's glyph alpha already attenuates the shadow.
+        shadow.shadowColor = UIColor.black.withAlphaComponent(0.85)
         (text as NSString).draw(
             in: frame,
             withAttributes: [
-                .font: UIFont.systemFont(ofSize: max(1, fontSize), weight: .regular),
+                .font: UIFont.systemFont(ofSize: max(1, fontSize), weight: weight),
                 .foregroundColor: color,
+                .shadow: shadow,
                 .paragraphStyle: paragraph
             ]
         )

@@ -4,6 +4,7 @@ import CameraMediaProcessing
 import CameraOverlayKit
 import CameraPreviewKit
 import CameraQualityCore
+import CameraUI
 #if canImport(Cinematic)
 import Cinematic
 #endif
@@ -3025,19 +3026,23 @@ struct RideHUDVideoCompositingContext: Sendable {
     }
 
     func overlay(atMediaSeconds mediaSeconds: Double, sourceExtent: CGRect) -> CIImage? {
-        guard let state = timeline.state(
+        guard let timestamp = timeline.presentationTimestamp(
             atMediaSeconds: mediaSeconds,
             commonStartSeconds: commonStartSeconds
         ) else { return nil }
-        let cacheKey = "\(style.rawValue)-\(Int((mediaSeconds * 5).rounded(.down)))" as NSString
+        let state = timeline.state(atMediaSeconds: mediaSeconds, commonStartSeconds: commonStartSeconds)
+        // GPSHUD1004: invalidate immediately at GPS loss/recovery, even inside
+        // the same text-cache bucket; never show a cached map during an outage.
+        let cacheKey = "\(style.rawValue)-\(Int((mediaSeconds * 5).rounded(.down)))-\(state != nil)" as NSString
         return overlayCache.image(for: cacheKey) {
             RideHUDVideoProcessor.makeOverlayFrame(
                 style: style,
                 state: state,
+                timestamp: timestamp,
                 measurementSystem: measurementSystem,
                 sourceExtent: sourceExtent,
                 layout: layout,
-                mapImage: mapSnapshots?.value(
+                mapImage: state == nil ? nil : mapSnapshots?.value(
                     atHostSeconds: commonStartSeconds + mediaSeconds
                 )
             )
@@ -3067,6 +3072,8 @@ actor RideHUDVideoProcessor {
         let naturalSize = try await track.load(.naturalSize)
         let transform = try await track.load(.preferredTransform)
         let bounds = CGRect(origin: .zero, size: naturalSize).applying(transform)
+        // GPSHUD1004: higher text raster density must not enlarge the durable
+        // map PNGs or consume the existing map-cache budget sooner.
         let canvasSize = CGSize(width: 540, height: 540 * abs(bounds.height) / max(abs(bounds.width), 1))
         return RideHUDDashboardLayoutMetrics.frame(for: .map, layout: dashboard, in: canvasSize).size
     }
@@ -3077,15 +3084,18 @@ actor RideHUDVideoProcessor {
 
     nonisolated static func makeOverlayFrame(
         style: RideHUDStyle,
-        state: RideTelemetryState,
+        state: RideTelemetryState?,
+        timestamp: Date? = nil,
         measurementSystem: RideMeasurementSystem,
         sourceExtent: CGRect,
         layout: RideHUDVideoLayout,
         mapImage: CGImage?
     ) -> CIImage {
-        makeOverlay(
+        guard let timestamp = timestamp ?? state?.timestamp else { return .empty() }
+        return makeOverlay(
             style: style,
             state: state,
+            timestamp: timestamp,
             measurementSystem: measurementSystem,
             sourceExtent: sourceExtent,
             layout: layout,
@@ -3103,7 +3113,7 @@ actor RideHUDVideoProcessor {
         mapSnapshots: RideHUDMapSnapshotProvider.Snapshots? = nil,
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> RideHUDVideoResult {
-        guard !timeline.samples.isEmpty else {
+        guard timeline.hasPresentation else {
             throw CaptureError.captureFailed("HUD 텔레메트리 샘플이 없습니다.")
         }
         let asset = AVURLAsset(url: sourceURL)
@@ -3114,35 +3124,22 @@ actor RideHUDVideoProcessor {
         guard duration.isNumeric, duration.seconds > 0 else {
             throw CaptureError.captureFailed("HUD 합성용 영상 길이가 유효하지 않습니다.")
         }
-        if style == .dashboard, layout.dashboardLayout != nil, mapSnapshots == nil {
+        if style == .dashboard, layout.dashboardLayout != nil,
+           !timeline.samples.isEmpty, mapSnapshots == nil {
             throw CaptureError.captureFailed("HUD 지도 준비가 필요합니다. 앱을 열어 처리를 재개해 주세요.")
         }
         let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
         let renderContext = context
-        let cache = RideHUDOverlayCache(countLimit: 24)
+        let hudContext = RideHUDVideoCompositingContext(style: style, measurementSystem: measurementSystem,
+            timeline: timeline, commonStartSeconds: commonStartSeconds, layout: layout, mapSnapshots: mapSnapshots)
         let videoComposition = try await AVMutableVideoComposition(applyingFiltersTo: asset) { request in
             let source = request.sourceImage.clampedToExtent()
             let mediaSeconds = max(0, request.compositionTime.seconds)
-            guard let state = timeline.state(
-                atMediaSeconds: mediaSeconds,
-                commonStartSeconds: commonStartSeconds
-            ) else {
+            guard let overlay = hudContext.overlay(atMediaSeconds: mediaSeconds,
+                                                   sourceExtent: request.sourceImage.extent) else {
                 return AVCIImageFilteringResult(
                     resultImage: source.cropped(to: request.sourceImage.extent),
                     ciContext: renderContext
-                )
-            }
-            let cacheKey = "\(style.rawValue)-\(Int((mediaSeconds * 5).rounded(.down)))" as NSString
-            let overlay = cache.image(for: cacheKey) {
-                Self.makeOverlay(
-                    style: style,
-                    state: state,
-                    measurementSystem: measurementSystem,
-                    sourceExtent: request.sourceImage.extent,
-                    layout: layout,
-                    mapImage: mapSnapshots?.value(
-                        atHostSeconds: commonStartSeconds + mediaSeconds
-                    )
                 )
             }
             let result = overlay.composited(over: source).cropped(to: request.sourceImage.extent)
@@ -3207,7 +3204,8 @@ actor RideHUDVideoProcessor {
 
     private static func makeOverlay(
         style: RideHUDStyle,
-        state: RideTelemetryState,
+        state: RideTelemetryState?,
+        timestamp: Date,
         measurementSystem: RideMeasurementSystem,
         sourceExtent: CGRect,
         layout: RideHUDVideoLayout,
@@ -3217,7 +3215,7 @@ actor RideHUDVideoProcessor {
             ? CGSize(width: 320, height: 240)
             : CGSize(width: 540, height: 960)
         if style == .dashboard, layout.dashboardLayout != nil {
-            baseSize.height = baseSize.width * sourceExtent.height / max(sourceExtent.width, 1)
+            baseSize = HUDRasterSize.dashboard(for: sourceExtent.size)
         }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -3237,13 +3235,13 @@ actor RideHUDVideoProcessor {
                     RideHUDDashboardRenderer.draw(
                         in: renderer.cgContext, canvasSize: baseSize,
                         state: state, measurementSystem: measurementSystem,
-                        layout: dashboard, accelerationG: state.accelerationG,
-                        mapImage: mapImage
+                        layout: dashboard, accelerationG: state?.accelerationG,
+                        mapImage: state == nil ? nil : mapImage, timestamp: timestamp
                     )
                 } else {
                     drawDashboard(
                         in: renderer.cgContext, size: baseSize,
-                        state: state, measurementSystem: measurementSystem,
+                        state: state, timestamp: timestamp, measurementSystem: measurementSystem,
                         opacity: layout.opacity
                     )
                 }
@@ -3280,7 +3278,7 @@ actor RideHUDVideoProcessor {
     private static func drawSpeedometer(
         in context: CGContext,
         size: CGSize,
-        state: RideTelemetryState,
+        state: RideTelemetryState?,
         measurementSystem: RideMeasurementSystem,
         opacity: Double
     ) {
@@ -3319,7 +3317,7 @@ actor RideHUDVideoProcessor {
         context.setLineWidth(3)
         context.strokePath()
 
-        let speed = state.speedMetersPerSecond.map(measurementSystem.speed(fromMetersPerSecond:))
+        let speed = state?.speedMetersPerSecond.map(measurementSystem.speed(fromMetersPerSecond:))
         let value = speed.map { String(format: $0 >= 100 ? "%.0f" : "%.1f", $0) } ?? "--"
         drawText(
             value,
@@ -3340,29 +3338,30 @@ actor RideHUDVideoProcessor {
     private static func drawDashboard(
         in context: CGContext,
         size: CGSize,
-        state: RideTelemetryState,
+        state: RideTelemetryState?,
+        timestamp: Date,
         measurementSystem: RideMeasurementSystem,
         opacity: Double
     ) {
-        let speed = state.speedMetersPerSecond.map(measurementSystem.speed(fromMetersPerSecond:))
-        let altitude = state.altitudeMeters.map(measurementSystem.altitude(fromMeters:))
-        let distance = measurementSystem.distance(fromMeters: state.distanceMeters)
-        let pace = state.speedMetersPerSecond.flatMap(
+        let speed = state?.speedMetersPerSecond.map(measurementSystem.speed(fromMetersPerSecond:))
+        let altitude = state?.altitudeMeters.map(measurementSystem.altitude(fromMeters:))
+        let distance = state.map { measurementSystem.distance(fromMeters: $0.distanceMeters) }
+        let pace = state?.speedMetersPerSecond.flatMap(
             measurementSystem.paceSecondsPerUnit(fromMetersPerSecond:)
         )
         let dateFormatter = DateFormatter()
         dateFormatter.locale = Locale(identifier: "en_US_POSIX")
         dateFormatter.dateFormat = "yyyy/MM/dd\nHH:mm:ss"
         drawText(
-            dateFormatter.string(from: state.timestamp),
+            dateFormatter.string(from: timestamp),
             in: CGRect(x: 24, y: 70, width: 210, height: 74),
             font: .italicSystemFont(ofSize: 24),
             color: UIColor.white.withAlphaComponent(opacity),
             alignment: .left
         )
         drawMetric("고도", value: altitude.map { String(format: "%.0f", $0) } ?? "--", unit: measurementSystem.altitudeUnit, frame: CGRect(x: 24, y: 195, width: 190, height: 100), opacity: opacity)
-        drawMetric("경사도", value: state.gradePercent.map { String(format: "%.0f", $0) } ?? "--", unit: "%", frame: CGRect(x: 24, y: 330, width: 190, height: 100), opacity: opacity)
-        drawMetric("총 거리", value: String(format: "%.2f", distance), unit: measurementSystem.distanceUnit, frame: CGRect(x: 24, y: 465, width: 220, height: 100), opacity: opacity)
+        drawMetric("경사도", value: state?.gradePercent.map { String(format: "%.0f", $0) } ?? "--", unit: "%", frame: CGRect(x: 24, y: 330, width: 190, height: 100), opacity: opacity)
+        drawMetric("총 거리", value: distance.map { String(format: "%.2f", $0) } ?? "--", unit: measurementSystem.distanceUnit, frame: CGRect(x: 24, y: 465, width: 220, height: 100), opacity: opacity)
         drawMetric("속도", value: speed.map { String(format: "%.1f", $0) } ?? "--", unit: measurementSystem.speedUnit, frame: CGRect(x: 320, y: 160, width: 196, height: 100), opacity: opacity, alignment: .right)
         drawMetric("페이스", value: pace.map(formatPace) ?? "--", unit: "/\(measurementSystem.distanceUnit)", frame: CGRect(x: 310, y: 305, width: 206, height: 100), opacity: opacity, alignment: .right)
     }
@@ -4499,8 +4498,8 @@ struct CameraQualityDecision: Codable {
     }
 }
 
-/// Reads system thermal state only to reduce local processing cost. It never
-/// changes capture authorization and never accesses private sensor APIs.
+/// CRITFL1005: preserves requested quality until critical thermal or memory
+/// state. It never changes capture authorization or uses private sensor APIs.
 enum CameraQualityPolicy {
     static func decision(
         requested: CameraProcessingQuality,
@@ -4510,7 +4509,7 @@ enum CameraQualityPolicy {
             requested: requested,
             thermalState: processInfo.thermalState,
             lowPowerMode: processInfo.isLowPowerModeEnabled,
-            memoryPressure: false
+            memoryPressure: CameraDiagnostics.currentMemoryPressure == .critical
         )
     }
 
@@ -5181,7 +5180,11 @@ final class CameraFrameProcessor: FrameProcessor {
         guard !input.extent.isEmpty else { throw FrameProcessingError.unableToCreateImage }
 
         let decision = CameraQualityPolicy.decision(requested: options.quality)
-        if options.pipeline == .nativeFallback {
+        if options.pipeline == .nativeFallback || decision.requiresNativeFallback {
+            let fallbackReason: CameraProcessingFallbackReason = options.fallbackReason != .none
+                ? options.fallbackReason
+                : (decision.memoryPressure ? .memoryPressure
+                    : (decision.thermalState == "critical" ? .thermalPressure : .processingFailure))
             let metadata = FrameProcessingMetadata(
                 inputWidth: width,
                 inputHeight: height,
@@ -5189,7 +5192,7 @@ final class CameraFrameProcessor: FrameProcessor {
                 appliedFeatures: [],
                 portraitDepthApplied: false,
                 pipeline: .nativeFallback,
-                fallbackReason: options.fallbackReason == .none ? .processingFailure : options.fallbackReason,
+                fallbackReason: fallbackReason,
                 qualityDecision: .native(outputColor: .displayP3SDR8Full)
             )
             return FrameProcessingResult(image: input, metadata: metadata)

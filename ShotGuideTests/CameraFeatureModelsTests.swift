@@ -1,5 +1,7 @@
+import DeviceHealthKit
 import enum CameraCore.RecordingPhotoLibraryPolicy
 import CameraModesKit
+import CameraHardwareKit
 import AVFoundation
 import struct CameraContracts.MultiPhotoDimensions
 import AudioToolbox
@@ -7,6 +9,7 @@ import CoreGraphics
 import CoreImage
 import CoreLocation
 import ImageIO
+import UniformTypeIdentifiers
 import MetalKit
 import LUTKit
 import MultiCameraModeRuntime
@@ -41,13 +44,223 @@ import enum ImagePipeline.MultiPhotoOutputFormat
 import UniformTypeIdentifiers
 import VideoModes
 import XCTest
+import SwiftUI
 @testable import DualCameraEngine
 @testable import MultiCameraModes
+import MultiPhotoModeKit
 @testable import MultiPhotoModeRuntime
 @testable import ShotGuide
 @testable import SingleCameraModeRuntime
 
 final class CameraFeatureModelsTests: XCTestCase {
+    func testSHMUTE1005MuteRespectsOutputSupportAndPreservesPhotoSettings() throws {
+        let output = AVCapturePhotoOutput()
+        var rows: [[String: String]] = []
+        for codec in [AVVideoCodecType.hevc, .jpeg] {
+            let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: codec])
+            settings.maxPhotoDimensions = CMVideoDimensions(width: 4032, height: 3024)
+            settings.photoQualityPrioritization = .quality
+            settings.flashMode = .off
+            let uniqueID = settings.uniqueID
+            let format = settings.format as NSDictionary?
+
+            let readback = PhotoShutterSoundConfiguration.apply(to: settings, output: output)
+
+            XCTAssertEqual(readback.isSupported, output.isShutterSoundSuppressionSupported)
+            XCTAssertEqual(settings.isShutterSoundSuppressionEnabled, readback.isSupported)
+            XCTAssertEqual(readback.isEnabled, settings.isShutterSoundSuppressionEnabled)
+            XCTAssertEqual(settings.uniqueID, uniqueID)
+            XCTAssertEqual(settings.format as NSDictionary?, format)
+            XCTAssertEqual(settings.maxPhotoDimensions.width, 4032)
+            XCTAssertEqual(settings.maxPhotoDimensions.height, 3024)
+            XCTAssertEqual(settings.photoQualityPrioritization, .quality)
+            XCTAssertEqual(settings.flashMode, .off)
+            rows.append(readback.diagnosticFields.merging([
+                "codec": codec.rawValue,
+                "width": String(settings.maxPhotoDimensions.width),
+                "height": String(settings.maxPhotoDimensions.height),
+                "quality": String(settings.photoQualityPrioritization.rawValue),
+                "os": ProcessInfo.processInfo.operatingSystemVersionString,
+                "configured_capture_session": "false"
+            ]) { _, value in value })
+        }
+        let directory = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true).appendingPathComponent("SHMUTE1005", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
+            .write(to: directory.appendingPathComponent("settings-readback.json"), options: .atomic)
+    }
+
+    func testSHMUTE1005ReusedSettingsClearUnsafeMuteWhenOutputDoesNotSupportIt() throws {
+        let output = AVCapturePhotoOutput()
+        try XCTSkipIf(output.isShutterSoundSuppressionSupported,
+                      "Requires a system output that does not support shutter suppression")
+        let settings = AVCapturePhotoSettings()
+        settings.isShutterSoundSuppressionEnabled = true
+
+        let readback = PhotoShutterSoundConfiguration.apply(to: settings, output: output)
+
+        XCTAssertFalse(settings.isShutterSoundSuppressionEnabled,
+                       "An unsupported YES capture request would abort in AVFoundation")
+        XCTAssertEqual(readback.diagnosticFields["shutter_sound_suppression_reason"],
+                       "system_not_supported")
+    }
+
+    @MainActor
+    func testPORGRD1005SilhouetteRemainsUprightInViewerSpaceAcrossInterfaceRotations() throws {
+        let physical: [CameraPhysicalOrientation] = [.portrait, .landscapeLeft, .landscapeRight, .portraitUpsideDown]
+        let interfaces: [CameraInterfaceOrientation] = [.portrait, .landscapeLeft, .landscapeRight, .portraitUpsideDown]
+        let output = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true).appendingPathComponent("PORGRD1005", isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+
+        for interface in interfaces {
+            for pose in physical {
+                let canvas = interface.isLandscape ? CGSize(width: 500, height: 375) : CGSize(width: 375, height: 500)
+                let viewer = pose == .landscapeLeft || pose == .landscapeRight
+                    ? CGSize(width: 500, height: 375) : CGSize(width: 375, height: 500)
+                let angle = interface.contentRotationDegrees(for: pose)
+                // Undo only the screen's physical turn. Inspect the production
+                // pixels, not a copy of the guide's path or layout calculation.
+                let renderer = ImageRenderer(content: PortraitCompositionGuide(contentRotationDegrees: angle)
+                    .frame(width: canvas.width, height: canvas.height)
+                    .rotationEffect(.degrees(-angle))
+                    .frame(width: viewer.width, height: viewer.height)
+                    .background(.black))
+                renderer.scale = 1
+                let image = try XCTUnwrap(renderer.uiImage)
+                let cgImage = try XCTUnwrap(image.cgImage)
+                let width = cgImage.width, height = cgImage.height
+                XCTAssertEqual(width, Int(viewer.width))
+                XCTAssertEqual(height, Int(viewer.height))
+                var pixels = [UInt8](repeating: 0, count: width * height * 4)
+                try pixels.withUnsafeMutableBytes { buffer in
+                    let context = try XCTUnwrap(CGContext(data: buffer.baseAddress,
+                        width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                        space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                    context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+                }
+                func visiblePixels(x: ClosedRange<Double>, y: Double, tolerance: Int) -> Int {
+                    let middle = Int(Double(height) * y)
+                    var count = 0
+                    for row in max(0, middle - tolerance)...min(height - 1, middle + tolerance) {
+                        for column in Int(Double(width) * x.lowerBound)...min(width - 1, Int(Double(width) * x.upperBound)) {
+                            if pixels[(row * width + column) * 4] > 25 { count += 1 }
+                        }
+                    }
+                    return count
+                }
+                let name = "\(interface.rawValue)-\(pose.rawValue)"
+                XCTAssertGreaterThan(visiblePixels(x: 0.39...0.61, y: 0.29, tolerance: 2), 20,
+                    "Eye line must stay horizontal and above the shoulders: \(name)")
+                XCTAssertGreaterThan(visiblePixels(x: 0.47...0.53, y: 0.16, tolerance: 3), 3,
+                    "Head must be at the top of the viewer's frame: \(name)")
+                let landscapeViewer = viewer.width > viewer.height
+                XCTAssertGreaterThan(visiblePixels(x: landscapeViewer ? 0.29...0.32 : 0.14...0.17,
+                    y: 0.73, tolerance: 8), 3,
+                    "Left shoulder must remain inside the preview: \(name)")
+                XCTAssertGreaterThan(visiblePixels(x: landscapeViewer ? 0.68...0.71 : 0.83...0.86,
+                    y: 0.73, tolerance: 8), 3,
+                    "Right shoulder must remain inside the preview: \(name)")
+                try XCTUnwrap(image.pngData()).write(to: output.appendingPathComponent(name + ".png"))
+            }
+        }
+    }
+
+    // CRITFL1005: exercise the production governor and configuration transform on device.
+    func testCRITFL1005NoncriticalResourcesKeepAllRequestedMediaFields() {
+        let requested = MultiCameraCaptureConfiguration(resolution: .uhd4K, frameRate: 60,
+            codec: .hevc, hdrEnabled: true, performancePolicy: .automatic,
+            encodingQuality: .high, encoderTopology: .automatic, processingMode: .hardwareOnly)
+        for thermal in [DeviceThermalState.nominal, .fair, .serious] {
+            for power in [false, true] {
+                let decision = DeviceHealthPolicy().decide(snapshot: ResourceSnapshot(
+                    activeProcessorCount: 8, thermalState: thermal, lowPowerMode: power,
+                    hardwareCost: 0.95, systemPressureCost: 0.95,
+                    droppedFrameRate: 0.20, encoderBackPressure: 0.20,
+                    memoryWarning: true, memoryPressure: .warning))
+                XCTAssertEqual(decision.allowedFeatures, Set(DeviceResourceFeature.allCases))
+                XCTAssertFalse(decision.shouldSafelyFinishRecording)
+                let applied = MultiCameraResourceTierPolicy.constrainedConfiguration(requested, decision: decision)
+                XCTAssertEqual(applied, requested)
+            }
+        }
+    }
+
+    func testCRITFL1005CriticalProtectsRecordingAndRejectsExpensiveFeatures() {
+        for snapshot in [ResourceSnapshot(thermalState: .critical), ResourceSnapshot(memoryPressure: .critical)] {
+            let decision = DeviceHealthPolicy().decide(snapshot: snapshot)
+            XCTAssertTrue(decision.shouldSafelyFinishRecording)
+            XCTAssertFalse(decision.allows(.multiCameraCapture))
+            XCTAssertFalse(decision.allows(.multiPhotoCapture))
+            XCTAssertEqual(decision.tier, .survival)
+        }
+        for thermal in [ProcessInfo.ThermalState.nominal, .fair, .serious] {
+            XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: true, thermalState: thermal).frameCount, 3)
+        }
+        XCTAssertTrue(AdaptiveFocusStackPlanner.plan(nearSubject: true, thermalState: .critical).usesNativeSingleFrame)
+    }
+
+    func testGPSHUD1004NoFixJournalKeepsCapturedClockWithoutInventingGPS() throws {
+        let capturedAt = Date(timeIntervalSince1970: 1_800_000_000.375)
+        var timeline = RideTelemetryTimeline()
+        XCTAssertFalse(timeline.hasPresentation)
+        XCTAssertNil(timeline.presentationTimestamp(atMediaSeconds: 1, commonStartSeconds: 100))
+        timeline.beginPresentation(atHostSeconds: 100, timestamp: capturedAt)
+        timeline.markLocationUnavailable(atHostSeconds: 100)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        var restored = try decoder.decode(RideTelemetryTimeline.self, from: encoder.encode(timeline))
+        XCTAssertTrue(restored.hasPresentation)
+        XCTAssertTrue(restored.samples.isEmpty)
+        XCTAssertNil(restored.state(atMediaSeconds: 0.875, commonStartSeconds: 100))
+        XCTAssertEqual(try XCTUnwrap(restored.presentationTimestamp(atMediaSeconds: 0.875,
+            commonStartSeconds: 100)).timeIntervalSince(capturedAt), 0.875, accuracy: 0.000001)
+        let fix = RideTelemetryState(timestamp: capturedAt.addingTimeInterval(2), latitude: 37.5,
+            longitude: 127, speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4,
+            courseDegrees: 90, distanceMeters: 10, gradePercent: 0, elapsedSeconds: 2)
+        restored.append(.init(hostTimeSeconds: 102, state: fix))
+        XCTAssertNil(restored.state(atMediaSeconds: 1.99, commonStartSeconds: 100))
+        XCTAssertEqual(restored.state(atMediaSeconds: 2, commonStartSeconds: 100), fix)
+        restored.markLocationUnavailable(atHostSeconds: 103)
+        XCTAssertNil(restored.state(atMediaSeconds: 3.5, commonStartSeconds: 100))
+        XCTAssertEqual(try XCTUnwrap(restored.presentationTimestamp(atMediaSeconds: 3.5,
+            commonStartSeconds: 100)).timeIntervalSince(capturedAt), 3.5, accuracy: 0.000001)
+    }
+
+    func testGPSHUD1004RealtimeNoFixAllowsHUDAndClearsMapsButValidFixRequiresMap() throws {
+        let configuration = MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: .back,
+            pipRect: .init(x: 0.05, y: 0.05, width: 0.3, height: 0.3), pipMask: .circle)
+        let state = RealtimeMultiCameraPiPState(configuration: configuration, hudStyle: .dashboard,
+            measurementSystem: .metric, hudLayout: .init(normalizedX: 0.5, normalizedY: 0.7, scale: 1, opacity: 1))
+        let initial = try XCTUnwrap(state.snapshot(atHostTimeSeconds: .greatestFiniteMagnitude))
+        XCTAssertNil(initial.hudState)
+        XCTAssertFalse(initial.hasMissingRequiredDashboardMap)
+        let date = try XCTUnwrap(initial.presentationTimestamp(atHostSeconds: initial.hostTimeSeconds))
+        XCTAssertEqual(try XCTUnwrap(initial.presentationTimestamp(atHostSeconds: initial.hostTimeSeconds + 1))
+            .timeIntervalSince(date), 1, accuracy: 0.000001)
+        let telemetry = RideTelemetryState(timestamp: date, latitude: 37.5, longitude: 127,
+            speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: 90,
+            distanceMeters: 20, gradePercent: 0, elapsedSeconds: 1)
+        state.update(hudState: telemetry)
+        XCTAssertTrue(try XCTUnwrap(state.snapshot(atHostTimeSeconds: .greatestFiniteMagnitude))
+            .hasMissingRequiredDashboardMap)
+        let map = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        state.update(hudState: telemetry, mapImage: map)
+        XCTAssertNotNil(state.snapshot(atHostTimeSeconds: .greatestFiniteMagnitude)?.mapImage)
+        XCTAssertFalse(try XCTUnwrap(state.snapshot(atHostTimeSeconds: .greatestFiniteMagnitude))
+            .hasMissingRequiredDashboardMap)
+        state.update(hudState: nil, mapImage: map)
+        let lost = try XCTUnwrap(state.snapshot(atHostTimeSeconds: .greatestFiniteMagnitude))
+        XCTAssertNil(lost.hudState)
+        XCTAssertNil(lost.mapImage, "A stale map supplied during GPS loss must never survive")
+        XCTAssertFalse(lost.hasMissingRequiredDashboardMap)
+        XCTAssertEqual(lost.presentationClock, initial.presentationClock)
+    }
+
     func testHUDSPD1003RealtimeHUDClearsLostLocationAndResumesOnNewFix() throws {
         let configuration = MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: .back,
             pipRect: .init(x: 0.05, y: 0.05, width: 0.3, height: 0.3), pipMask: .circle)
@@ -95,6 +308,14 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     func testHUDSPD1003ExistingTimelineWithoutGPSAvailabilityStillDecodes() throws {
+        // GPSHUD1004: literal journal from before wall-clock/availability fields.
+        let legacy = Data(#"{"samples":[{"hostTimeSeconds":100,"state":{"timestamp":0,"latitude":37.5,"longitude":127,"speedMetersPerSecond":5,"altitudeMeters":21,"horizontalAccuracy":4,"courseDegrees":90,"distanceMeters":20,"gradePercent":0,"elapsedSeconds":1}}]}"#.utf8)
+        let legacyTimeline = try JSONDecoder().decode(RideTelemetryTimeline.self, from: legacy)
+        XCTAssertNil(legacyTimeline.presentationClock)
+        XCTAssertTrue(legacyTimeline.hasPresentation)
+        XCTAssertEqual(legacyTimeline.state(atMediaSeconds: 1, commonStartSeconds: 100)?.latitude, 37.5)
+        XCTAssertEqual(legacyTimeline.presentationTimestamp(atMediaSeconds: 1, commonStartSeconds: 100),
+                       Date(timeIntervalSinceReferenceDate: 1))
         let state = RideTelemetryState(timestamp: Date(), latitude: 37.5, longitude: 127,
             speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: 90,
             distanceMeters: 20, gradePercent: 0, elapsedSeconds: 1)
@@ -298,6 +519,46 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(loaded.multiCamProcessingMode, .hardwareOnly)
         XCTAssertNil(loaded.multiCamProcessingModeBeforeHorizon)
     }
+    func testCAPSUP1004SingleReadbackPreservesSupportedCoordinatedModes() {
+        var previous = CaptureCapability(hasFrontCamera: true, hasBackCamera: true)
+        previous.supportsDualCapture = true
+        previous.supportsCreator = true
+        previous.supportsMultiPhoto = true
+        previous.activeVideoDeviceID = "previous-input"
+        previous.activeVideoFrameRate = 60
+        var refreshed = CaptureCapability(hasFrontCamera: true, hasBackCamera: true)
+        refreshed.supportsCinematic = true
+        refreshed.activeVideoDeviceID = "cinematic-input"
+        refreshed.activeVideoResolution = .uhd4K
+        refreshed.activeVideoFrameRate = 30
+        refreshed.cinematicStatus.appliedAperture = 5.6
+        let merged = refreshed.preservingCoordinatedModeSupport(from: previous)
+        XCTAssertTrue(merged.availableModes.contains(.dualCapture))
+        XCTAssertTrue(merged.availableModes.contains(.multiPhoto))
+        XCTAssertTrue(merged.availableModes.contains(.creator))
+        XCTAssertTrue(merged.availableModes.contains(.cinematic))
+        XCTAssertEqual(merged.activeVideoDeviceID, "cinematic-input")
+        XCTAssertEqual(merged.activeVideoResolution, .uhd4K)
+        XCTAssertEqual(merged.activeVideoFrameRate, 30)
+        XCTAssertEqual(merged.cinematicStatus.appliedAperture, 5.6)
+    }
+
+    func testCAPSUP1004SingleReadbackDoesNotInventUnsupportedCoordinatedModes() {
+        let previous = CaptureCapability(hasBackCamera: true)
+        var refreshed = previous
+        refreshed.supportsDualCapture = true
+        refreshed.supportsCreator = true
+        refreshed.supportsMultiPhoto = true
+        refreshed.activeVideoDeviceID = "new-input"
+        let merged = refreshed.preservingCoordinatedModeSupport(from: previous)
+        XCTAssertFalse(merged.availableModes.contains(.dualCapture))
+        XCTAssertFalse(merged.availableModes.contains(.multiPhoto))
+        XCTAssertFalse(merged.availableModes.contains(.creator))
+        XCTAssertTrue(merged.availableModes.contains(.video))
+        XCTAssertTrue(merged.availableModes.contains(.photo))
+        XCTAssertEqual(merged.activeVideoDeviceID, "new-input")
+    }
+
     @MainActor
     func testALLTMP0002MicrophoneConflictPreservesRequestedFormatUntilDecision() {
         let format = CameraFormat(id: "wide-video", deviceID: "wide", position: .back,
@@ -5605,6 +5866,28 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
     }
 }
 
+private final class LOG11O1005CaptureEventLog: @unchecked Sendable {
+    struct Event {
+        let name: String
+        let fields: [String: String]
+    }
+
+    private let lock = NSLock()
+    private var events: [Event] = []
+
+    func append(name: String, fields: [String: String]) {
+        lock.lock()
+        events.append(Event(name: name, fields: fields))
+        lock.unlock()
+    }
+
+    func snapshot() -> [Event] {
+        lock.lock()
+        defer { lock.unlock() }
+        return events
+    }
+}
+
 extension CameraFeatureModelsTests {
     func testCNHZN27001CinematicUsesProcessedFramesOnlyWhenRequired() {
         for mode in [CameraMode.video, .cinematic] {
@@ -5625,6 +5908,376 @@ extension CameraFeatureModelsTests {
         ordinary.horizonLockMode = .off
         XCTAssertTrue(CameraCaptureService.requiresStoppedHorizonTransition(previous: resolved, next: ordinary))
         XCTAssertFalse(CameraCaptureService.requiresStoppedHorizonTransition(previous: nil, next: ordinary))
+    }
+}
+
+extension CameraFeatureModelsTests {
+    func testLOG11O1005HardwareBudgetCacheBoundsLongSessionsAndReusesKnownKey() {
+        func key(_ index: Int) -> MultiPhotoHardwareBudgetKey {
+            MultiPhotoHardwareBudgetKey(
+                roles: [.backWide, .backTelephoto],
+                deviceIDs: ["wide-camera", "tele-camera"],
+                requestedPhotoDimensions: .init(width: 4032, height: 3024),
+                maximumPhotoPixelCount: 12_192_768 + index,
+                roleConfigurations: []
+            )
+        }
+        var cache = MultiPhotoHardwareBudgetRejectionCache()
+        for index in 0..<20 {
+            cache.remember(key(index), cost: 2)
+            XCTAssertLessThanOrEqual(cache.count, 16)
+        }
+        XCTAssertEqual(cache.count, 16)
+        XCTAssertNil(cache[key(0)], "The oldest rejected configuration may be tried again after eviction")
+        XCTAssertEqual(cache[key(4)], 2)
+        XCTAssertEqual(cache[key(19)], 2)
+        cache.remember(key(19), cost: 2.1)
+        XCTAssertEqual(cache.count, 16, "Repeating an exact key must not evict another configuration")
+        XCTAssertEqual(cache[key(4)], 2)
+        XCTAssertEqual(cache[key(19)], 2.1)
+    }
+
+    func testLOG11O1005NativeRearThreeCaptureCacheReadback() async throws {
+        let roles: [MultiCameraRole] = [.backUltraWide, .backWide, .backTelephoto]
+        let dimensions = MultiPhotoDimensions(width: 4032, height: 3024)
+        let maximumPixelCount = 12_192_768
+        let eventLog = LOG11O1005CaptureEventLog()
+        let service = MultiPhotoCaptureService(maxInMemoryBytes: 128 * 1024 * 1024)
+        defer { service.clearHandlers() }
+        service.eventHandler = { name, fields in eventLog.append(name: name, fields: fields) }
+
+        var runs: [[String: Any]] = []
+        let directory = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true).appendingPathComponent("LOG11O1005", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let readbackURL = directory.appendingPathComponent("multiphoto-native-readback.json")
+
+        func writeReadback(status: String, reason: String? = nil, initialPlan: MultiPhotoCapturePlan? = nil) throws -> Data {
+            var payload: [String: Any] = [
+                "request_id": "LOG11O1005",
+                "status": status,
+                "requested_roles": roles.map(\.rawValue),
+                "requested_photo_dimensions": ["width": dimensions.width, "height": dimensions.height],
+                "maximum_photo_pixel_count": maximumPixelCount,
+                "storage": "memory_only_no_photos_write",
+                "error_count": runs.filter { $0["status"] as? String == "error" }.count,
+                "runs": runs,
+                "events": eventLog.snapshot().map { ["name": $0.name, "fields": $0.fields] },
+                "runtime_error_event_count": eventLog.snapshot().filter { $0.name == "capture_session_runtime_error" }.count
+            ]
+            if let reason { payload["reason"] = reason }
+            if let initialPlan {
+                payload["initial_plan"] = [
+                    "kind": initialPlan.kind.rawValue,
+                    "strategy": initialPlan.strategy?.rawValue ?? "none",
+                    "is_exact_simultaneous": initialPlan.isExactSimultaneous,
+                    "reason": initialPlan.reason ?? "none",
+                    "phases": initialPlan.phases.map { phase in
+                        zip(phase.roles, phase.deviceIDs).map { "\($0.rawValue)=\($1)" }
+                    }
+                ]
+            }
+            let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: readbackURL, options: .atomic)
+            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: UTType.json.identifier)
+            attachment.name = "LOG11O1005-multiphoto-native-readback"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            print("LOG11O1005 native readback: \(readbackURL.path)")
+            return data
+        }
+
+        do {
+            let authorization = AVCaptureDevice.authorizationStatus(for: .video)
+            guard authorization == .authorized else {
+                _ = try writeReadback(status: "skipped", reason: "camera_permission_\(authorization.rawValue)")
+                throw XCTSkip("Camera permission is not already authorized; fixture does not request it.")
+            }
+            guard AVCaptureMultiCamSession.isMultiCamSupported else {
+                _ = try writeReadback(status: "skipped", reason: "multicam_api_unsupported")
+                throw XCTSkip("AVCaptureMultiCamSession is not supported on this device.")
+            }
+            let initialPlan = service.plan(for: roles)
+            guard initialPlan.phases.contains(where: { $0.roles.count > 1 }) else {
+                _ = try writeReadback(status: "skipped", reason: "rear_three_has_no_concurrent_capture_phase", initialPlan: initialPlan)
+                throw XCTSkip("The device does not expose a concurrent rear-three capture plan.")
+            }
+
+            // RELPKG1005: cache reuse compares an identical capture graph.
+            // Pin the fixture orientation; live horizon rotation can refresh
+            // each role's angle between runs and legitimately change the key.
+            await service.setVideoRotationAngle(
+                90,
+                physicalOrientation: .portrait,
+                usesHorizonLevelRotation: false
+            )
+
+            for runIndex in 0..<3 {
+                let eventStart = eventLog.snapshot().count
+                let runStartedAt = ProcessInfo.processInfo.systemUptime
+                do {
+                    let staged = try await service.captureOriginals(
+                        roles: roles,
+                        requestedPhotoDimensions: dimensions,
+                        maximumPhotoPixelCount: maximumPixelCount
+                    )
+                    let runEvents = Array(eventLog.snapshot().dropFirst(eventStart))
+                    let assets = staged.take.assets.map { asset -> [String: Any] in
+                        let data = staged.dataByAssetID[asset.id]
+                        let source = data.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }
+                        let properties = source.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
+                        return [
+                            "role": asset.role.rawValue,
+                            "device_id": asset.deviceID,
+                            "asset_id": asset.id,
+                            "bytes": data?.count ?? 0,
+                            "uti": source.flatMap(CGImageSourceGetType) as String? ?? "unavailable",
+                            "width": properties?[kCGImagePropertyPixelWidth] ?? 0,
+                            "height": properties?[kCGImagePropertyPixelHeight] ?? 0
+                        ]
+                    }
+                    let plan = staged.take.plan
+                    runs.append([
+                        "run": runIndex + 1,
+                        "status": "captured",
+                        "elapsed_seconds": ProcessInfo.processInfo.systemUptime - runStartedAt,
+                        "plan_kind": plan.kind.rawValue,
+                        "strategy": plan.strategy?.rawValue ?? "none",
+                        "is_exact_simultaneous": plan.isExactSimultaneous,
+                        "phases": plan.phases.map { phase in
+                            zip(phase.roles, phase.deviceIDs).map { "\($0.rawValue)=\($1)" }
+                        },
+                        "assets": assets,
+                        "cache_hits": runEvents.filter { $0.name == "capture_hardware_budget_cache_hit" }.count,
+                        "cache_misses": runEvents.filter { $0.name == "capture_hardware_budget_cache_miss" }.count,
+                        "budget_rejections": runEvents.filter { $0.name == "capture_hardware_budget_rejection_cached" }.count,
+                        "sequential_fallbacks": runEvents.filter { $0.name == "capture_sequential_fallback" }.count,
+                        "errors": []
+                    ])
+                    XCTAssertEqual(Set(staged.take.assets.map(\.role)), Set(roles), "Run \(runIndex + 1) must return each requested original.")
+                    XCTAssertEqual(staged.take.assets.count, roles.count)
+                    if plan.kind == .sequential || plan.strategy?.rawValue == "sequential" {
+                        XCTAssertFalse(plan.isExactSimultaneous, "A sequential fallback must not be reported as simultaneous.")
+                    }
+                } catch {
+                    let runEvents = Array(eventLog.snapshot().dropFirst(eventStart))
+                    runs.append([
+                        "run": runIndex + 1,
+                        "status": "error",
+                        "elapsed_seconds": ProcessInfo.processInfo.systemUptime - runStartedAt,
+                        "error": error.localizedDescription,
+                        "error_domain": (error as NSError).domain,
+                        "error_code": (error as NSError).code,
+                        "cache_hits": runEvents.filter { $0.name == "capture_hardware_budget_cache_hit" }.count,
+                        "cache_misses": runEvents.filter { $0.name == "capture_hardware_budget_cache_miss" }.count,
+                        "budget_rejections": runEvents.filter { $0.name == "capture_hardware_budget_rejection_cached" }.count,
+                        "sequential_fallbacks": runEvents.filter { $0.name == "capture_sequential_fallback" }.count,
+                        "errors": [error.localizedDescription]
+                    ])
+                }
+            }
+            if let firstRejectedRun = runs.first(where: { ($0["budget_rejections"] as? Int ?? 0) > 0 })?["run"] as? Int {
+                for run in runs where (run["run"] as? Int ?? 0) > firstRejectedRun {
+                    XCTAssertGreaterThan(run["cache_hits"] as? Int ?? 0, 0,
+                        "Once this exact concurrent configuration is rejected, later identical runs must hit the cache.")
+                    XCTAssertEqual(run["budget_rejections"] as? Int ?? 0, 0,
+                        "A cached configuration must not be committed and rejected again.")
+                }
+            }
+            XCTAssertEqual(runs.filter { $0["status"] as? String == "captured" }.count, 3,
+                "All three same-request native captures must return originals; inspect the readback on failure.")
+            // LOG11O1005: XCTest assertions may fail without throwing. The
+            // readback describes execution; xcresult determines test success.
+            _ = try writeReadback(status: "execution_finished", initialPlan: initialPlan)
+            try await service.stop()
+        } catch {
+            try? await service.stop()
+            throw error
+        }
+    }
+
+    func testLOG11O1005HardwareBudgetCacheKeyScopesConcurrentGraphAndCaptureGeometry() throws {
+        let roles: [MultiCameraRole] = [.backUltraWide, .backWide, .backTelephoto]
+        let deviceIDs = ["uw-camera", "wide-camera", "tele-camera"]
+        let requested = MultiPhotoDimensions(width: 4032, height: 3024)
+        let roleConfigurations = zip(roles, deviceIDs).map { role, deviceID in
+            MultiPhotoHardwareBudgetRoleConfiguration(
+                role: role,
+                deviceID: deviceID,
+                requestedDimensionsOverride: nil,
+                effectiveRequestedDimensions: requested,
+                maximumPixelCountOverride: nil,
+                effectiveMaximumPixelCount: 12_192_768,
+                selectedVideoWidth: 1920,
+                selectedVideoHeight: 1080,
+                selectedVideoMediaSubtype: 875704422,
+                selectedVideoFormatIndex: 4,
+                supportedFrameRateRanges: [MultiPhotoFrameRateRange(minimumFPS: 1, maximumFPS: 60)],
+                configuredFrameRate: 30,
+                captureRotationDegrees: 90,
+                supportedPhotoDimensions: [requested],
+                selectedPhotoDimensions: requested
+            )
+        }
+        let base = MultiPhotoHardwareBudgetKey(
+            roles: roles,
+            deviceIDs: deviceIDs,
+            requestedPhotoDimensions: requested,
+            maximumPhotoPixelCount: 12_192_768,
+            roleConfigurations: roleConfigurations
+        )
+
+        XCTAssertTrue(Set([base]).contains(base))
+        XCTAssertFalse(Set([base]).contains(MultiPhotoHardwareBudgetKey(
+            roles: roles,
+            deviceIDs: deviceIDs,
+            requestedPhotoDimensions: MultiPhotoDimensions(width: 3840, height: 2160),
+            maximumPhotoPixelCount: 12_192_768,
+            roleConfigurations: roleConfigurations
+        )))
+        XCTAssertFalse(Set([base]).contains(MultiPhotoHardwareBudgetKey(
+            roles: roles,
+            deviceIDs: deviceIDs,
+            requestedPhotoDimensions: requested,
+            maximumPhotoPixelCount: 8_294_400,
+            roleConfigurations: roleConfigurations
+        )))
+        XCTAssertFalse(Set([base]).contains(MultiPhotoHardwareBudgetKey(
+            roles: roles,
+            deviceIDs: ["replacement-camera", deviceIDs[1], deviceIDs[2]],
+            requestedPhotoDimensions: requested,
+            maximumPhotoPixelCount: 12_192_768,
+            roleConfigurations: roleConfigurations
+        )))
+        XCTAssertFalse(Set([base]).contains(MultiPhotoHardwareBudgetKey(
+            roles: Array(roles.reversed()),
+            deviceIDs: Array(deviceIDs.reversed()),
+            requestedPhotoDimensions: requested,
+            maximumPhotoPixelCount: 12_192_768,
+            roleConfigurations: Array(roleConfigurations.reversed())
+        )))
+        XCTAssertFalse(Set([base]).contains(MultiPhotoHardwareBudgetKey(
+            roles: roles,
+            deviceIDs: deviceIDs,
+            requestedPhotoDimensions: requested,
+            maximumPhotoPixelCount: 12_192_768,
+            roleConfigurations: roleConfigurations.enumerated().map { index, config in
+                guard index == 0 else { return config }
+                return MultiPhotoHardwareBudgetRoleConfiguration(
+                    role: config.role,
+                    deviceID: config.deviceID,
+                    requestedDimensionsOverride: MultiPhotoDimensions(width: 3840, height: 2160),
+                    effectiveRequestedDimensions: MultiPhotoDimensions(width: 3840, height: 2160),
+                    maximumPixelCountOverride: 8_294_400,
+                    effectiveMaximumPixelCount: 8_294_400,
+                    selectedVideoWidth: config.selectedVideoWidth,
+                    selectedVideoHeight: config.selectedVideoHeight,
+                    selectedVideoMediaSubtype: config.selectedVideoMediaSubtype,
+                    selectedVideoFormatIndex: config.selectedVideoFormatIndex,
+                    supportedFrameRateRanges: config.supportedFrameRateRanges,
+                    configuredFrameRate: config.configuredFrameRate,
+                    captureRotationDegrees: config.captureRotationDegrees,
+                    supportedPhotoDimensions: config.supportedPhotoDimensions,
+                    selectedPhotoDimensions: config.selectedPhotoDimensions
+                )
+            }
+        )))
+        XCTAssertFalse(Set([base]).contains(MultiPhotoHardwareBudgetKey(
+            roles: roles,
+            deviceIDs: deviceIDs,
+            requestedPhotoDimensions: requested,
+            maximumPhotoPixelCount: 12_192_768,
+            roleConfigurations: roleConfigurations.enumerated().map { index, config in
+                guard index == 0 else { return config }
+                return MultiPhotoHardwareBudgetRoleConfiguration(
+                    role: config.role,
+                    deviceID: config.deviceID,
+                    requestedDimensionsOverride: config.requestedDimensionsOverride,
+                    effectiveRequestedDimensions: config.effectiveRequestedDimensions,
+                    maximumPixelCountOverride: config.maximumPixelCountOverride,
+                    effectiveMaximumPixelCount: config.effectiveMaximumPixelCount,
+                    selectedVideoWidth: config.selectedVideoWidth,
+                    selectedVideoHeight: config.selectedVideoHeight,
+                    selectedVideoMediaSubtype: config.selectedVideoMediaSubtype,
+                    selectedVideoFormatIndex: config.selectedVideoFormatIndex + 1,
+                    supportedFrameRateRanges: config.supportedFrameRateRanges,
+                    configuredFrameRate: config.configuredFrameRate,
+                    captureRotationDegrees: config.captureRotationDegrees,
+                    supportedPhotoDimensions: config.supportedPhotoDimensions,
+                    selectedPhotoDimensions: config.selectedPhotoDimensions
+                )
+            }
+        )))
+        XCTAssertFalse(Set([base]).contains(MultiPhotoHardwareBudgetKey(
+            roles: roles,
+            deviceIDs: deviceIDs,
+            requestedPhotoDimensions: requested,
+            maximumPhotoPixelCount: 12_192_768,
+            roleConfigurations: roleConfigurations.enumerated().map { index, config in
+                guard index == 0 else { return config }
+                return MultiPhotoHardwareBudgetRoleConfiguration(
+                    role: config.role,
+                    deviceID: config.deviceID,
+                    requestedDimensionsOverride: config.requestedDimensionsOverride,
+                    effectiveRequestedDimensions: config.effectiveRequestedDimensions,
+                    maximumPixelCountOverride: config.maximumPixelCountOverride,
+                    effectiveMaximumPixelCount: config.effectiveMaximumPixelCount,
+                    selectedVideoWidth: 1280,
+                    selectedVideoHeight: 720,
+                    selectedVideoMediaSubtype: config.selectedVideoMediaSubtype,
+                    selectedVideoFormatIndex: config.selectedVideoFormatIndex,
+                    supportedFrameRateRanges: config.supportedFrameRateRanges,
+                    configuredFrameRate: config.configuredFrameRate,
+                    captureRotationDegrees: config.captureRotationDegrees,
+                    supportedPhotoDimensions: config.supportedPhotoDimensions,
+                    selectedPhotoDimensions: config.selectedPhotoDimensions
+                )
+            }
+        )))
+        XCTAssertFalse(Set([base]).contains(MultiPhotoHardwareBudgetKey(
+            roles: roles,
+            deviceIDs: deviceIDs,
+            requestedPhotoDimensions: requested,
+            maximumPhotoPixelCount: 12_192_768,
+            roleConfigurations: roleConfigurations.enumerated().map { index, config in
+                guard index == 0 else { return config }
+                return MultiPhotoHardwareBudgetRoleConfiguration(
+                    role: config.role,
+                    deviceID: config.deviceID,
+                    requestedDimensionsOverride: config.requestedDimensionsOverride,
+                    effectiveRequestedDimensions: config.effectiveRequestedDimensions,
+                    maximumPixelCountOverride: config.maximumPixelCountOverride,
+                    effectiveMaximumPixelCount: config.effectiveMaximumPixelCount,
+                    selectedVideoWidth: config.selectedVideoWidth,
+                    selectedVideoHeight: config.selectedVideoHeight,
+                    selectedVideoMediaSubtype: config.selectedVideoMediaSubtype,
+                    selectedVideoFormatIndex: config.selectedVideoFormatIndex,
+                    supportedFrameRateRanges: [MultiPhotoFrameRateRange(minimumFPS: 1, maximumFPS: 30)],
+                    configuredFrameRate: config.configuredFrameRate,
+                    captureRotationDegrees: config.captureRotationDegrees,
+                    supportedPhotoDimensions: config.supportedPhotoDimensions,
+                    selectedPhotoDimensions: config.selectedPhotoDimensions
+                )
+            }
+        )))
+    }
+
+    func testLOG11O1005OnlyConcurrentHardwareOverageIsRememberedAndSplitsInRoleOrder() throws {
+        let concurrent = MultiPhotoCapturePhase(
+            roles: [.backWide, .backUltraWide, .backTelephoto],
+            deviceIDs: ["wide", "ultra", "tele"]
+        )
+        XCTAssertTrue(MultiPhotoHardwareBudgetPolicy.shouldRemember(cost: 1.01, phase: concurrent))
+        XCTAssertFalse(MultiPhotoHardwareBudgetPolicy.shouldRemember(cost: 1, phase: concurrent))
+        XCTAssertFalse(MultiPhotoHardwareBudgetPolicy.shouldRemember(cost: 2, phase: MultiPhotoCapturePhase(
+            roles: [.backWide],
+            deviceIDs: ["wide"]
+        )))
+
+        let phases = try XCTUnwrap(MultiPhotoHardwareBudgetPolicy.sequentialPhases(for: concurrent))
+        XCTAssertEqual(phases.map(\.roles), [[.backWide], [.backUltraWide], [.backTelephoto]])
+        XCTAssertEqual(phases.map(\.deviceIDs), [["wide"], ["ultra"], ["tele"]])
+        XCTAssertTrue(phases.allSatisfy { $0.roles.count == 1 && $0.deviceIDs.count == 1 })
     }
 }
 

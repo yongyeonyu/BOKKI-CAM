@@ -53,26 +53,22 @@ public struct CameraProcessingQualityPolicy: Sendable {
         memoryPressure: Bool = false
     ) -> CameraProcessingQualityDecision {
         let thermalName: String
-        let thermalLimit: CameraProcessingQualityLevel
 
         switch thermalState {
         case .nominal:
             thermalName = "nominal"
-            thermalLimit = .maximum
         case .fair:
             thermalName = "fair"
-            thermalLimit = .enhanced
         case .serious:
             thermalName = "serious"
-            thermalLimit = .balanced
         case .critical:
             thermalName = "critical"
-            thermalLimit = .economy
         }
 
-        let effective = minimum(requested, thermalLimit)
-        let powerLimited = lowPowerMode && effective != .economy
-        let finalQuality = powerLimited ? minimum(effective, .balanced) : effective
+        // CRITFL1005: honor the requested quality in every noncritical state;
+        // Only critical thermal state or critical memory pressure activates fallback.
+        let finalQuality: CameraProcessingQualityLevel =
+            thermalState == .critical || memoryPressure ? .economy : requested
 
         return CameraProcessingQualityDecision(
             requested: requested,
@@ -82,14 +78,5 @@ public struct CameraProcessingQualityPolicy: Sendable {
             memoryPressure: memoryPressure,
             requiresNativeFallback: memoryPressure || thermalState == .critical
         )
-    }
-
-    private func minimum(
-        _ lhs: CameraProcessingQualityLevel,
-        _ rhs: CameraProcessingQualityLevel
-    ) -> CameraProcessingQualityLevel {
-        let order: [CameraProcessingQualityLevel] = [.economy, .balanced, .enhanced, .maximum]
-        let index = min(order.firstIndex(of: lhs) ?? 1, order.firstIndex(of: rhs) ?? 1)
-        return order[index]
     }
 }

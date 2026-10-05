@@ -1696,6 +1696,91 @@ actor DeferredPhotoProcessing {
                                        usesSoftwareRenderer: software)
     }
 
+#if SHOTGUIDE_RECORDING_ACCEPTANCE
+    struct LongRunPhotoReadback: Sendable {
+        let identifiers: [String]
+        let originals: [String]
+        let derivatives: [String]
+        let capturedAt: Date
+        let fullContractCompleted: Bool
+        let unavailableCompositionReason: String?
+    }
+
+    // SOAK301005: a hardware fallback that captured sensors at different times
+    // is a failed exact-composition case, not a lost-original case. Read its
+    // owned, validated originals without changing or retrying the durable job.
+    func longRunPhotoReadback(takeID: String) throws -> LongRunPhotoReadback? {
+        let id = try validatedTakeID(takeID)
+        let directory = try jobDirectory(for: id, create: false)
+        let job = try Self.loadJob(at: directory)
+        guard Self.originalsAreComplete(for: job),
+              Self.priorityOutputsAreComplete(for: job, at: directory) else { return nil }
+        let complete = job.stage == .completed
+            && Self.pendingOutputsAreComplete(for: job, at: directory, includeComposition: true)
+        let unsupportedReason: String?
+        if complete {
+            unsupportedReason = nil
+        } else if job.kind == .multiPhoto, job.stage == .blocked,
+                  job.compositionRequest != nil, let take = job.multiPhotoTake,
+                  Set(take.assets.map(\.role)) == Self.requiredCompositionRoles,
+                  !Self.supportsExactComposition(take.plan),
+                  let reason = job.failures["composition"], reason.hasPrefix("composition_blocked:") {
+            unsupportedReason = reason
+        } else {
+            return nil
+        }
+        let originals = Array(job.originalPhotoLibraryIdentifiers.values).sorted()
+        let derivatives = Array(job.derivativePhotoLibraryIdentifiers.values)
+            + Array(job.compositionPhotoLibraryIdentifiers.values)
+        return LongRunPhotoReadback(
+            identifiers: Array(Set(originals + derivatives)).sorted(), originals: originals,
+            derivatives: derivatives.sorted(), capturedAt: job.createdAt,
+            fullContractCompleted: complete, unavailableCompositionReason: unsupportedReason
+        )
+    }
+
+    // SOAK301005: retain test failure files while preventing the test's blocked
+    // jobs from recreating Photos assets after the user-requested album cleanup.
+    func archiveLongRunUnavailableComposition(takeID: String, expectedIdentifiers: [String]) async throws -> String {
+        let id = try validatedTakeID(takeID)
+        await acquireTakeLock(id)
+        defer { releaseTakeLock(id) }
+        let root = try jobRoot(create: false)
+        let source = root.appendingPathComponent(id, isDirectory: true)
+        let archive = root.appendingPathComponent(".SOAK301005-\(id)", isDirectory: true)
+        let alreadyArchived = !FileManager.default.fileExists(atPath: source.path)
+        let job = try Self.loadJob(at: alreadyArchived ? archive : source)
+        let owned = Set(Array(job.originalPhotoLibraryIdentifiers.values)
+            + Array(job.derivativePhotoLibraryIdentifiers.values)
+            + Array(job.compositionPhotoLibraryIdentifiers.values))
+        guard job.takeID == id, job.kind == .multiPhoto, job.stage == .blocked,
+              job.compositionRequest != nil, let take = job.multiPhotoTake,
+              Set(take.assets.map(\.role)) == Self.requiredCompositionRoles,
+              !Self.supportsExactComposition(take.plan),
+              job.failures["composition"]?.hasPrefix("composition_blocked:") == true,
+              !owned.isEmpty, owned == Set(expectedIdentifiers),
+              owned.count == expectedIdentifiers.count else {
+            throw DeferredPhotoProcessingError.invalidJob("unowned SOAK301005 failure archive")
+        }
+        if !alreadyArchived { try FileManager.default.moveItem(at: source, to: archive) }
+        autoRetryAttempts[id] = nil
+        return archive.lastPathComponent
+    }
+
+    // SOAK301005: read back every requested original, derivative and composition
+    // from this exact durable job; never infer ownership from album timestamps.
+    func longRunCompletedPhotoIdentifiers(takeID: String) throws -> [String]? {
+        let id = try validatedTakeID(takeID)
+        let directory = try jobDirectory(for: id, create: false)
+        let job = try Self.loadJob(at: directory)
+        guard job.stage == .completed,
+              Self.pendingOutputsAreComplete(for: job, at: directory, includeComposition: true) else { return nil }
+        return Array(Set(Array(job.originalPhotoLibraryIdentifiers.values)
+            + Array(job.derivativePhotoLibraryIdentifiers.values)
+            + Array(job.compositionPhotoLibraryIdentifiers.values))).sorted()
+    }
+#endif
+
     func queueSnapshot() -> [CaptureProcessingQueueItem] {
         (jobDirectories() ?? []).flatMap { directory -> [CaptureProcessingQueueItem] in
             do {

@@ -110,8 +110,8 @@ public enum PortraitLightingRenderer {
             )
         }
 
-        guard let effected = apply(effect, to: image, mask: maskImage),
-              let blended = blend(effected, with: image, mask: maskImage, amount: amount) else {
+        guard let blended = composite(image: image, background: image,
+                                      personMask: maskImage, effect: effect, amount: amount) else {
             return PortraitLightingRenderResult(
                 image: image,
                 status: .unavailable(
@@ -207,50 +207,44 @@ public enum PortraitLightingRenderer {
         )
     }
 
-    private static func apply(
-        _ effect: PortraitLightingEffect,
-        to source: CIImage,
-        mask: CIImage
+    // PORQLT1004: grade the untouched subject and mix the selected background
+    // once. A pre-blended blur used as the subject made hair/shoulder edges
+    // inherit blurred wall RGB and then applied the person mask a second time.
+    static func composite(
+        image source: CIImage,
+        background originalBackground: CIImage,
+        personMask mask: CIImage,
+        effect: PortraitLightingEffect,
+        amount: Double
     ) -> CIImage? {
         let subject: CIImage
         let background: CIImage
         switch effect {
         case .natural:
-            return source
+            subject = source
+            background = originalBackground
         case .studio:
             subject = controls(source, brightness: 0.08, contrast: 1.06, saturation: 1.04)
-            return subject.applyingFilter("CIBlendWithMask", parameters: [
-                kCIInputBackgroundImageKey: source,
-                kCIInputMaskImageKey: mask
-            ]).cropped(to: source.extent)
+            background = originalBackground
         case .contour:
-            subject = controls(source, brightness: -0.02, contrast: 1.24, saturation: 0.92)
-            return subject.applyingFilter("CIBlendWithMask", parameters: [
-                kCIInputBackgroundImageKey: source,
-                kCIInputMaskImageKey: mask
-            ]).cropped(to: source.extent)
+            subject = controls(source, brightness: 0, contrast: 1.12, saturation: 0.92)
+            background = originalBackground
         case .stage:
             subject = controls(source, brightness: 0.16, contrast: 1.08, saturation: 1.02)
-            background = controls(source, brightness: -0.34, contrast: 1.02, saturation: 0.78)
-            return subject.applyingFilter("CIBlendWithMask", parameters: [
-                kCIInputBackgroundImageKey: background,
-                kCIInputMaskImageKey: mask
-            ]).cropped(to: source.extent)
+            background = CIImage(color: .black).cropped(to: source.extent)
         case .stageMono:
             subject = controls(source, brightness: 0.10, contrast: 1.10, saturation: 0)
-            background = controls(source, brightness: -0.42, contrast: 1.04, saturation: 0)
-            return subject.applyingFilter("CIBlendWithMask", parameters: [
-                kCIInputBackgroundImageKey: background,
-                kCIInputMaskImageKey: mask
-            ]).cropped(to: source.extent)
+            background = CIImage(color: .black).cropped(to: source.extent)
         case .highKeyMono:
-            subject = controls(source, brightness: 0.10, contrast: 1.12, saturation: 0)
-            background = controls(source, brightness: 0.42, contrast: 0.88, saturation: 0)
-            return subject.applyingFilter("CIBlendWithMask", parameters: [
-                kCIInputBackgroundImageKey: background,
-                kCIInputMaskImageKey: mask
-            ]).cropped(to: source.extent)
+            subject = controls(source, brightness: 0.18, contrast: 1.12, saturation: 0)
+            background = CIImage(color: .white).cropped(to: source.extent)
         }
+        guard let foreground = blend(subject, with: source, amount: amount),
+              let background = blend(background, with: originalBackground, amount: amount) else { return nil }
+        return foreground.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: background,
+            kCIInputMaskImageKey: mask
+        ]).cropped(to: source.extent)
     }
 
     private static func controls(
@@ -259,17 +253,22 @@ public enum PortraitLightingRenderer {
         contrast: Double,
         saturation: Double
     ) -> CIImage {
-        image.applyingFilter("CIColorControls", parameters: [
+        // PORALB1004: lighting controls are perceptual adjustments. Applying
+        // contrast around 0.5 in linear RGB crushed skin shadows to black.
+        // Keep compositing linear, but apply these controls in display tone.
+        image.applyingFilter("CILinearToSRGBToneCurve")
+            .applyingFilter("CIColorControls", parameters: [
             kCIInputBrightnessKey: brightness,
             kCIInputContrastKey: contrast,
             kCIInputSaturationKey: saturation
-        ]).cropped(to: image.extent)
+        ])
+            .applyingFilter("CISRGBToneCurveToLinear")
+            .cropped(to: image.extent)
     }
 
     private static func blend(
         _ effected: CIImage,
         with source: CIImage,
-        mask: CIImage,
         amount: Double
     ) -> CIImage? {
         guard amount < 1 else { return effected.cropped(to: source.extent) }

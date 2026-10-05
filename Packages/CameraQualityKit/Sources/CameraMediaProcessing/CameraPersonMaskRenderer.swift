@@ -9,7 +9,8 @@ public enum CameraPersonMaskRenderer {
         quality: VNGeneratePersonSegmentationRequest.QualityLevel,
         usesCPUOnly: Bool = false,
         maximumDimension: CGFloat = 0,
-        requiresPerson: Bool = false
+        requiresPerson: Bool = false,
+        feathersEdges: Bool = true
     ) throws -> CIImage? {
         guard !source.extent.isEmpty else { return nil }
 
@@ -28,8 +29,12 @@ public enum CameraPersonMaskRenderer {
         if requiresPerson, !containsPerson(observation.pixelBuffer) { return nil }
 
         let personMask = CIImage(cvPixelBuffer: observation.pixelBuffer)
-        return CameraMaskCompositor.normalizedMask(personMask, to: source.extent)
+        let background = CameraMaskCompositor.normalizedMask(personMask, to: source.extent)
             .applyingFilter("CIColorInvert")
+        // PORQLT1004: Portrait owns a single canonical feather. Keep the
+        // established smoothing for generic LUT/video consumers.
+        guard feathersEdges else { return background.cropped(to: source.extent) }
+        return background
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.5])
             .cropped(to: source.extent)
     }

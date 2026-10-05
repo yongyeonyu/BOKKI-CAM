@@ -46,7 +46,7 @@ public enum AdaptiveFocusStackPlanner {
     ) -> FocusStackPlan {
         let motion = min(max(motionScore, 0), 1)
         let confidence = min(max(focusConfidence, 0), 1)
-        guard nearSubject, motion < 0.35, thermalState != .serious, thermalState != .critical else {
+        guard nearSubject, motion < 0.35, thermalState != .critical else {
             return .nativeSingleFrame
         }
 

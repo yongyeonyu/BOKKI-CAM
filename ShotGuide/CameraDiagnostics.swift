@@ -327,11 +327,8 @@ private enum RuntimeResourceProbe {
         availableMemoryBytes: UInt64,
         physicalMemoryBytes: UInt64
     ) -> String {
-        guard physicalMemoryBytes > 0 else { return "unknown" }
-        let ratio = Double(availableMemoryBytes) / Double(physicalMemoryBytes)
-        if ratio < 0.05 { return "critical" }
-        if ratio < 0.15 { return "warning" }
-        return "normal"
+        DeviceHealthPolicy.memoryPressure(availableMemoryBytes: availableMemoryBytes,
+                                         physicalMemoryBytes: physicalMemoryBytes).rawValue
     }
 
     private static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
@@ -351,6 +348,12 @@ private enum RuntimeResourceProbe {
 /// diagnostic export names may be recorded.
 final class CameraDiagnostics: @unchecked Sendable {
     static let shared = CameraDiagnostics()
+
+    // CRITFL1005: synchronous, fresh pressure readback for off-main processing.
+    static var currentMemoryPressure: DeviceMemoryPressureState {
+        DeviceHealthPolicy.memoryPressure(availableMemoryBytes: UInt64(os_proc_available_memory()),
+                                         physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory)
+    }
 
     let sessionIdentifier: String
     let logURL: URL

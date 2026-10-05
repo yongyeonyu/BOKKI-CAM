@@ -2,6 +2,18 @@ import XCTest
 @testable import DeviceHealthKit
 
 final class DeviceHealthKitTests: XCTestCase {
+    func testCRITFL1005MemoryCriticalBoundaryAndRecovery() {
+        XCTAssertEqual(DeviceHealthPolicy.memoryPressure(availableMemoryBytes: 49, physicalMemoryBytes: 1_000), .critical)
+        XCTAssertEqual(DeviceHealthPolicy.memoryPressure(availableMemoryBytes: 50, physicalMemoryBytes: 1_000), .warning)
+        XCTAssertEqual(DeviceHealthPolicy.memoryPressure(availableMemoryBytes: 149, physicalMemoryBytes: 1_000), .warning)
+        XCTAssertEqual(DeviceHealthPolicy.memoryPressure(availableMemoryBytes: 150, physicalMemoryBytes: 1_000), .normal)
+        XCTAssertEqual(DeviceHealthPolicy.memoryPressure(availableMemoryBytes: 0, physicalMemoryBytes: 0), .unknown)
+        let recovered = DeviceHealthPolicy().decide(snapshot: ResourceSnapshot(
+            thermalState: .serious, memoryPressure: DeviceHealthPolicy.memoryPressure(
+                availableMemoryBytes: 50, physicalMemoryBytes: 1_000)))
+        XCTAssertEqual(recovered.allowedFeatures, Set(DeviceResourceFeature.allCases))
+        XCTAssertFalse(recovered.shouldSafelyFinishRecording)
+    }
     func testNominalResourcesKeepMaximumCaptureAndAllocation() {
         let decision = DeviceHealthPolicy().decide(
             snapshot: ResourceSnapshot(activeProcessorCount: 8)
@@ -14,57 +26,46 @@ final class DeviceHealthKitTests: XCTestCase {
         XCTAssertTrue(decision.reasons.isEmpty)
     }
 
-    func testThermalThresholdsPreserveCapturePolicy() {
-        XCTAssertEqual(
-            DeviceHealthPolicy().decide(
-                snapshot: ResourceSnapshot(thermalState: .fair)
-            ).tier,
-            .enhanced
-        )
-        XCTAssertEqual(
-            DeviceHealthPolicy().decide(
-                snapshot: ResourceSnapshot(thermalState: .serious)
-            ).tier,
-            .balanced
-        )
-        let critical = DeviceHealthPolicy().decide(
-            snapshot: ResourceSnapshot(thermalState: .critical)
-        )
-        XCTAssertEqual(critical.tier, .survival)
-        XCTAssertTrue(critical.shouldSafelyFinishRecording)
+    func testCRITFL1005WarningBandsKeepEveryRequestedFeature() {
+        for thermal in [DeviceThermalState.nominal, .fair, .serious] {
+            for power in [false, true] {
+                for memory in [DeviceMemoryPressureState.normal, .warning] {
+                    let decision = DeviceHealthPolicy().decide(snapshot: ResourceSnapshot(
+                        activeProcessorCount: 8, thermalState: thermal, lowPowerMode: power,
+                        hardwareCost: 0.95, systemPressureCost: 0.95,
+                        droppedFrameRate: 0.20, encoderBackPressure: 0.20,
+                        memoryWarning: true, memoryPressure: memory,
+                        availableStorageBytes: 100_000_000, storageWriteBytesPerSecond: 1))
+                    XCTAssertEqual(decision.tier, .maximum)
+                    XCTAssertEqual(decision.allocationTier, .maximum)
+                    XCTAssertEqual(decision.allowedFeatures, Set(DeviceResourceFeature.allCases))
+                    XCTAssertTrue(decision.usesHighCostPreview)
+                    XCTAssertTrue(decision.usesMachineLearning)
+                    XCTAssertFalse(decision.shouldReduceFrameRate)
+                    XCTAssertFalse(decision.shouldReduceResolution)
+                    XCTAssertFalse(decision.shouldSafelyFinishRecording)
+                    XCTAssertEqual(decision.maxConcurrentWorkers, 1, "Memory warning serializes work without losing it")
+                }
+            }
+        }
     }
 
-    func testCostAndBackPressureBoundariesAreDeterministic() {
-        XCTAssertEqual(
-            DeviceHealthPolicy().decide(
-                snapshot: ResourceSnapshot(hardwareCost: 0.70)
-            ).tier,
-            .enhanced
-        )
-        XCTAssertEqual(
-            DeviceHealthPolicy().decide(
-                snapshot: ResourceSnapshot(systemPressureCost: 0.85)
-            ).tier,
-            .balanced
-        )
-        let nonFinite = DeviceHealthPolicy().decide(
-            snapshot: ResourceSnapshot(encoderBackPressure: .nan)
-        )
-        XCTAssertEqual(nonFinite.tier, .survival)
+    func testCRITFL1005OnlyCriticalThermalOrMemoryProtectsMedia() {
+        for snapshot in [ResourceSnapshot(thermalState: .critical), ResourceSnapshot(memoryPressure: .critical)] {
+            let decision = DeviceHealthPolicy().decide(snapshot: snapshot)
+            XCTAssertEqual(decision.tier, .survival)
+            XCTAssertEqual(decision.allocationTier, .survival)
+            XCTAssertTrue(decision.allowedFeatures.isEmpty)
+            XCTAssertTrue(decision.shouldSafelyFinishRecording)
+            XCTAssertEqual(decision.maxConcurrentWorkers, 1)
+        }
     }
 
-    func testMemoryAndStorageRestrictAllocationFeatures() {
-        let warning = DeviceHealthPolicy().decide(
-            snapshot: ResourceSnapshot(memoryPressure: .warning)
-        )
-        XCTAssertEqual(warning.allocationTier, .resolutionPriority)
-        XCTAssertFalse(warning.allows(.lutProcessing))
-
-        let storage = DeviceHealthPolicy().decide(
-            snapshot: ResourceSnapshot(availableStorageBytes: 100_000_000)
-        )
-        XCTAssertEqual(storage.allocationTier, .survival)
-        XCTAssertTrue(storage.allowedFeatures.isEmpty)
+    func testInvalidTelemetryDoesNotRewriteRequestedCapture() {
+        let decision = DeviceHealthPolicy().decide(snapshot: ResourceSnapshot(
+            hardwareCost: .nan, systemPressureCost: .infinity, encoderBackPressure: .nan))
+        XCTAssertEqual(decision.tier, .maximum)
+        XCTAssertFalse(decision.shouldSafelyFinishRecording)
     }
 
     func testDecisionRoundTripsThroughCodable() throws {
@@ -112,9 +113,9 @@ final class DeviceHealthKitTests: XCTestCase {
             plan: maximum,
             thermalStateOverride: "serious"
         )
-        XCTAssertEqual(serious.level, .limiting)
-        XCTAssertEqual(serious.statusTitle, "Limited")
-        XCTAssertEqual(serious.statusSymbolName, "arrow.down.right.circle.fill")
+        XCTAssertEqual(serious.level, .highLoad)
+        XCTAssertEqual(serious.statusTitle, "High load")
+        XCTAssertEqual(serious.statusSymbolName, "gauge.with.dots.needle.67percent")
 
         let critical = CameraResourceHealth.evaluate(
             snapshot: nominal,
@@ -135,7 +136,7 @@ final class DeviceHealthKitTests: XCTestCase {
             ),
             plan: CameraResourceHealthPlan(tier: .maximum)
         )
-        XCTAssertEqual(warningMemory.level, .limiting)
+        XCTAssertEqual(warningMemory.level, .highLoad)
         XCTAssertFalse(warningMemory.shouldPresentWarning)
 
         let criticalMemory = CameraResourceHealth.evaluate(

@@ -4,6 +4,53 @@ import XCTest
 import CameraMediaProcessing
 
 final class PortraitLightingRendererTests: XCTestCase {
+    func testContourPreservesLowChannelSkinDetail() throws {
+        let extent = CGRect(x: 0, y: 0, width: 64, height: 32)
+        let source = CIImage(color: CIColor(red: 0.30, green: 0.18, blue: 0.10))
+            .cropped(to: extent)
+        let result = PortraitLightingRenderer.render(
+            image: source,
+            effect: .contour,
+            intensity: 1,
+            personMask: CIImage(color: .white).cropped(to: extent)
+        )
+        let original = try pixel(from: source, at: CGPoint(x: 32, y: 16))
+        let lit = try pixel(from: result.image, at: CGPoint(x: 32, y: 16))
+        XCTAssertTrue(result.status.applied)
+        // A darker lighting style must retain the subject's low colour channels,
+        // rather than turn a skin colour into clipped orange/black patches.
+        for channel in 0..<3 {
+            XCTAssertGreaterThan(Double(lit[channel]), Double(original[channel]) * 0.55,
+                                 "original=\(original), contour=\(lit)")
+        }
+        XCTAssertEqual(lit[3], original[3])
+    }
+
+    func testStageLightingRemovesBackgroundColourAndHighKeyUsesWhite() throws {
+        let extent = CGRect(x: 0, y: 0, width: 64, height: 32)
+        let source = CIImage(color: CIColor(red: 0.16, green: 0.50, blue: 0.90))
+            .cropped(to: extent)
+        let backgroundMask = CIImage(color: .black).cropped(to: extent)
+        let personMask = CIImage(color: .white)
+            .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+            .composited(over: backgroundMask)
+        for effect in [PortraitLightingEffect.stage, .stageMono, .highKeyMono] {
+            let result = PortraitLightingRenderer.render(
+                image: source, effect: effect, intensity: 1, personMask: personMask
+            )
+            let background = try pixel(from: result.image, at: CGPoint(x: 56, y: 16))
+            XCTAssertTrue(result.status.applied)
+            for channel in 0..<3 {
+                if effect == .highKeyMono {
+                    XCTAssertGreaterThanOrEqual(background[channel], 254, "\(effect): \(background)")
+                } else {
+                    XCTAssertLessThanOrEqual(background[channel], 1, "\(effect): \(background)")
+                }
+            }
+            XCTAssertEqual(background[3], 255)
+        }
+    }
+
     func testEffectsUseDepthAndZeroIntensityPreservesSource() throws {
         let left = CIImage(color: CIColor(red: 0.75, green: 0.16, blue: 0.10))
             .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))

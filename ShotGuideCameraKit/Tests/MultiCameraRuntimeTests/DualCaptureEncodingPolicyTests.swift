@@ -18,7 +18,7 @@ final class DualCaptureEncodingPolicyTests: XCTestCase {
         XCTAssertEqual(plan.appliedBackBitsPerSecond, plan.requestedBackBitsPerSecond)
     }
 
-    func testBitratePlannerCapsDual4K30WithoutReducingFormat() {
+    func testBitratePlannerKeepsDual4K30AtRequestedHighBitrateByDefault() {
         let plan = DualCaptureBitratePlanner.plan(
             frontDimensions: DualCaptureVideoDimensions(width: 3_840, height: 2_160),
             frontFrameRate: 30,
@@ -28,17 +28,42 @@ final class DualCaptureEncodingPolicyTests: XCTestCase {
             bitrateMultiplier: 1
         )
 
-        XCTAssertTrue(plan.wasConstrained)
+        XCTAssertFalse(plan.wasConstrained)
         XCTAssertEqual(plan.requestedFrontBitsPerSecond, 27_371_520)
-        XCTAssertEqual(plan.appliedFrontBitsPerSecond, 15_000_000)
-        XCTAssertEqual(plan.appliedBackBitsPerSecond, 15_000_000)
-        XCTAssertLessThanOrEqual(
-            plan.appliedFrontBitsPerSecond + plan.appliedBackBitsPerSecond,
-            DualCaptureBitratePlanner.maximumAggregateBitsPerSecond
-        )
+        XCTAssertEqual(plan.appliedFrontBitsPerSecond, plan.requestedFrontBitsPerSecond)
+        XCTAssertEqual(plan.appliedBackBitsPerSecond, plan.requestedBackBitsPerSecond)
     }
 
-    func testBitratePlannerPreservesQualityLevelsBelow4KCap() {
+    func testBitratePlannerKeepsDual4K60HEVCAndH264AtRequestedRatesByDefault() {
+        let dimensions = DualCaptureVideoDimensions(width: 3_840, height: 2_160)
+        let hevc = DualCaptureBitratePlanner.plan(
+            frontDimensions: dimensions,
+            frontFrameRate: 60,
+            backDimensions: dimensions,
+            backFrameRate: 60,
+            codec: .hevc,
+            bitrateMultiplier: 1
+        )
+        let h264 = DualCaptureBitratePlanner.plan(
+            frontDimensions: dimensions,
+            frontFrameRate: 60,
+            backDimensions: dimensions,
+            backFrameRate: 60,
+            codec: .other,
+            bitrateMultiplier: 1
+        )
+
+        XCTAssertFalse(hevc.wasConstrained)
+        XCTAssertEqual(hevc.requestedFrontBitsPerSecond, 54_743_040)
+        XCTAssertEqual(hevc.appliedFrontBitsPerSecond, 54_743_040)
+        XCTAssertEqual(hevc.appliedBackBitsPerSecond, 54_743_040)
+        XCTAssertFalse(h264.wasConstrained)
+        XCTAssertEqual(h264.requestedFrontBitsPerSecond, 89_579_520)
+        XCTAssertEqual(h264.appliedFrontBitsPerSecond, 89_579_520)
+        XCTAssertEqual(h264.appliedBackBitsPerSecond, 89_579_520)
+    }
+
+    func testBitratePlannerPreservesSelectedBalancedAndEconomyBitratesByDefault() {
         let dimensions = DualCaptureVideoDimensions(width: 3_840, height: 2_160)
         let balanced = DualCaptureBitratePlanner.plan(
             frontDimensions: dimensions,
@@ -57,17 +82,17 @@ final class DualCaptureEncodingPolicyTests: XCTestCase {
             bitrateMultiplier: 0.65
         )
 
-        XCTAssertEqual(balanced.appliedFrontBitsPerSecond, 12_300_000)
-        XCTAssertEqual(balanced.appliedBackBitsPerSecond, 12_300_000)
-        XCTAssertEqual(economy.appliedFrontBitsPerSecond, 9_750_000)
-        XCTAssertEqual(economy.appliedBackBitsPerSecond, 9_750_000)
+        XCTAssertEqual(balanced.appliedFrontBitsPerSecond, 22_444_646)
+        XCTAssertEqual(balanced.appliedBackBitsPerSecond, 22_444_646)
+        XCTAssertEqual(economy.appliedFrontBitsPerSecond, 17_791_488)
+        XCTAssertEqual(economy.appliedBackBitsPerSecond, 17_791_488)
         XCTAssertLessThan(
             economy.appliedFrontBitsPerSecond,
             balanced.appliedFrontBitsPerSecond
         )
     }
 
-    func testBitratePlannerPreservesFloorForAsymmetricAndNonHEVCStreams() {
+    func testBitratePlannerKeepsAsymmetricHEVCAndH264RatesByDefault() {
         let asymmetric = DualCaptureBitratePlanner.plan(
             frontDimensions: DualCaptureVideoDimensions(width: 3_840, height: 2_160),
             frontFrameRate: 60,
@@ -85,17 +110,37 @@ final class DualCaptureEncodingPolicyTests: XCTestCase {
             bitrateMultiplier: 1
         )
 
-        XCTAssertEqual(
-            asymmetric.appliedBackBitsPerSecond,
-            DualCaptureBitratePlanner.minimumStreamBitsPerSecond
+        XCTAssertFalse(asymmetric.wasConstrained)
+        XCTAssertEqual(asymmetric.requestedFrontBitsPerSecond, 54_743_040)
+        XCTAssertEqual(asymmetric.requestedBackBitsPerSecond, 5_000_000)
+        XCTAssertEqual(asymmetric.appliedFrontBitsPerSecond, asymmetric.requestedFrontBitsPerSecond)
+        XCTAssertEqual(asymmetric.appliedBackBitsPerSecond, asymmetric.requestedBackBitsPerSecond)
+        XCTAssertFalse(h264.wasConstrained)
+        XCTAssertEqual(h264.requestedFrontBitsPerSecond, 22_394_880)
+        XCTAssertEqual(h264.appliedFrontBitsPerSecond, 22_394_880)
+        XCTAssertEqual(h264.appliedBackBitsPerSecond, 22_394_880)
+    }
+
+    func testBitratePlannerHonorsExplicitAggregateCap() {
+        let dimensions = DualCaptureVideoDimensions(width: 3_840, height: 2_160)
+        let plan = DualCaptureBitratePlanner.plan(
+            frontDimensions: dimensions,
+            frontFrameRate: 30,
+            backDimensions: dimensions,
+            backFrameRate: 30,
+            codec: .hevc,
+            bitrateMultiplier: 1,
+            maximumAggregateBitsPerSecond: 30_000_000
         )
+
+        XCTAssertTrue(plan.wasConstrained)
+        XCTAssertEqual(plan.requestedFrontBitsPerSecond, 27_371_520)
+        XCTAssertEqual(plan.appliedFrontBitsPerSecond, 15_000_000)
+        XCTAssertEqual(plan.appliedBackBitsPerSecond, 15_000_000)
         XCTAssertLessThanOrEqual(
-            asymmetric.appliedFrontBitsPerSecond + asymmetric.appliedBackBitsPerSecond,
-            DualCaptureBitratePlanner.maximumAggregateBitsPerSecond
+            plan.appliedFrontBitsPerSecond + plan.appliedBackBitsPerSecond,
+            30_000_000
         )
-        XCTAssertTrue(h264.wasConstrained)
-        XCTAssertEqual(h264.appliedFrontBitsPerSecond, 15_000_000)
-        XCTAssertEqual(h264.appliedBackBitsPerSecond, 15_000_000)
     }
 
     func testSegmentProfilePlannerChangesOnlyAtPressureLevel() {

@@ -1,4 +1,5 @@
 import Foundation
+import CameraUI
 
 /// Stable identifiers for the independently editable Dashboard HUD elements.
 enum RideHUDWidgetID: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
@@ -56,6 +57,14 @@ struct RideHUDExportLayout: Codable, Equatable, Sendable {
     let style: RideHUDStyle
     let opacity: Double
     let widgets: [RideHUDExportWidget]
+
+    // Snapshot size includes widget scale; undo it to recover the HUD canvas.
+    func mapPlacement(snapshotSize: CGSize) -> HUDMapFadeLayout.Placement {
+        let scale = CGFloat(widgets.first { $0.id == RideHUDWidgetID.map.rawValue }?.scale ?? 1)
+        let canvasSize = CGSize(width: snapshotSize.width / max(scale, 0.001),
+                                height: snapshotSize.height / max(scale * 0.18, 0.001))
+        return RideHUDDashboardLayoutMetrics.mapPlacement(layout: self, in: canvasSize)
+    }
 }
 
 /// The UI and the video renderer share this normalized layout contract.
@@ -76,7 +85,7 @@ struct RideHUDLayoutSnapshot: Codable, Equatable, Sendable {
         .acceleration: .init(normalizedX: 0.16, normalizedY: 0.60),
         .distance: .init(normalizedX: 0.16, normalizedY: 0.70),
         .pace: .init(normalizedX: 0.84, normalizedY: 0.30),
-        .map: .init(normalizedX: 0.50, normalizedY: 0.70)
+        .map: .init(normalizedX: 0.50, normalizedY: 1) // HUDPOS1004: dock at the lowest legal position.
     ])
 
     init(widgets: [RideHUDWidgetID: RideHUDWidgetLayout]) {

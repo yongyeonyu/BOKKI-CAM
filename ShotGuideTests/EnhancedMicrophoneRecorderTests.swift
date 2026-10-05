@@ -6,6 +6,187 @@ import XCTest
 @testable import ShotGuide
 
 final class EnhancedMicrophoneRecorderTests: XCTestCase {
+    // AIR18T1004: opt-in physical Bluetooth capture; never substitutes synthetic
+    // samples for the connected AirPods input or triggers the camera shutter.
+    @MainActor
+    func testAIR18T1004ConnectedAirPodsWritesPlayableAudio() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_CONNECTED_AIRPODS"] == "1",
+                          "Requires an explicitly requested physical AirPods recording test")
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Bluetooth microphone hardware requires a physical iPhone")
+        #endif
+
+        // Transfer a bounded, sanitized tail through xcresult when CoreDevice
+        // cannot copy the live, growing diagnostics file completely.
+        CameraDiagnostics.shared.flush()
+        let handle = try FileHandle(forReadingFrom: CameraDiagnostics.shared.logURL)
+        let length = try handle.seekToEnd()
+        let offset = length > 2_097_152 ? length - 2_097_152 : 0
+        try handle.seek(toOffset: offset)
+        var tail = try handle.read(upToCount: Int(min(length, 2_097_152))) ?? Data()
+        try handle.close()
+        if offset > 0, let newline = tail.firstIndex(of: 10) {
+            tail = Data(tail.suffix(from: tail.index(after: newline)))
+        }
+        let log = XCTAttachment(data: CameraPrivacySanitizer.sanitizedDiagnosticLogData(tail),
+                                uniformTypeIdentifier: "public.plain-text")
+        log.name = "AIR18T1004-before-audio-diagnostics.jsonl"
+        log.lifetime = .keepAlways
+        add(log)
+
+        let session = AVAudioSession.sharedInstance()
+        let recorder = AirPodsTrackRecorder.shared
+        try XCTSkipIf(recorder.isActive, "Preserve an existing microphone take")
+        try XCTSkipUnless(AVAudioApplication.shared.recordPermission == .granted,
+                          "Microphone permission must already be granted; no implicit permission request")
+        let savedCategory = session.category
+        let savedMode = session.mode
+        let savedOptions = session.categoryOptions
+        let savedPreferredInput = session.preferredInput
+        var report: [String: Any] = ["requested_recording_seconds": 5]
+        defer {
+            let restorationSteps: [(String, () throws -> Void)] = [
+                ("deactivate", { try session.setActive(false, options: [.notifyOthersOnDeactivation]) }),
+                ("category", { try session.setCategory(savedCategory, mode: savedMode, options: savedOptions) }),
+                ("preferred_input", { try session.setPreferredInput(savedPreferredInput) })
+            ]
+            var errors: [String] = []
+            for (name, restore) in restorationSteps {
+                do { try restore() }
+                catch { errors.append("\(name): \(error.localizedDescription)") }
+            }
+            let restored = session.category == savedCategory && session.mode == savedMode
+                && session.categoryOptions == savedOptions
+                && session.preferredInput?.uid == savedPreferredInput?.uid
+            report["test_session_configuration_restored"] = restored
+            XCTAssertTrue(restored, "Restore the audio configuration before this opt-in probe")
+            if !errors.isEmpty {
+                report["test_session_restore_errors"] = errors
+                XCTFail("Audio probe cleanup failed: \(errors.joined(separator: "; "))")
+            }
+            if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+                let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+                attachment.name = "AIR18T1004-hardware-readback"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+        try session.setCategory(.playAndRecord, mode: .videoRecording, options: [.allowBluetoothHFP])
+        try session.setActive(true)
+        var inputs = session.availableInputs ?? []
+        var inputDiscoveryPollCount = 0
+        // Bluetooth input discovery can finish after activation. This bounded
+        // fixture wait never substitutes a built-in microphone for AirPods.
+        while !inputs.contains(where: {
+            ($0.portType == .bluetoothHFP || $0.portType == .bluetoothLE)
+                && $0.portName.localizedCaseInsensitiveContains("AirPods")
+        }), inputDiscoveryPollCount < 24 {
+            try await Task.sleep(for: .milliseconds(250))
+            inputDiscoveryPollCount += 1
+            inputs = session.availableInputs ?? []
+        }
+        report["input_discovery_poll_count"] = inputDiscoveryPollCount
+        report["prepared_category"] = session.category.rawValue
+        report["prepared_mode"] = session.mode.rawValue
+        report["available_inputs"] = inputs.map { port in
+            ["port_type": port.portType.rawValue, "channels": port.channels?.count ?? 0,
+             "channel_metadata_present": port.channels != nil,
+             "is_airpods": port.portName.localizedCaseInsensitiveContains("AirPods")] as [String: Any]
+        }
+        let bluetooth = inputs.filter { $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE }
+        try XCTSkipUnless(bluetooth.contains { $0.portName.localizedCaseInsensitiveContains("AirPods") },
+                          "No connected AirPods microphone; connect and wear AirPods before retrying")
+
+        // AIR18T1004: normal camera audio can hide a connected Bluetooth input.
+        // Require the production recorder to discover it from that category,
+        // instead of preparing an HFP-capable category on its behalf.
+        try session.setCategory(.record, mode: .videoRecording, options: [])
+        try session.setPreferredInput(nil)
+        try session.setActive(true)
+        report["recorder_entry_category"] = session.category.rawValue
+        report["recorder_entry_options"] = session.categoryOptions.rawValue
+        report["recorder_entry_input_types"] = (session.availableInputs ?? []).map { $0.portType.rawValue }
+        let directory = try makeTemporaryDirectory(prefix: "AIR18T1004")
+        let preparedPreferredInputUID = session.preferredInput?.uid
+        let oldLevelHandler = recorder.levelHandler
+        let levels = AirPodsHardwareLevelProbe()
+        recorder.levelHandler = { role, rms, peak in levels.append(role: role.rawValue, rms: rms, peak: peak) }
+        defer {
+            if recorder.isActive {
+                do {
+                    if let failure = try recorder.finish()?.failure {
+                        report["early_finish_error"] = failure
+                        XCTFail("Audio probe early finish failed: \(failure)")
+                    }
+                } catch {
+                    report["early_finish_error"] = error.localizedDescription
+                    XCTFail("Audio probe early finish failed: \(error.localizedDescription)")
+                }
+            }
+            recorder.levelHandler = oldLevelHandler
+        }
+        let start = try XCTUnwrap(try recorder.startIfAvailable(directory: directory),
+                                 "A connected AirPods port must start the production recorder")
+        report["start_mode"] = start.mode.rawValue
+        report["roles"] = start.roles.map(\.rawValue)
+        report["fallback_reason"] = start.fallbackReason ?? "none"
+        report["active_bluetooth_route"] = AirPodsTrackRecorder.bluetoothRouteProbeFields()
+        let appliedAirPods = try XCTUnwrap(session.currentRoute.inputs.first {
+            ($0.portType == .bluetoothHFP || $0.portType == .bluetoothLE)
+                && $0.portName.localizedCaseInsensitiveContains("AirPods")
+        }, "The applied input must be the connected AirPods, not another Bluetooth microphone")
+        let appliedAirPodsUID = appliedAirPods.uid
+        try await Task.sleep(for: .seconds(5))
+        let take = try XCTUnwrap(try recorder.finish())
+        report["take_failure"] = take.failure ?? "none"
+        report["level_callbacks"] = levels.snapshot()
+        XCTAssertNil(take.failure)
+        XCTAssertEqual(session.category, .record)
+        XCTAssertEqual(session.mode, .videoRecording)
+        XCTAssertEqual(session.categoryOptions, [])
+        XCTAssertTrue(session.preferredInput?.uid == preparedPreferredInputUID,
+                      "The recorder must restore the previous preferred input")
+        XCTAssertFalse(recorder.isActive)
+        let airPods = try XCTUnwrap(take.tracks.first { $0.role == .AirPods })
+        XCTAssertTrue(airPods.inputUID == appliedAirPodsUID, "Recorded track belongs to the applied AirPods input")
+        XCTAssertGreaterThanOrEqual(levels.count(for: "AirPods"), 10)
+        var segmentReports: [[String: Any]] = []
+        var recordedSeconds = 0.0
+        for segment in airPods.segments {
+            let file = try AVAudioFile(forReading: segment.fileURL)
+            let format = file.processingFormat
+            XCTAssertGreaterThan(file.length, 0)
+            XCTAssertEqual(file.length, segment.frameCount)
+            XCTAssertEqual(format.sampleRate, segment.sampleRate, accuracy: 1)
+            let capacity = AVAudioFrameCount(min(file.length, 262_144))
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity))
+            try file.read(into: buffer)
+            let samples = try XCTUnwrap(buffer.floatChannelData)
+            var energy = 0.0
+            for channel in 0..<Int(format.channelCount) {
+                for frame in 0..<Int(buffer.frameLength) {
+                    let sample = Double(samples[channel][frame])
+                    energy += sample * sample
+                }
+            }
+            let seconds = Double(file.length) / format.sampleRate
+            recordedSeconds += seconds
+            segmentReports.append(["frame_count": file.length, "sample_rate": format.sampleRate,
+                                   "channels": format.channelCount, "seconds": seconds,
+                                   "decoded_sample_energy": energy])
+            XCTAssertGreaterThan(energy, 0, "Actual Bluetooth audio must contain nonzero samples")
+            let attachment = XCTAttachment(contentsOfFile: segment.fileURL)
+            attachment.name = "AIR18T1004-AirPods-\(segmentReports.count).caf"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        report["airpods_segments"] = segmentReports
+        report["recorded_seconds"] = recordedSeconds
+        XCTAssertGreaterThan(recordedSeconds, 2.5)
+        XCTAssertLessThan(recordedSeconds, 8)
+        // Keep this test's media for failure analysis. User media and Photos are untouched.
+    }
+
     func testIPHAUD914AAlignsIndependentAudioAndVideoClockEpochs() async throws {
         let directory = try makeTemporaryDirectory(prefix: "IPHAUD914A-clock")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -506,5 +687,25 @@ final class EnhancedMicrophoneRecorderTests: XCTestCase {
             throw NSError(domain: "EnhancedMicrophoneRecorderTests", code: Int(status))
         }
         return sample
+    }
+}
+
+private final class AirPodsHardwareLevelProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: [String: Double]] = [:]
+
+    func append(role: String, rms: Float, peak: Float) {
+        lock.lock(); defer { lock.unlock() }
+        let old = values[role] ?? ["callbacks": 0, "maximum_rms_db": -160, "maximum_peak_db": -160]
+        values[role] = ["callbacks": old["callbacks", default: 0] + 1,
+                        "maximum_rms_db": max(old["maximum_rms_db", default: -160], Double(rms)),
+                        "maximum_peak_db": max(old["maximum_peak_db", default: -160], Double(peak))]
+    }
+
+    func count(for role: String) -> Double { snapshot()[role]?["callbacks"] ?? 0 }
+
+    func snapshot() -> [String: [String: Double]] {
+        lock.lock(); defer { lock.unlock() }
+        return values
     }
 }

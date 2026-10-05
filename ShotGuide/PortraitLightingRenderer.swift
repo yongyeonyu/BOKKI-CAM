@@ -43,7 +43,8 @@ extension PortraitLightingRenderer {
                 for: image,
                 quality: CameraPersonMaskQualityPolicy.quality(for: .stillPhoto),
                 maximumDimension: 2048,
-                requiresPerson: true
+                requiresPerson: true,
+                feathersEdges: false
             )
         )
         guard let resolvedMask else {

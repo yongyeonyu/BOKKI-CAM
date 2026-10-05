@@ -123,27 +123,3 @@ struct PortraitBackgroundControls: View {
         )
     }
 }
-
-/// A head-and-shoulders framing guide; it is never baked into the photo.
-struct PortraitCompositionGuide: View {
-    var body: some View {
-        GeometryReader { geometry in
-            let size = geometry.size
-            Path { path in
-                let head = CGRect(x: size.width * 0.32, y: size.height * 0.16,
-                                  width: size.width * 0.36, height: size.height * 0.30)
-                path.addEllipse(in: head)
-                path.move(to: CGPoint(x: size.width * 0.15, y: size.height * 0.75))
-                path.addQuadCurve(to: CGPoint(x: size.width * 0.85, y: size.height * 0.75),
-                                  control: CGPoint(x: size.width * 0.5, y: size.height * 0.28))
-                path.move(to: CGPoint(x: size.width * 0.34, y: size.height * 0.29))
-                path.addLine(to: CGPoint(x: size.width * 0.66, y: size.height * 0.29))
-            }
-            .stroke(.white.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
-            .shadow(color: .black.opacity(0.8), radius: 1)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .accessibilityIdentifier("shotguide.portrait.guide.overlay")
-    }
-}

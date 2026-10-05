@@ -71,6 +71,7 @@ final class RealtimeMultiCameraPiPRecorder: @unchecked Sendable {
     private var maximumObservedSkewSeconds = 0.0
     private var cachedHUDOverlay: CIImage?
     private var cachedHUDTime = -Double.infinity
+    private var cachedHUDHasLocation: Bool?
     private var isFinished = false
 
     init(
@@ -427,7 +428,7 @@ final class RealtimeMultiCameraPiPRecorder: @unchecked Sendable {
             fail("pip_configuration_changed")
             return
         }
-        if snapshot.hudStyle == .dashboard, snapshot.mapImage == nil {
+        if snapshot.hasMissingRequiredDashboardMap {
             fail("dashboard_map_snapshot_unavailable")
             return
         }
@@ -448,14 +449,19 @@ final class RealtimeMultiCameraPiPRecorder: @unchecked Sendable {
             mainTransform: mainTransform,
             subTransform: subTransform
         )
-        if let style = snapshot.hudStyle, let hudState = snapshot.hudState {
+        if let style = snapshot.hudStyle,
+           let timestamp = snapshot.presentationTimestamp(atHostSeconds: pair.seconds) {
             // PIPBG1003A: telemetry changes at sensor cadence; reuse its bitmap
             // between updates instead of redrawing large HUD text at video FPS.
-            if cachedHUDOverlay == nil || pair.seconds - cachedHUDTime >= 0.2 {
-                cachedHUDOverlay = RideHUDVideoProcessor.makeOverlayFrame(style: style, state: hudState,
+            let hasLocation = snapshot.hudState != nil
+            if cachedHUDOverlay == nil || pair.seconds - cachedHUDTime >= 0.2
+                || cachedHUDHasLocation != hasLocation {
+                cachedHUDOverlay = RideHUDVideoProcessor.makeOverlayFrame(style: style, state: snapshot.hudState,
+                    timestamp: timestamp,
                     measurementSystem: snapshot.measurementSystem, sourceExtent: canvas,
                     layout: snapshot.hudLayout, mapImage: snapshot.mapImage)
                 cachedHUDTime = pair.seconds
+                cachedHUDHasLocation = hasLocation
             }
             let overlay = cachedHUDOverlay!
             output = overlay.composited(over: output).cropped(to: canvas)

@@ -110,7 +110,8 @@ public struct DualCaptureStoragePressureController: Equatable, Sendable {
         requiredBitsPerSecond: Int,
         safeVideoBitsPerSecond: Int?,
         backPressureRate: Double,
-        now: TimeInterval
+        now: TimeInterval,
+        critical: Bool = false
     ) -> DualCaptureStoragePressureTransition? {
         guard now.isFinite else { return nil }
         let storageOverBudget = safeVideoBitsPerSecond.map {
@@ -119,6 +120,42 @@ public struct DualCaptureStoragePressureController: Equatable, Sendable {
         let writerUnderPressure = backPressureRate.isFinite
             && backPressureRate >= Self.backPressureWarningRate
         let overloaded = storageOverBudget || writerUnderPressure
+
+        // Throughput uncertainty and writer backpressure remain visible to the
+        // caller, but only a critical resource state may reduce capture quality.
+        // A noncritical observation also clears any prior critical reduction in
+        // one step so the next boundary can use the normal capture profile.
+        if !critical {
+            let target: DualCaptureStoragePressureState = (storageOverBudget
+                || writerUnderPressure || safeVideoBitsPerSecond == nil)
+                ? .bandwidthWarning : .normal
+            guard target != state else {
+                pressureSamples = 0
+                healthySamples = 0
+                stateEnteredAt = now
+                return nil
+            }
+            let previous = state
+            state = target
+            stateEnteredAt = now
+            pressureSamples = 0
+            healthySamples = 0
+            let reason: String
+            if target == .bandwidthWarning {
+                if storageOverBudget { reason = "storage_over_budget" }
+                else if writerUnderPressure { reason = "writer_back_pressure" }
+                else { reason = "storage_estimate_unavailable" }
+            } else {
+                reason = "noncritical_recovery"
+            }
+            return DualCaptureStoragePressureTransition(
+                from: previous,
+                to: target,
+                action: target.adaptationAction,
+                reason: reason
+            )
+        }
+
         let enteredAt = stateEnteredAt ?? now
         guard now - enteredAt >= Self.minimumStateDwellSeconds || stateEnteredAt == nil else {
             if overloaded {

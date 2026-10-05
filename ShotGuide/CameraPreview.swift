@@ -1220,7 +1220,7 @@ final class CameraSensorDriver: NSObject,
 
     private enum OwnedBufferCopyResult {
         case success(CVPixelBuffer)
-        case failure(OwnedBufferCopyFailure)
+        case failure(OwnedBufferCopyFailure, allocationStatus: CVReturn? = nil)
     }
 
     private let lock = NSLock()
@@ -1235,6 +1235,7 @@ final class CameraSensorDriver: NSObject,
     private var recentFrameProgress: [FrameProgress] = []
     private let frameProgressHistoryLimit = 256
     private var liveFrameHandlers: [UUID: (CVPixelBuffer, CMTime) -> Void] = [:]
+    private var liveFrameBufferAllowances: [UUID: Int] = [:]
     private var frameSequence: UInt64 = 0
     private var frameDeliveryEnabled = true
     private var frameDeliveryGeneration: UInt64 = 0
@@ -1261,6 +1262,8 @@ final class CameraSensorDriver: NSObject,
     private var preparedPoolSignature: String?
     private var preparedPixelFormatType: OSType?
     private var preparedPoolMaximumBufferCount: Int?
+    private var preparedPoolMinimumBufferCount: Int?
+    private var requestedPoolMaximumBufferCount: Int?
 
     init(bufferLimit: Int = 6, diagnosticLabel: String = "single_camera") {
         recentBufferLimit = max(1, min(bufferLimit, 12))
@@ -1272,11 +1275,15 @@ final class CameraSensorDriver: NSObject,
     static func boundedPoolMaximumBufferCount(
         minimumBufferCount: Int,
         requestedMaximumBufferCount: Int,
-        retainedBufferCount: Int
+        retainedBufferCount: Int,
+        retainedConsumerBufferCount: Int = 0
     ) -> Int {
-        let minimum = max(1, min(minimumBufferCount, 4))
-        let requestedMaximum = max(minimum, min(requestedMaximumBufferCount, 8))
-        return max(requestedMaximum, max(0, retainedBufferCount) + minimum + 1)
+        CameraPreviewBufferPoolPolicy.maximumBufferCount(
+            minimumBufferCount: minimumBufferCount,
+            requestedMaximumBufferCount: requestedMaximumBufferCount,
+            retainedHistoryBufferCount: retainedBufferCount,
+            retainedConsumerBufferCount: retainedConsumerBufferCount
+        )
     }
 
     func setOrientationResolution(_ resolution: CameraOrientationResolution?) {
@@ -1382,6 +1389,8 @@ final class CameraSensorDriver: NSObject,
             preparedPoolSignature = nil
             preparedPixelFormatType = nil
             preparedPoolMaximumBufferCount = nil
+            preparedPoolMinimumBufferCount = nil
+            requestedPoolMaximumBufferCount = nil
             lastReportedFrameSignature = nil
         }
         lock.unlock()
@@ -1429,16 +1438,16 @@ final class CameraSensorDriver: NSObject,
     ) {
         guard width > 0, height > 0 else { return }
         let minimum = max(1, min(minimumBufferCount, 4))
-        // recentBuffers and the minimum warm buffer retain pool allocations.
-        // Leave one slot for the next frame so the threshold cannot deadlock
-        // the preview as soon as the retention window is full.
+        lock.lock()
+        // LOG11O1005: a portrait renderer also retains segmentation, pending,
+        // displayed and GPU frames outside recentBuffers. Reserve those leases.
         let maximum = Self.boundedPoolMaximumBufferCount(
             minimumBufferCount: minimum,
             requestedMaximumBufferCount: maximumBufferCount,
-            retainedBufferCount: recentBufferLimit
+            retainedBufferCount: recentBufferLimit,
+            retainedConsumerBufferCount: liveFrameBufferAllowances.values.reduce(0, +)
         )
         let signature = "\(width)x\(height):\(pixelFormatType):\(minimum):\(maximum)"
-        lock.lock()
         if preparedPoolSignature == signature {
             lock.unlock()
             return
@@ -1447,6 +1456,8 @@ final class CameraSensorDriver: NSObject,
         preallocatedPoolBuffers.removeAll(keepingCapacity: false)
         preparedPoolSignature = nil
         preparedPoolMaximumBufferCount = nil
+        preparedPoolMinimumBufferCount = nil
+        requestedPoolMaximumBufferCount = nil
         var pool: CVPixelBufferPool?
         let poolAttributes: [String: Any] = [
             kCVPixelBufferPoolMinimumBufferCountKey as String: minimum,
@@ -1478,6 +1489,8 @@ final class CameraSensorDriver: NSObject,
         preparedPoolSignature = signature
         preparedPixelFormatType = pixelFormatType
         preparedPoolMaximumBufferCount = maximum
+        preparedPoolMinimumBufferCount = minimum
+        requestedPoolMaximumBufferCount = maximumBufferCount
         lock.unlock()
     }
 
@@ -1581,9 +1594,10 @@ final class CameraSensorDriver: NSObject,
             switch makeOwnedPixelBuffer(from: sourceBuffer) {
             case let .success(owned):
                 pixelBuffer = owned
-            case let .failure(failure):
+            case let .failure(failure, allocationStatus):
                 recordBufferCopyFailure(
                     failure,
+                    allocationStatus: allocationStatus,
                     width: sourceWidth,
                     height: sourceHeight,
                     pixelFormat: sourcePixelFormat,
@@ -1733,6 +1747,7 @@ final class CameraSensorDriver: NSObject,
 
     private func recordBufferCopyFailure(
         _ failure: OwnedBufferCopyFailure,
+        allocationStatus: CVReturn?,
         width: Int,
         height: Int,
         pixelFormat: OSType,
@@ -1753,6 +1768,8 @@ final class CameraSensorDriver: NSObject,
         let shouldReport = uptime - lastCopyFailureDiagnosticUptime >= 1
         if shouldReport { lastCopyFailureDiagnosticUptime = uptime }
         let cadenceSkippedFrames = cadenceSkippedFrameCount
+        let poolMaximum = preparedPoolMaximumBufferCount
+        let consumerAllowance = liveFrameBufferAllowances.values.reduce(0, +)
         lock.unlock()
 
         guard shouldReport else { return }
@@ -1762,6 +1779,10 @@ final class CameraSensorDriver: NSObject,
             "height": String(height),
             "pixel_format": String(pixelFormat),
             "failure_reason": failure.rawValue,
+            "allocation_status": allocationStatus.map { String($0) } ?? "none",
+            "allocation_threshold_exceeded": String(allocationStatus == kCVReturnWouldExceedAllocationThreshold),
+            "pool_maximum_buffers": poolMaximum.map { String($0) } ?? "none",
+            "consumer_retained_buffer_allowance": String(consumerAllowance),
             "failure_count": String(failureCount),
             "cadence_skipped_frames": String(cadenceSkippedFrames)
         ])
@@ -1813,7 +1834,7 @@ final class CameraSensorDriver: NSObject,
             // A valid pool is the ownership boundary. In particular, do not
             // bypass its threshold with an unbounded direct allocation.
             guard status == kCVReturnSuccess, destination != nil else {
-                return .failure(.poolAllocation)
+                return .failure(.poolAllocation, allocationStatus: status)
             }
         } else if pool == nil {
             let status = CVPixelBufferCreate(
@@ -1828,7 +1849,7 @@ final class CameraSensorDriver: NSObject,
                 &destination
             )
             guard status == kCVReturnSuccess, destination != nil else {
-                return .failure(.directAllocation)
+                return .failure(.directAllocation, allocationStatus: status)
             }
         } else {
             return .failure(.poolUnavailable)
@@ -1980,10 +2001,15 @@ final class CameraSensorDriver: NSObject,
     }
 
     @discardableResult
-    func addLiveFrameHandler(_ handler: @escaping (CVPixelBuffer, CMTime) -> Void) -> UUID {
+    func addLiveFrameHandler(
+        retainedBufferAllowance: Int = 0,
+        _ handler: @escaping (CVPixelBuffer, CMTime) -> Void
+    ) -> UUID {
         let id = UUID()
         lock.lock()
         liveFrameHandlers[id] = handler
+        liveFrameBufferAllowances[id] = max(0, min(retainedBufferAllowance, 16))
+        updatePoolConsumerBudgetLocked()
         lock.unlock()
         return id
     }
@@ -1991,7 +2017,26 @@ final class CameraSensorDriver: NSObject,
     func removeLiveFrameHandler(_ id: UUID) {
         lock.lock()
         liveFrameHandlers.removeValue(forKey: id)
+        liveFrameBufferAllowances.removeValue(forKey: id)
+        updatePoolConsumerBudgetLocked()
         lock.unlock()
+    }
+
+    /// Changes only the allocation threshold; the existing pool and live frames
+    /// remain valid when a renderer connects or disconnects.
+    private func updatePoolConsumerBudgetLocked() {
+        guard let minimum = preparedPoolMinimumBufferCount,
+              let requestedMaximum = requestedPoolMaximumBufferCount,
+              let signature = preparedPoolSignature else { return }
+        let maximum = Self.boundedPoolMaximumBufferCount(
+            minimumBufferCount: minimum,
+            requestedMaximumBufferCount: requestedMaximum,
+            retainedBufferCount: recentBufferLimit,
+            retainedConsumerBufferCount: liveFrameBufferAllowances.values.reduce(0, +)
+        )
+        preparedPoolMaximumBufferCount = maximum
+        preparedPoolSignature = signature.split(separator: ":").dropLast()
+            .joined(separator: ":") + ":\(maximum)"
     }
 
     func discardBufferedFrames() {
@@ -2925,7 +2970,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             reportedFirstFrame = false
             renderLock.unlock()
             let sourceDriver = sensorDriver
-            let handlerID = sourceDriver.addLiveFrameHandler { [weak self, weak sourceDriver] pixelBuffer, timestamp in
+            // Latest source, pending segmentation, completed segmentation,
+            // last valid display and the active GPU request can outlive history.
+            let handlerID = sourceDriver.addLiveFrameHandler(retainedBufferAllowance: 5) { [weak self, weak sourceDriver] pixelBuffer, timestamp in
                 guard let sourceDriver else { return }
                 self?.receive(
                     pixelBuffer,
@@ -3492,7 +3539,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             let mask = (try? CameraPersonMaskRenderer.backgroundMask(
                 for: analysisImage,
                 quality: CameraPersonMaskQualityPolicy.quality(for: frame.requiresPerson ? .portraitPreview : .livePreview),
-                requiresPerson: frame.requiresPerson
+                requiresPerson: frame.requiresPerson,
+                feathersEdges: !frame.requiresPerson
             )).map {
                 CameraMaskCompositor.normalizedMask($0, to: oriented.extent)
             }
@@ -4038,7 +4086,7 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             let generation = liveFrameGeneration
             stateLock.unlock()
             let sourceDriver = sensorDriver
-            let handlerID = sourceDriver.addLiveFrameHandler { [weak self, weak sourceDriver] pixelBuffer, timestamp in
+            let handlerID = sourceDriver.addLiveFrameHandler(retainedBufferAllowance: 2) { [weak self, weak sourceDriver] pixelBuffer, timestamp in
                 guard let sourceDriver else { return }
                 self?.receive(
                     pixelBuffer,
@@ -7097,6 +7145,21 @@ final class MultiCamPreviewView: UIView {
         backLayerView.accessibilityIdentifier = "shotguide.multicam.preview.back"
         frontLayerView.accessibilityValue = activePane == .front ? "Main" : "Secondary"
         backLayerView.accessibilityValue = activePane == .back ? "Main" : "Secondary"
+        // PIPTST1004: XCTest's bounding-corner pinch can hit the overlaid
+        // sensor menu. Expose the actual pane interior only in this UI test;
+        // touches still go through the native pinch recognizer.
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPiPGestures") {
+            for pane in MultiCamPreviewPane.allCases {
+                let frame = frames[pane] ?? .zero
+                let target = pane == .front ? frontGestureTarget : backGestureTarget
+                target.accessibilityIdentifier = "shotguide.multicam.preview.\(pane.rawValue).gesture"
+                target.accessibilityLabel = "\(pane.rawValue) preview gesture area"
+                target.accessibilityFrameInContainerSpace = frame.insetBy(
+                    dx: frame.width * 0.2, dy: frame.height * 0.28
+                )
+            }
+            accessibilityElements = [frontLayerView, backLayerView, frontGestureTarget, backGestureTarget]
+        }
         if let customization, customization.enabled.contains("multi") {
             let frontFirst = customization.zIndex("front", key: "multi") > customization.zIndex("back", key: "multi")
             bringSubviewToFront(container(for: frontFirst ? .front : .back))
@@ -7106,6 +7169,8 @@ final class MultiCamPreviewView: UIView {
 
     private lazy var frontLayerView = PreviewLayerContainer(layer: frontLayer)
     private lazy var backLayerView = PreviewLayerContainer(layer: backLayer)
+    private lazy var frontGestureTarget = UIAccessibilityElement(accessibilityContainer: self)
+    private lazy var backGestureTarget = UIAccessibilityElement(accessibilityContainer: self)
 
     private func container(for pane: MultiCamPreviewPane) -> PreviewLayerContainer {
         pane == .front ? frontLayerView : backLayerView
@@ -7186,9 +7251,13 @@ final class MultiCamPreviewView: UIView {
         case .back:
             size = backOutputSize
         }
+        // ROTAUT1005: these are logical output-format dimensions. A sensor's
+        // mounting angle (for example iPhone 18 front portrait = native 0°)
+        // must not flip the PIP aspect relative to the saved upright output.
+        let outputRotation = pane == .front ? frontOutputRotation : backOutputRotation
         return MultiCamPreviewNormalizedRect.rotatedOutputAspectRatio(
             sourceSize: size,
-            rotationAngle: resolvedPreviewRotation(for: pane == .front ? .front : .back)
+            rotationAngle: outputRotation ?? rotationAngle
         )
     }
 
@@ -7199,8 +7268,11 @@ final class MultiCamPreviewView: UIView {
             CGFloat($0.previewRotationDegrees)
         }
         let coordinatorAngle = rotationCoordinators[position]?.videoRotationAngleForHorizonLevelCapture
-        return explicitOutputRotation
-            ?? (usesHorizonLevelRotation ? sensorAngle ?? coordinatorAngle : nil)
+        // ROTAUT1005: the service already resolved Auto/manual for this
+        // physical sensor. Raw menu angles must not override its mounting map.
+        return sensorAngle
+            ?? explicitOutputRotation
+            ?? (usesHorizonLevelRotation ? coordinatorAngle : nil)
             ?? rotationAngle
     }
 

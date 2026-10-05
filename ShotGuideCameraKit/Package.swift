@@ -50,7 +50,7 @@ let package = Package(
             dependencies: [.product(name: "CameraContracts", package: "CameraContracts")],
             sources: [
                 "CameraCore.swift", "HorizonLeveling.swift", "HorizonLockContracts.swift", "MediaTimelineSelection.swift",
-                "RealtimeVideoPairingPolicy.swift",
+                "RealtimeVideoPairingPolicy.swift", "MediaWallClock.swift",
                 "HorizonLockGeometry.swift", "HorizonLockAlgorithm.swift",
                 "RecordingPhotoLibraryPolicy.swift", "CaptureProcessingQueueOrder.swift",
                 "BubbleLevelHapticPolicy.swift", "BubbleLevelProjection.swift", "RideHUDMapCameraPolicy.swift"
@@ -161,6 +161,7 @@ let package = Package(
         .target(
             name: "MultiPhotoModeRuntime",
             dependencies: [
+                "MultiPhotoModeKit",
                 "CameraCore",
                 "CameraHardwareKit",
                 "ImagePipeline",

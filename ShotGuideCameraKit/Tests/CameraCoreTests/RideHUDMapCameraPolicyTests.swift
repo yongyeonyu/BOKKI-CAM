@@ -2,6 +2,88 @@ import XCTest
 @testable import CameraCore
 
 final class RideHUDMapCameraPolicyTests: XCTestCase {
+    func testHUDINT1004RendererWidthCorrectionPreservesLogicalHorizontalCoverage() {
+        let widths: [CGFloat] = [390, 440, 540, 880]
+        let speedsKmh = stride(from: 0.0, through: 100.0, by: 10.0).map { $0 }
+        XCTAssertEqual(RideHUDMapCameraPolicy.referenceViewportWidth, 390)
+
+        for kmh in speedsKmh {
+            var referenceSpan: Double?
+            for width in widths {
+                let size = CGSize(width: width, height: width * 0.7)
+                let logicalZoom = RideHUDMapCameraPolicy.zoomLevel(
+                    speedMetersPerSecond: kmh / 3.6,
+                    viewportSize: size
+                )
+                let rendererZoom = RideHUDMapCameraPolicy.rendererZoomLevel(
+                    logicalZoomLevel: logicalZoom,
+                    viewportSize: size
+                )
+                let normalizedHorizontalSpan = Double(width) / pow(2, rendererZoom)
+                if let referenceSpan {
+                    XCTAssertEqual(normalizedHorizontalSpan, referenceSpan, accuracy: 1e-10,
+                        "Same-aspect view widths must preserve horizontal geographic coverage at \(kmh) km/h")
+                } else {
+                    referenceSpan = normalizedHorizontalSpan
+                }
+                XCTAssertEqual(RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: kmh / 3.6,
+                    viewportSize: size), logicalZoom, accuracy: 0)
+            }
+        }
+    }
+
+    func testHUDINT1004RendererZoomClampsLogicalInputsAndFallsBackForInvalidSizes() {
+        let valid = CGSize(width: 540, height: 312)
+        XCTAssertEqual(RideHUDMapCameraPolicy.rendererZoomLevel(logicalZoomLevel: 18.6,
+            viewportSize: valid), 18.6 + log2(540 / 390), accuracy: 1e-12)
+        XCTAssertEqual(RideHUDMapCameraPolicy.rendererZoomLevel(logicalZoomLevel: -10,
+            viewportSize: CGSize(width: 390, height: 200)), 14.7, accuracy: 1e-12)
+        XCTAssertEqual(RideHUDMapCameraPolicy.rendererZoomLevel(logicalZoomLevel: 100,
+            viewportSize: CGSize(width: 390, height: 200)), 18.6, accuracy: 1e-12)
+        XCTAssertEqual(RideHUDMapCameraPolicy.rendererZoomLevel(logicalZoomLevel: .nan,
+            viewportSize: CGSize(width: 390, height: 200)), 18.6, accuracy: 1e-12)
+
+        let invalidSizes = [
+            CGSize.zero,
+            CGSize(width: 390, height: 0),
+            CGSize(width: -1, height: 200),
+            CGSize(width: 390, height: CGFloat.infinity),
+            CGSize(width: CGFloat.nan, height: 200),
+            CGSize(width: CGFloat.leastNonzeroMagnitude, height: 200)
+        ]
+        for size in invalidSizes {
+            XCTAssertEqual(RideHUDMapCameraPolicy.rendererZoomLevel(logicalZoomLevel: 17.25,
+                viewportSize: size), 17.25, accuracy: 1e-12)
+        }
+    }
+
+    func testMAPEXP1004ShallowViewportKeepsCoverageSpeedAndRasterIndependence() {
+        let portrait = CGSize(width: 540, height: 311.04)
+        let landscape = CGSize(width: 540, height: 99)
+        let stopped = RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: 0, viewportSize: landscape)
+        XCTAssertEqual(RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: 0, viewportSize: portrait), 18.6)
+        XCTAssertLessThan(stopped, 17.1)
+        XCTAssertGreaterThan(stopped, 16.8)
+        let coverage = landscape.height / pow(2, stopped)
+        XCTAssertEqual(coverage, (landscape.width * 0.55) / pow(2, 18.6), accuracy: 1e-10)
+        var previous = stopped
+        for kmh in stride(from: 1.0, through: 100.0, by: 1) {
+            let zoom = RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: kmh / 3.6, viewportSize: landscape)
+            XCTAssertLessThanOrEqual(zoom, previous)
+            XCTAssertLessThan(previous - zoom, 0.06)
+            XCTAssertEqual(zoom, RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: kmh / 3.6,
+                viewportSize: CGSize(width: landscape.width * 4, height: landscape.height * 4)), accuracy: 1e-10)
+            previous = zoom
+        }
+        XCTAssertEqual(previous, 14.7, accuracy: 1e-10)
+        let bicycleChange = RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: 10 / 3.6, viewportSize: landscape)
+            - RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: 50 / 3.6, viewportSize: landscape)
+        XCTAssertGreaterThan(bicycleChange, 1)
+        for size in [CGSize.zero, CGSize(width: CGFloat.infinity, height: 10), CGSize(width: 10, height: CGFloat.nan)] {
+            XCTAssertEqual(RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: 0, viewportSize: size), 18.6)
+        }
+    }
+
     func testGPSLossRemainsUnavailableUntilANewFixAndPreventsCrossGapInterpolation() throws {
         var availability = RideHUDMapCameraPolicy.LocationAvailability()
         availability.markUnavailable(at: 100.5, latestFixHostTime: 100)
@@ -101,6 +183,35 @@ final class RideHUDMapCameraPolicyTests: XCTestCase {
         XCTAssertEqual(try offset(37.56648, 126.978).x / oldScale.x, 4, accuracy: 1e-8)
         let movingScale = try offset(37.56648, 126.978, RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: 50 / 3.6))
         XCTAssertLessThan(movingScale.x, oldScale.x)
+
+        let widths: [CGFloat] = [390, 440, 540, 880]
+        var normalizedOffset: Double?
+        for width in widths {
+            let viewport = CGSize(width: width, height: width * 0.7)
+            let projected = try XCTUnwrap(RideHUDMapCameraPolicy.routeOffset(
+                latitude: 37.56648, longitude: 126.978,
+                centerLatitude: 37.56648, centerLongitude: 126.97795,
+                zoomLevel: 18.6, viewportSize: viewport
+            ))
+            let offsetPerPoint = projected.x / Double(width)
+            if let normalizedOffset {
+                XCTAssertEqual(offsetPerPoint, normalizedOffset, accuracy: 1e-10,
+                    "Radar offset must use the same width-corrected renderer scale")
+            } else {
+                normalizedOffset = offsetPerPoint
+            }
+        }
+        let legacyOffset = try XCTUnwrap(RideHUDMapCameraPolicy.routeOffset(
+            latitude: 37.56648, longitude: 126.978,
+            centerLatitude: 37.56648, centerLongitude: 126.97795, zoomLevel: 18.6
+        ))
+        let invalidViewportOffset = try XCTUnwrap(RideHUDMapCameraPolicy.routeOffset(
+            latitude: 37.56648, longitude: 126.978,
+            centerLatitude: 37.56648, centerLongitude: 126.97795,
+            zoomLevel: 18.6, viewportSize: .zero
+        ))
+        XCTAssertEqual(invalidViewportOffset, legacyOffset,
+            "Invalid optional viewport retains the legacy route scale")
     }
 
     func testProjectionWrapsDatelineAndBoundsPoles() throws {

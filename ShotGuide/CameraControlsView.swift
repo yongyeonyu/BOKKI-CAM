@@ -794,7 +794,7 @@ struct CameraControlsView: View {
                 topActionCapsule
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 38)
+            .frame(height: CameraUIControlMetrics.topActionRowHeight)
             .padding(.horizontal, CameraUIControlMetrics.topBarContentHorizontalPadding)
             .background(.black.opacity(0.42), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
@@ -830,7 +830,7 @@ struct CameraControlsView: View {
         }
         .padding(.top, 0)
         .padding(.horizontal, CameraUIControlMetrics.topBarOuterMargin)
-        .padding(.bottom, 22)
+        .padding(.bottom, CameraUIControlMetrics.topBarBottomSpacing)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.camera.topBar")
     }
