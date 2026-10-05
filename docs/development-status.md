@@ -1,6 +1,6 @@
 # ShotGuide 개발 상태 — 2026-10-05
 
-현재 RELPKG1005에서 누적 승인 변경을 보존해 리뷰·패키지 정리·비용 개선·문서를 갱신하고 1.0.2(14) TestFlight 배포를 준비 중입니다. main의 이전 기준은7598558, 이번 변경의 최종 Git/배포 근거는 `/private/tmp/SG2801-devlogs/RELPKG1005/`의 final-git-readback.json·release-verification.json·testflight-api-readback.json·web-readback.json을 따릅니다. 기록 생성 전 완료로 간주하지 않습니다.
+RELPKG1005의 리뷰·패키지 정리·비용 개선·문서 갱신과 TestFlight 1.0.2(14) 배포를 완료했습니다. 배포 소스는 main 커밋 a3a6491ef5262abca64ccbb705795c84fe41e608이며, App Store Connect 빌드 ID는80c1bca1-b0b2-41ee-8e97-23c1d7e6f289입니다. 처리 상태VALID, ShotGuide Internal 그룹의 IN_BETA_TESTING, 그룹 빌드 목록과 그룹 테스터1명의 접근 가능 표시를 API·웹 양쪽에서 확인했습니다. 테스터의 기기 설치 완료를 뜻하지는 않습니다. 최종 문서 커밋·push·clean 근거는 /private/tmp/SG2801-devlogs/RELPKG1005/final-git-readback.json에 기록합니다.
 
 ## 구현과 검토
 
@@ -12,7 +12,7 @@ MultiPhoto 순수 예산 정책을 기존 패키지로 분리했습니다. 정�
 
 호스트600PASS(Preview23,Quality87,ShotGuideCameraKit490), 패키지 경계7manifest/cycle0/금지import0, 최종 앱의 두 기기 native19건씩/총38PASS·중복 class 경고0을 확인했습니다. round9 TEST BUILD SUCCEEDED22.239초이며 round8과 앱 executable SHA가 같습니다(UI harness만 변경). 최초18 `session_not_running` 실패와 이후 실제 rotation90→0 cache miss, 링크 실패는 artifact에 보존했습니다. 최종 explicit90 fixture에서 두 기기 각각3take/9JPEG4032×3024·cache miss1/hit2·추가budget rejection0을 확인했으며 memory-only 검사이므로 Photos 품질 수락은 아닙니다.
 
-CRTPVW1005 Creator single preview는 action row 바로 아래부터 기존 prompt 경계까지 채웁니다. source-fit guide는 fill 화면에서 부정확하므로 해당 표시만 제외하고 포커스 converter·저장 포맷/화질은 보존했습니다.18 최종UI1PASS/3injected pose 및 실제 화면을 확인했고11 UI는 진행 중입니다. injected pose를 실제 손 회전 수락으로 쓰지 않습니다. native 설정은11/18 차이0, 최종18 UI도 차이0입니다. 별도 round8 UI의18 설정3개 semantic 변화는 원인 미확정이고 최신 값을 임의 복원하지 않았습니다.
+CRTPVW1005 Creator single preview는 action row 바로 아래부터 기존 prompt 경계까지 채웁니다. source-fit guide는 fill 화면에서 부정확하므로 해당 표시만 제외하고 포커스 converter·저장 포맷/화질은 보존했습니다.18 최종UI1PASS/3injected pose 및 실제 화면을 확인했습니다.11 UI 최종 재시도는 자동화 모드 활성화 timeout으로 runner exit65/본문0이며, 제품 기능 실패나 통과로 처리하지 않았습니다. injected pose를 실제 손 회전 수락으로 쓰지 않습니다. native 설정은11/18 차이0, 최종18 UI도 차이0입니다. 별도 round8 UI의18 설정3개 semantic 변화는 원인 미확정이고 최신 값을 임의 복원하지 않았습니다.
 
 아이폰11 SOAK301005는 네 영상 모드 각각1800초 녹화/합성과100회 실제 사진 촬영을 완료했으나 모든 제품 계약을 통과한 시험은 아닙니다. Video 요청HEVC/저장AVC, DualAspect606×1080/상하 여백, MultiPhoto 순차99raw·정확한 동시합성 불가를 대기로 유지합니다. 생성한244개 시험Photos의 기존 삭제는 최신 readback에서 completed 및 requested/deleted244·remaining0·readbackverified로 완료를 확인했습니다. 사용자 큐·실패 원본/archive는 보존합니다. 삭제 차단은 해제됐으며 제품 계약의 남은 검증은 유지합니다.
 
@@ -20,6 +20,8 @@ CRTPVW1005 Creator single preview는 action row 바로 아래부터 기존 promp
 
 ## 배포와 기록
 
-현재 ASC의 이전 최신 빌드는1.0.2(13), 이번 선택은1.0.2(14)입니다. 배포는 main commit/push→clean source archive/IPA/dSYM→업로드/처리→ShotGuide Internal 그룹/API·테스터 화면 순서로 진행합니다. App Review 제출 변경은 이번 요청에 포함하지 않습니다. Apple HealthKit/CareKit·심박수·파노라마·공간 모드 제거 상태를 유지하고 Release 앱·확장/iPhone family/Watch 제외/서명/GPU entitlement/UUID를 검사합니다.
+main의 clean 소스로 Release archive(113.010초)·IPA(20,560,439bytes)·dSYM을 만들고 업로드했습니다. 앱과 두 확장1.0.2(14), iPhone family·Watch 제외·distribution 서명, HealthKit/CareKit API/문구/usage/entitlement 제거 및 앱의 GPU entitlement와 profile 일치를 검사했습니다. 앱/dSYM UUID는42A48857-3263-31B2-8F4E-F98D53ECFB32로 일치합니다. 이전 중복 class4종은 Release의 loadable Objective-C metadata에서도 각각1회만 포함됩니다. 처음 nm 검사는 stripped 일반 심볼 때문에0으로 실패했으며 같은 archive를 metadata 기준으로 확인한 근거를 보존합니다.
+
+업로드 Delivery UUID와 ASC build ID가 일치하며 처리VALID·내부 그룹 추가·한국어/영어 테스트 내용 readback·웹 그룹의 테스트 중 표시·해당 그룹 테스터의 접근 가능 상태까지 완료했습니다. release-verification.json, archive-runtime-ownership.json, testflight-api-readback.json, web-readback.json 및 testflight-internal14.jpg가 근거입니다. App Review 제출 변경은 이번 요청에 포함하지 않습니다. 문서만 후속 커밋하므로 앱 소스406개의 archive hash 검증을 재사용합니다.
 
 test.md는2026-10-05 이후 근거만 유지하고 이전54개 섹션을 [2026-10-04까지 이력](verification-history/through-2026-10-04.md)에 원문 보관했습니다. 미완료 temp ID는 통과 근거 없이 삭제하지 않습니다. 과거 review/제안/스토어 자료는 실행 당시 기록입니다. [문서 목록](README.md), [새 채팅 프롬프트](chatgpt-handoff-prompt.md)를 이용하세요.
