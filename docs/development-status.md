@@ -2,6 +2,8 @@
 
 RELPKG1005의 리뷰·패키지 정리·비용 개선·문서 갱신과 TestFlight 1.0.2(14) 배포를 완료했습니다. 배포 소스는 main 커밋 a3a6491ef5262abca64ccbb705795c84fe41e608이며, App Store Connect 빌드 ID는80c1bca1-b0b2-41ee-8e97-23c1d7e6f289입니다. 처리 상태VALID, ShotGuide Internal 그룹의 IN_BETA_TESTING, 그룹 빌드 목록과 그룹 테스터1명의 접근 가능 표시를 API·웹 양쪽에서 확인했습니다. 테스터의 기기 설치 완료를 뜻하지는 않습니다. 최종 문서 커밋·push·clean 근거는 /private/tmp/SG2801-devlogs/RELPKG1005/final-git-readback.json에 기록합니다.
 
+이후 APRV141005 요청으로 App Review도1.0.2(14)로 교체해 재제출했습니다. 실제 이전 심사 build11의 제출을 회수하고, 기존 빈 초안을 재사용해2026-10-05 14:29:37KST에 단일 앱 버전을 제출했습니다. 제출 ID66c9721b-55bf-4e97-90e6-e2e1e9a4f5b4, 버전/제출 상태WAITING_FOR_REVIEW를 API·웹에서 확인했습니다. HealthKit/CareKit·심박수 제거와 이번 변경이 심사 메모에 반영됐습니다. 기존 스토어 정보·심사 연락처·승인 후 자동 출시 옵션을 보존했습니다. 현재 심사 대기이며 Apple 승인 상태가 아닙니다. 근거는 /private/tmp/SG2801-devlogs/APRV141005/의 review-api-readback.json·review-web-readback.json·review-submitted14.jpg이며, 후속 문서 커밋·push·clean 상태는 같은 폴더의 final-git-readback.json을 따릅니다.
+
 ## 구현과 검토
 
 MultiPhoto 순수 예산 정책을 기존 패키지로 분리했습니다. 정확한 graph key/FIFO16 cache로 동일 hardware-cost 실패를 되풀이하지 않습니다. consumer lease를 포함한 Preview bounded pool, reader copy 제거, PCM 청크 버퍼 재사용·취소 전달·실패 임시 파일 정리, HUD/인물 guide geometry와 셔터 지원 설정을 공유합니다. 새 외부 라이브러리·시뮬레이터를 추가하지 않았습니다. noncritical에서 기능·포맷·크기·FPS·HDR·화질·비트레이트는 유지합니다.
@@ -22,6 +24,6 @@ CRTPVW1005 Creator single preview는 action row 바로 아래부터 기존 promp
 
 main의 clean 소스로 Release archive(113.010초)·IPA(20,560,439bytes)·dSYM을 만들고 업로드했습니다. 앱과 두 확장1.0.2(14), iPhone family·Watch 제외·distribution 서명, HealthKit/CareKit API/문구/usage/entitlement 제거 및 앱의 GPU entitlement와 profile 일치를 검사했습니다. 앱/dSYM UUID는42A48857-3263-31B2-8F4E-F98D53ECFB32로 일치합니다. 이전 중복 class4종은 Release의 loadable Objective-C metadata에서도 각각1회만 포함됩니다. 처음 nm 검사는 stripped 일반 심볼 때문에0으로 실패했으며 같은 archive를 metadata 기준으로 확인한 근거를 보존합니다.
 
-업로드 Delivery UUID와 ASC build ID가 일치하며 처리VALID·내부 그룹 추가·한국어/영어 테스트 내용 readback·웹 그룹의 테스트 중 표시·해당 그룹 테스터의 접근 가능 상태까지 완료했습니다. release-verification.json, archive-runtime-ownership.json, testflight-api-readback.json, web-readback.json 및 testflight-internal14.jpg가 근거입니다. App Review 제출 변경은 이번 요청에 포함하지 않습니다. 문서만 후속 커밋하므로 앱 소스406개의 archive hash 검증을 재사용합니다.
+업로드 Delivery UUID와 ASC build ID가 일치하며 처리VALID·내부 그룹 추가·한국어/영어 테스트 내용 readback·웹 그룹의 테스트 중 표시·해당 그룹 테스터의 접근 가능 상태까지 완료했습니다. release-verification.json, archive-runtime-ownership.json, testflight-api-readback.json, web-readback.json 및 testflight-internal14.jpg가 근거입니다. RELPKG1005 단계에서는 App Review를 변경하지 않았고, 후속 APRV141005에서 위와 같이14로 재제출했습니다. 문서만 후속 커밋하므로 앱 소스406개의 archive hash 검증을 재사용합니다.
 
 test.md는2026-10-05 이후 근거만 유지하고 이전54개 섹션을 [2026-10-04까지 이력](verification-history/through-2026-10-04.md)에 원문 보관했습니다. 미완료 temp ID는 통과 근거 없이 삭제하지 않습니다. 과거 review/제안/스토어 자료는 실행 당시 기록입니다. [문서 목록](README.md), [새 채팅 프롬프트](chatgpt-handoff-prompt.md)를 이용하세요.
