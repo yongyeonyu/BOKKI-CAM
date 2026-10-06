@@ -85,6 +85,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var isWaveformEditing = false
     @State private var creatorPromptEditing = false
     @State private var creatorEditorFocused = false
+    @State private var creatorPromptPresentationOverride: CreatorPromptPresentation?
+    @State private var creatorPromptDimmingOverride: Double?
     @State private var creatorPromptOpenFileRequest = 0
     @State private var keyboardVisibleTop: CGFloat?
     @State private var rideHUDLayout: RideHUDLayoutSnapshot
@@ -104,6 +106,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     // PRMKAR1003: Studio's Korean TXT default is 6 characters/second. Keep the old points/sec preference untouched.
     @AppStorage("shotguide.creator.secondsPerCharacter") private var creatorSecondsPerCharacter = TeleprompterCadence.defaultSecondsPerCharacter
     @AppStorage("shotguide.creator.opacity") private var creatorOpacity = 0.82
+    @AppStorage("shotguide.creator.prompt.presentation") private var creatorPromptPresentationRawValue = ""
+    @AppStorage("shotguide.creator.prompt.dimming") private var creatorPromptDimming = 0.5
     @AppStorage("shotguide.creator.textColor") private var creatorTextColor = "#FFFFFF"
     @AppStorage("shotguide.creator.backgroundColor") private var creatorBackgroundColor = ""
     @AppStorage("shotguide.creator.prompt.layout") private var creatorPromptLayoutRawValue = CreatorPromptLayout.top.rawValue
@@ -354,19 +358,20 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 // PRMBEN1002: reserve enough space for five readable rows and 44pt controls.
                 promptFraction: creatorScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.35 : 0.55
             )
-            let creatorAvailableFrame = CGRect(
-                x: CGFloat(creatorPromptAvailable.x) * proxy.size.width,
-                y: CGFloat(creatorPromptAvailable.y) * proxy.size.height,
-                width: CGFloat(creatorPromptAvailable.width) * proxy.size.width,
-                height: CGFloat(creatorPromptAvailable.height) * proxy.size.height
+            // CRTPOS1006: only an overlay shares the reader's camera backdrop.
+            // Independent reader and camera regions remain complementary while editing.
+            let expandsCreatorPrompt = creatorPromptPresentation.expandsEditor(
+                isEditing: isCreatorPromptEditing,
+                isSingleSensor: camera.settings.isSingleSensorCreator
             )
-            let creatorCameraPane = isCreatorPromptEditing
-                ? creatorAvailableFrame
-                : CGRect(
-                    x: CGFloat(creatorPromptGeometry.camera.x) * proxy.size.width,
-                    y: CGFloat(creatorPromptGeometry.camera.y) * proxy.size.height,
-                    width: CGFloat(creatorPromptGeometry.camera.width) * proxy.size.width,
-                    height: CGFloat(creatorPromptGeometry.camera.height) * proxy.size.height
+            let creatorCameraRect = creatorPromptPresentation.cameraRect(
+                available: creatorPromptAvailable, separated: creatorPromptGeometry
+            )
+            let creatorCameraPane = CGRect(
+                x: CGFloat(creatorCameraRect.x) * proxy.size.width,
+                y: CGFloat(creatorCameraRect.y) * proxy.size.height,
+                width: CGFloat(creatorCameraRect.width) * proxy.size.width,
+                height: CGFloat(creatorCameraRect.height) * proxy.size.height
             )
             // CRTPVW1005: expand the upper single-sensor pane behind its
             // context bar without moving the reader's existing boundary.
@@ -375,11 +380,22 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 && creatorPromptGeometry.camera.y <= creatorPromptAvailable.y
                 ? min(creatorCameraPane.minY, CameraUIControlMetrics.topActionRowHeight + 4)
                 : creatorCameraPane.minY
-            let creatorCameraFrame = CGRect(
+            let creatorFramingFrame = CGRect(
                 x: creatorCameraPane.minX, y: creatorCameraTop,
                 width: creatorCameraPane.width,
                 height: creatorCameraPane.maxY - creatorCameraTop
             )
+            // CRTOVR1005: single Creator fills the screen behind its controls
+            // and prompt. The reading/keyboard geometry and PIP pane stay independent.
+            let creatorCameraFrame = camera.settings.isSingleSensorCreator
+                && creatorPromptPresentation == .overlay
+                ? CGRect(
+                    x: -proxy.safeAreaInsets.leading,
+                    y: -safeTop,
+                    width: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing,
+                    height: proxy.size.height + safeTop + proxy.safeAreaInsets.bottom
+                )
+                : creatorFramingFrame
             ZStack {
                 Color.black.ignoresSafeArea()
 
@@ -488,6 +504,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             captureGeneration: camera.dualPreviewCaptureGeneration,
                             allowsCustomization: camera.settings.mode != .creator,
                             fillsPreviewBounds: camera.settings.mode == .creator,
+                            automaticallyTilesPanes: camera.settings.mode == .creator,
                             graphGeneration: camera.dualPreviewGeneration,
                             attachesPreviewConnections: camera.multiCamPreviewAttachAllowed
                                 && nativePreviewReady,
@@ -532,7 +549,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 ForEach([MultiCamPreviewPane.front, .back], id: \.self) { pane in
                                     if let bounds = dualMenuFrames[pane], !bounds.isEmpty,
                                        let output = multiVideoOutputPixelSize(for: pane) {
-                                        let box = AVMakeRect(aspectRatio: output, insideRect: bounds)
+                                        let box = camera.settings.mode == .creator
+                                            ? bounds : AVMakeRect(aspectRatio: output, insideRect: bounds)
                                         Rectangle()
                                             .strokeBorder(.yellow, lineWidth: 1)
                                             .frame(width: box.width, height: box.height)
@@ -585,6 +603,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             ? creatorCameraFrame.height : proxy.size.height
                     )
                     .clipped()
+                    .modifier(CreatorSinglePreviewAccessibility(
+                        isEnabled: camera.settings.mode == .creator && previewSurface == .single
+                    ))
                     .position(
                         x: camera.settings.mode == .creator
                             ? creatorCameraFrame.midX : proxy.size.width / 2,
@@ -642,11 +663,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 )
                 .ignoresSafeArea()
                 // PRMBEN1002: the larger reader must not show the level/grid through its background.
-                .frame(width: camera.settings.mode == .creator ? creatorCameraFrame.width : proxy.size.width,
-                       height: camera.settings.mode == .creator ? creatorCameraFrame.height : proxy.size.height)
+                .frame(width: camera.settings.mode == .creator ? creatorFramingFrame.width : proxy.size.width,
+                       height: camera.settings.mode == .creator ? creatorFramingFrame.height : proxy.size.height)
                 .clipped()
-                .position(x: camera.settings.mode == .creator ? creatorCameraFrame.midX : proxy.size.width / 2,
-                          y: camera.settings.mode == .creator ? creatorCameraFrame.midY : proxy.size.height / 2)
+                .position(x: camera.settings.mode == .creator ? creatorFramingFrame.midX : proxy.size.width / 2,
+                          y: camera.settings.mode == .creator ? creatorFramingFrame.midY : proxy.size.height / 2)
                 // BUBHAP1003: MultiPhoto's preview is raised above the controls;
                 // keep the noninteractive level above its images and below later menus.
                 .zIndex(previewSurface == .multiPhoto ? (controlsExpanded ? 1 : 3) : 0)
@@ -687,7 +708,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 if camera.settings.usesMultiCamSession || camera.settings.mode == .dualAspect || camera.settings.mode == .creator {
                     DualPreviewLayoutBar(
                         isCreator: camera.settings.mode == .creator,
-                        isRecording: camera.isRecording,
+                        isRecording: camera.isRecording || camera.countdown != nil,
                         selected: camera.settings.mode == .creator
                             ? (camera.settings.isSingleSensorCreator ? .singleSensor : (MultiCameraLayout(rawValue: camera.dualPreviewConfiguration.mode.rawValue) ?? .pictureInPicture))
                             : camera.multiCameraLayout,
@@ -726,11 +747,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             showingCreatorSettings = true
                         },
                         creatorPromptLayout: creatorPromptLayout,
-                        onSelectCreatorPromptLayout: setCreatorPromptLayout
+                        onSelectCreatorPromptLayout: setCreatorPromptLayout,
+                        creatorPromptPresentation: creatorPromptPresentation,
+                        onSelectCreatorPromptPresentation: setCreatorPromptPresentation
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 52)
-                    .padding(.horizontal, 8)
+                    .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding)
+                    // CRLAYT1006: a narrow phone must leave room for the meter
+                    // now sharing this row, rather than centering beneath it.
+                    .padding(.leading, portraitLayout && reservesDockedAudioWaveform
+                        ? CameraUIControlMetrics.secondaryMenuAudioLeadingInset
+                        : CameraUIControlMetrics.topBarOuterMargin)
+                    .padding(.trailing, CameraUIControlMetrics.topBarOuterMargin)
                     .zIndex(5)
                     .allowsHitTesting(!isRideHUDEditing)
                 }
@@ -749,7 +777,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 52)
+                    .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding)
                     .padding(.horizontal, 12)
                     .zIndex(5)
                     .disabled(camera.isBusy || camera.isModeTransitioning)
@@ -847,12 +875,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             : Color(storedHex: creatorBackgroundColor, fallback: .black),
                         isRecording: camera.isRecording,
                         isPreparingRecording: camera.countdown != nil,
+                        presentation: creatorPromptPresentation,
+                        dimming: creatorPromptDimmingValue,
                         isEditing: $creatorPromptEditing,
                         editorFocused: $creatorEditorFocused
                     )
                     .modifier(
                         CreatorPromptLayoutModifier(
-                            isEditing: isCreatorPromptEditing,
+                            isEditing: expandsCreatorPrompt,
                             available: creatorPromptAvailable,
                             geometry: creatorPromptGeometry,
                             rotationDegrees: cameraContentRotationDegrees
@@ -892,7 +922,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                    !singleMenuFrame.isEmpty {
                     SensorPreviewFrameMenuOverlay(
                         frame: singleMenuFrame,
-                        menu: AnyView(sensorMenu(for: singleSensorRole))
+                        menu: AnyView(sensorMenu(for: singleSensorRole)),
+                        // CRLAYT1006: full-screen Creator preview continues behind
+                        // the reader; its settings button belongs to the clear pane.
+                        availableFrame: camera.settings.isSingleSensorCreator
+                            ? CGRect(
+                                x: CGFloat(creatorPromptGeometry.camera.x) * proxy.size.width,
+                                y: CGFloat(creatorPromptGeometry.camera.y) * proxy.size.height,
+                                width: CGFloat(creatorPromptGeometry.camera.width) * proxy.size.width,
+                                height: CGFloat(creatorPromptGeometry.camera.height) * proxy.size.height
+                            ) : nil
                     )
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
@@ -1419,7 +1458,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             portraitLightingEnabled: camera.settings.mode == .portrait
                 && camera.settings.photoCodec != .raw && !camera.settings.livePhotoEnabled
                 && camera.settings.portraitLightingEffect != .natural
-                && camera.settings.portraitLightingIntensity > 0
+                && camera.settings.portraitLightingIntensity > 0,
+            stabilizedVideoPreviewEnabled: camera.settings.stabilizedSingleCameraPreviewEnabled
         )
         // If the processed renderer has failed, fall back to the native preview
         // layer so the surface is not a permanent black screen (HZBLK92301).
@@ -1508,8 +1548,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private func singlePreviewViewport(in size: CGSize) -> CGRect {
         if camera.settings.mode == .creator && camera.settings.isSingleSensorCreator {
-            // CRTPVW1005: Creator already bounds this view to the camera pane
-            // above the prompt. Use that full pane as the preview viewport;
+            // CRTOVR1005: single Creator's canvas spans the whole screen,
+            // including the area behind the prompt. Use that full viewport;
             // CameraPreview's existing fill mapping crops the live image to it.
             return CGRect(origin: .zero, size: size)
         }
@@ -2004,6 +2044,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             fontSize: $creatorFontSize,
                             secondsPerCharacter: $creatorSecondsPerCharacter,
                             opacity: $creatorOpacity,
+                            presentation: Binding(get: { creatorPromptPresentation }, set: setCreatorPromptPresentation),
+                            dimming: creatorPromptDimmingBinding,
                             textColor: $creatorTextColor,
                             backgroundColor: $creatorBackgroundColor,
                             openFileRequest: $creatorPromptOpenFileRequest,
@@ -2083,14 +2125,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     ) -> some View {
         let mode = camera.settings.mode
         let orientation = camera.cameraOrientationState.interfaceOrientation
-        let hidesForDashboard = (mode == .dualCapture || mode == .dualAspect)
-            && camera.settings.rideHUDEnabled
-            && camera.settings.rideHUDStyle == .dashboard
-
-        if mode.requiresVideoRecording,
-           mode != .timeLapse,
-           !isCreatorPromptEditing,
-           !hidesForDashboard {
+        if supportsAudioWaveform, !isCreatorPromptEditing {
             adjustableAudioWaveformOverlay(
                 mode: mode,
                 orientation: orientation,
@@ -2098,6 +2133,19 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 safeLeading: safeLeading
             )
         }
+    }
+
+    private var supportsAudioWaveform: Bool {
+        let mode = camera.settings.mode
+        let hidesForDashboard = (mode == .dualCapture || mode == .dualAspect)
+            && camera.settings.rideHUDEnabled && camera.settings.rideHUDStyle == .dashboard
+        return mode.requiresVideoRecording && mode != .timeLapse && !hidesForDashboard
+    }
+
+    private var reservesDockedAudioWaveform: Bool {
+        // Reserve before the first audio sample so the mode row does not jump
+        // sideways when the microphone becomes ready.
+        supportsAudioWaveform && !isWaveformEditing
     }
 
     private func adjustableAudioWaveformOverlay(
@@ -2171,6 +2219,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             camera.applySettings(updated)
         }
         refreshActiveOverlayPhoto()
+        camera.updateRideHUDMapOrientation(rideHUDLayout.mapOrientation)
         camera.start()
         camera.startSessionChurnStressIfRequested()
         if !ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceManualStart") {
@@ -2869,7 +2918,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private func setRideHUDEnabled(_ enabled: Bool) {
         var updated = camera.settings
-        updated.rideHUDEnabled = enabled
+        updated.setRideHUDEnabledForRecording(enabled)
         camera.applySettings(updated)
         if !enabled {
             endRideHUDEditing()
@@ -2892,6 +2941,41 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private var creatorPromptLayout: CreatorPromptLayout {
         CreatorPromptLayout(rawValue: creatorPromptLayoutRawValue) ?? .top
+    }
+
+    private var creatorPromptPresentation: CreatorPromptPresentation {
+        creatorPromptPresentationOverride ?? CreatorPromptPresentation.resolve(
+            storedValue: creatorPromptPresentationRawValue,
+            isSingleSensor: camera.settings.isSingleSensorCreator
+        )
+    }
+
+    private var creatorPromptDimmingValue: Double {
+        creatorPromptDimmingOverride ?? creatorPromptDimming
+    }
+
+    private var creatorPromptDimmingBinding: Binding<Double> {
+        Binding(get: { creatorPromptDimmingValue }, set: { value in
+            if CameraCaptureController.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) {
+                creatorPromptDimming = value
+            } else {
+                creatorPromptDimmingOverride = value
+            }
+        })
+    }
+
+    private func setCreatorPromptPresentation(_ presentation: CreatorPromptPresentation) {
+        guard camera.settings.mode == .creator, !camera.isRecording, camera.countdown == nil else { return }
+        if CameraCaptureController.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) {
+            creatorPromptPresentationRawValue = presentation.rawValue
+        } else {
+            creatorPromptPresentationOverride = presentation
+        }
+        CameraDiagnostics.shared.record("creator_prompt_presentation_changed", fields: [
+            "presentation": presentation.rawValue,
+            "single_sensor": String(camera.settings.isSingleSensorCreator),
+            "dimming_enabled": String(presentation.permitsDimming)
+        ])
     }
 
     private func setCreatorPromptLayout(_ layout: CreatorPromptLayout) {
@@ -2934,6 +3018,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         updated.rideHUDDerivedOutput = updated.rideHUDDerivedOutput == .synchronizedHUD
             ? .originalsOnly
             : .synchronizedHUD
+        RideHUDRecordingOutputPreferences.recordExplicitSelection(for: updated.mode,
+            persists: CameraCaptureController.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments))
         camera.applySettings(updated)
     }
 
@@ -2946,6 +3032,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private func saveRideHUDLayout() {
+        camera.updateRideHUDMapOrientation(rideHUDLayout.mapOrientation)
         guard CameraCaptureController.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else {
             recordRideHUDLayoutChange()
             return
@@ -3569,7 +3656,7 @@ private actor CameraLUTReferenceThumbnailRenderer {
     }
 }
 
-private struct DualPreviewLayoutBar: View {
+struct DualPreviewLayoutBar: View {
     let isCreator: Bool
     let isRecording: Bool
     let selected: MultiCameraLayout
@@ -3593,6 +3680,8 @@ private struct DualPreviewLayoutBar: View {
     let onPromptSettings: () -> Void
     let creatorPromptLayout: CreatorPromptLayout
     let onSelectCreatorPromptLayout: (CreatorPromptLayout) -> Void
+    let creatorPromptPresentation: CreatorPromptPresentation
+    let onSelectCreatorPromptPresentation: (CreatorPromptPresentation) -> Void
     @State private var isRideHUDMenuPresented = false
     @State private var isPromptMenuPresented = false
 
@@ -3648,6 +3737,21 @@ private struct DualPreviewLayoutBar: View {
                 .accessibilityIdentifier("shotguide.camera.dual.mask")
             }
             if isCreator {
+                Button {
+                    onSelectCreatorPromptPresentation(creatorPromptPresentation.toggled)
+                } label: {
+                    Image(systemName: creatorPromptPresentation == .overlay
+                        ? "square.3.layers.3d" : "rectangle.split.1x2")
+                        .foregroundStyle(creatorPromptPresentation == .overlay ? Color.yellow : Color.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isRecording || isCustomLayoutEditing)
+                .accessibilityLabel(cameraUIString("camera.creator.presentation"))
+                .accessibilityValue(creatorPromptPresentation.localizedTitle)
+                .accessibilityHint(creatorPromptPresentation.toggled.localizedTitle)
+                .accessibilityIdentifier("shotguide.creator.prompt.presentation")
                 Button {
                     isPromptMenuPresented.toggle()
                 } label: {
@@ -3932,6 +4036,13 @@ private struct CreatorScriptTextView: UIViewRepresentable {
     }
 }
 
+private extension CreatorPromptPresentation {
+    var localizedTitle: String {
+        cameraUIString(self == .overlay
+            ? "camera.creator.presentation.overlay" : "camera.creator.presentation.independent")
+    }
+}
+
 private struct CreatorTeleprompterOverlay: View {
     @Binding var script: String
     let fontSize: Double
@@ -3942,6 +4053,8 @@ private struct CreatorTeleprompterOverlay: View {
     let recordingBackgroundColor: Color
     let isRecording: Bool
     let isPreparingRecording: Bool
+    let presentation: CreatorPromptPresentation
+    let dimming: Double
     @Binding var isEditing: Bool
     @Binding var editorFocused: Bool
     var body: some View {
@@ -3968,20 +4081,27 @@ private struct CreatorTeleprompterOverlay: View {
             }
         }
         .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.creator.prompt.surface")
     }
 
     private func creatorContent() -> some View {
         ZStack(alignment: .topTrailing) {
             if isRecording {
-                recordingBackgroundColor.opacity(opacity * 0.58)
+                recordingBackgroundColor.opacity(presentation.tintOpacity(opacity, editorFocused: false))
                     .allowsHitTesting(false)
             } else {
-                backgroundColor.opacity(editorFocused ? 0.92 : opacity * 0.58)
+                backgroundColor.opacity(presentation.tintOpacity(opacity, editorFocused: editorFocused))
                     .allowsHitTesting(false)
                 Color.clear
                     .accessibilityElement()
                     .accessibilityIdentifier("shotguide.creator.editor.surface")
                     .accessibilityLabel("Prompter Editor")
+                    .allowsHitTesting(false)
+            }
+            // CRTPOS1006: apply selected dimming only to the preview behind the
+            // reader, leaving text/controls bright and independent panels undimmed.
+            if presentation.permitsDimming {
+                Color.black.opacity(presentation.dimmingOpacity(dimming))
                     .allowsHitTesting(false)
             }
             if isRecording || isPreparingRecording || (!isEditing && !editorFocused && !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
@@ -4018,6 +4138,21 @@ private struct CreatorTeleprompterOverlay: View {
             // KBDBTN1002: keyboard dismissal lives only in the UITextView accessory bar.
         }
         .clipShape(Rectangle())
+    }
+}
+
+private struct CreatorSinglePreviewAccessibility: ViewModifier {
+    let isEnabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            // Expose the clipped container rather than the native layer's canvas.
+            content.contentShape(Rectangle())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(cameraUIString("camera.preview.accessibility"))
+                .accessibilityIdentifier("shotguide.camera.single.preview")
+        } else { content }
     }
 }
 
@@ -4091,6 +4226,8 @@ private struct CreatorTeleprompterSettingsView: View {
     @Binding var fontSize: Double
     @Binding var secondsPerCharacter: Double
     @Binding var opacity: Double
+    @Binding var presentation: CreatorPromptPresentation
+    @Binding var dimming: Double
     @Binding var textColor: String
     @Binding var backgroundColor: String
     @Binding var openFileRequest: Int
@@ -4133,6 +4270,24 @@ private struct CreatorTeleprompterSettingsView: View {
         NavigationStack {
             Form {
                 Section(cameraUIString("camera.creator.display")) {
+                    Picker(cameraUIString("camera.creator.presentation"), selection: $presentation) {
+                        ForEach(CreatorPromptPresentation.allCases) { value in
+                            Text(value.localizedTitle).tag(value)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("shotguide.creator.prompt.presentation.picker")
+                    Text(cameraUIString(presentation.permitsDimming
+                        ? "camera.creator.dimming.overlayHelp" : "camera.creator.dimming.independentHelp"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    VStack {
+                        LabeledContent(cameraUIString("camera.creator.dimming"), value: "\(Int(CreatorPromptPresentation.overlay.dimmingOpacity(dimming) * 100))%")
+                        Slider(value: $dimming, in: 0...1, step: 0.05)
+                            .accessibilityLabel(cameraUIString("camera.creator.dimming"))
+                            .accessibilityIdentifier("shotguide.creator.prompt.dimming")
+                    }
+                    .disabled(!presentation.permitsDimming)
+                    .opacity(presentation.permitsDimming ? 1 : 0.45)
                     LabeledContent(cameraUIString("camera.creator.fontSize"), value: "\(Int(fontSize))")
                     Slider(value: $fontSize, in: 20...60, step: 1)
                     LabeledContent(cameraUIString("camera.creator.characterTime"), value: cadenceValue)
@@ -4158,6 +4313,9 @@ private struct CreatorTeleprompterSettingsView: View {
                     }
                     LabeledContent(cameraUIString("camera.creator.backgroundOpacity"), value: "\(Int(opacity * 100))%")
                     Slider(value: $opacity, in: 0.35...1, step: 0.05)
+                        .disabled(!presentation.permitsDimming)
+                        .accessibilityLabel(cameraUIString("camera.creator.backgroundOpacity"))
+                        .accessibilityIdentifier("shotguide.creator.backgroundOpacity")
                     ColorPicker("Text Color", selection: storedColorBinding(for: $textColor), supportsOpacity: false)
                         .accessibilityIdentifier("shotguide.creator.textColor")
                 ColorPicker(
@@ -6135,9 +6293,16 @@ private struct RideDashboardHUD: View {
                         forceRadar: forceMapRadar,
                         placement: RideHUDDashboardLayoutMetrics.mapPlacement(
                             layout: layout.exportLayout(style: .dashboard, opacity: opacity), in: proxy.size),
-                        layoutAccessibilityValue: isEditing ? dashboardMapPositionAccessibilityValue : nil
+                        layoutAccessibilityValue: isEditing ? dashboardMapPositionAccessibilityValue : nil,
+                        orientation: layout.mapOrientation
                     )
                 }
+                RideHUDMapCompassButton(orientation: layout.mapOrientation) {
+                    layout.mapOrientation = layout.mapOrientation == .northUp ? .courseUp : .northUp
+                    onLayoutChanged()
+                }
+                .position(mapCompassCenter(in: proxy.size))
+                .zIndex(2)
             }
             .coordinateSpace(name: Self.canvasCoordinateSpace)
         }
@@ -6222,6 +6387,18 @@ private struct RideDashboardHUD: View {
         // MAPHUD1001: the wider map must not cover telemetry text.
         .zIndex(isEditing && selectedWidget == widget ? 1 : (widget == .map ? -1 : 0))
         .position(widgetCenter(for: widget, in: size, baseSize: baseSize))
+    }
+
+    private func mapCompassCenter(in size: CGSize) -> CGPoint {
+        let baseSize = RideHUDDashboardLayoutMetrics.baseSize(for: .map, in: size)
+        let map = layout.layout(for: .map)
+        let center = widgetCenter(for: .map, in: size, baseSize: baseSize)
+        let width = baseSize.width * CGFloat(map.scale)
+        let height = baseSize.height * CGFloat(map.scale)
+        // The edit resize handle keeps its own upper corner.
+        let inset: CGFloat = isEditing && selectedWidget == .map ? 60 : 28
+        return CGPoint(x: center.x + width / 2 - min(inset, width / 2),
+                       y: center.y - height / 2 + min(28, height / 2))
     }
 
     private func widgetAccessibilityValue(for widget: RideHUDWidgetID) -> String {
@@ -6585,6 +6762,7 @@ private struct RideMapCard: View {
     let forceRadar: Bool
     let placement: HUDMapFadeLayout.Placement
     let layoutAccessibilityValue: String?
+    let orientation: RideHUDMapOrientation
 
     var body: some View {
         RacingHUDMapSurface(
@@ -6592,7 +6770,8 @@ private struct RideMapCard: View {
             track: track,
             forceRadar: forceRadar,
             layoutAccessibilityValue: layoutAccessibilityValue,
-            placement: placement
+            placement: placement,
+            orientation: orientation
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

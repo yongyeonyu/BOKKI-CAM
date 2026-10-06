@@ -10,6 +10,216 @@ final class ShotGuideUITests: XCTestCase {
     private var app: XCUIApplication!
     private var systemDialogMonitor: NSObjectProtocol?
 
+    func testCRTPOS1006PresentationToggleAndDimmingOnBothCreatorSensorLayouts() throws {
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "creator", "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.creator.singleSensor", "YES",
+            "-camera.video.resolution", "1920x1080", "-camera.video.frameRate", "30",
+            "-camera.video.dual.front.resolution", "1920x1080", "-camera.video.dual.front.frameRate", "30",
+            "-camera.video.dual.back.resolution", "1920x1080", "-camera.video.dual.back.frameRate", "30",
+            "-camera.hdr", "NO", "-camera.audio.enhancedMicrophoneEnabled", "NO",
+            "-camera.video.horizonLockMode", "off", "-camera.rideHUD.enabled", "NO",
+            "-shotguide.creator.prompt.layout", "bottom", "-shotguide.creator.prompt.presentation", "overlay",
+            "-shotguide.creator.prompt.dimming", "0.5",
+            "-shotguide.creator.script", "첫 문장입니다. 다음 문장입니다. 마지막 문장입니다. 계속 읽습니다.",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        launchAndAssertSurface()
+        for single in [true, false] {
+            if !single {
+                // Use the real layout menu instead of terminating a live graph.
+                app.buttons["shotguide.camera.dual.layout"].tap()
+                let dual = app.buttons["shotguide.camera.dual.layout.option.pictureInPicture"]
+                XCTAssertTrue(dual.waitForExistence(timeout: 5))
+                dual.tap()
+                let idle = NSPredicate(format: "value == %@", "idle")
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                    predicate: idle, object: app.buttons["shotguide.capture"]
+                )], timeout: 15), .completed)
+                XCTAssertTrue(app.buttons["shotguide.camera.dual.mask"].waitForExistence(timeout: 10))
+            }
+            dismissDeviceStatusAlertIfNeeded()
+            let placement = app.buttons["shotguide.creator.prompt.presentation"]
+            XCTAssertTrue(placement.waitForExistence(timeout: 10))
+            XCTAssertTrue(placement.isHittable)
+            XCTAssertGreaterThanOrEqual(placement.frame.width, 43)
+            XCTAssertGreaterThanOrEqual(placement.frame.height, 43)
+            XCTAssertEqual(placement.value as? String, "Overlay")
+            keepScreenshot("CRTPOS1006-\(single ? "single" : "dual")-overlay")
+            placement.tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", "Separate"), object: placement
+            )], timeout: 5), .completed)
+            let prompt = app.descendants(matching: .any).matching(identifier: "shotguide.creator.prompt.surface").firstMatch
+            XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+            if single {
+                let preview = app.descendants(matching: .any).matching(identifier: "shotguide.camera.single.preview").firstMatch
+                XCTAssertTrue(preview.waitForExistence(timeout: 5))
+                let overlap = preview.frame.insetBy(dx: 2, dy: 2).intersection(prompt.frame.insetBy(dx: 2, dy: 2))
+                XCTAssertTrue(overlap.isNull || overlap.width * overlap.height < 1,
+                              "Visible preview \(preview.frame) and prompt \(prompt.frame) must not overlap")
+            }
+            keepScreenshot("CRTPOS1006-\(single ? "single" : "dual")-separate")
+            app.buttons["shotguide.creator.prompt.menu"].tap()
+            app.buttons["Display Settings"].tap()
+            let dimming = app.sliders["shotguide.creator.prompt.dimming"]
+            XCTAssertTrue(dimming.waitForExistence(timeout: 5))
+            XCTAssertFalse(dimming.isEnabled)
+            keepScreenshot("CRTPOS1006-\(single ? "single" : "dual")-dimming-disabled")
+            app.buttons["Overlay"].tap()
+            XCTAssertTrue(dimming.isEnabled)
+            dimming.adjust(toNormalizedSliderPosition: 1)
+            XCTAssertEqual(dimming.value as? String, "100%")
+            app.buttons["Separate"].tap()
+            XCTAssertFalse(dimming.isEnabled)
+            XCTAssertEqual(dimming.value as? String, "100%")
+            app.buttons["Overlay"].tap()
+            XCTAssertTrue(dimming.isEnabled)
+            XCTAssertEqual(dimming.value as? String, "100%")
+            app.buttons["Done"].tap()
+            XCTAssertEqual(placement.value as? String, "Overlay")
+            keepScreenshot("CRTPOS1006-\(single ? "single" : "dual")-dimming-100")
+        }
+    }
+
+    func testMAPDIR1005CompassTapSwitchesDashboardDirectionWithoutEnteringEditMode() throws {
+        // A mounted HUD fixture proves touch routing; it is not a physical GPS/compass measurement.
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideUITestCameraRestricted", "-ShotGuideUITestRideHUDPreview",
+            "-ShotGuideUITestResetRideHUDLayout", "-ShotGuideUITestNoPreferencePersistence"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let compass = app.buttons["shotguide.ride.hud.map.compass"]
+        let map = app.descendants(matching: .any).matching(identifier: "shotguide.ride.hud.map").firstMatch
+        let edit = app.descendants(matching: .any).matching(identifier: "shotguide.ride.hud.deselect").firstMatch
+        XCTAssertTrue(compass.waitForExistence(timeout: 15))
+        XCTAssertTrue(map.waitForExistence(timeout: 15))
+        XCTAssertTrue(compass.isHittable)
+        XCTAssertGreaterThanOrEqual(compass.frame.width, 43)
+        XCTAssertGreaterThanOrEqual(compass.frame.height, 43)
+        XCTAssertTrue((map.value as? String ?? "").contains("map orientation: northUp"))
+        compass.tap()
+        let following = NSPredicate { element, _ in
+            ((element as? XCUIElement)?.value as? String ?? "").contains("map orientation: courseUp")
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: following, object: map)],
+            timeout: 5), .completed)
+        XCTAssertFalse(edit.exists)
+        keepScreenshot("MAPDIR1005-compass-courseUp")
+        compass.tap()
+        let north = NSPredicate { element, _ in
+            ((element as? XCUIElement)?.value as? String ?? "").contains("map orientation: northUp")
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: north, object: map)],
+            timeout: 5), .completed)
+        XCTAssertFalse(edit.exists)
+        keepScreenshot("MAPDIR1005-compass-northUp")
+    }
+
+    func testRECICL1005CinematicAndVideoShuttersSavePhotosWithoutStrandedStart() async throws {
+        try await verifyRECICL1005RecordingSequence(modes: ["cinematic", "cinematic", "video"],
+                                                   resolution: "3840x2160")
+    }
+
+    func testRECICL1005VideoShutterRepeatedlySavesPhotos() async throws {
+        try await verifyRECICL1005RecordingSequence(modes: ["video", "video"],
+                                                   resolution: "1920x1080")
+    }
+
+    private func verifyRECICL1005RecordingSequence(modes: [String], resolution: String) async throws {
+        try XCTSkipIf(isSimulator, "Recording and PhotoKit resources require a physical iPhone")
+        try authorizeCinematicPhotosReadback()
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideControlsExpanded",
+            "-ShotGuideUITestCaptureReliability", "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestManualProcessingQueue", "-ShotGuideUITestCameraPosition", "back",
+            "-camera.video.resolution", resolution, "-camera.video.frameRate", "30",
+            "-camera.video.horizonLockMode", "off", "-camera.hdr", "NO",
+            "-camera.lut.identifier", "identity", "-camera.audio.enhancedMicrophoneEnabled", "NO"]
+        launchAndAssertSurface()
+        let picker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker").firstMatch
+        let capture = app.buttons["shotguide.capture"]
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.capture.reliabilityReadback").firstMatch
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        XCTAssertTrue(readback.waitForExistence(timeout: 10))
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RECICL1005-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var savedIdentifiers = Set<String>()
+        for (index, mode) in modes.enumerated() {
+            if picker.value as? String != mode {
+                moveCameraModeOnRail(from: picker.value as? String ?? "video", to: mode, picker: picker)
+            }
+            XCTAssertEqual(picker.value as? String, mode)
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+            XCTAssertTrue(capture.isEnabled && capture.isHittable)
+            XCTAssertEqual(captureField("pendingRecordingStart", in: readback.value as? String ?? ""), "false")
+            capture.tap()
+            guard waitForCaptureState("recording", capture: capture, timeout: 20) else {
+                keepScreenshot("RECICL1005-\(mode)-start-failed")
+                XCTFail("\(mode) shutter failed to start: \(readback.value as? String ?? "missing")")
+                return
+            }
+            try await Task.sleep(for: .seconds(3))
+            capture.tap()
+            allowPhotoLibraryPromptIfNeeded()
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 90))
+            let terminal = NSPredicate { element, _ in
+                let value = (element as? XCUIElement)?.value as? String ?? ""
+                return value.hasPrefix("state=completed;kind=video") && value.contains(";savedToPhotos=true;")
+                    || value.hasPrefix("state=failed;kind=video")
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: terminal,
+                object: readback)], timeout: 90), .completed)
+            let value = readback.value as? String ?? "missing"
+            let report = XCTAttachment(string: value)
+            report.name = "RECICL1005-\(index)-\(mode)-controller-readback"
+            report.lifetime = .keepAlways
+            add(report)
+            XCTAssertTrue(value.hasPrefix("state=completed;kind=video"), value)
+            XCTAssertEqual(captureField("savedToPhotos", in: value), "true")
+            XCTAssertEqual(captureField("pendingRecordingStart", in: value), "false")
+            var identifiers = Set<String>()
+            for field in ["originalPhotoLibraryIdentifiers", "photoLibraryVideoIdentifiers"] {
+                for identifier in (captureField(field, in: value) ?? "").split(separator: ",") {
+                    let identifier = String(identifier)
+                    if !["none", "missing", ""].contains(identifier) { identifiers.insert(identifier) }
+                }
+            }
+            XCTAssertFalse(identifiers.isEmpty, "Exact Photos identifiers required: \(value)")
+            XCTAssertTrue(savedIdentifiers.isDisjoint(with: identifiers), "A new take must save a new Photos asset")
+            savedIdentifiers.formUnion(identifiers)
+            for (assetIndex, identifier) in identifiers.enumerated() {
+                let photo = try XCTUnwrap(PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject)
+                let url = try await exportMCHZNPhotosVideo(photo, to: directory,
+                    name: "RECICL1005-\(index)-\(mode)-\(assetIndex).mov")
+                let asset = AVURLAsset(url: url)
+                let videos = try await asset.loadTracks(withMediaType: .video)
+                let video = try XCTUnwrap(videos.first)
+                let fps = try await video.load(.nominalFrameRate)
+                let size = try await video.load(.naturalSize)
+                let audio = try await asset.loadTracks(withMediaType: .audio)
+                let duration = try await asset.load(.duration).seconds
+                XCTAssertEqual(fps, 30, accuracy: 0.5)
+                XCTAssertEqual(Int(size.width), Int(resolution.split(separator: "x")[0]))
+                XCTAssertEqual(Int(size.height), Int(resolution.split(separator: "x")[1]))
+                XCTAssertFalse(audio.isEmpty)
+                XCTAssertGreaterThan(duration, 2)
+                let decoded = try await inspectMCHZNPhotosVideo(url)
+                let pixels = XCTAttachment(string: String(describing: decoded))
+                pixels.name = "RECICL1005-\(index)-\(mode)-Photos-pixels"
+                pixels.lifetime = .keepAlways
+                add(pixels)
+                let movie = try XCTAttachment(contentsOfFile: url)
+                movie.name = url.lastPathComponent
+                movie.lifetime = .keepAlways
+                add(movie)
+            }
+        }
+    }
+
     func testPORGRD1005PortraitGuideInActualLandscapePose() throws {
         try XCTSkipIf(isSimulator, "Requires the physical phone held in landscape.")
         app.launchArguments = [
@@ -929,7 +1139,8 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(panel.frame.minY, topActionsBottom,
                                     "Aperture popup overlaps the top menu bar")
         XCTAssertLessThanOrEqual(panel.frame.minY, topActionsBottom + 20)
-        XCTAssertLessThanOrEqual(panel.frame.height, 200)
+        // APRDET1006: the fine-edit buttons and iris add one compact row.
+        XCTAssertLessThanOrEqual(panel.frame.height, 260)
         keepScreenshot("POPUNI1001-aperture")
     }
 
@@ -3445,6 +3656,31 @@ final class ShotGuideUITests: XCTestCase {
             let last = app.buttons["shotguide.creator.reader.last"]
             let play = app.buttons["shotguide.creator.reader.play"]
             XCTAssertTrue(current.waitForExistence(timeout: 10))
+            // CRTOVR1005: the live camera covers the screen and the current
+            // passage overlays it; the reader must not reserve a separate pane.
+            let preview = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.camera.single.preview").firstMatch
+            XCTAssertTrue(preview.waitForExistence(timeout: 10))
+            let screen = app.frame
+            XCTAssertEqual(preview.frame.minX, screen.minX, accuracy: 3)
+            XCTAssertEqual(preview.frame.minY, screen.minY, accuracy: 3)
+            XCTAssertEqual(preview.frame.maxX, screen.maxX, accuracy: 3)
+            XCTAssertEqual(preview.frame.maxY, screen.maxY, accuracy: 3)
+            XCTAssertTrue(preview.frame.contains(current.frame))
+            keepScreenshot("CRTOVR1005-overlay-\(orientation)")
+            let sensorMenu = app.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@", "shotguide.sensorMenu."
+            )).firstMatch
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "hittable == true"), object: sensorMenu
+            )], timeout: 10), .completed)
+            sensorMenu.tap()
+            let resolution = app.buttons[sensorMenu.identifier + ".resolution"]
+            XCTAssertTrue(resolution.waitForExistence(timeout: 5))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.04)).tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == false"), object: resolution
+            )], timeout: 5), .completed)
             for button in [first, last] {
                 // RELPKG1005: the reader text can appear before the rotated
                 // controls finish layout. Keep the touch assertion strict.
@@ -5918,6 +6154,16 @@ final class ShotGuideUITests: XCTestCase {
             app.descendants(matching: .any).matching(identifier: "shotguide.multicam.preview.\(pane)").firstMatch
         }
         for pane in panes { XCTAssertTrue(pane.waitForExistence(timeout: 20)) }
+        // CRTDUA1005: Creator presents two distinct camera panes outside the reader.
+        let intersection = panes[0].frame.intersection(panes[1].frame)
+        XCTAssertTrue(intersection.isNull || intersection.isEmpty)
+        let prompt = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.creator.editor.surface").firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+        for pane in panes {
+            let overlap = pane.frame.intersection(prompt.frame)
+            XCTAssertTrue(overlap.isNull || overlap.isEmpty)
+        }
         for (index, role) in ["front", "back"].enumerated() {
             let sensor = app.buttons["shotguide.sensorMenu.\(role)"]
             XCTAssertTrue(sensor.waitForExistence(timeout: 10))

@@ -8,7 +8,7 @@ import CameraContracts
 import MultiCameraRecordingPolicy
 import VideoToolbox
 
-/// Starts both movies and route WAVs on one writer-ready capture epoch.
+/// Starts both movies and route WAVs on one source capture epoch.
 ///
 /// Metadata, diagnostics, and localized capture errors are supplied by the app
 /// at the package boundary; the writer remains independently testable.
@@ -38,6 +38,10 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private let storageBudget: DualCaptureStorageBudget
     private let isCriticalResourcePressure: @Sendable () -> Bool
     private let synchronizationClock: CMClock?
+    private let requestedCaptureStart: CMTime?
+    private var requestedCaptureStop: CMTime?
+    private var frontStopBoundaryReached = false
+    private var backStopBoundaryReached = false
     private let videoRotationAngle: CGFloat
     private let frontVideoRotationAngle: CGFloat
     private let backVideoRotationAngle: CGFloat
@@ -80,7 +84,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var acceptsSamples = true
     private var startupError: Error?
     private let pendingVideoLimit = 1
-    private let pendingAudioLimit = 24
+    private let pendingAudioLimit = 1_024
+    private let pendingAudioDurationSeconds = 6.0
     private var videoAppendAttempts = 0
     private var videoBackPressureDrops = 0
     private var audioAppendAttempts = 0
@@ -141,10 +146,12 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         isCriticalResourcePressure: @escaping @Sendable () -> Bool = {
             ProcessInfo.processInfo.thermalState == .critical
         },
-        synchronizationClock: CMClock? = nil
+        synchronizationClock: CMClock? = nil,
+        requestedCaptureStart: CMTime? = nil
     ) {
         self.frontURL = frontURL
         self.synchronizationClock = synchronizationClock
+        self.requestedCaptureStart = requestedCaptureStart ?? synchronizationClock.map { CMClockGetTime($0) }
         self.backURL = backURL
         self.audioRoutes = audioRoutes
         stemWriterLocks = Dictionary(uniqueKeysWithValues: audioRoutes.map {
@@ -199,12 +206,14 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         return seconds.isFinite ? seconds : nil
     }
 
-    public func appendVideo(_ sampleBuffer: CMSampleBuffer, side: DualCaptureCameraSide) {
+    @discardableResult
+    public func appendVideo(_ sampleBuffer: CMSampleBuffer, side: DualCaptureCameraSide) -> Bool {
         lock.lock()
         guard acceptsSamples, !didFinish, startupError == nil,
-              let timestamp = sampleTimestamp(sampleBuffer) else {
+              let timestamp = sampleTimestamp(sampleBuffer),
+              acceptsVideoTimestampLocked(timestamp, side: side) else {
             lock.unlock()
-            return
+            return false
         }
         let writerLock: NSLock
         switch side {
@@ -242,7 +251,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         if !didStart {
             startIfReadyLocked()
             lock.unlock()
-            return
+            return true
         }
         videoAppendGroup.enter()
         lock.unlock()
@@ -252,6 +261,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             side: side,
             writerLock: writerLock
         )
+        return true
     }
 
     public func appendAudio(
@@ -261,7 +271,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         lock.lock()
         guard !didFinish, startupError == nil,
               audioRoutes.contains(where: { $0.routeID == routeID }),
-              let timestamp = sampleTimestamp(sampleBuffer) else {
+              let timestamp = sampleTimestamp(sampleBuffer),
+              requestedCaptureStart.map({ !($0.isNumeric) || timestamp >= $0 }) ?? true,
+              requestedCaptureStop.map({ timestamp < $0 }) ?? true else {
             lock.unlock()
             return .ignored
         }
@@ -298,6 +310,10 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             if let count = audioPendingByRoute[routeID]?.count, count > pendingAudioLimit {
                 audioPendingByRoute[routeID]?.removeFirst(count - pendingAudioLimit)
             }
+            let cutoff = timestamp - CMTime(seconds: pendingAudioDurationSeconds, preferredTimescale: 1_000_000)
+            audioPendingByRoute[routeID]?.removeAll {
+                sampleTimestamp($0).map { $0 < cutoff } ?? true
+            }
             startIfReadyLocked()
             lock.unlock()
             return .queued
@@ -316,6 +332,33 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 
     public func stopAcceptingSamples() {
         lock.withLock { acceptsSamples = false }
+    }
+
+    /// ACTPER1005: stabilization delays delivery, not capture timestamps. Keep
+    /// receiving until each sensor has crossed the stop boundary; do not encode
+    /// those boundary-marker frames or post-stop audio.
+    public func requestCaptureStop(at sourceTime: CMTime) {
+        guard sourceTime.isNumeric else { return }
+        lock.withLock { requestedCaptureStop = sourceTime }
+    }
+
+    public var captureStopBoundaryReached: Bool {
+        lock.withLock { requestedCaptureStop != nil && frontStopBoundaryReached && backStopBoundaryReached }
+    }
+
+    public func acceptsVideoSourceSample(_ sample: CMSampleBuffer, side: DualCaptureCameraSide) -> Bool {
+        lock.withLock {
+            guard let timestamp = sampleTimestamp(sample) else { return false }
+            return acceptsVideoTimestampLocked(timestamp, side: side)
+        }
+    }
+
+    private func acceptsVideoTimestampLocked(_ timestamp: CMTime, side: DualCaptureCameraSide) -> Bool {
+        if let requestedCaptureStop, timestamp >= requestedCaptureStop {
+            if side == .front { frontStopBoundaryReached = true } else { backStopBoundaryReached = true }
+            return false
+        }
+        return requestedCaptureStart.map { !$0.isNumeric || timestamp >= $0 } ?? true
     }
 
     public func finish() async throws -> DualCaptureRecordingResult {
@@ -825,7 +868,10 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 stemInputs[route.routeID] = input
             }
 
-            let firstSampleEpoch = ([frontFirst, backFirst] + Array(audioFirstByRoute.values)).max() ?? max(frontFirst, backFirst)
+            let retainedFirstSamples = [frontPending.first, backPending.first].compactMap { $0 }.compactMap(sampleTimestamp)
+                + audioPendingByRoute.values.compactMap { $0.first }.compactMap(sampleTimestamp)
+            let firstSampleEpoch = (retainedFirstSamples + [requestedCaptureStart].compactMap { $0 })
+                .filter(\.isNumeric).max() ?? max(frontFirst, backFirst)
             guard frontWriter.startWriting() else {
                 throw frontWriter.error ?? captureErrorFactory("전면 영상 writer를 시작할 수 없습니다.")
             }
@@ -837,14 +883,17 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     throw writer.error ?? captureErrorFactory("마이크 WAV writer를 시작할 수 없습니다.")
                 }
             }
-            // Writer initialization can block capture delivery. Start the media
-            // timeline only once every writer is ready, on the capture clock.
+            // ACTPER1005: a stabilized frame may arrive seconds after its PTS.
+            // Writer readiness is diagnostic wall time, never the media epoch.
             let writerReadyTime = synchronizationClock.map { CMClockGetTime($0) } ?? firstSampleEpoch
-            let epoch = writerReadyTime.isNumeric ? max(firstSampleEpoch, writerReadyTime) : firstSampleEpoch
+            let epoch = firstSampleEpoch
             record("multicam_writer_ready_epoch", fields: [
                 "first_sample_epoch_seconds": String(firstSampleEpoch.seconds),
                 "epoch_seconds": String(epoch.seconds),
-                "initialization_seconds": String((epoch - firstSampleEpoch).seconds)
+                "writer_ready_seconds": String(writerReadyTime.seconds),
+                "initialization_seconds": String((writerReadyTime - firstSampleEpoch).seconds),
+                "delivery_and_initialization_seconds": String((writerReadyTime - firstSampleEpoch).seconds),
+                "epoch_policy": "source_pts"
             ])
             frontWriter.startSession(atSourceTime: epoch)
             backWriter.startSession(atSourceTime: epoch)

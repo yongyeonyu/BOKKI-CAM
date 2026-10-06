@@ -396,7 +396,7 @@ struct CameraFormat: Identifiable, Hashable, Sendable {
 /// One capability contract for the Video picker and combination defaults.
 enum VideoCombinationFormatPolicy {
     static func actionHorizonLockStatus(for settings: ShotGuideCaptureSettings) -> ActionHorizonLockStatus {
-        guard settings.mode == .video,
+        guard VideoModeStabilizationPolicy.supportsUserChoice(for: settings.mode),
               settings.effectiveVideoStabilizationChoice == .action else { return .available }
         return VideoModeStabilizationPolicy.actionHorizonLockStatus(
             horizonLockEnabled: settings.horizonLockMode.isEnabled
@@ -405,7 +405,7 @@ enum VideoCombinationFormatPolicy {
 
     static func stabilizationMode(for settings: ShotGuideCaptureSettings) -> AVCaptureVideoStabilizationMode? {
         switch VideoModeStabilizationPolicy.movieOutputPreference(
-            for: settings.mode, horizonLockEnabled: settings.horizonLockMode.isEnabled,
+            for: settings.singleCameraMode, horizonLockEnabled: settings.horizonLockMode.isEnabled,
             shakeStrength: settings.shakeStabilizationStrength, fallback: settings.stabilization,
             choice: settings.effectiveVideoStabilizationChoice
         ) {
@@ -417,6 +417,8 @@ enum VideoCombinationFormatPolicy {
         case .cinematicExtendedEnhanced:
             if #available(iOS 18.0, *) { return .cinematicExtendedEnhanced }
             return nil
+        case .previewOptimized, .lowLatency:
+            return nil // ACTLAT1006: preview modes must not select recording formats.
         }
     }
 
@@ -432,11 +434,11 @@ enum VideoCombinationFormatPolicy {
 
     static func options(settings: ShotGuideCaptureSettings, capability: CaptureCapability) -> [DualCaptureVideoOption] {
         guard actionHorizonLockStatus(for: settings) == .available else { return [] }
-        if settings.mode == .video, settings.effectiveVideoStabilizationChoice == .action,
+        if settings.singleCameraMode == .video, settings.effectiveVideoStabilizationChoice == .action,
            #unavailable(iOS 18.0) { return [] }
         guard let deviceID = settings.lensID ?? capability.activeVideoDeviceID else { return [] }
         let stabilization = stabilizationMode(for: settings)
-        let isAction = settings.mode == .video && settings.effectiveVideoStabilizationChoice == .action
+        let isAction = settings.singleCameraMode == .video && settings.effectiveVideoStabilizationChoice == .action
         var result = Set<DualCaptureVideoOption>()
         for format in capability.formats where format.deviceID == deviceID && format.position == settings.position {
             guard format.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled),
@@ -577,6 +579,7 @@ struct CaptureCapability: Equatable, Sendable {
     var preferredVideoStabilizationModeRawValue: Int? = nil
     /// Actual connection mode currently active; it can differ from preference.
     var activeVideoStabilizationModeRawValue: Int? = nil
+    var multiCameraStabilization: [String: VideoStabilizationStatus] = [:]
     var supportsAudio = false
     var supportsPauseResume = false
     var supportsPhotoDuringRecording = false
@@ -1423,10 +1426,8 @@ enum RideHUDStyle: String, CaseIterable, Codable, Equatable, Sendable {
     }
 }
 
-enum RideHUDDerivedOutputPolicy: String, CaseIterable, Codable, Equatable, Sendable {
-    case originalsOnly
-    case synchronizedHUD
-}
+// HUDSAV1005: share the legacy saved-output contract and activation policy.
+typealias RideHUDDerivedOutputPolicy = RideHUDRecordingOutputPolicy
 
 enum RideMeasurementSystem: String, Codable, Equatable, Sendable {
     case metric
@@ -1489,6 +1490,9 @@ struct RideTelemetryState: Codable, Equatable, Sendable {
     let gradePercent: Double?
     let elapsedSeconds: Double
     var accelerationG: Double? = nil
+    // MAPDIR1005: optional fields keep existing capture journals readable.
+    var headingDegrees: Double? = nil
+    var mapOrientation: RideHUDMapOrientation? = nil
 
     var paceSecondsPerKilometer: Double? {
         guard let speedMetersPerSecond, speedMetersPerSecond >= 0.5 else { return nil }
@@ -1507,6 +1511,8 @@ struct RideTelemetryTimeline: Codable, Equatable, Sendable {
     private(set) var presentationClock: MediaWallClock?
     // HUDSPD1003: optional for compatibility with existing capture journals.
     private var locationAvailability: RideHUDMapCameraPolicy.LocationAvailability?
+    // MAPDIR1005: heading/mode updates must not refresh the GPS presence clock.
+    private var mapDirections: RideHUDMapDirectionTimeline?
     static let maximumSampleCount = 21_600
 
     init() {}
@@ -1544,7 +1550,29 @@ struct RideTelemetryTimeline: Codable, Equatable, Sendable {
         }
     }
 
+    mutating func appendMapDirection(atHostSeconds seconds: Double, headingDegrees: Double?,
+                                    orientation: RideHUDMapOrientation) {
+        var directions = mapDirections ?? .init()
+        directions.append(atHostSeconds: seconds, headingDegrees: headingDegrees, orientation: orientation)
+        mapDirections = directions
+    }
+
+    var mapDirectionSampleCount: Int { mapDirections?.samples.count ?? 0 }
+
+    func mapOrientationChangeHostTimes(fallback: RideHUDMapOrientation) -> [Double] {
+        mapDirections?.orientationChangeHostTimes(fallback: fallback) ?? []
+    }
+
     func state(atMediaSeconds mediaSeconds: Double, commonStartSeconds: Double) -> RideTelemetryState? {
+        guard var state = locationState(atMediaSeconds: mediaSeconds, commonStartSeconds: commonStartSeconds) else { return nil }
+        if let direction = mapDirections?.latest(atHostSeconds: commonStartSeconds + max(0, mediaSeconds)) {
+            state.headingDegrees = direction.headingDegrees
+            state.mapOrientation = direction.orientation
+        }
+        return state
+    }
+
+    private func locationState(atMediaSeconds mediaSeconds: Double, commonStartSeconds: Double) -> RideTelemetryState? {
         guard mediaSeconds.isFinite, commonStartSeconds.isFinite, !samples.isEmpty else { return nil }
         let target = commonStartSeconds + max(0, mediaSeconds)
         guard target >= samples[0].hostTimeSeconds - 2 else { return nil }
@@ -1608,7 +1636,10 @@ struct RideTelemetryTimeline: Codable, Equatable, Sendable {
             distanceMeters: scalar(lhs.distanceMeters, rhs.distanceMeters),
             gradePercent: optional(lhs.gradePercent, rhs.gradePercent),
             elapsedSeconds: scalar(lhs.elapsedSeconds, rhs.elapsedSeconds),
-            accelerationG: optional(lhs.accelerationG, rhs.accelerationG)
+            accelerationG: optional(lhs.accelerationG, rhs.accelerationG),
+            headingDegrees: progress < 1 ? lhs.headingDegrees : rhs.headingDegrees,
+            // A button tap changes mode at its timestamp, never halfway before it.
+            mapOrientation: progress < 1 ? lhs.mapOrientation : rhs.mapOrientation
         )
     }
 }
@@ -1716,6 +1747,22 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var isSingleSensorCreator: Bool { mode == .creator && creatorSingleSensor == true }
     var singleCameraMode: CameraMode { isSingleSensorCreator ? .video : mode }
     var usesMultiCamSession: Bool { mode.usesMultiCamSession && !isSingleSensorCreator }
+
+    var stabilizedSingleCameraPreviewEnabled: Bool {
+        !usesMultiCamSession && VideoModeStabilizationPolicy.requiresStabilizedSingleCameraPreview(
+            for: singleCameraMode, horizonLockEnabled: horizonLockMode.isEnabled,
+            shakeStrength: shakeStabilizationStrength, fallback: stabilization,
+            choice: effectiveVideoStabilizationChoice
+        )
+    }
+
+    var multiCameraStabilizationPreference: VideoConnectionStabilizationPreference {
+        VideoModeStabilizationPolicy.videoDataOutputPreference(
+            for: mode, horizonLockEnabled: horizonLockMode.isEnabled,
+            shakeStrength: shakeStabilizationStrength, configured: stabilization,
+            choice: effectiveVideoStabilizationChoice
+        ) ?? .off
+    }
 
     var mode: CameraMode
     var position: CameraLensPosition
@@ -1938,7 +1985,7 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
         locationTaggingEnabled: true,
         rideHUDEnabled: false,
         rideHUDStyle: .dashboard,
-        rideHUDDerivedOutput: .originalsOnly,
+        rideHUDDerivedOutput: .synchronizedHUD,
         backgroundCompositionEnabled: true,
         saveToPhotos: true,
         outputStoragePolicy: .processedOnly,

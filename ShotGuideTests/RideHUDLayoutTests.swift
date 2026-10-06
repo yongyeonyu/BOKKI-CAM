@@ -1,6 +1,9 @@
 import CameraUI
+import CoreLocation
 import SwiftUI
 import enum CameraCore.RideHUDMapCameraPolicy
+import enum CameraCore.RideHUDMapOrientation
+import enum CameraCore.RideHUDMapDirectionPolicy
 import MapLibre
 import Foundation
 import UIKit
@@ -8,6 +11,188 @@ import XCTest
 @testable import ShotGuide
 
 final class RideHUDLayoutTests: XCTestCase {
+    func testMAPDIR1005DirectionTicksNeverExtendGPSValidityOrRouteHistory() throws {
+        let fix = RideTelemetryState(timestamp: Date(), latitude: 37.5, longitude: 127,
+            speedMetersPerSecond: 5, altitudeMeters: 20, horizontalAccuracy: 4, courseDegrees: 90,
+            distanceMeters: 100, gradePercent: 0, elapsedSeconds: 1)
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: 100, state: fix))
+        timeline.appendMapDirection(atHostSeconds: 100.4, headingDegrees: 270, orientation: .courseUp)
+        timeline.appendMapDirection(atHostSeconds: 109.9, headingDegrees: 250, orientation: .courseUp)
+        XCTAssertEqual(timeline.samples.count, 1, "Heading events are not geographic fixes")
+        XCTAssertEqual(timeline.state(atMediaSeconds: 0.39, commonStartSeconds: 100)?.mapOrientation, nil)
+        XCTAssertEqual(timeline.state(atMediaSeconds: 0.4, commonStartSeconds: 100)?.mapOrientation, .courseUp)
+        XCTAssertEqual(timeline.state(atMediaSeconds: 0.4, commonStartSeconds: 100)?.distanceMeters, 100)
+        XCTAssertNil(timeline.state(atMediaSeconds: 10.01, commonStartSeconds: 100),
+            "A recent compass event must not resurrect an expired GPS fix")
+        let restored = try JSONDecoder().decode(RideTelemetryTimeline.self, from: JSONEncoder().encode(timeline))
+        XCTAssertEqual(restored, timeline)
+        XCTAssertEqual(restored.state(atMediaSeconds: 0.4, commonStartSeconds: 100)?.headingDegrees, 270)
+    }
+
+    @MainActor
+    func testMAPDIR1005AuthorizedPhysicalCompassPublishesFreshHeading() async throws {
+        let service = CameraLocationService()
+        try XCTSkipUnless(CLLocationManager.headingAvailable(), "Physical compass is unavailable")
+        try XCTSkipUnless(service.authorizationStatus == .authorizedWhenInUse || service.authorizationStatus == .authorizedAlways,
+            "Existing location permission is required; this test does not request new permission")
+        service.updateMapOrientation(.courseUp)
+        var notifications = 0
+        service.mapDirectionDidChange = { if service.currentHeadingDegrees() != nil { notifications += 1 } }
+        service.update(enabled: false, active: true, rideHUD: true)
+        defer { service.update(enabled: false, active: false, rideHUD: false) }
+        var actual: Double?
+        for _ in 0..<60 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            actual = service.currentHeadingDegrees()
+            if actual != nil { break }
+        }
+        let heading = try XCTUnwrap(actual, "No valid physical compass sample arrived in six seconds")
+        XCTAssertTrue((0..<360).contains(heading))
+        XCTAssertGreaterThan(notifications, 0)
+        print("MAPDIR1005 physical_heading=\(heading) callbacks=\(notifications)")
+        service.updateMapOrientation(.northUp)
+        XCTAssertNil(service.currentHeadingDegrees())
+    }
+
+    func testMAPDIR1005LegacyLayoutsAndJournalsPreserveNorthAndWidgetPositions() throws {
+        var layout = RideHUDLayoutSnapshot.dashboardDefault
+        layout.set(.init(normalizedX: 0.31, normalizedY: 0.42, scale: 0.7), for: .map)
+        func withoutMode<T: Encodable>(_ value: T) throws -> Data {
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+            object.removeValue(forKey: "mapOrientation")
+            return try JSONSerialization.data(withJSONObject: object)
+        }
+        let restored = try JSONDecoder().decode(RideHUDLayoutSnapshot.self, from: withoutMode(layout))
+        XCTAssertEqual(restored.mapOrientation, .northUp)
+        XCTAssertEqual(restored.widgets, layout.widgets)
+        let exported = layout.exportLayout(style: .dashboard, opacity: 0.65)
+        let oldJournal = try JSONDecoder().decode(RideHUDExportLayout.self, from: withoutMode(exported))
+        XCTAssertEqual(oldJournal.mapOrientation, .northUp)
+        XCTAssertEqual(oldJournal.widgets, exported.widgets)
+        XCTAssertEqual(oldJournal.opacity, 0.65)
+    }
+
+    func testMAPDIR1005DirectionPreferenceRoundTripsWithoutMovingWidgets() throws {
+        let suite = "MAPDIR1005-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var layout = RideHUDLayoutSnapshot.dashboardDefault
+        layout.mapOrientation = .courseUp
+        layout.save(defaults: defaults)
+        let restored = RideHUDLayoutSnapshot.load(defaults: defaults)
+        XCTAssertEqual(restored, layout)
+        XCTAssertEqual(restored.widgets, RideHUDLayoutSnapshot.dashboardDefault.widgets)
+        XCTAssertEqual(restored.exportLayout(style: .dashboard, opacity: 0.65).mapOrientation, .courseUp)
+    }
+
+    func testMAPDIR1005RecordedModeChangesAtTapTimestampAndOldTelemetryDecodes() throws {
+        let first = RideTelemetryState(timestamp: Date(), latitude: 37.5, longitude: 127,
+            speedMetersPerSecond: 4, altitudeMeters: 20, horizontalAccuracy: 4, courseDegrees: 90,
+            distanceMeters: 100, gradePercent: 0, elapsedSeconds: 1)
+        let old = try JSONDecoder().decode(RideTelemetryState.self, from: JSONEncoder().encode(first))
+        XCTAssertNil(old.mapOrientation)
+        XCTAssertNil(old.headingDegrees)
+        var north = first
+        north.mapOrientation = .northUp
+        north.headingDegrees = 270
+        var following = north
+        following.mapOrientation = .courseUp
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: 100, state: north))
+        timeline.append(.init(hostTimeSeconds: 100.8, state: following))
+        XCTAssertEqual(timeline.state(atMediaSeconds: 0.79, commonStartSeconds: 100)?.mapOrientation, .northUp)
+        XCTAssertEqual(timeline.state(atMediaSeconds: 0.8, commonStartSeconds: 100)?.mapOrientation, .courseUp)
+        XCTAssertEqual(timeline.state(atMediaSeconds: 0.79, commonStartSeconds: 100)?.distanceMeters, 100)
+    }
+
+    @MainActor
+    func testMAPDIR1005DirectionUpdatesPreserveTelemetryAndNeverReviveStaleGPS() throws {
+        let now = Date()
+        let service = CameraLocationService()
+        service.updateMapOrientation(.courseUp)
+        let fix = RideLocationSnapshot(latitude: 37.5, longitude: 127, speedMetersPerSecond: 8,
+            altitude: 21, horizontalAccuracy: 4, verticalAccuracy: 4, courseDegrees: 90,
+            isFullAccuracy: true, timestamp: now)
+        let telemetry = RideTelemetryState(timestamp: now, latitude: 37.5, longitude: 127,
+            speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: 90,
+            distanceMeters: 321, gradePercent: 4, elapsedSeconds: 27, accelerationG: 0.09)
+        let updated = try XCTUnwrap(service.applyingMapDirection(to: fix, telemetry: telemetry, now: now))
+        XCTAssertEqual(updated.telemetry?.mapOrientation, .courseUp)
+        XCTAssertEqual(updated.telemetry?.speedMetersPerSecond, 5)
+        XCTAssertEqual(updated.telemetry?.distanceMeters, 321)
+        XCTAssertEqual(updated.telemetry?.gradePercent, 4)
+        XCTAssertEqual(updated.telemetry?.elapsedSeconds, 27)
+        XCTAssertEqual(updated.telemetry?.accelerationG, 0.09)
+        XCTAssertEqual(updated.location.timestamp, now)
+        XCTAssertNil(service.applyingMapDirection(to: fix, telemetry: telemetry, now: now.addingTimeInterval(6)))
+        XCTAssertNil(service.applyingMapDirection(to: nil, telemetry: telemetry, now: now))
+    }
+
+    @MainActor
+    func testMAPDIR1005LiveDirectionSwitchPreservesMapCoverageAndUsesStationaryHeading() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 280)
+        var fix = RideLocationSnapshot(latitude: 37.56648, longitude: 126.97795,
+            speedMetersPerSecond: 5, altitude: 21, horizontalAccuracy: 4, verticalAccuracy: 4,
+            courseDegrees: 90, isFullAccuracy: true, timestamp: Date(), headingDegrees: 270)
+        func surface(_ mode: RideHUDMapOrientation) -> RacingHUDMapSurface {
+            RacingHUDMapSurface(location: fix, track: [], forceRadar: false,
+                layoutAccessibilityValue: nil, orientation: mode)
+        }
+        let host = UIHostingController(rootView: surface(.northUp))
+        window.rootViewController = host; window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKeyAndVisible() }
+        func findMap(_ view: UIView) -> MLNMapView? {
+            if let map = view as? MLNMapView { return map }
+            return view.subviews.lazy.compactMap { findMap($0) }.first
+        }
+        var originalMap: MLNMapView?
+        for (mode, stationary, expected) in [(RideHUDMapOrientation.northUp, false, 0.0),
+                                            (.courseUp, false, 90), (.northUp, false, 0),
+                                            (.courseUp, true, 270)] {
+            if stationary {
+                fix = RideLocationSnapshot(latitude: fix.latitude, longitude: fix.longitude,
+                    speedMetersPerSecond: 0, altitude: 21, horizontalAccuracy: 4, verticalAccuracy: 4,
+                    courseDegrees: 90, isFullAccuracy: true, timestamp: fix.timestamp, headingDegrees: 270)
+            }
+            host.rootView = surface(mode)
+            var current: MLNMapView?
+            for _ in 0..<60 {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                current = findMap(host.view)
+                if let map = current, map.bounds.width > 0, map.style != nil,
+                   abs(map.direction - expected) < 0.001,
+                   abs(map.zoomLevel - RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: fix.speedMetersPerSecond,
+                        viewportSize: map.bounds.size)) < 0.001 { break }
+            }
+            let map = try XCTUnwrap(current)
+            if let originalMap { XCTAssertTrue(originalMap === map) } else { originalMap = map }
+            XCTAssertEqual(map.direction, expected, accuracy: 0.001)
+            XCTAssertEqual(map.centerCoordinate.latitude, fix.latitude, accuracy: 0.000001)
+            XCTAssertEqual(map.centerCoordinate.longitude, fix.longitude, accuracy: 0.000001)
+            XCTAssertEqual(map.zoomLevel, RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: fix.speedMetersPerSecond,
+                viewportSize: map.bounds.size), accuracy: 0.001)
+            let east = CLLocationCoordinate2D(latitude: fix.latitude, longitude: fix.longitude + 0.0001)
+            let pixel = map.convert(east, toPointTo: map)
+            let offset = try XCTUnwrap(RideHUDMapCameraPolicy.routeOffset(latitude: east.latitude,
+                longitude: east.longitude, centerLatitude: fix.latitude, centerLongitude: fix.longitude,
+                zoomLevel: RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: fix.speedMetersPerSecond,
+                    viewportSize: map.bounds.size), viewportSize: map.bounds.size))
+            let rotated = RideHUDMapDirectionPolicy.rotatedOffset(offset, bearingDegrees: expected)
+            XCTAssertEqual(pixel.x - map.bounds.midX, rotated.x, accuracy: 0.05)
+            XCTAssertEqual(pixel.y - map.bounds.midY, rotated.y, accuracy: 0.05)
+            print("MAPDIR1005 mode=\(mode.rawValue) stationary=\(stationary) direction=\(map.direction) zoom=\(map.zoomLevel)")
+            let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            })
+            attachment.name = "MAPDIR1005-live-\(mode.rawValue)-\(Int(expected))"
+            attachment.lifetime = .keepAlways; add(attachment)
+        }
+    }
+
     @MainActor
     func testMAPEXP1004LiveViewportResizeUpdatesCoverageWithoutANewFix() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)

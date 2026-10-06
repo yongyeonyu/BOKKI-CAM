@@ -1,5 +1,6 @@
 import enum CameraCore.RecordingPhotoLibraryPolicy
 import enum CameraCore.RideHUDMapCameraPolicy
+import enum CameraCore.RideHUDMapOrientation
 @preconcurrency import AVFoundation
 import Observation
 import AVKit
@@ -1212,8 +1213,12 @@ final class CameraCaptureController {
     @ObservationIgnored private var zoomTask: Task<Void, Never>?
     @ObservationIgnored private var cinematicSubjectTask: Task<Void, Never>?
     @ObservationIgnored private var dualResourceMonitorTask: Task<Void, Never>?
+    @ObservationIgnored private var recordingStartOwnership = CaptureTaskOwnership()
     @ObservationIgnored private var recordingStartTask: Task<Void, Never>? {
-        didSet { CameraProcessingActivity.shared.setRecording(isRecording || recordingStartTask != nil, owner: ObjectIdentifier(self)) }
+        didSet {
+            if recordingStartTask == nil { recordingStartOwnership.invalidate() }
+            CameraProcessingActivity.shared.setRecording(isRecording || recordingStartTask != nil, owner: ObjectIdentifier(self))
+        }
     }
     private var recordingFinalizeTask: Task<Void, Never>?
     private var recordingWantsPhotoLibrarySave = false
@@ -1541,6 +1546,7 @@ final class CameraCaptureController {
             "controllerBusy=\(isBusy)",
             "modeTransitioning=\(isModeTransitioning)",
             "recording=\(isRecording)",
+            "pendingRecordingStart=\(recordingStartTask != nil)",
             "dualAspectCaptureEnabled=\(dualAspectLensCaptureEnabled)",
             "dualAspectSupported=\(dualAspectLensSupport.isSupported)",
             "dualAspectSourcePolicy=\(dualAspectPreviewConfiguration.lensConfiguration.sourcePolicy.rawValue)",
@@ -1640,6 +1646,7 @@ final class CameraCaptureController {
             loadedSettings.resetHorizonForLaunch()
             loadedSettings.enforceAudioPolicy()
         }
+        loadedSettings.restoreRideHUDRecordingOutputPreference()
         let launchArguments = ProcessInfo.processInfo.arguments
         Self.purgeUITestCaptureStagingIfRequested(arguments: launchArguments)
         let testInitialMode = launchArguments.firstIndex(of: "-ShotGuideInitialMode").flatMap {
@@ -1659,6 +1666,32 @@ final class CameraCaptureController {
             && UserDefaults.standard.object(forKey: "camera.mode") == nil) {
             settings.applyLaunchDefaults { capability.supports($0) }
         }
+        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        // CRTPOS1006: explicit UI fixtures must survive automatic launch defaults.
+        // Restore only supplied fields, and keep ordinary app preferences intact.
+        if launchArguments.contains("-ShotGuideUITestNoPreferencePersistence") {
+            if launchArguments.contains("-camera.video.resolution"),
+               let requested = UserDefaults.standard.string(forKey: "camera.video.resolution")
+                    .flatMap(CaptureVideoResolution.init(rawValue:)) {
+                settings.videoResolution = requested
+            }
+            if launchArguments.contains("-camera.video.frameRate") {
+                settings.frameRate = UserDefaults.standard.double(forKey: "camera.video.frameRate")
+            }
+            if launchArguments.contains("-camera.video.dual.front.resolution") {
+                settings.dualFrontVideoResolution = loadedSettings.dualFrontVideoResolution
+            }
+            if launchArguments.contains("-camera.video.dual.front.frameRate") {
+                settings.dualFrontFrameRate = UserDefaults.standard.double(forKey: "camera.video.dual.front.frameRate")
+            }
+            if launchArguments.contains("-camera.video.dual.back.resolution") {
+                settings.dualBackVideoResolution = loadedSettings.dualBackVideoResolution
+            }
+            if launchArguments.contains("-camera.video.dual.back.frameRate") {
+                settings.dualBackFrameRate = UserDefaults.standard.double(forKey: "camera.video.dual.back.frameRate")
+            }
+        }
+        #endif
         if restoresModeJSON, CameraModeSettingsStore.shared.profile(for: .video) != nil {
             needsInitialVideoDefaults = false
         }
@@ -1817,6 +1850,27 @@ final class CameraCaptureController {
         }
         locationService.locationDidChange = { [weak self] location in
             self?.updateRideLocation(location)
+        }
+        // MAPDIR1005: compass ticks update direction without re-consuming GPS
+        // (which would otherwise filter speed repeatedly and change distance).
+        locationService.mapDirectionDidChange = { [weak self] in
+            guard let self else { return }
+            // A mode tap is independent of GPS availability. The timeline still
+            // requires its own valid geographic fix before displaying a map.
+            if self.isRecordingRideTelemetry {
+                self.recordingRideTelemetryTimeline.appendMapDirection(
+                    atHostSeconds: Self.currentHostTimeSeconds,
+                    headingDegrees: self.locationService.currentHeadingDegrees(),
+                    orientation: self.locationService.mapOrientation)
+            }
+            guard let updated = self.locationService.applyingMapDirection(
+                to: self.rideLocation, telemetry: self.rideTelemetry
+            ) else { return }
+            self.rideLocation = updated.location
+            self.rideTelemetry = updated.telemetry
+            if let telemetry = updated.telemetry {
+                self.recordingCompositionSession?.updateTelemetry(telemetry)
+            }
         }
         audioWaveformMeter.setObserver { [weak self] snapshots in
             Task { @MainActor [weak self] in
@@ -2104,7 +2158,8 @@ final class CameraCaptureController {
             qualityLabEnabled: qualityLabEnabled,
             analysisOverlaysEnabled: analysisEnabled,
             portraitLightingEnabled: portraitLightingEnabled,
-            softwareApertureEnabled: apertureEnabled
+            softwareApertureEnabled: apertureEnabled,
+            stabilizedVideoPreviewEnabled: configuration.stabilizedSingleCameraPreviewEnabled
         )
     }
 
@@ -2294,7 +2349,7 @@ final class CameraCaptureController {
                 nowSeconds: now.timeIntervalSince1970
               ) else {
             rideLocation = nil
-            recordingCompositionSession?.state.update(hudState: nil)
+            recordingCompositionSession?.updateTelemetry(nil)
             if isRecordingRideTelemetry {
                 recordingRideTelemetryTimeline.markLocationUnavailable(atHostSeconds: Self.currentHostTimeSeconds)
             }
@@ -2310,7 +2365,8 @@ final class CameraCaptureController {
             verticalAccuracy: location.verticalAccuracy >= 0 ? location.verticalAccuracy : nil,
             courseDegrees: location.course >= 0 ? location.course : nil,
             isFullAccuracy: locationService.isFullAccuracy,
-            timestamp: location.timestamp
+            timestamp: location.timestamp,
+            headingDegrees: locationService.currentHeadingDegrees(at: now)
         )
 
         let input = RideTelemetryInput(
@@ -2329,13 +2385,18 @@ final class CameraCaptureController {
             now: now
         ) {
             telemetry.accelerationG = levelMonitor.isAvailable ? levelMonitor.userAccelerationG : nil
+            telemetry.headingDegrees = locationService.currentHeadingDegrees(at: now)
+            telemetry.mapOrientation = locationService.mapOrientation
             rideTelemetry = telemetry
-            recordingCompositionSession?.state.update(hudState: telemetry)
+            recordingCompositionSession?.updateTelemetry(telemetry)
             if isRecordingRideTelemetry {
                 recordingRideTelemetryTimeline.append(RideTelemetryTimelineSample(
                     hostTimeSeconds: Self.currentHostTimeSeconds,
                     state: telemetry
                 ))
+                recordingRideTelemetryTimeline.appendMapDirection(
+                    atHostSeconds: Self.currentHostTimeSeconds, headingDegrees: telemetry.headingDegrees,
+                    orientation: locationService.mapOrientation)
             }
         }
 
@@ -2361,6 +2422,10 @@ final class CameraCaptureController {
 
     private static var currentHostTimeSeconds: Double {
         CMClockGetTime(CMClockGetHostTimeClock()).seconds
+    }
+
+    func updateRideHUDMapOrientation(_ orientation: RideHUDMapOrientation) {
+        locationService.updateMapOrientation(orientation)
     }
 
     private func beginRecordingFinalizationBackgroundTask() {
@@ -2865,6 +2930,7 @@ final class CameraCaptureController {
             restored.backgroundCompositionEnabled = CameraModeSettingsStore.backgroundCompositionEnabled
             restored.horizonLockCaptureOrientation = nil
             restored.enforceAudioPolicy()
+            restored.restoreRideHUDRecordingOutputPreference()
             applySettings(restored, restoringModePreferences: true)
             audioWaveformMeter.reset()
             return
@@ -3396,7 +3462,31 @@ final class CameraCaptureController {
                         side: .front
                     )
                 } else if let applied = try? await captureService.setHardwareAperture(updated) {
+                    guard self.settings.mode == updated.mode,
+                          self.settings.lensID == updated.lensID,
+                          self.settings.position == updated.position,
+                          self.settings.simulatedAperture == updated.simulatedAperture,
+                          self.settings.softwareApertureEnabled == updated.softwareApertureEnabled else { return }
                     self.capability.hardwareApertureStatus = applied
+                    // APRDET1006: the exposure setter completes asynchronously.
+                    // Refresh its physical value without publishing an older edit
+                    // over a newer one or rebuilding the capture graph.
+                    for _ in 0..<2 where applied.isSupported && applied.isActive {
+                        try? await Task.sleep(for: .milliseconds(150))
+                        guard self.settings.mode == updated.mode,
+                              self.settings.lensID == updated.lensID,
+                              self.settings.position == updated.position,
+                              self.settings.simulatedAperture == updated.simulatedAperture,
+                              self.settings.softwareApertureEnabled == updated.softwareApertureEnabled else { return }
+                        let refreshed = await captureService.hardwareApertureCapabilityStatus()
+                        guard self.settings.mode == updated.mode,
+                              self.settings.lensID == updated.lensID,
+                              self.settings.position == updated.position,
+                              self.settings.simulatedAperture == updated.simulatedAperture,
+                              self.settings.softwareApertureEnabled == updated.softwareApertureEnabled else { return }
+                        self.capability.hardwareApertureStatus = refreshed
+                        if abs(refreshed.appliedAperture - refreshed.requestedAperture) < 0.005 { break }
+                    }
                 }
             }
         }
@@ -6819,6 +6909,7 @@ final class CameraCaptureController {
                     let configuration = dualVideoConfiguration(for: settings)
                     let frontDeviceID = settings.dualFrontLensID
                     let backDeviceID = settings.dualBackLensID
+                    let stabilization = settings.multiCameraStabilizationPreference
                     recordCreatorAudioRoutePrepared(for: settings)
                     _ = try await captureSessionCoordinator.start(
                         generation: plan.generation
@@ -6827,6 +6918,7 @@ final class CameraCaptureController {
                             configuration: configuration,
                             frontDeviceID: frontDeviceID,
                             backDeviceID: backDeviceID,
+                            stabilization: stabilization,
                             checkpoint: { try await lease.checkpoint() }
                         )
                     }
@@ -6964,6 +7056,11 @@ final class CameraCaptureController {
         guard isLifecycleActive, lifecycleGeneration == generation, !Task.isCancelled else {
             throw CancellationError()
         }
+        let stabilizationStates = graph == .multiCam
+            ? await multiCamService.stabilizationReadback() : [:]
+        try Task.checkCancellation()
+        guard isLifecycleActive, lifecycleGeneration == generation else { throw CancellationError() }
+        capability.multiCameraStabilization = stabilizationStates
         let captureGeneration = plan.generation
         let expectedMode = plan.settings.mode
         if settings.mode != expectedMode {
@@ -7791,12 +7888,14 @@ final class CameraCaptureController {
                 let configuration = dualVideoConfiguration(for: updated)
                 let frontDeviceID = updated.dualFrontLensID
                 let backDeviceID = updated.dualBackLensID
+                let stabilization = updated.multiCameraStabilizationPreference
                 recordCreatorAudioRoutePrepared(for: updated)
                 let report = try await captureSessionCoordinator.reconfigure(plan) { lease in
                     try await service.start(
                         configuration: configuration,
                         frontDeviceID: frontDeviceID,
                         backDeviceID: backDeviceID,
+                        stabilization: stabilization,
                         checkpoint: { try await lease.checkpoint() }
                     )
                 }
@@ -7843,6 +7942,7 @@ final class CameraCaptureController {
                     let configuration = dualVideoConfiguration(for: updated)
                     let frontDeviceID = updated.dualFrontLensID
                 let backDeviceID = updated.dualBackLensID
+                    let stabilization = updated.multiCameraStabilizationPreference
                     recordCreatorAudioRoutePrepared(for: updated)
                     let report = try await captureSessionCoordinator.start(
                         generation: plan.generation
@@ -7851,6 +7951,7 @@ final class CameraCaptureController {
                             configuration: configuration,
                             frontDeviceID: frontDeviceID,
                             backDeviceID: backDeviceID,
+                            stabilization: stabilization,
                             checkpoint: { try await lease.checkpoint() }
                         )
                     }
@@ -8207,10 +8308,21 @@ final class CameraCaptureController {
             "audio_mode": audioSession.mode.rawValue,
             "audio_options": String(audioSession.categoryOptions.rawValue),
             "available_input_types": (audioSession.availableInputs ?? []).map { $0.portType.rawValue }.joined(separator: ","),
-            "active_input_types": audioSession.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ",")
+            "active_input_types": audioSession.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ","),
+            "active_output_types": audioSession.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
         ])
         guard snapshot.includeAudio, snapshot.mode != .timeLapse,
               snapshot.timeLapseIntervalSeconds == 0 else { return false }
+        // RECICL1005: a negative route discovery must leave native spatial audio
+        // and the running capture graph untouched. Connected Bluetooth output
+        // remains sufficient evidence when the capture category hides its input.
+        guard AirPodsTrackRecorder.shouldDiscoverBluetoothMicrophone else {
+            CameraDiagnostics.shared.record("airpods_recording_unavailable", fields: [
+                "mode": snapshot.mode.rawValue, "reason": "no_bluetooth_route_evidence",
+                "capture_audio_unchanged": "true"
+            ])
+            return false
+        }
         if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
             guard await AVCaptureDevice.requestAccess(for: .audio) else { throw CaptureError.microphoneDenied }
         }
@@ -8385,7 +8497,6 @@ final class CameraCaptureController {
                 backgroundEnabled: captureSettings.backgroundCompositionEnabled,
                 hostSeconds: Self.currentHostTimeSeconds
             )
-            if let rideTelemetry, rideLocation != nil { recordingCompositionSession?.state.update(hudState: rideTelemetry) }
         } else { recordingCompositionSession = nil }
         recordingCommonEpoch = captureSettings.mode == .dualAspect ? commonEpoch : nil
         recordingDualAspectRotationSamples.removeAll(keepingCapacity: true)
@@ -8414,8 +8525,20 @@ final class CameraCaptureController {
             "locked": String(orientationState.isLocked)
         ])
         if captureSettings.mode == .creator { countdown = 3 }
+        let startIdentity = recordingStartOwnership.begin()
         let task = Task { [weak self] in
             guard let self else { return }
+            // RECICL1005: recovery can change the graph before this task catches cancellation.
+            defer {
+                if recordingStartOwnership.finish(startIdentity) {
+                    recordingStartTask = nil
+                    CameraDiagnostics.shared.record("recording_start_task_released", fields: [
+                        "mode": captureSettings.mode.rawValue,
+                        "generation": String(generation),
+                        "current_generation": String(lifecycleGeneration)
+                    ])
+                }
+            }
             do {
                 audioWaveformSeenRoles.removeAll()
                 try Task.checkCancellation()
@@ -8458,6 +8581,13 @@ final class CameraCaptureController {
                         savePerRouteWAV: captureSettings.savePerRouteWAV
                     )
                 } else if usesMultiCam {
+                    if let composition = recordingCompositionSession {
+                        let size = await multiCamService.realtimeCompositionCanvasSize(
+                            mainPane: dualPreviewConfiguration.mainPane)
+                        await composition.prepareTelemetry(rideLocation == nil ? nil : rideTelemetry,
+                            canvasAspectRatio: size.height / max(size.width, 1))
+                        try Task.checkCancellation()
+                    }
                     _ = try await multiCamService.startRecording(
                         metadataSnapshot: metadataSnapshot,
                         previewFrameDelivery: multiCamPreviewFrameDeliveryRequired(for: captureSettings),
@@ -8467,7 +8597,8 @@ final class CameraCaptureController {
                             RealtimeMultiCameraPiPRecordingRequest(state: session.state,
                                 admissionFailure: (captureSettings.horizonLockMode.isEnabled || colorEffectSnapshot.item != nil
                                     || recordingRegionalLUTSnapshot != nil || activeSoftwareApertureFNumber != nil
-                                    || AirPodsTrackRecorder.shared.isActive) ? "Effects or external audio require synchronized deferred composition" : nil)
+                                    || AirPodsTrackRecorder.shared.isActive) ? "Effects or external audio require synchronized deferred composition" : nil,
+                                screenCaptureRegion: PiPScreenCaptureSurfaceStore.shared.snapshot())
                         }
                     )
                 } else {
@@ -8521,7 +8652,6 @@ final class CameraCaptureController {
                 if usesMultiCam {
                     startDualResourceMonitor()
                 }
-                recordingStartTask = nil
                 CameraDiagnostics.shared.record("recording_start_committed", fields: [
                     "mode": captureSettings.mode.rawValue,
                     "generation": String(generation)
@@ -8539,24 +8669,25 @@ final class CameraCaptureController {
                     isBusy = false
                     if captureSettings.mode == .creator { countdown = nil }
                     if requestedSettings != nil { isQuickTake = false }
-                    recordingStartTask = nil
                 }
-                recordingOrientationState = nil
-                recordingPhysicalOrientation = nil
-                recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
-                recordingDualAspectSourceStartPTS = nil
-                recordingDualAspectConfiguration = nil
-                recordingDualAspectAppliedConfiguration = nil
-                recordingDualPreviewConfiguration = nil
-                recordingCompositionSession = nil
-                recordingCommonEpoch = nil
-                recordingLUTSnapshot = nil
-                recordingOutputStoragePolicySnapshot = nil
-                recordingRideHUDStyleSnapshot = nil
-                recordingRideHUDDerivedOutputSnapshot = nil
-                recordingRideTelemetryTimeline = RideTelemetryTimeline()
-                isRecordingRideTelemetry = false
-                recordingMetadataSnapshot = nil
+                if recordingStartOwnership.owns(startIdentity) {
+                    recordingOrientationState = nil
+                    recordingPhysicalOrientation = nil
+                    recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
+                    recordingDualAspectSourceStartPTS = nil
+                    recordingDualAspectConfiguration = nil
+                    recordingDualAspectAppliedConfiguration = nil
+                    recordingDualPreviewConfiguration = nil
+                    recordingCompositionSession = nil
+                    recordingCommonEpoch = nil
+                    recordingLUTSnapshot = nil
+                    recordingOutputStoragePolicySnapshot = nil
+                    recordingRideHUDStyleSnapshot = nil
+                    recordingRideHUDDerivedOutputSnapshot = nil
+                    recordingRideTelemetryTimeline = RideTelemetryTimeline()
+                    isRecordingRideTelemetry = false
+                    recordingMetadataSnapshot = nil
+                }
                 setCaptureReliabilityState("cancelled", mode: captureSettings.mode)
                 CameraDiagnostics.shared.record("recording_start_cancelled", fields: [
                     "mode": captureSettings.mode.rawValue,
@@ -8575,29 +8706,30 @@ final class CameraCaptureController {
                     isBusy = false
                     if captureSettings.mode == .creator { countdown = nil }
                     if requestedSettings != nil { isQuickTake = false }
-                    recordingStartTask = nil
                     setCaptureReliabilityFailure(for: captureSettings.mode)
                     publishError(error)
                 }
                 if requestedReliabilitySoakProfile != nil {
                     reliabilitySoakFinalResultValue = "fail:recording_start"
                 }
-                recordingOrientationState = nil
-                recordingPhysicalOrientation = nil
-                recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
-                recordingDualAspectSourceStartPTS = nil
-                recordingDualAspectConfiguration = nil
-                recordingDualAspectAppliedConfiguration = nil
-                recordingDualPreviewConfiguration = nil
-                recordingCompositionSession = nil
-                recordingCommonEpoch = nil
-                recordingLUTSnapshot = nil
-                recordingOutputStoragePolicySnapshot = nil
-                recordingRideHUDStyleSnapshot = nil
-                recordingRideHUDDerivedOutputSnapshot = nil
-                recordingRideTelemetryTimeline = RideTelemetryTimeline()
-                isRecordingRideTelemetry = false
-                recordingMetadataSnapshot = nil
+                if recordingStartOwnership.owns(startIdentity) {
+                    recordingOrientationState = nil
+                    recordingPhysicalOrientation = nil
+                    recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
+                    recordingDualAspectSourceStartPTS = nil
+                    recordingDualAspectConfiguration = nil
+                    recordingDualAspectAppliedConfiguration = nil
+                    recordingDualPreviewConfiguration = nil
+                    recordingCompositionSession = nil
+                    recordingCommonEpoch = nil
+                    recordingLUTSnapshot = nil
+                    recordingOutputStoragePolicySnapshot = nil
+                    recordingRideHUDStyleSnapshot = nil
+                    recordingRideHUDDerivedOutputSnapshot = nil
+                    recordingRideTelemetryTimeline = RideTelemetryTimeline()
+                    isRecordingRideTelemetry = false
+                    recordingMetadataSnapshot = nil
+                }
             }
         }
         recordingStartTask = task
@@ -8625,6 +8757,8 @@ final class CameraCaptureController {
         if let recordingFinalizeTask { return recordingFinalizeTask }
         let recordingMode = settings.mode
         let recordingUsesMultiCam = settings.usesMultiCamSession
+        let permitsAutomaticDenoiseCopy = SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
+            mode: recordingMode, isSingleSensorCreator: settings.isSingleSensorCreator)
         let multiCamHorizonRequested = recordingUsesMultiCam && settings.horizonLockMode.isEnabled
         recordingEpoch &+= 1
         let commonEpoch = recordingEpoch
@@ -8650,6 +8784,7 @@ final class CameraCaptureController {
         let dualAspectConfigurationSnapshot = recordingDualAspectConfiguration
         let dualPreviewConfigurationSnapshot = recordingDualPreviewConfiguration
         let compositionSessionSnapshot = recordingCompositionSession
+        compositionSessionSnapshot?.finishHUDUpdates()
         recordingCompositionSession = nil
         let dualAspectRotationTimelineSnapshot = recordingDualAspectRotationTimelineSnapshot()
         let captureCommonEpoch = recordingCommonEpoch ?? commonEpoch
@@ -8852,7 +8987,7 @@ final class CameraCaptureController {
                         pipConfiguration: dualPreviewConfigurationSnapshot?.mode == .pictureInPicture
                             ? dualPreviewConfigurationSnapshot : nil,
                         hud: hud,
-                        denoise: !recordingUsesMultiCam
+                        denoise: permitsAutomaticDenoiseCopy && !recordingUsesMultiCam
                             && recordingMode != .dualAspect && recordingMode != .timeLapse && recordingMode != .cinematic
                             && !(recordingMode == .video && recordingEffectiveEnhancedMicrophone),
                         dualAspectPlan: sharedPlan,
@@ -8864,12 +8999,32 @@ final class CameraCaptureController {
                         timeLapse: recordingMode == .timeLapse
                     )
                     try await DeferredCaptureProcessing.shared.enqueue(job)
+                    // CRTSAV1005: log the concrete take plan, without changing
+                    // selected effects or rewriting an existing queue journal.
+                    CameraDiagnostics.shared.record("single_video_save_plan", fields: [
+                        "mode": recordingMode.rawValue,
+                        "single_creator": String(recordingMode == .creator && !recordingUsesMultiCam),
+                        "automatic_denoise_copy": String(job.denoise),
+                        "lut_effect": String(colorEffectSnapshot.item?.isIdentity == false),
+                        "regional_lut_effect": String(regionalLUTSnapshot?.hasEffect == true),
+                        "software_aperture": String(job.softwareApertureFNumber != nil),
+                        "hud_composition": String(job.hud != nil),
+                        "pip_composition": String(job.pipConfiguration != nil),
+                        "airpods_audio": String(job.airPodsAudioPlan != nil),
+                        "job_id": job.id.uuidString
+                    ])
                     CaptureIdleScheduler.schedule()
                     captureFields["processingState"] = "processing_lut"
                     captureFields["processingJobID"] = job.id.uuidString
                     captureFields["compositionRequested"] = String(job.pipConfiguration != nil)
                     captureFields["backgroundCompositionEnabled"] = String(job.backgroundCompositionEnabled)
-                    if job.pipConfiguration != nil {
+                    // RTPIPH1006: a live-composited movie only needs its Photos
+                    // transaction; do not announce another background encode.
+                    if job.realtimeCompositionURL != nil {
+                        publishDiagnosticsStatus(Locale.preferredLanguages.first?.hasPrefix("ko") == true
+                            ? "PIP·HUD 녹화가 완료되었습니다. 앨범에 저장 중입니다."
+                            : "PIP and HUD recording finished. Saving to Photos.")
+                    } else if job.pipConfiguration != nil {
                         let mapPreparationNeeded = job.hud?.requiresMapSnapshots == true && job.realtimeCompositionURL == nil
                         publishDiagnosticsStatus(job.backgroundCompositionEnabled
                             ? (mapPreparationNeeded
@@ -9247,7 +9402,8 @@ final class CameraCaptureController {
                                     timeline: rideTelemetryTimelineSnapshot,
                                     commonStartSeconds: take.manifest.commonStartSeconds,
                                     duration: duration.seconds, size: size, cacheDirectory: mapDirectory,
-                                    placement: layout.dashboardLayout?.mapPlacement(snapshotSize: size) ?? .bottom
+                                    placement: layout.dashboardLayout?.mapPlacement(snapshotSize: size) ?? .bottom,
+                                    orientation: layout.dashboardLayout?.mapOrientation ?? .northUp
                                 )
                             }
                             let derivative = try await rideHUDVideoProcessor.process(
@@ -9490,33 +9646,35 @@ final class CameraCaptureController {
                                     metadataSnapshot: metadataSnapshot
                                 )
                             }
-                            let derivativeURL = try await denoisedVideoProcessor.process(
-                                sourceURL: sourceURL,
-                                metadataSnapshot: metadataSnapshot
-                            )
-                            stagingFiles.insert(derivativeURL)
-                            if shouldSaveToPhotos {
-                                try await saveVideosToPhotoLibrary(
-                                    [derivativeURL],
+                            if permitsAutomaticDenoiseCopy {
+                                let derivativeURL = try await denoisedVideoProcessor.process(
+                                    sourceURL: sourceURL,
                                     metadataSnapshot: metadataSnapshot
                                 )
+                                stagingFiles.insert(derivativeURL)
+                                if shouldSaveToPhotos {
+                                    try await saveVideosToPhotoLibrary(
+                                        [derivativeURL],
+                                        metadataSnapshot: metadataSnapshot
+                                    )
+                                }
+                                var metadata = result.metadata
+                                metadata["nativeVideoURL"] = sourceURL.path
+                                metadata["denoisedVideoURL"] = derivativeURL.path
+                                metadata["videoNoiseReduction"] = "temporal_v1"
+                                metadata["audioNoiseReduction"] = "ClearSceneSelectiveFusion.v1"
+                                metadata["nativeOriginalPreserved"] = String(
+                                    result.savedToPhotos || shouldSaveToPhotos
+                                )
+                                result = CaptureResult(
+                                    kind: .video,
+                                    fileURL: derivativeURL,
+                                    mode: result.mode,
+                                    capturedAt: result.capturedAt,
+                                    metadata: metadata,
+                                    savedToPhotos: shouldSaveToPhotos
+                                )
                             }
-                            var metadata = result.metadata
-                            metadata["nativeVideoURL"] = sourceURL.path
-                            metadata["denoisedVideoURL"] = derivativeURL.path
-                            metadata["videoNoiseReduction"] = "temporal_v1"
-                            metadata["audioNoiseReduction"] = "ClearSceneSelectiveFusion.v1"
-                            metadata["nativeOriginalPreserved"] = String(
-                                result.savedToPhotos || shouldSaveToPhotos
-                            )
-                            result = CaptureResult(
-                                kind: .video,
-                                fileURL: derivativeURL,
-                                mode: result.mode,
-                                capturedAt: result.capturedAt,
-                                metadata: metadata,
-                                savedToPhotos: shouldSaveToPhotos
-                            )
                         } catch {
                             CameraDiagnostics.shared.record(
                                 error: error,
@@ -11912,9 +12070,12 @@ final class CameraCaptureController {
             CameraDiagnostics.shared.record("camera_graph_recovery_exhausted", fields: [
                 "source": source
             ])
+            let pendingRecordingStart = recordingStartTask
+            pendingRecordingStart?.cancel()
             let previousShutdown = shutdownTask
             shutdownTask = Task { [self] in
                 await previousShutdown?.value
+                await pendingRecordingStart?.value
                 await resetAllCaptureResources(reason: "graph_recovery_exhausted")
             }
             return
@@ -11929,6 +12090,8 @@ final class CameraCaptureController {
         let previousStartup = startupTask
         startupTask?.cancel()
         startupTask = nil
+        let pendingRecordingStart = recordingStartTask
+        pendingRecordingStart?.cancel()
         let previousShutdown = shutdownTask
         var fallback = fallbackSettings ?? settings
         if fallbackSettings == nil {
@@ -11943,6 +12106,8 @@ final class CameraCaptureController {
         shutdownTask = Task { [self] in
             await previousShutdown?.value
             await previousStartup?.value
+            // RECICL1005: complete old recording cleanup before the new graph owns its services.
+            await pendingRecordingStart?.value
             await resetAllCaptureResources(reason: "graph_error_\(source)")
         }
         CameraDiagnostics.shared.record("camera_graph_recovery_started", fields: [
@@ -12135,6 +12300,7 @@ final class CameraCaptureController {
     func updateInterfaceOrientation(_ interfaceOrientation: UIInterfaceOrientation) {
         guard let orientation = Self.cameraInterfaceOrientation(from: interfaceOrientation) else { return }
         latestInterfaceOrientation = orientation
+        locationService.updateHeadingOrientation(UIDevice.current.orientation)
         guard !hasValidPhysicalDeviceOrientation else { return }
         lastValidInterfaceOrientation = orientation
         updateVideoRotation(preferredOrientation: orientation)
@@ -12155,6 +12321,7 @@ final class CameraCaptureController {
         hasValidPhysicalDeviceOrientation = true
         let changed = physicalDeviceOrientation != physicalOrientation
         physicalDeviceOrientation = physicalOrientation
+        locationService.updateHeadingOrientation(UIDevice.current.orientation)
         let captureOrientation = Self.cameraInterfaceOrientation(from: physicalOrientation)
         lastValidInterfaceOrientation = captureOrientation
         if changed {
@@ -13731,6 +13898,7 @@ struct RideLocationSnapshot: Equatable, Sendable {
     let courseDegrees: Double?
     let isFullAccuracy: Bool
     let timestamp: Date
+    var headingDegrees: Double? = nil
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)

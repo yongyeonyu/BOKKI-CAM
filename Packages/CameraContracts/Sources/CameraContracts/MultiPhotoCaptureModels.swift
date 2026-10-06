@@ -51,6 +51,8 @@ public struct MultiPhotoCaptureCapability: Codable, Equatable, Sendable {
 
 public enum MultiPhotoCaptureStrategy: String, Codable, CaseIterable, Sendable {
     case fourSimultaneous
+    case threeSimultaneous
+    case twoPlusOne
     case threePlusOne
     case twoPlusTwo
     case twoPlusOnePlusOne
@@ -59,10 +61,10 @@ public enum MultiPhotoCaptureStrategy: String, Codable, CaseIterable, Sendable {
 
     fileprivate var priority: Int {
         switch self {
-        case .fourSimultaneous: 0
+        case .fourSimultaneous, .threeSimultaneous: 0
         case .threePlusOne: 1
         case .twoPlusTwo: 2
-        case .twoPlusOnePlusOne: 3
+        case .twoPlusOnePlusOne, .twoPlusOne: 3
         case .sequential: 4
         case .unavailable: 5
         }
@@ -1675,10 +1677,12 @@ public struct AdaptiveMultiPhotoCapturePlanner: Sendable {
         let counts = phases.map { $0.roles.count }.sorted(by: >)
         switch counts {
         case [4]: return .fourSimultaneous
+        case [3]: return .threeSimultaneous
+        case [2, 1]: return .twoPlusOne
         case [3, 1]: return .threePlusOne
         case [2, 2]: return .twoPlusTwo
         case [2, 1, 1]: return .twoPlusOnePlusOne
-        case [1, 1, 1, 1]: return .sequential
+        case [1, 1, 1], [1, 1, 1, 1]: return .sequential
         default: return .unavailable
         }
     }

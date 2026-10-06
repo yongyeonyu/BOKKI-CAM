@@ -116,6 +116,22 @@ public struct MultiPhotoHardwareBudgetRejectionCache: Sendable {
 }
 
 public enum MultiPhotoHardwareBudgetPolicy {
+    /// MPFAST1005: preserve the largest smaller group before falling back to
+    /// individual shutters. Every subset retains its native role/device pair;
+    /// the adapter must still validate its committed hardware cost.
+    public static func reducedConcurrencyPhases(for phase: MultiPhotoCapturePhase) -> [MultiPhotoCapturePhase]? {
+        guard phase.roles.count > 1, phase.roles.count == phase.deviceIDs.count,
+              Set(phase.roles).count == phase.roles.count,
+              Set(phase.deviceIDs).count == phase.deviceIDs.count else { return nil }
+        let split = phase.roles.count - 1
+        return [
+            MultiPhotoCapturePhase(roles: Array(phase.roles.prefix(split)),
+                                   deviceIDs: Array(phase.deviceIDs.prefix(split))),
+            MultiPhotoCapturePhase(roles: Array(phase.roles.suffix(1)),
+                                   deviceIDs: Array(phase.deviceIDs.suffix(1)))
+        ]
+    }
+
     public static func shouldRemember(cost: Float, phase: MultiPhotoCapturePhase) -> Bool {
         cost.isFinite && cost > 1 && phase.roles.count > 1 && phase.roles.count == phase.deviceIDs.count
     }

@@ -488,6 +488,14 @@ public enum CameraUIControlMetrics {
     public static let topBarHeight = topActionRowHeight + topBarBottomSpacing
     public static let topBarContentHorizontalPadding: CGFloat = 8
     public static let topBarOuterMargin: CGFloat = 8
+    // CRLAYT1006: mode/context menus and docked microphones share one top edge.
+    public static let secondaryMenuTopPadding: CGFloat = 52
+    public static let dockedPortraitAudioWidgetWidth: CGFloat = 42
+    public static let secondaryMenuAudioLeadingInset = audioWidgetVisualMargin
+        + dockedPortraitAudioWidgetWidth + topBarOuterMargin
+    public static let trailingStatusItemSize: CGFloat = 38
+    public static let trailingStatusSpacing: CGFloat = 6
+    public static let trailingStatusHorizontalPadding: CGFloat = 8
     public static let bottomControlsHeight: CGFloat = 218
     public static let expandedPanelMaximumHeight: CGFloat = 300
     public static let expandedPanelLandscapeMaximumHeight: CGFloat = 100

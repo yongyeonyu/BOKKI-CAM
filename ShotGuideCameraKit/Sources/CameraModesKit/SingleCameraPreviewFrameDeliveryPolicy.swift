@@ -9,7 +9,8 @@ public enum SingleCameraPreviewFrameDeliveryPolicy {
         qualityLabEnabled: Bool,
         analysisOverlaysEnabled: Bool,
         portraitLightingEnabled: Bool,
-        softwareApertureEnabled: Bool = false
+        softwareApertureEnabled: Bool = false,
+        stabilizedVideoPreviewEnabled: Bool = false
     ) -> Bool {
         guard !mode.usesMultiCamSession, mode != .multiPhoto, mode != .pano else { return false }
 
@@ -25,6 +26,7 @@ public enum SingleCameraPreviewFrameDeliveryPolicy {
             || qualityLabEnabled
             || analysisOverlaysEnabled
             || softwareApertureEnabled
+            || (mode == .video && stabilizedVideoPreviewEnabled)
             || (mode == .portrait && portraitLightingEnabled)
     }
 }

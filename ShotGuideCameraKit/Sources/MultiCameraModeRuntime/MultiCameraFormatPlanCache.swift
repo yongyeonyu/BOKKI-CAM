@@ -14,13 +14,15 @@ public struct MultiCamFormatPlanKey: Hashable, Sendable {
     public let hdrEnabled: Bool
     public let processingMode: MultiCameraPreviewProcessingMode
     public let mainPane: DualCaptureCameraSide
+    public let stabilizationModeRawValue: Int
 
     public init(
         frontDeviceID: String,
         backDeviceID: String,
         frontSensorGeneration: UInt64,
         backSensorGeneration: UInt64,
-        configuration: MultiCameraCaptureConfiguration
+        configuration: MultiCameraCaptureConfiguration,
+        stabilizationModeRawValue: Int = 0
     ) {
         self.frontDeviceID = frontDeviceID
         self.backDeviceID = backDeviceID
@@ -34,6 +36,7 @@ public struct MultiCamFormatPlanKey: Hashable, Sendable {
         hdrEnabled = configuration.hdrEnabled
         processingMode = configuration.processingMode
         mainPane = configuration.mainPane
+        self.stabilizationModeRawValue = stabilizationModeRawValue
     }
 }
 

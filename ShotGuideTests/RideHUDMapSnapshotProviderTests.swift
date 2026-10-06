@@ -1,11 +1,55 @@
 import Foundation
-import enum CameraCore.RideHUDMapCameraPolicy
+import CameraCore
 import CameraUI
 import UIKit
 import XCTest
 @testable import ShotGuide
 
 final class RideHUDMapSnapshotProviderTests: XCTestCase {
+    @MainActor
+    func testMAPDIR1005RenderedSnapshotSwitchesAtDirectionEventAndCacheMatches() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let state = RideTelemetryState(timestamp: Date(), latitude: 37.56648, longitude: 126.97795,
+            speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: 90,
+            distanceMeters: 20, gradePercent: 0, elapsedSeconds: 1)
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: 100, state: state))
+        timeline.appendMapDirection(atHostSeconds: 100.4, headingDegrees: 270, orientation: .courseUp)
+        let size = CGSize(width: 320, height: 200)
+        let snapshots = try await RideHUDMapSnapshotProvider.build(timeline: timeline,
+            commonStartSeconds: 100, duration: 1, size: size, cacheDirectory: directory)
+        let before = try XCTUnwrap(snapshots.value(atMediaSeconds: 0.399))
+        let after = try XCTUnwrap(snapshots.value(atMediaSeconds: 0.401))
+        XCTAssertEqual(before.width, 320); XCTAssertEqual(after.height, 360)
+        XCTAssertNotEqual(UIImage(cgImage: before).pngData(), UIImage(cgImage: after).pngData())
+        let cached = try XCTUnwrap(try RideHUDMapSnapshotProvider.loadValidated(cacheDirectory: directory,
+            timeline: timeline, commonStartSeconds: 100, duration: 1, size: size))
+        XCTAssertEqual(UIImage(cgImage: try XCTUnwrap(cached.value(atMediaSeconds: 0.401))).pngData(),
+            UIImage(cgImage: after).pngData())
+        for (name, image) in [("before-northUp", before), ("after-courseUp", after)] {
+            let attachment = XCTAttachment(image: UIImage(cgImage: image))
+            attachment.name = "MAPDIR1005-export-" + name
+            attachment.lifetime = .keepAlways; add(attachment)
+        }
+    }
+
+    func testMAPDIR1005SeparateDirectionEventsKeepExactSnapshotTimeWithoutAddingGPSFixes() {
+        let fix = RideTelemetryState(timestamp: Date(), latitude: 37.5, longitude: 127,
+            speedMetersPerSecond: 5, altitudeMeters: 20, horizontalAccuracy: 4, courseDegrees: 90,
+            distanceMeters: 100, gradePercent: 0, elapsedSeconds: 1)
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: 100, state: fix))
+        timeline.appendMapDirection(atHostSeconds: 100.4, headingDegrees: 270, orientation: .courseUp)
+        timeline.appendMapDirection(atHostSeconds: 100.6, headingDegrees: 271, orientation: .courseUp)
+        timeline.appendMapDirection(atHostSeconds: 101.3, headingDegrees: nil, orientation: .northUp)
+        let times = RideHUDMapSnapshotProvider.snapshotTimes(timeline: timeline, commonStartSeconds: 100, duration: 2)
+        XCTAssertEqual(times.count, 5)
+        XCTAssertEqual(times[1], 0.4, accuracy: 1e-9)
+        XCTAssertEqual(times[3], 1.3, accuracy: 1e-9)
+        XCTAssertEqual(timeline.samples.count, 1)
+    }
+
     @MainActor
     func testMAPEXP1004LandscapeRoadSnapshotAndFooterClearSensorRows() async throws {
         let directory = try makeDirectory()
@@ -65,7 +109,7 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         }
         let manifestURL = directory.appendingPathComponent("manifest.json")
         var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
-        XCTAssertEqual(manifest["version"] as? Int, 7)
+        XCTAssertEqual(manifest["version"] as? Int, 8)
         manifest["version"] = 6
         try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL, options: .atomic)
         XCTAssertNil(try RideHUDMapSnapshotProvider.loadValidated(cacheDirectory: directory,
@@ -91,6 +135,177 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
             XCTAssertEqual(options.size, CGSize(width: 320, height: 360))
             print("HUDSPD1003 saved speed_kmh=\(kmh) zoom=\(options.zoomLevel) north=\(options.camera.heading)")
         }
+    }
+
+    @MainActor
+    func testMAPDIR1005SnapshotCameraUsesCourseWhenMovingAndHeadingWhenStopped() throws {
+        let styleURL = try XCTUnwrap(Bundle.main.url(forResource: RacingHUDMapStyle.resourceName, withExtension: "json"))
+        var state = RideTelemetryState(timestamp: Date(), latitude: 37.56648, longitude: 126.97795,
+            speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: 90,
+            distanceMeters: 20, gradePercent: 0, elapsedSeconds: 1)
+        state.headingDegrees = 270
+
+        let moving = RideHUDMapSnapshotProvider.snapshotOptions(state: state,
+            size: CGSize(width: 320, height: 200), styleURL: styleURL, orientation: .courseUp)
+        XCTAssertEqual(moving.camera.heading, 90, accuracy: 1e-10)
+
+        state = RideTelemetryState(timestamp: state.timestamp, latitude: state.latitude, longitude: state.longitude,
+            speedMetersPerSecond: 0.35, altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: 90,
+            distanceMeters: 20, gradePercent: 0, elapsedSeconds: 1, headingDegrees: 270)
+        let stationary = RideHUDMapSnapshotProvider.snapshotOptions(state: state,
+            size: CGSize(width: 320, height: 200), styleURL: styleURL, orientation: .courseUp)
+        XCTAssertEqual(stationary.camera.heading, 270, accuracy: 1e-10)
+
+        state.mapOrientation = .northUp
+        let persistedNorthUp = RideHUDMapSnapshotProvider.snapshotOptions(state: state,
+            size: CGSize(width: 320, height: 200), styleURL: styleURL, orientation: .courseUp)
+        XCTAssertEqual(persistedNorthUp.camera.heading, 0, accuracy: 1e-10,
+            "A sample's stored orientation takes precedence over the export fallback")
+    }
+
+    func testMAPDIR1005CacheSignatureIncludesFallbackOrientation() throws {
+        var timeline = RideTelemetryTimeline()
+        let size = CGSize(width: 320, height: 200)
+        let northUp = try RideHUDMapSnapshotProvider.cacheInputSignature(timeline: timeline,
+            commonStartSeconds: 10, duration: 0, size: size)
+        let explicitNorthUp = try RideHUDMapSnapshotProvider.cacheInputSignature(timeline: timeline,
+            commonStartSeconds: 10, duration: 0, size: size, orientation: .northUp)
+        let courseUp = try RideHUDMapSnapshotProvider.cacheInputSignature(timeline: timeline,
+            commonStartSeconds: 10, duration: 0, size: size, orientation: .courseUp)
+        XCTAssertEqual(northUp, explicitNorthUp)
+        XCTAssertNotEqual(northUp, courseUp)
+
+        var sample = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0),
+            latitude: 37.5, longitude: 127, speedMetersPerSecond: 4,
+            altitudeMeters: 1, horizontalAccuracy: 3, courseDegrees: 90,
+            distanceMeters: 10, gradePercent: 0, elapsedSeconds: 1)
+        timeline.append(.init(hostTimeSeconds: 10, state: sample))
+        let defaultStateSignature = try RideHUDMapSnapshotProvider.cacheInputSignature(
+            timeline: timeline, commonStartSeconds: 10, duration: 0, size: size)
+        sample.mapOrientation = .courseUp
+        var courseUpTimeline = RideTelemetryTimeline()
+        courseUpTimeline.append(.init(hostTimeSeconds: 10, state: sample))
+        let storedOrientationSignature = try RideHUDMapSnapshotProvider.cacheInputSignature(
+            timeline: courseUpTimeline, commonStartSeconds: 10, duration: 0, size: size)
+        XCTAssertNotEqual(defaultStateSignature, storedOrientationSignature,
+            "Per-sample optional orientation is already part of the encoded timeline")
+    }
+
+    func testMAPDIR1005SnapshotTimesIncludeOnlyEffectiveOrientationTransitions() {
+        let origin = 100.0
+        func state(_ orientation: RideHUDMapOrientation?) -> RideTelemetryState {
+            RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 37.5, longitude: 127,
+                speedMetersPerSecond: 4, altitudeMeters: 1, horizontalAccuracy: 3, courseDegrees: 90,
+                distanceMeters: 10, gradePercent: 0, elapsedSeconds: 1,
+                mapOrientation: orientation)
+        }
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: origin, state: state(nil)))
+        timeline.append(.init(hostTimeSeconds: origin + 0.25, state: state(.northUp)))
+        timeline.append(.init(hostTimeSeconds: origin + 0.5, state: state(.courseUp)))
+        timeline.append(.init(hostTimeSeconds: origin + 0.75, state: state(.courseUp)))
+        timeline.append(.init(hostTimeSeconds: origin + 2, state: state(.northUp)))
+        timeline.append(.init(hostTimeSeconds: origin + 4, state: state(nil)))
+
+        XCTAssertEqual(RideHUDMapSnapshotProvider.snapshotTimes(timeline: timeline,
+            commonStartSeconds: origin, duration: 4), [0, 0.5, 1, 2, 3, 4])
+        XCTAssertEqual(RideHUDMapSnapshotProvider.snapshotTimes(timeline: timeline,
+            commonStartSeconds: origin, duration: 4, fallbackOrientation: .courseUp),
+            [0, 0.25, 0.5, 1, 2, 3, 4], "Nil and explicit course-up have the same effective mode")
+    }
+
+    func testMAPDIR1005LongSnapshotGridStaysBoundedAndKeepsEveryModeChange() {
+        func state(_ orientation: RideHUDMapOrientation) -> RideTelemetryState {
+            RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 37.5, longitude: 127,
+                speedMetersPerSecond: 4, altitudeMeters: 1, horizontalAccuracy: 3, courseDegrees: 90,
+                distanceMeters: 10, gradePercent: 0, elapsedSeconds: 1, mapOrientation: orientation)
+        }
+        var timeline = RideTelemetryTimeline()
+        for (time, orientation) in [(0.0, RideHUDMapOrientation.northUp),
+                                    (0.5, .courseUp), (40.25, .northUp),
+                                    (40.75, .courseUp), (900.5, .northUp)] {
+            timeline.append(.init(hostTimeSeconds: time, state: state(orientation)))
+        }
+
+        let times = RideHUDMapSnapshotProvider.snapshotTimes(
+            timeline: timeline, commonStartSeconds: 0, duration: 1_200)
+        XCTAssertLessThanOrEqual(times.filter { $0.rounded() == $0 }.count, 600)
+        XCTAssertTrue(times.contains(0.5))
+        XCTAssertTrue(times.contains(40.25))
+        XCTAssertTrue(times.contains(40.75))
+        XCTAssertTrue(times.contains(900.5))
+        XCTAssertEqual(times, times.sorted())
+        XCTAssertEqual(Set(times).count, times.count)
+        XCTAssertEqual(times.first, 0)
+        XCTAssertEqual(times.last, 1_200)
+    }
+
+    func testMAPDIR1005StoppedSavedHeadingIgnoresStaleCourseText() throws {
+        let size = CGSize(width: 320, height: 200)
+        let renderSize = HUDMapFadeLayout.renderSize(for: size)
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
+        let source = try XCTUnwrap(UIGraphicsImageRenderer(size: renderSize, format: format).image { _ in }.cgImage)
+        func render(course: Double) throws -> [UInt8] {
+            var state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0),
+                latitude: 37.5, longitude: 127, speedMetersPerSecond: 0.1,
+                altitudeMeters: 1, horizontalAccuracy: 3, courseDegrees: course,
+                distanceMeters: 10, gradePercent: 0, elapsedSeconds: 1)
+            state.headingDegrees = 270
+            let image = try RideHUDMapSnapshotProvider.decorate(source, state: state,
+                size: size, orientation: .courseUp)
+            var rgba = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            let context = try XCTUnwrap(CGContext(data: &rgba, width: image.width, height: image.height,
+                bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(origin: .zero, size: renderSize))
+            return rgba
+        }
+
+        XCTAssertEqual(try render(course: 90), try render(course: 180),
+            "With the same stopped device heading, marker and displayed direction must not follow stale GPS course")
+    }
+
+    func testMAPDIR1005CourseUpDecorationRotatesMarkerAndNorthIndicatorTogether() throws {
+        let size = CGSize(width: 320, height: 200)
+        let renderSize = HUDMapFadeLayout.renderSize(for: size)
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
+        let sourceImage = UIGraphicsImageRenderer(size: renderSize, format: format).image { _ in }
+        let source = try XCTUnwrap(sourceImage.cgImage)
+        var state = RideTelemetryState(timestamp: Date(), latitude: 37.56648, longitude: 126.97795,
+            speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: 90,
+            distanceMeters: 20, gradePercent: 0, elapsedSeconds: 1)
+        state.headingDegrees = 180
+
+        func decorate(_ orientation: RideHUDMapOrientation) throws -> CGImage {
+            try RideHUDMapSnapshotProvider.decorate(source, state: state, size: size, orientation: orientation)
+        }
+        let northUp = try decorate(.northUp)
+        let courseUp = try decorate(.courseUp)
+        func pixels(_ image: CGImage) throws -> [UInt8] {
+            var rgba = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            let context = try XCTUnwrap(CGContext(data: &rgba, width: image.width, height: image.height,
+                bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(origin: .zero, size: renderSize))
+            return rgba
+        }
+        let northPixels = try pixels(northUp), coursePixels = try pixels(courseUp)
+        let cardBounds = HUDMapFadeLayout.cardFrame(in: size)
+        let compassIndicatorRows = Int(cardBounds.minY + size.height - 25)..<Int(cardBounds.minY + size.height - 4)
+        var markerDifferences = 0, compassDifferences = 0
+        for y in 0..<northUp.height {
+            for x in 0..<northUp.width {
+                let offset = (y * northUp.width + x) * 4
+                guard northPixels[offset..<(offset + 4)] != coursePixels[offset..<(offset + 4)] else { continue }
+                if (135..<185).contains(x) && (150..<220).contains(y) { markerDifferences += 1 }
+                if x < 40 && compassIndicatorRows.contains(y) {
+                    compassDifferences += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(markerDifferences, 40)
+        XCTAssertGreaterThan(compassDifferences, 5,
+            "The north indicator must rotate opposite the course-up map bearing")
     }
 
     func testHUDSPD1003SavedCompassStaysNorthWhilePositionArrowTurns() throws {
@@ -143,6 +358,9 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
             commonStartSeconds: 10, duration: 0, size: cardSize, cacheDirectory: directory)
         let cached = try XCTUnwrap(try RideHUDMapSnapshotProvider.loadValidated(cacheDirectory: directory,
             timeline: timeline, commonStartSeconds: 10, duration: 0, size: cardSize))
+        XCTAssertNil(try RideHUDMapSnapshotProvider.loadValidated(cacheDirectory: directory,
+            timeline: timeline, commonStartSeconds: 10, duration: 0, size: cardSize,
+            orientation: .courseUp), "Course-up and north-up exports cannot share cached map pixels")
         let output = try XCTUnwrap(cached.value(atMediaSeconds: 0))
         XCTAssertNotNil(snapshots.value(atMediaSeconds: 0))
         XCTAssertEqual(output.width, 320); XCTAssertEqual(output.height, 360)
@@ -484,7 +702,7 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         samples: [[String: Any]]
     ) throws {
         let object: [String: Any] = [
-            "version": 7,
+            "version": 8,
             "inputSignature": signature,
             "commonStartSeconds": commonStartSeconds,
             "duration": duration,

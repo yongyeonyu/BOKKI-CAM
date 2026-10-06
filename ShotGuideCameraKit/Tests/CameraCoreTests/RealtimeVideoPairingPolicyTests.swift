@@ -3,6 +3,18 @@ import XCTest
 
 // FINREV1003: timing cases that decide whether a live derivative is safe to append.
 final class RealtimeVideoPairingPolicyTests: XCTestCase {
+    func testRTPIPH1006DrainedStreamUsesLastPastFrameWithinCadence() {
+        let samples = [0.98]
+        XCTAssertEqual(RealtimeVideoPairingPolicy.select(mainSeconds: 1, mainFrameRate: 30,
+            subFrameRate: 30, subSampleCount: 1, requiresLookahead: false,
+            timestamp: { samples[$0] }), .pair(subIndex: 0, skewSeconds: 1 - 0.98))
+        XCTAssertEqual(RealtimeVideoPairingPolicy.select(mainSeconds: 1.1, mainFrameRate: 30,
+            subFrameRate: 30, subSampleCount: 1, requiresLookahead: false,
+            timestamp: { samples[$0] }), .failure(.staleSubframe))
+        XCTAssertEqual(RealtimeVideoPairingPolicy.select(mainSeconds: 0.9, mainFrameRate: 30,
+            subFrameRate: 30, subSampleCount: 1, requiresLookahead: false,
+            timestamp: { samples[$0] }), .failure(.futureSubframe))
+    }
     private func select(_ sub: [Double], main: Double = 1,
                         mainRate: Double = 30, subRate: Double = 30) -> RealtimeVideoPairingPolicy.Decision {
         RealtimeVideoPairingPolicy.select(mainSeconds: main, mainFrameRate: mainRate,

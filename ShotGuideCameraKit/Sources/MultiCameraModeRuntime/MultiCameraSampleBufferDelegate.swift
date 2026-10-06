@@ -33,6 +33,20 @@ public final class MultiCameraFrameTelemetry: @unchecked Sendable {
     private var totalDropped = 0
     private var intervalDroppedReasons: [String: Int] = [:]
     private var totalDroppedReasons: [String: Int] = [:]
+    // MCPREV1006: measure camera-queue occupancy separately from media PTS.
+    private struct CallbackCadence {
+        var count = 0
+        var firstArrival: TimeInterval?
+        var lastArrival: TimeInterval?
+        var lastPTS: Double?
+        var maximumArrivalGap = 0.0
+        var maximumPTSGap = 0.0
+        var maximumDuration = 0.0
+        var totalDuration = 0.0
+        var arrivalStalls = 0
+        var lastDiagnostic = 0.0
+    }
+    private var callbackCadence: [DualCaptureCameraSide: CallbackCadence] = [:]
 
     public init() {}
 
@@ -44,7 +58,59 @@ public final class MultiCameraFrameTelemetry: @unchecked Sendable {
         totalDropped = 0
         intervalDroppedReasons.removeAll(keepingCapacity: true)
         totalDroppedReasons.removeAll(keepingCapacity: true)
+        callbackCadence.removeAll(keepingCapacity: true)
         lock.unlock()
+    }
+
+    public func recordVideoCallback(
+        side: DualCaptureCameraSide, pts: Double, began: TimeInterval, ended: TimeInterval
+    ) -> [String: String]? {
+        lock.lock()
+        defer { lock.unlock() }
+        var cadence = callbackCadence[side] ?? CallbackCadence()
+        if let last = cadence.lastArrival {
+            let gap = max(0, began - last)
+            cadence.maximumArrivalGap = max(cadence.maximumArrivalGap, gap)
+            if gap > 0.1 { cadence.arrivalStalls += 1 }
+        }
+        if pts.isFinite, let last = cadence.lastPTS, pts > last {
+            cadence.maximumPTSGap = max(cadence.maximumPTSGap, pts - last)
+        }
+        cadence.firstArrival = cadence.firstArrival ?? began
+        cadence.lastArrival = began
+        if pts.isFinite { cadence.lastPTS = pts }
+        let duration = max(0, ended - began)
+        cadence.maximumDuration = max(cadence.maximumDuration, duration)
+        cadence.totalDuration += duration
+        cadence.count += 1
+        let shouldLog = ended - cadence.lastDiagnostic >= 1
+        if shouldLog { cadence.lastDiagnostic = ended }
+        callbackCadence[side] = cadence
+        return shouldLog ? Self.fields(cadence, side: side) : nil
+    }
+
+    public func callbackCadenceReadback() -> [String: String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return callbackCadence.reduce(into: [:]) { result, entry in
+            for (key, value) in Self.fields(entry.value, side: entry.key) {
+                result[entry.key.rawValue + "_" + key] = value
+            }
+        }
+    }
+
+    private static func fields(_ cadence: CallbackCadence, side: DualCaptureCameraSide) -> [String: String] {
+        let span = (cadence.lastArrival ?? 0) - (cadence.firstArrival ?? 0)
+        return [
+            "side": side.rawValue,
+            "callbacks": String(cadence.count),
+            "arrival_fps": span > 0 ? String(Double(max(0, cadence.count - 1)) / span) : "pending",
+            "arrival_gap_max_ms": String(cadence.maximumArrivalGap * 1_000),
+            "arrival_stalls_over_100ms": String(cadence.arrivalStalls),
+            "pts_gap_max_ms": String(cadence.maximumPTSGap * 1_000),
+            "callback_max_ms": String(cadence.maximumDuration * 1_000),
+            "callback_mean_ms": String(cadence.totalDuration * 1_000 / Double(max(1, cadence.count)))
+        ]
     }
 
     public func recordDelivered(side: DualCaptureCameraSide) {
@@ -93,6 +159,7 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
     private let side: DualCaptureCameraSide?
     private let audioRouteID: String?
     private let recorder: DualCaptureRecordingCoordinator?
+    private let videoProcessingQueue: MultiCameraRecordingFrameQueue?
     private let frameTelemetry: MultiCameraFrameTelemetry?
     private let previewFrameSink: (any MultiCameraPreviewFrameSink)?
     private let horizonFrameProcessor: MultiCameraHorizonFrameProcessor?
@@ -135,6 +202,11 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
         self.side = side
         self.audioRouteID = audioRouteID
         self.recorder = recorder
+        videoProcessingQueue = side.flatMap { side in
+            recorder == nil ? nil : MultiCameraRecordingFrameQueue(
+                label: "com.taption.shotguide.multicam.recording.\(side.rawValue)"
+            )
+        }
         self.frameTelemetry = frameTelemetry
         self.previewFrameSink = previewFrameSink
         self.horizonFrameProcessor = horizonFrameProcessor
@@ -159,30 +231,29 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
     ) {
         if let side {
             guard isAcceptingVideoCallbacks else { return }
-            // The original stream is committed first and stays independent of
-            // Horizon processing failures or delayed render work.
-            recorder?.appendVideo(sampleBuffer, side: side)
-            // PIPBG1003A realtime rendering only enqueues this retained sample on its
-            // own bounded queue; it never renders or waits on the camera queue.
-            realtimeVideoSampleHandler?(sampleBuffer, side)
-            frameTelemetry?.recordDelivered(side: side)
-            guard let horizonFrameProcessor else {
-                previewFrameSink?.captureOutput(output, didOutput: sampleBuffer, from: connection)
-                return
+            let callbackBegan = ProcessInfo.processInfo.systemUptime
+            defer {
+                if let fields = frameTelemetry?.recordVideoCallback(
+                    side: side,
+                    pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds,
+                    began: callbackBegan, ended: ProcessInfo.processInfo.systemUptime
+                ) {
+                    recordDiagnostic("multicam_recording_preview_cadence", fields)
+                }
             }
-            switch horizonFrameProcessor(sampleBuffer, side, horizonGeneration) {
-            case let .corrected(correctedBuffer):
-                horizonFrameSink?(correctedBuffer, side, horizonGeneration)
-                previewFrameSink?.captureOutput(output, didOutput: correctedBuffer, from: connection)
-                horizonFrameStatusHandler?(side, horizonGeneration, true, nil)
-            case let .pending(reason):
-                previewFrameSink?.captureOutput(output, didOutput: sampleBuffer, from: connection)
-                horizonFrameStatusHandler?(side, horizonGeneration, false, reason)
-            case let .failed(reason):
-                // Keep the viewfinder live with the original, while exposing
-                // that the corrected stream failed instead of calling it level.
-                previewFrameSink?.captureOutput(output, didOutput: sampleBuffer, from: connection)
-                horizonFrameStatusHandler?(side, horizonGeneration, false, reason)
+            if let videoProcessingQueue {
+                // MCPREV1006: the copied pixels belong to this app, so neither
+                // writer startup nor PiP/Horizon holds AVFoundation's pool.
+                let previewsImmediately = horizonFrameProcessor == nil
+                videoProcessingQueue.submit(sampleBuffer, preview: previewsImmediately ? { [self] frame in
+                    previewFrameSink?.captureOutput(output, didOutput: frame, from: connection)
+                } : nil) { [self] frame in
+                    processVideo(frame, output: output, connection: connection,
+                                 side: side, alreadyPreviewed: previewsImmediately)
+                }
+            } else {
+                processVideo(sampleBuffer, output: output, connection: connection,
+                             side: side, alreadyPreviewed: false)
             }
         } else if let audioRouteID {
             if let waveformSampleHandler,
@@ -197,10 +268,14 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
                 )
             }
             let appendResult = recorder?.appendAudio(sampleBuffer, routeID: audioRouteID)
-            if appendResult == .accepted {
+            // RTPIPH1006: startup PCM is admitted to the raw take even while
+            // its writers are preparing. The live derivative needs it too.
+            if appendResult == .accepted || appendResult == .queued {
                 realtimeAudioSampleHandler?(sampleBuffer, audioRouteID)
             }
-            horizonAudioSampleHandler?(sampleBuffer, audioRouteID)
+            if recorder == nil || appendResult != .ignored {
+                horizonAudioSampleHandler?(sampleBuffer, audioRouteID)
+            }
             if !didRecordWaveformWriterBridge,
                waveformSampleHandler != nil,
                appendResult == .accepted {
@@ -218,6 +293,38 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
                 }
             }
         }
+    }
+
+    private func processVideo(_ sample: CMSampleBuffer, output: AVCaptureOutput,
+                              connection: AVCaptureConnection, side: DualCaptureCameraSide,
+                              alreadyPreviewed: Bool) {
+        // Preserve one source admission for originals and derivatives, even
+        // when stop is requested while the full-quality worker is draining.
+        if let recorder, !recorder.appendVideo(sample, side: side) {
+            if !alreadyPreviewed { previewFrameSink?.captureOutput(output, didOutput: sample, from: connection) }
+            return
+        }
+        realtimeVideoSampleHandler?(sample, side)
+        frameTelemetry?.recordDelivered(side: side)
+        guard let horizonFrameProcessor else {
+            if !alreadyPreviewed { previewFrameSink?.captureOutput(output, didOutput: sample, from: connection) }
+            return
+        }
+        switch horizonFrameProcessor(sample, side, horizonGeneration) {
+        case let .corrected(corrected):
+            horizonFrameSink?(corrected, side, horizonGeneration)
+            previewFrameSink?.captureOutput(output, didOutput: corrected, from: connection)
+            horizonFrameStatusHandler?(side, horizonGeneration, true, nil)
+        case let .pending(reason), let .failed(reason):
+            previewFrameSink?.captureOutput(output, didOutput: sample, from: connection)
+            horizonFrameStatusHandler?(side, horizonGeneration, false, reason)
+        }
+    }
+
+    public func drainVideoProcessing() async { await videoProcessingQueue?.drain() }
+
+    public func videoProcessingReadback() -> [String: String] {
+        videoProcessingQueue?.readback() ?? [:]
     }
 
     public func captureOutput(

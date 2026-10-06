@@ -83,6 +83,19 @@ public struct AudioRouteResolution: Codable, Equatable, Sendable {
 /// Pure routing policy. Input order is the platform's current enumeration
 /// order; channel indices and counts are always taken from those descriptors.
 public enum AudioRoutingPolicy {
+    /// RECICL1005: discovery must not reconfigure a live capture audio session
+    /// merely because a Bluetooth input is absent. A connected output still
+    /// allows discovery of an input hidden by the current audio category.
+    public static func shouldDiscoverBluetoothInput(
+        availableInputs: [AudioInputKind],
+        activeInputs: [AudioInputKind],
+        hasConnectedBluetoothOutput: Bool
+    ) -> Bool {
+        availableInputs.contains(where: \.isBluetooth)
+            || activeInputs.contains(where: \.isBluetooth)
+            || hasConnectedBluetoothOutput
+    }
+
     public static func resolve(
         inputs: [AudioInputDescriptor],
         dualInputSupported: Bool,

@@ -17,6 +17,7 @@ import CameraOverlayKit
 import CameraMediaProcessing
 import CameraUI
 import MultiCameraModes
+import MultiCameraModeRuntime
 import CoreImage
 import CoreVideo
 import LUTKit
@@ -832,7 +833,8 @@ private struct AdjustableAudioWaveformCard: View {
     private var isEditing: Bool { isGlobalEditing }
 
     var body: some View {
-        let baseWidth = orientation.isLandscape ? min(180, containerSize.width * 0.40) : 42
+        let baseWidth = orientation.isLandscape ? min(180, containerSize.width * 0.40)
+            : CameraUIControlMetrics.dockedPortraitAudioWidgetWidth
         let baseHeight = orientation.isLandscape ? 32 : min(96, containerSize.height * 0.14)
         let displayedScale = isEditing ? scale : 1
         let width = baseWidth * displayedScale
@@ -840,8 +842,7 @@ private struct AdjustableAudioWaveformCard: View {
         let edgeMargin = CameraUIControlMetrics.audioWidgetVisualMargin
         let dockedX = safeLeading + edgeMargin + baseWidth / 2
         let dockedY = safeTop
-            + CameraUIControlMetrics.topBarHeight
-            + edgeMargin
+            + CameraUIControlMetrics.secondaryMenuTopPadding
             + baseHeight / 2
             + CGFloat(index) * (baseHeight + 4)
         let x = isEditing
@@ -1255,6 +1256,7 @@ final class CameraSensorDriver: NSObject,
     private var lastCopyFailureDiagnosticUptime: TimeInterval = 0
     private var lastCopyCadenceDiagnosticUptime: TimeInterval = 0
     private let diagnosticLabel: String
+    var frameDiagnosticLabel: String { diagnosticLabel }
     private var lastReportedFrameSignature: String?
     private let recentBufferLimit: Int
     private var pixelBufferPool: CVPixelBufferPool?
@@ -1717,6 +1719,9 @@ final class CameraSensorDriver: NSObject,
         (CMGetAttachment(
             sampleBuffer,
             key: HorizonLockFrameProcessor.appOwnedBufferAttachmentKey as CFString,
+            attachmentModeOut: nil
+        ) as? Bool) == true || (CMGetAttachment(
+            sampleBuffer, key: MultiCameraRecordingFrameQueue.ownedBufferAttachmentKey as CFString,
             attachmentModeOut: nil
         ) as? Bool) == true
     }
@@ -3788,6 +3793,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         lastHeartbeatUptime = now
         let copyMetrics = sensorDriver?.copyMetricsSnapshot()
         let fields: [String: String] = [
+            "driver": sensorDriver?.frameDiagnosticLabel ?? "disconnected",
             "lut_color_basis": usesVideoColorProfile ? "recorded_video" : "display_p3_photo",
             "source_color_primaries": latestColorProfile.colorPrimaries,
             "source_transfer_function": latestColorProfile.transferFunction,
@@ -6570,6 +6576,7 @@ struct MultiCamPreview: UIViewRepresentable {
     @EnvironmentObject private var customization: CameraPreviewCustomization
     let allowsCustomization: Bool
     let fillsPreviewBounds: Bool
+    let automaticallyTilesPanes: Bool
     let session: AVCaptureMultiCamSession
     let captureSessionCoordinator: CaptureSessionCoordinator
     let captureGeneration: CaptureGeneration?
@@ -6603,6 +6610,7 @@ struct MultiCamPreview: UIViewRepresentable {
         captureGeneration: CaptureGeneration?,
         allowsCustomization: Bool = true,
         fillsPreviewBounds: Bool = false,
+        automaticallyTilesPanes: Bool = false,
         graphGeneration: Int = 0,
         attachesPreviewConnections: Bool = true,
         rotationAngle: CGFloat = 90,
@@ -6629,6 +6637,7 @@ struct MultiCamPreview: UIViewRepresentable {
     ) {
         self.allowsCustomization = allowsCustomization
         self.fillsPreviewBounds = fillsPreviewBounds
+        self.automaticallyTilesPanes = automaticallyTilesPanes
         self.session = session
         self.captureSessionCoordinator = captureSessionCoordinator
         self.captureGeneration = captureGeneration
@@ -6675,6 +6684,7 @@ struct MultiCamPreview: UIViewRepresentable {
             horizonLockMode: horizonLockMode,
             processingMode: processingMode,
             fillsPreviewBounds: fillsPreviewBounds,
+            automaticallyTilesPanes: automaticallyTilesPanes,
             configuration: configuration,
             gridLayers: gridLayers,
             overlayDocument: overlayDocument,
@@ -6709,6 +6719,7 @@ struct MultiCamPreview: UIViewRepresentable {
             horizonLockMode: horizonLockMode,
             processingMode: processingMode,
             fillsPreviewBounds: fillsPreviewBounds,
+            automaticallyTilesPanes: automaticallyTilesPanes,
             configuration: configuration,
             gridLayers: gridLayers,
             overlayDocument: overlayDocument,
@@ -6753,6 +6764,13 @@ final class MultiCamPreviewView: UIView {
     private var horizonLockMode: HorizonLockMode = .off
     private var processingMode: MultiCamProcessingMode = .hardwareOnly
     private var fillsPreviewBounds = false
+    private var automaticallyTilesPanes = false
+    // CRTDUA1005: Creator tiles PIP inputs for preview only. Keep the user's
+    // PIP mask, location and saved movie layout intact when leaving Creator.
+    private var presentationLayoutMode: MultiCamPreviewLayoutMode {
+        automaticallyTilesPanes && configuration.mode == .pictureInPicture
+            ? .equalSplit : configuration.mode
+    }
     private var configuration = MultiCamPreviewConfiguration.backMain
     private var lastConfiguredConfiguration: MultiCamPreviewConfiguration?
     private(set) var activePane: MultiCamPreviewPane = .back
@@ -6778,6 +6796,7 @@ final class MultiCamPreviewView: UIView {
     private var backLUTView: LUTCameraPreviewView?
     private var lastEffectiveRendererState: String?
     private var lastOrientationReadback: String?
+    private var lastLayoutReadback: String?
     private var configuredGridLayers: [CameraGridLayer] = []
     private lazy var paneTapRecognizer = UITapGestureRecognizer(target: self, action: #selector(handlePaneTap(_:)))
     private lazy var pipPanRecognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePiPPan(_:)))
@@ -6827,6 +6846,7 @@ final class MultiCamPreviewView: UIView {
         horizonLockMode: HorizonLockMode = .off,
         processingMode: MultiCamProcessingMode = .hardwareOnly,
         fillsPreviewBounds: Bool = false,
+        automaticallyTilesPanes: Bool = false,
         configuration: MultiCamPreviewConfiguration,
         gridLayers: [CameraGridLayer] = [],
         overlayDocument: OverlayVectorDocument? = nil,
@@ -6852,6 +6872,7 @@ final class MultiCamPreviewView: UIView {
         self.horizonLockMode = horizonLockMode
         self.processingMode = processingMode
         self.fillsPreviewBounds = fillsPreviewBounds
+        self.automaticallyTilesPanes = automaticallyTilesPanes
         bindSensorDrivers(front: frontSensorDriver, back: backSensorDriver)
         self.frontOutputSize = frontOutputSize
         self.backOutputSize = backOutputSize
@@ -7012,7 +7033,7 @@ final class MultiCamPreviewView: UIView {
             fillsBounds: Self.fillsPreviewBounds(
                 for: .front,
                 configuration: configuration,
-                fillsAllPanes: fillsPreviewBounds && !horizonLockMode.isEnabled
+                fillsAllPanes: fillsPreviewBounds
             )
         )
         backLUTView?.configure(
@@ -7024,7 +7045,7 @@ final class MultiCamPreviewView: UIView {
             fillsBounds: Self.fillsPreviewBounds(
                 for: .back,
                 configuration: configuration,
-                fillsAllPanes: fillsPreviewBounds && !horizonLockMode.isEnabled
+                fillsAllPanes: fillsPreviewBounds
             )
         )
     }
@@ -7052,13 +7073,18 @@ final class MultiCamPreviewView: UIView {
         let frames = paneFrames(in: bounds)
         frontLayerView.frame = frames[.front] ?? .zero
         backLayerView.frame = frames[.back] ?? .zero
-        // Horizon frames already contain the final crop. Fit the main image,
-        // fill the PiP mask, and never expose a native preview underneath.
+        // Horizon frames already contain the final crop. Creator fills its
+        // tiled viewports; other modes fit the main image and fill the PiP mask.
         frontLayer.isHidden = horizonLockMode.isEnabled
         backLayer.isHidden = horizonLockMode.isEnabled
         frontLayer.frame = frontLayerView.bounds
         backLayer.frame = backLayerView.bounds
-        let pipPane = configuration.mode == .pictureInPicture ? configuration.mainPane.opposite : nil
+        let pipPane = presentationLayoutMode == .pictureInPicture ? configuration.mainPane.opposite : nil
+        if pipPane != nil, let window {
+            PiPScreenCaptureSurfaceStore.shared.update(.init(
+                rectInScreenPoints: convert(bounds, to: window),
+                screenSizeInPoints: window.bounds.size, nativeScale: window.screen.nativeScale))
+        } else { PiPScreenCaptureSurfaceStore.shared.update(nil) }
         frontLayerView.gridLayers = effectiveGridLayers(for: .front, pipPane: pipPane)
         backLayerView.gridLayers = effectiveGridLayers(for: .back, pipPane: pipPane)
         frontLayerView.gridPreset = effectiveGridPreset(for: .front, pipPane: pipPane)
@@ -7090,11 +7116,11 @@ final class MultiCamPreviewView: UIView {
             scaleX: pipPane == .back && !horizonLockMode.isEnabled ? circleScale : 1,
             y: pipPane == .back && !horizonLockMode.isEnabled ? circleScale : 1
         )
-        frontLayerView.layer.cornerRadius = configuration.mode == .pictureInPicture
+        frontLayerView.layer.cornerRadius = presentationLayoutMode == .pictureInPicture
             && configuration.mainPane == .back ? pipCornerRadius(for: frontLayerView.bounds) : 0
-        backLayerView.layer.cornerRadius = configuration.mode == .pictureInPicture
+        backLayerView.layer.cornerRadius = presentationLayoutMode == .pictureInPicture
             && configuration.mainPane == .front ? pipCornerRadius(for: backLayerView.bounds) : 0
-        if configuration.mode == .pictureInPicture {
+        if presentationLayoutMode == .pictureInPicture {
             bringSubviewToFront(container(for: configuration.mainPane.opposite))
         }
         updateConnection(frontLayer, position: .front)
@@ -7164,6 +7190,26 @@ final class MultiCamPreviewView: UIView {
             let frontFirst = customization.zIndex("front", key: "multi") > customization.zIndex("back", key: "multi")
             bringSubviewToFront(container(for: frontFirst ? .front : .back))
         }
+        if automaticallyTilesPanes {
+            let front = frames[.front] ?? .zero
+            let back = frames[.back] ?? .zero
+            let readback = "\(presentationLayoutMode.rawValue)|\(configuration.mode.rawValue)|\(bounds)|\(front)|\(back)|\(horizonLockMode.rawValue)|\(fillsPreviewBounds)"
+            if lastLayoutReadback != readback {
+                lastLayoutReadback = readback
+                CameraDiagnostics.shared.record("multicam_preview_layout_readback", fields: [
+                    "automatically_tiles": "true",
+                    "capture_layout": configuration.mode.rawValue,
+                    "presentation_layout": presentationLayoutMode.rawValue,
+                    "canvas": String(describing: bounds),
+                    "front_frame": String(describing: front),
+                    "back_frame": String(describing: back),
+                    "fills_all_panes": String(fillsPreviewBounds),
+                    "horizon_lock": horizonLockMode.rawValue
+                ])
+            }
+        } else {
+            lastLayoutReadback = nil
+        }
         onPaneFramesChanged?(frames)
     }
 
@@ -7223,7 +7269,7 @@ final class MultiCamPreviewView: UIView {
                     bounds: bounds, aspect: outputAspectRatio(for: pane) ?? 9.0 / 16.0))
             })
         }
-        switch configuration.mode {
+        switch presentationLayoutMode {
         case .pictureInPicture:
             let mainFrame = bounds
             let pipFrame = configuration.pipRect.resolvedPiP(
@@ -7277,29 +7323,10 @@ final class MultiCamPreviewView: UIView {
     }
 
     private func splitFrames(in bounds: CGRect, mainFraction: CGFloat) -> [MultiCamPreviewPane: CGRect] {
-        let spacing = min(configuration.paneSpacing, min(bounds.width, bounds.height) / 8)
-        let main = configuration.mainPane
-        if bounds.width >= bounds.height {
-            let mainWidth = max(0, (bounds.width - spacing) * mainFraction)
-            let mainFrame = CGRect(x: bounds.minX, y: bounds.minY, width: mainWidth, height: bounds.height)
-            let secondaryFrame = CGRect(
-                x: mainFrame.maxX + spacing,
-                y: bounds.minY,
-                width: max(0, bounds.maxX - mainFrame.maxX - spacing),
-                height: bounds.height
-            )
-            return [main: mainFrame, main.opposite: secondaryFrame]
-        }
-
-        let mainHeight = max(0, (bounds.height - spacing) * mainFraction)
-        let mainFrame = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: mainHeight)
-        let secondaryFrame = CGRect(
-            x: bounds.minX,
-            y: mainFrame.maxY + spacing,
-            width: bounds.width,
-            height: max(0, bounds.maxY - mainFrame.maxY - spacing)
+        let frames = DualPreviewTilingGeometry.frames(
+            in: bounds, mainFraction: mainFraction, spacing: configuration.paneSpacing
         )
-        return [main: mainFrame, main.opposite: secondaryFrame]
+        return [configuration.mainPane: frames.main, configuration.mainPane.opposite: frames.secondary]
     }
 
     private func pipCornerRadius(for bounds: CGRect) -> CGFloat {
@@ -7349,7 +7376,7 @@ final class MultiCamPreviewView: UIView {
             pane = [MultiCamPreviewPane.front, .back].sorted {
                 customization.zIndex($0.rawValue, key: "multi") > customization.zIndex($1.rawValue, key: "multi")
             }.first { frames[$0]?.contains(location) == true }
-        } else if configuration.mode == .pictureInPicture,
+        } else if presentationLayoutMode == .pictureInPicture,
            frames[configuration.mainPane.opposite]?.contains(location) == true {
             pane = pipContains(location) ? configuration.mainPane.opposite : configuration.mainPane
         } else if frames[configuration.mainPane]?.contains(location) == true {
@@ -7379,7 +7406,7 @@ final class MultiCamPreviewView: UIView {
     }
 
     @objc private func handlePiPPan(_ recognizer: UIPanGestureRecognizer) {
-        guard configuration.mode == .pictureInPicture else { return }
+        guard presentationLayoutMode == .pictureInPicture else { return }
         let pipPane = configuration.mainPane.opposite
         switch recognizer.state {
         case .began:
@@ -7417,7 +7444,7 @@ final class MultiCamPreviewView: UIView {
     }
 
     @objc private func handlePiPPinch(_ recognizer: UIPinchGestureRecognizer) {
-        guard configuration.mode == .pictureInPicture else { return }
+        guard presentationLayoutMode == .pictureInPicture else { return }
         switch recognizer.state {
         case .began:
             guard bounds.width > 0, bounds.height > 0 else { return }
@@ -7798,7 +7825,7 @@ extension MultiCamPreviewView: UIGestureRecognizerDelegate {
         _ gestureRecognizer: UIGestureRecognizer,
         shouldReceive touch: UITouch
     ) -> Bool {
-        guard configuration.mode == .pictureInPicture else {
+        guard presentationLayoutMode == .pictureInPicture else {
             return gestureRecognizer === paneTapRecognizer
         }
         if gestureRecognizer === pipPanRecognizer || gestureRecognizer === pipPinchRecognizer {

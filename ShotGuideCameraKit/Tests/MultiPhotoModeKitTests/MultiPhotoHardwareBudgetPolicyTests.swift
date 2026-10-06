@@ -3,6 +3,24 @@ import XCTest
 @testable import MultiPhotoModeKit
 
 final class MultiPhotoHardwareBudgetPolicyTests: XCTestCase {
+    func testRejectedThreeCameraGroupTriesTwoPlusOneBeforeAllIndividualShutters() throws {
+        let phase = MultiPhotoCapturePhase(roles: [.backUltraWide, .backWide, .backTelephoto],
+                                          deviceIDs: ["ultra", "wide", "tele"])
+        let retry = try XCTUnwrap(MultiPhotoHardwareBudgetPolicy.reducedConcurrencyPhases(for: phase))
+        XCTAssertEqual(retry.map(\.roles), [[.backUltraWide, .backWide], [.backTelephoto]])
+        XCTAssertEqual(retry.map(\.deviceIDs), [["ultra", "wide"], ["tele"]])
+        let singles = try XCTUnwrap(MultiPhotoHardwareBudgetPolicy.reducedConcurrencyPhases(for: retry[0]))
+        XCTAssertEqual(singles.map(\.roles), [[.backUltraWide], [.backWide]])
+        XCTAssertNil(MultiPhotoHardwareBudgetPolicy.reducedConcurrencyPhases(for: retry[1]))
+    }
+
+    func testConcurrencyRefinementRejectsIncompleteAndAliasedSensorMappings() {
+        for phase in [MultiPhotoCapturePhase(roles: [.backWide, .backTelephoto], deviceIDs: ["wide"]),
+                      MultiPhotoCapturePhase(roles: [.backWide, .backWide], deviceIDs: ["wide", "tele"]),
+                      MultiPhotoCapturePhase(roles: [.backWide, .backTelephoto], deviceIDs: ["wide", "wide"])] {
+            XCTAssertNil(MultiPhotoHardwareBudgetPolicy.reducedConcurrencyPhases(for: phase))
+        }
+    }
     func testExactKeySeparatesGeometryFormatAndDeviceConfigurations() {
         let baseline = makeKey()
         let changedGeometry = makeKey(configuration: makeConfiguration(

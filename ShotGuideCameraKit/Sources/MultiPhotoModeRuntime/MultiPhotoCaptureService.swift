@@ -327,7 +327,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var sessionNotificationObservers: [NSObjectProtocol] = []
     private var activeOperationID: UUID?
     private var operationGeneration: UInt64 = 0
-    private var activePhaseCoordinator: (id: UUID, coordinator: CapturePhaseCoordinator)?
+    private var activePhaseCoordinator: (id: UUID, coordinator: CapturePhaseCoordinator,
+        submissionGate: MultiPhotoCaptureSubmissionGate)?
     private var storedEventHandler: (@Sendable (String, [String: String]) -> Void)?
     private var storedPreviewFrameHandler: (@Sendable (MultiCameraRole, Data, CaptureClock) -> Void)?
     private var storedPreviewCompositionFrameHandler: (@Sendable (MultiCameraRole, Data, CaptureClock, UInt64) -> Void)?
@@ -1570,8 +1571,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 let remainingRoles = roles.filter { !completedRoles.contains($0) }
                 let canFallback = shouldFallBackToSequential(captureError)
                     && !isSingleRoleHardwareBudgetFailure(captureError, phase: currentPhase)
+                let canRefineConcurrency = isHardwareBudgetOverage(captureError)
+                    && (currentPhase?.roles.count ?? 0) > 1
                 guard delegatesDrained,
-                      !didUseSequentialFallback,
+                      (!didUseSequentialFallback || canRefineConcurrency),
                       canFallback,
                       !remainingRoles.isEmpty else {
                     emit("capture_originals_failed", [
@@ -1589,7 +1592,20 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 didUseSequentialFallback = true
                 previewMaximumPhotoPixelCount = maximumPhotoPixelCount
                 let fallbackPlan: MultiPhotoCapturePlan
-                if isHardwareBudgetOverage(captureError) || remainingRoles.count == roles.count {
+                if canRefineConcurrency, let failedPhase = currentPhase,
+                   let refined = MultiPhotoHardwareBudgetPolicy.reducedConcurrencyPhases(for: failedPhase) {
+                    let retryPhases = plan.phases.flatMap { phase -> [MultiPhotoCapturePhase] in
+                        let candidates = phase == failedPhase ? refined : [phase]
+                        return candidates.compactMap { candidate in
+                            let pairs = zip(candidate.roles, candidate.deviceIDs).filter { !completedRoles.contains($0.0) }
+                            guard !pairs.isEmpty else { return nil }
+                            return MultiPhotoCapturePhase(roles: pairs.map(\.0), deviceIDs: pairs.map(\.1))
+                        }
+                    }
+                    fallbackPlan = MultiPhotoCapturePlan(kind: .sequential, phases: retryPhases,
+                        isExactSimultaneous: false, reason: "hardware_budget_smaller_concurrent_group",
+                        strategy: self.strategy(for: retryPhases))
+                } else if remainingRoles.count == roles.count {
                     fallbackPlan = sequentialPlan(for: remainingRoles) ?? MultiPhotoCapturePlan(
                         kind: .unavailable,
                         isExactSimultaneous: false,
@@ -1670,7 +1686,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             fallbackPlan: plan,
             originalPlan: originalPlan
         )
-        let measuredPlan = measuredPlan(finalPlan, assets: assets, resolution: resolution)
+        let measuredPlan = measuredPlan(finalPlan, assets: assets, resolution: resolution,
+            nativeCaptureTimestamps: capturedPhotos.map {
+                $0.hasNativeCaptureTimestamp ? $0.presentationTimestamp.nanoseconds : nil
+            })
         let take = MultiPhotoTake(
             takeID: takeID,
             plan: measuredPlan,
@@ -4158,7 +4177,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             queue.async {
                 var phases: [MultiPhotoCapturePhase] = []
                 var hits: [(MultiPhotoCapturePhase, Float, MultiPhotoHardwareBudgetKey)] = []
-                for phase in plan.phases {
+                var pendingPhases = plan.phases
+                while !pendingPhases.isEmpty {
+                    let phase = pendingPhases.removeFirst()
                     guard phase.roles.count > 1,
                           let key = try? self.hardwareBudgetKey(
                             for: phase,
@@ -4181,9 +4202,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         continue
                     }
                     hits.append((phase, rejectedCost, key))
-                    phases.append(contentsOf:
-                        MultiPhotoHardwareBudgetPolicy.sequentialPhases(for: phase) ?? [phase]
-                    )
+                    let smaller = MultiPhotoHardwareBudgetPolicy.reducedConcurrencyPhases(for: phase)
+                        ?? MultiPhotoHardwareBudgetPolicy.sequentialPhases(for: phase)
+                        ?? [phase]
+                    pendingPhases.insert(contentsOf: smaller, at: 0)
                 }
                 guard !hits.isEmpty else {
                     continuation.resume(returning: plan)
@@ -4199,7 +4221,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         "configuration_key": Self.hardwareBudgetKeyDescription(key),
                         "prior_hardware_cost": String(cost),
                         "reason": "same_capture_configuration_previously_exceeded_hardware_budget",
-                        "actual_plan": "sequential_single_role_phases"
+                        "actual_plan": self.capturePlanDescription(MultiPhotoCapturePlan(
+                            kind: .sequential, phases: phases, isExactSimultaneous: false))
                     ])
                 }
                 let allSingleRolePhases = phases.allSatisfy { $0.roles.count == 1 }
@@ -4207,7 +4230,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     kind: .sequential,
                     phases: phases,
                     isExactSimultaneous: false,
-                    reason: "cached_hardware_budget_sequential_fallback",
+                    reason: "cached_hardware_budget_smaller_concurrent_groups",
                     strategy: allSingleRolePhases ? .sequential : self.strategy(for: phases)
                 ))
             }
@@ -4317,7 +4340,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     if $0.minimumFPS != $1.minimumFPS { return $0.minimumFPS < $1.minimumFPS }
                     return $0.maximumFPS < $1.maximumFPS
                 },
-                configuredFrameRate: 30,
+                configuredFrameRate: 15,
                 captureRotationDegrees: Double(captureRotationAngle(for: input.role)),
                 supportedPhotoDimensions: supportedPhotoDimensions,
                 selectedPhotoDimensions: selectedPhotoDimensions
@@ -4439,6 +4462,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             throw MultiPhotoCaptureError.cannotAddInput(deviceID)
                         }
                         self.session.addInputWithNoConnections(input)
+                        // MPFAST1005: this is a still-only stream, not a video
+                        // recording FPS. Match the existing MultiPhoto preview
+                        // reservation while retaining native still dimensions
+                        // and balanced quality. Adding the input clears the cap.
+                        input.videoMinFrameDurationOverride = CMTime(value: 1, timescale: 15)
 
                         let output = AVCapturePhotoOutput()
                         guard self.session.canAddOutput(output) else {
@@ -4477,11 +4505,19 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             output: output
                         )
                         self.configuredOutputs.append(configuredOutput)
-                        self.preparePhotoSettings(for: configuredOutput)
+                        self.preparePhotoSettings(for: configuredOutput, preallocatesPhotoResources: phase.roles.count == 1)
                     }
                     self.session.commitConfiguration()
                     configurationOpen = false
                     let hardwareCost = self.session.hardwareCost
+                    self.emit("capture_graph_configured", [
+                        "operation_id": operationID.uuidString,
+                        "phase": String(phaseIndex),
+                        "roles": phase.roles.map(\.rawValue).joined(separator: ","),
+                        "hardware_cost": String(hardwareCost),
+                        "input_max_fps": "15",
+                        "photo_quality": "balanced"
+                    ])
                     guard hardwareCost <= 1 else {
                         let error = MultiPhotoCaptureError.hardwareBudgetExceeded(hardwareCost)
                         if MultiPhotoHardwareBudgetPolicy.shouldRemember(cost: hardwareCost, phase: phase) {
@@ -4588,6 +4624,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         await withCheckedContinuation { continuation in
             queue.async {
                 guard self.session.isRunning,
+                      self.session.hardwareCost <= 1,
                       self.activeDelegates.isEmpty,
                       phase.roles.count == phase.deviceIDs.count,
                       self.configuredOutputs.count == phase.roles.count else {
@@ -4639,7 +4676,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
-    private func preparePhotoSettings(for configured: ConfiguredPhotoOutput) {
+    private func preparePhotoSettings(for configured: ConfiguredPhotoOutput, preallocatesPhotoResources: Bool = true) {
+        let output = configured.output
         let settings = AVCapturePhotoSettings()
         settings.maxPhotoDimensions = configured.output.maxPhotoDimensions
         settings.photoQualityPrioritization = configured.output.maxPhotoQualityPrioritization
@@ -4652,14 +4690,27 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         emit("photo_dimensions_applied", [
             "role": role, "width": String(dimensions.width), "height": String(dimensions.height)
         ])
-        configured.output.setPreparedPhotoSettingsArray([settings]) { [weak self] prepared, error in
-            self?.emit("photo_settings_prepared", [
-                "role": role,
-                "width": String(dimensions.width),
-                "height": String(dimensions.height),
-                "prepared": String(prepared),
-                "error": error?.localizedDescription ?? ""
-            ].merging(shutterSound.diagnosticFields) { _, value in value })
+        // MPFAST1005: simultaneous outputs share the native preparation
+        // budget. Per-output reservation can starve the other sensors; let the
+        // grouped requests schedule those resources together instead.
+        guard preallocatesPhotoResources else {
+            emit("photo_preparation_scheduled_with_group", ["role": role])
+            return
+        }
+        output.setPreparedPhotoSettingsArray([settings]) { [weak self] prepared, error in
+            guard let self else { return }
+            let failure = error?.localizedDescription
+            self.queue.async {
+                // Ignore preparation callbacks from an already retired graph.
+                guard self.configuredOutputs.contains(where: { $0.output === output }) else { return }
+                self.emit("photo_settings_prepared", [
+                    "role": role,
+                    "width": String(dimensions.width),
+                    "height": String(dimensions.height),
+                    "prepared": String(prepared),
+                    "error": failure ?? ""
+                ].merging(shutterSound.diagnosticFields) { _, value in value })
+            }
         }
     }
 
@@ -4743,7 +4794,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         operation: OperationToken,
         maximumAdditionalBytes: Int
     ) async throws -> [CapturedPhoto] {
-        try await withTaskCancellationHandler {
+        let submissionGate = MultiPhotoCaptureSubmissionGate()
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async {
                     guard self.isOperationValid(operation) else {
@@ -4783,10 +4835,15 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         self.clearActivePhaseCoordinator(id: coordinatorID)
                         continuation.resume(with: result)
                     }
-                    self.setActivePhaseCoordinator(coordinator, id: coordinatorID)
+                    self.setActivePhaseCoordinator(coordinator, id: coordinatorID, submissionGate: submissionGate)
                     self.queue.asyncAfter(deadline: .now() + 15) {
                         coordinator.cancel(with: MultiPhotoCaptureError.captureTimedOut)
                     }
+                    // MPFAST1005: prepare the whole group before submitting any
+                    // shutter request. No diagnostic callback belongs between
+                    // two capturePhoto calls in a simultaneous phase.
+                    var requests: [(output: AVCapturePhotoOutput, settings: AVCapturePhotoSettings,
+                        delegate: MultiPhotoDelegate, delegateID: String, fields: [String: String])] = []
                     for configured in outputs {
                         let delegateID = UUID().uuidString
                         let orientationResolution = self.orientationResolution(for: configured.role)
@@ -4808,7 +4865,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                                         "operation_id": operation.id.uuidString,
                                         "role": photo.role.rawValue,
                                         "device": photo.deviceID,
-                                        "bytes": String(photo.data.count)
+                                        "bytes": String(photo.data.count),
+                                        "native_capture_timestamp_valid": String(photo.hasNativeCaptureTimestamp),
+                                        "capture_timestamp_ns": String(photo.presentationTimestamp.nanoseconds),
+                                        "processing_callback_timestamp_ns": String(photo.hostTimestamp.nanoseconds)
                                     ])
                                 case .failure(let error):
                                     self.emit("photo_delegate_failed", [
@@ -4829,7 +4889,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             to: settings,
                             output: configured.output
                         )
-                        self.emit("photo_request_begin", [
+                        let requestFields = [
                             "operation_id": operation.id.uuidString,
                             "role": configured.role.rawValue,
                             "device": configured.deviceID,
@@ -4843,12 +4903,34 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             "zero_shutter_lag": String(configured.output.isZeroShutterLagEnabled),
                             "responsive_capture": String(configured.output.isResponsiveCaptureEnabled),
                             "fast_capture": String(configured.output.isFastCapturePrioritizationEnabled)
-                        ].merging(shutterSound.diagnosticFields) { _, value in value })
-                        configured.output.capturePhoto(with: settings, delegate: delegate)
+                        ].merging(shutterSound.diagnosticFields) { _, value in value }
+                        requests.append((configured.output, settings, delegate, delegateID, requestFields))
+                    }
+                    if !self.isOperationValid(operation) { submissionGate.cancel() }
+                    var submittedAt: [UInt64] = []
+                    let submitted = submissionGate.submitIfActive {
+                        for request in requests {
+                            submittedAt.append(DispatchTime.now().uptimeNanoseconds)
+                            request.output.capturePhoto(with: request.settings, delegate: request.delegate)
+                        }
+                    }
+                    guard submitted else {
+                        for request in requests {
+                            self.activeDelegates.removeValue(forKey: request.delegateID)
+                        }
+                        coordinator.cancel(with: CancellationError())
+                        return
+                    }
+                    for (index, request) in requests.enumerated() {
+                        self.emit("photo_request_begin", request.fields.merging([
+                            "request_host_nanoseconds": String(submittedAt[index]),
+                            "group_request_span_nanoseconds": String((submittedAt.last ?? 0) - (submittedAt.first ?? 0))
+                        ]) { _, value in value })
                     }
                 }
             }
         } onCancel: {
+            submissionGate.cancel()
             self.cancelActivePhaseCoordinator(with: CancellationError())
         }
     }
@@ -4909,14 +4991,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private func invalidateActiveOperation() {
         operationLock.lock()
         operationGeneration &+= 1
-        let coordinator = activePhaseCoordinator?.coordinator
+        let active = activePhaseCoordinator
         operationLock.unlock()
-        coordinator?.cancel(with: CancellationError())
+        active?.submissionGate.cancel()
+        active?.coordinator.cancel(with: CancellationError())
     }
 
-    private func setActivePhaseCoordinator(_ coordinator: CapturePhaseCoordinator, id: UUID) {
+    private func setActivePhaseCoordinator(_ coordinator: CapturePhaseCoordinator, id: UUID,
+                                          submissionGate: MultiPhotoCaptureSubmissionGate) {
         operationLock.lock()
-        activePhaseCoordinator = (id, coordinator)
+        activePhaseCoordinator = (id, coordinator, submissionGate)
         operationLock.unlock()
     }
 
@@ -4928,9 +5012,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private func cancelActivePhaseCoordinator(with error: Error) {
         operationLock.lock()
-        let coordinator = activePhaseCoordinator?.coordinator
+        let active = activePhaseCoordinator
         operationLock.unlock()
-        coordinator?.cancel(with: error)
+        active?.submissionGate.cancel()
+        active?.coordinator.cancel(with: error)
     }
 
     private func waitForDelegatesToDrain(timeout: Duration) async throws {
@@ -4977,6 +5062,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private func strategy(for phases: [MultiPhotoCapturePhase]) -> MultiPhotoCaptureStrategy {
         switch phases.map({ $0.roles.count }).sorted(by: >) {
         case [4]: return .fourSimultaneous
+        case [3]: return .threeSimultaneous
+        case [2, 1]: return .twoPlusOne
         case [3, 1]: return .threePlusOne
         case [2, 2]: return .twoPlusTwo
         case [2, 1, 1]: return .twoPlusOnePlusOne
@@ -4988,16 +5075,17 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private func measuredPlan(
         _ plan: MultiPhotoCapturePlan,
         assets: [MultiPhotoAsset],
-        resolution: MultiPhotoResolutionConfiguration? = nil
+        resolution: MultiPhotoResolutionConfiguration? = nil,
+        nativeCaptureTimestamps: [Int64?]
     ) -> MultiPhotoCapturePlan {
         var isExactSimultaneous = plan.isExactSimultaneous
         var reason = plan.reason
-        if plan.isExactSimultaneous,
-           let minimum = assets.map(\.presentationTimestampDeltaNanoseconds).min(),
-           let maximum = assets.map(\.presentationTimestampDeltaNanoseconds).max(),
-           maximum - minimum > 50_000_000 {
+        if let unavailableReason = MultiPhotoCaptureTimingPolicy.unavailableReason(
+            plannedSimultaneous: plan.isExactSimultaneous,
+            nativeCaptureTimestamps: nativeCaptureTimestamps
+        ) {
             isExactSimultaneous = false
-            reason = "measured_pts_delta_exceeded_50ms"
+            reason = unavailableReason
         }
         guard isExactSimultaneous != plan.isExactSimultaneous || resolution != nil else {
             return plan
@@ -5222,6 +5310,7 @@ private struct CapturedPhoto: Sendable {
     let data: Data
     let presentationTimestamp: CaptureClock
     let hostTimestamp: CaptureClock
+    let hasNativeCaptureTimestamp: Bool
     let orientationResolution: CameraOrientationResolution
 }
 
@@ -5360,7 +5449,7 @@ private final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate 
         }
         self.data = data
         let seconds = photo.timestamp.seconds
-        if photo.timestamp.isValid, seconds.isFinite {
+        if photo.timestamp.isValid, seconds.isFinite, seconds >= 0 {
             timestamp = CaptureClock(seconds: seconds)
         }
         hostTimestamp = CaptureClock(nanoseconds: Int64(DispatchTime.now().uptimeNanoseconds))
@@ -5384,6 +5473,7 @@ private final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate 
                 data: data,
                 presentationTimestamp: timestamp ?? fallbackTimestamp,
                 hostTimestamp: hostTimestamp ?? fallbackTimestamp,
+                hasNativeCaptureTimestamp: timestamp != nil,
                 orientationResolution: orientationResolution
             ))
         } else {

@@ -3,6 +3,112 @@ import XCTest
 @testable import VideoModes
 
 final class VideoStabilizationPolicyTests: XCTestCase {
+    func testFastPreviewNeverChangesRecordingSamplesOrUnsupportedFormats() {
+        for preference in [VideoConnectionStabilizationPreference.cinematicExtended,
+                           .cinematicExtendedEnhanced] {
+            XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+                recordingPreference: preference, carriesRecordingSamples: true,
+                previewSized: true, supportsPreviewOptimized: true, supportsLowLatency: true,
+                supportsStandard: true), preference)
+            XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+                recordingPreference: preference, carriesRecordingSamples: false,
+                previewSized: false, supportsPreviewOptimized: true, supportsLowLatency: true), .lowLatency)
+            XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+                recordingPreference: preference, carriesRecordingSamples: false,
+                previewSized: true, supportsPreviewOptimized: true, supportsLowLatency: true), .previewOptimized)
+            XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+                recordingPreference: preference, carriesRecordingSamples: false,
+                previewSized: false, supportsPreviewOptimized: true, supportsLowLatency: false), preference)
+            XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+                recordingPreference: preference, carriesRecordingSamples: false,
+                previewSized: true, supportsPreviewOptimized: false, supportsLowLatency: false,
+                supportsStandard: true), .standard)
+        }
+        for preference in [VideoConnectionStabilizationPreference.off, .standard,
+                           .cinematic, .automatic] {
+            XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+                recordingPreference: preference, carriesRecordingSamples: false,
+                previewSized: true, supportsPreviewOptimized: true, supportsLowLatency: true), preference)
+        }
+        XCTAssertEqual(VideoModeStabilizationPolicy.nativePreviewPreference(for: .cinematicExtendedEnhanced),
+                       .previewOptimized)
+    }
+
+    func testStabilizedSinglePreviewHonorsSelectionMigrationAndHorizonPrecedence() {
+        for choice in VideoStabilizationChoice.allCases {
+            XCTAssertEqual(VideoModeStabilizationPolicy.requiresStabilizedSingleCameraPreview(
+                for: .video, horizonLockEnabled: false, shakeStrength: .high,
+                fallback: .auto, choice: choice
+            ), choice != .off, "Off must win over a legacy High setting")
+            XCTAssertFalse(VideoModeStabilizationPolicy.requiresStabilizedSingleCameraPreview(
+                for: .video, horizonLockEnabled: true, shakeStrength: .high,
+                fallback: .auto, choice: choice
+            ), "The Horizon renderer owns its preview without hardware EIS")
+        }
+        XCTAssertTrue(VideoModeStabilizationPolicy.requiresStabilizedSingleCameraPreview(
+            for: .video, horizonLockEnabled: false, shakeStrength: .off, fallback: .auto
+        ), "Migrated Auto also needs stabilized frames")
+        XCTAssertFalse(VideoModeStabilizationPolicy.requiresStabilizedSingleCameraPreview(
+            for: .video, horizonLockEnabled: false, shakeStrength: .off, fallback: .off
+        ))
+        for mode in [CameraMode.photo, .portrait, .creator, .dualCapture, .cinematic] {
+            XCTAssertFalse(VideoModeStabilizationPolicy.requiresStabilizedSingleCameraPreview(
+                for: mode, horizonLockEnabled: false, shakeStrength: .high,
+                fallback: .auto, choice: .action
+            ), "Creator must be normalized to single Video before enabling this route")
+        }
+    }
+
+    func testCreatorAndMultiCameraUseEverySelectedChoiceForBothOutputs() {
+        for mode in [CameraMode.video, .creator, .dualCapture] {
+            for choice in VideoStabilizationChoice.allCases {
+                let expected = VideoModeStabilizationPolicy.preference(for: choice)
+                XCTAssertEqual(VideoModeStabilizationPolicy.movieOutputPreference(
+                    for: mode, horizonLockEnabled: false, shakeStrength: .off,
+                    fallback: .off, choice: choice
+                ), expected, "\(mode) must not discard \(choice) in favor of legacy Off")
+                XCTAssertEqual(VideoModeStabilizationPolicy.videoDataOutputPreference(
+                    for: mode, horizonLockEnabled: false, shakeStrength: .off,
+                    configured: .off, choice: choice
+                ), expected)
+                XCTAssertEqual(VideoModeStabilizationPolicy.videoDataOutputPreference(
+                    for: mode, horizonLockEnabled: true, shakeStrength: .high,
+                    configured: .auto, choice: choice
+                ), .off, "Keep the explicitly unvalidated Horizon hardware combination off")
+            }
+        }
+        for mode in [CameraMode.photo, .portrait, .cinematic, .spatialVideo, .timeLapse] {
+            XCTAssertFalse(VideoModeStabilizationPolicy.supportsUserChoice(for: mode))
+        }
+    }
+
+    func testRequestedEnhancedModeCannotMasqueradeAsActiveStabilization() {
+        let inactive = VideoStabilizationStatus(
+            requested: .cinematicExtendedEnhanced, connectionSupported: true,
+            formatSupported: true, preferredModeRawValue: 5, activeModeRawValue: 0
+        )
+        XCTAssertTrue(inactive.isSupported)
+        XCTAssertFalse(inactive.isApplied, "A preferred request alone does not stabilize the video")
+        XCTAssertTrue(VideoStabilizationStatus(
+            requested: .cinematicExtendedEnhanced, connectionSupported: true,
+            formatSupported: true, preferredModeRawValue: 5, activeModeRawValue: 5
+        ).isApplied)
+        XCTAssertFalse(VideoStabilizationStatus(
+            requested: .cinematicExtendedEnhanced, connectionSupported: true,
+            formatSupported: false, preferredModeRawValue: 5, activeModeRawValue: 5
+        ).isApplied, "Unsupported formats must remain separately reported")
+        for active in [1, 2, 3, 4, 5, 6] {
+            XCTAssertTrue(VideoStabilizationStatus(
+                requested: .automatic, connectionSupported: true, formatSupported: true,
+                preferredModeRawValue: -1, activeModeRawValue: active
+            ).isApplied)
+        }
+        XCTAssertFalse(VideoStabilizationStatus(
+            requested: .automatic, connectionSupported: false, formatSupported: false,
+            preferredModeRawValue: -1, activeModeRawValue: 0
+        ).isApplied)
+    }
+
     func testMovieModesKeepCinematicStabilizationDefaults() {
         for mode in [CameraMode.cinematic, .spatialVideo] {
             XCTAssertEqual(

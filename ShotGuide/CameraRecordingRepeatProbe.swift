@@ -3,6 +3,7 @@ import Foundation
 import CameraCore
 import Photos
 import UIKit
+import AVFoundation
 
 /// REC11T1004: reusable, explicitly enabled physical recording acceptance.
 /// Ordinary launches and distribution builds never run this capture plan.
@@ -30,7 +31,17 @@ final class CameraRecordingRepeatProbe {
     // SOAK301005: explicit long-run opt-in; ordinary repeat acceptance keeps
     // its short recording and full-export regression checks.
     private var isLongRun: Bool { arguments.contains("-ShotGuideUITestRecordingLongRun") }
-    private var requestID: String { isLongRun ? "SOAK301005" : "REC11T1004" }
+    private var isSingleVideoSaveBenchmark: Bool {
+        arguments.contains("-ShotGuideUITestSingleVideoSave")
+    }
+    private var requestID: String {
+        if arguments.contains("-ShotGuideUITestRecordingRealtimePiP") { return "RTPIPH1006" }
+        if arguments.contains("-ShotGuideUITestRecordingPreviewCadence") { return "MCPREV1006" }
+        if isSingleVideoSaveBenchmark { return "CRTSAV1005" }
+        if arguments.contains("-ShotGuideUITestHUDRecordingSave") { return "HUDSAV1005" }
+        if arguments.contains("-ShotGuideUITestRecordingStartRecovery") { return "RECICL1005" }
+        return isLongRun ? "SOAK301005" : "REC11T1004"
+    }
     private var directory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("\(requestID)/\(runID)", isDirectory: true)
@@ -185,8 +196,10 @@ final class CameraRecordingRepeatProbe {
         UIDevice.current.isBatteryMonitoringEnabled = true
         defer { UIDevice.current.isBatteryMonitoringEnabled = monitored }
         let idleDisabled = UIApplication.shared.isIdleTimerDisabled
-        if isLongRun { UIApplication.shared.isIdleTimerDisabled = true }
-        defer { if isLongRun { UIApplication.shared.isIdleTimerDisabled = idleDisabled } }
+        let preventsAutomaticSleep = isLongRun || isSingleVideoSaveBenchmark
+            || arguments.contains("-ShotGuideUITestRecordingPreviewCadence")
+        if preventsAutomaticSleep { UIApplication.shared.isIdleTimerDisabled = true }
+        defer { if preventsAutomaticSleep { UIApplication.shared.isIdleTimerDisabled = idleDisabled } }
         do {
             guard arguments.contains("-ShotGuideUITestNoPreferencePersistence") else {
                 throw error("Recording acceptance requires disabled preference persistence.")
@@ -221,7 +234,55 @@ final class CameraRecordingRepeatProbe {
                 try await cleanup(path)
                 return
             }
-            camera.setMode(mode)
+            // HUDSAV1005: enter with the complete explicit plan atomically;
+            // setMode would restore cached automatic per-sensor maxima.
+            var settings = camera.settings
+            settings.mode = mode
+            settings.horizonLockMode = .off
+            settings.videoResolution = argument("-ShotGuideUITestRecordingResolution")
+                .flatMap(CaptureVideoResolution.init(rawValue:)) ?? .hd1080
+            settings.frameRate = isLongRun && mode == .slowMotion ? 120 : 30
+            if isSingleVideoSaveBenchmark {
+                guard mode == .video || (mode == .creator && creatorSingle) else {
+                    throw error("Single-video save acceptance requires Video or Creator Single Sensor")
+                }
+                // CRTSAV1005: compare the same explicit capture/effect plan;
+                // the user's persisted modes remain untouched.
+                settings.creatorSingleSensor = mode == .creator
+                settings.aspectRatio = argument("-ShotGuideUITestRecordingAspect")
+                    .flatMap(CameraAspectRatio.init(rawValue:)) ?? .fourByThree
+                settings.softwareApertureEnabled = false
+                settings.timeLapseIntervalSeconds = 0
+                settings.frameRate = argument("-ShotGuideUITestRecordingFPS").flatMap(Double.init) ?? 30
+            }
+            settings.dualFrontVideoResolution = settings.videoResolution
+            settings.dualBackVideoResolution = settings.videoResolution
+            settings.dualFrontFrameRate = 30
+            settings.dualBackFrameRate = 30
+            if arguments.contains("-ShotGuideUITestRecordingPreviewCadence") {
+                let fps = argument("-ShotGuideUITestRecordingFPS").flatMap(Double.init) ?? 30
+                settings.frameRate = fps
+                settings.dualFrontFrameRate = fps
+                settings.dualBackFrameRate = fps
+            }
+            settings.videoCodec = .hevc
+            settings.hdrEnabled = false
+            settings.multiCamProcessingMode = .hardwareOnly
+            if arguments.contains("-ShotGuideUITestRecordingPreviewCadence"),
+               arguments.contains("-ShotGuideUITestRecordingSoftwarePreview") {
+                settings.multiCamProcessingMode = .softwareAndHardware
+            }
+            settings.includeAudio = mode.resolvedAudioInclusion(requested: true)
+            settings.enhancedMicrophoneEnabled = false
+            settings.timerDuration = 0
+            settings.saveToPhotos = true
+            settings.outputStoragePolicy = .originalAndProcessed
+            settings.backgroundCompositionEnabled = true
+            // WAVFIX1004: allow an explicit audio/PIP acceptance plan when a
+            // device has no GPS fix, without inventing HUD location samples.
+            settings.setRideHUDEnabledForRecording(!arguments.contains("-ShotGuideUITestRecordingWithoutHUD"))
+            settings.rideHUDStyle = .dashboard
+            camera.applySettings(settings, restoringModePreferences: true)
             try await wait("mode_ready") { self.ready && self.camera.settings.mode == self.mode }
             if isLongRun, let path = argument("-ShotGuideUITestLongRunRecoverManifest") {
                 try await recoverLongVideo(path)
@@ -272,30 +333,22 @@ final class CameraRecordingRepeatProbe {
                     }
                 }
             }
-            var settings = camera.settings
-            settings.horizonLockMode = .off
-            settings.videoResolution = CaptureVideoResolution(width: 1920, height: 1080)
-            settings.frameRate = isLongRun && mode == .slowMotion ? 120 : 30
-            settings.dualFrontVideoResolution = settings.videoResolution
-            settings.dualBackVideoResolution = settings.videoResolution
-            settings.dualFrontFrameRate = 30
-            settings.dualBackFrameRate = 30
-            settings.videoCodec = .hevc
-            settings.hdrEnabled = false
-            settings.multiCamProcessingMode = .hardwareOnly
-            settings.includeAudio = mode.resolvedAudioInclusion(requested: true)
-            settings.enhancedMicrophoneEnabled = false
-            settings.timerDuration = 0
-            settings.saveToPhotos = true
-            settings.outputStoragePolicy = .originalAndProcessed
-            settings.backgroundCompositionEnabled = true
-            // WAVFIX1004: allow an explicit audio/PIP acceptance plan when a
-            // device has no GPS fix, without inventing HUD location samples.
-            settings.rideHUDEnabled = !arguments.contains("-ShotGuideUITestRecordingWithoutHUD")
-            settings.rideHUDStyle = .dashboard
-            settings.rideHUDDerivedOutput = .synchronizedHUD
-            camera.applySettings(settings)
-            try await wait("recording_settings_ready") { self.ready && self.camera.settings.mode == self.mode }
+            if isSingleVideoSaveBenchmark {
+                camera.setLUTEditingTarget(.all)
+                if arguments.contains("-ShotGuideUITestRecordingColorEffect") {
+                    guard let lut = camera.availableLUTs.first(where: {
+                        !$0.isIdentity && $0.cube.descriptor.dimension == .threeD
+                    }) else { throw error("Color-effect acceptance requires an installed 3D LUT") }
+                    camera.selectEditingLUT(lut.id)
+                    camera.setEditingLUTIntensity(1)
+                } else {
+                    camera.selectEditingLUT("identity")
+                }
+            }
+            settings = camera.settings
+            if arguments.contains("-ShotGuideUITestRecordingStartRecovery") {
+                try await verifyRecordingStartRecovery(restoring: settings)
+            }
             if let rawRecoveryID = argument("-ShotGuideUITestRecordingRecoverJob") {
                 guard let recoveryID = UUID(uuidString: rawRecoveryID) else {
                     throw error("Invalid recovery job ID")
@@ -355,6 +408,39 @@ final class CameraRecordingRepeatProbe {
             }.value
             await save("failed", failure: failure)
         }
+    }
+
+    // RECICL1005: reproduce the pending-start cancellation/generation change on
+    // the mounted production controller. This synthetic fault is explicit opt-in.
+    private func verifyRecordingStartRecovery(restoring settings: ShotGuideCaptureSettings) async throws {
+        var countdownSettings = settings
+        countdownSettings.mode = .creator
+        countdownSettings.creatorSingleSensor = true
+        camera.applySettings(countdownSettings)
+        try await wait("recovery_countdown_graph_ready") {
+            self.ready && self.camera.settings.mode == .creator && self.camera.settings.isSingleSensorCreator
+        }
+        camera.capture()
+        try await wait("recovery_start_pending", timeout: 5) { self.camera.countdown != nil && self.camera.isBusy }
+        let session = camera.previewSession
+        let fault = NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue,
+            userInfo: [NSLocalizedDescriptionKey: "RECICL1005 synthetic recording-start recovery",
+                       NSUnderlyingErrorKey: NSError(domain: NSOSStatusErrorDomain, code: -73197)])
+        NotificationCenter.default.post(name: .AVCaptureSessionRuntimeError, object: session,
+                                        userInfo: [AVCaptureSessionErrorKey: fault])
+        try await wait("recovery_start_released", timeout: 45) {
+            self.ready && self.camera.settings.mode == .photo
+                && self.camera.captureReliabilityAccessibilityValue.contains("pendingRecordingStart=false")
+        }
+        rows.append(["metric": "recording_start_runtime_recovery", "fault_source": "synthetic_notification",
+                     "pending_start_released": "true", "recovered_mode": camera.settings.mode.rawValue,
+                     "readback": camera.captureReliabilityAccessibilityValue])
+        camera.lastError = nil
+        camera.applySettings(settings)
+        try await wait("recording_settings_restored_after_recovery") {
+            self.ready && self.camera.settings.mode == self.mode
+        }
+        await save("running")
     }
 
     // SOAK301005: a short finalization timeout cannot turn an already recorded
@@ -571,6 +657,7 @@ final class CameraRecordingRepeatProbe {
         let epoch = recordingEpoch()
         ownedRecordingEpoch = epoch
         await add("record_start", cycle: cycle, start: start)
+        var writerReadyObservationDelay = 0.0
         if expectsPIP {
             let writerWait = ProcessInfo.processInfo.systemUptime
             try await wait("cycle_\(cycle)_writer_started", timeout: 15) {
@@ -578,6 +665,7 @@ final class CameraRecordingRepeatProbe {
                       self.camera.settings.mode == self.mode else { return false }
                 return await self.camera.dualPreviewService.recordingAcceptanceWriterHasStarted()
             }
+            writerReadyObservationDelay = ProcessInfo.processInfo.systemUptime - writerWait
             await add("record_writer_start_delay", cycle: cycle, start: writerWait)
         }
         if isLongRun {
@@ -597,6 +685,10 @@ final class CameraRecordingRepeatProbe {
         guard camera.isRecording, recordingEpoch() == epoch, camera.settings.mode == mode else {
             throw error("Recording ended or changed its mode/epoch before stop, cycle \(cycle)")
         }
+        if arguments.contains("-ShotGuideUITestRecordingPreviewCadence"), expectsPIP {
+            await add("recording_preview_cadence", cycle: cycle, start: start,
+                      fields: await camera.dualPreviewService.recordingPreviewCadenceReadback())
+        }
         let stop = ProcessInfo.processInfo.systemUptime
         camera.capture()
         try await wait("cycle_\(cycle)_stop_to_idle", timeout: isLongRun ? 10_800 : 120) { self.ready }
@@ -612,6 +704,12 @@ final class CameraRecordingRepeatProbe {
             throw error("Missing/duplicate processing job ID, cycle \(cycle)")
         }
         let metadata = camera.recentResult?.metadata ?? [:]
+        if arguments.contains("-ShotGuideUITestRecordingRealtimePiP"), expectsPIP {
+            await add("realtime_pip_result", cycle: cycle, start: stop,
+                fields: ["composition": metadata["realtimeComposition"] ?? "missing",
+                         "fallback_reason": metadata["realtimeCompositionFallbackReason"] ?? "",
+                         "processing_job_id": id])
+        }
         guard !expectsPIP || metadata["compositionRequested"] == "true" else {
             throw error("Requested PIP was absent from recording job \(id)")
         }
@@ -650,15 +748,26 @@ final class CameraRecordingRepeatProbe {
         }
         try await finishDerivatives(uuid, expectsPIP: expectsPIP, cycle: cycle)
         let identifiers = probe.videoIdentifiers(for: id)
+        let requiresDistinctDerivative = !arguments.contains("-ShotGuideUITestRecordingNativeOutputOnly")
         guard !identifiers.isEmpty, Set(originals).isSubset(of: Set(identifiers)),
-              !Set(identifiers).subtracting(originals).isEmpty,
+              (!requiresDistinctDerivative || !Set(identifiers).subtracting(originals).isEmpty),
               assetsBeforeCycle.isDisjoint(with: identifiers) else {
             throw error("Missing or reused Photos assets for \(id)")
         }
+        if isSingleVideoSaveBenchmark,
+           arguments.contains("-ShotGuideUITestRecordingNativeOutputOnly"),
+           (identifiers.count != 1 || Set(identifiers) != Set(originals)) {
+            throw error("Plain Creator must preserve one native movie without a duplicate encode")
+        }
         assetIDs.formUnion(identifiers)
         await add("record_stop_to_all_outputs_saved", cycle: cycle, start: stop,
-                  fields: ["processing_job_id": id, "asset_count": String(identifiers.count),
-                           "composition_requested": metadata["compositionRequested"] ?? "false"])
+                   fields: ["processing_job_id": id, "asset_count": String(identifiers.count),
+                            "composition_requested": metadata["compositionRequested"] ?? "false",
+                            "single_creator": String(camera.settings.isSingleSensorCreator),
+                            "selected_aspect": camera.settings.aspectRatio.rawValue,
+                            "software_aperture": String(camera.settings.softwareApertureEnabled),
+                            "selected_lut": camera.editingLUTIdentifier,
+                            "enhanced_microphone": String(camera.settings.enhancedMicrophoneEnabled)])
         phase = "cycle_\(cycle)_photos_resource_validation"
         let destination = directory.appendingPathComponent(id, isDirectory: true)
         try await Task.detached(priority: .utility) {
@@ -688,6 +797,8 @@ final class CameraRecordingRepeatProbe {
             }
         }
         for var asset in assets {
+            asset["requested_hold_seconds"] = String(duration)
+            asset["writer_ready_observation_delay_seconds"] = String(writerReadyObservationDelay)
             asset["metric"] = "saved_asset"
             asset["iteration"] = String(cycle)
             asset["mode"] = mode.rawValue
@@ -707,7 +818,9 @@ final class CameraRecordingRepeatProbe {
               assets.allSatisfy({ (Int($0["decoded_frames"] ?? "") ?? 0) > 0
                   && (Int($0["nonblack_frames_sampled_luma"] ?? "") ?? 0) > 0
                   && (Double($0["duration"] ?? "") ?? 0) >= duration - 0.25
-                  && (Double($0["duration"] ?? "") ?? .infinity) <= duration + 1
+                  // Buffered source-PTS frames precede the observed writer-ready
+                  // boundary. Keep that measured prefix in the duration budget.
+                  && (Double($0["duration"] ?? "") ?? .infinity) <= duration + writerReadyObservationDelay + 1
                   && $0["pts_regressions"] == "0"
                   && (Int($0["audio_samples"] ?? "") ?? 0) > 0
                   && $0["decoded_encoded_output_pts_match"] == "true"

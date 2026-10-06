@@ -11,19 +11,22 @@ public struct SingleCameraPreviewRouteDecision: Equatable, Sendable {
     public let hasRegionalLUT: Bool
     public let horizonLockEnabled: Bool
     public let portraitLightingEnabled: Bool
+    public let stabilizedVideoPreviewEnabled: Bool
 
     public init(
         route: SingleCameraPreviewRoute,
         hasPreviewLUT: Bool,
         hasRegionalLUT: Bool,
         horizonLockEnabled: Bool,
-        portraitLightingEnabled: Bool
+        portraitLightingEnabled: Bool,
+        stabilizedVideoPreviewEnabled: Bool = false
     ) {
         self.route = route
         self.hasPreviewLUT = hasPreviewLUT
         self.hasRegionalLUT = hasRegionalLUT
         self.horizonLockEnabled = horizonLockEnabled
         self.portraitLightingEnabled = portraitLightingEnabled
+        self.stabilizedVideoPreviewEnabled = stabilizedVideoPreviewEnabled
     }
 
     /// Returns a copy with a different render route, preserving the resolved
@@ -35,7 +38,8 @@ public struct SingleCameraPreviewRouteDecision: Equatable, Sendable {
             hasPreviewLUT: hasPreviewLUT,
             hasRegionalLUT: hasRegionalLUT,
             horizonLockEnabled: horizonLockEnabled,
-            portraitLightingEnabled: portraitLightingEnabled
+            portraitLightingEnabled: portraitLightingEnabled,
+            stabilizedVideoPreviewEnabled: stabilizedVideoPreviewEnabled
         )
     }
 }
@@ -46,18 +50,21 @@ public enum SingleCameraPreviewRoutePolicy {
         hasPreviewLUT: Bool,
         hasRegionalLUT: Bool,
         horizonLockEnabled: Bool,
-        portraitLightingEnabled: Bool
+        portraitLightingEnabled: Bool,
+        stabilizedVideoPreviewEnabled: Bool = false
     ) -> SingleCameraPreviewRouteDecision {
         let usesProcessedFrames = hasPreviewLUT
             || hasRegionalLUT
             || ((mode == .video || mode == .cinematic || mode.isPhotoMode) && horizonLockEnabled)
             || (mode == .portrait && portraitLightingEnabled)
+            || (mode == .video && stabilizedVideoPreviewEnabled)
         return SingleCameraPreviewRouteDecision(
             route: usesProcessedFrames ? .processedFrames : .nativePreview,
             hasPreviewLUT: hasPreviewLUT,
             hasRegionalLUT: hasRegionalLUT,
             horizonLockEnabled: horizonLockEnabled,
-            portraitLightingEnabled: portraitLightingEnabled
+            portraitLightingEnabled: portraitLightingEnabled,
+            stabilizedVideoPreviewEnabled: stabilizedVideoPreviewEnabled
         )
     }
 }

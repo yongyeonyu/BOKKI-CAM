@@ -1,0 +1,183 @@
+import CameraUI
+import SwiftUI
+import UIKit
+import XCTest
+@testable import ShotGuide
+
+/// CRLAYT1006: mounted production views; fixtures do not operate the camera.
+@MainActor
+final class CameraChromeLayoutTests: XCTestCase {
+    func testCreatorLayoutMenuLeavesMicrophoneRoomOnNarrowPhones() async throws {
+        let bar = DualPreviewLayoutBar(isCreator: true, isRecording: false, selected: .singleSensor,
+            includesAspectLayouts: false, lutStatus: nil, mask: .roundedRectangle, onSelect: { _ in },
+            customLayoutMenu: nil, onToggleMask: {}, rideHUDEnabled: false, rideHUDStyle: .dashboard,
+            rideHUDDerivedOutput: .synchronizedHUD, isRideHUDEditing: false, isCustomLayoutEditing: false,
+            onToggleRideHUD: {}, onSelectRideHUDStyle: { _ in }, onToggleRideHUDDerivedOutput: {},
+            onSetRideHUDOpacity: { _ in }, onPromptEdit: {}, onPromptOpenTextFile: {}, onPromptSettings: {},
+            creatorPromptLayout: .bottom, onSelectCreatorPromptLayout: { _ in },
+            creatorPromptPresentation: .overlay, onSelectCreatorPromptPresentation: { _ in })
+        try await withMountedView(bar.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding)
+            .padding(.leading, CameraUIControlMetrics.secondaryMenuAudioLeadingInset)
+            .padding(.trailing, CameraUIControlMetrics.topBarOuterMargin).ignoresSafeArea()) { host in
+            let image = renderedSnapshot(host.view)
+            attach(image, readback: "production Creator mode row", name: "CRLAYT1006-creator-row")
+            let pixels = try Raster(image)
+            let bar = try XCTUnwrap(pixels.darkBounds(in: CGRect(x: 0, y: 48, width: pixels.width, height: 52)))
+            XCTAssertGreaterThanOrEqual(bar.minX, CameraUIControlMetrics.secondaryMenuAudioLeadingInset - 1)
+            XCTAssertEqual(bar.minY, CameraUIControlMetrics.secondaryMenuTopPadding, accuracy: 2)
+            attach(image, readback: "bar=\(bar)", name: "CRLAYT1006-creator-row-pixels")
+        }
+    }
+
+    func testTrailingGroupRendersEqualSpacingAndPaddedGear() async throws {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .creator
+        for codec in [CaptureVideoCodec.hevc, .h264] {
+            settings.videoCodec = codec
+            try await withMountedView(CameraControlsView(mode: .constant(.creator), settings: .constant(settings),
+                isRecording: .constant(false), isExpanded: .constant(false)).padding(.top, 46).ignoresSafeArea()) { host in
+                let image = renderedSnapshot(host.view)
+                attach(image, readback: "production controls", name: "CRLAYT1006-\(codec.rawValue)-capsule")
+                let pixels = try Raster(image)
+                let capsule = try XCTUnwrap(pixels.darkBounds(in:
+                    CGRect(x: pixels.width - 170, y: 0, width: 170, height: 38)))
+                let expectedWidth = 3 * CameraUIControlMetrics.trailingStatusItemSize
+                    + 2 * CameraUIControlMetrics.trailingStatusSpacing
+                    + 2 * CameraUIControlMetrics.trailingStatusHorizontalPadding
+                XCTAssertEqual(capsule.width, expectedWidth, accuracy: 2)
+                XCTAssertEqual(CGFloat(pixels.width) - capsule.maxX, CameraUIControlMetrics.topBarOuterMargin, accuracy: 1)
+                let glyphs = pixels.brightColumnGroups(in: capsule.insetBy(dx: 3, dy: 3))
+                XCTAssertEqual(glyphs.count, 3, "Codec/status/gear must render as three distinct groups: \(glyphs)")
+                if glyphs.count == 3 {
+                    XCTAssertEqual(glyphs[1].midX - glyphs[0].midX, glyphs[2].midX - glyphs[1].midX, accuracy: 2)
+                    XCTAssertGreaterThan(glyphs[0].minX - capsule.minX, 7)
+                    XCTAssertGreaterThan(capsule.maxX - glyphs[2].maxX, 7)
+                    XCTAssertEqual(glyphs[0].minX - capsule.minX, capsule.maxX - glyphs[2].maxX, accuracy: 6)
+                }
+                attach(image, readback: "capsule=\(capsule);glyphs=\(glyphs)", name: "CRLAYT1006-\(codec.rawValue)-pixels")
+            }
+        }
+    }
+
+    func testMicrophoneRendersAtSecondaryMenuBaseline() async throws {
+        let snapshot = AudioWaveformSnapshot(routeID: "back.CRLAYT1006", label: "Rear Microphone",
+            samples: [], rmsDecibels: -47, peakDecibels: -38, peakHoldDecibels: -35,
+            isClipping: false, isShared: false, presentationTime: 0, updateSequence: 1)
+        try await withMountedView(AdjustableAudioWaveformOverlay(snapshots: [snapshot], readiness: .live,
+            isGlobalEditing: false, minimumTop: 0, safeTop: 46, safeLeading: 0, orientation: .portrait)) { host in
+            let image = renderedSnapshot(host.view)
+            attach(image, readback: "production microphone", name: "CRLAYT1006-microphone")
+            let pixels = try Raster(image)
+            let card = try XCTUnwrap(pixels.darkBounds(in: CGRect(x: 0, y: 70, width: 60, height: 150)))
+            XCTAssertEqual(card.minY, 46 + CameraUIControlMetrics.secondaryMenuTopPadding, accuracy: 2)
+            XCTAssertEqual(card.minX, CameraUIControlMetrics.audioWidgetVisualMargin, accuracy: 1)
+            XCTAssertEqual(card.width, 42, accuracy: 2)
+            attach(image, readback: "card=\(card)", name: "CRLAYT1006-microphone-pixels")
+        }
+    }
+
+    func testFloatingMenuRendersAbovePromptAndCaptureRail() async throws {
+        let clearCamera = CGRect(x: 0, y: 140, width: 350, height: 280)
+        try await withMountedView(SensorPreviewFrameMenuOverlay(
+            frame: CGRect(x: 0, y: 0, width: 350, height: 800),
+            menu: AnyView(Button {} label: {
+                Image(systemName: "slider.horizontal.3").foregroundStyle(.white)
+                    .frame(width: 44, height: 44).background(.black.opacity(0.55), in: Circle())
+            }.accessibilityIdentifier("CRLAYT1006.sensorMenu")), availableFrame: clearCamera).ignoresSafeArea()) { host in
+            let image = renderedSnapshot(host.view)
+            attach(image, readback: "production preview menu placement", name: "CRLAYT1006-floatingMenu")
+            let pixels = try Raster(image)
+            let button = try XCTUnwrap(pixels.darkBounds(in: CGRect(x: 280, y: 350, width: 70, height: 70)))
+            XCTAssertTrue(clearCamera.contains(button))
+            XCTAssertEqual(button.maxY, clearCamera.maxY - 4, accuracy: 2)
+            XCTAssertEqual(button.maxX, clearCamera.maxX - 4, accuracy: 2)
+            attach(image, readback: "camera=\(clearCamera);button=\(button)", name: "CRLAYT1006-floatingMenu-pixels")
+        }
+    }
+
+    private func withMountedView<V: View>(_ content: V,
+        verify: (UIHostingController<V>) throws -> Void) async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: content)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKeyAndVisible() }
+        host.view.backgroundColor = UIColor(white: 0.7, alpha: 1)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        try verify(host)
+    }
+
+    private func renderedSnapshot(_ view: UIView) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+    }
+
+    private func attach(_ image: UIImage, readback: String, name: String) {
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let geometry = XCTAttachment(string: readback)
+        geometry.name = name + "-readback"
+        geometry.lifetime = .keepAlways
+        add(geometry)
+    }
+
+    private struct Raster {
+        let width: Int
+        let height: Int
+        let rgba: [UInt8]
+
+        init(_ image: UIImage) throws {
+            let cg = try XCTUnwrap(image.cgImage)
+            let w = cg.width, h = cg.height
+            var bytes = [UInt8](repeating: 0, count: w * h * 4)
+            try bytes.withUnsafeMutableBytes { storage in
+                let context = try XCTUnwrap(CGContext(data: storage.baseAddress, width: w, height: h,
+                    bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            width = w; height = h; rgba = bytes
+        }
+
+        func darkBounds(in roi: CGRect) -> CGRect? {
+            var xs: [Int] = []; var ys: [Int] = []
+            for y in max(0, Int(roi.minY))..<min(height, Int(roi.maxY)) {
+                for x in max(0, Int(roi.minX))..<min(width, Int(roi.maxX)) {
+                    let i = (y * width + x) * 4
+                    if max(rgba[i], rgba[i + 1], rgba[i + 2]) < 150 { xs.append(x); ys.append(y) }
+                }
+            }
+            guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return nil }
+            return CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
+        }
+
+        func brightColumnGroups(in roi: CGRect) -> [CGRect] {
+            var groups: [CGRect] = []
+            for x in max(0, Int(roi.minX))..<min(width, Int(roi.maxX)) {
+                let lit = (max(0, Int(roi.minY))..<min(height, Int(roi.maxY))).contains { y in
+                    let i = (y * width + x) * 4
+                    return min(rgba[i], rgba[i + 1], rgba[i + 2]) > 190
+                        || (rgba[i + 1] > 150 && rgba[i] < 120 && rgba[i + 2] < 120)
+                }
+                guard lit else { continue }
+                if let last = groups.last, CGFloat(x) - last.maxX <= 5 {
+                    groups[groups.count - 1].size.width = CGFloat(x + 1) - last.minX
+                } else {
+                    groups.append(CGRect(x: x, y: Int(roi.minY), width: 1, height: Int(roi.height)))
+                }
+            }
+            return groups
+        }
+    }
+}

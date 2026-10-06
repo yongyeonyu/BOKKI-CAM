@@ -16,7 +16,8 @@ public enum RealtimeVideoPairingPolicy {
     }
 
     public static func select(mainSeconds: Double, mainFrameRate: Double, subFrameRate: Double,
-                              subSampleCount: Int, timestamp: (Int) -> Double) -> Decision {
+                              subSampleCount: Int, requiresLookahead: Bool = true,
+                              timestamp: (Int) -> Double) -> Decision {
         guard mainSeconds.isFinite, mainFrameRate.isFinite, subFrameRate.isFinite,
               mainFrameRate > 0, subFrameRate > 0 else { return .failure(.invalidClock) }
         guard subSampleCount > 0 else { return .waitForSubframe }
@@ -31,7 +32,9 @@ public enum RealtimeVideoPairingPolicy {
         let skew = mainSeconds - selectedSeconds
         guard skew <= tolerance else { return .failure(.staleSubframe) }
         // Lookahead proves that no newer sub sample belongs to this main frame.
-        guard newestSeconds >= mainSeconds else { return .waitForSubframe }
+        // RTPIPH1006: after both source FIFOs have drained, there is no later
+        // sample to wait for. The same past-frame/cadence tolerance still applies.
+        guard !requiresLookahead || newestSeconds >= mainSeconds else { return .waitForSubframe }
         return .pair(subIndex: index, skewSeconds: skew)
     }
 }

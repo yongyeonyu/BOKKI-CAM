@@ -2482,9 +2482,9 @@ actor DeferredPhotoProcessing {
     private static func supportsExactComposition(_ plan: MultiPhotoCapturePlan) -> Bool {
         guard plan.kind == .simultaneous, plan.isExactSimultaneous else { return false }
         switch plan.strategy {
-        case nil, .fourSimultaneous:
+        case nil, .fourSimultaneous, .threeSimultaneous:
             return true
-        case .threePlusOne, .twoPlusTwo, .twoPlusOnePlusOne, .sequential, .unavailable:
+        case .threePlusOne, .twoPlusTwo, .twoPlusOnePlusOne, .twoPlusOne, .sequential, .unavailable:
             return false
         }
     }

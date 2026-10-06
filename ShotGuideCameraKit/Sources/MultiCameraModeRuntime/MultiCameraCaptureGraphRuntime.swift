@@ -39,8 +39,8 @@ public final class MultiCameraCaptureGraphRuntime {
     public let session: AVCaptureMultiCamSession
     public let frontOutput = AVCaptureVideoDataOutput()
     public let backOutput = AVCaptureVideoDataOutput()
-    public let frontQueue = DispatchQueue(label: "com.taption.shotguide.multicam.front")
-    public let backQueue = DispatchQueue(label: "com.taption.shotguide.multicam.back")
+    public let frontQueue = DispatchQueue(label: "com.taption.shotguide.multicam.front", qos: .userInteractive)
+    public let backQueue = DispatchQueue(label: "com.taption.shotguide.multicam.back", qos: .userInteractive)
 
     public private(set) var frontInput: AVCaptureDeviceInput?
     public private(set) var backInput: AVCaptureDeviceInput?

@@ -1,4 +1,5 @@
 import CameraMediaProcessing
+import CameraUI
 import SwiftUI
 
 /// PORTRA1003: direct Portrait controls use the camera's existing dark dropdowns.
@@ -10,16 +11,17 @@ struct PortraitModeBar: View {
     var body: some View {
         HStack(spacing: 12) {
             Button { showingBackgroundControls.toggle() } label: {
-                Label(
-                    settings.portraitEffects.effectiveApertureFNumber.map { String(format: "f/%.1f", $0) }
-                        ?? String(localized: "Blur off"),
-                    systemImage: "camera.aperture"
-                )
+                HStack(spacing: 8) {
+                    CameraApertureIris(value: settings.portraitEffects.sanitizedApertureFNumber, range: 1.4...16)
+                        .frame(width: 20, height: 20)
+                    Text(settings.portraitEffects.effectiveApertureFNumber.map(ApertureControlScale.title)
+                        ?? String(localized: "Blur off"))
+                }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .accessibilityLabel("Portrait background blur")
-            .accessibilityValue(settings.portraitEffects.effectiveApertureFNumber.map { String(format: "f/%.1f", $0) }
+            .accessibilityValue(settings.portraitEffects.effectiveApertureFNumber.map(ApertureControlScale.title)
                 ?? String(localized: "Blur off"))
             .accessibilityIdentifier("shotguide.portrait.background.menu")
             .popover(isPresented: $showingBackgroundControls, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
@@ -71,21 +73,15 @@ struct PortraitBackgroundControls: View {
             Toggle("Background blur", isOn: preference(\.backgroundBlurEnabled))
                 .accessibilityIdentifier("shotguide.portrait.background.toggle")
             if settings.portraitEffects.backgroundBlurEnabled {
-                HStack {
-                    Text("Depth of field")
-                    Spacer()
-                    Text(String(format: "f/%.1f", settings.portraitEffects.sanitizedApertureFNumber))
-                        .monospacedDigit()
-                }
-                Slider(value: Binding(
+                Text("Depth of field")
+                CameraApertureEditor(value: Binding(
                     get: { settings.portraitEffects.sanitizedApertureFNumber },
                     set: {
                         settings.portraitEffects.apertureFNumber = $0
                         onSettingsChanged()
                     }
-                ), in: 1.4...16, step: 0.1)
-                .accessibilityLabel("Portrait depth of field")
-                .accessibilityIdentifier("shotguide.portrait.background.aperture")
+                ), range: 1.4...16, title: "Portrait depth of field",
+                   accessibilityPrefix: "shotguide.portrait.background.aperture")
                 HStack {
                     Text("More blur")
                     Spacer()

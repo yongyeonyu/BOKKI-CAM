@@ -50,10 +50,12 @@ let package = Package(
             dependencies: [.product(name: "CameraContracts", package: "CameraContracts")],
             sources: [
                 "CameraCore.swift", "HorizonLeveling.swift", "HorizonLockContracts.swift", "MediaTimelineSelection.swift",
-                "RealtimeVideoPairingPolicy.swift", "MediaWallClock.swift",
+                "RealtimeVideoPairingPolicy.swift", "ScreenPiPQualityPolicy.swift", "MediaWallClock.swift",
                 "HorizonLockGeometry.swift", "HorizonLockAlgorithm.swift",
                 "RecordingPhotoLibraryPolicy.swift", "CaptureProcessingQueueOrder.swift",
-                "BubbleLevelHapticPolicy.swift", "BubbleLevelProjection.swift", "RideHUDMapCameraPolicy.swift"
+                "BubbleLevelHapticPolicy.swift", "BubbleLevelProjection.swift", "RideHUDMapCameraPolicy.swift",
+                "RideHUDMapDirectionPolicy.swift", "RideHUDRecordingOutputPolicy.swift", "PhotoLibraryLoadPhase.swift",
+                "PhotoQRCodePayload.swift"
             ]
         ),
         .target(
@@ -207,7 +209,10 @@ let package = Package(
             name: "CameraSessionRuntime",
             dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
         ),
-        .target(name: "SingleCameraModeRuntime"),
+        .target(
+            name: "SingleCameraModeRuntime",
+            dependencies: ["VideoModes", "VideoModeRuntime"]
+        ),
         .target(
             name: "DualCameraEngine",
             dependencies: [

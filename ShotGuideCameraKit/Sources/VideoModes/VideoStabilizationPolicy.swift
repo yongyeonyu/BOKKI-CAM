@@ -52,7 +52,52 @@ public enum VideoConnectionStabilizationPreference: String, Sendable {
     case cinematic
     case cinematicExtended
     case cinematicExtendedEnhanced
+    case previewOptimized
+    case lowLatency
     case automatic
+
+    public var modeRawValue: Int {
+        switch self {
+        case .off: 0
+        case .standard: 1
+        case .cinematic: 2
+        case .cinematicExtended: 3
+        case .cinematicExtendedEnhanced: 5
+        case .previewOptimized: 4
+        case .lowLatency: 6
+        case .automatic: -1
+        }
+    }
+}
+
+/// A request is not proof of stabilization. Capture UI and diagnostics use the
+/// active connection value, including a separately reported unsupported mode.
+public struct VideoStabilizationStatus: Equatable, Sendable {
+    public let requested: VideoConnectionStabilizationPreference
+    public let connectionSupported: Bool
+    public let formatSupported: Bool
+    public let preferredModeRawValue: Int?
+    public let activeModeRawValue: Int?
+
+    public init(requested: VideoConnectionStabilizationPreference,
+                connectionSupported: Bool, formatSupported: Bool,
+                preferredModeRawValue: Int?, activeModeRawValue: Int?) {
+        self.requested = requested
+        self.connectionSupported = connectionSupported
+        self.formatSupported = formatSupported
+        self.preferredModeRawValue = preferredModeRawValue
+        self.activeModeRawValue = activeModeRawValue
+    }
+
+    public var isSupported: Bool {
+        requested == .off || (connectionSupported && formatSupported)
+    }
+
+    public var isApplied: Bool {
+        guard isSupported, let activeModeRawValue else { return false }
+        return requested == .automatic ? activeModeRawValue > 0
+            : activeModeRawValue == requested.modeRawValue
+    }
 }
 
 public enum ActionHorizonLockStatus: Equatable, Sendable {
@@ -61,6 +106,72 @@ public enum ActionHorizonLockStatus: Equatable, Sendable {
 }
 
 public enum VideoModeStabilizationPolicy {
+    /// These recording families share the explicit user selection. Creator
+    /// uses either a single movie connection or two data connections.
+    public static func supportsUserChoice(for mode: CameraMode) -> Bool {
+        mode == .video || mode == .creator || mode == .dualCapture
+    }
+
+    /// ACTPER1005: native preview connections may accept a stabilization
+    /// request but remain Off. Display the stabilized data-output frames for
+    /// single Video (including a Creator single sensor normalized to Video).
+    public static func requiresStabilizedSingleCameraPreview(
+        for mode: CameraMode,
+        horizonLockEnabled: Bool,
+        shakeStrength: ShakeStabilizationStrength,
+        fallback: CaptureStabilization,
+        choice: VideoStabilizationChoice? = nil
+    ) -> Bool {
+        guard mode == .video, !horizonLockEnabled else { return false }
+        return movieOutputPreference(
+            for: mode, horizonLockEnabled: false, shakeStrength: shakeStrength,
+            fallback: fallback, choice: choice
+        ) != .off
+    }
+
+    /// Preview layers have their own supported modes. Auto allows the system
+    /// to choose its preview-optimized mode instead of accepting cinematic
+    /// capture modes that subsequently stay Off on a preview connection.
+    public static func nativePreviewPreference(
+        for capturePreference: VideoConnectionStabilizationPreference
+    ) -> VideoConnectionStabilizationPreference {
+        switch capturePreference {
+        case .off: .off
+        // ACTLAT1006: preview connections must not inherit cinematic lookahead.
+        case .cinematicExtended, .cinematicExtendedEnhanced: .previewOptimized
+        default: .automatic
+        }
+    }
+
+    /// ACTLAT1006: only independent preview samples may use faster hardware EIS.
+    /// A recording data output keeps the selected cinematic/Action algorithm.
+    public static func previewDataPreference(
+        recordingPreference: VideoConnectionStabilizationPreference,
+        carriesRecordingSamples: Bool,
+        previewSized: Bool,
+        supportsPreviewOptimized: Bool,
+        supportsLowLatency: Bool,
+        supportsStandard: Bool = false
+    ) -> VideoConnectionStabilizationPreference {
+        guard !carriesRecordingSamples,
+              recordingPreference == .cinematicExtendedEnhanced
+                || recordingPreference == .cinematicExtended else { return recordingPreference }
+        return fastPreviewPreference(previewSized: previewSized,
+            supportsPreviewOptimized: supportsPreviewOptimized,
+            supportsLowLatency: supportsLowLatency, supportsStandard: supportsStandard) ?? recordingPreference
+    }
+
+    /// Legacy sensors lack modes 4/6; standard EIS on the preview remains
+    /// independent of the stronger recording algorithm.
+    public static func fastPreviewPreference(previewSized: Bool, supportsPreviewOptimized: Bool,
+                                             supportsLowLatency: Bool, supportsStandard: Bool)
+        -> VideoConnectionStabilizationPreference? {
+        if previewSized && supportsPreviewOptimized { return .previewOptimized }
+        if supportsLowLatency { return .lowLatency }
+        if supportsStandard { return .standard }
+        return nil
+    }
+
     public static func actionHorizonLockStatus(horizonLockEnabled: Bool) -> ActionHorizonLockStatus {
         guard horizonLockEnabled else { return .available }
         return .unsupported(reason: "Action stabilization with Horizon Lock has not been validated; existing settings must be preserved.")
@@ -76,8 +187,8 @@ public enum VideoModeStabilizationPolicy {
         if mode == .cinematic || mode == .spatialVideo {
             return .cinematicExtended
         }
-        if mode == .video, horizonLockEnabled { return .off }
-        if mode == .video, let choice {
+        if supportsUserChoice(for: mode), horizonLockEnabled { return .off }
+        if supportsUserChoice(for: mode), let choice {
             return preference(for: choice)
         }
         return modeOverride(
@@ -94,8 +205,8 @@ public enum VideoModeStabilizationPolicy {
         configured: CaptureStabilization?,
         choice: VideoStabilizationChoice? = nil
     ) -> VideoConnectionStabilizationPreference? {
-        if mode == .video, horizonLockEnabled { return .off }
-        if mode == .video, let choice { return preference(for: choice) }
+        if supportsUserChoice(for: mode), horizonLockEnabled { return .off }
+        if supportsUserChoice(for: mode), let choice { return preference(for: choice) }
         if let override = modeOverride(
             for: mode,
             horizonLockEnabled: horizonLockEnabled,
@@ -122,8 +233,8 @@ public enum VideoModeStabilizationPolicy {
         horizonLockEnabled: Bool,
         shakeStrength: ShakeStabilizationStrength
     ) -> VideoConnectionStabilizationPreference? {
-        if (mode == .video || mode == .cinematic), horizonLockEnabled { return .off }
-        guard mode == .video, shakeStrength.isEnabled else { return nil }
+        if (supportsUserChoice(for: mode) || mode == .cinematic), horizonLockEnabled { return .off }
+        guard supportsUserChoice(for: mode), shakeStrength.isEnabled else { return nil }
         switch shakeStrength {
         case .off: return .off
         case .low: return .standard

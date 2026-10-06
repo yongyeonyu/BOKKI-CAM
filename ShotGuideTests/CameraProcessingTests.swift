@@ -2,10 +2,12 @@
 import BackgroundTasks
 import VideoToolbox
 import CoreImage
+import CryptoKit
 import CameraContracts
 import CameraCore
 import CameraUI
 import CameraMediaProcessing
+import CameraModesKit
 import CameraPreviewKit
 import CoreVideo
 import CameraQualityCore
@@ -17,6 +19,7 @@ import MultiCameraRuntime
 import MultiCameraModeRuntime
 import QuartzCore
 import SensorEngine
+import SingleCameraModeRuntime
 import UniformTypeIdentifiers
 import UIKit
 import VideoModes
@@ -25,6 +28,668 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    func testCRTSAV1005AspectCropPreservesCodecHDRAndUprightFraming() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("CRTSAV1005-crop-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var rows: [[String: String]] = []
+        for (index, plan) in [(AVVideoCodecType.h264, false), (.hevc, false), (.hevc, true)].enumerated() {
+            let source = directory.appendingPathComponent("crop-\(index).mov")
+            let buffer: CVPixelBuffer
+            if plan.1 {
+                var tenBit: CVPixelBuffer?
+                XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 640, 360,
+                    kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                    [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &tenBit), kCVReturnSuccess)
+                buffer = try XCTUnwrap(tenBit)
+                CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+                CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_2100_HLG, .shouldPropagate)
+                CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+            } else {
+                buffer = try makePixelBuffer(width: 640, height: 360)
+            }
+            let colorSpace = try XCTUnwrap(CGColorSpace(name: plan.1 ? CGColorSpace.itur_2100_HLG : CGColorSpace.sRGB))
+            CIContext().render(CIImage(color: CIColor(red: 0.3, green: 0.6, blue: 0.2))
+                .cropped(to: CGRect(x: 0, y: 0, width: 640, height: 360)), to: buffer,
+                bounds: CGRect(x: 0, y: 0, width: 640, height: 360), colorSpace: colorSpace)
+            let rotation = plan.1 ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
+            try makeVideo(at: source, width: 640, height: 360, transform: rotation,
+                          pixelBuffer: buffer, frameCount: 30, codec: plan.0, hdr: plan.1)
+            let original = AVURLAsset(url: source)
+            let originalTracks = try await original.loadTracks(withMediaType: .video)
+            let originalTrack = try XCTUnwrap(originalTracks.first)
+            let originalFormats = try await originalTrack.load(.formatDescriptions)
+            let originalFormat = try XCTUnwrap(originalFormats.first)
+            let codec = CMFormatDescriptionGetMediaSubType(originalFormat)
+            let transfer = CMFormatDescriptionGetExtension(originalFormat,
+                extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
+            if plan.1 { XCTAssertEqual(transfer, AVVideoTransferFunction_ITU_R_2100_HLG) }
+            let url = try await CameraCaptureService.applyVideoAspectCropIfNeeded(at: source, aspect: .fourByThree)
+            let output = AVURLAsset(url: url)
+            let outputTracks = try await output.loadTracks(withMediaType: .video)
+            let outputTrack = try XCTUnwrap(outputTracks.first)
+            let outputFormats = try await outputTrack.load(.formatDescriptions)
+            let outputFormat = try XCTUnwrap(outputFormats.first)
+            XCTAssertEqual(CMFormatDescriptionGetMediaSubType(outputFormat), codec)
+            let size = try await outputTrack.load(.naturalSize)
+            XCTAssertEqual(size.width, plan.1 ? 360 : 480)
+            XCTAssertEqual(size.height, plan.1 ? 480 : 360)
+            let fps = try await outputTrack.load(.nominalFrameRate)
+            XCTAssertEqual(fps, 30, accuracy: 0.1)
+            XCTAssertEqual(CMFormatDescriptionGetExtension(outputFormat,
+                extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String,
+                transfer ?? AVVideoTransferFunction_ITU_R_709_2)
+            if plan.1 {
+                let extensions = try XCTUnwrap(CMFormatDescriptionGetExtensions(outputFormat)) as NSDictionary
+                let atoms = try XCTUnwrap(extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] as? [String: Data])
+                let hvcc = try XCTUnwrap(atoms["hvcC"])
+                XCTAssertGreaterThan(hvcc.count, 2)
+                XCTAssertEqual(hvcc[1] & 0x1f, 2, "HDR crop must retain HEVC Main10")
+            }
+            let generator = AVAssetImageGenerator(asset: output)
+            generator.appliesPreferredTrackTransform = true
+            let image = try await generator.image(at: .zero).image
+            XCTAssertEqual(image.width, Int(size.width))
+            XCTAssertEqual(image.height, Int(size.height))
+            let luma = try await CameraDenoisedVideoProcessor.maximumSampledLuma(url: url, context: CIContext())
+            XCTAssertGreaterThan(try XCTUnwrap(luma), 8)
+            rows.append(["codec": plan.0.rawValue, "hdr": String(plan.1), "width": String(image.width),
+                         "height": String(image.height), "fps": String(fps), "transfer": transfer ?? "none"])
+        }
+        let evidence = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
+                                     uniformTypeIdentifier: "public.json")
+        evidence.name = "CRTSAV1005-crop-codec-hdr-framing.json"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+    }
+
+    func testCRTSAV1005SingleCreatorRetainsSelectedEffectsAndLegacyJobPlan() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("CRTSAV1005-plan-\(UUID())")
+        let items = try await CameraLUTLibrary().load()
+        let lut = try XCTUnwrap(items.first { $0.id == "shotguide-teal_punch" })
+        let permitted = SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(mode: .creator, isSingleSensorCreator: true)
+        let current = DeferredCaptureJob(directory: directory, originalVideoURLs: [directory.appendingPathComponent("native.mov")],
+            lutCube: lut.cube, softwareApertureFNumber: 4.5, completesCompositionInForeground: true, denoise: permitted)
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        let restored = try decoder.decode(DeferredCaptureJob.self, from: encoder.encode(current))
+        XCTAssertFalse(restored.priorityDenoiseRequired)
+        XCTAssertNotNil(restored.lutCube)
+        XCTAssertEqual(restored.softwareApertureFNumber, 4.5)
+        XCTAssertTrue(restored.completesCompositionInForeground)
+        let legacy = DeferredCaptureJob(directory: directory, originalVideoURLs: current.originalVideoURLs,
+            lutCube: lut.cube, softwareApertureFNumber: 4.5, denoise: true)
+        let restoredLegacy = try decoder.decode(DeferredCaptureJob.self, from: encoder.encode(legacy))
+        XCTAssertTrue(restoredLegacy.priorityDenoiseRequired)
+        XCTAssertNotNil(restoredLegacy.lutCube)
+        XCTAssertEqual(restoredLegacy.softwareApertureFNumber, 4.5)
+    }
+
+    func testRECICL1005NativeCinematicWarmStartRecordsSelected4KFormat() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil,
+                      "Native Cinematic requires a physical supported iPhone")
+        let service = CameraCaptureService()
+        var rows: [[String: String]] = []
+        do {
+            var settings = ShotGuideCaptureSettings.default
+            settings.mode = .video
+            settings.position = .back
+            settings.videoResolution = .uhd4K
+            settings.frameRate = 30
+            settings.videoCodec = .hevc
+            settings.aspectRatio = .sixteenByNine
+            settings.hdrEnabled = false
+            settings.horizonLockMode = .off
+            settings.enhancedMicrophoneEnabled = false
+            settings.includeAudio = true
+            settings.saveToPhotos = false
+            let video = try await service.start(settings: settings)
+            guard video.supportsCinematic else {
+                await service.stop()
+                throw XCTSkip("This device does not support native Cinematic capture")
+            }
+            settings.mode = .cinematic
+            settings.simulatedAperture = 16
+            _ = try await service.reconfigure(settings: settings)
+            let cinematic = await service.cinematicCapabilityStatus()
+            XCTAssertTrue(cinematic.isActive)
+            XCTAssertEqual(cinematic.appliedAperture, 16, accuracy: 0.01)
+            for index in 0..<2 {
+                try await service.startRecording(settings: settings)
+                try await Task.sleep(for: .seconds(3))
+                let result = try await service.stopRecording(deferPostProcessing: true)
+                let url = try XCTUnwrap(result.fileURL)
+                let asset = AVURLAsset(url: url)
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                let track = try XCTUnwrap(tracks.first)
+                let size = try await track.load(.naturalSize)
+                let fps = try await track.load(.nominalFrameRate)
+                let duration = try await asset.load(.duration).seconds
+                let audio = try await asset.loadTracks(withMediaType: .audio)
+                XCTAssertEqual(size.width, 3840)
+                XCTAssertEqual(size.height, 2160)
+                XCTAssertEqual(fps, 30, accuracy: 0.1)
+                XCTAssertGreaterThan(duration, 2.5)
+                XCTAssertFalse(audio.isEmpty)
+                rows.append(["take": String(index), "width": String(Int(size.width)),
+                             "height": String(Int(size.height)), "fps": String(fps),
+                             "duration": String(duration), "audio_tracks": String(audio.count)])
+                let movie = try XCTAttachment(contentsOfFile: url)
+                movie.name = "RECICL1005-native-cinematic-\(index).mov"
+                movie.lifetime = .keepAlways
+                add(movie)
+            }
+            await service.stop()
+        } catch {
+            await service.stop()
+            let report = XCTAttachment(data: try JSONSerialization.data(withJSONObject:
+                ["rows": rows, "error": String(describing: error)], options: [.prettyPrinted]),
+                uniformTypeIdentifier: "public.json")
+            report.name = "RECICL1005-native-cinematic-failure"
+            report.lifetime = .keepAlways
+            add(report)
+            throw error
+        }
+        let report = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows,
+            options: [.prettyPrinted]), uniformTypeIdentifier: "public.json")
+        report.name = "RECICL1005-native-cinematic-readback"
+        report.lifetime = .keepAlways
+        add(report)
+    }
+
+    func testACTPER1005MultiCameraRecordsStabilizationWithoutChangingSelectedSensorsOrOutput() async throws {
+        final class CheckpointCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func advance() -> Int { lock.withLock { count += 1; return count } }
+        }
+        guard AVCaptureMultiCamSession.isMultiCamSupported,
+              AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            throw XCTSkip("Physical MultiCam support and camera permission are required")
+        }
+        let service = MultiCamCaptureService()
+        var rows: [[String: String]] = []
+        func record(_ choice: String, frontDeviceID: String? = nil) async throws {
+            let states = await service.stabilizationReadback()
+            XCTAssertEqual(states.count, 2)
+            XCTAssertTrue(states.values.allSatisfy(\.isApplied))
+            _ = try await service.startRecording(previewFrameDelivery: false)
+            try await Task.sleep(for: .seconds(3))
+            let finish = Task { try await service.stopRecording() }
+            try await Task.sleep(for: .milliseconds(20))
+            do {
+                _ = try await service.start(configuration: .default1080p30, stabilization: .off)
+                XCTFail("Do not reconfigure a recording while its stabilized tail is being finalized")
+            } catch CaptureError.alreadyRecording { }
+            let reset = Task { try await service.reset() }
+            let restart = Task {
+                _ = try await finish.value
+                return try await service.start(configuration: .default1080p30,
+                    frontDeviceID: frontDeviceID, stabilization: choice == "action"
+                        ? .cinematicExtendedEnhanced : .cinematicExtended)
+            }
+            let take = try await finish.value
+            try await reset.value
+            let restarted = try await restart.value
+            XCTAssertTrue(restarted.isSupported)
+            XCTAssertTrue(service.session.isRunning,
+                "A pending reset must finish before it can tear down the next recording graph")
+            rows.append(["metric": "finalization_lifecycle", "choice": choice,
+                "reconfiguration_rejected": "true", "reset_completed_after_finish": "true",
+                "restart_running_after_reset": "true"])
+            for (side, url) in [("front", take.frontVideoURL), ("back", take.backVideoURL)] {
+                let asset = AVURLAsset(url: url)
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                let track = try XCTUnwrap(tracks.first)
+                let size = try await track.load(.naturalSize)
+                let fps = try await track.load(.nominalFrameRate)
+                let duration = try await asset.load(.duration).seconds
+                let formats = try await track.load(.formatDescriptions)
+                let format = try XCTUnwrap(formats.first)
+                let state = try XCTUnwrap(states[side])
+                XCTAssertEqual([Int(size.width), Int(size.height)].sorted(), [1080, 1920])
+                XCTAssertEqual(fps, 30, accuracy: 0.5)
+                XCTAssertEqual(duration, 3, accuracy: 0.35)
+                XCTAssertEqual(CMFormatDescriptionGetMediaSubType(format), kCMVideoCodecType_HEVC)
+                let attachment = try XCTAttachment(contentsOfFile: url)
+                attachment.name = "ACTPER1005-multicam-\(choice)-\(side)-recording"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                rows.append(["choice": choice, "side": side,
+                    "active": String(state.activeModeRawValue ?? -99), "applied": String(state.isApplied),
+                    "dimensions": "\(Int(size.width))x\(Int(size.height))", "fps": String(fps),
+                    "duration_seconds": String(duration), "codec": "hevc", "saved_to_photos": "false"])
+            }
+        }
+        do {
+            await service.setRecordingRotationAngle(0, physicalOrientation: .landscapeRight)
+            _ = try await service.start(configuration: .default1080p30, stabilization: .cinematicExtended)
+            try await Task.sleep(for: .milliseconds(200))
+            let statesBeforeCancellation = await service.stabilizationReadback()
+            let checkpoints = CheckpointCounter()
+            do {
+                _ = try await service.start(configuration: .default1080p30, stabilization: .off,
+                    checkpoint: { if checkpoints.advance() == 3 { throw CancellationError() } })
+                XCTFail("The warm-retain checkpoint must propagate cancellation")
+            } catch is CancellationError { }
+            let statesAfterCancellation = await service.stabilizationReadback()
+            XCTAssertEqual(statesAfterCancellation, statesBeforeCancellation)
+            rows.append(["metric": "cancelled_warm_stabilization", "readback_unchanged":
+                String(statesAfterCancellation == statesBeforeCancellation)])
+            try await record("high")
+            try await service.reset()
+            let fronts = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.builtInTrueDepthCamera, .builtInWideAngleCamera, .builtInUltraWideCamera],
+                mediaType: .video, position: .front).devices
+            let front = fronts.first { device in
+                device.formats.contains { format in
+                    let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                    return format.isMultiCamSupported && d.width == 1920 && d.height == 1080
+                        && format.isVideoStabilizationModeSupported(.cinematicExtendedEnhanced)
+                        && format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
+                }
+            }
+            if let front, await service.capabilityReport(frontDeviceID: front.uniqueID).isSupported {
+                // This fixture explicitly selects its sensor; production must
+                // never silently replace a user's TrueDepth lens with UltraWide.
+                await service.setRecordingRotationAngle(0, physicalOrientation: .landscapeRight)
+                let baseline = try await service.start(configuration: .default1080p30,
+                    frontDeviceID: front.uniqueID, stabilization: .off)
+                let beforeConfiguration = await service.currentVideoConfiguration()
+                let before = try XCTUnwrap(beforeConfiguration)
+                let stabilized = try await service.start(configuration: .default1080p30,
+                    frontDeviceID: front.uniqueID, stabilization: .cinematicExtendedEnhanced)
+                try await Task.sleep(for: .milliseconds(250))
+                let afterConfiguration = await service.currentVideoConfiguration()
+                let after = try XCTUnwrap(afterConfiguration)
+                XCTAssertEqual(stabilized.frontCameraID, baseline.frontCameraID)
+                XCTAssertEqual(stabilized.backCameraID, baseline.backCameraID)
+                XCTAssertEqual(after.applied, before.applied)
+                XCTAssertFalse(after.didFallback)
+                rows.append(["metric": "action_selected_sensor_contract", "front_type": front.deviceType.rawValue,
+                    "sensor_ids_preserved": String(stabilized.frontCameraID == baseline.frontCameraID
+                        && stabilized.backCameraID == baseline.backCameraID),
+                    "output_contract_preserved": String(after.applied == before.applied),
+                    "front_format_changed": String(after.frontFormatID != before.frontFormatID),
+                    "back_format_changed": String(after.backFormatID != before.backFormatID),
+                    "hardware_cost": String(stabilized.hardwareCost ?? -1)])
+                try await record("action", frontDeviceID: front.uniqueID)
+            } else {
+                rows.append(["metric": "action_selected_sensor_contract", "compatible_front_sensor": "unavailable"])
+            }
+            try await service.reset()
+        } catch {
+            let failure = XCTAttachment(data: try JSONSerialization.data(withJSONObject:
+                ["rows": rows, "error": String(describing: error)], options: [.prettyPrinted]),
+                uniformTypeIdentifier: "public.json")
+            failure.name = "ACTPER1005-multicam-recording-failure"
+            failure.lifetime = .keepAlways
+            add(failure)
+            try? await service.reset()
+            throw error
+        }
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
+            uniformTypeIdentifier: "public.json")
+        attachment.name = "ACTPER1005-multicam-recording-readback"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testACTPER1005RecordsActiveStabilizationWithoutChangingRasterOrFrameRate() async throws {
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            throw XCTSkip("Physical-camera permission is required")
+        }
+        let service = CameraCaptureService()
+        var rows: [[String: String]] = []
+        do {
+            var settings = ShotGuideCaptureSettings.default
+            settings.mode = .video
+            settings.position = .back
+            settings.lensID = nil
+            settings.videoResolution = CaptureVideoResolution(width: 1920, height: 1080)
+            settings.frameRate = 30
+            settings.videoCodec = .hevc
+            settings.aspectRatio = .sixteenByNine
+            settings.videoCaptureFraming = .landscape
+            settings.hdrEnabled = false
+            settings.includeAudio = false
+            settings.enhancedMicrophoneEnabled = false
+            settings.horizonLockMode = .off
+            settings.videoStabilizationChoice = .high
+            settings.saveToPhotos = false
+            await service.setVideoRotationAngle(0, physicalOrientation: .landscapeRight,
+                                                usesHorizonLevelRotation: false)
+            let initial = try await service.start(settings: settings)
+            let actionSupported = initial.formats.contains {
+                $0.deviceID == initial.activeVideoDeviceID && $0.width == 1920 && $0.height == 1080
+                    && $0.minimumFrameRate <= 30 && $0.maximumFrameRate >= 30
+                    && $0.supportedStabilizationModes.contains(5)
+            }
+            // Keep each device's explicit native support; do not describe High
+            // on iPhone 11 as an enhanced Action recording.
+            settings.videoStabilizationChoice = actionSupported ? .action : .high
+            for mode in [CameraMode.video, .creator] {
+                settings.mode = mode
+                settings.creatorSingleSensor = mode == .creator
+                _ = try await service.reconfigure(settings: settings)
+                try await service.startRecording(settings: settings)
+                let readback = await service.stabilizationProbeReadback()
+                let expected = actionSupported ? 5 : 3
+                XCTAssertEqual(readback["movie_recording"], "true")
+                XCTAssertEqual(readback["movie_active"], String(expected))
+                try await Task.sleep(for: .seconds(3))
+                let result = try await service.stopRecording(deferPostProcessing: true)
+                XCTAssertFalse(result.savedToPhotos)
+                let url = try XCTUnwrap(result.fileURL)
+                let asset = AVURLAsset(url: url)
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                let track = try XCTUnwrap(tracks.first)
+                let size = try await track.load(.naturalSize)
+                let fps = try await track.load(.nominalFrameRate)
+                let duration = try await asset.load(.duration).seconds
+                let formats = try await track.load(.formatDescriptions)
+                let format = try XCTUnwrap(formats.first)
+                let codec = CMFormatDescriptionGetMediaSubType(format)
+                XCTAssertEqual(size.width, 1920)
+                XCTAssertEqual(size.height, 1080)
+                XCTAssertEqual(fps, 30, accuracy: 0.5)
+                XCTAssertGreaterThan(duration, 2)
+                let clip = try XCTAttachment(contentsOfFile: url)
+                clip.name = "ACTPER1005-\(mode.rawValue)-\(actionSupported ? "action" : "high")-native-recording"
+                clip.lifetime = .keepAlways
+                add(clip)
+                rows.append(readback.merging(["mode": mode.rawValue,
+                    "choice": settings.effectiveVideoStabilizationChoice.rawValue,
+                    "saved_dimensions": "\(Int(size.width))x\(Int(size.height))",
+                    "saved_fps": String(fps), "duration_seconds": String(duration),
+                    "codec_fourcc": String(codec), "requested_codec": "hevc",
+                    "action_format_supported": String(actionSupported), "saved_to_photos": "false"
+                ]) { _, new in new })
+            }
+            let frontDevices = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.builtInTrueDepthCamera, .builtInWideAngleCamera, .builtInUltraWideCamera],
+                mediaType: .video, position: .front).devices
+            for device in frontDevices {
+                let enhanced = device.formats.filter {
+                    let dimensions = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                    return $0.isMultiCamSupported && dimensions.width == 1920 && dimensions.height == 1080
+                        && $0.isVideoStabilizationModeSupported(.cinematicExtendedEnhanced)
+                        && $0.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
+                }
+                rows.append(["metric": "front_enhanced_multicam_inventory", "device_type": device.deviceType.rawValue,
+                    "enhanced_1080p30_multicam_format_count": String(enhanced.count)])
+            }
+            await service.reset()
+        } catch {
+            await service.reset()
+            throw error
+        }
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
+                                       uniformTypeIdentifier: "public.json")
+        attachment.name = "ACTPER1005-native-recording-readback"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testACTPER1005StabilizedPreviewDeliversNativeFramesAtRequestedFormat() async throws {
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            throw XCTSkip("Physical-camera permission is required")
+        }
+        let service = CameraCaptureService()
+        let driver = CameraSensorDriver(bufferLimit: 2, diagnosticLabel: "ACTPER1005")
+        var rows: [[String: String]] = []
+        do {
+            var settings = ShotGuideCaptureSettings.default
+            settings.mode = .video
+            settings.position = .back
+            settings.lensID = nil
+            settings.videoResolution = CaptureVideoResolution(width: 1920, height: 1080)
+            settings.frameRate = 30
+            settings.hdrEnabled = false
+            settings.includeAudio = false
+            settings.enhancedMicrophoneEnabled = false
+            settings.horizonLockMode = .off
+            settings.videoStabilizationChoice = .high
+            let initial = try await service.start(settings: settings)
+            let actionSupported = initial.formats.contains {
+                $0.deviceID == initial.activeVideoDeviceID && $0.width == 1920 && $0.height == 1080
+                    && $0.minimumFrameRate <= 30 && $0.maximumFrameRate >= 30
+                    && $0.supportedStabilizationModes.contains(5)
+            }
+            let choices: [VideoStabilizationChoice] = actionSupported ? [.high, .auto, .action] : [.high, .auto]
+            var generation: UInt64 = 1
+            for mode in [CameraMode.video, .creator] {
+                settings.mode = mode
+                settings.creatorSingleSensor = mode == .creator
+                for choice in choices {
+                    settings.videoStabilizationChoice = choice
+                    XCTAssertTrue(settings.stabilizedSingleCameraPreviewEnabled)
+                    let applied = try await service.reconfigure(settings: settings, videoFrameSink: driver,
+                        generation: .init(rawValue: generation))
+                    generation += 1
+                    // Frames delivered while commitConfiguration was pending
+                    // must not satisfy the post-change preview acceptance.
+                    let before = driver.currentFrameSnapshot()?.sequence ?? 0
+                    let deadline = ProcessInfo.processInfo.systemUptime + 4
+                    while (driver.currentFrameSnapshot()?.sequence ?? 0) < before + 6,
+                          ProcessInfo.processInfo.systemUptime < deadline {
+                        try await Task.sleep(for: .milliseconds(50))
+                    }
+                    let frame = try XCTUnwrap(driver.currentFrameSnapshot(), "No stabilized preview frame delivered")
+                    XCTAssertGreaterThanOrEqual(frame.sequence, before + 6, "Preview must advance after each warm selection")
+                    let readback = await service.stabilizationProbeReadback()
+                    let expected = VideoModeStabilizationPolicy.preference(for: choice).modeRawValue
+                    XCTAssertEqual(readback["data_attached"], "true")
+                    XCTAssertEqual(readback["data_preferred"], String(expected))
+                    if choice == .auto {
+                        XCTAssertGreaterThan(Int(readback["data_active"] ?? "") ?? 0, 0)
+                    } else {
+                        XCTAssertEqual(readback["data_active"], String(expected))
+                    }
+                    XCTAssertEqual(applied.activeVideoResolution, settings.videoResolution)
+                    XCTAssertEqual(applied.activeVideoFrameRate ?? 0, 30, accuracy: 0.1)
+                    let width = CVPixelBufferGetWidth(frame.pixelBuffer)
+                    let height = CVPixelBufferGetHeight(frame.pixelBuffer)
+                    XCTAssertEqual(min(width, height), 1080)
+                    XCTAssertEqual(max(width, height), 1920)
+                    rows.append(readback.merging(["mode": mode.rawValue, "choice": choice.rawValue,
+                        "frame_sequence_delta": String(frame.sequence - before),
+                        "preview_dimensions": "\(width)x\(height)",
+                        "action_format_supported": String(actionSupported)]) { _, new in new })
+                }
+            }
+            await service.reset()
+        } catch {
+            await service.reset()
+            throw error
+        }
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
+                                       uniformTypeIdentifier: "public.json")
+        attachment.name = "ACTPER1005-stabilized-native-preview-frames"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testACTPER1005VideoAndCreatorApplyHardwareStabilizationBeforeRecording() async throws {
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            throw XCTSkip("Physical-camera permission is required; do not treat this as a quality comparison")
+        }
+        let service = CameraCaptureService()
+        var rows: [[String: String]] = []
+        var nativePreview: CameraNativePreviewLayerReference?
+        do {
+            var started = false
+            for mode in [CameraMode.video, .creator] {
+                for choice in [VideoStabilizationChoice.off, .low, .medium, .high, .auto] {
+                    var settings = ShotGuideCaptureSettings.default
+                    settings.mode = mode
+                    settings.creatorSingleSensor = mode == .creator
+                    settings.position = .back
+                    settings.lensID = nil
+                    settings.videoResolution = CaptureVideoResolution(width: 1920, height: 1080)
+                    settings.frameRate = 30
+                    settings.hdrEnabled = false
+                    settings.includeAudio = false
+                    settings.enhancedMicrophoneEnabled = false
+                    settings.horizonLockMode = .off
+                    settings.videoStabilizationChoice = choice
+                    let start = ProcessInfo.processInfo.systemUptime
+                    let snapshot: ShotGuide.CaptureCapability
+                    if started {
+                        snapshot = try await service.reconfigure(settings: settings)
+                    } else {
+                        snapshot = try await service.start(settings: settings)
+                        started = true
+                    }
+                    if nativePreview == nil {
+                        let reference = await MainActor.run {
+                            let layer = AVCaptureVideoPreviewLayer()
+                            let binding = SingleCameraNativePreviewBinding(layer: layer)
+                            return CameraNativePreviewLayerReference(binding: binding,
+                                request: binding.request(session: service.session))
+                        }
+                        let outcome = await service.updatePreviewBinding(reference)
+                        XCTAssertTrue(outcome.isBound)
+                        nativePreview = reference
+                    }
+                    let expected = VideoModeStabilizationPolicy.preference(for: choice).modeRawValue
+                    var settled = snapshot
+                    let deadline = ProcessInfo.processInfo.systemUptime + 2
+                    while (settled.activeVideoStabilizationModeRawValue == nil
+                        || (choice == .auto ? (settled.activeVideoStabilizationModeRawValue ?? 0) == 0
+                            : settled.activeVideoStabilizationModeRawValue != expected)),
+                          ProcessInfo.processInfo.systemUptime < deadline {
+                        try await Task.sleep(for: .milliseconds(50))
+                        settled = await service.currentCapability()
+                    }
+                    XCTAssertEqual(settled.preferredVideoStabilizationModeRawValue, expected, "\(mode)/\(choice)")
+                    if choice == .auto {
+                        XCTAssertGreaterThan(settled.activeVideoStabilizationModeRawValue ?? 0, 0)
+                    } else {
+                        XCTAssertEqual(settled.activeVideoStabilizationModeRawValue, expected,
+                                       "Stabilization must be active before the recording button is pressed")
+                    }
+                    XCTAssertEqual(settled.activeVideoResolution, settings.videoResolution)
+                    XCTAssertEqual(settled.activeVideoFrameRate ?? 0, 30, accuracy: 0.1)
+                    let preview = try XCTUnwrap(nativePreview)
+                    let connection = try XCTUnwrap(preview.layer.connection)
+                    if connection.isVideoStabilizationSupported {
+                        XCTAssertEqual(connection.preferredVideoStabilizationMode.rawValue,
+                                       choice == .off ? 0 : -1)
+                    }
+                    rows.append(["mode": mode.rawValue, "choice": choice.rawValue,
+                                 "preferred": String(settled.preferredVideoStabilizationModeRawValue ?? -99),
+                                 "active": String(settled.activeVideoStabilizationModeRawValue ?? -99),
+                                 "preview_supported": String(connection.isVideoStabilizationSupported),
+                                 "preview_preferred": String(connection.preferredVideoStabilizationMode.rawValue),
+                                 "preview_active": String(connection.activeVideoStabilizationMode.rawValue),
+                                 "configuration_ms": String((ProcessInfo.processInfo.systemUptime - start) * 1_000)])
+                }
+            }
+            if let nativePreview {
+                let detach = CameraNativePreviewLayerReference(binding: nativePreview.binding,
+                    request: nativePreview.binding.request(session: nil))
+                _ = await service.updatePreviewBinding(detach)
+            }
+            await service.reset()
+        } catch {
+            if let nativePreview {
+                let detach = CameraNativePreviewLayerReference(binding: nativePreview.binding,
+                    request: nativePreview.binding.request(session: nil))
+                _ = await service.updatePreviewBinding(detach)
+            }
+            await service.reset()
+            throw error
+        }
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
+                                       uniformTypeIdentifier: "public.json")
+        attachment.name = "ACTPER1005-single-active-stabilization"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testACTPER1005MultiCameraAppliesChoicesAndKeepsFormatsOnWarmReuse() async throws {
+        guard AVCaptureMultiCamSession.isMultiCamSupported,
+              AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            throw XCTSkip("Physical MultiCam support and camera permission are required")
+        }
+        let service = MultiCamCaptureService()
+        var rows: [[String: String]] = []
+        let previews = await MainActor.run {
+            ["front", "back"].map { _ in
+                let layer = AVCaptureVideoPreviewLayer()
+                let binding = SingleCameraNativePreviewBinding(layer: layer)
+                return CameraNativePreviewLayerReference(binding: binding,
+                    request: binding.request(session: nil))
+            }
+        }
+        var attachmentID: UUID?
+        do {
+            var firstFormats: [String: String]?
+            for choice in [VideoStabilizationChoice.off, .low, .high, .auto, .action, .off] {
+                let requested = VideoModeStabilizationPolicy.preference(for: choice)
+                let start = ProcessInfo.processInfo.systemUptime
+                _ = try await service.start(configuration: .default1080p30, stabilization: requested)
+                if attachmentID == nil {
+                    attachmentID = await service.attachPreviewConnections(
+                        frontLayer: previews[0].layer, backLayer: previews[1].layer)
+                    XCTAssertNotNil(attachmentID)
+                }
+                // Let native active-mode notifications settle; no Photos capture,
+                // output resampling, or software processing is used by this probe.
+                try await Task.sleep(for: .milliseconds(150))
+                let states = await service.stabilizationReadback()
+                let report = await service.capabilityReport()
+                let currentConfiguration = await service.currentVideoConfiguration()
+                let applied = try XCTUnwrap(currentConfiguration)
+                let formats = ["front": applied.frontFormatID ?? "nil", "back": applied.backFormatID ?? "nil"]
+                if let firstFormats { XCTAssertEqual(formats, firstFormats) } else { firstFormats = formats }
+                XCTAssertEqual(applied.applied.processingMode, .hardwareOnly)
+                XCTAssertEqual(applied.frontWidth, 1920)
+                XCTAssertEqual(applied.frontHeight, 1080)
+                XCTAssertEqual(applied.backWidth, 1920)
+                XCTAssertEqual(applied.backHeight, 1080)
+                XCTAssertEqual(states.count, 2)
+                for side in ["front", "back"] {
+                    let state = try XCTUnwrap(states[side])
+                    if state.connectionSupported {
+                        XCTAssertEqual(state.preferredModeRawValue, requested.modeRawValue)
+                    }
+                    if state.isSupported && choice != .auto {
+                        XCTAssertEqual(state.activeModeRawValue, requested.modeRawValue,
+                                       "\(side)/\(choice) must reflect active stabilization")
+                    } else if !state.isSupported {
+                        XCTAssertFalse(state.isApplied, "Never label unsupported MultiCam stabilization as applied")
+                    }
+                    let preview = try XCTUnwrap(previews[side == "front" ? 0 : 1].layer.connection)
+                    if preview.isVideoStabilizationSupported {
+                        XCTAssertEqual(preview.preferredVideoStabilizationMode.rawValue,
+                            VideoModeStabilizationPolicy.nativePreviewPreference(for: requested).modeRawValue)
+                    }
+                    rows.append(["side": side, "choice": choice.rawValue,
+                                 "supported": String(state.isSupported), "applied": String(state.isApplied),
+                                 "preferred": String(state.preferredModeRawValue ?? -99),
+                                 "active": String(state.activeModeRawValue ?? -99),
+                                 "native_preview_supported": String(preview.isVideoStabilizationSupported),
+                                 "native_preview_preferred": String(preview.preferredVideoStabilizationMode.rawValue),
+                                 "native_preview_active": String(preview.activeVideoStabilizationMode.rawValue),
+                                 "configuration_ms": String((ProcessInfo.processInfo.systemUptime - start) * 1_000),
+                                 "hardware_cost": String(report.hardwareCost ?? -1)])
+                }
+            }
+            if let attachmentID { await service.detachPreviewConnections(attachmentID: attachmentID) }
+            try await service.reset()
+        } catch {
+            if let attachmentID { await service.detachPreviewConnections(attachmentID: attachmentID) }
+            try? await service.reset()
+            throw error
+        }
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
+                                       uniformTypeIdentifier: "public.json")
+        attachment.name = "ACTPER1005-multicam-active-stabilization"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     @MainActor
     func testHUDGAP1004SavedMetricKeepsVisibleUnitOnValueBaselineAtBothEdgesAndScales() throws {
         // HUDGAP1004: inspect actual rasterized 88 M glyphs independently of
@@ -405,6 +1070,88 @@ final class CameraProcessingTests: XCTestCase {
         movieAttachment.lifetime = .keepAlways; add(movieAttachment)
         print("BGGPU1003A supportedGPU=\(supportsGPU) OSGranted=\(resource) renderer=\(resource) 320x240@30 duration=\(duration.seconds) Photos=1")
         print("PIPBG1003A continued coordinator completion=1 Photos=1; verify accepted/started/completed OS events in this test log")
+    }
+
+    // HUDSAV1005: validate the map-preparation gate and durable Photos output together.
+    func testHUDSAV1005DashboardMapRecoverySavesFusedPiPHUDToPhotos() async throws {
+        let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(authorization == .authorized || authorization == .limited, "Requires existing Photos access")
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true)
+        let directory = support.appendingPathComponent("ShotGuide/HUDSAV1005-recovery-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let back = directory.appendingPathComponent("back.mov"), front = directory.appendingPathComponent("front.mov")
+        for (url, color) in [(back, CIColor(red: 0, green: 0, blue: 1)), (front, CIColor(red: 1, green: 0, blue: 0))] {
+            let buffer = try makePixelBuffer(width: 320, height: 480)
+            CIContext().render(CIImage(color: color).cropped(to: .init(x: 0, y: 0, width: 320, height: 480)), to: buffer)
+            try makeVideo(at: url, width: 320, height: 480, transform: .identity, pixelBuffer: buffer,
+                frameCount: 30, codec: .hevc)
+        }
+        let originalBytes = try [back, front].map { try Data(contentsOf: $0) }
+        var timeline = RideTelemetryTimeline()
+        timeline.beginPresentation(atHostSeconds: 100, timestamp: Date(timeIntervalSince1970: 1_800_000_000))
+        timeline.append(.init(hostTimeSeconds: 100, state: RideTelemetryState(
+            timestamp: Date(timeIntervalSince1970: 1_800_000_000), latitude: 37.5665, longitude: 126.978,
+            speedMetersPerSecond: 5, altitudeMeters: 20, horizontalAccuracy: 3, courseDegrees: 90,
+            distanceMeters: 100, gradePercent: 2, elapsedSeconds: 10)))
+        timeline.appendMapDirection(atHostSeconds: 100.5, headingDegrees: 90, orientation: .courseUp)
+        let layout = RideHUDVideoLayout(normalizedX: 0.5, normalizedY: 0.7, scale: 1, opacity: 1,
+            dashboardLayout: RideHUDLayoutSnapshot.dashboardDefault.exportLayout(style: .dashboard, opacity: 1))
+        let hud = DeferredCaptureHUD(style: .dashboard, measurementSystem: .metric,
+            timeline: timeline, commonStartSeconds: 100, layout: layout)
+        XCTAssertTrue(hud.requiresMapSnapshots)
+        let configuration = MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: .back,
+            pipRect: .init(x: 0.65, y: 0.05, width: 0.30, height: 0.25), pipMask: .circle)
+        let job = DeferredCaptureJob(directory: directory, originalVideoURLs: [back, front],
+            backgroundCompositionEnabled: true,
+            pipLayoutTimeline: [.init(mediaSeconds: 0, configuration: configuration)],
+            compositionVideoBitRate: 1_000_000, pipConfiguration: configuration, hud: hud, denoise: false)
+        try await DeferredCaptureProcessing.shared.enqueue(job)
+        let progress = Progress(totalUnitCount: 1_000)
+        let completed = await DeferredCaptureProcessing.shared.processComposition(jobID: job.id,
+            progress: { progress.completedUnitCount = Int64($0 * 1_000) })
+        XCTAssertTrue(completed, "Required dashboard-map preparation must complete before saving the fused video")
+        XCTAssertEqual(progress.completedUnitCount, 1_000)
+        let saved = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+        XCTAssertEqual(saved.urls.count, 1)
+        XCTAssertEqual(saved.photoLibraryIdentifiers.count, 1)
+        let repeated = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+        XCTAssertEqual(repeated.photoLibraryIdentifiers, saved.photoLibraryIdentifiers, "Recovery must not duplicate the final Photos video")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("deferred-processing.json").path))
+        XCTAssertEqual(try [back, front].map { try Data(contentsOf: $0) }, originalBytes)
+        let asset = try XCTUnwrap(PHAsset.fetchAssets(withLocalIdentifiers: saved.photoLibraryIdentifiers, options: nil).firstObject)
+        let resource = try XCTUnwrap(PHAssetResource.assetResources(for: asset).first { $0.type == .video })
+        let readback = directory.appendingPathComponent("photos-pip-hud.mov")
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: readback, options: nil) { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
+        let movie = AVURLAsset(url: readback)
+        let tracks = try await movie.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let size = try await track.load(.naturalSize)
+        let frameRate = try await track.load(.nominalFrameRate)
+        let duration = try await movie.load(.duration)
+        XCTAssertEqual(size, CGSize(width: 320, height: 480))
+        XCTAssertEqual(frameRate, 30, accuracy: 0.2)
+        XCTAssertEqual(duration.seconds, 1, accuracy: 0.035)
+        let descriptions = try await track.load(.formatDescriptions)
+        XCTAssertEqual(CMFormatDescriptionGetMediaSubType(try XCTUnwrap(descriptions.first)), kCMVideoCodecType_HEVC)
+        let generator = AVAssetImageGenerator(asset: movie)
+        for seconds in [0.2, 0.8] {
+            let image = try generator.copyCGImage(at: .init(seconds: seconds, preferredTimescale: 30), actualTime: nil)
+            let png = XCTAttachment(image: UIImage(cgImage: image)); png.name = "HUDSAV1005-Photos-fused-\(seconds)"; png.lifetime = .keepAlways; add(png)
+        }
+        let attachment = XCTAttachment(contentsOfFile: readback)
+        attachment.name = "HUDSAV1005-Photos-fused-PiP-dashboard-map.mov"; attachment.lifetime = .keepAlways; add(attachment)
+        let report = XCTAttachment(data: try JSONSerialization.data(withJSONObject: [
+            "job": job.id.uuidString, "finalPhotoIdentifiers": saved.photoLibraryIdentifiers,
+            "coordinateSource": "public Seoul fixture; not physical GPS movement", "progress": 1,
+            "requiresMapSnapshots": true, "backgroundEnabled": true, "rendererRequest": "cpu"
+        ], options: [.prettyPrinted]), uniformTypeIdentifier: "public.json")
+        report.name = "HUDSAV1005-Photos-fused-map-readback"; report.lifetime = .keepAlways; add(report)
     }
 
     func testPIPBG1003AQueueProgressCancellationAndPhotosRecovery() async throws {
@@ -1846,6 +2593,108 @@ final class CameraProcessingTests: XCTestCase {
                 fillsAllPanes: true
             ))
         }
+    }
+
+    @MainActor
+    func testCRTDUA1005CreatorTilesAndRestoresPIPWithoutChangingCaptureConfiguration() throws {
+        let service = MultiCamCaptureService()
+        let session = AVCaptureMultiCamSession()
+        let view = MultiCamPreviewView(frame: CGRect(x: 0, y: 0, width: 390, height: 240),
+                                      previewService: service)
+        let front = CameraSensorDriver()
+        let back = CameraSensorDriver()
+        let source = try makePixelBuffer(width: 32, height: 16)
+        var description: CMVideoFormatDescription?
+        XCTAssertEqual(CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
+            imageBuffer: source, formatDescriptionOut: &description), noErr)
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30),
+            presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        XCTAssertEqual(CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
+            imageBuffer: source, formatDescription: try XCTUnwrap(description),
+            sampleTiming: &timing, sampleBufferOut: &sample), noErr)
+        let output = AVCaptureVideoDataOutput()
+        let connection = AVCaptureConnection(inputPorts: [], output: output)
+        var frames: [MultiCamPreviewPane: CGRect] = [:]
+        var captureLayoutUpdates = 0
+        view.onPaneFramesChanged = { frames = $0 }
+        view.onConfigurationChanged = { _ in captureLayoutUpdates += 1 }
+        for main in MultiCamPreviewPane.allCases {
+            for layout in MultiCamPreviewLayoutMode.allCases {
+                var configuration = MultiCamPreviewConfiguration(mode: layout, mainPane: main)
+                configuration.pipMask = .circle
+                configuration.paneSpacing = 4
+                for horizon in [HorizonLockMode.off, .lock360] {
+                    view.configure(session: session, captureSessionCoordinator: .init(),
+                                   captureGeneration: nil, attachesPreviewConnections: false,
+                                   horizonLockMode: horizon, fillsPreviewBounds: true,
+                                   automaticallyTilesPanes: true, configuration: configuration,
+                                   frontSensorDriver: front, backSensorDriver: back,
+                                   frontOutputSize: CGSize(width: 1920, height: 1080),
+                                   backOutputSize: CGSize(width: 1920, height: 1080))
+                    if horizon.isEnabled {
+                        for driver in [front, back] {
+                            driver.captureOutput(output, didOutput: try XCTUnwrap(sample), from: connection)
+                        }
+                    }
+                    for size in [CGSize(width: 390, height: 240), CGSize(width: 180, height: 450)] {
+                        view.frame.size = size
+                        view.setNeedsLayout()
+                        view.layoutIfNeeded()
+                        let a = try XCTUnwrap(frames[.front])
+                        let b = try XCTUnwrap(frames[.back])
+                        let intersection = a.intersection(b)
+                        XCTAssertTrue(intersection.isNull || intersection.isEmpty)
+                        XCTAssertEqual(a.union(b), view.bounds)
+                        let mainFrame = try XCTUnwrap(frames[main])
+                        let mainArea = mainFrame.width * mainFrame.height
+                        XCTAssertEqual(mainArea / (a.width * a.height + b.width * b.height),
+                                       layout == .speaker ? 0.7 : 0.5, accuracy: 0.00001)
+                        let panes = view.subviews.filter {
+                            $0.layer.sublayers?.contains(where: { $0 is AVCaptureVideoPreviewLayer }) == true
+                        }
+                        XCTAssertEqual(panes.count, 2)
+                        for pane in panes {
+                            pane.layoutIfNeeded()
+                            let native = try XCTUnwrap(pane.layer.sublayers?.compactMap {
+                                $0 as? AVCaptureVideoPreviewLayer
+                            }.first)
+                            XCTAssertEqual(native.videoGravity, .resizeAspectFill)
+                            XCTAssertEqual(native.isHidden, horizon.isEnabled)
+                            XCTAssertEqual(pane.layer.cornerRadius, 0, "Tiled panes must not retain a circular PIP mask")
+                            XCTAssertEqual(native.affineTransform(), .identity)
+                            if horizon.isEnabled {
+                                let corrected = try XCTUnwrap(pane.subviews.compactMap { $0 as? LUTCameraPreviewView }.first)
+                                XCTAssertEqual(corrected.frame, pane.bounds)
+                                XCTAssertEqual(corrected.transform, .identity)
+                                for point in [CGPoint(x: 1, y: corrected.bounds.midY),
+                                              CGPoint(x: corrected.bounds.maxX - 1, y: corrected.bounds.midY),
+                                              CGPoint(x: corrected.bounds.midX, y: 1),
+                                              CGPoint(x: corrected.bounds.midX, y: corrected.bounds.maxY - 1)] {
+                                    XCTAssertNotNil(corrected.captureDevicePoint(fromLayerPoint: point),
+                                                    "Both corrected images must fill the tiled pane's edges")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Leaving Creator restores the same PIP geometry instead of persisting a split layout.
+            var pip = MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: main)
+            pip.pipMask = .circle
+            view.configure(session: session, captureSessionCoordinator: .init(),
+                           captureGeneration: nil, attachesPreviewConnections: false,
+                           fillsPreviewBounds: false, automaticallyTilesPanes: false, configuration: pip)
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+            XCTAssertEqual(frames[main], view.bounds)
+            let secondary = try XCTUnwrap(frames[main.opposite])
+            XCTAssertTrue(view.bounds.contains(secondary))
+            XCTAssertGreaterThan(secondary.width, 0)
+            XCTAssertEqual(secondary.width, secondary.height, accuracy: 0.00001)
+            XCTAssertFalse(view.bounds.intersection(secondary).isEmpty)
+        }
+        XCTAssertEqual(captureLayoutUpdates, 0, "A preview layout change must not write capture/PIP settings")
     }
 
     @MainActor
@@ -6314,4 +7163,444 @@ final class CameraProcessingTests: XCTestCase {
         }
     }
 
+}
+
+
+extension CameraProcessingTests {
+    /// SHUSIL1006: compare configured outputs and actual native shutters. This
+    /// does not claim audible silence or put uneffected portrait fixtures in Photos.
+    func testSHUSIL1006ConfiguredPhotoAndPortraitNativeShutterReadback() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_NATIVE_SHUTTER_READBACK"] == "1")
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
+        let device = try XCTUnwrap(
+            AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front)
+                ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front))
+        let maximum = try XCTUnwrap(device.formats.flatMap(\.supportedMaxPhotoDimensions).max {
+            Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
+        })
+        let service = CameraCaptureService()
+        var settings = ShotGuideCaptureSettings.default
+        settings.position = .front
+        settings.lensID = device.uniqueID
+        settings.photoCodec = .heif
+        settings.photoResolution = CapturePhotoResolution(width: Int(maximum.width), height: Int(maximum.height))
+        settings.aspectRatio = .fourByThree
+        settings.flashMode = .off
+        settings.zoomFactor = 1
+        settings.horizonLockMode = .off
+        settings.softwareApertureEnabled = false
+        settings.livePhotoEnabled = false
+        settings.timerDuration = 0
+        settings.saveToPhotos = false
+        var rows: [[String: Any]] = []
+        do {
+            for (mode, lighting) in [(CameraContracts.CameraMode.photo, CameraMediaProcessing.PortraitLightingEffect.natural),
+                                     (.portrait, .natural), (.portrait, .highKeyMono)] {
+                settings.mode = mode
+                settings.portraitLightingEffect = lighting
+                if rows.isEmpty { _ = try await service.start(settings: settings) }
+                else { _ = try await service.reconfigure(settings: settings) }
+                let output = try XCTUnwrap(service.session.outputs.compactMap { $0 as? AVCapturePhotoOutput }.first)
+                let supported = output.isShutterSoundSuppressionSupported
+                let width = Int(output.maxPhotoDimensions.width)
+                let height = Int(output.maxPhotoDimensions.height)
+                try await Task.sleep(for: .milliseconds(500))
+                let result = try await service.capturePhoto(settings: settings, defersPortraitEffects: true)
+                let source = try phfastDecodedPhoto(try XCTUnwrap(result.photoPayload?.imageData))
+                XCTAssertEqual(result.metadata["photoShutterSoundSupported"], String(supported))
+                XCTAssertEqual(result.metadata["photoShutterSoundEnabled"], String(supported))
+                XCTAssertEqual(result.metadata["photoNativeRequestedWidth"], String(width))
+                XCTAssertEqual(result.metadata["photoNativeRequestedHeight"], String(height))
+                XCTAssertEqual(result.metadata["photoNativeQualityPrioritization"], "3")
+                XCTAssertEqual(result.metadata["photoLivePhotoRequested"], "false")
+                XCTAssertEqual(result.metadata["photoLivePhotoActive"], "false")
+                XCTAssertEqual(source["uti"] as? String, "public.heic")
+                XCTAssertFalse(result.savedToPhotos)
+                rows.append(["mode": mode.rawValue, "lighting": lighting.rawValue,
+                    "source": source, "native_request": result.metadata,
+                    "configured_output_supported": supported, "session_running": service.session.isRunning])
+            }
+            await service.reset()
+        } catch {
+            await service.reset()
+            throw error
+        }
+        let koreanPath = try XCTUnwrap(Bundle.main.path(forResource: "ko", ofType: "lproj"))
+        let koreanBundle = try XCTUnwrap(Bundle(path: koreanPath))
+        let title = koreanBundle.localizedString(forKey: "Portrait · effects ready", value: nil, table: nil)
+        XCTAssertEqual(title, "Portrait · effects ready")
+        let evidence = XCTAttachment(data: try JSONSerialization.data(withJSONObject: [
+            "request_id": "SHUSIL1006", "photos_created": 0, "audible_silence_measured": false,
+            "portrait_effect_rendering_bypassed_for_native_shutter_probe": true,
+            "korean_resource_portrait_ready": title, "rows": rows], options: [.prettyPrinted]),
+            uniformTypeIdentifier: "public.json")
+        evidence.name = "SHUSIL1006-configured-native-shutter-readback"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+    }
+
+    func testPHFAST1006PhotoBatchFailureRetainsOriginalAndCheckpointReplayDoesNotDuplicate() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_PHOTO_BATCH_RECOVERY"] == "1")
+        let data = NSMutableData()
+        let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8,
+            bytesPerRow: 64 * 4, space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(red: 0.2, green: 0.6, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.heic" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let readback = try await CameraCaptureService().photoPairRecoveryAcceptance(original: data as Data)
+        XCTAssertEqual(readback["batch_rejected"], "true")
+        XCTAssertEqual(readback["durable_files_after_failure"], "true")
+        XCTAssertEqual(readback["checkpoint_replay_same_identifiers"], "true")
+        XCTAssertEqual(readback["concurrent_replay_same_identifiers"], "true")
+        XCTAssertNotEqual(readback["original_identifier"], readback["processed_identifier"])
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: readback, options: [.prettyPrinted]),
+            uniformTypeIdentifier: "public.json")
+        attachment.name = "PHFAST1006-pair-failure-replay-readback"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    /// Explicit physical maximum-quality acceptance. Keeps the new assets and
+    /// original resources; no preference writes or historical queue processing.
+    func testPHFAST1006MaximumPhotoCaptureAndExactPhotosReadback() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_MAX_PHOTO_SAVE"] == "1")
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+              [.authorized, .limited].contains(PHPhotoLibrary.authorizationStatus(for: .readWrite)) else {
+            throw XCTSkip("Existing physical camera and Photos permissions are required")
+        }
+        let device = try XCTUnwrap(AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back))
+        let maximum = try XCTUnwrap(device.formats.flatMap(\.supportedMaxPhotoDimensions).max {
+            Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
+        })
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PHFAST1006/" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let service = CameraCaptureService()
+        var rows: [[String: Any]] = []
+        var ownedIDs = Set<String>()
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .photo
+        settings.position = .back
+        settings.lensID = device.uniqueID
+        settings.photoResolution = CapturePhotoResolution(width: Int(maximum.width), height: Int(maximum.height))
+        settings.photoCodec = .heif
+        settings.autoMacroEnabled = false
+        settings.zoomFactor = 1
+        settings.flashMode = .off
+        settings.aspectRatio = .fourByThree
+        settings.horizonLockMode = .off
+        settings.softwareApertureEnabled = false
+        settings.livePhotoEnabled = false
+        settings.hdrEnabled = false
+        settings.timerDuration = 0
+        settings.saveToPhotos = true
+        settings.outputStoragePolicy = .originalAndProcessed
+        let location = CaptureLocationSnapshot(latitude: 37.5665, longitude: 126.9780, altitude: 35,
+            horizontalAccuracy: 5, verticalAccuracy: 4, timestamp: Date())
+        do {
+            let capability = try await service.start(settings: settings)
+            XCTAssertEqual(capability.activeVideoDeviceID, device.uniqueID)
+            let output = try XCTUnwrap(service.session.outputs.compactMap { $0 as? AVCapturePhotoOutput }.first)
+            XCTAssertEqual(output.maxPhotoDimensions.width, maximum.width)
+            XCTAssertEqual(output.maxPhotoDimensions.height, maximum.height)
+            XCTAssertEqual(output.maxPhotoQualityPrioritization, .quality)
+            // Compare steady-state maximum-raster saves. A separate cold-start
+            // observation is retained when AVFoundation returns a smaller image
+            // (maxPhotoDimensions is an upper bound, not a delivery guarantee).
+            try await Task.sleep(for: .seconds(1))
+            for index in 0..<5 {
+                settings.aspectRatio = index < 3 ? .fourByThree : .sixteenByNine
+                if index == 3 { _ = try await service.reconfigure(settings: settings) }
+                let snapshot = CaptureMetadataSnapshot.current(location: location,
+                    mediaFields: ["request_id": "PHFAST1006", "iteration": String(index), "mode": "photo"])
+                let started = ProcessInfo.processInfo.systemUptime
+                let result = try await service.capturePhoto(settings: settings, metadataSnapshot: snapshot)
+                let elapsed = ProcessInfo.processInfo.systemUptime - started
+                XCTAssertTrue(result.savedToPhotos)
+                let data = try XCTUnwrap(result.data)
+                let native = try XCTUnwrap(result.photoPayload?.imageData)
+                let identifiers = [result.metadata["nativeOriginalPhotoLibraryIdentifier"],
+                                   result.metadata["photoLibraryIdentifier"]].compactMap { $0 }
+                XCTAssertEqual(identifiers.count, index < 3 ? 1 : 2)
+                XCTAssertTrue(ownedIDs.isDisjoint(with: identifiers))
+                ownedIDs.formUnion(identifiers)
+                let nativeInfo = try phfastDecodedPhoto(native)
+                let finalInfo = try phfastDecodedPhoto(data)
+                if index < 3, nativeInfo["pixel_sha256"] as? String != finalInfo["pixel_sha256"] as? String {
+                    try native.write(to: directory.appendingPathComponent("native-mismatch-\(index).heic"), options: .atomic)
+                }
+                XCTAssertEqual(nativeInfo["width"] as? Int, Int(maximum.width))
+                XCTAssertEqual(nativeInfo["height"] as? Int, Int(maximum.height))
+                XCTAssertEqual(finalInfo["uti"] as? String, "public.heic")
+                XCTAssertEqual(finalInfo["orientation"] as? Int, nativeInfo["orientation"] as? Int)
+                if index >= 3 {
+                    let crop = VideoFramingGeometry.photoAspectCropRect(
+                        source: CGSize(width: Int(maximum.width), height: Int(maximum.height)), ratio: 16 / 9
+                    )
+                    XCTAssertEqual(finalInfo["width"] as? Int, Int(crop.width))
+                    XCTAssertEqual(finalInfo["height"] as? Int, Int(crop.height))
+                }
+                if index < 3, ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_PHOTO_LOSSLESS_EXPECTED"] == "1" {
+                    XCTAssertEqual(nativeInfo["pixel_sha256"] as? String, finalInfo["pixel_sha256"] as? String)
+                    XCTAssertEqual(nativeInfo["color_space"] as? String, finalInfo["color_space"] as? String)
+                    XCTAssertEqual(nativeInfo["bits_per_component"] as? Int, finalInfo["bits_per_component"] as? Int)
+                    XCTAssertEqual(nativeInfo["orientation"] as? Int, finalInfo["orientation"] as? Int)
+                }
+                var saved: [[String: Any]] = []
+                for (assetIndex, identifier) in identifiers.enumerated() {
+                    let asset = try XCTUnwrap(PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject)
+                    XCTAssertEqual(try XCTUnwrap(asset.location).coordinate.latitude, location.latitude, accuracy: 0.000001)
+                    XCTAssertEqual(try XCTUnwrap(asset.creationDate).timeIntervalSince1970,
+                                   snapshot.capturedAt.timeIntervalSince1970, accuracy: 1)
+                    let resource = try XCTUnwrap(PHAssetResource.assetResources(for: asset).first { $0.type == .photo })
+                    let url = directory.appendingPathComponent("photo-\(index)-asset-\(assetIndex).heic")
+                    let options = PHAssetResourceRequestOptions()
+                    options.isNetworkAccessAllowed = false
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
+                            if let error { continuation.resume(throwing: error) }
+                            else { continuation.resume() }
+                        }
+                    }
+                    let savedData = try Data(contentsOf: url, options: .mappedIfSafe)
+                    var info = try phfastDecodedPhoto(savedData)
+                    try phfastAssertEmbeddedMetadata(savedData, snapshot: snapshot)
+                    if identifier == result.metadata["photoLibraryIdentifier"] {
+                        XCTAssertEqual(SHA256.hash(data: savedData), SHA256.hash(data: data),
+                                       "Photos must retain the exact final encoded resource")
+                    } else if ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_PHOTO_LOSSLESS_EXPECTED"] == "1" {
+                        XCTAssertEqual(info["pixel_sha256"] as? String, nativeInfo["pixel_sha256"] as? String)
+                        XCTAssertEqual(info["width"] as? Int, Int(maximum.width))
+                        XCTAssertEqual(info["height"] as? Int, Int(maximum.height))
+                    }
+                    info["identifier"] = identifier
+                    info["file"] = url.lastPathComponent
+                    saved.append(info)
+                }
+                let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+                let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+                let tiff = try XCTUnwrap(properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any])
+                let exif = try XCTUnwrap(properties[kCGImagePropertyExifDictionary] as? [CFString: Any])
+                let gps = try XCTUnwrap(properties[kCGImagePropertyGPSDictionary] as? [CFString: Any])
+                XCTAssertEqual(tiff[kCGImagePropertyTIFFMake] as? String, "Apple")
+                XCTAssertEqual(tiff[kCGImagePropertyTIFFModel] as? String, snapshot.hardwareModel)
+                XCTAssertTrue((exif[kCGImagePropertyExifUserComment] as? String ?? "").contains("request_id=PHFAST1006"))
+                XCTAssertEqual(try XCTUnwrap(gps[kCGImagePropertyGPSLatitude] as? Double), location.latitude, accuracy: 0.000001)
+                XCTAssertEqual(try XCTUnwrap(gps[kCGImagePropertyGPSLongitude] as? Double), location.longitude, accuracy: 0.000001)
+                let row: [String: Any] = ["iteration": index, "aspect": settings.aspectRatio.rawValue,
+                    "shutter_to_all_photos_seconds": elapsed, "native": nativeInfo, "final": finalInfo,
+                    "lossless_equality_required": ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_PHOTO_LOSSLESS_EXPECTED"] == "1",
+                    "saved": saved, "pipeline_metadata": result.metadata, "environment": CameraPerformanceProbe.environment()]
+                rows.append(row)
+                try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
+                    .write(to: directory.appendingPathComponent("measurements.json"), options: .atomic)
+            }
+            await service.reset()
+        } catch {
+            await service.reset()
+            try? CameraPerformanceProbe.shared.exportProcessDiagnostics(to: directory)
+            throw error
+        }
+        try CameraPerformanceProbe.shared.exportProcessDiagnostics(to: directory)
+        let evidence = XCTAttachment(data: try JSONSerialization.data(withJSONObject: ["request_id": "PHFAST1006",
+            "directory": directory.path, "measurements": rows, "identifiers": ownedIDs.sorted(),
+            "settings_persistence": false, "photos_deleted": false], options: [.prettyPrinted, .sortedKeys]),
+            uniformTypeIdentifier: "public.json")
+        evidence.name = "PHFAST1006-maximum-photos-readback"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+    }
+
+    private func phfastDecodedPhoto(_ data: Data) throws -> [String: Any] {
+        try autoreleasepool {
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+            let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0,
+                [kCGImageSourceShouldCacheImmediately: true] as CFDictionary))
+            let pixels = try XCTUnwrap(image.dataProvider?.data)
+            return ["width": image.width, "height": image.height, "bits_per_component": image.bitsPerComponent,
+                "color_space": image.colorSpace?.name as String? ?? "none",
+                "orientation": properties[kCGImagePropertyOrientation] as? Int ?? 1,
+                "uti": CGImageSourceGetType(source) as String? ?? "none", "bytes": data.count,
+                "pixel_sha256": SHA256.hash(data: pixels as Data).map { String(format: "%02x", $0) }.joined(),
+                "encoded_sha256": SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(),
+                "full_decode": true]
+        }
+    }
+
+    private func phfastAssertEmbeddedMetadata(_ data: Data, snapshot: ShotGuide.CaptureMetadataSnapshot) throws {
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        let tiff = try XCTUnwrap(properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any])
+        let exif = try XCTUnwrap(properties[kCGImagePropertyExifDictionary] as? [CFString: Any])
+        let gps = try XCTUnwrap(properties[kCGImagePropertyGPSDictionary] as? [CFString: Any])
+        let location = try XCTUnwrap(snapshot.location)
+        XCTAssertEqual(tiff[kCGImagePropertyTIFFModel] as? String, snapshot.hardwareModel)
+        XCTAssertTrue((exif[kCGImagePropertyExifUserComment] as? String ?? "").contains("request_id=PHFAST1006"))
+        XCTAssertEqual(exif[kCGImagePropertyExifDateTimeOriginal] as? String, tiff[kCGImagePropertyTIFFDateTime] as? String)
+        XCTAssertEqual(try XCTUnwrap(gps[kCGImagePropertyGPSLatitude] as? Double), location.latitude, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(gps[kCGImagePropertyGPSLongitude] as? Double), location.longitude, accuracy: 0.000001)
+        XCTAssertEqual(gps[kCGImagePropertyGPSLatitudeRef] as? String, "N")
+        XCTAssertEqual(gps[kCGImagePropertyGPSLongitudeRef] as? String, "E")
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy:MM:dd"
+        XCTAssertEqual(gps[kCGImagePropertyGPSDateStamp] as? String, formatter.string(from: location.timestamp))
+        formatter.dateFormat = "HH:mm:ss"
+        XCTAssertTrue((gps[kCGImagePropertyGPSTimeStamp] as? String ?? "").hasPrefix(formatter.string(from: location.timestamp)))
+    }
+}
+
+// ACTLAT1006: opt-in physical-camera timing, independent of Photos and user settings.
+extension CameraProcessingTests {
+    func testACTLAT1006ActionPreviewLatencyAndRecordingPreservation() async throws {
+        guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceStabilization"),
+              ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestNoPreferencePersistence"),
+              AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            throw XCTSkip("Explicit physical-camera latency probe and existing permission required")
+        }
+        let service = CameraCaptureService()
+        let driver = CameraSensorDriver(bufferLimit: 2, diagnosticLabel: "ACTLAT1006")
+        let generation = CaptureGeneration(rawValue: 1006)
+        var rows: [[String: String]] = []
+        await service.advanceVideoFrameSinkGeneration(to: generation)
+        await service.setVideoFrameSink(driver, generation: generation,
+            queue: DispatchQueue(label: "ACTLAT1006.frames", qos: .userInteractive))
+        do {
+            var started = false
+            for (mode, enhanced) in [(CameraMode.video, false), (.creator, false), (.video, true)] {
+                var settings = ShotGuideCaptureSettings.default
+                settings.mode = mode
+                settings.creatorSingleSensor = mode == .creator
+                settings.position = .back
+                settings.lensID = nil
+                settings.videoResolution = CaptureVideoResolution(width: 1920, height: 1080)
+                settings.frameRate = 30
+                settings.aspectRatio = .sixteenByNine
+                settings.videoCaptureFraming = .landscape
+                settings.videoCodec = .hevc
+                settings.hdrEnabled = false
+                settings.includeAudio = enhanced
+                settings.enhancedMicrophoneEnabled = enhanced
+                settings.horizonLockMode = .off
+                settings.videoStabilizationChoice = .high
+                settings.saveToPhotos = false
+                await service.setVideoRotationAngle(0, physicalOrientation: .landscapeRight,
+                    usesHorizonLevelRotation: false)
+                let capability = started ? try await service.reconfigure(settings: settings)
+                    : try await service.start(settings: settings)
+                started = true
+                let supportsAction = capability.formats.contains {
+                    $0.deviceID == capability.activeVideoDeviceID && $0.width == 1920 && $0.height == 1080
+                        && $0.minimumFrameRate <= 30 && $0.maximumFrameRate >= 30
+                        && $0.supportedStabilizationModes.contains(5)
+                }
+                settings.videoStabilizationChoice = supportsAction ? .action : .high
+                _ = try await service.reconfigure(settings: settings)
+                let captureMode = supportsAction ? 5 : 3
+                var baselineMedian: Double?
+                for captureMatched in [true, false] {
+                    await service.setPreviewStabilizationForLatencyProbe(captureMatched: captureMatched)
+                    try await Task.sleep(for: .seconds(2))
+                    let before = driver.frameProgress()
+                    try await Task.sleep(for: .seconds(2))
+                    let frames = driver.frameProgressWindow(after: before)
+                    let clock = service.session.synchronizationClock
+                    let lags = frames.compactMap { frame -> Double? in
+                        guard let pts = frame.presentationTimestamp, let delivered = frame.deliveryUptime else { return nil }
+                        let host = clock.map { CMSyncConvertTime(pts, from: $0, to: CMClockGetHostTimeClock()) } ?? pts
+                        let ms = (delivered - host.seconds) * 1000
+                        return ms.isFinite && ms >= 0 ? ms : nil
+                    }.sorted()
+                    XCTAssertGreaterThan(lags.count, 20, "Need actual flowing camera frames")
+                    let median = try XCTUnwrap(lags.isEmpty ? nil : lags[lags.count / 2])
+                    let p95 = lags[min(lags.count - 1, Int(Double(lags.count) * 0.95))]
+                    let readback = await service.stabilizationProbeReadback()
+                    let previewMode = readback[readback["preview_attached"] == "true" ? "preview_active" : "data_active"]
+                    XCTAssertEqual(readback[enhanced ? "data_active" : "movie_active"], String(captureMode),
+                        "Recording stabilization must remain selected Action/High")
+                    if captureMatched { baselineMedian = median }
+                    else {
+                        XCTAssertTrue(previewMode == "4" || previewMode == "6" || previewMode == "1",
+                            "Report unsupported fast preview explicitly; do not count unchanged latency as success")
+                        XCTAssertLessThan(median, 200, "Fast preview must avoid cinematic lookahead")
+                        XCTAssertLessThan(median, (baselineMedian ?? .infinity) * 0.6)
+                    }
+                    rows.append(readback.merging(["phase": captureMatched ? "capture_matched_baseline" : "optimized_preview",
+                        "mode": mode.rawValue, "enhanced": String(enhanced), "action_supported": String(supportsAction),
+                        "sample_count": String(lags.count), "median_ms": String(median), "p95_ms": String(p95)
+                    ]) { _, new in new })
+                }
+                try await service.startRecording(settings: settings)
+                try await Task.sleep(for: .seconds(3))
+                let readback = await service.stabilizationProbeReadback()
+                XCTAssertEqual(readback[enhanced ? "data_active" : "movie_active"], String(captureMode))
+                let result = try await service.stopRecording(deferPostProcessing: true)
+                XCTAssertFalse(result.savedToPhotos)
+                let url = try XCTUnwrap(result.fileURL)
+                let asset = AVURLAsset(url: url)
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                let track = try XCTUnwrap(tracks.first)
+                let size = try await track.load(.naturalSize)
+                let fps = try await track.load(.nominalFrameRate)
+                let duration = try await asset.load(.duration).seconds
+                let formats = try await track.load(.formatDescriptions)
+                let format = try XCTUnwrap(formats.first)
+                XCTAssertEqual(size.width, 1920)
+                XCTAssertEqual(size.height, 1080)
+                XCTAssertEqual(fps, 30, accuracy: 0.5)
+                XCTAssertGreaterThan(duration, 2)
+                XCTAssertEqual(CMFormatDescriptionGetMediaSubType(format), kCMVideoCodecType_HEVC)
+                let clip = try XCTAttachment(contentsOfFile: url)
+                clip.name = "ACTLAT1006-\(mode.rawValue)-enhanced-\(enhanced)-recording"
+                clip.lifetime = .keepAlways
+                add(clip)
+                rows.append(readback.merging(["phase": "recording_preserved", "mode": mode.rawValue,
+                    "enhanced": String(enhanced), "saved_dimensions": "\(Int(size.width))x\(Int(size.height))",
+                    "saved_fps": String(fps), "duration_seconds": String(duration), "saved_to_photos": "false",
+                    "codec": "hevc"
+                ]) { _, new in new })
+                if enhanced {
+                    _ = try await service.reconfigure(settings: settings, videoFrameSink: driver,
+                        generation: CaptureGeneration(rawValue: 1007))
+                    try await Task.sleep(for: .seconds(1))
+                    let rebound = await service.stabilizationProbeReadback()
+                    XCTAssertEqual(rebound["data_active"], String(captureMode))
+                    XCTAssertTrue(["4", "6", "1"].contains(rebound["preview_active"] ?? "none"))
+                    rows.append(rebound.merging(["phase": "generation_reconfiguration", "mode": mode.rawValue,
+                        "enhanced": "true"]) { _, new in new })
+                    var ordinary = settings
+                    ordinary.enhancedMicrophoneEnabled = false
+                    _ = try await service.reconfigure(settings: ordinary)
+                    try await Task.sleep(for: .seconds(1))
+                    let detached = await service.stabilizationProbeReadback()
+                    XCTAssertEqual(detached["preview_attached"], "false")
+                    XCTAssertEqual(detached["movie_active"], String(captureMode))
+                    XCTAssertTrue(["4", "6", "1"].contains(detached["data_active"] ?? "none"))
+                    rows.append(detached.merging(["phase": "proxy_detached_on_plain_video", "mode": mode.rawValue,
+                        "enhanced": "false"]) { _, new in new })
+                }
+            }
+            await service.reset()
+        } catch {
+            await service.reset()
+            let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
+                uniformTypeIdentifier: "public.json")
+            attachment.name = "ACTLAT1006-partial-latency-readback"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            throw error
+        }
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
+            uniformTypeIdentifier: "public.json")
+        attachment.name = "ACTLAT1006-latency-and-recording-readback"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
 }

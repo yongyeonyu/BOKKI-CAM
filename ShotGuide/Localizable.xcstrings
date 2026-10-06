@@ -1,6 +1,118 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Scanning QR code" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Scanning QR code" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "QR 코드 인식 중" } }
+      }
+    },
+    "Download photo to scan QR" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Download photo to scan QR" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "사진을 내려받아 QR 인식" } }
+      }
+    },
+    "Open QR Link" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Open QR Link" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "QR 링크 열기" } }
+      }
+    },
+    "QR Codes" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "QR Codes" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "QR 코드" } }
+      }
+    },
+    "View QR Code" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "View QR Code" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "QR 내용 보기" } }
+      }
+    },
+    "Scan QR Code" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Scan QR Code" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "QR 코드 읽기" } }
+      }
+    },
+    "QR Details" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "QR Details" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "QR 상세 보기" } }
+      }
+    },
+    "Could not scan QR code" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Could not scan QR code" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "QR 코드를 읽을 수 없습니다" } }
+      }
+    },
+    "No QR code found" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "No QR code found" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "QR 코드가 없습니다" } }
+      }
+    },
+    "Could not open link" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Could not open link" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "링크를 열 수 없습니다" } }
+      }
+    },
+    "Please try again or copy the link from the QR code." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Please try again or copy the link from the QR code." } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "다시 시도하거나 QR 코드의 링크를 복사해 주세요." } }
+      }
+    },
+    "camera.preview.accessibility" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Camera Preview" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "카메라 미리보기" } }
+      }
+    },
+    "Map direction" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Map direction" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "지도 방향" } }
+      }
+    },
+    "North Up" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "North Up" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "북쪽 고정" } }
+      }
+    },
+    "Direction Up" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Direction Up" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "진행 방향 고정" } }
+      }
+    },
+    "Switch between north up and direction up" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Switch between north up and direction up" } },
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "북쪽 고정과 진행 방향 고정을 전환합니다" } }
+      }
+    },
     "Go to First Line" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -103,7 +215,7 @@
       "extractionState" : "manual",
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Portrait · effects ready" } },
-        "ko" : { "stringUnit" : { "state" : "translated", "value" : "인물 효과 적용 중" } }
+        "ko" : { "stringUnit" : { "state" : "translated", "value" : "Portrait · effects ready" } }
       }
     },
     "Portrait · effects unavailable" : {
@@ -2049,6 +2161,72 @@
             "state" : "translated",
             "value" : "카메라 제어 표시"
           }
+        }
+      }
+    },
+    "camera.creator.presentation" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : { "state" : "translated", "value" : "Prompter Placement" }
+        },
+        "ko" : {
+          "stringUnit" : { "state" : "translated", "value" : "프롬프터 배치" }
+        }
+      }
+    },
+    "camera.creator.presentation.overlay" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : { "state" : "translated", "value" : "Overlay" }
+        },
+        "ko" : {
+          "stringUnit" : { "state" : "translated", "value" : "겹치기" }
+        }
+      }
+    },
+    "camera.creator.presentation.independent" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : { "state" : "translated", "value" : "Separate" }
+        },
+        "ko" : {
+          "stringUnit" : { "state" : "translated", "value" : "별도 영역" }
+        }
+      }
+    },
+    "camera.creator.dimming" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : { "state" : "translated", "value" : "Dimming" }
+        },
+        "ko" : {
+          "stringUnit" : { "state" : "translated", "value" : "디밍" }
+        }
+      }
+    },
+    "camera.creator.dimming.overlayHelp" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : { "state" : "translated", "value" : "Dimming darkens the preview behind the prompter." }
+        },
+        "ko" : {
+          "stringUnit" : { "state" : "translated", "value" : "디밍은 프롬프터 뒤의 미리보기에 적용됩니다." }
+        }
+      }
+    },
+    "camera.creator.dimming.independentHelp" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : { "state" : "translated", "value" : "Dimming is unavailable while the prompter uses a separate area." }
+        },
+        "ko" : {
+          "stringUnit" : { "state" : "translated", "value" : "별도 영역에서는 디밍을 사용할 수 없습니다." }
         }
       }
     },
@@ -5150,6 +5328,18 @@
       "isCommentAutoGenerated" : true
     },
     "Grid" : {
+
+    },
+    "Download from iCloud" : {
+
+    },
+    "Loading photo" : {
+
+    },
+    "Loading Photos library" : {
+
+    },
+    "Preparing video" : {
 
     },
     "Loading from iCloud" : {

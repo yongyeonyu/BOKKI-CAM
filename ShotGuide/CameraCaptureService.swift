@@ -109,6 +109,9 @@ actor CameraCaptureService {
         } else {
             outcome = sessionRuntime.applyPreviewBinding(reference.binding, request: reference.request)
         }
+        if outcome.isBound, reference.request.session === session {
+            configureNativePreviewStabilization()
+        }
         CameraDiagnostics.shared.record("single_preview_binding_applied", fields: [
             "outcome": outcome.rawValue,
             "request_revision": String(reference.request.revision),
@@ -208,6 +211,11 @@ actor CameraCaptureService {
     private var pendingHorizonPhotoRoll: Double?
     private var movieOutput = AVCaptureMovieFileOutput()
     private var videoDataOutput = AVCaptureVideoDataOutput()
+    private let actionPreviewOutput = ActionPreviewOutputRuntime()
+    private let actionPreviewMultiplexer = CameraVideoDataMultiplexer(diagnosticLabel: "action_preview")
+    private let actionPreviewQueue = DispatchQueue(label: "com.taption.shotguide.camera.action-preview", qos: .userInteractive)
+    private var actionPreviewRejectedSettings: ShotGuideCaptureSettings?
+    private var actionPreviewGraphCommitFailed = false
     private var depthDataOutput = AVCaptureDepthDataOutput()
     private var audioDataOutput = AVCaptureAudioDataOutput()
     private var metadataOutput = AVCaptureMetadataOutput()
@@ -287,6 +295,12 @@ actor CameraCaptureService {
     private let portraitLockedPreviewCanvas: Bool
     nonisolated(unsafe) private var photoLibraryActivationObserver: NSObjectProtocol?
     private var isRetryingPendingPhotoLibraryMedia = false
+    // PHFAST1006: Serialize Photos imports across actor re-entry so foreground
+    // saves and activation recovery cannot submit the same durable job twice.
+    private var photoLibraryImportInProgress = false
+    private var photoLibraryImportWaiters: [CheckedContinuation<Void, Never>] = []
+    private var recentPhotoLibraryImports: [String: String] = [:]
+    private var recentPhotoLibraryImportOrder: [String] = []
     private var sensorRotationOverrides: [MultiCameraRole: Double] = [:]
     private var orientationEpoch: UInt64 = 0
     private let sensorOrientationRegistry = SensorOrientationRegistry()
@@ -377,6 +391,8 @@ actor CameraCaptureService {
         videoDataMultiplexer.detachAll()
         videoDataMultiplexer.setSink(nil)
         videoDataMultiplexer.setVideoClock(nil)
+        actionPreviewMultiplexer.setSink(nil)
+        actionPreviewOutput.output.setSampleBufferDelegate(nil, queue: nil)
         videoFrameSink = nil
         videoFrameQueue = nil
         videoFrameSinkGeneration = nil
@@ -821,7 +837,8 @@ actor CameraCaptureService {
             videoFrameSinkGeneration = generation
             videoFrameSink = nextVideoFrameSink
             videoFrameQueue = nil
-            videoDataMultiplexer.setSink(nextVideoFrameSink)
+            actionPreviewMultiplexer.setSink(nil)
+            videoDataMultiplexer.setSink(nextVideoFrameSink, generation: generation)
             videoFrameSinkRebindRequestedCount &+= 1
             videoFrameSinkRebindAppliedCount &+= 1
             CameraDiagnostics.shared.record("video_frame_sink_rebind", fields: [
@@ -914,6 +931,7 @@ actor CameraCaptureService {
         videoDataMultiplexer.detachAll()
         videoDataMultiplexer.setSink(nil)
         videoDataMultiplexer.setHorizonLock(processor: nil, sink: nil, transformObserver: nil)
+        actionPreviewMultiplexer.setSink(nil)
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
         depthDataOutput.setDelegate(nil, callbackQueue: nil)
         audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
@@ -1157,6 +1175,7 @@ actor CameraCaptureService {
         videoFrameSink = nil
         videoFrameQueue = nil
         videoDataMultiplexer.setSink(nil)
+        actionPreviewMultiplexer.setSink(nil)
         updateVideoDataDelegate()
         updatePreviewDepthOutput()
         videoFrameSinkRebindAppliedCount &+= 1
@@ -1237,7 +1256,7 @@ actor CameraCaptureService {
         }
         videoFrameSink = sink
         videoFrameQueue = queue
-        videoDataMultiplexer.setSink(sink)
+        videoDataMultiplexer.setSink(sink, generation: generation)
         updateVideoDataDelegate()
         if previewDepthOutputNeedsRefresh() {
             updatePreviewDepthOutput()
@@ -1687,6 +1706,7 @@ actor CameraCaptureService {
         horizonRollRadians: Double? = nil,
         defersPortraitEffects: Bool = false
     ) async throws -> CaptureResult {
+        let photoPipelineStarted = ProcessInfo.processInfo.systemUptime
         pendingHorizonPhotoRoll = horizonRollRadians
         let previousSettings = currentSettings
         var requested = settings ?? currentSettings
@@ -1761,20 +1781,25 @@ actor CameraCaptureService {
             || result.metadata["shotguideDepthBokehApplied"] == "true"
             || result.metadata["portraitLightingApplied"] == "true"
             || result.metadata["shotguideAspectRatio"] != nil
+        let photoSave: (saved: Bool, identifier: String?)
         if requested.outputStoragePolicy == .originalAndProcessed,
            hasProcessedDerivative,
            let nativeData = result.photoPayload?.imageData,
            nativeData != data {
-            let nativeSave = try await savePhotoToLibraryWithIdentifier(
-                metadataSnapshot.embeddingImageMetadata(
-                    in: nativeData,
-                    codec: requested.photoCodec
-                ) ?? nativeData,
-                pairedVideoURL: nil,
-                isDeferredProxy: false,
+            let nativeEmbeddingStarted = ProcessInfo.processInfo.systemUptime
+            let nativeEmbedded = metadataSnapshot.embeddingImageMetadata(in: nativeData,
+                codec: requested.photoCodec) ?? nativeData
+            let nativeEmbeddingMilliseconds = (ProcessInfo.processInfo.systemUptime - nativeEmbeddingStarted) * 1_000
+            let saves = try await savePhotoPairToLibrary(
+                original: nativeEmbedded,
+                processed: data,
+                pairedVideoURL: result.pairedVideoURL,
                 metadataSnapshot: metadataSnapshot
             )
+            let nativeSave = saves[0]
+            photoSave = saves[1]
             var metadata = result.metadata
+            metadata["photoNativeMetadataEmbeddingMilliseconds"] = String(nativeEmbeddingMilliseconds)
             metadata["nativeOriginalSavedToPhotos"] = String(nativeSave.saved)
             if let identifier = nativeSave.identifier {
                 metadata["nativeOriginalPhotoLibraryIdentifier"] = identifier
@@ -1790,13 +1815,14 @@ actor CameraCaptureService {
                 photoPayload: result.photoPayload,
                 savedToPhotos: result.savedToPhotos
             )
+        } else {
+            photoSave = try await savePhotoToLibraryWithIdentifier(
+                data,
+                pairedVideoURL: result.pairedVideoURL,
+                isDeferredProxy: result.metadata["resourceType"] == "photoProxy",
+                metadataSnapshot: metadataSnapshot
+            )
         }
-        let photoSave = try await savePhotoToLibraryWithIdentifier(
-            data,
-            pairedVideoURL: result.pairedVideoURL,
-            isDeferredProxy: result.metadata["resourceType"] == "photoProxy",
-            metadataSnapshot: metadataSnapshot
-        )
         savedResult.savedToPhotos = photoSave.saved
         if let identifier = photoSave.identifier {
             var metadata = savedResult.metadata
@@ -1813,7 +1839,15 @@ actor CameraCaptureService {
                 savedToPhotos: savedResult.savedToPhotos
             )
         }
-        return savedResult
+        var timedMetadata = savedResult.metadata
+        timedMetadata["photoServiceTotalMilliseconds"] = String(
+            (ProcessInfo.processInfo.systemUptime - photoPipelineStarted) * 1_000
+        )
+        return CaptureResult(kind: savedResult.kind, data: savedResult.data,
+            fileURL: savedResult.fileURL, pairedVideoURL: savedResult.pairedVideoURL,
+            mode: savedResult.mode, capturedAt: savedResult.capturedAt,
+            metadata: timedMetadata, photoPayload: savedResult.photoPayload,
+            savedToPhotos: savedResult.savedToPhotos)
     }
 
     func capturePhotoWhileRecording(
@@ -1994,6 +2028,7 @@ actor CameraCaptureService {
         prioritization: AVCapturePhotoOutput.QualityPrioritization,
         focusStackPlan: FocusStackPlan
     ) async throws -> CaptureResult {
+        let nativeCaptureStarted = ProcessInfo.processInfo.systemUptime
         guard photoDelegate == nil else {
             throw CaptureError.captureFailed("사진 촬영이 이미 진행 중입니다.")
         }
@@ -2005,6 +2040,20 @@ actor CameraCaptureService {
             livePhotoURL: livePhotoURL,
             prioritization: prioritization
         )
+        // SHUSIL1006: retain the actual native request, so a quiet Portrait
+        // render is not mistaken for a different shutter policy or photo size.
+        let shutterReadback = [
+            "photoShutterSoundRequested": "true",
+            "photoShutterSoundSupported": String(photoOutput.isShutterSoundSuppressionSupported),
+            "photoShutterSoundEnabled": String(photoSettings.isShutterSoundSuppressionEnabled),
+            "photoLivePhotoRequested": String(settings.livePhotoEnabled),
+            "photoLivePhotoActive": String(photoSettings.livePhotoMovieFileURL != nil),
+            "photoShutterLightingEffect": settings.mode == .portrait
+                ? settings.portraitLightingEffect.rawValue : "not_applicable",
+            "photoNativeRequestedWidth": String(photoSettings.maxPhotoDimensions.width),
+            "photoNativeRequestedHeight": String(photoSettings.maxPhotoDimensions.height),
+            "photoNativeQualityPrioritization": String(photoSettings.photoQualityPrioritization.rawValue)
+        ]
         let capturedAt = Date()
         let result: CaptureResult = try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { continuation in
@@ -2034,7 +2083,15 @@ actor CameraCaptureService {
         }, onCancel: { [weak self] in
             Task { await self?.cancelPhotoCapture() }
         })
-        return result
+        var timedMetadata = result.metadata.merging(shutterReadback) { _, value in value }
+        timedMetadata["photoNativeCaptureMilliseconds"] = String(
+            (ProcessInfo.processInfo.systemUptime - nativeCaptureStarted) * 1_000
+        )
+        return CaptureResult(kind: result.kind, data: result.data,
+            fileURL: result.fileURL, pairedVideoURL: result.pairedVideoURL,
+            mode: result.mode, capturedAt: result.capturedAt,
+            metadata: timedMetadata, photoPayload: result.photoPayload,
+            savedToPhotos: result.savedToPhotos)
     }
 
     private func finalizedPhotoResult(
@@ -2591,10 +2648,25 @@ actor CameraCaptureService {
                 .isVideoStabilizationModeSupported(.cinematicExtendedEnhanced) == true
             let actionConnectionSupportsStabilization = actionConnection?.isVideoStabilizationSupported == true
             let actionPreferredMode = actionConnection?.preferredVideoStabilizationMode.rawValue
+            if actionFormatSupportsMode, actionConnectionSupportsStabilization,
+               actionPreferredMode == AVCaptureVideoStabilizationMode.cinematicExtendedEnhanced.rawValue,
+               let actionConnection {
+                let actionSession = session
+                let deadline = ProcessInfo.processInfo.systemUptime + 1
+                while actionConnection.activeVideoStabilizationMode != .cinematicExtendedEnhanced,
+                      ProcessInfo.processInfo.systemUptime < deadline {
+                    try await Task.sleep(for: .milliseconds(50))
+                    guard session === actionSession, session.isRunning,
+                          output.connection(with: .video) === actionConnection else {
+                        throw CaptureError.notConfigured
+                    }
+                }
+            }
             guard actionDevice != nil,
                   actionFormatSupportsMode,
                   actionConnectionSupportsStabilization,
-                  actionPreferredMode == AVCaptureVideoStabilizationMode.cinematicExtendedEnhanced.rawValue else {
+                  actionPreferredMode == AVCaptureVideoStabilizationMode.cinematicExtendedEnhanced.rawValue,
+                  actionConnection?.activeVideoStabilizationMode == .cinematicExtendedEnhanced else {
                 let dimensions = actionDevice.map {
                     CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription)
                 }
@@ -2857,6 +2929,7 @@ actor CameraCaptureService {
             didStart: { [weak self] startPTS in
                 Task {
                     guard let self else { return }
+                    await self.recordMovieFrameRateReadback(for: requested, phase: "did_start")
                     await self.recordAirPodsVideoOrigin(startPTS, generation: startGeneration)
                     await self.completeMovieStart(.success(()), generation: startGeneration)
                 }
@@ -2873,6 +2946,7 @@ actor CameraCaptureService {
         if !movieOutputConfiguredForRecording {
             configureMovieOutput(for: requested)
         }
+        recordMovieFrameRateReadback(for: requested, phase: "output_configured")
         movieOutput.metadata = metadataSnapshot.quickTimeMetadataItems
         do {
             try await withTaskCancellationHandler(operation: {
@@ -3145,6 +3219,7 @@ actor CameraCaptureService {
                     guard !Task.isCancelled else { return }
                     await self?.movieRecordingStopTimedOut(generation: stopGeneration)
                 }
+                recordMovieFrameRateReadback(for: stoppedSettings, phase: "before_stop")
                 movieOutput.stopRecording()
             }
         } catch {
@@ -3398,9 +3473,23 @@ actor CameraCaptureService {
         let outURL = url.deletingLastPathComponent()
             .appendingPathComponent("cropped-\(aspect.rawValue.replacingOccurrences(of: ":", with: "x"))-\(url.lastPathComponent)")
         try? FileManager.default.removeItem(at: outURL)
+        // CRTSAV1005: HighestQuality implicitly encodes H.264. A necessary
+        // aspect crop must retain HEVC instead of converting a native HEVC
+        // take to AVC and forcing another encode to get HEVC back.
+        let formatDescriptions = try await track.load(.formatDescriptions)
+        let sourceIsHEVC = formatDescriptions.contains {
+            CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_HEVC
+        }
+        let sourceIsProRes422 = formatDescriptions.contains {
+            CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_AppleProRes422
+        }
+        let cropPreset = sourceIsHEVC
+            ? AVAssetExportPresetHEVCHighestQuality
+            : (sourceIsProRes422 ? AVAssetExportPresetAppleProRes422LPCM : AVAssetExportPresetHighestQuality)
+        let cropStartedAt = ProcessInfo.processInfo.systemUptime
         guard let export = AVAssetExportSession(
             asset: asset,
-            presetName: AVAssetExportPresetHighestQuality
+            presetName: cropPreset
         ) else { return try originalOrFailure() }
         export.videoComposition = composition
         export.outputURL = outURL
@@ -3426,6 +3515,9 @@ actor CameraCaptureService {
         }
         CameraDiagnostics.shared.record("video_aspect_crop_applied", fields: [
             "aspect": aspect.rawValue,
+            "source_codec": sourceIsHEVC ? "hevc" : (sourceIsProRes422 ? "prores422" : "other"),
+            "export_preset": cropPreset,
+            "duration_ms": String(Int((ProcessInfo.processInfo.systemUptime - cropStartedAt) * 1_000)),
             "render_w": String(Int(renderSize.width)),
             "render_h": String(Int(renderSize.height))
         ])
@@ -3514,6 +3606,8 @@ actor CameraCaptureService {
             CameraDiagnostics.shared.record("recording_track_readback", fields: [
                 "file_extension": url.pathExtension.lowercased(),
                 "duration_seconds": String(readback.durationSeconds),
+                "nominal_frame_rate": String(Double(trackValues.1)),
+                "measured_frame_rate": String(format: "%.3f", measuredFrameRate),
                 "video_sample_count": String(readback.video.sampleCount),
                 "audio_sample_count": String(readback.audioSampleCount),
                 "audio_track_count": String(readback.audio.count),
@@ -4202,7 +4296,7 @@ actor CameraCaptureService {
             && format?.isMultiCamSupported == true
         replaceSessionIfNeeded(multiCam: wantsDirectional)
         do {
-            try configureSessionGraph(
+            try configureSessionGraphPreservingRecording(
                 for: settings,
                 preparesRecording: preparesRecording,
                 horizonSupportResolution: horizonSupportResolution
@@ -4240,6 +4334,44 @@ actor CameraCaptureService {
         refreshMicrophoneDirection()
     }
 
+    // ACTLAT1006: an optional preview must not trigger the Enhanced-audio
+    // single-input fallback. Retire an invalid graph and retry the same capture
+    // settings and session family once with only that preview branch excluded.
+    private func configureSessionGraphPreservingRecording(
+        for settings: ShotGuideCaptureSettings, preparesRecording: Bool,
+        horizonSupportResolution: HorizonLockSupportResolution
+    ) throws {
+        do {
+            try configureSessionGraph(for: settings, preparesRecording: preparesRecording,
+                horizonSupportResolution: horizonSupportResolution)
+        } catch {
+            guard actionPreviewGraphCommitFailed else { throw error }
+            try rebuildWithoutActionPreview(for: settings, preparesRecording: preparesRecording,
+                horizonSupportResolution: horizonSupportResolution, error: error)
+        }
+    }
+
+    private func rebuildWithoutActionPreview(
+        for settings: ShotGuideCaptureSettings, preparesRecording: Bool = false,
+        horizonSupportResolution: HorizonLockSupportResolution? = nil, error: Error
+    ) throws {
+        let sink = videoFrameSink
+        let queue = videoFrameQueue
+        let generation = videoFrameSinkGeneration
+        actionPreviewRejectedSettings = settings
+        reset()
+        requiresGraphReplacement = false
+        currentSettings = settings
+        videoFrameSink = sink
+        videoFrameQueue = queue
+        videoFrameSinkGeneration = generation
+        videoDataMultiplexer.setSink(sink, generation: generation)
+        CameraDiagnostics.shared.record(error: error, event: "action_preview_optional_graph_rejected")
+        try configureSessionGraph(for: settings, preparesRecording: preparesRecording,
+            horizonSupportResolution: horizonSupportResolution)
+        lastConfiguredSettings = settings
+    }
+
     // CRASH1001A: outputs carry Fig session identity. Never attach an output
     // from a retired graph to a fresh session while its detach notification drains.
     private func renewSessionOutputs() {
@@ -4247,6 +4379,9 @@ actor CameraCaptureService {
         photoOutput = AVCapturePhotoOutput()
         movieOutput = AVCaptureMovieFileOutput()
         videoDataOutput = AVCaptureVideoDataOutput()
+        actionPreviewOutput.reset()
+        actionPreviewMultiplexer.setSink(nil)
+        actionPreviewMultiplexer.detachAll()
         depthDataOutput = AVCaptureDepthDataOutput()
         audioDataOutput = AVCaptureAudioDataOutput()
         metadataOutput = AVCaptureMetadataOutput()
@@ -4269,6 +4404,7 @@ actor CameraCaptureService {
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
         audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
         clearEnhancedAudioRoutes()
+        actionPreviewMultiplexer.setSink(nil)
         // The runtime tears down the old graph before atomically swapping the
         // session. Preview layers may still hold the stripped old session.
         sessionRuntime.replaceSessionIfNeeded(multiCam: multiCam)
@@ -4285,6 +4421,7 @@ actor CameraCaptureService {
         preparesRecording: Bool = false,
         horizonSupportResolution preflightedHorizonSupportResolution: HorizonLockSupportResolution? = nil
     ) throws {
+        actionPreviewGraphCommitFailed = false
         if requiresGraphReplacement {
             reset()
             requiresGraphReplacement = false
@@ -4385,6 +4522,10 @@ actor CameraCaptureService {
             }
         }
         clearEnhancedAudioRoutes()
+        // ACTLAT1006: reconnect recording first. Leaving the proxy attached
+        // while re-adding the main output can leave its greedy video port unbound.
+        actionPreviewMultiplexer.setSink(nil)
+        actionPreviewOutput.detach(from: session)
         if let currentAudioInput {
             if settings.singleCameraMode == .video {
                 currentAudioInput.multichannelAudioMode = .none
@@ -4392,7 +4533,9 @@ actor CameraCaptureService {
                 currentAudioInput.multichannelAudioMode = .firstOrderAmbisonics
             }
         }
-        if enhanced || horizon {
+        let fastPreviewProxy = wantsFastIndependentVideoPreview(for: settings)
+        let manualDimensions = enhanced || horizon || fastPreviewProxy
+        if manualDimensions || (videoDataOutput.deliversPreviewSizedOutputBuffers && !fastPreviewProxy) {
             // Set the native-size policy while detached; never encode a preview proxy as 4K.
             if session.outputs.contains(where: { $0 === videoDataOutput }) { session.removeOutput(videoDataOutput) }
             VideoDataOutputBufferRuntime.configure(
@@ -4400,6 +4543,7 @@ actor CameraCaptureService {
                 automaticDimensions: false,
                 disablePreviewSizedDelivery: true
             )
+            videoDataOutput.deliversPreviewSizedOutputBuffers = fastPreviewProxy
         }
 
         let needsAudio = graph.audioInput
@@ -4567,17 +4711,27 @@ actor CameraCaptureService {
                 ? settings.stabilization
                 : nil
         )
+        if graph.movieOutput {
+            // Apply against the final format before preview starts. Previously
+            // movie stabilization changed only when recording began.
+            configureMovieOutput(for: settings)
+        }
         configureVideoDataOutputBufferPolicy(
             for: device,
             previewSized: hasVideoDataConsumer && videoFrameSink != nil
                 && timeLapseRecorder == nil && !enhanced && !horizon,
             horizonLocked: horizon
         )
+        configureActionPreviewOutput()
         try configureHorizonLockProcessor(for: settings)
         configureCaptureControls(for: device)
         // Commit exactly once; the failure path retires this graph before reuse.
         configurationCommitAttempted = true
-        try Self.commitCatchingObjCException(session)
+        do { try Self.commitCatchingObjCException(session) }
+        catch {
+            actionPreviewGraphCommitFailed = actionPreviewOutput.isAttached(to: session)
+            throw error
+        }
         configurationCommitted = true
         activeGraph = graph
         isConfigured = true
@@ -4626,12 +4780,18 @@ actor CameraCaptureService {
             if restartFrontPhoto, isConfigured { sessionRuntime.startRunning() }
         }
 
-        if isConfigured, outputAttached != hasVideoDataConsumer {
+        let dedicatedPreviewNeedsConfiguration = actionPreviewOutput.requiresConfiguration(
+            in: session, input: currentVideoInput, enabled: wantsDedicatedActionPreview)
+        if isConfigured, outputAttached != hasVideoDataConsumer || dedicatedPreviewNeedsConfiguration {
             if !hasVideoDataConsumer {
                 videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
             }
             session.beginConfiguration()
-            if hasVideoDataConsumer {
+            if hasVideoDataConsumer, !outputAttached {
+                if wantsFastIndependentVideoPreview(for: currentSettings) {
+                    videoDataOutput.automaticallyConfiguresOutputBufferDimensions = false
+                    videoDataOutput.deliversPreviewSizedOutputBuffers = true
+                }
                 if session.canAddOutput(videoDataOutput) {
                     session.addOutput(videoDataOutput)
                     outputAttached = true
@@ -4650,11 +4810,28 @@ actor CameraCaptureService {
                         "reason": "session_cannot_add_output"
                     ])
                 }
-            } else {
+            } else if !hasVideoDataConsumer, outputAttached {
                 session.removeOutput(videoDataOutput)
                 outputAttached = false
             }
-            session.commitConfiguration()
+            configureActionPreviewOutput()
+            do { try Self.commitCatchingObjCException(session) }
+            catch {
+                requiresGraphReplacement = true
+                isConfigured = false
+                actionPreviewMultiplexer.setSink(nil)
+                CameraDiagnostics.shared.record(error: error, event: "action_preview_binding_commit_failed")
+                if actionPreviewOutput.isAttached(to: session), !movieOutput.isRecording,
+                   enhancedRecorder == nil, horizonLockRecorder == nil, timeLapseRecorder == nil {
+                    let wasRunning = session.isRunning
+                    do {
+                        try rebuildWithoutActionPreview(for: currentSettings, error: error)
+                        if wasRunning { sessionRuntime.startRunning() }
+                    } catch {
+                        CameraDiagnostics.shared.record(error: error, event: "action_preview_graph_recovery_failed")
+                    }
+                }
+            }
         }
 
         guard isConfigured else { return }
@@ -4673,6 +4850,7 @@ actor CameraCaptureService {
             hasVideoDataConsumer && outputAttached ? videoDataMultiplexer : nil,
             queue: hasVideoDataConsumer && outputAttached ? videoFrameQueue ?? frameQueue : nil
         )
+        updateActionPreviewSink()
         if wasOutputAttached != outputAttached {
             CameraDiagnostics.shared.record("video_data_output_attachment_changed", fields: [
                 "mode": currentSettings.mode.rawValue,
@@ -4687,6 +4865,60 @@ actor CameraCaptureService {
             || (settings.singleCameraMode == .video && settings.enhancedMicrophoneEnabled)
             || ((settings.singleCameraMode == .video || settings.mode == .cinematic) && settings.horizonLockMode.isEnabled)
             || (settings.mode.isPhotoMode && settings.horizonLockMode.isEnabled)
+    }
+
+    private var wantsDedicatedActionPreview: Bool {
+        let choice = currentSettings.effectiveVideoStabilizationChoice
+        return videoFrameSink != nil && currentSettings.singleCameraMode == .video
+            && currentSettings.enhancedMicrophoneEnabled && !currentSettings.horizonLockMode.isEnabled
+            && actionPreviewRejectedSettings != currentSettings
+            && (choice == .action || choice == .high)
+    }
+
+    private func wantsFastIndependentVideoPreview(for settings: ShotGuideCaptureSettings) -> Bool {
+        let choice = settings.effectiveVideoStabilizationChoice
+        return videoFrameSink != nil && settings.singleCameraMode == .video
+            && !settings.enhancedMicrophoneEnabled && !settings.horizonLockMode.isEnabled
+            && settings.timeLapseIntervalSeconds == 0 && timeLapseRecorder == nil
+            && (choice == .action || choice == .high)
+    }
+
+    // ACTLAT1006: invoked inside the existing graph transaction. Unsupported
+    // shared-port/hardware configurations retain their original recording path.
+    private func configureActionPreviewOutput() {
+        let enabled = actionPreviewOutput.configure(in: session, input: currentVideoInput,
+            enabled: wantsDedicatedActionPreview, delegate: actionPreviewMultiplexer,
+            queue: actionPreviewQueue,
+            pixelFormat: videoDataOutput.videoSettings[kCVPixelBufferPixelFormatTypeKey as String] as? OSType)
+        if enabled, let connection = actionPreviewOutput.output.connection(with: .video) {
+            _ = VideoCaptureConnectionRuntime.apply(
+                rotationAngle: CGFloat(sensorOrientationSnapshot.map { previewRotationAngle(for: $0) }
+                    ?? Double(videoRotationAngle)),
+                mirrored: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
+                stabilization: actionPreviewOutput.stabilizationPreference, to: connection)
+        }
+        updateActionPreviewSink()
+        CameraDiagnostics.shared.record("action_preview_output_configured", fields: [
+            "enabled": String(enabled), "recording_choice": currentSettings.effectiveVideoStabilizationChoice.rawValue,
+            "reason": actionPreviewOutput.rejectionReason
+                ?? (actionPreviewRejectedSettings == currentSettings ? "optional_preview_graph_rejected"
+                    : (enabled ? "independent_preview_proxy" : "not_required")),
+            "hardware_cost": String(session.hardwareCost),
+            "recording_connection_present": String(videoDataOutput.connection(with: .video) != nil),
+            "preferred_mode": actionPreviewOutput.output.connection(with: .video).map {
+                String($0.preferredVideoStabilizationMode.rawValue)
+            } ?? "unavailable",
+            "active_mode": actionPreviewOutput.output.connection(with: .video).map {
+                String($0.activeVideoStabilizationMode.rawValue)
+            } ?? "unavailable"
+        ])
+    }
+
+    private func updateActionPreviewSink() {
+        let dedicated = actionPreviewOutput.isAttached(to: session)
+        actionPreviewMultiplexer.setVideoClock(multiplexerVideoClock)
+        actionPreviewMultiplexer.setSink(dedicated ? videoFrameSink : nil, generation: videoFrameSinkGeneration)
+        videoDataMultiplexer.setSink(dedicated ? nil : videoFrameSink, generation: videoFrameSinkGeneration)
     }
 
     private func videoDataOutputBindingIsCurrent() -> Bool {
@@ -6263,9 +6495,32 @@ actor CameraCaptureService {
         }
     }
 
+    // CRTSAV1005: compare sensor controls and encoder defaults with the actual
+    // saved sample cadence; a requested/applied control value alone is not FPS.
+    private func recordMovieFrameRateReadback(for settings: ShotGuideCaptureSettings, phase: String) {
+        guard let device = currentVideoInput?.device,
+              let connection = movieOutput.connection(with: .video) else { return }
+        let outputSettings = movieOutput.outputSettings(for: connection)
+        let compression = outputSettings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
+        CameraDiagnostics.shared.record("movie_frame_rate_readback", fields: [
+            "phase": phase,
+            "mode": settings.mode.rawValue,
+            "requested_fps": String(settings.frameRate),
+            "device_max_fps": String(1 / device.activeVideoMinFrameDuration.seconds),
+            "device_min_fps": String(1 / device.activeVideoMaxFrameDuration.seconds),
+            "auto_fps_enabled": String(device.isAutoVideoFrameRateEnabled),
+            "low_light_boost_enabled": String(device.isLowLightBoostEnabled),
+            "exposure_seconds": String(device.exposureDuration.seconds),
+            "auto_max_exposure_seconds": String(device.activeMaxExposureDuration.seconds),
+            "input_min_duration_override_seconds": currentVideoInput.map { String($0.videoMinFrameDurationOverride.seconds) } ?? "unavailable",
+            "encoder_expected_fps": compression[AVVideoExpectedSourceFrameRateKey].map { String(describing: $0) } ?? "unavailable",
+            "encoder_codec": outputSettings[AVVideoCodecKey].map { String(describing: $0) } ?? "unavailable"
+        ])
+    }
+
     private func configureMovieOutput(for settings: ShotGuideCaptureSettings) {
         let preference = VideoModeStabilizationPolicy.movieOutputPreference(
-            for: settings.mode,
+            for: settings.singleCameraMode,
             horizonLockEnabled: settings.horizonLockMode.isEnabled,
             shakeStrength: settings.shakeStabilizationStrength,
             fallback: settings.stabilization,
@@ -6312,7 +6567,8 @@ actor CameraCaptureService {
             "movie_recording": String(movieOutput.isRecording),
             "horizon_recording": String(horizonLockRecorder != nil)
         ]
-        for (name, output) in [("movie", movieOutput as AVCaptureOutput), ("data", videoDataOutput as AVCaptureOutput)] {
+        for (name, output) in [("movie", movieOutput as AVCaptureOutput), ("data", videoDataOutput as AVCaptureOutput),
+                               ("preview", actionPreviewOutput.output as AVCaptureOutput)] {
             fields[name + "_attached"] = String(session.outputs.contains { $0 === output })
             if let connection = output.connection(with: .video) {
                 fields[name + "_supported"] = String(connection.isVideoStabilizationSupported)
@@ -6320,6 +6576,11 @@ actor CameraCaptureService {
                 fields[name + "_active"] = String(connection.activeVideoStabilizationMode.rawValue)
             }
         }
+        fields["data_preview_sized"] = String(videoDataOutput.deliversPreviewSizedOutputBuffers)
+        fields["preview_rejection_reason"] = actionPreviewOutput.rejectionReason
+            ?? (actionPreviewRejectedSettings == currentSettings ? "optional_preview_graph_rejected" : "none")
+        fields["preview_fast_preference"] = actionPreviewOutput.stabilizationPreference?.rawValue ?? "none"
+        fields["hardware_cost"] = String(session.hardwareCost)
         if let device = currentVideoInput?.device {
             let size = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
             fields["device_format"] = "\(size.width)x\(size.height)"
@@ -6331,6 +6592,26 @@ actor CameraCaptureService {
             fields["exposure_seconds"] = String(device.exposureDuration.seconds)
         }
         return fields
+    }
+
+    // ACTLAT1006: measure capture-matched vs causal preview on one unchanged
+    // real-device graph. The opt-in probe does not touch recording preferences.
+    func setPreviewStabilizationForLatencyProbe(captureMatched: Bool) {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard CameraPerformanceProbe.enabled,
+              arguments.contains("-ShotGuideUITestPerformanceStabilization"),
+              arguments.contains("-ShotGuideUITestNoPreferencePersistence") else { return }
+        if captureMatched {
+            let output = actionPreviewOutput.isAttached(to: session) ? actionPreviewOutput.output : videoDataOutput
+            guard let connection = output.connection(with: .video) else { return }
+            _ = VideoStabilizationConnectionRuntime.apply(VideoModeStabilizationPolicy.movieOutputPreference(
+                for: currentSettings.singleCameraMode, horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
+                shakeStrength: currentSettings.shakeStabilizationStrength, fallback: currentSettings.stabilization,
+                choice: currentSettings.effectiveVideoStabilizationChoice), to: connection)
+        } else {
+            configureVideoConnections(mirrorFrontCamera: currentSettings.position == .front
+                && currentSettings.mirrorFrontCamera, stabilization: currentSettings.stabilization)
+        }
     }
 
     private func timeLapseDeviceReadback(settings: ShotGuideCaptureSettings) -> [String: String] {
@@ -6365,7 +6646,8 @@ actor CameraCaptureService {
     ) {
         for output in session.outputs {
             guard let connection = output.connection(with: .video) else { continue }
-            let isVideoDataOutput = output === videoDataOutput
+            let isDedicatedPreview = output === actionPreviewOutput.output
+            let isVideoDataOutput = output === videoDataOutput || isDedicatedPreview
             let rotationAngle: CGFloat
             if isVideoDataOutput {
                 rotationAngle = CGFloat(
@@ -6379,15 +6661,33 @@ actor CameraCaptureService {
                     } ?? Double(videoRotationAngle)
                 )
             }
-            let preference = isVideoDataOutput
+            let recordingPreference = isVideoDataOutput
                 ? VideoModeStabilizationPolicy.videoDataOutputPreference(
-                    for: currentSettings.mode,
+                    for: currentSettings.singleCameraMode,
                     horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
                     shakeStrength: currentSettings.shakeStabilizationStrength,
                     configured: stabilization,
                     choice: currentSettings.effectiveVideoStabilizationChoice
                 )
                 : nil
+            let preference: VideoConnectionStabilizationPreference? = isDedicatedPreview ? actionPreviewOutput.stabilizationPreference : recordingPreference.map { requested in
+                // ACTLAT1006: MovieFileOutput retains Action. The independent
+                // display output can use causal hardware EIS without lookahead.
+                VideoModeStabilizationPolicy.previewDataPreference(
+                    recordingPreference: requested,
+                    carriesRecordingSamples: currentSettings.mode == .timeLapse
+                        || currentSettings.timeLapseIntervalSeconds > 0
+                        || currentSettings.enhancedMicrophoneEnabled
+                        || currentSettings.horizonLockMode.isEnabled,
+                    previewSized: videoDataOutput.deliversPreviewSizedOutputBuffers,
+                    supportsPreviewOptimized: connection.isVideoStabilizationSupported && currentVideoInput?.device.activeFormat
+                        .isVideoStabilizationModeSupported(.previewOptimized) == true,
+                    supportsLowLatency: connection.isVideoStabilizationSupported && currentVideoInput?.device.activeFormat
+                        .isVideoStabilizationModeSupported(.lowLatency) == true,
+                    supportsStandard: connection.isVideoStabilizationSupported && currentVideoInput?.device.activeFormat
+                        .isVideoStabilizationModeSupported(.standard) == true
+                )
+            }
             let readback = VideoCaptureConnectionRuntime.apply(
                 // PHJIT27001: a physical orientation change need not rewrite
                 // the fixed photo preview connection's existing transform.
@@ -6405,12 +6705,44 @@ actor CameraCaptureService {
                     "supported": "true",
                     "preferred_mode": String(readback.preferredModeRawValue),
                     "active_mode": String(readback.activeModeRawValue),
+                    "recording_preference": recordingPreference?.rawValue ?? "unchanged",
+                    "preview_only": String(!currentSettings.enhancedMicrophoneEnabled
+                        && !currentSettings.horizonLockMode.isEnabled
+                        && currentSettings.timeLapseIntervalSeconds == 0),
                     "path": "videoDataOutput"
                 ])
             }
         }
         if session.outputs.contains(where: { $0 === depthDataOutput }) {
             configureDepthDataConnection(mirrorFrontCamera: mirrorFrontCamera)
+        }
+        configureNativePreviewStabilization()
+    }
+
+    private func configureNativePreviewStabilization() {
+        let preference: VideoConnectionStabilizationPreference
+        if VideoModeStabilizationPolicy.supportsUserChoice(for: currentSettings.singleCameraMode) {
+            preference = VideoModeStabilizationPolicy.movieOutputPreference(
+                for: currentSettings.singleCameraMode,
+                horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
+                shakeStrength: currentSettings.shakeStabilizationStrength,
+                fallback: currentSettings.stabilization,
+                choice: currentSettings.effectiveVideoStabilizationChoice
+            )
+        } else {
+            // A preview layer can survive a Video -> Photo warm transition.
+            preference = .off
+        }
+        let previewPreference = VideoModeStabilizationPolicy.nativePreviewPreference(for: preference)
+        for connection in session.connections where connection.videoPreviewLayer != nil {
+            let status = VideoStabilizationConnectionRuntime.apply(previewPreference, to: connection)
+            CameraDiagnostics.shared.record("single_preview_stabilization_applied", fields: [
+                "requested": preference.rawValue,
+                "preview_requested": previewPreference.rawValue,
+                "connection_supported": String(connection.isVideoStabilizationSupported),
+                "preferred_mode": status.map { String($0.preferredModeRawValue) } ?? "unavailable",
+                "active_mode": status.map { String($0.activeModeRawValue) } ?? "unavailable"
+            ])
         }
     }
 
@@ -6762,7 +7094,7 @@ actor CameraCaptureService {
         // the effective settings for diagnostics.
         let readback = VideoDataOutputBufferRuntime.configure(
             to: videoDataOutput,
-            automaticDimensions: previewSized,
+            automaticDimensions: previewSized && !wantsFastIndependentVideoPreview(for: currentSettings),
             disablePreviewSizedDelivery: horizonLocked
         )
         let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
@@ -6862,7 +7194,15 @@ actor CameraCaptureService {
         CameraDiagnostics.shared.record("photo_shutter_sound_configured", fields:
             shutterSound.diagnosticFields.merging([
                 "mode": settings.mode.rawValue,
-                "codec": settings.photoCodec.rawValue
+                "codec": settings.photoCodec.rawValue,
+                "photo_width": String(photoSettings.maxPhotoDimensions.width),
+                "photo_height": String(photoSettings.maxPhotoDimensions.height),
+                "quality_prioritization": String(describing: photoSettings.photoQualityPrioritization),
+                "device_position": settings.position.rawValue,
+                "live_photo_requested": String(settings.livePhotoEnabled),
+                "live_photo_active": String(photoSettings.livePhotoMovieFileURL != nil),
+                "portrait_lighting": settings.mode == .portrait
+                    ? settings.portraitLightingEffect.rawValue : "not_applicable"
             ]) { _, value in value }
         )
         return photoSettings
@@ -7219,11 +7559,20 @@ actor CameraCaptureService {
         codec: CapturePhotoCodec
     ) -> CaptureResult {
         guard let data = result.data else { return result }
+        let embeddingStarted = ProcessInfo.processInfo.systemUptime
         let embedded = snapshot.embeddingImageMetadata(in: data, codec: codec)
         let embeddedData = embedded ?? data
         var metadata = result.metadata.merging(snapshot.mediaFields) { current, _ in current }
         metadata["metadataEmbedded"] = String(embedded != nil)
         metadata["locationTagged"] = String(snapshot.location != nil)
+        metadata["photoMetadataEmbeddingMilliseconds"] = String(
+            (ProcessInfo.processInfo.systemUptime - embeddingStarted) * 1_000
+        )
+        CameraDiagnostics.shared.record("photo_metadata_embedding_completed", fields: [
+            "mode": result.mode.rawValue, "codec": codec.rawValue,
+            "milliseconds": metadata["photoMetadataEmbeddingMilliseconds"] ?? "",
+            "source_bytes": String(data.count), "output_bytes": String(embeddedData.count)
+        ])
         return CaptureResult(
             kind: result.kind,
             data: embeddedData,
@@ -7258,12 +7607,14 @@ actor CameraCaptureService {
         isDeferredProxy: Bool,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> (saved: Bool, identifier: String?) {
+        let savingStarted = ProcessInfo.processInfo.systemUptime
         let pending = try stagePendingPhoto(
             data: data,
             pairedVideoURL: pairedVideoURL,
             isDeferredProxy: isDeferredProxy,
             metadataSnapshot: metadataSnapshot
         )
+        let stagingMilliseconds = (ProcessInfo.processInfo.systemUptime - savingStarted) * 1_000
         let status = await requestPhotoLibraryAuthorizationIfNeeded()
         try Task.checkCancellation()
         guard status == .authorized || status == .limited else {
@@ -7281,6 +7632,11 @@ actor CameraCaptureService {
             recordPendingPhotoLibraryMedia(pending, reason: "save_failed")
             throw error
         }
+        CameraDiagnostics.shared.record("photo_library_save_completed", fields: [
+            "id": pending.job.id, "asset_identifier": identifier,
+            "payload_bytes": String(data.count), "staging_milliseconds": String(stagingMilliseconds),
+            "total_milliseconds": String((ProcessInfo.processInfo.systemUptime - savingStarted) * 1_000)
+        ])
         return (true, identifier)
     }
 
@@ -7307,9 +7663,114 @@ actor CameraCaptureService {
         return true
     }
 
-    private struct StagedPhotoLibraryMedia {
+    private struct StagedPhotoLibraryMedia: Sendable {
         let job: PendingPhotoLibraryMedia
         let directory: URL
+    }
+
+    /// Import the native original and its derivative in one Photos transaction.
+    /// Each keeps its own durable payload, filename and recovery journal.
+    private func savePhotoPairToLibrary(
+        original: Data, processed: Data, pairedVideoURL: URL?,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws -> [(saved: Bool, identifier: String?)] {
+        let started = ProcessInfo.processInfo.systemUptime
+        var pending: [StagedPhotoLibraryMedia] = []
+        do {
+            pending.append(try stagePendingPhoto(data: original, pairedVideoURL: nil,
+                isDeferredProxy: false, metadataSnapshot: metadataSnapshot))
+            pending.append(try stagePendingPhoto(data: processed, pairedVideoURL: pairedVideoURL,
+                isDeferredProxy: false, metadataSnapshot: metadataSnapshot))
+        } catch {
+            for item in pending { recordPendingPhotoLibraryMedia(item, reason: "pair_staging_failed") }
+            throw error
+        }
+        let status = await requestPhotoLibraryAuthorizationIfNeeded()
+        try Task.checkCancellation()
+        guard status == .authorized || status == .limited else {
+            for item in pending { recordPendingPhotoLibraryMedia(item, reason: "authorization_\(status.rawValue)") }
+            return pending.map { _ in (false, nil) }
+        }
+        var identifiers: [String: String]
+        do {
+            identifiers = try await savePendingPhotoLibraryMediaBatch(pending)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // A rejected batch must not prevent a valid native original from
+            // being saved. Retry the same journal identities individually.
+            identifiers = [:]
+            var firstError: Error?
+            for item in pending {
+                do {
+                    identifiers[item.job.id] = try await savePendingPhotoLibraryMedia(item.job, directory: item.directory)
+                    PendingPhotoLibraryMediaStore.remove(item.directory)
+                } catch {
+                    recordPendingPhotoLibraryMedia(item, reason: "save_failed")
+                    firstError = firstError ?? error
+                }
+            }
+            if let firstError { throw firstError }
+        }
+        let results = pending.map { item -> (saved: Bool, identifier: String?) in
+            let identifier = identifiers[item.job.id]
+            if identifier != nil { PendingPhotoLibraryMediaStore.remove(item.directory) }
+            return (identifier != nil, identifier)
+        }
+        CameraDiagnostics.shared.record("photo_library_pair_save_completed", fields: [
+            "asset_count": String(identifiers.count),
+            "total_milliseconds": String((ProcessInfo.processInfo.systemUptime - started) * 1_000)
+        ])
+        return results
+    }
+
+    /// Opt-in physical Photos failure/replay fixture. It touches only its two
+    /// new journals and assets, without starting a camera or draining old jobs.
+    func photoPairRecoveryAcceptance(original: Data) async throws -> [String: String] {
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestNoPreferencePersistence"),
+              ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_PHOTO_BATCH_RECOVERY"] == "1",
+              [.authorized, .limited].contains(PHPhotoLibrary.authorizationStatus(for: .readWrite)) else {
+            throw CaptureError.unsupported("Explicit photo-pair recovery acceptance is required")
+        }
+        let snapshot = CaptureMetadataSnapshot.current(location: nil,
+            mediaFields: ["request_id": "PHFAST1006-recovery"])
+        let invalid = Data("PHFAST1006-invalid-photo-fixture".utf8)
+        let first = try stagePendingPhoto(data: original, pairedVideoURL: nil,
+            isDeferredProxy: false, metadataSnapshot: snapshot)
+        let second = try stagePendingPhoto(data: invalid, pairedVideoURL: nil,
+            isDeferredProxy: false, metadataSnapshot: snapshot)
+        var batchWasRejected = false
+        do {
+            _ = try await savePendingPhotoLibraryMediaBatch([first, second])
+        } catch { batchWasRejected = true }
+        guard batchWasRejected,
+              FileManager.default.fileExists(atPath: first.directory.appendingPathComponent(first.job.payloadFilename).path),
+              FileManager.default.fileExists(atPath: second.directory.appendingPathComponent(second.job.payloadFilename).path) else {
+            throw CaptureError.saveFailed("Invalid batch was accepted or lost a durable original")
+        }
+        let firstID = try await savePendingPhotoLibraryMedia(first.job, directory: first.directory)
+        var invalidWasRejected = false
+        do { _ = try await savePendingPhotoLibraryMedia(second.job, directory: second.directory) }
+        catch { invalidWasRejected = true }
+        guard invalidWasRejected else { throw CaptureError.saveFailed("Invalid fixture was not rejected") }
+        try original.write(to: second.directory.appendingPathComponent(second.job.payloadFilename), options: .atomic)
+        async let resumeImport = savePendingPhotoLibraryMediaBatch([first, second])
+        async let concurrentReplay = savePendingPhotoLibraryMediaBatch([first, second])
+        let (resumed, replayed) = try await (resumeImport, concurrentReplay)
+        guard resumed == replayed, resumed[first.job.id] == firstID,
+              let secondID = resumed[second.job.id], secondID != firstID else {
+            throw CaptureError.saveFailed("Checkpoint replay duplicated a photo")
+        }
+        PendingPhotoLibraryMediaStore.remove(first.directory)
+        PendingPhotoLibraryMediaStore.remove(second.directory)
+        return ["batch_rejected": "true", "durable_files_after_failure": "true",
+            "individual_invalid_rejected": "true", "checkpoint_replay_same_identifiers": "true",
+            "concurrent_replay_same_identifiers": "true",
+            "original_identifier": firstID, "processed_identifier": secondID, "photos_deleted": "false"]
+        #else
+        throw CaptureError.unsupported("Photo-pair recovery acceptance is unavailable")
+        #endif
     }
 
     private func stagePendingPhoto(
@@ -7395,61 +7856,106 @@ actor CameraCaptureService {
         _ job: PendingPhotoLibraryMedia,
         directory: URL
     ) async throws -> String {
-        let payloadURL = directory.appendingPathComponent(job.payloadFilename)
-        guard FileManager.default.fileExists(atPath: payloadURL.path) else {
-            throw CaptureError.saveFailed("대기 중인 미디어 원본을 읽을 수 없습니다.")
-        }
-        if let existing = existingPhotoLibraryIdentifier(
-            originalFilename: job.originalFilename,
-            capturedAt: job.metadataSnapshot?.capturedAt
-        ) {
-            return existing
-        }
-        var identifier: String?
-        var mutationError: Error?
-        try await PHPhotoLibrary.shared().performChanges {
-            let request = PHAssetCreationRequest.forAsset()
-            request.creationDate = job.metadataSnapshot?.capturedAt
-            request.location = job.metadataSnapshot?.photoLibraryLocation
-            let options = PHAssetResourceCreationOptions()
-            options.originalFilename = job.originalFilename
-            if job.kind == .video {
-                options.shouldMoveFile = false
-                request.addResource(with: .video, fileURL: payloadURL, options: options)
-            } else {
-                guard let data = try? Data(contentsOf: payloadURL) else {
-                    mutationError = CaptureError.saveFailed("대기 중인 미디어 원본을 읽을 수 없습니다.")
-                    return
-                }
-                request.addResource(
-                    with: job.isDeferredProxy ? .photoProxy : .photo,
-                    data: data,
-                    options: options
-                )
-            }
-            if let pairedVideoFilename = job.pairedVideoFilename {
-                let pairedURL = directory.appendingPathComponent(pairedVideoFilename)
-                let pairedOptions = PHAssetResourceCreationOptions()
-                pairedOptions.originalFilename = pairedVideoFilename
-                pairedOptions.shouldMoveFile = false
-                request.addResource(with: .pairedVideo, fileURL: pairedURL, options: pairedOptions)
-            }
-            guard let placeholder = request.placeholderForCreatedAsset else {
-                mutationError = CaptureError.saveFailed("미디어 자산 식별자를 만들 수 없습니다.")
-                return
-            }
-            identifier = placeholder.localIdentifier
-        }
-        if let mutationError { throw mutationError }
-        guard let identifier,
-              PHAsset.fetchAssets(
-                withLocalIdentifiers: [identifier],
-                options: nil
-              ).firstObject != nil else {
+        let identifiers = try await savePendingPhotoLibraryMediaBatch([
+            StagedPhotoLibraryMedia(job: job, directory: directory)
+        ])
+        guard let identifier = identifiers[job.id] else {
             throw CaptureError.saveFailed("미디어의 사진 보관함 저장 결과를 확인할 수 없습니다.")
         }
-        CameraPerformanceProbe.shared.saved([identifier])
         return identifier
+    }
+
+    private func savePendingPhotoLibraryMediaBatch(
+        _ items: [StagedPhotoLibraryMedia]
+    ) async throws -> [String: String] {
+        while photoLibraryImportInProgress {
+            await withCheckedContinuation { photoLibraryImportWaiters.append($0) }
+            try Task.checkCancellation()
+        }
+        photoLibraryImportInProgress = true
+        defer {
+            photoLibraryImportInProgress = false
+            let waiters = photoLibraryImportWaiters
+            photoLibraryImportWaiters.removeAll(keepingCapacity: true)
+            for waiter in waiters { waiter.resume() }
+        }
+        try Task.checkCancellation()
+        var identifiers: [String: String] = [:]
+        var unresolved: [StagedPhotoLibraryMedia] = []
+        for item in items {
+            // Newly committed Photos assets can be fetched by ID before the
+            // creation-date/filename query catches up. Reuse the exact readback
+            // result for concurrent retries; bound it to the last 256 jobs.
+            if let recent = recentPhotoLibraryImports[item.job.id],
+               PHAsset.fetchAssets(withLocalIdentifiers: [recent], options: nil).firstObject != nil {
+                identifiers[item.job.id] = recent
+            } else if let existing = existingPhotoLibraryIdentifier(
+                originalFilename: item.job.originalFilename, capturedAt: item.job.metadataSnapshot?.capturedAt
+            ) {
+                identifiers[item.job.id] = existing
+            } else {
+                guard FileManager.default.fileExists(atPath: item.directory.appendingPathComponent(item.job.payloadFilename).path) else {
+                    throw CaptureError.saveFailed("대기 중인 미디어 원본을 읽을 수 없습니다.")
+                }
+                unresolved.append(item)
+            }
+        }
+        guard !unresolved.isEmpty else { return identifiers }
+        var mutationError: Error?
+        try await PHPhotoLibrary.shared().performChanges {
+            for item in unresolved {
+                let job = item.job
+                let directory = item.directory
+                let payloadURL = directory.appendingPathComponent(job.payloadFilename)
+                let request = PHAssetCreationRequest.forAsset()
+                request.creationDate = job.metadataSnapshot?.capturedAt
+                request.location = job.metadataSnapshot?.photoLibraryLocation
+                let options = PHAssetResourceCreationOptions()
+                options.originalFilename = job.originalFilename
+                if job.kind == .video {
+                    options.shouldMoveFile = false
+                    request.addResource(with: .video, fileURL: payloadURL, options: options)
+                } else {
+                    // The immutable encoded file is already durably staged. Let
+                    // Photos import it directly without another full-size heap copy.
+                    // Keep it until success so pending-media recovery remains valid.
+                    options.shouldMoveFile = false
+                    request.addResource(
+                        with: job.isDeferredProxy ? .photoProxy : .photo,
+                        fileURL: payloadURL,
+                        options: options
+                    )
+                }
+                if let pairedVideoFilename = job.pairedVideoFilename {
+                    let pairedURL = directory.appendingPathComponent(pairedVideoFilename)
+                    let pairedOptions = PHAssetResourceCreationOptions()
+                    pairedOptions.originalFilename = pairedVideoFilename
+                    pairedOptions.shouldMoveFile = false
+                    request.addResource(with: .pairedVideo, fileURL: pairedURL, options: pairedOptions)
+                }
+                guard let placeholder = request.placeholderForCreatedAsset else {
+                    mutationError = CaptureError.saveFailed("미디어 자산 식별자를 만들 수 없습니다.")
+                    return
+                }
+                identifiers[job.id] = placeholder.localIdentifier
+            }
+        }
+        if let mutationError { throw mutationError }
+        for item in unresolved {
+            guard let identifier = identifiers[item.job.id],
+                  PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject != nil else {
+                throw CaptureError.saveFailed("미디어의 사진 보관함 저장 결과를 확인할 수 없습니다.")
+            }
+            if recentPhotoLibraryImports[item.job.id] == nil {
+                recentPhotoLibraryImportOrder.append(item.job.id)
+            }
+            recentPhotoLibraryImports[item.job.id] = identifier
+        }
+        while recentPhotoLibraryImportOrder.count > 256 {
+            recentPhotoLibraryImports.removeValue(forKey: recentPhotoLibraryImportOrder.removeFirst())
+        }
+        CameraPerformanceProbe.shared.saved(Array(identifiers.values))
+        return identifiers
     }
 
     private func requestPhotoLibraryAuthorizationIfNeeded() async -> PHAuthorizationStatus {
@@ -8227,8 +8733,13 @@ private final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegat
 }
 
 private final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    private let diagnosticLabel: String
+    init(diagnosticLabel: String = "capture") { self.diagnosticLabel = diagnosticLabel; super.init() }
     private let lock = NSLock()
     private var sink: AVCaptureVideoDataOutputSampleBufferDelegate?
+    private var sinkGeneration: CaptureGeneration?
+    private var sinkRevision: UInt64 = 0
+    private var sinkEarliestHostTime: TimeInterval = 0
     private var recorder: TimeLapseRecordingCoordinator?
     private var enhancedRecorder: EnhancedMicrophoneRecorder?
     private var horizonProcessor: HorizonLockFrameProcessor?
@@ -8275,9 +8786,14 @@ private final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutp
         lock.withLock { horizonTransformObserver = observer }
     }
 
-    func setSink(_ sink: AVCaptureVideoDataOutputSampleBufferDelegate?) {
+    func setSink(_ sink: AVCaptureVideoDataOutputSampleBufferDelegate?, generation: CaptureGeneration? = nil) {
         lock.lock()
+        if self.sink !== sink || sinkGeneration != generation {
+            sinkRevision &+= 1
+            sinkEarliestHostTime = ProcessInfo.processInfo.systemUptime
+        }
         self.sink = sink
+        sinkGeneration = generation
         lock.unlock()
     }
 
@@ -8310,6 +8826,9 @@ private final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutp
     ) {
         lock.lock()
         let sink = self.sink
+        let sinkRevision = self.sinkRevision
+        let earliest = sinkEarliestHostTime
+        let clock = videoClock
         let recorder = self.recorder
         let enhancedRecorder = self.enhancedRecorder
         let horizonProcessor = self.horizonProcessor
@@ -8322,16 +8841,30 @@ private final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutp
         if let horizonProcessor {
             guard let frame = horizonProcessor.process(sampleBuffer) else { return }
             deliveredSampleBuffer = frame.sampleBuffer
-            sink?.captureOutput?(output, didOutput: deliveredSampleBuffer, from: connection)
+            deliverPreview(sink, revision: sinkRevision, earliest: earliest, clock: clock,
+                output: output, sample: deliveredSampleBuffer, connection: connection)
             horizonTransformObserver?(frame.transform)
             horizonSink?.appendVideo(deliveredSampleBuffer)
             recorder?.append(deliveredSampleBuffer)
         } else {
             deliveredSampleBuffer = sampleBuffer
-            sink?.captureOutput?(output, didOutput: deliveredSampleBuffer, from: connection)
+            deliverPreview(sink, revision: sinkRevision, earliest: earliest, clock: clock,
+                output: output, sample: deliveredSampleBuffer, connection: connection)
             recorder?.append(deliveredSampleBuffer)
             enhancedRecorder?.appendVideo(deliveredSampleBuffer)
         }
+    }
+
+    // ACTLAT1006: queued samples from a retired binding cannot populate the
+    // next preview. Recording receives every sample independently of this gate.
+    private func deliverPreview(_ sink: AVCaptureVideoDataOutputSampleBufferDelegate?, revision: UInt64,
+                                earliest: TimeInterval, clock: CMClock?, output: AVCaptureOutput,
+                                sample: CMSampleBuffer, connection: AVCaptureConnection) {
+        guard let sink, lock.withLock({ sinkRevision == revision }) else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+        let host = clock.map { CMSyncConvertTime(pts, from: $0, to: CMClockGetHostTimeClock()) } ?? pts
+        guard host.isNumeric, host.seconds >= earliest else { return }
+        sink.captureOutput?(output, didOutput: sample, from: connection)
     }
 
     /// Records how old the frame being forwarded is, every 30th frame.
@@ -8353,6 +8886,7 @@ private final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutp
         guard converted.isNumeric else { return }
         lagSamplesEmitted += 1
         CameraDiagnostics.shared.record("video_delivery_lag", fields: [
+            "path": diagnosticLabel,
             // Raw and converted side by side: if they agree the video really is
             // that far behind, if only the converted value is large then the
             // conversion (not the pipeline) is what is off.

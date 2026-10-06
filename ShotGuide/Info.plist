@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Save the camera preview and HUD together as a picture-in-picture video.</string>
 	<key>CFBundleDisplayName</key>
 	<string>YYY CAM</string>
 	<key>CFBundleExecutable</key>

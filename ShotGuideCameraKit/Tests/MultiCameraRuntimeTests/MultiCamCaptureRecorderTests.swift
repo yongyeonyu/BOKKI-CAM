@@ -14,6 +14,58 @@ private struct QueuedSampleBuffer: @unchecked Sendable {
 }
 
 final class MultiCamCaptureRecorderTests: XCTestCase {
+    func testACTPER1005DelayedSourceFramesRemainWritableAfterWriterReadiness() async throws {
+        let directory = try makeTemporaryDirectory(prefix: "ACTPER1005-delayed-source")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let clock = CMClockGetHostTimeClock()
+        let sourceStart = CMClockGetTime(clock) - CMTime(seconds: 2, preferredTimescale: 1_000_000)
+        let coordinator = DualCaptureRecordingCoordinator(
+            frontURL: directory.appendingPathComponent("front.mov"),
+            backURL: directory.appendingPathComponent("back.mov"),
+            audioRoutes: [], frontAudioRouteID: nil, backAudioRouteID: nil, stemURLs: [:],
+            videoCodec: .h264, hdrEnabled: false, frontFrameRate: 30, backFrameRate: 30,
+            videoRotationAngle: 0, synchronizationClock: clock, requestedCaptureStart: sourceStart)
+        let pixels = try makePixelBuffer(width: 160, height: 120)
+        let format = try makeVideoFormat(for: pixels)
+        for frame in 0..<6 {
+            let sample = try makeVideoSample(pixelBuffer: pixels, format: format,
+                presentationTimeStamp: sourceStart + CMTime(value: Int64(frame), timescale: 30))
+            coordinator.appendVideo(sample, side: .front)
+            coordinator.appendVideo(sample, side: .back)
+        }
+        let result = try await coordinator.finish()
+        XCTAssertGreaterThan(result.frontFrameCount, 0)
+        XCTAssertGreaterThan(result.backFrameCount, 0)
+        XCTAssertEqual(result.commonStartSeconds, sourceStart.seconds, accuracy: 0.001)
+    }
+
+    func testACTPER1005StopBoundaryExcludesMarkerFramesAndWaitsForBothSensors() throws {
+        let directory = try makeTemporaryDirectory(prefix: "ACTPER1005-stop-boundary")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let origin = CMTime(value: 1, timescale: 1)
+        let end = CMTime(value: 11, timescale: 10)
+        let coordinator = DualCaptureRecordingCoordinator(
+            frontURL: directory.appendingPathComponent("front.mov"),
+            backURL: directory.appendingPathComponent("back.mov"),
+            audioRoutes: [], frontAudioRouteID: nil, backAudioRouteID: nil, stemURLs: [:],
+            videoCodec: .h264, hdrEnabled: false, frontFrameRate: 30, backFrameRate: 30,
+            videoRotationAngle: 0, requestedCaptureStart: origin)
+        let pixels = try makePixelBuffer(width: 160, height: 120)
+        let format = try makeVideoFormat(for: pixels)
+        let preStart = try makeVideoSample(pixelBuffer: pixels, format: format,
+            presentationTimeStamp: origin - CMTime(value: 1, timescale: 30))
+        let inside = try makeVideoSample(pixelBuffer: pixels, format: format,
+            presentationTimeStamp: origin + CMTime(value: 1, timescale: 30))
+        let marker = try makeVideoSample(pixelBuffer: pixels, format: format, presentationTimeStamp: end)
+        coordinator.requestCaptureStop(at: end)
+        XCTAssertFalse(coordinator.acceptsVideoSourceSample(preStart, side: .front))
+        XCTAssertTrue(coordinator.acceptsVideoSourceSample(inside, side: .front))
+        XCTAssertFalse(coordinator.acceptsVideoSourceSample(marker, side: .front))
+        XCTAssertFalse(coordinator.captureStopBoundaryReached)
+        XCTAssertFalse(coordinator.acceptsVideoSourceSample(marker, side: .back))
+        XCTAssertTrue(coordinator.captureStopBoundaryReached)
+    }
+
     func testALLRUN9072QueuedAudioDrainsAfterStopAcceptingBeforeFinish() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ALLRUN9072-\(UUID().uuidString)")

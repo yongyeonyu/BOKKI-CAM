@@ -32,6 +32,7 @@ final class RealtimeMultiCameraPiPState: @unchecked Sendable {
     private let mapContext = CIContext(options: [.cacheIntermediates: false])
     private var snapshots: [Snapshot]
     private let maximumSnapshots = 240
+    private var historyWasPruned = false
 
     init(
         configuration: MultiCamPreviewConfiguration,
@@ -76,6 +77,12 @@ final class RealtimeMultiCameraPiPState: @unchecked Sendable {
         } else {
             mapCGImage = nil
         }
+        update(hudState: hudState, mapCGImage: mapCGImage)
+    }
+
+    // RTPIPH1006: MapLibre already returns a CGImage. Publish map + telemetry
+    // atomically without another GPU render or per-frame bitmap conversion.
+    func update(hudState: RideTelemetryState?, mapCGImage: CGImage?) {
         lock.lock()
         defer { lock.unlock() }
         guard let current = snapshots.last else { return }
@@ -86,7 +93,7 @@ final class RealtimeMultiCameraPiPState: @unchecked Sendable {
             measurementSystem: current.measurementSystem,
             hudLayout: current.hudLayout,
             hudState: hudState,
-            mapImage: mapCGImage,
+            mapImage: hudState == nil ? nil : mapCGImage,
             presentationClock: current.presentationClock
         ))
     }
@@ -108,6 +115,7 @@ final class RealtimeMultiCameraPiPState: @unchecked Sendable {
                 upper = middle
             }
         }
+        guard lower > 0 || !historyWasPruned else { return nil }
         return snapshots[max(0, lower - 1)]
     }
 
@@ -122,6 +130,19 @@ final class RealtimeMultiCameraPiPState: @unchecked Sendable {
         }
         if snapshots.count > maximumSnapshots {
             snapshots.removeFirst(snapshots.count - maximumSnapshots)
+            historyWasPruned = true
+        }
+        // RTPIPH1006: camera/encoder queues are bounded well below three seconds.
+        // Keep one predecessor for exact lookup, not minutes of distinct map bitmaps.
+        if let latest = snapshots.last {
+            var removalCount = 0
+            while removalCount + 1 < snapshots.count,
+                  snapshots[removalCount + 1].hostTimeSeconds < latest.hostTimeSeconds - 3 {
+                removalCount += 1
+            }
+            if removalCount > 0 {
+                snapshots.removeFirst(removalCount); historyWasPruned = true
+            }
         }
     }
 

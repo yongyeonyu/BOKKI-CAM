@@ -1,5 +1,7 @@
 import CoreLocation
 import enum CameraCore.RideHUDMapCameraPolicy
+import enum CameraCore.RideHUDMapDirectionPolicy
+import enum CameraCore.RideHUDMapOrientation
 import CameraUI
 @preconcurrency import MapLibre
 import SwiftUI
@@ -67,7 +69,7 @@ enum RacingHUDMapStyle {
             speedMetersPerSecond: telemetry.speedMetersPerSecond, altitude: location.altitude,
             horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy,
             courseDegrees: location.courseDegrees, isFullAccuracy: location.isFullAccuracy,
-            timestamp: location.timestamp)
+            timestamp: location.timestamp, headingDegrees: telemetry.headingDegrees ?? location.headingDegrees)
     }
 }
 
@@ -77,6 +79,7 @@ struct RacingHUDMapSurface: View {
     let forceRadar: Bool
     let layoutAccessibilityValue: String?
     var placement: HUDMapFadeLayout.Placement = .bottom
+    var orientation: RideHUDMapOrientation = .northUp
 
     @State private var mapAvailable = true
 
@@ -92,12 +95,14 @@ struct RacingHUDMapSurface: View {
                     let renderSize = HUDMapFadeLayout.renderSize(for: proxy.size)
                     Group {
                         if forceRadar || !mapAvailable {
-                            RacingHUDRadar(location: location, track: track)
+                            RacingHUDRadar(location: location, track: track, bearingDegrees: bearingDegrees)
                         } else {
                             RacingHUDVectorMap(
                                 location: location,
                                 track: track,
                                 placement: placement,
+                                orientation: orientation,
+                                bearingDegrees: bearingDegrees,
                                 onAvailabilityChange: { mapAvailable = $0 }
                             )
                         }
@@ -115,8 +120,9 @@ struct RacingHUDMapSurface: View {
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, Color(red: 0.02, green: 0.78, blue: 0.96))
                     .shadow(color: .black.opacity(0.92), radius: 3)
-                    .rotationEffect(.degrees(RideHUDMapCameraPolicy.markerRotationDegrees(
-                        courseDegrees: location?.courseDegrees
+                    .rotationEffect(.degrees(RideHUDMapDirectionPolicy.markerRotationDegrees(
+                        courseDegrees: location?.courseDegrees, headingDegrees: location?.headingDegrees,
+                        speedMetersPerSecond: location?.speedMetersPerSecond, bearingDegrees: bearingDegrees
                     )))
                     .offset(y: 7)
                     .accessibilityHidden(true)
@@ -140,6 +146,8 @@ struct RacingHUDMapSurface: View {
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                     Image(systemName: "location.north.fill")
                         .font(.system(size: 11, weight: .bold))
+                        .rotationEffect(.degrees(RideHUDMapDirectionPolicy.northRotationDegrees(
+                            bearingDegrees: bearingDegrees)))
                 }
                 .frame(width: 26)
 
@@ -166,7 +174,7 @@ struct RacingHUDMapSurface: View {
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("shotguide.ride.hud.map")
         .accessibilityLabel(forceRadar || !mapAvailable ? "GPS radar map" : "OpenFreeMap driving map")
-        .accessibilityValue((layoutAccessibilityValue ?? (location == nil ? "Waiting for GPS" : headingText)) + "; map placement: " + placement.rawValue)
+        .accessibilityValue((layoutAccessibilityValue ?? (location == nil ? "Waiting for GPS" : headingText)) + "; map placement: " + placement.rawValue + "; map orientation: " + orientation.rawValue)
     }
 
     private func fade(_ stops: [HUDMapFadeLayout.Stop]) -> LinearGradient {
@@ -176,7 +184,45 @@ struct RacingHUDMapSurface: View {
     }
 
     private var headingText: String {
-        RideHUDMapCameraPolicy.headingText(courseDegrees: location?.courseDegrees)
+        RideHUDMapCameraPolicy.headingText(courseDegrees: location == nil ? nil :
+            RideHUDMapDirectionPolicy.bearingDegrees(orientation: .courseUp,
+                courseDegrees: location?.courseDegrees, headingDegrees: location?.headingDegrees,
+                speedMetersPerSecond: location?.speedMetersPerSecond))
+    }
+
+    private var bearingDegrees: Double {
+        RideHUDMapDirectionPolicy.bearingDegrees(orientation: orientation,
+            courseDegrees: location?.courseDegrees, headingDegrees: location?.headingDegrees,
+            speedMetersPerSecond: location?.speedMetersPerSecond)
+    }
+}
+
+// MAPDIR1005: this control sits above the HUD's edit gesture layer, outside its
+// scale transform, so even a small map retains a 44-point touch target.
+struct RideHUDMapCompassButton: View {
+    let orientation: RideHUDMapOrientation
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            Image(systemName: "safari")
+                .font(.system(size: 24, weight: .semibold))
+                .overlay(alignment: .topTrailing) {
+                    Text(orientation == .northUp ? "N" : "↑")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .offset(x: 5, y: -3)
+                }
+                .foregroundStyle(orientation == .northUp ? .white : .yellow)
+                .frame(width: 44, height: 44)
+                .background(.black.opacity(0.68), in: Circle())
+                .overlay(Circle().stroke(.white.opacity(0.18), lineWidth: 1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("shotguide.ride.hud.map.compass")
+        .accessibilityLabel("Map direction")
+        .accessibilityValue(orientation == .northUp ? Text("North Up") : Text("Direction Up"))
+        .accessibilityHint("Switch between north up and direction up")
     }
 }
 
@@ -184,6 +230,8 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
     let location: RideLocationSnapshot?
     let track: [RideCoordinate]
     let placement: HUDMapFadeLayout.Placement
+    let orientation: RideHUDMapOrientation
+    let bearingDegrees: Double
     let onAvailabilityChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -254,6 +302,7 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
         private var lastRouteUpdateUptime: TimeInterval = 0
         private var lastCameraUpdateUptime: TimeInterval = 0
         private var lastCameraLocation: RideLocationSnapshot?
+        private var lastCameraOrientation: RideHUDMapOrientation?
         private var lastCameraViewportSize: CGSize = .zero
         private var pendingCameraUpdate: DispatchWorkItem?
         private var lastPublishedAvailability: Bool?
@@ -296,10 +345,11 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
                 updateRoute(parent.track, in: mapView)
             }
             let viewportChanged = mapView.bounds.size != lastCameraViewportSize
+            let orientationChanged = parent.orientation != lastCameraOrientation
             guard let location = parent.location,
-                  location != lastCameraLocation || viewportChanged else { return }
+                  location != lastCameraLocation || viewportChanged || orientationChanged else { return }
             let elapsed = uptime - lastCameraUpdateUptime
-            guard elapsed >= 0.2 || viewportChanged else {
+            guard elapsed >= 0.2 || viewportChanged || orientationChanged else {
                 // HUDSPD1003: coalesce rapid fixes without dropping the final fix
                 // when GPS pauses before another SwiftUI update can arrive.
                 if pendingCameraUpdate == nil {
@@ -315,9 +365,10 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
             }
             pendingCameraUpdate?.cancel()
             pendingCameraUpdate = nil
-            let animate = !viewportChanged && lastCameraLocation != nil && mapView.style != nil
+            let animate = !viewportChanged && !orientationChanged && lastCameraLocation != nil && mapView.style != nil
             lastCameraUpdateUptime = uptime
             lastCameraLocation = location
+            lastCameraOrientation = parent.orientation
             lastCameraViewportSize = mapView.bounds.size
             // HUDINT1004: SDK bounds must use the same renderer scale as the camera.
             let minimum = RideHUDMapCameraPolicy.rendererZoomLevel(
@@ -335,7 +386,7 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
                     speedMetersPerSecond: location.speedMetersPerSecond,
                     viewportSize: mapView.bounds.size
                 ),
-                direction: RideHUDMapCameraPolicy.mapBearingDegrees,
+                direction: parent.bearingDegrees,
                 animated: animate
             )
         }
@@ -455,6 +506,7 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
 private struct RacingHUDRadar: View {
     let location: RideLocationSnapshot?
     let track: [RideCoordinate]
+    let bearingDegrees: Double
 
     var body: some View {
         Canvas { context, size in
@@ -491,7 +543,8 @@ private struct RacingHUDRadar: View {
                 centerLatitude: location.latitude, centerLongitude: location.longitude,
                 zoomLevel: zoom, viewportSize: size
             ) else { return nil }
-            return CGPoint(x: size.width / 2 + offset.x, y: size.height / 2 + offset.y)
+            let rotated = RideHUDMapDirectionPolicy.rotatedOffset(offset, bearingDegrees: bearingDegrees)
+            return CGPoint(x: size.width / 2 + rotated.x, y: size.height / 2 + rotated.y)
         }
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import CameraCore
+import CoreGraphics
 
 /// Position, size, mask and main-camera changes on the raw take's common clock.
 struct PiPVideoLayoutSample: Codable, Sendable {
@@ -19,14 +20,93 @@ final class RecordingCompositionSession {
     let backgroundEnabled: Bool
     private let startedAt: Double
     private(set) var layoutSamples: [PiPVideoLayoutSample]
+    private let hudStyle: RideHUDStyle?
+    private let hudLayout: RideHUDVideoLayout
+    private var mapTask: Task<Void, Never>?
+    private var pendingMapState: RideTelemetryState?
+    private var mapGeneration = 0
+    private var acceptsHUDUpdates = true
+    private var canvasAspectRatio: CGFloat = 16 / 9
+    private var mapTrack: [RideCoordinate] = []
+    private var preparingInitialMap = false
 
     init(configuration: MultiCamPreviewConfiguration, hudStyle: RideHUDStyle?, measurementSystem: RideMeasurementSystem,
          hudLayout: RideHUDVideoLayout, backgroundEnabled: Bool, hostSeconds: Double) {
         self.backgroundEnabled = backgroundEnabled
+        self.hudStyle = hudStyle; self.hudLayout = hudLayout
         startedAt = hostSeconds
         state = RealtimeMultiCameraPiPState(configuration: configuration, hudStyle: hudStyle,
                                            measurementSystem: measurementSystem, hudLayout: hudLayout)
         layoutSamples = [.init(mediaSeconds: 0, configuration: configuration)]
+    }
+
+    // RTPIPH1006: prepare the initial valid-GPS map before capture admission.
+    // Subsequent snapshots use one in-flight task and coalesce heading ticks.
+    func prepareTelemetry(_ telemetry: RideTelemetryState?, canvasAspectRatio: CGFloat) async {
+        self.canvasAspectRatio = max(0.1, canvasAspectRatio)
+        guard let telemetry, hudStyle == .dashboard else {
+            updateTelemetry(telemetry); return
+        }
+        mapGeneration += 1; mapTask?.cancel(); mapTask = nil
+        preparingInitialMap = true
+        await publishMap(for: telemetry)
+        preparingInitialMap = false
+        if let pending = pendingMapState { updateTelemetry(pending) }
+    }
+
+    func updateTelemetry(_ telemetry: RideTelemetryState?) {
+        guard acceptsHUDUpdates else { return }
+        guard let telemetry, hudStyle == .dashboard else {
+            mapGeneration += 1
+            mapTask?.cancel(); mapTask = nil; pendingMapState = nil
+            state.update(hudState: telemetry); return
+        }
+        pendingMapState = telemetry
+        guard mapTask == nil, !preparingInitialMap else { return }
+        let generation = mapGeneration
+        mapTask = Task { [weak self] in
+            guard let self else { return }
+            while self.acceptsHUDUpdates, !Task.isCancelled,
+                  generation == self.mapGeneration, let pending = self.pendingMapState {
+                self.pendingMapState = nil
+                await self.publishMap(for: pending)
+                do { try await Task.sleep(for: .milliseconds(500)) }
+                catch { break }
+            }
+            if generation == self.mapGeneration { self.mapTask = nil }
+        }
+    }
+
+    func finishHUDUpdates() {
+        acceptsHUDUpdates = false; mapGeneration += 1
+        mapTask?.cancel(); mapTask = nil; pendingMapState = nil
+    }
+
+    private func publishMap(for telemetry: RideTelemetryState) async {
+        guard let dashboard = hudLayout.dashboardLayout else {
+            state.update(hudState: telemetry); return
+        }
+        let generation = mapGeneration
+        let canvas = CGSize(width: 540, height: 540 * canvasAspectRatio)
+        let size = RideHUDDashboardLayoutMetrics.frame(for: .map, layout: dashboard, in: canvas).size
+        let coordinate = RideCoordinate(latitude: telemetry.latitude, longitude: telemetry.longitude)
+        if mapTrack.last != coordinate { mapTrack.append(coordinate) }
+        if mapTrack.count > 600 { mapTrack.removeFirst(mapTrack.count - 600) }
+        do {
+            let image = try await RideHUDMapSnapshotProvider.realtimeSnapshot(state: telemetry,
+                track: mapTrack, size: size, placement: dashboard.mapPlacement(snapshotSize: size),
+                orientation: telemetry.mapOrientation ?? dashboard.mapOrientation)
+            guard acceptsHUDUpdates, generation == mapGeneration, !Task.isCancelled else { return }
+            state.update(hudState: telemetry, mapCGImage: image)
+        } catch is CancellationError { return }
+        catch {
+            guard acceptsHUDUpdates, generation == mapGeneration else { return }
+            // A required map failure must retain both originals and fall back;
+            // never export a dashboard with its chosen map silently omitted.
+            state.update(hudState: telemetry)
+            CameraDiagnostics.shared.record("realtime_pip_map_unavailable",
+                fields: ["reason": error.localizedDescription])
+        }
     }
 
     func samples(commonStartSeconds: Double) -> [PiPVideoLayoutSample] {

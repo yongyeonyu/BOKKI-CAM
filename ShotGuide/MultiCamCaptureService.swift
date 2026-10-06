@@ -15,6 +15,8 @@ import DualAspectModeRuntime
 import Foundation
 import Metal
 import SensorEngine
+import VideoModes
+import VideoModeRuntime
 import VideoToolbox
 
 extension CameraSensorDriver: MultiCameraPreviewFrameSink {}
@@ -811,7 +813,13 @@ actor MultiCamCaptureService {
     private var frontVideoDelegate: MultiCameraSampleBufferDelegate?
     private var backVideoDelegate: MultiCameraSampleBufferDelegate?
     private var recorder: DualCaptureRecordingCoordinator?
-    private var realtimePiPRecorder: RealtimeMultiCameraPiPRecorder?
+    private var isFinishingRecording = false
+    private var recordingFinalizationWaiters: [CheckedContinuation<Void, Never>] = []
+    // ACTPER1005: a resumed stop/reset still owns teardown after the recording
+    // finalizer returns. Keep new graph starts behind the whole teardown.
+    private var pendingGraphTeardownCount = 0
+    private var graphTeardownWaiters: [CheckedContinuation<Void, Never>] = []
+    private var realtimePiPRecorder: (any RealtimePiPRecordingSink)?
     private var realtimePiPStartFailure: String?
     private var compositionVideoBitRate: Int?
     private var horizonProcessors: [DualCaptureCameraSide: HorizonLockFrameProcessor] = [:]
@@ -831,6 +839,7 @@ actor MultiCamCaptureService {
     private var lastFormatPlanCacheHit = false
     private var requestedFrontDeviceID: String?
     private var requestedBackDeviceID: String?
+    private var requestedStabilization: VideoConnectionStabilizationPreference = .off
     private var recordingRotationAngle: CGFloat = 90
     private var physicalOrientation = CameraPhysicalOrientation.portrait
     private var frontRotationOverride: Double?
@@ -860,7 +869,9 @@ actor MultiCamCaptureService {
         settings: ShotGuideCaptureSettings,
         activationHostSeconds: Double? = nil
     ) throws -> [DualCaptureCameraSide: HorizonLockMotionReadiness] {
-        guard !isRecording else { throw CaptureError.alreadyRecording }
+        guard !isRecording, !isFinishingRecording, pendingGraphTeardownCount == 0 else {
+            throw CaptureError.alreadyRecording
+        }
         horizonGeneration &+= 1
         stopHorizonProcessors()
         horizonMode = settings.horizonLockMode
@@ -1030,6 +1041,9 @@ actor MultiCamCaptureService {
         guard !connections.isEmpty else { return nil }
         let id = UUID()
         previewConnectionAttachments[id] = connections
+        for connection in connections {
+            applyNativePreviewStabilization(to: connection)
+        }
         return id
     }
 
@@ -1165,6 +1179,7 @@ actor MultiCamCaptureService {
         configuration: DualCaptureVideoConfiguration,
         frontDeviceID: String? = nil,
         backDeviceID: String? = nil,
+        stabilization: VideoConnectionStabilizationPreference? = nil,
         checkpoint: MultiCamOperationCheckpoint = { try Task.checkCancellation() }
     ) async throws -> DualCaptureCapabilityReport {
         cancelledOperationRestart?.cancel()
@@ -1206,7 +1221,24 @@ actor MultiCamCaptureService {
         }
         try await requestAuthorization()
         try await checkpoint()
-        guard !isRecording else { throw CaptureError.alreadyRecording }
+        guard !isRecording, !isFinishingRecording else { throw CaptureError.alreadyRecording }
+        if pendingGraphTeardownCount > 0 {
+            await waitForGraphTeardown()
+            try Task.checkCancellation()
+        }
+        guard !isRecording, !isFinishingRecording, pendingGraphTeardownCount == 0 else {
+            throw CaptureError.alreadyRecording
+        }
+        let previousStabilization = requestedStabilization
+        let nextStabilization = stabilization ?? previousStabilization
+        var stabilizationCommitted = false
+        var stabilizationApplied = false
+        defer {
+            if !stabilizationCommitted {
+                requestedStabilization = previousStabilization
+                if stabilizationApplied { applyStabilizationToConnections() }
+            }
+        }
         let reuseResourceDecision = resourceDecision()
         // MODBEN1002: retain identical concrete sensor streams when only the
         // presentation/main pane changes. Recheck live formats, FPS and costs.
@@ -1215,6 +1247,7 @@ actor MultiCamCaptureService {
            backDeviceID == nil || backDeviceID == backInput?.device.uniqueID,
            let applied = appliedVideoConfiguration,
            !applied.didFallback,
+           !requiresStabilizationFormatUpdate(for: nextStabilization, hdrEnabled: configuration.hdrEnabled),
            MultiCameraSessionConfigurationPolicy.canRetain(
                applied: applied.applied.multiCameraRuntimeValue,
                requested: configuration.multiCameraRuntimeValue,
@@ -1256,11 +1289,15 @@ actor MultiCamCaptureService {
                     didFallback: false, frontFormatID: frontFormat, backFormatID: backFormat,
                     frontFrameRate: frontFPS, backFrameRate: backFPS, fallbackReasons: []
                 )
+                requestedStabilization = nextStabilization
+                applyStabilizationToConnections()
+                stabilizationApplied = true
                 CameraDiagnostics.shared.record("multicam_configuration_retained", fields: [
                     "processing_mode": configuration.processingMode.rawValue,
                     "startup_milliseconds": String(format: "%.3f",
                         (ProcessInfo.processInfo.systemUptime - startupBeganAt) * 1_000)
                 ])
+                stabilizationCommitted = true
                 return capabilityReport()
             }
         }
@@ -1299,6 +1336,7 @@ actor MultiCamCaptureService {
             )
             try await checkpoint()
             requestedVideoConfiguration = configuration
+            requestedStabilization = nextStabilization
             var decision = resourceDecision()
             var constrained = constrainedConfiguration(configuration, decision: decision)
             var applied = try await applyVideoConfiguration(
@@ -1339,6 +1377,7 @@ actor MultiCamCaptureService {
             recordResourceDecision(decision)
         } catch {
             requestedVideoConfiguration = previousRequestedVideoConfiguration
+            requestedStabilization = previousStabilization
             CameraDiagnostics.shared.record(error: error, event: "multicam_configuration_failed")
             throw error
         }
@@ -1347,6 +1386,9 @@ actor MultiCamCaptureService {
             throw CaptureError.unsupported(report.reason ?? "멀티캠 비용 한도를 초과했습니다.")
         }
         try await checkpoint()
+        requestedStabilization = nextStabilization
+        applyStabilizationToConnections()
+        stabilizationApplied = true
         if !session.isRunning { session.startRunning() }
         try await checkpoint()
         guard session.isRunning else {
@@ -1377,6 +1419,7 @@ actor MultiCamCaptureService {
             )
         ])
         try await checkpoint()
+        stabilizationCommitted = true
         return report
     }
 
@@ -1416,6 +1459,75 @@ actor MultiCamCaptureService {
         appliedVideoConfiguration
     }
 
+    private func requiresStabilizationFormatUpdate(
+        for preference: VideoConnectionStabilizationPreference, hdrEnabled: Bool
+    ) -> Bool {
+        guard preference != .off, preference != .automatic,
+              let mode = VideoStabilizationConnectionRuntime.nativeMode(for: preference) else {
+            return false
+        }
+        for device in [frontInput?.device, backInput?.device].compactMap({ $0 }) {
+            guard !device.activeFormat.isVideoStabilizationModeSupported(mode) else { continue }
+            let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            let fps = MultiCameraVideoFormatPolicy.frameRate(from: device.activeVideoMinFrameDuration) ?? 30
+            let matching = Self.MultiCamFormatInventory(device: device).matchingFormats(
+                width: Int(dimensions.width), height: Int(dimensions.height), frameRate: fps)
+            if !VideoStabilizationConnectionRuntime.compatibleFormats(
+                for: preference, among: matching, requiresHDR: hdrEnabled).isEmpty {
+                return true
+            }
+        }
+        // Keep an unsupported sensor's preview available and report the exact
+        // missing mode. Never replace the user's lens or lower its output.
+        return false
+    }
+
+    /// Read capture connections separately; front and back can support different
+    /// modes even when they share a resolution and frame rate.
+    func stabilizationReadback() -> [String: VideoStabilizationStatus] {
+        [
+            "front": VideoStabilizationConnectionRuntime.status(
+                for: requestedStabilization, connection: frontOutput.connection(with: .video),
+                format: frontInput?.device.activeFormat
+            ),
+            "back": VideoStabilizationConnectionRuntime.status(
+                for: requestedStabilization, connection: backOutput.connection(with: .video),
+                format: backInput?.device.activeFormat
+            )
+        ]
+    }
+
+    private func applyStabilizationToConnections() {
+        for output in [frontOutput, backOutput] {
+            guard let connection = output.connection(with: .video) else { continue }
+            VideoStabilizationConnectionRuntime.apply(requestedStabilization, to: connection)
+        }
+        for connection in session.connections where connection.videoPreviewLayer != nil {
+            applyNativePreviewStabilization(to: connection)
+        }
+        for (side, status) in stabilizationReadback() {
+            CameraDiagnostics.shared.record("multicam_stabilization_applied", fields: [
+                "side": side, "requested": requestedStabilization.rawValue,
+                "connection_supported": String(status.connectionSupported),
+                "format_supported": String(status.formatSupported),
+                "preferred_mode": status.preferredModeRawValue.map(String.init) ?? "unavailable",
+                "active_mode": status.activeModeRawValue.map(String.init) ?? "unavailable"
+            ])
+        }
+    }
+
+    private func applyNativePreviewStabilization(to connection: AVCaptureConnection) {
+        let preference = VideoModeStabilizationPolicy.nativePreviewPreference(for: requestedStabilization)
+        let result = VideoStabilizationConnectionRuntime.apply(preference, to: connection)
+        CameraDiagnostics.shared.record("multicam_native_preview_stabilization", fields: [
+            "capture_requested": requestedStabilization.rawValue,
+            "preview_requested": preference.rawValue,
+            "supported": String(connection.isVideoStabilizationSupported),
+            "preferred_mode": result.map { String($0.preferredModeRawValue) } ?? "unavailable",
+            "active_mode": result.map { String($0.activeModeRawValue) } ?? "unavailable"
+        ])
+    }
+
     func currentInputDeviceIDs() -> [String: String] {
         [
             "front": frontInput?.device.uniqueID ?? "unavailable",
@@ -1448,7 +1560,7 @@ actor MultiCamCaptureService {
     }
 
     private func attemptRequestedConfigurationRestore() async {
-        guard !isRecording else { return }
+        guard !isRecording, !isFinishingRecording, pendingGraphTeardownCount == 0 else { return }
         let recoveredDecision = resourceDecision()
         let stillResourceLimited = appliedVideoConfiguration?.fallbackReasons.contains {
             $0.hasPrefix("resource_")
@@ -1510,7 +1622,8 @@ actor MultiCamCaptureService {
         frontRotationOverride: Double? = nil,
         backRotationOverride: Double? = nil
     ) {
-        guard !isRecording, [0, 90, 180, 270].contains(angle) else { return }
+        guard !isRecording, !isFinishingRecording, pendingGraphTeardownCount == 0,
+              [0, 90, 180, 270].contains(angle) else { return }
         recordingRotationAngle = angle
         self.physicalOrientation = physicalOrientation
         self.frontRotationOverride = frontRotationOverride
@@ -1556,14 +1669,20 @@ actor MultiCamCaptureService {
 
     private func restartCancelledOperationGraphIfIdle() {
         cancelledOperationRestart = nil
-        guard configured, !session.isRunning, !isRecording else { return }
+        guard configured, !session.isRunning, !isRecording, !isFinishingRecording,
+              pendingGraphTeardownCount == 0 else { return }
         CameraDiagnostics.shared.record("multicam_cancelled_operation_graph_resumed")
         session.startRunning()
     }
 
     func stop() async throws {
+        pendingGraphTeardownCount += 1
+        defer { completeGraphTeardown() }
         cancelledOperationRestart?.cancel()
         cancelledOperationRestart = nil
+        if isFinishingRecording {
+            await withCheckedContinuation { recordingFinalizationWaiters.append($0) }
+        }
         var recordingError: Error?
         if isRecording {
             do {
@@ -1590,6 +1709,9 @@ actor MultiCamCaptureService {
     }
 
     func reset() async throws {
+        // Hold the outer lease across stop() and the subsequent graph reset.
+        pendingGraphTeardownCount += 1
+        defer { completeGraphTeardown() }
         var stopError: Error?
         do {
             try await stop()
@@ -1614,6 +1736,20 @@ actor MultiCamCaptureService {
         backSensorDriver.discardBufferedFrames()
         CameraDiagnostics.shared.record("multicam_graph_reset")
         if let stopError { throw stopError }
+    }
+
+    private func waitForGraphTeardown() async {
+        while pendingGraphTeardownCount > 0 {
+            await withCheckedContinuation { graphTeardownWaiters.append($0) }
+        }
+    }
+
+    private func completeGraphTeardown() {
+        pendingGraphTeardownCount -= 1
+        guard pendingGraphTeardownCount == 0 else { return }
+        let waiters = graphTeardownWaiters
+        graphTeardownWaiters.removeAll(keepingCapacity: false)
+        waiters.forEach { $0.resume() }
     }
 
     private func resourceDecision() -> ResourceDecision {
@@ -1788,7 +1924,7 @@ actor MultiCamCaptureService {
         storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
         savePerRouteWAV: Bool = false,
         realtimePiPRequest: RealtimeMultiCameraPiPRecordingRequest? = nil
-    ) throws -> (
+    ) async throws -> (
         frontVideoURL: URL,
         backVideoURL: URL,
         audioURL: URL?,
@@ -1796,7 +1932,26 @@ actor MultiCamCaptureService {
         backHorizonURL: URL?
     ) {
         guard configured, session.isRunning else { throw CaptureError.notConfigured }
-        guard !isRecording, recorder == nil else { throw CaptureError.alreadyRecording }
+        guard !isRecording, !isFinishingRecording, pendingGraphTeardownCount == 0,
+              recorder == nil else { throw CaptureError.alreadyRecording }
+        // RTPIPH1006: the system screen picker can suspend preparation. Hold
+        // the existing recording-transition lease so teardown and another
+        // start cannot replace this graph while permission is being handled.
+        isFinishingRecording = true
+        defer {
+            isFinishingRecording = false
+            let waiters = recordingFinalizationWaiters
+            recordingFinalizationWaiters.removeAll(keepingCapacity: false)
+            waiters.forEach { $0.resume() }
+        }
+        if requestedStabilization == .cinematicExtendedEnhanced {
+            let states = stabilizationReadback()
+            guard states.count == 2, states.values.allSatisfy(\.isApplied) else {
+                throw CaptureError.unsupported(
+                    "Action stabilization is unavailable for one or both active MultiCam sensors and formats."
+                )
+            }
+        }
         lastAirPodsVideoOrigin = nil
         guard let appliedVideoConfiguration else { throw CaptureError.notConfigured }
         // The data-output connections can already rotate the delivered sample
@@ -1972,7 +2127,7 @@ actor MultiCamCaptureService {
         let realtimeSnapshot = realtimePiPRequest?.state.snapshot(
             atHostTimeSeconds: CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
         )
-        var realtimeRecorder: RealtimeMultiCameraPiPRecorder?
+        var realtimeRecorder: (any RealtimePiPRecordingSink)?
         var realtimeFailure = realtimePiPRequest?.admissionFailure
         if let realtimePiPRequest, realtimeFailure == nil {
             if horizonMode.isEnabled {
@@ -2001,6 +2156,11 @@ actor MultiCamCaptureService {
                     ? (frontAudioRouteID ?? backAudioRouteID)
                     : (backAudioRouteID ?? frontAudioRouteID)
                 do {
+                    #if SHOTGUIDE_RECORDING_ACCEPTANCE
+                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestForceScreenPiP") {
+                        throw CaptureError.unsupported("explicit_screen_capture_fallback_test")
+                    }
+                    #endif
                     realtimeRecorder = try RealtimeMultiCameraPiPRecorder(
                         state: realtimePiPRequest.state,
                         outputURL: takeDirectory.appendingPathComponent("pip-live.mov"),
@@ -2030,12 +2190,37 @@ actor MultiCamCaptureService {
                             "outputRole": "pip_live",
                             "pipMainRole": mainSide.rawValue,
                             "pipMask": (realtimeSnapshot.configuration.pipMask ?? .roundedRectangle).rawValue
-                        ])
+                        ]),
+                        sourceTimelineOriginProvider: { recorder.commonStartSeconds }
                     )
                 } catch {
-                    realtimeFailure = "writer_admission_failed: \(error.localizedDescription)"
+                    let nativeFailure = "writer_admission_failed: \(String(describing: error))"
+                    if let region = realtimePiPRequest.screenCaptureRegion {
+                        do {
+                            realtimeRecorder = try await PiPScreenCaptureFallback.prepare(
+                                outputURL: takeDirectory.appendingPathComponent("pip-screen.mov"),
+                                region: region, mainSide: mainSide, mainAudioRouteID: selectedAudioRouteID,
+                                outputSize: realtimeCompositionCanvasSize(mainPane: realtimeSnapshot.configuration.mainPane),
+                                frameRate: appliedVideoConfiguration.applied.frameRate(for: mainSide),
+                                codec: writerCodec, bitrate: selectedCompositionBitRate,
+                                metadata: dualCaptureMetadataItems(snapshot: metadataSnapshot,
+                                    cameraFields: publicCameraMetadataFields(
+                                        for: mainSide == .front ? frontInput?.device : backInput?.device),
+                                    role: "pip")(["outputRole": "pip_screen_capture", "pipMainRole": mainSide.rawValue]))
+                            realtimeFailure = nil
+                            CameraDiagnostics.shared.record("multicam_screen_pip_prepared",
+                                fields: ["native_path_failure": nativeFailure])
+                        } catch {
+                            realtimeFailure = nativeFailure + ";screen_fallback:" + String(describing: error)
+                        }
+                    } else { realtimeFailure = nativeFailure + ";screen_fallback:preview_region_unavailable" }
                 }
             }
+        }
+        if Task.isCancelled || pendingGraphTeardownCount > 0 || !configured || !session.isRunning {
+            realtimeRecorder?.cancel()
+            horizonOutputs.values.forEach { $0.cancel() }
+            throw CancellationError()
         }
         realtimePiPRecorder = realtimeRecorder
         realtimePiPStartFailure = realtimeFailure
@@ -2250,6 +2435,32 @@ actor MultiCamCaptureService {
         session.automaticallyConfiguresApplicationAudioSession = !managed
     }
 
+    // MCPREV1006: actual capture callback progress; preview-layer KVO alone
+    // does not prove that fresh video frames keep arriving during recording.
+    func recordingPreviewCadenceReadback() -> [String: String] {
+        var fields = frameTelemetry.callbackCadenceReadback()
+        for (side, delegate) in [("front", frontVideoDelegate), ("back", backVideoDelegate)] {
+            for (key, value) in delegate?.videoProcessingReadback() ?? [:] { fields[side + "_" + key] = value }
+        }
+        return fields
+    }
+
+    // RTPIPH1006: the same source raster/residual rotation used by the writer.
+    func realtimeCompositionCanvasSize(mainPane: MultiCamPreviewPane) -> CGSize {
+        guard let applied = appliedVideoConfiguration else { return CGSize(width: 9, height: 16) }
+        let size = mainPane == .front
+            ? CGSize(width: applied.frontWidth, height: applied.frontHeight)
+            : CGSize(width: applied.backWidth, height: applied.backHeight)
+        let driver = mainPane == .front ? frontSensorDriver : backSensorDriver
+        let connection = (mainPane == .front ? frontOutput : backOutput).connection(with: .video)
+        let target = driver.previewOrientationTargetSnapshot?.captureRotationDegrees
+            ?? driver.orientationResolutionSnapshot?.captureRotationDegrees ?? Double(recordingRotationAngle)
+        let rotation = CGFloat(target - Double(connection?.videoRotationAngle ?? 0))
+        let bounds = CGRect(origin: .zero, size: size).applying(
+            CGAffineTransform(rotationAngle: rotation * .pi / 180)).standardized
+        return bounds.size
+    }
+
     private var lastAirPodsVideoOrigin: Double?
     func recordingAudioHostOrigin() -> Double? { lastAirPodsVideoOrigin }
 
@@ -2270,6 +2481,40 @@ actor MultiCamCaptureService {
     func stopRecording(validateReadback: Bool = false) async throws -> DualCaptureTake {
         guard isRecording, let recorder else { throw CaptureError.notRecording }
         isRecording = false
+        isFinishingRecording = true
+        defer {
+            isFinishingRecording = false
+            let waiters = recordingFinalizationWaiters
+            recordingFinalizationWaiters.removeAll(keepingCapacity: false)
+            waiters.forEach { $0.resume() }
+        }
+        var stabilizationTailTimedOut = false
+        if let clock = session.synchronizationClock {
+            let sourceStop = CMClockGetTime(clock)
+            recorder.requestCaptureStop(at: sourceStop)
+            let began = ProcessInfo.processInfo.systemUptime
+            var critical = false
+            while !recorder.captureStopBoundaryReached,
+                  ProcessInfo.processInfo.systemUptime - began < 6 {
+                critical = ProcessInfo.processInfo.thermalState == .critical
+                    || CameraDiagnostics.currentMemoryPressure == .critical
+                if critical { break }
+                // Finalizing a user-requested stop must also drain after task
+                // cancellation without turning a cancelled sleep into a spin.
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(20)) {
+                        continuation.resume()
+                    }
+                }
+            }
+            stabilizationTailTimedOut = !recorder.captureStopBoundaryReached && !critical
+            CameraDiagnostics.shared.record("multicam_stabilization_tail_drained", fields: [
+                "source_stop_seconds": String(sourceStop.seconds),
+                "boundary_reached": String(recorder.captureStopBoundaryReached),
+                "drain_seconds": String(ProcessInfo.processInfo.systemUptime - began),
+                "critical": String(critical)
+            ])
+        }
         let realtimeRecorder = self.realtimePiPRecorder
         let realtimeWasRequested = realtimeRecorder != nil || realtimePiPStartFailure != nil
         let realtimeStartFailure = realtimePiPStartFailure
@@ -2284,6 +2529,12 @@ actor MultiCamCaptureService {
         frontQueue.sync {}
         backQueue.sync {}
         audioRoutes.forEach { $0.queue.sync {} }
+        // MCPREV1006: no camera callback remains, but admitted owned frames
+        // may still be encoding. Close recorder admission only after both FIFOs.
+        await frontVideoDelegate?.drainVideoProcessing()
+        await backVideoDelegate?.drainVideoProcessing()
+        CameraDiagnostics.shared.record("multicam_recording_owned_queue_drained",
+                                        fields: recordingPreviewCadenceReadback())
         recorder.stopAcceptingSamples()
         defer {
             self.recorder = nil
@@ -2351,12 +2602,14 @@ actor MultiCamCaptureService {
         let realtimePiPFailure = realtimeWasRequested && realtimePiPURL == nil
             ? (realtimeRecorder?.failureReason ?? realtimeStartFailure ?? "realtime_pip_incomplete")
             : nil
-        CameraDiagnostics.shared.record("multicam_realtime_pip_finished", fields: [
+        var realtimeReadback = realtimeRecorder?.readback ?? [:]
+        realtimeReadback.merge([
             "requested": String(realtimeWasRequested),
             "completed": String(realtimePiPURL != nil),
             "failure": realtimePiPFailure ?? "none",
             "originals_preserved": "true"
-        ])
+        ], uniquingKeysWith: { _, new in new })
+        CameraDiagnostics.shared.record("multicam_realtime_pip_finished", fields: realtimeReadback)
         let durableTake = DualCaptureTake(
             frontVideoURL: manifest.frontVideoURL,
             backVideoURL: manifest.backVideoURL,
@@ -2375,6 +2628,14 @@ actor MultiCamCaptureService {
             realtimePiPHostStartSeconds: realtimePiPHostStartSeconds,
             compositionVideoBitRate: compositionBitRate
         )
+        if stabilizationTailTimedOut {
+            CameraDiagnostics.shared.record("multicam_stabilization_tail_timeout", fields: [
+                "originals_preserved": "true", "manifest_written": "true", "timeout_seconds": "6"
+            ])
+            throw CaptureError.captureFailed(
+                "The stabilized capture tail did not arrive within 6 seconds. Source files and their manifest were preserved."
+            )
+        }
         guard validateReadback else {
             CameraDiagnostics.shared.record("multicam_recording_readback_deferred", fields: [
                 "delivered_frames": String(frameTotals.delivered),
@@ -3017,6 +3278,8 @@ actor MultiCamCaptureService {
                         supportsHDR: format.isVideoHDRSupported,
                         supportsMultiCam: true,
                         bitDepth: format.isVideoHDRSupported ? 10 : 8,
+                        supportsStabilization: format.isVideoStabilizationModeSupported(.standard)
+                            || format.isVideoStabilizationModeSupported(.cinematicExtended),
                         frameRateRanges: ranges
                     ))
                 }
@@ -3102,14 +3365,16 @@ actor MultiCamCaptureService {
         back: AVCaptureDevice,
         configuration: DualCaptureVideoConfiguration,
         frontInventory: MultiCamFormatInventory,
-        backInventory: MultiCamFormatInventory
+        backInventory: MultiCamFormatInventory,
+        stabilization: VideoConnectionStabilizationPreference
     ) -> MultiCamFormatPlanKey {
         MultiCamFormatPlanKey(
             frontDeviceID: front.uniqueID,
             backDeviceID: back.uniqueID,
             frontSensorGeneration: frontInventory.sensorGeneration,
             backSensorGeneration: backInventory.sensorGeneration,
-            configuration: configuration.multiCameraRuntimeValue
+            configuration: configuration.multiCameraRuntimeValue,
+            stabilizationModeRawValue: stabilization.modeRawValue
         )
     }
 
@@ -3120,7 +3385,7 @@ actor MultiCamCaptureService {
         cancelledOperationRestart?.cancel()
         cancelledOperationRestart = nil
         try await checkpoint()
-        guard !isRecording,
+        guard !isRecording, !isFinishingRecording, pendingGraphTeardownCount == 0,
               let front = frontInput?.device,
               let back = backInput?.device else { throw CaptureError.notConfigured }
         // Format recovery also calls this directly on an already running graph.
@@ -3217,7 +3482,8 @@ actor MultiCamCaptureService {
             back: back,
             configuration: requested,
             frontInventory: frontInventory,
-            backInventory: backInventory
+            backInventory: backInventory,
+            stabilization: requestedStabilization
         )
         var formatApplicationCount = 0
         var formatScanApplicationCount = 0
@@ -3341,22 +3607,30 @@ actor MultiCamCaptureService {
             requestedHDR: requested.hdrEnabled,
             checkpoint: checkpoint,
             frontFormats: { option in
-                option == negotiatedFrontOption.multiCameraRuntimeValue
-                    ? [negotiatedFrontFormat]
-                    : frontInventory.matchingFormats(
+                let matching = frontInventory.matchingFormats(
                         width: option.width,
                         height: option.height,
                         frameRate: option.frameRate
                     )
+                let compatible = VideoStabilizationConnectionRuntime.compatibleFormats(
+                    for: requestedStabilization, among: matching, requiresHDR: requested.hdrEnabled)
+                if requestedStabilization != .off, requestedStabilization != .automatic,
+                   !compatible.isEmpty { return compatible }
+                return option == negotiatedFrontOption.multiCameraRuntimeValue
+                    ? [negotiatedFrontFormat] : matching
             },
             backFormats: { option in
-                option == negotiatedBackOption.multiCameraRuntimeValue
-                    ? [negotiatedBackFormat]
-                    : backInventory.matchingFormats(
+                let matching = backInventory.matchingFormats(
                         width: option.width,
                         height: option.height,
                         frameRate: option.frameRate
                     )
+                let compatible = VideoStabilizationConnectionRuntime.compatibleFormats(
+                    for: requestedStabilization, among: matching, requiresHDR: requested.hdrEnabled)
+                if requestedStabilization != .off, requestedStabilization != .automatic,
+                   !compatible.isEmpty { return compatible }
+                return option == negotiatedBackOption.multiCameraRuntimeValue
+                    ? [negotiatedBackFormat] : matching
             },
             hdrApplied: { frontFormat, backFormat in
                 requested.hdrEnabled
@@ -3609,7 +3883,7 @@ actor MultiCamCaptureService {
         guard !sensorFormats.isEmpty else {
             throw CaptureError.unsupported("The selected shared sensor has no MultiCam format.")
         }
-        let candidatePool = MultiCameraVideoFormatPolicy.sharedSensorPlans(
+        let originalCandidates = MultiCameraVideoFormatPolicy.sharedSensorPlans(
             for: requested.multiCameraRuntimeValue,
             formats: sensorFormats
         ).compactMap { plan in
@@ -3617,6 +3891,20 @@ actor MultiCamCaptureService {
                 MultiCameraSharedSensorFormatScanner.Candidate(plan: plan, format: $0)
             }
         }
+        // Prefer native stabilization within the existing source/output
+        // contract; a smaller or slower plan cannot win on stabilization alone.
+        let firstPlan = originalCandidates.first?.plan
+        let compatibleFormats = VideoStabilizationConnectionRuntime.compatibleFormats(
+            for: requestedStabilization, among: originalCandidates.map(\.format),
+            requiresHDR: requested.hdrEnabled)
+        let compatibleIdentities = Set(compatibleFormats.map(ObjectIdentifier.init))
+        let compatibleCandidates = originalCandidates.filter {
+            $0.plan.sourceResolution == firstPlan?.sourceResolution
+                && $0.plan.sourceFrameRate == firstPlan?.sourceFrameRate
+                && compatibleIdentities.contains(ObjectIdentifier($0.format))
+        }
+        let candidatePool = requestedStabilization != .off && requestedStabilization != .automatic
+            && !compatibleCandidates.isEmpty ? compatibleCandidates : originalCandidates
         guard !candidatePool.isEmpty else {
             throw CaptureError.unsupported("The shared sensor cannot apply the requested resolution and frame rate.")
         }

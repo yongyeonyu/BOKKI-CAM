@@ -803,7 +803,8 @@ struct CameraControlsView: View {
             // into the Dynamic Island band, to the RIGHT of the Island. Shows
             // codec (HEIF/JPEG/ProRAW or video codec), frame rate, and the
             // device-status icon on its right edge.
-            HStack(alignment: .center, spacing: 6) {
+            // CRLAYT1006: equal slots, equal gaps and symmetric capsule insets.
+            HStack(alignment: .center, spacing: CameraUIControlMetrics.trailingStatusSpacing) {
                 topFormatTrailingControl
                 resourceStatusButton
                 // Settings gear: rightmost item of the trailing Island widget.
@@ -813,19 +814,21 @@ struct CameraControlsView: View {
                     Image(systemName: "gearshape.fill")
                         .font(.system(size: 16, weight: .semibold))
                         .rotationEffect(.degrees(contentRotationDegrees))
+                        .frame(width: CameraUIControlMetrics.trailingStatusItemSize,
+                               height: CameraUIControlMetrics.trailingStatusItemSize)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel(isExpanded ? cameraUIString("camera.controls.hide") : cameraUIString("camera.controls.show"))
                 .accessibilityIdentifier("shotguide.camera.settings")
             }
             .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, CameraUIControlMetrics.trailingStatusHorizontalPadding)
             .background(.black.opacity(0.42), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("shotguide.camera.trailingStatusGroup")
             .offset(y: -46)
-            // Shift the whole trailing chip left by the action-row content inset
-            // so the settings gear's right edge lines up with the rightmost
-            // action icon below it (both then sit outerMargin+contentPadding
-            // from the screen edge).
-            .padding(.trailing, CameraUIControlMetrics.topBarContentHorizontalPadding)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.top, 0)
@@ -934,11 +937,13 @@ struct CameraControlsView: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(resourceStatusColor)
                 .rotationEffect(.degrees(contentRotationDegrees))
-                .frame(width: 38, height: 38)
+                .frame(width: CameraUIControlMetrics.trailingStatusItemSize,
+                       height: CameraUIControlMetrics.trailingStatusItemSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(width: 38, height: 38)
+        .frame(width: CameraUIControlMetrics.trailingStatusItemSize,
+               height: CameraUIControlMetrics.trailingStatusItemSize)
         .accessibilityIdentifier("shotguide.resource.status")
         .accessibilityLabel("Device status")
         .accessibilityValue(resourceHealth.accessibilityValue)
@@ -967,6 +972,13 @@ struct CameraControlsView: View {
         case 6: "Low Latency"
         default: "Unknown"
         }
+    }
+
+    private func stabilizationStatusText(_ status: VideoStabilizationStatus?) -> String {
+        guard let status else { return "Pending" }
+        let active = status.activeModeRawValue.map(stabilizationModeTitle) ?? "Pending"
+        if !status.isSupported { return "Unavailable for this sensor and format · \(active)" }
+        return status.isApplied ? active : "\(active) · Pending"
     }
 
     private var resourceStatusColor: Color {
@@ -1037,8 +1049,8 @@ struct CameraControlsView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
                 .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .frame(height: 38)
+                .frame(width: CameraUIControlMetrics.trailingStatusItemSize,
+                       height: CameraUIControlMetrics.trailingStatusItemSize)
                 .accessibilityLabel("Format \(text)")
                 .accessibilityIdentifier("shotguide.camera.formatTrailing")
         }
@@ -1163,7 +1175,11 @@ struct CameraControlsView: View {
         Button {
             isAperturePopoverPresented.toggle()
         } label: {
-            Image(systemName: "camera.aperture")
+            CameraApertureIris(
+                value: mode == .cinematic ? cinematicApertureBinding.wrappedValue : softwareApertureBinding.wrappedValue,
+                range: mode == .cinematic ? cinematicApertureRange : softwareApertureRange
+            )
+                .frame(width: 20, height: 20)
                 .foregroundStyle(softwareApertureActive ? .yellow : .white)
                 // APRBDG2801: which path drives the aperture — physical lens (HW)
                 // or background-blur rendering (SW). Shown only while it is on.
@@ -1187,21 +1203,25 @@ struct CameraControlsView: View {
         .padding(.horizontal, -6)
         .popover(isPresented: $isAperturePopoverPresented,
                  attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-            CameraBoundedScrollContent(maxHeight: CameraSettingsUIStyle.boundedPopoverMinimumHeight) {
+            CameraBoundedScrollContent(maxHeight: max(260, CameraSettingsUIStyle.boundedPopoverMinimumHeight)) {
                 if mode == .cinematic {
-                    adjustmentTile(
-                        title: cameraUIString("camera.control.aperture"),
-                        value: cinematicApertureTitle,
-                        symbol: "camera.aperture",
-                        action: {
-                            settings.simulatedAperture = cinematicDefaultAperture
-                            notifySettingsChanged()
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text(cameraUIString("camera.control.aperture"))
+                                .font(CameraSettingsUIStyle.rowFont)
+                            Spacer()
+                            Button("Reset") {
+                                settings.simulatedAperture = cinematicDefaultAperture
+                                notifySettingsChanged()
+                            }
+                            .foregroundStyle(.yellow)
                         }
-                    ) {
-                        Slider(value: cinematicApertureBinding, in: cinematicApertureRange, step: 0.1)
-                            .tint(.white)
-                            .accessibilityLabel(cameraUIString("camera.accessibility.cinematicAperture"))
+                        CameraApertureEditor(value: cinematicApertureBinding, range: cinematicApertureRange,
+                            appliedValue: Double(cinematicAppliedAperture),
+                            title: cameraUIString("camera.accessibility.cinematicAperture"),
+                            accessibilityPrefix: "shotguide.camera.aperture.cinematic")
                     }
+                    .padding(16)
                     .disabled(isRecording)
                 } else {
                     softwareAperturePopoverContent
@@ -1219,7 +1239,7 @@ struct CameraControlsView: View {
     /// A toggle turns the effect OFF (no blur, default) and the slider maps the
     /// f-number to a background blur strength.
     private var softwareAperturePopoverContent: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 14) {
             Toggle(isOn: Binding(
                 get: { settings.softwareApertureEnabled },
                 set: {
@@ -1232,26 +1252,17 @@ struct CameraControlsView: View {
             }
             .toggleStyle(.switch)
             .tint(.yellow)
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
             .accessibilityIdentifier("shotguide.camera.softwareApertureToggle")
 
-            adjustmentTile(
-                title: "f",
-                value: softwareApertureTitle,
-                symbol: "camera.aperture",
-                action: {
-                    settings.softwareApertureEnabled = false
-                    notifySettingsChanged()
-                }
-            ) {
-                Slider(value: softwareApertureBinding, in: softwareApertureRange, step: 0.02)
-                    .tint(.white)
-                    .accessibilityLabel(cameraUIString("camera.control.aperture"))
-            }
+            CameraApertureEditor(value: softwareApertureBinding, range: softwareApertureRange,
+                appliedValue: capability.hardwareApertureStatus.isActive
+                    ? Double(capability.hardwareApertureStatus.appliedAperture) : nil,
+                title: cameraUIString("camera.control.aperture"),
+                accessibilityPrefix: "shotguide.camera.aperture.adjustment")
             .disabled(!settings.softwareApertureEnabled || isRecording)
             .opacity(settings.softwareApertureEnabled ? 1 : 0.4)
         }
+        .padding(16)
     }
 
     private var stabilizationPopoverButton: some View {
@@ -1292,9 +1303,21 @@ struct CameraControlsView: View {
                     }
                     Divider().overlay(.white.opacity(0.2)).padding(.vertical, 8)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Current status").font(.caption.weight(.semibold))
+                        Text("Capture output").font(.caption.weight(.semibold))
                         Text("Selected · \(stabilizationChoiceTitle(settings.effectiveVideoStabilizationChoice))")
-                        Text("Applied · \(capability.activeVideoStabilizationModeRawValue.map(stabilizationModeTitle) ?? "Pending")")
+                        if settings.usesMultiCamSession {
+                            ForEach(["front", "back"], id: \.self) { side in
+                                Text("\(side == "front" ? "Front" : "Rear") · \(stabilizationStatusText(capability.multiCameraStabilization[side]))")
+                            }
+                            if settings.multiCamProcessingMode == .hardwareOnly {
+                                Text("HW preview stabilization depends on device support. Select SW + HW to preview the capture frames.")
+                            }
+                        } else {
+                            Text("Applied · \(capability.activeVideoStabilizationModeRawValue.map(stabilizationModeTitle) ?? "Pending")")
+                        }
+                        if settings.horizonLockMode.isEnabled {
+                            Text("Horizon Lock · Roll correction; hardware shake stabilization is off")
+                        }
                     }
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.7))
@@ -1353,15 +1376,15 @@ struct CameraControlsView: View {
         // physical aperture is driving the lens; otherwise show the requested f.
         let hardware = capability.hardwareApertureStatus
         if hardware.isSupported {
-            let requested = hardware.requestedAperture > 0
-                ? hardware.requestedAperture : settings.simulatedAperture
-            let applied = hardware.appliedAperture > 0 ? hardware.appliedAperture : requested
-            let req = Double(requested).formatted(.number.precision(.fractionLength(1)))
-            let app = Double(applied).formatted(.number.precision(.fractionLength(1)))
-            return "f/\(req) → f/\(app)"
+            // APRDET1006: show the edited value immediately, independently of
+            // the asynchronous hardware readback, without hiding hundredths.
+            let requested = softwareApertureBinding.wrappedValue
+            let applied = hardware.appliedAperture > 0 ? Double(hardware.appliedAperture) : requested
+            let req = ApertureControlScale.title(requested)
+            guard hardware.isActive, abs(Double(applied) - requested) >= 0.005 else { return req }
+            return "\(req) → \(ApertureControlScale.title(Double(applied)))"
         }
-        let value = Double(settings.simulatedAperture).formatted(.number.precision(.fractionLength(1)))
-        return "f/\(value)"
+        return ApertureControlScale.title(softwareApertureBinding.wrappedValue)
     }
     private var softwareApertureBinding: Binding<Double> {
         Binding(
@@ -1371,9 +1394,8 @@ struct CameraControlsView: View {
             },
             set: {
                 let clamped = min(max($0, softwareApertureRange.lowerBound), softwareApertureRange.upperBound)
-                // APRALL2801: snap to the format's recommended f-stops when a
-                // physical aperture drives the lens; the software blur is
-                // continuous so it uses the raw clamped value.
+                // APRDET1006: both paths accept continuous values; clamp to the
+                // reported lens range without reducing fine edits to f-stops.
                 let hardware = capability.hardwareApertureStatus
                 let resolved = hardware.isSupported
                     ? Double(hardware.snapped(Float(clamped)))
@@ -1417,7 +1439,7 @@ struct CameraControlsView: View {
         // video-only (it needs the live capture connection).
         let horizonSupported = settings.singleCameraMode == .video || mode == .cinematic
             || settings.usesMultiCamSession || mode.isPhotoMode
-        let shakeSupported = mode == .video
+        let shakeSupported = VideoModeStabilizationPolicy.supportsUserChoice(for: mode)
         let micSupported = enhancedMicrophoneModeSupported
 
         return EvenlySpacedFittingRow {
@@ -3330,14 +3352,13 @@ struct CameraControlsView: View {
     }
 
     private var cinematicApertureTitle: String {
-        let requested = cinematicRequestedAperture
+        let requested = cinematicApertureBinding.wrappedValue
         let applied = cinematicAppliedAperture
-        let requestedTitle = Double(requested).formatted(.number.precision(.fractionLength(1)))
-        guard applied > 0, abs(Double(applied) - Double(requested)) > 0.05 else {
-            return "f/\(requestedTitle)"
+        let requestedTitle = ApertureControlScale.title(requested)
+        guard applied > 0, abs(Double(applied) - requested) >= 0.005 else {
+            return requestedTitle
         }
-        let appliedTitle = Double(applied).formatted(.number.precision(.fractionLength(1)))
-        return "f/\(requestedTitle) → f/\(appliedTitle)"
+        return "\(requestedTitle) → \(ApertureControlScale.title(Double(applied)))"
     }
 
     private var cinematicRequestedAperture: Float {

@@ -140,6 +140,25 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         !bluetoothInputs(in: AVAudioSession.sharedInstance().availableInputs ?? []).isEmpty
     }
 
+    static var shouldDiscoverBluetoothMicrophone: Bool {
+        let session = AVAudioSession.sharedInstance()
+        func kind(_ port: AVAudioSessionPortDescription) -> AudioInputKind {
+            switch port.portType {
+            case .bluetoothHFP: return .bluetoothHFP
+            case .bluetoothLE: return .bluetoothLE
+            case .builtInMic: return .builtIn
+            default: return .other
+            }
+        }
+        return AudioRoutingPolicy.shouldDiscoverBluetoothInput(
+            availableInputs: (session.availableInputs ?? []).map(kind),
+            activeInputs: session.currentRoute.inputs.map(kind),
+            hasConnectedBluetoothOutput: session.currentRoute.outputs.contains {
+                [.bluetoothHFP, .bluetoothLE, .bluetoothA2DP].contains($0.portType)
+            }
+        )
+    }
+
     /// Returns nil only when there is no Bluetooth microphone input to record.
     @MainActor
     func startIfAvailable(directory: URL) throws -> StartStatus? {

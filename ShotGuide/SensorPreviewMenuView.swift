@@ -1,15 +1,14 @@
 import SwiftUI
 import AVFoundation
+import CameraUI
 
 enum SensorPreviewMenuLayout {
     static let coordinateSpace = "shotguide.camera.surface"
 
     // FLTCRN1001: keep the 44pt control 4pt inside the preview corner.
     // Screen-level controls must not push it into the middle of the image.
-    static func center(in frame: CGRect, atTop: Bool = false) -> CGPoint {
-        let x = min(max(frame.maxX - 26, frame.minX + 22), frame.maxX - 22)
-        let y = atTop ? frame.minY + 26 : min(max(frame.maxY - 26, frame.minY + 22), frame.maxY - 22)
-        return CGPoint(x: x, y: y)
+    static func center(in frame: CGRect, availableFrame: CGRect? = nil, atTop: Bool = false) -> CGPoint {
+        CameraPreviewMenuPlacement.center(in: frame, availableFrame: availableFrame, atTop: atTop)
     }
 }
 
@@ -429,11 +428,12 @@ struct SensorPreviewMenuOverlay: View {
 struct SensorPreviewFrameMenuOverlay: View {
     let frame: CGRect
     let menu: AnyView
+    var availableFrame: CGRect? = nil
     var atTop: Bool = false
 
     var body: some View {
         GeometryReader { proxy in
-            let center = SensorPreviewMenuLayout.center(in: frame, atTop: atTop)
+            let center = SensorPreviewMenuLayout.center(in: frame, availableFrame: availableFrame, atTop: atTop)
             let globalBounds = proxy.frame(in: .global)
             let triggerY = globalBounds.minY + center.y
             let arrowEdge = triggerY < globalBounds.midY ? Edge.top : .bottom
@@ -446,8 +446,8 @@ struct SensorPreviewFrameMenuOverlay: View {
         // FLTCRN1001: the positioning canvas is transparent to input except
         // for the button, so sibling preview menus and focus taps still work.
         .contentShape(Path(CGRect(
-            x: SensorPreviewMenuLayout.center(in: frame, atTop: atTop).x - 22,
-            y: SensorPreviewMenuLayout.center(in: frame, atTop: atTop).y - 22,
+            x: SensorPreviewMenuLayout.center(in: frame, availableFrame: availableFrame, atTop: atTop).x - 22,
+            y: SensorPreviewMenuLayout.center(in: frame, availableFrame: availableFrame, atTop: atTop).y - 22,
             width: 44, height: 44
         )))
     }

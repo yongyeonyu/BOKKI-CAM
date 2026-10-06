@@ -18,16 +18,10 @@ public enum VideoStabilizationConnectionRuntime {
         to connection: AVCaptureConnection
     ) -> VideoStabilizationConnectionReadback? {
 #if os(iOS) || os(tvOS) || targetEnvironment(macCatalyst)
-        guard connection.isVideoStabilizationSupported else { return nil }
-        switch preference {
-        case .off: connection.preferredVideoStabilizationMode = .off
-        case .standard: connection.preferredVideoStabilizationMode = .standard
-        case .cinematic: connection.preferredVideoStabilizationMode = .cinematic
-        case .cinematicExtended: connection.preferredVideoStabilizationMode = .cinematicExtended
-        case .cinematicExtendedEnhanced:
-            guard #available(iOS 18.0, tvOS 18.0, macCatalyst 18.0, *) else { return nil }
-            connection.preferredVideoStabilizationMode = .cinematicExtendedEnhanced
-        case .automatic: connection.preferredVideoStabilizationMode = .auto
+        guard connection.isVideoStabilizationSupported,
+              let mode = nativeMode(for: preference) else { return nil }
+        if connection.preferredVideoStabilizationMode != mode {
+            connection.preferredVideoStabilizationMode = mode
         }
         return VideoStabilizationConnectionReadback(
             preferredModeRawValue: connection.preferredVideoStabilizationMode.rawValue,
@@ -37,4 +31,63 @@ public enum VideoStabilizationConnectionRuntime {
         nil
 #endif
     }
+
+#if os(iOS) || os(tvOS) || targetEnvironment(macCatalyst)
+    /// ACTPER1005: callers provide formats already matching their sensor,
+    /// raster and cadence. Stabilization must not relax those constraints.
+    public static func compatibleFormats(
+        for preference: VideoConnectionStabilizationPreference,
+        among formats: [AVCaptureDevice.Format],
+        requiresHDR: Bool
+    ) -> [AVCaptureDevice.Format] {
+        guard preference != .off, preference != .automatic else { return formats }
+        guard let mode = nativeMode(for: preference) else { return [] }
+        return formats.filter {
+            $0.isVideoStabilizationModeSupported(mode) && (!requiresHDR || $0.isVideoHDRSupported)
+        }
+    }
+
+    public static func nativeMode(for preference: VideoConnectionStabilizationPreference) -> AVCaptureVideoStabilizationMode? {
+        switch preference {
+        case .off: return .off
+        case .standard: return .standard
+        case .cinematic: return .cinematic
+        case .cinematicExtended: return .cinematicExtended
+        case .cinematicExtendedEnhanced:
+            guard #available(iOS 18.0, tvOS 18.0, macCatalyst 18.0, *) else { return nil }
+            return .cinematicExtendedEnhanced
+        case .previewOptimized:
+            guard #available(iOS 17.0, tvOS 17.0, macCatalyst 17.0, *) else { return nil }
+            return .previewOptimized
+        case .lowLatency:
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            guard #available(iOS 26.0, *) else { return nil }
+            return .lowLatency
+            #else
+            return nil
+            #endif
+        case .automatic: return .auto
+        }
+    }
+
+    public static func status(
+        for preference: VideoConnectionStabilizationPreference,
+        connection: AVCaptureConnection?,
+        format: AVCaptureDevice.Format?
+    ) -> VideoStabilizationStatus {
+        let mode = nativeMode(for: preference)
+        // .auto asks AVFoundation to choose a supported mode; it is not a
+        // concrete format capability to pass to isVideoStabilizationModeSupported.
+        let formatSupported = preference == .off || (preference == .automatic
+            ? format != nil && connection?.isVideoStabilizationSupported == true
+            : mode.map { format?.isVideoStabilizationModeSupported($0) == true } == true)
+        return VideoStabilizationStatus(
+            requested: preference,
+            connectionSupported: connection?.isVideoStabilizationSupported == true,
+            formatSupported: formatSupported,
+            preferredModeRawValue: connection?.preferredVideoStabilizationMode.rawValue,
+            activeModeRawValue: connection?.activeVideoStabilizationMode.rawValue
+        )
+    }
+#endif
 }

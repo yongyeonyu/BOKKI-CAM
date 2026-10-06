@@ -4,6 +4,9 @@ import CoreMedia
 import Darwin
 import Foundation
 import ImageIO
+import CameraCore
+import CameraMediaProcessing
+import UIKit
 
 /// The app's marketing version and build number.
 ///
@@ -180,6 +183,28 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) == 1,
               let type = CGImageSourceGetType(source) else { return nil }
+        let date = Self.exifDate(capturedAt)
+        var updates: [CFString: [CFString: Any]] = [
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFMake: manufacturer,
+                kCGImagePropertyTIFFModel: hardwareModel,
+                kCGImagePropertyTIFFSoftware: "ShotGuide \(appVersion) (\(buildNumber))",
+                kCGImagePropertyTIFFDateTime: date
+            ],
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifDateTimeOriginal: date,
+                kCGImagePropertyExifDateTimeDigitized: date,
+                kCGImagePropertyExifUserComment: Self.imageUserComment(
+                    mediaFields: mediaFields, operatingSystem: operatingSystem
+                )
+            ]
+        ]
+        if let location { updates[kCGImagePropertyGPSDictionary] = location.imageGPSDictionary }
+        if let copied = EncodedPhotoMetadataWriter.copying(data, updating: updates, onFailure: { reason in
+            CameraDiagnostics.shared.record("photo_metadata_lossless_fallback", fields: [
+                "reason": reason, "codec": codec.rawValue
+            ])
+        }) { return copied }
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output, type, 1, nil) else {
             return nil
@@ -284,12 +309,18 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
 final class CameraLocationService: NSObject, @preconcurrency CLLocationManagerDelegate {
     var statusDidChange: ((String) -> Void)?
     var locationDidChange: ((CLLocation?) -> Void)?
+    var mapDirectionDidChange: (() -> Void)?
+    private(set) var mapOrientation: RideHUDMapOrientation = .northUp
 
     private let manager = CLLocationManager()
     private var latestLocation: CLLocation?
     private var enabled = false
     private var active = false
     private var rideHUD = false
+    private var latestHeading: CLHeading?
+    private var lastHeadingDeliveryUptime: TimeInterval = 0
+    private var pendingHeadingDelivery: DispatchWorkItem?
+    private var headingMonitoring = false
 
     var authorizationStatus: CLAuthorizationStatus { manager.authorizationStatus }
     var isFullAccuracy: Bool { manager.accuracyAuthorization == .fullAccuracy }
@@ -301,6 +332,55 @@ final class CameraLocationService: NSObject, @preconcurrency CLLocationManagerDe
         manager.distanceFilter = 10
         manager.activityType = .other
         manager.pausesLocationUpdatesAutomatically = true
+        manager.headingFilter = 1
+    }
+
+    // MAPDIR1005: sensor ownership follows active HUD demand; north-up needs no
+    // compass stream. No extra authorization flow is needed beyond location.
+    func updateMapOrientation(_ orientation: RideHUDMapOrientation) {
+        guard mapOrientation != orientation else { return }
+        mapOrientation = orientation
+        updateMonitoring()
+        mapDirectionDidChange?()
+    }
+
+    func updateHeadingOrientation(_ orientation: UIDeviceOrientation) {
+        let headingOrientation: CLDeviceOrientation
+        switch orientation {
+        case .portrait: headingOrientation = .portrait
+        case .portraitUpsideDown: headingOrientation = .portraitUpsideDown
+        case .landscapeLeft: headingOrientation = .landscapeLeft
+        case .landscapeRight: headingOrientation = .landscapeRight
+        default: return // Preserve the last useful pose for flat/unknown devices.
+        }
+        guard manager.headingOrientation != headingOrientation else { return }
+        manager.headingOrientation = headingOrientation
+        latestHeading = nil // Wait for a sample calculated using the new axis.
+        mapDirectionDidChange?()
+    }
+
+    func currentHeadingDegrees(at now: Date = Date()) -> Double? {
+        guard mapOrientation == .courseUp, let heading = latestHeading else { return nil }
+        return RideHUDMapDirectionPolicy.compassHeadingDegrees(
+            trueHeading: heading.trueHeading, magneticHeading: heading.magneticHeading,
+            accuracyDegrees: heading.headingAccuracy,
+            timestampSeconds: heading.timestamp.timeIntervalSince1970,
+            nowSeconds: now.timeIntervalSince1970)
+    }
+
+    func applyingMapDirection(to location: RideLocationSnapshot?, telemetry: RideTelemetryState?,
+                              now: Date = Date()) -> (location: RideLocationSnapshot, telemetry: RideTelemetryState?)? {
+        guard var location, RideHUDMapCameraPolicy.isUsableFix(
+            latitude: location.latitude, longitude: location.longitude,
+            horizontalAccuracy: location.horizontalAccuracy,
+            timestampSeconds: location.timestamp.timeIntervalSince1970,
+            nowSeconds: now.timeIntervalSince1970) else { return nil }
+        let heading = currentHeadingDegrees(at: now)
+        var telemetry = telemetry
+        location.headingDegrees = heading
+        telemetry?.headingDegrees = heading
+        telemetry?.mapOrientation = mapOrientation
+        return (location, telemetry)
     }
 
     func update(enabled: Bool, active: Bool, rideHUD: Bool = false) {
@@ -364,6 +444,28 @@ final class CameraLocationService: NSObject, @preconcurrency CLLocationManagerDe
         notifyStatus()
     }
 
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading heading: CLHeading) {
+        guard headingMonitoring else { return }
+        latestHeading = heading
+        let elapsed = ProcessInfo.processInfo.systemUptime - lastHeadingDeliveryUptime
+        if elapsed >= 0.2 {
+            publishHeading()
+        } else if pendingHeadingDelivery == nil {
+            // Coalesce the final heading instead of publishing at sensor frequency.
+            let work = DispatchWorkItem { [weak self] in self?.publishHeading() }
+            pendingHeadingDelivery = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + (0.2 - elapsed), execute: work)
+        }
+    }
+
+    private func publishHeading() {
+        pendingHeadingDelivery?.cancel()
+        pendingHeadingDelivery = nil
+        guard headingMonitoring else { return }
+        lastHeadingDeliveryUptime = ProcessInfo.processInfo.systemUptime
+        mapDirectionDidChange?()
+    }
+
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         if (error as? CLError)?.code != .locationUnknown {
             latestLocation = nil
@@ -379,6 +481,20 @@ final class CameraLocationService: NSObject, @preconcurrency CLLocationManagerDe
             manager.startUpdatingLocation()
         } else {
             manager.stopUpdatingLocation()
+        }
+        let needsHeading = active && rideHUD && authorized && mapOrientation == .courseUp
+            && CLLocationManager.headingAvailable()
+        if needsHeading != headingMonitoring {
+            headingMonitoring = needsHeading
+            if needsHeading {
+                updateHeadingOrientation(UIDevice.current.orientation)
+                manager.startUpdatingHeading()
+            } else {
+                manager.stopUpdatingHeading()
+                pendingHeadingDelivery?.cancel()
+                pendingHeadingDelivery = nil
+                latestHeading = nil
+            }
         }
     }
 

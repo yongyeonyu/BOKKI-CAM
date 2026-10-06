@@ -4,6 +4,17 @@ import MultiCameraModes
 import XCTest
 
 final class MultiCamFormatPlanCacheTests: XCTestCase {
+    func testStabilizationChoicesCannotReuseAnIncompatibleCachedPlan() {
+        var cache = MultiCamFormatPlanCache(capacity: 2)
+        let high = key(frontID: "front", stabilizationModeRawValue: 3)
+        let action = key(frontID: "front", stabilizationModeRawValue: 5)
+        cache.insert(plan("high-format"), for: high)
+        XCTAssertNil(cache.plan(for: action))
+        cache.insert(plan("action-format"), for: action)
+        XCTAssertEqual(cache.plan(for: high)?.frontFormatID, "high-format")
+        XCTAssertEqual(cache.plan(for: action)?.frontFormatID, "action-format")
+    }
+
     func testCapacityEvictsOldestInsertion() {
         var cache = MultiCamFormatPlanCache(capacity: 2)
         let first = key(frontID: "front-1")
@@ -83,14 +94,16 @@ final class MultiCamFormatPlanCacheTests: XCTestCase {
 
     private func key(
         frontID: String,
-        configuration: MultiCameraCaptureConfiguration = .default1080p30
+        configuration: MultiCameraCaptureConfiguration = .default1080p30,
+        stabilizationModeRawValue: Int = 0
     ) -> MultiCamFormatPlanKey {
         MultiCamFormatPlanKey(
             frontDeviceID: frontID,
             backDeviceID: "back",
             frontSensorGeneration: 1,
             backSensorGeneration: 1,
-            configuration: configuration
+            configuration: configuration,
+            stabilizationModeRawValue: stabilizationModeRawValue
         )
     }
 

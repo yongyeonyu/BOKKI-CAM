@@ -2,7 +2,7 @@ import CoreGraphics
 import CoreLocation
 import CryptoKit
 import Foundation
-import enum CameraCore.RideHUDMapCameraPolicy
+import CameraCore
 import CameraUI
 import ImageIO
 @preconcurrency import MapLibre
@@ -64,7 +64,7 @@ struct RideHUDMapSnapshotProvider {
     private static let memoryCacheCount = 12
     private static let maximumSnapshotAttempts = 3
     // MAPHUD1001: old cached maps have a different alpha mask.
-    private static let manifestVersion = 7 // HUDINT1004: renderer point scale matches logical coverage.
+    private static let manifestVersion = 8 // MAPDIR1005: map orientation changes cached pixels.
     // MAPNEO1002: cached exports must change when the bundled map style changes.
     private static let mapStyleSignature = SHA256.hash(data: RacingHUDMapStyle.data() ?? Data())
         .map { String(format: "%02x", $0) }.joined()
@@ -94,6 +94,7 @@ struct RideHUDMapSnapshotProvider {
         let manifestVersion: Int
         let mapStyleSignature: String
         let placement: HUDMapFadeLayout.Placement
+        let orientation: RideHUDMapOrientation
     }
 
     /// A time-indexed, disk-backed map cache. A nil file URL is intentional: it
@@ -230,7 +231,8 @@ struct RideHUDMapSnapshotProvider {
         duration: Double,
         size: CGSize,
         cacheDirectory: URL,
-        placement: HUDMapFadeLayout.Placement = .bottom
+        placement: HUDMapFadeLayout.Placement = .bottom,
+        orientation: RideHUDMapOrientation = .northUp
     ) async throws -> Snapshots {
         guard commonStartSeconds.isFinite,
               duration.isFinite,
@@ -257,12 +259,14 @@ struct RideHUDMapSnapshotProvider {
             commonStartSeconds: commonStartSeconds,
             duration: duration,
             size: size,
-            placement: placement
+            placement: placement,
+            orientation: orientation
         )
         let samples = prepareSamples(
             timeline: timeline,
             commonStartSeconds: commonStartSeconds,
-            duration: duration
+            duration: duration,
+            fallbackOrientation: orientation
         )
         let filePrefix = "map-\(inputSignature)-\(UUID().uuidString)"
         var entries: [Snapshots.Entry] = []
@@ -284,7 +288,8 @@ struct RideHUDMapSnapshotProvider {
                     state: state,
                     track: sample.track,
                     size: size,
-                    placement: placement
+                    placement: placement,
+                    orientation: orientation
                 )
                 let url = try writeImage(
                     image,
@@ -342,7 +347,8 @@ struct RideHUDMapSnapshotProvider {
         commonStartSeconds: Double,
         duration: Double,
         size: CGSize,
-        placement: HUDMapFadeLayout.Placement = .bottom
+        placement: HUDMapFadeLayout.Placement = .bottom,
+        orientation: RideHUDMapOrientation = .northUp
     ) throws -> Snapshots? {
         guard commonStartSeconds.isFinite,
               duration.isFinite,
@@ -382,7 +388,8 @@ struct RideHUDMapSnapshotProvider {
             commonStartSeconds: commonStartSeconds,
             duration: duration,
             size: size,
-            placement: placement
+            placement: placement,
+            orientation: orientation
         )
         guard manifest.version == manifestVersion,
               manifest.inputSignature == inputSignature,
@@ -393,7 +400,7 @@ struct RideHUDMapSnapshotProvider {
             return nil
         }
         guard !manifest.samples.isEmpty,
-              manifest.samples.count <= maximumSampleCount,
+              manifest.samples.count <= maximumSampleCount + timeline.samples.count + timeline.mapDirectionSampleCount,
               abs(manifest.samples[0].mediaSeconds) <= 0.0001,
               abs(manifest.samples[manifest.samples.count - 1].mediaSeconds - duration) <= 0.0001 else {
             throw ProviderError.corruptedCache("The Ride HUD map manifest has invalid time entries.")
@@ -455,7 +462,8 @@ struct RideHUDMapSnapshotProvider {
         commonStartSeconds: Double,
         duration: Double,
         size: CGSize,
-        placement: HUDMapFadeLayout.Placement = .bottom
+        placement: HUDMapFadeLayout.Placement = .bottom,
+        orientation: RideHUDMapOrientation = .northUp
     ) throws -> String {
         let input = SignatureInput(
             timeline: timeline,
@@ -465,7 +473,8 @@ struct RideHUDMapSnapshotProvider {
             height: Double(size.height),
             manifestVersion: manifestVersion,
             mapStyleSignature: Self.mapStyleSignature,
-            placement: placement
+            placement: placement,
+            orientation: orientation
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -555,11 +564,13 @@ struct RideHUDMapSnapshotProvider {
         return url
     }
 
-    private static func prepareSamples(
+    static func snapshotTimes(
         timeline: RideTelemetryTimeline,
         commonStartSeconds: Double,
-        duration: Double
-    ) -> [PreparedSample] {
+        duration: Double,
+        fallbackOrientation: RideHUDMapOrientation = .northUp
+    ) -> [Double] {
+        guard commonStartSeconds.isFinite, duration.isFinite, duration >= 0 else { return [] }
         let interval = max(
             1,
             ceil(duration / Double(max(1, maximumSampleCount - 1)))
@@ -574,6 +585,38 @@ struct RideHUDMapSnapshotProvider {
         times.append(duration)
         if times.isEmpty { times = [0] }
 
+        var previousOrientation: RideHUDMapOrientation?
+        var orientationEventTimes: [Double] = []
+        for sample in timeline.samples {
+            let effectiveOrientation = sample.state.mapOrientation ?? fallbackOrientation
+            if let previousOrientation, effectiveOrientation != previousOrientation {
+                let mediaSeconds = sample.hostTimeSeconds - commonStartSeconds
+                if mediaSeconds.isFinite, mediaSeconds >= 0, mediaSeconds <= duration {
+                    orientationEventTimes.append(mediaSeconds)
+                }
+            }
+            previousOrientation = effectiveOrientation
+        }
+
+        let directionEvents = timeline.mapOrientationChangeHostTimes(fallback: fallbackOrientation)
+            .map { $0 - commonStartSeconds }
+            .filter { $0.isFinite && $0 >= 0 && $0 <= duration }
+        return Array(Set(times + orientationEventTimes + directionEvents)).sorted()
+    }
+
+    private static func prepareSamples(
+        timeline: RideTelemetryTimeline,
+        commonStartSeconds: Double,
+        duration: Double,
+        fallbackOrientation: RideHUDMapOrientation
+    ) -> [PreparedSample] {
+        let times = snapshotTimes(
+            timeline: timeline,
+            commonStartSeconds: commonStartSeconds,
+            duration: duration,
+            fallbackOrientation: fallbackOrientation
+        )
+
         let recordedSamples = timeline.samples
         var route: [RideCoordinate] = []
         route.reserveCapacity(600)
@@ -583,7 +626,10 @@ struct RideHUDMapSnapshotProvider {
             while routeIndex < recordedSamples.count,
                   recordedSamples[routeIndex].hostTimeSeconds <= targetHostTime {
                 let state = recordedSamples[routeIndex].state
-                if isValidCoordinate(latitude: state.latitude, longitude: state.longitude) {
+                // MAPDIR1005: compass updates reuse the latest GPS fix; duplicate
+                // coordinates must not evict useful route history from this cap.
+                if isValidCoordinate(latitude: state.latitude, longitude: state.longitude),
+                   route.last?.latitude != state.latitude || route.last?.longitude != state.longitude {
                     route.append(RideCoordinate(latitude: state.latitude, longitude: state.longitude))
                     if route.count > 600 { route.removeFirst(route.count - 600) }
                 }
@@ -608,11 +654,21 @@ struct RideHUDMapSnapshotProvider {
         }
     }
 
+    // RTPIPH1006: bounded in-memory map for live PIP; reuse the export style,
+    // dock alpha, scale, direction and decoration instead of capturing app UI.
+    static func realtimeSnapshot(state: RideTelemetryState, track: [RideCoordinate], size: CGSize,
+                                 placement: HUDMapFadeLayout.Placement,
+                                 orientation: RideHUDMapOrientation) async throws -> CGImage {
+        try await renderWithRetry(state: state, track: track, size: size,
+                                  placement: placement, orientation: orientation)
+    }
+
     private static func renderWithRetry(
         state: RideTelemetryState,
         track: [RideCoordinate],
         size: CGSize,
-        placement: HUDMapFadeLayout.Placement
+        placement: HUDMapFadeLayout.Placement,
+        orientation: RideHUDMapOrientation
     ) async throws -> CGImage {
         var lastError: Swift.Error?
         for attempt in 0..<maximumSnapshotAttempts {
@@ -624,7 +680,8 @@ struct RideHUDMapSnapshotProvider {
                 throw ProviderError.foregroundMapPrecomputeRequired
             }
             do {
-                return try await render(state: state, track: track, size: size, placement: placement)
+                return try await render(state: state, track: track, size: size,
+                    placement: placement, orientation: orientation)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -642,7 +699,8 @@ struct RideHUDMapSnapshotProvider {
         state: RideTelemetryState,
         track: [RideCoordinate],
         size: CGSize,
-        placement: HUDMapFadeLayout.Placement
+        placement: HUDMapFadeLayout.Placement,
+        orientation: RideHUDMapOrientation
     ) async throws -> CGImage {
         let cancellation = SnapshotCancellation()
         await MainActor.run { cancellation.startObserving() }
@@ -671,7 +729,8 @@ struct RideHUDMapSnapshotProvider {
                         return
                     }
 
-                    let options = snapshotOptions(state: state, size: size, styleURL: styleURL)
+                    let options = snapshotOptions(state: state, size: size, styleURL: styleURL,
+                        orientation: orientation)
 
                     let snapshotter = MLNMapSnapshotter(options: options)
                     let delegate = SnapshotterDelegate(placement: placement)
@@ -709,7 +768,8 @@ struct RideHUDMapSnapshotProvider {
                             return
                         }
                         do {
-                            let decorated = try decorate(image, state: state, size: size, placement: placement)
+                            let decorated = try decorate(image, state: state, size: size,
+                                placement: placement, orientation: orientation)
                             gate.resume(returning: decorated)
                         } catch {
                             gate.resume(throwing: error)
@@ -773,7 +833,8 @@ struct RideHUDMapSnapshotProvider {
         _ image: CGImage,
         state: RideTelemetryState,
         size: CGSize,
-        placement: HUDMapFadeLayout.Placement = .bottom
+        placement: HUDMapFadeLayout.Placement = .bottom,
+        orientation: RideHUDMapOrientation = .northUp
     ) throws -> CGImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -806,11 +867,19 @@ struct RideHUDMapSnapshotProvider {
             context.restoreGState()
             context.saveGState()
             context.translateBy(x: 0, y: cardBounds.minY)
-            drawMarker(in: context, size: size, course: state.courseDegrees)
+            let resolvedOrientation = state.mapOrientation ?? orientation
+            let bearing = RideHUDMapDirectionPolicy.bearingDegrees(
+                orientation: resolvedOrientation,
+                courseDegrees: state.courseDegrees,
+                headingDegrees: state.headingDegrees,
+                speedMetersPerSecond: state.speedMetersPerSecond
+            )
+            drawMarker(in: context, size: size, state: state, bearingDegrees: bearing)
             drawAttribution(
                 in: context,
                 size: size,
-                course: state.courseDegrees
+                state: state,
+                bearingDegrees: bearing
             )
             context.restoreGState()
         }
@@ -851,7 +920,12 @@ struct RideHUDMapSnapshotProvider {
         return context.makeImage()
     }
 
-    private static func drawMarker(in context: CGContext, size: CGSize, course: Double?) {
+    private static func drawMarker(
+        in context: CGContext,
+        size: CGSize,
+        state: RideTelemetryState,
+        bearingDegrees: Double
+    ) {
         let scale = HUDMapFadeLayout.decorationScale(cardSize: size)
         let markerSize = 31 * scale
         let markerRect = CGRect(
@@ -870,13 +944,24 @@ struct RideHUDMapSnapshotProvider {
         context.saveGState()
         context.setShadow(offset: .zero, blur: 3 * scale, color: UIColor.black.withAlphaComponent(0.92).cgColor)
         context.translateBy(x: markerRect.midX, y: markerRect.midY)
-        context.rotate(by: RideHUDMapCameraPolicy.markerRotationDegrees(courseDegrees: course) * .pi / 180)
+        let rotation = RideHUDMapDirectionPolicy.markerRotationDegrees(
+            courseDegrees: state.courseDegrees,
+            headingDegrees: state.headingDegrees,
+            speedMetersPerSecond: state.speedMetersPerSecond,
+            bearingDegrees: bearingDegrees
+        )
+        context.rotate(by: rotation * .pi / 180)
         context.translateBy(x: -markerRect.midX, y: -markerRect.midY)
         marker?.draw(in: markerRect)
         context.restoreGState()
     }
 
-    private static func drawAttribution(in context: CGContext, size: CGSize, course: Double?) {
+    private static func drawAttribution(
+        in context: CGContext,
+        size: CGSize,
+        state: RideTelemetryState,
+        bearingDegrees: Double
+    ) {
         let scale = HUDMapFadeLayout.decorationScale(cardSize: size)
         let horizontalPadding = 7 * scale
         let bottom = size.height - 5 * scale
@@ -908,12 +993,18 @@ struct RideHUDMapSnapshotProvider {
         )
         context.saveGState()
         context.translateBy(x: northRect.midX, y: northRect.midY)
+        context.rotate(by: RideHUDMapDirectionPolicy.northRotationDegrees(
+            bearingDegrees: bearingDegrees
+        ) * .pi / 180)
         context.translateBy(x: -northRect.midX, y: -northRect.midY)
         let north = UIImage(systemName: "location.north.fill")?.withTintColor(white, renderingMode: .alwaysOriginal)
         north?.draw(in: northRect)
         context.restoreGState()
 
-        let heading = RideHUDMapCameraPolicy.headingText(courseDegrees: course)
+        let heading = RideHUDMapCameraPolicy.headingText(courseDegrees:
+            RideHUDMapDirectionPolicy.bearingDegrees(orientation: .courseUp,
+                courseDegrees: state.courseDegrees, headingDegrees: state.headingDegrees,
+                speedMetersPerSecond: state.speedMetersPerSecond))
         let headingFont = UIFont.monospacedDigitSystemFont(ofSize: 10 * scale, weight: .semibold)
         let headingAttributes = shadow.merging([.font: headingFont]) { _, new in new }
         let headingWidth = (heading as NSString).size(withAttributes: headingAttributes).width
@@ -945,10 +1036,22 @@ struct RideHUDMapSnapshotProvider {
 
     // HUDSPD1003: the options used by the actual snapshotter are also read back
     // in integration tests, including the stopped scale above the old live cap.
-    static func snapshotOptions(state: RideTelemetryState, size: CGSize, styleURL: URL) -> MLNMapSnapshotOptions {
+    static func snapshotOptions(
+        state: RideTelemetryState,
+        size: CGSize,
+        styleURL: URL,
+        orientation: RideHUDMapOrientation = .northUp
+    ) -> MLNMapSnapshotOptions {
         let coordinate = CLLocationCoordinate2D(latitude: state.latitude, longitude: state.longitude)
+        let resolvedOrientation = state.mapOrientation ?? orientation
+        let bearing = RideHUDMapDirectionPolicy.bearingDegrees(
+            orientation: resolvedOrientation,
+            courseDegrees: state.courseDegrees,
+            headingDegrees: state.headingDegrees,
+            speedMetersPerSecond: state.speedMetersPerSecond
+        )
         let camera = MLNMapCamera(lookingAtCenter: coordinate, altitude: 100, pitch: 0,
-            heading: RideHUDMapCameraPolicy.mapBearingDegrees)
+            heading: bearing)
         let options = MLNMapSnapshotOptions(styleURL: styleURL, camera: camera,
             size: HUDMapFadeLayout.renderSize(for: size))
         options.zoomLevel = RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: state.speedMetersPerSecond,

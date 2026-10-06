@@ -1,4 +1,5 @@
 import AVKit
+import CameraCore
 import CoreTransferable
 import Photos
 import PhotosUI
@@ -78,6 +79,8 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
     @Published private(set) var assets: PhotoLibraryAssetCollection = .empty
     @Published private(set) var accessState: PhotoLibraryAccessState = .checking
     @Published private(set) var revision = 0
+    @Published private(set) var hasLoadedAssets = false
+    private var refreshTask: Task<Void, Never>?
 
     private var hasStarted = false
 
@@ -88,6 +91,7 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
     }
 
     deinit {
+        refreshTask?.cancel()
         PHPhotoLibrary.shared().unregisterChangeObserver(self)
     }
 
@@ -109,6 +113,7 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
     }
 
     func refresh() {
+        refreshTask?.cancel()
         accessState = Self.accessState(for: PHPhotoLibrary.authorizationStatus(for: .readWrite))
         guard accessState == .authorized || accessState == .limited else {
             assets = .empty
@@ -116,21 +121,27 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
             return
         }
 
-        let options = PHFetchOptions()
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        options.predicate = NSPredicate(
-            format: "mediaType == %d OR mediaType == %d",
-            PHAssetMediaType.image.rawValue,
-            PHAssetMediaType.video.rawValue
-        )
-
-        let fetched = PHAsset.fetchAssets(with: options)
-        assets = PhotoLibraryAssetCollection(fetchResult: fetched)
-        revision &+= 1
-        CameraDiagnostics.shared.record("photo_library_refresh", fields: [
-            "asset_count": String(fetched.count),
-            "access": accessState == .limited ? "limited" : "authorized"
-        ])
+        // CINALB1006: warming the Photos database must not block the first
+        // album frame or the camera UI. Publish only the finished fetch result.
+        refreshTask = Task { @MainActor [weak self] in
+            let fetched = await Task.detached(priority: .userInitiated) {
+                let options = PHFetchOptions()
+                options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+                options.predicate = NSPredicate(
+                    format: "mediaType == %d OR mediaType == %d",
+                    PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue
+                )
+                return PHAsset.fetchAssets(with: options)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.assets = PhotoLibraryAssetCollection(fetchResult: fetched)
+            self.hasLoadedAssets = true
+            self.revision &+= 1
+            CameraDiagnostics.shared.record("photo_library_refresh", fields: [
+                "asset_count": String(fetched.count),
+                "access": self.accessState == .limited ? "limited" : "authorized"
+            ])
+        }
     }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
@@ -149,15 +160,6 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
         @unknown default: .denied
         }
     }
-}
-
-@MainActor
-private enum PhotoLibraryLoadState: Equatable {
-    case idle
-    case loading(progress: Double?)
-    case loaded
-    case failed(String)
-    case cancelled
 }
 
 enum PhotoLibraryPaging {
@@ -188,12 +190,15 @@ enum PhotoLibraryPaging {
 @MainActor
 private final class PhotoLibraryImageLoader: ObservableObject {
     @Published private(set) var image: UIImage?
-    @Published private(set) var state: PhotoLibraryLoadState = .idle
+    @Published private(set) var state: PhotoLibraryLoadPhase = .idle
     private var requestID: PHImageRequestID?
     private var assetID: String?
     private var targetSize: CGSize = .zero
     private var timeoutTask: Task<Void, Never>?
     private var generation = 0
+    private var lastProgressUpdate = Date.distantPast
+    private static var prefetchedAssets: [String: PHAsset] = [:]
+    private static var prefetchedSize: CGSize = .zero
 
     static func updatePrefetch(
         assets: PhotoLibraryAssetCollection,
@@ -201,26 +206,37 @@ private final class PhotoLibraryImageLoader: ObservableObject {
         targetSize: CGSize
     ) {
         let options = PHImageRequestOptions()
-        options.deliveryMode = .fastFormat
-        options.resizeMode = .fast
+        options.version = .current
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .exact
         options.isNetworkAccessAllowed = false
         let indices = PhotoLibraryPaging.prefetchIndices(selection: selection, count: assets.count)
         let prefetchAssets: [PHAsset] = indices.compactMap { index -> PHAsset? in
             guard assets.indices.contains(index), assets[index].kind == .photo else { return nil }
             return assets[index].asset
         }
-        photoLibraryImageManager.stopCachingImagesForAllAssets()
-        guard !prefetchAssets.isEmpty else { return }
-        photoLibraryImageManager.startCachingImages(
-            for: prefetchAssets,
-            targetSize: targetSize,
-            contentMode: .aspectFit,
-            options: options
-        )
+        // CINALB1006: preserve overlapping neighbours and match load options.
+        // Clearing the entire cache on every swipe throws away the next image.
+        let next = Dictionary(uniqueKeysWithValues: prefetchAssets.map { ($0.localIdentifier, $0) })
+        let sizeChanged = prefetchedSize != targetSize
+        let removed = prefetchedAssets.values.filter { sizeChanged || next[$0.localIdentifier] == nil }
+        let added = prefetchAssets.filter { sizeChanged || prefetchedAssets[$0.localIdentifier] == nil }
+        if !removed.isEmpty {
+            photoLibraryImageManager.stopCachingImages(
+                for: Array(removed), targetSize: prefetchedSize, contentMode: .aspectFit, options: options
+            )
+        }
+        if !added.isEmpty {
+            photoLibraryImageManager.startCachingImages(
+                for: added, targetSize: targetSize, contentMode: .aspectFit, options: options
+            )
+        }
+        prefetchedAssets = next
+        prefetchedSize = targetSize
     }
 
     func load(_ asset: PHAsset, targetSize: CGSize, allowNetwork: Bool = false) {
-        guard assetID != asset.localIdentifier || self.targetSize != targetSize || state != .loaded else { return }
+        guard assetID != asset.localIdentifier || self.targetSize != targetSize || !state.canReuseRequest else { return }
         if let requestID {
             photoLibraryImageManager.cancelImageRequest(requestID)
             self.requestID = nil
@@ -230,7 +246,8 @@ private final class PhotoLibraryImageLoader: ObservableObject {
         assetID = asset.localIdentifier
         self.targetSize = targetSize
         image = nil
-        state = .loading(progress: nil)
+        state = .preparing
+        lastProgressUpdate = .distantPast
         timeoutTask?.cancel()
         timeoutTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(15))
@@ -248,6 +265,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
         }
 
         let options = PHImageRequestOptions()
+        options.version = .current
         options.deliveryMode = .opportunistic
         options.resizeMode = .exact
         options.isNetworkAccessAllowed = allowNetwork
@@ -256,8 +274,11 @@ private final class PhotoLibraryImageLoader: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self,
                       self.generation == requestGeneration,
-                      self.assetID == asset.localIdentifier else { return }
-                self.state = .loading(progress: max(0, min(1, progress)))
+                      self.assetID == asset.localIdentifier, self.state.isLoading else { return }
+                let now = Date()
+                guard now.timeIntervalSince(self.lastProgressUpdate) >= 0.1 || progress >= 1 else { return }
+                self.lastProgressUpdate = now
+                self.state = .downloadProgress(progress)
             }
         }
         requestID = photoLibraryImageManager.requestImage(
@@ -269,6 +290,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
             let cancelled = (info?[PHImageCancelledKey] as? Bool) == true
             let error = info?[PHImageErrorKey] as? Error
             let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
+            let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) == true
             Task { @MainActor [weak self] in
                 guard let self,
                       self.generation == requestGeneration,
@@ -282,6 +304,8 @@ private final class PhotoLibraryImageLoader: ObservableObject {
                 if cancelled {
                     self.state = .cancelled
                     CameraDiagnostics.shared.record("photo_library_image_cancelled")
+                } else if image == nil, inCloud, !allowNetwork {
+                    self.state = .requiresDownload
                 } else if let error {
                     self.state = .failed(error.localizedDescription)
                     CameraDiagnostics.shared.record("photo_library_image_failed", fields: [
@@ -289,7 +313,7 @@ private final class PhotoLibraryImageLoader: ObservableObject {
                     ])
                 } else if let image {
                     self.image = image
-                    self.state = degraded ? .loading(progress: nil) : .loaded
+                    if !degraded { self.state = .loaded }
                 } else if !degraded {
                     self.state = .failed("Could not load the photo.")
                     CameraDiagnostics.shared.record("photo_library_image_failed", fields: [
@@ -325,132 +349,177 @@ private final class PhotoLibraryImageLoader: ObservableObject {
 }
 
 @MainActor
-private final class PhotoLibraryVideoLoader: ObservableObject {
+final class PhotoLibraryVideoLoader: ObservableObject {
     @Published private(set) var player: AVPlayer?
     @Published private(set) var poster: UIImage?
-    @Published private(set) var state: PhotoLibraryLoadState = .idle
-    private let imageManager = PHCachingImageManager()
+    @Published private(set) var state: PhotoLibraryLoadPhase = .idle
+    private let imageManager: PHImageManager
     private let playbackCoordinator: PhotoLibraryPlaybackCoordinator
     private var requestID: PHImageRequestID?
     private var posterRequestID: PHImageRequestID?
     private var assetID: String?
     private var timeoutTask: Task<Void, Never>?
+    private var itemObservation: NSKeyValueObservation?
     private var generation = 0
+    private var requestStarted = 0.0
+    private var lastActivity = 0.0
+    private var lastProgressUpdate = 0.0
 
-    init(playbackCoordinator: PhotoLibraryPlaybackCoordinator) {
+    init(
+        playbackCoordinator: PhotoLibraryPlaybackCoordinator,
+        imageManager: PHImageManager = PHCachingImageManager()
+    ) {
         self.playbackCoordinator = playbackCoordinator
+        self.imageManager = imageManager
     }
 
     func load(_ asset: PHAsset, allowNetwork: Bool = false) {
-        guard assetID != asset.localIdentifier || state != .loaded else { return }
+        // CINALB1006: a page's task and activation can arrive together. Reuse
+        // both ready and in-flight requests instead of cancelling local preparation.
+        guard assetID != asset.localIdentifier || !state.canReuseRequest else { return }
         stop()
-        generation &+= 1
         let requestGeneration = generation
         assetID = asset.localIdentifier
-        poster = nil
-        state = .loading(progress: nil)
-        timeoutTask?.cancel()
+        state = .preparing
+        requestStarted = ProcessInfo.processInfo.systemUptime
+        lastActivity = requestStarted
+        lastProgressUpdate = 0
+        CameraDiagnostics.shared.record("photo_library_video_requested", fields: [
+            "request_kind": "player_item", "version": "current", "quality": "high",
+            "network_allowed": String(allowNetwork)
+        ])
         timeoutTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(20))
-            guard !Task.isCancelled, let self,
-                  self.generation == requestGeneration,
-                  self.assetID == asset.localIdentifier,
-                  self.state != .loaded else { return }
-            if let requestID = self.requestID {
-                self.imageManager.cancelImageRequest(requestID)
-                self.requestID = nil
+            // A large iCloud transfer may take longer than twenty seconds. Time
+            // out only stalled requests, not a download that is making progress.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled, let self,
+                      self.generation == requestGeneration,
+                      self.assetID == asset.localIdentifier,
+                      self.state.isLoading else { return }
+                if ProcessInfo.processInfo.systemUptime - self.lastActivity < 20 { continue }
+                self.fail("Timed out while loading the video.", reason: "timeout")
+                return
             }
-            self.generation &+= 1
-            self.state = .failed("Timed out while loading the video.")
-            CameraDiagnostics.shared.record("photo_library_video_timeout")
         }
 
         let posterOptions = PHImageRequestOptions()
+        posterOptions.version = .current
         posterOptions.deliveryMode = .fastFormat
         posterOptions.resizeMode = .fast
-        posterOptions.isNetworkAccessAllowed = allowNetwork
+        // A locally cached poster is enough; never start a second cloud transfer.
+        posterOptions.isNetworkAccessAllowed = false
         posterRequestID = imageManager.requestImage(
-            for: asset,
-            targetSize: CGSize(width: 1_024, height: 1_024),
-            contentMode: .aspectFit,
-            options: posterOptions
+            for: asset, targetSize: CGSize(width: 1_024, height: 1_024),
+            contentMode: .aspectFit, options: posterOptions
         ) { [weak self] image, info in
             let cancelled = (info?[PHImageCancelledKey] as? Bool) == true
             Task { @MainActor [weak self] in
-                guard let self,
-                      self.generation == requestGeneration,
-                      self.assetID == asset.localIdentifier,
-                      !cancelled else { return }
-                if let image {
-                    self.poster = image
-                }
+                guard let self, self.generation == requestGeneration,
+                      self.assetID == asset.localIdentifier, !cancelled else { return }
+                self.posterRequestID = nil
+                if let image { self.poster = image }
             }
         }
 
         let options = PHVideoRequestOptions()
+        options.version = .current
         options.deliveryMode = .highQualityFormat
         options.isNetworkAccessAllowed = allowNetwork
         options.progressHandler = { [weak self] progress, _, _, _ in
             Task { @MainActor [weak self] in
-                guard let self,
-                      self.generation == requestGeneration,
-                      self.assetID == asset.localIdentifier else { return }
-                self.state = .loading(progress: max(0, min(1, progress)))
+                guard let self, self.generation == requestGeneration,
+                      self.assetID == asset.localIdentifier, self.state.isLoading else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                self.lastActivity = now
+                if case .downloading(let previous) = self.state,
+                   let previous, progress <= previous { return }
+                guard now - self.lastProgressUpdate >= 0.1 || progress >= 1 else { return }
+                self.lastProgressUpdate = now
+                // Photos calls this only when retrieving unavailable local data
+                // from iCloud (PHImageManager.h), not for local video decoding.
+                self.state = .downloadProgress(progress)
             }
         }
-        requestID = imageManager.requestAVAsset(forVideo: asset, options: options) { [weak self] avAsset, _, info in
+        // CINALB1006: Photos supplies its playback item with current edits and
+        // audio mix intact. No export, file copy, transcode or original-only path.
+        requestID = imageManager.requestPlayerItem(forVideo: asset, options: options) { [weak self] item, info in
             let cancelled = (info?[PHImageCancelledKey] as? Bool) == true
             let error = info?[PHImageErrorKey] as? Error
+            let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) == true
             Task { @MainActor [weak self] in
-                guard let self,
-                      self.generation == requestGeneration,
+                guard let self, self.generation == requestGeneration,
                       self.assetID == asset.localIdentifier else { return }
-                self.timeoutTask?.cancel()
-                self.timeoutTask = nil
                 self.requestID = nil
                 if cancelled {
+                    self.timeoutTask?.cancel()
+                    self.timeoutTask = nil
                     self.state = .cancelled
-                    CameraDiagnostics.shared.record("photo_library_video_cancelled")
                     return
                 }
-                if let error {
-                    self.state = .failed(error.localizedDescription)
-                    CameraDiagnostics.shared.record("photo_library_video_failed", fields: [
-                        "reason": "video_request_error"
-                    ])
+                guard let item else {
+                    self.timeoutTask?.cancel()
+                    self.timeoutTask = nil
+                    if inCloud && !allowNetwork {
+                        self.state = .requiresDownload
+                        CameraDiagnostics.shared.record("photo_library_video_cloud_only")
+                    } else {
+                        self.fail(error?.localizedDescription ?? "Could not load the video.", reason: "player_item_request")
+                    }
                     return
                 }
-                guard let avAsset else {
-                    self.state = .failed("Could not load the video.")
-                    CameraDiagnostics.shared.record("photo_library_video_failed", fields: [
-                        "reason": "empty_result"
-                    ])
-                    return
-                }
-                let player = AVPlayer(playerItem: AVPlayerItem(asset: avAsset))
+                let requestSeconds = ProcessInfo.processInfo.systemUptime - self.requestStarted
+                let player = AVPlayer(playerItem: item)
                 self.player = player
-                self.state = .loaded
                 self.playbackCoordinator.register(player)
-                player.play()
+                self.itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+                    let status = item.status
+                    let message = item.error?.localizedDescription
+                    Task { @MainActor [weak self] in
+                        guard let self, self.generation == requestGeneration,
+                              self.assetID == asset.localIdentifier,
+                              self.player?.currentItem === item else { return }
+                        switch status {
+                        case .readyToPlay:
+                            self.timeoutTask?.cancel()
+                            self.timeoutTask = nil
+                            self.itemObservation?.invalidate()
+                            self.itemObservation = nil
+                            self.state = .loaded
+                            player.play()
+                            CameraDiagnostics.shared.record("photo_library_video_ready", fields: [
+                                "request_seconds": String(format: "%.4f", requestSeconds),
+                                "ready_seconds": String(format: "%.4f", ProcessInfo.processInfo.systemUptime - self.requestStarted),
+                                "network_allowed": String(allowNetwork), "request_kind": "player_item"
+                            ])
+                        case .failed:
+                            self.fail(message ?? "Could not play the video.", reason: "player_item_failed")
+                        case .unknown: break
+                        @unknown default: break
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private func fail(_ message: String, reason: String) {
+        // Invalidate first so cancelled Photos/KVO callbacks cannot revive playback.
+        stop()
+        state = .failed(message)
+        CameraDiagnostics.shared.record("photo_library_video_failed", fields: ["reason": reason])
     }
 
     func stop() {
         timeoutTask?.cancel()
         timeoutTask = nil
         generation &+= 1
-        let hadRequest = requestID != nil
-        let hadPoster = posterRequestID != nil
-        let hadPlayer = player != nil
-        if let requestID {
-            imageManager.cancelImageRequest(requestID)
-            self.requestID = nil
-        }
-        if let posterRequestID {
-            imageManager.cancelImageRequest(posterRequestID)
-            self.posterRequestID = nil
-        }
+        itemObservation?.invalidate()
+        itemObservation = nil
+        if let requestID { imageManager.cancelImageRequest(requestID) }
+        if let posterRequestID { imageManager.cancelImageRequest(posterRequestID) }
+        requestID = nil
+        posterRequestID = nil
         if let player {
             player.pause()
             playbackCoordinator.unregister(player)
@@ -458,26 +527,19 @@ private final class PhotoLibraryVideoLoader: ObservableObject {
         player = nil
         poster = nil
         assetID = nil
-        if hadRequest || hadPoster || hadPlayer {
-            state = .cancelled
-        } else if case .loading = state {
-            state = .cancelled
-        }
+        state = .cancelled
     }
 
     deinit {
         timeoutTask?.cancel()
-        if let requestID {
-            imageManager.cancelImageRequest(requestID)
-        }
-        if let posterRequestID {
-            imageManager.cancelImageRequest(posterRequestID)
-        }
+        itemObservation?.invalidate()
+        if let requestID { imageManager.cancelImageRequest(requestID) }
+        if let posterRequestID { imageManager.cancelImageRequest(posterRequestID) }
     }
 }
 
 @MainActor
-private final class PhotoLibraryPlaybackCoordinator: ObservableObject {
+final class PhotoLibraryPlaybackCoordinator: ObservableObject {
     private var players: [ObjectIdentifier: AVPlayer] = [:]
 
     func register(_ player: AVPlayer) {
@@ -560,6 +622,8 @@ struct PhotoLibraryView: View {
                 systemPickedViewer(image: systemPickedImage)
             } else if let systemPickedPlayer {
                 systemPickedViewer(player: systemPickedPlayer)
+            } else if !store.hasLoadedAssets {
+                ProgressView("Loading Photos library").tint(.white).foregroundStyle(.white)
             } else if store.assets.isEmpty {
                 accessMessage(title: "No photos or videos", detail: "Items saved in the Photos app on this device appear here.")
             } else {
@@ -578,8 +642,10 @@ struct PhotoLibraryView: View {
             )
             ZStack(alignment: .topLeading) {
                 HStack(spacing: 0) {
-                    ForEach(pageIndices, id: \.self) { index in
-                        assetPage(at: index, viewport: viewport, targetSize: targetSize)
+                    // CINALB1006: an inserted asset must not retarget a live
+                    // loader by its old numeric index and restart playback.
+                    ForEach(pageIndices.map { store.assets[$0] }) { asset in
+                        assetPage(asset: asset, viewport: viewport, targetSize: targetSize)
                     }
                 }
                 .frame(
@@ -604,6 +670,16 @@ struct PhotoLibraryView: View {
                         assets: store.assets,
                         selection: newSelection,
                         targetSize: targetSize
+                    )
+                }
+                .onChange(of: targetSize) { _, size in
+                    PhotoLibraryImageLoader.updatePrefetch(
+                        assets: store.assets, selection: selection, targetSize: size
+                    )
+                }
+                .onDisappear {
+                    PhotoLibraryImageLoader.updatePrefetch(
+                        assets: .empty, selection: 0, targetSize: targetSize
                     )
                 }
 
@@ -646,15 +722,14 @@ struct PhotoLibraryView: View {
     }
 
     private func assetPage(
-        at index: Int,
+        asset: PhotoLibraryAsset,
         viewport: CGSize,
         targetSize: CGSize
     ) -> some View {
-        let asset = store.assets[index]
-        return PhotoLibraryAssetPage(
+        PhotoLibraryAssetPage(
             asset: asset,
-            isActive: index == selection,
-            isPrefetchTarget: abs(index - selection) <= 1,
+            isActive: asset.id == store.assets[safe: selection]?.id,
+            isPrefetchTarget: true,
             targetSize: targetSize,
             playbackCoordinator: playbackCoordinator
         )
@@ -742,9 +817,7 @@ struct PhotoLibraryView: View {
     private func systemPickedViewer(image: UIImage) -> some View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
+            PhotoQRCodeImageView(image: image, originalFileURL: systemPickedFileURL)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             Button("Done") { close() }
                 .font(.body.weight(.semibold))
@@ -888,6 +961,7 @@ private struct PhotoLibraryAssetPage: View {
         case .photo:
             PhotoLibraryImagePage(
                 asset: asset.asset,
+                isActive: isActive,
                 shouldLoad: isPrefetchTarget,
                 targetSize: targetSize
             )
@@ -903,6 +977,7 @@ private struct PhotoLibraryAssetPage: View {
 
 private struct PhotoLibraryImagePage: View {
     let asset: PHAsset
+    let isActive: Bool
     let shouldLoad: Bool
     let targetSize: CGSize
     @StateObject private var loader = PhotoLibraryImageLoader()
@@ -910,35 +985,21 @@ private struct PhotoLibraryImagePage: View {
     var body: some View {
         ZStack {
             if let image = loader.image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-            } else {
-                switch loader.state {
-                case .failed(let message):
-                    PhotoLibraryRetryView(message: message) {
-                        loader.load(asset, targetSize: targetSize, allowNetwork: true)
-                    }
-                case .loading, .idle:
-                    PhotoLibraryLoadProgressView(progress: nil)
-                case .cancelled:
-                    if shouldLoad {
-                        PhotoLibraryLoadProgressView(progress: nil)
-                    } else {
-                        Color.clear
-                    }
-                case .loaded:
-                    Color.clear
-                }
+                // QRPHOTO106: only the settled, selected photo is analyzed;
+                // adjacent-page prefetch and local-first Photos loading stay intact.
+                PhotoQRCodeImageView(image: image, isActive: isActive,
+                                     isReady: loader.state == .loaded, asset: asset)
             }
-
-            if case .loading(let progress) = loader.state, loader.image != nil {
-                PhotoLibraryLoadProgressView(progress: progress)
-            }
-            if case .failed(let message) = loader.state, loader.image != nil {
-                PhotoLibraryRetryView(message: message) {
+            if case .requiresDownload = loader.state {
+                PhotoLibraryRetryView(message: "Download this photo from iCloud to view it.", isCloudOnly: true) {
                     loader.load(asset, targetSize: targetSize, allowNetwork: true)
                 }
+            } else if case .failed(let message) = loader.state {
+                PhotoLibraryRetryView(message: message) {
+                    loader.load(asset, targetSize: targetSize)
+                }
+            } else if shouldLoad && (loader.state.isLoading || loader.image == nil) {
+                PhotoLibraryLoadProgressView(phase: loader.state, isVideo: false)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -970,46 +1031,28 @@ private struct PhotoLibraryVideoPage: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
+            if let poster = loader.poster {
+                Image(uiImage: poster).resizable().scaledToFit()
+            }
             if let player = loader.player {
-                VideoPlayer(player: player)
-                    .onDisappear { loader.stop() }
-            } else if let poster = loader.poster {
-                ZStack {
-                    Image(uiImage: poster)
-                        .resizable()
-                        .scaledToFit()
-                    if case .loading(let progress) = loader.state {
-                        PhotoLibraryLoadProgressView(progress: progress)
-                    } else if case .failed(let message) = loader.state {
-                        PhotoLibraryRetryView(message: message) {
-                            loader.load(asset, allowNetwork: true)
-                        }
-                    }
-                }
-            } else if case .failed(let message) = loader.state {
-                PhotoLibraryRetryView(message: message) {
+                VideoPlayer(player: player).opacity(loader.state == .loaded ? 1 : 0)
+            }
+            if case .requiresDownload = loader.state {
+                PhotoLibraryRetryView(message: "Download this video from iCloud to play it.", isCloudOnly: true) {
                     loader.load(asset, allowNetwork: true)
                 }
-            } else if case .loading(let progress) = loader.state {
-                PhotoLibraryLoadProgressView(progress: progress)
-            } else {
-                ProgressView().tint(.white)
+            } else if case .failed(let message) = loader.state {
+                PhotoLibraryRetryView(message: message) { loader.load(asset) }
+            } else if isActive && (loader.state.isLoading || loader.player == nil) {
+                PhotoLibraryLoadProgressView(phase: loader.state, isVideo: true)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: asset.localIdentifier) {
-            if isActive {
-                loader.load(asset)
-            }
+        .task(id: "\(asset.localIdentifier)-\(isActive)") {
+            if isActive { loader.load(asset) } else { loader.stop() }
         }
-        .onChange(of: isActive) { _, active in
-            if active {
-                loader.load(asset)
-            } else {
-                loader.stop()
-            }
-        }
+        // Only the page owns the playback lifetime, not a replaced child view.
         .onDisappear { loader.stop() }
         .accessibilityLabel("Video")
     }
@@ -1017,40 +1060,48 @@ private struct PhotoLibraryVideoPage: View {
 
 private struct PhotoLibraryRetryView: View {
     let message: String
+    var isCloudOnly = false
     let retry: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
-            Image(systemName: "icloud.slash")
+            Image(systemName: isCloudOnly ? "icloud.and.arrow.down" : "exclamationmark.circle")
                 .font(.title2)
-            Text(message)
-                .font(.footnote)
-                .multilineTextAlignment(.center)
-            Button("Try Again", action: retry)
-                .buttonStyle(.bordered)
+            Text(message).font(.footnote).multilineTextAlignment(.center)
+            if isCloudOnly {
+                Button("Download from iCloud", action: retry).buttonStyle(.bordered)
+            } else {
+                Button("Try Again", action: retry).buttonStyle(.bordered)
+            }
         }
         .foregroundStyle(.white.opacity(0.9))
         .padding(24)
     }
 }
 
-private struct PhotoLibraryLoadProgressView: View {
-    let progress: Double?
+struct PhotoLibraryLoadProgressView: View {
+    let phase: PhotoLibraryLoadPhase
+    let isVideo: Bool
 
     var body: some View {
         VStack(spacing: 10) {
-            if let progress {
-                ProgressView(value: progress)
-                    .tint(.white)
-                    .frame(width: 160)
-                Text("Loading from iCloud \(Int(progress * 100))%")
+            if case .downloading(let progress) = phase {
+                if let progress {
+                    ProgressView(value: progress).tint(.white).frame(width: 160)
+                    Text("Loading from iCloud \(Int(progress * 100))%")
+                } else {
+                    ProgressView().tint(.white)
+                    Text("Loading from iCloud")
+                }
             } else {
                 ProgressView().tint(.white)
-                Text("Loading from iCloud")
+                if isVideo { Text("Preparing video") } else { Text("Loading photo") }
             }
         }
         .font(.footnote)
         .foregroundStyle(.white.opacity(0.9))
         .padding(24)
+        .accessibilityIdentifier(phase.isLoading && phase != .preparing
+            ? "shotguide.photo.library.cloudDownload" : "shotguide.photo.library.localPreparation")
     }
 }
