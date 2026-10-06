@@ -17,4 +17,3 @@ public enum MultiPhotoCaptureTimingPolicy {
             ? "measured_pts_delta_exceeded_50ms" : nil
     }
 }
-
