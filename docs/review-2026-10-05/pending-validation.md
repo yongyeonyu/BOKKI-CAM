@@ -4,6 +4,8 @@
 
 | 우선 | ID/범위 | 다음 판정 |
 |---|---|---|
+| 1 | RELAPP1006 / ACTLAT1006 | 아이폰18 사용자 연결 불가로15 설치 대기.11 최종15 지연 native/영상은 통과.18 최종Action5와 화면 표시·고해상도 조건은 미검증 |
+| 2 | QRPHOTO106 / CRLAYT1006 / APRDET1006 / CINALB1006 | 실제 앱 버튼·간격/조리개·Cine 앨범·QR 링크→브라우저 수락. generated/native fixture와 구분 |
 | 1 | CRTFPS1006 |18 native4K60 반복에서actual약53~56/30fps. sensor/encoder 설정60과 실제cadence를 구분하며 raw 전달·노출·movie PTS 원인을 확정하고 동일 밝기/포맷 반복·Photos에서60fps 검증. 노출 상한 후보는 제거. CRTSAV1005 FHD30 저장 개선과 분리 |
 | 1 | CRTMCH1006 |11 Creator 자동 최대 듀얼은4K30 pair preflight0.540812→출력 연결 후cost1.1911111로 시작 실패. 전체 graph 비용 차이를 조사하고 선택 포맷/품질 보존·일반 Auto 실제 시작/녹화/Photos 검증. CRTPOS1006의 명시FHD30 UI 통과와 구분 |
 | 1 | LOG11O1005 | 기존 두 기기 memory-only MultiPhoto 3take/9JPEG·cache miss1/hit2와 후속 MPFAST1005의 native12MP 촬영·각3Photos 저장/재출력은 확인. 남은 Portrait Vision·Metal 보유·HEIF 처리본/합성·전후 처리 시간과 Release 장시간 성능을 검증 |

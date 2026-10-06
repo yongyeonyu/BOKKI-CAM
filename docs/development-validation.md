@@ -2,7 +2,7 @@
 
 ## RELAPP1006 최신 소스 배포 검증 — 2026-10-06
 
-아이폰18은 사용자 연결 불가로 설치를 대기합니다. 아래 명령은 이번 요청 산출물을 사용하며 이전 label/xcresult를 덮어쓰지 않습니다. 액션 출력의 소유권 이동 뒤 아이폰11 native 지연/녹화 회귀를 다시 실행하고, clean main 소스로 archive/서명/HealthKit 제거·IPA/처리/그룹/심사 상태를 확인합니다. 설치/빌드와 기능 수락은 구분합니다.
+아이폰18은 사용자 연결 불가로 설치를 대기합니다. 최종 아이폰11 native 지연/녹화 회귀1PASS, HEVC1080p 시험3파일 전체 decode/audio, 설정 의미 변화0을 확인했습니다. clean main 소스의 archive/서명/HealthKit 제거·IPA·처리VALID·Internal 그룹/테스터·심사15 WAITING_FOR_REVIEW까지 API/web readback했습니다. 설치/빌드와 다른 기능의 수락은 구분합니다. 아래는 이번에 실행한 명령이며 완료 label/xcresult/before snapshot은 재실행하거나 덮어쓰지 않습니다. 추가 검사는 새 label로 진행합니다.
 
 ```sh
 python3 /private/tmp/SG2801-devlogs/RELAPP1006/run-module-validation.py
@@ -13,6 +13,11 @@ python3 /private/tmp/SG2801-devlogs/RELAPP1006/return-normal.py release15 action
 python3 /private/tmp/SG2801-devlogs/RELAPP1006/run-release.py
 python3 /private/tmp/SG2801-devlogs/RELAPP1006/poll-processing.py
 python3 /private/tmp/SG2801-devlogs/RELAPP1006/finish-internal-release.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1006/cancel-old-review.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1006/poll-cancellation.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1006/replace-build.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1006/submit-latest-review.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1006/review-readback.py
 ```
 
 archive helper는 기존 ASC credential을 사용하며 명령 기록에는 값을 마스킹합니다. 최종 API/web 결과와 수행된 label은 `test.md` RELAPP1006 및 해당 artifact JSON을 기준으로 판단합니다. 생성된15 앱과 archive의 source hash가 같아야 하며 이후 문서만 수정하는 커밋은 소스 검증을 재사용합니다.

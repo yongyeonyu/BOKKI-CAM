@@ -6,7 +6,7 @@
 | [engineering-rules.md](engineering-rules.md) | 코드 변경 규칙: 요청 흐름, 완료 정의, 성능, 구조, 빌드 |
 | [development-validation.md](development-validation.md) | 빌드·설치·로그·테스트 명령, 기기 ID |
 | [shotguide-session-protocol.md](shotguide-session-protocol.md) | 채팅 경계(ShotGuide 전용), 제품 결정 |
-| [chatgpt-handoff-prompt.md](chatgpt-handoff-prompt.md) | 새 채팅용 RELPKG1005 인계: 최신 Git/TestFlight·근거·남은 실기기 검증 |
+| [chatgpt-handoff-prompt.md](chatgpt-handoff-prompt.md) | 새 채팅용 RELAPP1006 인계: 최신 Git/TestFlight·근거·남은 실기기 검증 |
 | [camera-package-architecture.md](camera-package-architecture.md) | 패키지·모듈 구조 |
 | [review-2026-10-05/multidimensional-review.md](review-2026-10-05/multidimensional-review.md) | 현재 다방면 리뷰·패키지/비용 조치·검증 한계 |
 | [review-2026-10-05/pending-validation.md](review-2026-10-05/pending-validation.md) | 현재 남은 실기기 수락 우선순위 |
