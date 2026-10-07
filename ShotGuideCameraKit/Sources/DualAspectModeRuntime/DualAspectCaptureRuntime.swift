@@ -127,6 +127,26 @@ public actor DualAspectCaptureRuntime {
         )
     }
 
+    // APRAUT1007: keep the native read on the same actor as graph changes.
+    public func primaryApertureReading() -> CameraDeviceApertureReading? {
+        guard !Task.isCancelled, session.isRunning, let device = verticalInput?.device else { return nil }
+        return CameraDeviceApertureReading(device: device)
+    }
+
+    // MACROF1007: independent Dual Aspect sensors use the shared SDK control.
+    public func setAutomaticMacroEnabled(_ enabled: Bool) throws -> Bool {
+        var supported = false
+        var seen = Set<String>()
+        for device in [verticalInput?.device, horizontalInput?.device].compactMap({ $0 }) {
+            guard seen.insert(device.uniqueID).inserted else { continue }
+            supported = supported || CameraMacroFocusControl.supportsControl(for: device)
+            try device.lockForConfiguration()
+            CameraMacroFocusControl.applyToLockedDevice(device, enabled: enabled)
+            device.unlockForConfiguration()
+        }
+        return supported
+    }
+
     public func focusAndExpose(at devicePoint: CGPoint, pane: DualAspectCapturePane) throws {
         let device = pane == .vertical ? verticalInput?.device : horizontalInput?.device
         guard let device else { throw DualAspectRuntimeError.notConfigured }

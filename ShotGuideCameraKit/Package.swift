@@ -54,7 +54,7 @@ let package = Package(
                 "HorizonLockGeometry.swift", "HorizonLockAlgorithm.swift",
                 "RecordingPhotoLibraryPolicy.swift", "CaptureProcessingQueueOrder.swift",
                 "BubbleLevelHapticPolicy.swift", "BubbleLevelProjection.swift", "RideHUDMapCameraPolicy.swift",
-                "RideHUDMapDirectionPolicy.swift", "RideHUDRecordingOutputPolicy.swift", "PhotoLibraryLoadPhase.swift",
+                "RideHUDMapDirectionPolicy.swift", "RideHUDRecordingOutputPolicy.swift", "PhotoLibraryLoadPhase.swift", "PhotoLibraryPaging.swift",
                 "PhotoQRCodePayload.swift"
             ]
         ),

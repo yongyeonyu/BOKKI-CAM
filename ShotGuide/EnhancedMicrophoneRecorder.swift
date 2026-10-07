@@ -2,6 +2,7 @@
 import AudioToolbox
 import CoreMedia
 import CoreGraphics
+import CameraQualityCore
 import Foundation
 
 final class EnhancedMicrophoneRecorder: @unchecked Sendable {

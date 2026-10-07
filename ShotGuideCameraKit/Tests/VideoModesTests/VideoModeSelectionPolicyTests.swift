@@ -3,6 +3,37 @@ import XCTest
 @testable import VideoModes
 
 final class VideoModeSelectionPolicyTests: XCTestCase {
+    func testFPSSEL1007OrdinaryVideoAppliesSixtyBeforeRecording() {
+        for mode in [CameraMode.video, .creator, .cinematic, .dualAspect] {
+            XCTAssertEqual(VideoModeSelectionPolicy.captureFrameRate(
+                forRequestedCaptureFrameRate: 60, preparesRecording: false, mode: mode), 60)
+            XCTAssertEqual(VideoModeSelectionPolicy.captureFrameRate(
+                forRequestedCaptureFrameRate: 60, preparesRecording: true, mode: mode), 60)
+        }
+        XCTAssertEqual(VideoModeSelectionPolicy.captureFrameRate(
+            forRequestedCaptureFrameRate: 240, preparesRecording: false, mode: .slowMotion), 30)
+    }
+
+    func testFPSSEL1007CinematicMenuUsesItsOwnRange() {
+        let candidates: [Double] = [24, 25, 30, 60]
+        XCTAssertEqual(VideoModeSelectionPolicy.frameRateOptions(for: .cinematic,
+            candidates: candidates, minimum: 1, maximum: 60,
+            cinematicMinimum: 24, cinematicMaximum: 30), [24, 25, 30])
+        XCTAssertEqual(VideoModeSelectionPolicy.frameRateOptions(for: .cinematic,
+            candidates: candidates, minimum: 1, maximum: 120,
+            cinematicMinimum: 24, cinematicMaximum: 60), candidates)
+        XCTAssertEqual(VideoModeSelectionPolicy.frameRateOptions(for: .cinematic,
+            candidates: candidates, minimum: 1, maximum: 60), [])
+        XCTAssertEqual(VideoModeSelectionPolicy.frameRateOptions(for: .video,
+            candidates: candidates, minimum: 1, maximum: 60), candidates)
+    }
+
+    func testFPSSEL1007PortraitAndLandscapeReferToTheSameCaptureRaster() {
+        XCTAssertTrue(VideoModeSelectionPolicy.sameRaster(3840, 2160, as: 2160, 3840))
+        XCTAssertTrue(VideoModeSelectionPolicy.sameRaster(3840, 2160, as: 3840, 2160))
+        XCTAssertFalse(VideoModeSelectionPolicy.sameRaster(3840, 2160, as: 2160, 2880))
+    }
+
     func testResolvedFrameRateKeepsModeSpecificRulesInOnePolicy() {
         XCTAssertEqual(VideoModeSelectionPolicy.resolvedFrameRate(for: .slowMotion, requestedFrameRate: 60), 120)
         XCTAssertEqual(VideoModeSelectionPolicy.resolvedFrameRate(for: .slowMotion, requestedFrameRate: 240), 240)

@@ -4,6 +4,39 @@ import CameraEngineCore
 import CoreMedia
 import Foundation
 
+/// APRAUT1007: a read-only device fact, including fixed-aperture lenses.
+public struct CameraDeviceApertureReading: Equatable, Sendable {
+    public let fNumber: Double
+    public let range: ClosedRange<Double>
+    public let deviceID: String
+    public let isSimulated: Bool
+
+    public init?(fNumber: Double, range: ClosedRange<Double>, deviceID: String, isSimulated: Bool = false) {
+        guard fNumber.isFinite, fNumber > 0, range.lowerBound.isFinite,
+              range.upperBound.isFinite, range.lowerBound > 0 else { return nil }
+        self.fNumber = fNumber
+        self.range = range
+        self.deviceID = deviceID
+        self.isSimulated = isSimulated
+    }
+
+    public init?(device: AVCaptureDevice) {
+        #if os(iOS) || os(tvOS) || targetEnvironment(macCatalyst)
+        let value = Double(device.lensAperture)
+        guard value.isFinite, value > 0 else { return nil }
+        var range = value...value
+        if #available(iOS 27, tvOS 27, macCatalyst 27, *) {
+            let lower = Double(device.activeFormat.minLensAperture)
+            let upper = Double(device.activeFormat.maxLensAperture)
+            if lower.isFinite, upper.isFinite, lower > 0, upper >= lower { range = lower...upper }
+        }
+        self.init(fNumber: value, range: range, deviceID: device.uniqueID)
+        #else
+        return nil
+        #endif
+    }
+}
+
 public struct CameraDeviceFrameRateRange: Equatable, Sendable {
     public let minimumFrameRate: Double
     public let maximumFrameRate: Double

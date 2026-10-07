@@ -10,6 +10,333 @@ final class ShotGuideUITests: XCTestCase {
     private var app: XCUIApplication!
     private var systemDialogMonitor: NSObjectProtocol?
 
+    // ALLVAL1007: physical UI acceptance with existing queues and preferences isolated.
+    func testALLVAL1007FrameRateMenuSelectsSixtyAndBottomShowsActualSixty() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
+        var modes = ["video", "creator"]
+        if ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_CINEMATIC_60"] == "1" { modes.append("cinematic") }
+        for mode in modes {
+            app = XCUIApplication()
+            app.launchArguments = allvalPhysicalArguments(mode: mode)
+            app.launch()
+            XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 20))
+            XCTAssertEqual(app.staticTexts["shotguide.camera.capture.modeLabel"].value as? String, mode)
+            let trigger = app.buttons.matching(NSPredicate(format: "label == %@", "Sensor settings")).firstMatch
+            XCTAssertTrue(trigger.waitForExistence(timeout: 20))
+            XCTAssertTrue(trigger.isHittable)
+            let prefix = trigger.identifier
+            trigger.tap()
+            app.buttons[prefix + ".resolution"].tap()
+            let fourK = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", prefix + ".resolution.", "3840")).firstMatch
+            XCTAssertTrue(fourK.waitForExistence(timeout: 5))
+            fourK.tap()
+            XCTAssertTrue(trigger.waitForExistence(timeout: 20))
+            trigger.tap()
+            app.buttons[prefix + ".fps"].tap()
+            let sixty = app.buttons[prefix + ".fps.60.0"]
+            XCTAssertTrue(sixty.waitForExistence(timeout: 5))
+            XCTAssertTrue(sixty.isHittable)
+            sixty.tap()
+            let chip = app.staticTexts["shotguide.camera.resolutionChip"]
+            XCTAssertTrue(chip.waitForExistence(timeout: 5))
+            // UINEXT1007: the raster may be cropped to 4:3. Match the final FPS
+            // field exactly; a dimension such as 2160 also contains 60.
+            let applied = NSPredicate(format: "label ENDSWITH %@", "· 60")
+            let outcome = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: applied, object: chip)], timeout: 20)
+            keepScreenshot("ALLVAL1007-" + mode + "-selected60-bottom60")
+            XCTAssertEqual(outcome, .completed, mode + " bottom must show applied60: " + chip.label)
+            trigger.tap()
+            app.buttons[prefix + ".fps"].tap()
+            XCTAssertEqual(sixty.value as? String, "Selected", mode + " menu must retain selected60")
+            keepScreenshot("ALLVAL1007-" + mode + "-menu-selected60")
+            app.terminate()
+        }
+    }
+
+    func testALLVAL1007MacroFlowerToggleAcrossSupportedPhysicalModes() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_MACRO_CONTROL"] == "1",
+            "Native probe found no controllable macro sensor")
+        // UINEXT1007: enumerate the real rail; removed legacy modes can resolve
+        // to Photo and must never count as acceptance for the requested mode.
+        app = XCUIApplication()
+        app.launchArguments = allvalPhysicalArguments(mode: "photo") + ["-ShotGuideUITestResourceCapability"]
+        app.launch()
+        let capability = app.staticTexts["shotguide.resource.capabilityReadback"]
+        let ready = NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@ AND value CONTAINS %@",
+            ";modes=", "photo", "video")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: capability)], timeout: 20), .completed)
+        let capabilityValue = capability.value as? String ?? ""
+        let modes = capabilityValue.components(separatedBy: ";modes=").last?
+            .split(separator: ",").map(String.init) ?? []
+        XCTAssertFalse(modes.isEmpty)
+        let advertised = XCTAttachment(string: modes.joined(separator: ","))
+        advertised.name = "ALLVAL1007-advertised-physical-modes"
+        advertised.lifetime = .keepAlways
+        add(advertised)
+        app.terminate()
+        var accepted = 0
+        var rows: [String] = []
+        for mode in modes {
+            app = XCUIApplication()
+            app.launchArguments = allvalPhysicalArguments(mode: mode)
+            app.launch()
+            XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 20))
+            assertAllvalMacroCaptureMode(mode)
+            // A physical ultra-wide permits the range control; virtual inputs expose automatic handoff.
+            let triggers = app.buttons.matching(NSPredicate(format: "label == %@", "Sensor settings"))
+            if triggers.firstMatch.waitForExistence(timeout: 10) {
+                let trigger = triggers.allElementsBoundByIndex.first { !$0.identifier.contains(".front") && $0.isHittable }
+                if let trigger {
+                    let prefix = trigger.identifier
+                    trigger.tap()
+                    let sensor = app.buttons[prefix + ".sensor"]
+                    if sensor.waitForExistence(timeout: 5), sensor.isHittable {
+                        sensor.tap()
+                        let ultra = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS[c] %@", prefix + ".sensor.", "Ultra")).firstMatch
+                        if ultra.waitForExistence(timeout: 3), ultra.isHittable { ultra.tap() }
+                        else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.3)).tap() }
+                    }
+                }
+            }
+            assertAllvalMacroCaptureMode(mode)
+            let flower = app.buttons["shotguide.camera.macro.toggle"]
+            if !flower.waitForExistence(timeout: 12) {
+                rows.append(mode + ": control unavailable for the configured sensor/format")
+                keepScreenshot("ALLVAL1007-" + mode + "-macro-control-unavailable")
+                app.terminate()
+                continue
+            }
+            let enabled = NSPredicate(format: "enabled == true")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: flower)], timeout: 20), .completed)
+            XCTAssertEqual(flower.value as? String, "On")
+            XCTAssertLessThan(flower.frame.midX, app.frame.midX)
+            XCTAssertTrue(flower.isHittable)
+            // UINEXT1007: full-screen Creator used to put the flower on the album.
+            XCTAssertFalse(flower.frame.intersects(app.buttons["shotguide.camera.recent"].frame))
+            XCTAssertFalse(flower.frame.intersects(app.buttons["shotguide.capture"].frame))
+            flower.tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Off"), object: flower)], timeout: 20), .completed)
+            keepScreenshot("ALLVAL1007-" + mode + "-macro-off")
+            XCTAssertTrue(flower.exists, "Off state must remain re-enableable")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: flower)], timeout: 20), .completed)
+            flower.tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "On"), object: flower)], timeout: 20), .completed)
+            keepScreenshot("ALLVAL1007-" + mode + "-macro-on")
+            accepted += 1
+            rows.append(mode + ": On/Off/On PASS")
+            app.terminate()
+        }
+        let evidence = XCTAttachment(string: rows.joined(separator: "\n"))
+        evidence.name = "ALLVAL1007-macro-physical-mode-matrix"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+        XCTAssertGreaterThan(accepted, 0)
+    }
+
+    private func assertAllvalMacroCaptureMode(_ mode: String) {
+        // UINEXT1007: DualAspect shares the Multi Camera shutter/rail label.
+        // Use the actual capture readback, not the grouped presentation value.
+        let readback = app.staticTexts["shotguide.camera.capabilityReadback"]
+        let predicate = NSPredicate(format: "value BEGINSWITH %@", "state=ready;mode=\(mode);")
+        let outcome = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: readback)], timeout: 20)
+        XCTAssertEqual(outcome, .completed, "Expected capture mode \(mode): \(readback.value ?? "missing")")
+    }
+
+    private func allvalPhysicalArguments(mode: String) -> [String] {
+        ["-ShotGuideInitialMode", mode, "-ShotGuideUITestRecordingRepeat", "-ShotGuideUITestNoPreferencePersistence",
+         "-ShotGuideUITestCameraCapabilityProbe", "-camera.creator.singleSensor", "YES",
+         "-camera.video.resolution", "1920x1080", "-camera.video.frameRate", "30",
+         "-camera.video.dual.front.resolution", "1920x1080", "-camera.video.dual.front.frameRate", "30",
+         "-camera.video.dual.back.resolution", "1920x1080", "-camera.video.dual.back.frameRate", "30",
+         "-camera.position", "back", "-camera.autoMacro", "YES", "-camera.hdr", "NO",
+         "-camera.video.horizonLockMode", "off", "-camera.audio.enhancedMicrophoneEnabled", "NO",
+         "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+    }
+
+    func testAPRAUT1007AutoApertureUsesLiveReadbackOnPhysicalDevice() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
+        try XCTSkipIf(isSimulator, "Native aperture readback required")
+        app = XCUIApplication()
+        app.launchArguments = allvalPhysicalArguments(mode: "photo")
+        launchAndAssertSurface()
+        defer { app.terminate() }
+        assertAllvalMacroCaptureMode("photo")
+        let aperture = app.buttons["shotguide.camera.aperture"]
+        let live = NSPredicate(format: "value BEGINSWITH %@", "Auto f/")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: live, object: aperture)], timeout: 15), .completed)
+        let autoTitle = aperture.value as? String ?? ""
+        aperture.tap()
+        let toggle = app.switches["shotguide.camera.softwareApertureToggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "0")
+        XCTAssertEqual(app.staticTexts["shotguide.camera.aperture.controlMode"].label, "Auto")
+        let value = app.staticTexts["shotguide.camera.aperture.adjustment.value"]
+        XCTAssertTrue(value.waitForExistence(timeout: 5))
+        XCTAssertEqual("Auto " + value.label, autoTitle)
+        keepScreenshot("APRAUT1007-photo-auto-native-value-iris")
+        setAPUIFX1007Toggle(true, toggle: toggle)
+        XCTAssertEqual(app.staticTexts["shotguide.camera.aperture.controlMode"].label, "Manual")
+        let savedManual = value.label
+        setAPUIFX1007Toggle(false, toggle: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: live, object: aperture)], timeout: 15), .completed)
+        XCTAssertEqual(app.staticTexts["shotguide.camera.aperture.controlMode"].label, "Auto")
+        keepScreenshot("APRAUT1007-photo-restored-auto-native-value-iris")
+        setAPUIFX1007Toggle(true, toggle: toggle)
+        XCTAssertEqual(value.label, savedManual, "Auto readback must preserve the stored manual request")
+        let evidence = XCTAttachment(string: "nativeAuto=\(autoTitle);restoredManual=\(savedManual)")
+        evidence.name = "APRAUT1007-auto-manual-readback"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+    }
+
+    func testAPUIFX1007PhotoApertureFineControlsOnPhysicalDevice() throws {
+        try verifyAPUIFX1007Aperture(mode: "photo")
+    }
+
+    func testAPUIFX1007PortraitApertureFineControlsOnPhysicalDevice() throws {
+        try verifyAPUIFX1007Aperture(mode: "portrait")
+    }
+
+    func testAPUIFX1007CreatorApertureFineControlsOnPhysicalDevice() throws {
+        try verifyAPUIFX1007Aperture(mode: "creator")
+    }
+
+    func testAPUIFX1007CinematicApertureFineControlsOnPhysicalDevice() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_CINEMATIC_60"] == "1",
+                          "This device's native capability inventory does not support Cinematic")
+        try verifyAPUIFX1007Aperture(mode: "cinematic")
+    }
+
+    private func verifyAPUIFX1007Aperture(mode: String) throws {
+        // APUIFX1007: touch the live popup without recording or persisting settings.
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
+        try XCTSkipIf(isSimulator, "Requires the physical device's reported aperture range")
+        app = XCUIApplication()
+        app.launchArguments = allvalPhysicalArguments(mode: mode) + ["-camera.cinematic.aperture", "4"]
+        launchAndAssertSurface()
+        defer { app.terminate() }
+        assertAllvalMacroCaptureMode(mode)
+        if mode == "cinematic" || mode == "portrait" {
+            // Driver readiness can precede the controller's final startup update.
+            let capture = app.buttons["shotguide.capture"]
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "enabled == true AND value == %@", "idle"), object: capture
+            )], timeout: 20), .completed)
+        }
+        let aperture = app.buttons["shotguide.camera.aperture"]
+        XCTAssertTrue(aperture.waitForExistence(timeout: 10))
+        XCTAssertTrue(aperture.isEnabled && aperture.isHittable)
+        aperture.tap()
+        let panel = app.descendants(matching: .any).matching(identifier: "shotguide.camera.topPopover").firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        let prefix = "shotguide.camera.aperture." + (mode == "cinematic" ? "cinematic" : "adjustment")
+        let slider = app.sliders[prefix]
+        let value = app.staticTexts[prefix + ".value"]
+        let decrease = app.buttons[prefix + ".decrease"]
+        let increase = app.buttons[prefix + ".increase"]
+        let toggle = app.switches["shotguide.camera.softwareApertureToggle"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 5))
+        if mode != "cinematic" {
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            if toggle.value as? String == "1" { setAPUIFX1007Toggle(false, toggle: toggle) }
+            XCTAssertEqual(toggle.value as? String, "0")
+            XCTAssertFalse(slider.isEnabled)
+            setAPUIFX1007Toggle(true, toggle: toggle)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "enabled == true"), object: slider
+            )], timeout: 15), .completed)
+        }
+        let bounds = panel.staticTexts.allElementsBoundByIndex.compactMap { element -> Double? in
+            guard element.label.hasPrefix("f/") else { return nil }
+            return Double(element.label.dropFirst(2))
+        }
+        let lower = try XCTUnwrap(bounds.min(), "Reported lower aperture endpoint is missing")
+        let upper = try XCTUnwrap(bounds.max(), "Reported upper aperture endpoint is missing")
+        XCTAssertLessThan(lower, upper)
+        XCTAssertTrue(decrease.isHittable && increase.isHittable)
+        XCTAssertGreaterThanOrEqual(decrease.frame.width, 43)
+        XCTAssertGreaterThanOrEqual(increase.frame.width, 43)
+
+        try moveAPUIFX1007Slider(slider, value: value, lower: lower, upper: upper, position: 0)
+        assertAPUIFX1007Value(lower, in: value)
+        XCTAssertFalse(decrease.isEnabled, "The lower limit must disable further opening")
+        XCTAssertTrue(increase.isEnabled)
+        keepScreenshot("APUIFX1007-" + mode + "-lower-iris-open")
+        try moveAPUIFX1007Slider(slider, value: value, lower: lower, upper: upper,
+                                position: 1, slow: mode == "cinematic" || mode == "portrait")
+        assertAPUIFX1007Value(upper, in: value)
+        XCTAssertFalse(increase.isEnabled, "The upper limit must disable further closing")
+        XCTAssertTrue(decrease.isEnabled)
+        keepScreenshot("APUIFX1007-" + mode + "-upper-iris-closed")
+
+        try moveAPUIFX1007Slider(slider, value: value, lower: lower, upper: upper, position: 0.5)
+        let midpoint = try XCTUnwrap(Double(value.label.dropFirst(2)))
+        XCTAssertGreaterThan(midpoint, lower + 0.01)
+        XCTAssertLessThan(midpoint, upper - 0.01)
+        increase.tap()
+        assertAPUIFX1007Value(midpoint + 0.01, in: value)
+        decrease.tap()
+        assertAPUIFX1007Value(midpoint, in: value)
+        if mode != "cinematic" {
+            setAPUIFX1007Toggle(false, toggle: toggle)
+            XCTAssertEqual(toggle.value as? String, "0")
+            XCTAssertFalse(slider.isEnabled)
+            XCTAssertFalse(decrease.isEnabled || increase.isEnabled)
+            // APRAUT1007: Auto displays the native value; the manual request is retained.
+            XCTAssertTrue((app.buttons["shotguide.camera.aperture"].value as? String ?? "").hasPrefix("Auto"))
+            setAPUIFX1007Toggle(true, toggle: toggle)
+            XCTAssertTrue(slider.isEnabled && decrease.isEnabled && increase.isEnabled)
+            assertAPUIFX1007Value(midpoint, in: value)
+        }
+        let evidence = XCTAttachment(string: "mode=\(mode);range=\(lower)...\(upper);midpoint=\(midpoint);fineStep=0.01;top=\(aperture.value ?? "missing");applied=\(app.staticTexts[prefix + ".applied"].exists ? app.staticTexts[prefix + ".applied"].label : "no separate applied label")")
+        evidence.name = "APUIFX1007-" + mode + "-aperture-readback"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+        keepScreenshot("APUIFX1007-" + mode + "-fine-step-restored")
+        aperture.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"), object: panel
+        )], timeout: 5), .completed)
+        aperture.tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        assertAPUIFX1007Value(midpoint, in: value)
+    }
+
+    private func setAPUIFX1007Toggle(_ enabled: Bool, toggle: XCUIElement) {
+        // SwiftUI exposes the label and switch as one row; hit the visible switch.
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", enabled ? "1" : "0"), object: toggle
+        )], timeout: 10), .completed)
+    }
+
+    private func moveAPUIFX1007Slider(_ slider: XCUIElement, value: XCUIElement,
+                                     lower: Double, upper: Double, position: Double, slow: Bool = false) throws {
+        // The f-number AX value is not the percentage expected by XCTest's
+        // normalized adjustment. Drag the visible thumb from its current value.
+        let current = try XCTUnwrap(Double(value.label.dropFirst(2)))
+        let width = slider.frame.width
+        let inset = min(15, width / 4)
+        let fraction = min(1, max(0, (current - lower) / (upper - lower)))
+        let origin = slider.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+        let start = origin.withOffset(CGVector(dx: inset + (width - 2 * inset) * fraction, dy: 0))
+        let endX = position == 0 ? 1 : (position == 1 ? width - 1 : width * position)
+        let end = origin.withOffset(CGVector(dx: endX, dy: 0))
+        if slow {
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        } else {
+            start.press(forDuration: 0.1, thenDragTo: end)
+        }
+    }
+
+    private func assertAPUIFX1007Value(_ expected: Double, in element: XCUIElement) {
+        let title = String(format: "f/%.2f", locale: Locale(identifier: "en_US_POSIX"), expected)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", title), object: element
+        )], timeout: 10), .completed, "Expected \(title), actual \(element.label)")
+    }
+
     func testCRTPOS1006PresentationToggleAndDimmingOnBothCreatorSensorLayouts() throws {
         app = XCUIApplication()
         app.launchArguments = ["-ShotGuideInitialMode", "creator", "-ShotGuideUITestNoPreferencePersistence",
@@ -10876,6 +11203,10 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     private func launchAndAssertSurface() {
+        if ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1" {
+            if !app.launchArguments.contains("-ShotGuideUITestNoPreferencePersistence") { app.launchArguments.append("-ShotGuideUITestNoPreferencePersistence") }
+            if !app.launchArguments.contains("-ShotGuideUITestRecordingRepeat") { app.launchArguments.append("-ShotGuideUITestRecordingRepeat") }
+        }
         if physicalCaptureOrientation != nil {
             app.launchArguments.append("-ShotGuideUITestOrientation")
         }

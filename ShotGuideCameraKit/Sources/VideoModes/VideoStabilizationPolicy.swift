@@ -205,6 +205,12 @@ public enum VideoModeStabilizationPolicy {
         configured: CaptureStabilization?,
         choice: VideoStabilizationChoice? = nil
     ) -> VideoConnectionStabilizationPreference? {
+        // CINLAT1006: nil leaves the previous Video connection's Auto/High
+        // lookahead in place. Cine's independent preview resolves this explicit
+        // request through previewDataPreference; its native movie stays extended.
+        if mode == .cinematic {
+            return horizonLockEnabled ? .off : .cinematicExtended
+        }
         if supportsUserChoice(for: mode), horizonLockEnabled { return .off }
         if supportsUserChoice(for: mode), let choice { return preference(for: choice) }
         if let override = modeOverride(
@@ -215,6 +221,21 @@ public enum VideoModeStabilizationPolicy {
             return override
         }
         return configured.map(configuredPreference)
+    }
+
+    // CINLAT1006: dormant Video settings do not make Cine's display output a
+    // recording source. Match the actual single-camera writer routes.
+    public static func videoDataOutputCarriesRecordingSamples(
+        for mode: CameraMode,
+        horizonLockEnabled: Bool,
+        enhancedMicrophoneEnabled: Bool,
+        timeLapseIntervalSeconds: Double
+    ) -> Bool {
+        if mode == .timeLapse { return true }
+        if mode == .video {
+            return horizonLockEnabled || enhancedMicrophoneEnabled || timeLapseIntervalSeconds > 0
+        }
+        return mode == .cinematic && horizonLockEnabled
     }
 
     public static func preference(for choice: VideoStabilizationChoice) -> VideoConnectionStabilizationPreference {

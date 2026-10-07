@@ -24,3 +24,25 @@ public enum PhotoLibraryLoadPhase: Equatable, Sendable {
         .downloading(progress: value.isFinite ? min(1, max(0, value)) : nil)
     }
 }
+
+/// RVWFIX1006: only forward, finite download progress extends request activity.
+/// Use monotonic uptime so a wall-clock change cannot abort an active transfer.
+public struct PhotoLibraryRequestActivity: Sendable {
+    public private(set) var lastActivity: Double
+    private var greatestProgress = 0.0
+
+    public init(startedAt uptime: Double) {
+        lastActivity = uptime
+    }
+
+    public mutating func recordProgress(_ progress: Double, at uptime: Double) {
+        guard progress.isFinite, (0...1).contains(progress), progress > greatestProgress,
+              uptime.isFinite, uptime >= lastActivity else { return }
+        greatestProgress = progress
+        lastActivity = uptime
+    }
+
+    public func remainingTime(at uptime: Double, timeout: Double) -> Double {
+        max(0, timeout - max(0, uptime - lastActivity))
+    }
+}

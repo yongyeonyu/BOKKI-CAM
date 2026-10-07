@@ -1,0 +1,349 @@
+import enum CameraCore.CameraMode
+import enum CameraCore.HorizonLockResponsiveness
+import CameraCore
+import enum CameraCore.CaptureOutputStoragePolicy
+import enum CameraCore.MultiPhotoCompositionFOV
+import CameraInteractionKit
+import CameraMediaProcessing
+import CameraUI
+import MultiCameraModes
+import enum DualCameraEngine.DualEncoderTopology
+import enum DualCameraEngine.VideoEncodingQualityFloor
+import enum DualCameraEngine.VideoPerformancePolicy
+import VideoModes
+import Foundation
+import PhotosUI
+import SwiftUI
+import UIKit
+
+// RFC0111006: keep the existing menu chrome, geometry and menu state together.
+private struct CameraPopoverButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.65 : 1)
+    }
+}
+
+/// A menu body that stays inside the available camera surface and scrolls when
+/// a device exposes more choices than can fit in the popover.
+struct CameraBoundedScrollContent<Content: View>: View {
+    let maxHeight: CGFloat
+    let content: () -> Content
+
+    init(
+        maxHeight: CGFloat = CameraSettingsUIStyle.boundedPopoverMaximumHeight,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.maxHeight = maxHeight
+        self.content = content
+    }
+
+    // POPUNI1001: short menus use their content height; only long menus scroll.
+    // A ScrollView as the sole root expanded even a few rows to maxHeight.
+    private var menuContent: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            content()
+        }
+        .buttonStyle(CameraPopoverButtonStyle())
+        .padding(8)
+    }
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            menuContent.fixedSize(horizontal: false, vertical: true)
+            ScrollView(.vertical, showsIndicators: true) {
+                menuContent
+            }
+        }
+        .frame(maxHeight: maxHeight)
+    }
+}
+
+// POPGRY1001: suppress UIKit's separate speech-bubble chrome. The rounded
+// surface belongs to the content, so every menu uses the same appearance.
+private final class CameraClearPopoverBackground: UIPopoverBackgroundView {
+    override class func arrowBase() -> CGFloat { 0 }
+    override class func arrowHeight() -> CGFloat { 0 }
+    override class func contentViewInsets() -> UIEdgeInsets { .zero }
+    override var arrowOffset: CGFloat { get { 0 } set {} }
+    override var arrowDirection: UIPopoverArrowDirection { get { [] } set {} }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        layer.shadowOpacity = 0
+    }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+}
+
+private struct CameraPopoverChrome: UIViewControllerRepresentable {
+    let opensBelow: Bool
+    final class Controller: UIViewController {
+        var opensBelow = true
+        override func loadView() {
+            view = UIView()
+            view.backgroundColor = .clear
+            view.isUserInteractionEnabled = false
+        }
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            configure()
+        }
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            configure()
+        }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            configure()
+        }
+        func configure() {
+            var owner: UIViewController? = self
+            while let current = owner {
+                if let popover = current.popoverPresentationController {
+                    // TOPPOS1001: keep arrowless chrome and constrain the layout
+                    // below the source row. Enabling arrows restores native chrome.
+                    popover.permittedArrowDirections = []
+                    popover.canOverlapSourceViewRect = false
+                    popover.backgroundColor = .clear
+                    popover.popoverBackgroundViewClass = CameraClearPopoverBackground.self
+                    if opensBelow, let sourceView = popover.sourceView,
+                       let container = popover.containerView ?? sourceView.window {
+                        let sourceRect = popover.sourceRect.isNull
+                            ? sourceView.bounds : popover.sourceRect
+                        let anchor = sourceView.convert(sourceRect, to: container)
+                        // UIKit adds the display safe area to its layout margins.
+                        let safeTop = container.window?.safeAreaInsets.top ?? container.safeAreaInsets.top
+                        let minimumTop = max(0, anchor.maxY - safeTop + 6)
+                        if popover.popoverLayoutMargins.top != minimumTop {
+                            var margins = popover.popoverLayoutMargins
+                            margins.top = minimumTop
+                            popover.popoverLayoutMargins = margins
+                        }
+                    }
+                }
+                owner = current.parent
+            }
+        }
+    }
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.opensBelow = opensBelow
+        return controller
+    }
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.opensBelow = opensBelow
+        controller.configure()
+    }
+}
+
+/// Shared surface for top controls and their list dropdowns.
+private struct CameraTopPopoverSurface: ViewModifier {
+    let opensBelow: Bool
+    func body(content: Content) -> some View {
+        content
+            .frame(width: 280)
+            .foregroundStyle(.white)
+            .tint(.yellow)
+            .preferredColorScheme(.dark)
+            // POPDES1001: match the camera's dark chrome and yellow selection tint.
+            .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(.white.opacity(0.16), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+            .background(CameraPopoverChrome(opensBelow: opensBelow).allowsHitTesting(false))
+            .presentationBackground(Color.clear)
+            .presentationCompactAdaptation(.popover)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("shotguide.camera.topPopover")
+    }
+}
+
+extension View {
+    func cameraTopPopoverSurface(opensBelow: Bool = true) -> some View {
+        modifier(CameraTopPopoverSurface(opensBelow: opensBelow))
+    }
+}
+
+struct CameraTopPopoverChoice: View {
+    let title: String
+    let selected: Bool
+    var symbol: String? = nil
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let symbol, !symbol.isEmpty { Image(systemName: symbol) }
+            Text(title)
+            Spacer(minLength: 12)
+            if selected { Image(systemName: "checkmark").foregroundStyle(.yellow) }
+        }
+        .font(.system(size: 15))
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
+    let title: String
+    let selected: Option
+    let options: [Option]
+    let optionTitle: (Option) -> String
+    let onSelect: (Option) -> Void
+    var optionIdentifier: (Option) -> String = { "shotguide.camera.topPopover.option.\(String(describing: $0))" }
+    @ViewBuilder let label: () -> LabelContent
+    @State private var isPresented = false
+
+    var body: some View {
+        Button { isPresented.toggle() } label: { label() }
+            .buttonStyle(.plain)
+            .frame(minHeight: 38)
+            .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                CameraBoundedScrollContent {
+                    Text(title)
+                        .font(.headline)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .padding(.bottom, 4)
+                    ForEach(options, id: \.self) { option in
+                        Button {
+                            onSelect(option)
+                            isPresented = false
+                        } label: {
+                            CameraTopPopoverChoice(title: optionTitle(option), selected: selected == option)
+                        }
+                        .accessibilityIdentifier(optionIdentifier(option))
+                    }
+                }
+                .cameraTopPopoverSurface()
+            }
+    }
+}
+
+/// Shared top layout menu for multi-input preview surfaces.
+/// Callers provide the layout type and apply the resulting selection to their
+/// preview controller, keeping the capture settings model unchanged.
+struct CameraTopLayoutMenu<Layout: Hashable>: View {
+    let title: String
+    let selected: Layout
+    let options: [Layout]
+    let optionTitle: (Layout) -> String
+    let optionSymbol: (Layout) -> String
+    let optionIdentifier: (Layout) -> String
+    let onSelect: (Layout) -> Void
+    let accessibilityIdentifier: String
+    let maxHeight: CGFloat
+    let presetSelectionEnabled: Bool
+    @State private var isPresented = false
+    let customLayoutMenu: ((@escaping () -> Void) -> AnyView)?
+    let additionalMenuContent: ((@escaping () -> Void) -> AnyView)?
+
+    init(
+        title: String,
+        selected: Layout,
+        options: [Layout],
+        optionTitle: @escaping (Layout) -> String,
+        optionSymbol: @escaping (Layout) -> String,
+        optionIdentifier: @escaping (Layout) -> String = { String(describing: $0) },
+        onSelect: @escaping (Layout) -> Void,
+        accessibilityIdentifier: String,
+        maxHeight: CGFloat = CameraSettingsUIStyle.boundedPopoverMaximumHeight,
+        presetSelectionEnabled: Bool = true,
+        customLayoutMenu: ((@escaping () -> Void) -> AnyView)? = nil,
+        additionalMenuContent: ((@escaping () -> Void) -> AnyView)? = nil
+    ) {
+        self.title = title
+        self.selected = selected
+        self.options = options
+        self.optionTitle = optionTitle
+        self.optionSymbol = optionSymbol
+        self.optionIdentifier = optionIdentifier
+        self.onSelect = onSelect
+        self.accessibilityIdentifier = accessibilityIdentifier
+        self.maxHeight = maxHeight
+        self.presetSelectionEnabled = presetSelectionEnabled
+        self.customLayoutMenu = customLayoutMenu
+        self.additionalMenuContent = additionalMenuContent
+    }
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            Label(optionTitle(selected), systemImage: optionSymbol(selected))
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .padding(.horizontal, 10)
+                .frame(minHeight: CameraSettingsUIStyle.rowMinimumHeight)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .popover(
+            isPresented: $isPresented,
+            attachmentAnchor: .rect(.bounds),
+            arrowEdge: .top
+        ) {
+            CameraBoundedScrollContent(maxHeight: maxHeight) {
+                if let customLayoutMenu {
+                    Text("Custom Layout")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.68))
+                    customLayoutMenu { isPresented = false }
+                    Divider()
+                }
+                ForEach(options, id: \.self) { option in
+                    Button {
+                        onSelect(option)
+                        isPresented = false
+                    } label: {
+                        CameraTopPopoverChoice(
+                            title: optionTitle(option),
+                            selected: option == selected,
+                            symbol: optionSymbol(option)
+                        )
+                    }
+                    .accessibilityAddTraits(option == selected ? .isSelected : [])
+                    .accessibilityIdentifier(
+                        "\(accessibilityIdentifier).option.\(optionIdentifier(option))"
+                    )
+                    .disabled(!presetSelectionEnabled)
+                }
+                if let additionalMenuContent {
+                    additionalMenuContent { isPresented = false }
+                        .disabled(!presetSelectionEnabled)
+                }
+            }
+            .cameraTopPopoverSurface()
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(optionTitle(selected))
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+struct CameraExpandedPanelBoundsKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+/// SETCLS1003: only the area outside the visible card accepts dismissal taps.
+struct CameraSettingsOutsideShape: Shape {
+    let panelBounds: CGRect
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        path.addRoundedRect(in: panelBounds, cornerSize: CGSize(width: 28, height: 28))
+        return path
+    }
+}

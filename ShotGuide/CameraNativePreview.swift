@@ -1,0 +1,506 @@
+@preconcurrency import AVFoundation
+import AudioToolbox
+import CameraContracts
+import CameraModesKit
+import CameraPreviewKit
+import CameraSessionRuntime
+import SingleCameraModeRuntime
+import DualAspectModeRuntime
+import enum CameraCore.CameraPhysicalOrientation
+import struct CameraCore.CameraOrientationResolution
+import enum CameraCore.MultiPhotoFocusPointMapper
+import struct CameraCore.OverlayVectorDocument
+import enum CameraCore.HorizonLockMode
+import enum CameraCore.HorizonLockGeometry
+import enum CameraCore.VideoFramingGeometry
+import CameraOverlayKit
+import CameraMediaProcessing
+import CameraUI
+import MultiCameraModes
+import MultiCameraModeRuntime
+import CoreImage
+import CoreVideo
+import LUTKit
+import MetalKit
+import SwiftUI
+import UIKit
+import Vision
+
+// RFC0131006: keep native layer binding, representable lifetime and coordinate conversion together.
+/// Displays the live capture session with AVFoundation's hardware-backed preview.
+///
+/// The user-facing preview stays on the session's native preview layer. The
+/// sensor driver is enabled only for paths that actually consume copied frames,
+/// such as panorama, quality processing, LUT, or analysis overlays.
+/// Session attachment and removal are serialized by the capture-service actor.
+struct CameraNativePreviewLayerReference: @unchecked Sendable {
+    let binding: SingleCameraNativePreviewBinding
+    let request: SingleCameraNativePreviewBinding.Request
+
+    var layer: AVCaptureVideoPreviewLayer { binding.layer }
+}
+
+struct CameraPreview: UIViewRepresentable {
+    let session: AVCaptureSession
+    let sensorDriver: CameraSensorDriver?
+    let connectionGeneration: Int
+    let allowsSessionBinding: Bool
+    let onBindingRequest: (CameraNativePreviewLayerReference) async -> SingleCameraNativePreviewBinding.Outcome
+    let fillsBounds: Bool
+    let mirrored: Bool
+    let rotationAngle: CGFloat
+    let usesHorizonLevelRotation: Bool
+    let coordinateConverter: CameraPreviewCoordinateConverter?
+
+    init(
+        session: AVCaptureSession,
+        sensorDriver: CameraSensorDriver? = nil,
+        connectionGeneration: Int = 0,
+        allowsSessionBinding: Bool = true,
+        onBindingRequest: @escaping (CameraNativePreviewLayerReference) async -> SingleCameraNativePreviewBinding.Outcome,
+        fillsBounds: Bool = true,
+        mirrored: Bool = false,
+        rotationAngle: CGFloat = 90,
+        usesHorizonLevelRotation: Bool = true,
+        coordinateConverter: CameraPreviewCoordinateConverter? = nil
+    ) {
+        self.session = session
+        self.sensorDriver = sensorDriver
+        self.connectionGeneration = connectionGeneration
+        self.allowsSessionBinding = allowsSessionBinding
+        self.onBindingRequest = onBindingRequest
+        self.fillsBounds = fillsBounds
+        self.mirrored = mirrored
+        self.rotationAngle = rotationAngle
+        self.usesHorizonLevelRotation = usesHorizonLevelRotation
+        self.coordinateConverter = coordinateConverter
+    }
+
+    func makeUIView(context: Context) -> CameraPreviewView {
+        let view = CameraPreviewView(frame: .zero)
+        view.onBindingRequest = onBindingRequest
+        view.setFillsBounds(fillsBounds)
+        view.configure(
+            session: session,
+            sensorDriver: sensorDriver,
+            connectionGeneration: connectionGeneration,
+            allowsSessionBinding: allowsSessionBinding,
+            mirrored: mirrored,
+            rotationAngle: rotationAngle,
+            usesHorizonLevelRotation: usesHorizonLevelRotation
+        )
+        view.setCoordinateConverter(coordinateConverter)
+        coordinateConverter?.attach(view)
+        return view
+    }
+
+    func updateUIView(_ uiView: CameraPreviewView, context: Context) {
+        uiView.onBindingRequest = onBindingRequest
+        uiView.setFillsBounds(fillsBounds)
+        uiView.configure(
+            session: session,
+            sensorDriver: sensorDriver,
+            connectionGeneration: connectionGeneration,
+            allowsSessionBinding: allowsSessionBinding,
+            mirrored: mirrored,
+            rotationAngle: rotationAngle,
+            usesHorizonLevelRotation: usesHorizonLevelRotation
+        )
+        uiView.setCoordinateConverter(coordinateConverter)
+        coordinateConverter?.attach(uiView)
+    }
+
+    static func dismantleUIView(_ uiView: CameraPreviewView, coordinator: ()) {
+        uiView.disconnect()
+    }
+}
+
+@MainActor
+final class CameraPreviewCoordinateConverter {
+    private weak var view: CameraPreviewView?
+    private weak var lutView: LUTCameraPreviewView?
+
+    func attach(_ view: CameraPreviewView) {
+        self.view = view
+        lutView = nil
+    }
+
+    func attach(_ view: LUTCameraPreviewView) {
+        lutView = view
+        self.view = nil
+    }
+
+    func detach(_ view: CameraPreviewView) {
+        if self.view === view { self.view = nil }
+    }
+
+    func detach(_ view: LUTCameraPreviewView) {
+        if lutView === view { lutView = nil }
+    }
+
+    func layerRect(fromMetadataRect rect: CGRect, fallbackSize: CGSize) -> CGRect {
+        view?.layerRect(fromMetadataRect: rect) ?? CGRect(
+            x: rect.minX * fallbackSize.width,
+            y: rect.minY * fallbackSize.height,
+            width: rect.width * fallbackSize.width,
+            height: rect.height * fallbackSize.height
+        )
+    }
+
+    func captureDevicePoint(fromLayerPoint point: CGPoint) -> CGPoint? {
+        if let lutView {
+            return lutView.captureDevicePoint(fromLayerPoint: point)
+        }
+        return view?.captureDevicePoint(fromLayerPoint: point)
+    }
+}
+
+final class CameraPreviewView: UIView {
+    var onBindingRequest: ((CameraNativePreviewLayerReference) async -> SingleCameraNativePreviewBinding.Outcome)?
+    override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+
+    private var previewLayer: AVCaptureVideoPreviewLayer {
+        layer as! AVCaptureVideoPreviewLayer
+    }
+
+    private var isMirrored = false
+    private var rotationAngle: CGFloat = 90
+    private var usesHorizonLevelRotation = true
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var performancePreviewObservation: NSKeyValueObservation?
+    private var rotationObservation: NSKeyValueObservation?
+    private var rotationDeviceID: String?
+    private var connectionGeneration = -1
+    private lazy var nativeBinding = SingleCameraNativePreviewBinding(layer: previewLayer)
+    private var bindingTask: Task<Void, Never>?
+    private var pendingBindingSession: AVCaptureSession?
+    private weak var sensorDriver: CameraSensorDriver?
+    private var sensorOrientationObserverID: UUID?
+    private weak var coordinateConverter: CameraPreviewCoordinateConverter?
+
+    func setFillsBounds(_ fillsBounds: Bool) {
+        previewLayer.videoGravity = fillsBounds ? .resizeAspectFill : .resizeAspect
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        previewLayer.videoGravity = .resizeAspectFill
+        if CameraPerformanceProbe.enabled {
+            performancePreviewObservation = previewLayer.observe(\.isPreviewing, options: [.initial, .new]) { layer, _ in
+                CameraPerformanceProbe.shared.setPreviewing(layer.isPreviewing)
+            }
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        backgroundColor = .black
+        previewLayer.videoGravity = .resizeAspectFill
+    }
+
+    func configure(
+        session: AVCaptureSession,
+        sensorDriver: CameraSensorDriver?,
+        connectionGeneration: Int,
+        allowsSessionBinding: Bool = true,
+        mirrored: Bool,
+        rotationAngle: CGFloat,
+        usesHorizonLevelRotation: Bool
+    ) {
+        // PRVCRS1003: a stale representable snapshot cannot roll back the
+        // committed generation, orientation, or a newer pending bind.
+        guard connectionGeneration >= self.connectionGeneration else { return }
+        isMirrored = mirrored
+        bindSensorDriver(sensorDriver)
+        self.rotationAngle = rotationAngle
+        self.usesHorizonLevelRotation = usesHorizonLevelRotation
+        // PRVCRS1003: invalidate a pending attachment immediately, while
+        // retaining an existing same-session preview during warm transitions.
+        guard allowsSessionBinding else {
+            cancelPendingBinding()
+            return
+        }
+        let needsSessionRebind = previewLayer.session !== session
+            || self.connectionGeneration != connectionGeneration
+        if needsSessionRebind {
+            let sessionChanged = previewLayer.session !== session
+            let previousGeneration = self.connectionGeneration
+            invalidateRotationCoordinator()
+            self.connectionGeneration = connectionGeneration
+            // setSession is a capture-graph mutation, even though the layer is
+            // hosted by UIKit. Main-thread binding caused PRVCRS1003 SIGABRT.
+            if sessionChanged {
+                requestBinding(to: session, previousGeneration: previousGeneration)
+                return
+            }
+            recordBinding(to: session, previousGeneration: previousGeneration, reason: "generation_only")
+        }
+        configureRotationCoordinator(for: session)
+        updateConnection()
+    }
+
+    private func requestBinding(to session: AVCaptureSession, previousGeneration: Int) {
+        guard pendingBindingSession !== session, let onBindingRequest else { return }
+        cancelPendingBinding()
+        let binding = nativeBinding
+        let request = binding.request(session: session)
+        let reference = CameraNativePreviewLayerReference(binding: binding, request: request)
+        pendingBindingSession = session
+        bindingTask = Task { [weak self] in
+            let outcome = await onBindingRequest(reference)
+            guard let self, binding.isCurrent(request), !Task.isCancelled else { return }
+            self.pendingBindingSession = nil
+            self.bindingTask = nil
+            guard outcome.isBound, self.previewLayer.session === session else { return }
+            self.configureRotationCoordinator(for: session)
+            self.updateConnection()
+            self.recordBinding(to: session, previousGeneration: previousGeneration, reason: "session_changed")
+        }
+    }
+
+    private func cancelPendingBinding() {
+        guard bindingTask != nil else { return }
+        let reference = CameraNativePreviewLayerReference(
+            binding: nativeBinding,
+            request: nativeBinding.request(session: nil)
+        )
+        bindingTask?.cancel()
+        bindingTask = nil
+        pendingBindingSession = nil
+        // PRVCRS1003: invalidating the token alone cannot drain an attachment
+        // whose actor operation already finished but UI completion is pending.
+        // A later ready request supersedes this nil command, preserving its bind.
+        if let onBindingRequest {
+            Task { _ = await onBindingRequest(reference) }
+        }
+    }
+
+    private func recordBinding(to session: AVCaptureSession, previousGeneration: Int, reason: String) {
+        var fields = diagnosticVisibilityFields()
+        fields["generation"] = String(connectionGeneration)
+        fields["previous_generation"] = String(previousGeneration)
+        fields["rebind_reason"] = reason
+        fields["session_bound"] = String(previewLayer.session === session)
+        fields["session_running"] = String(session.isRunning)
+        fields["session_interrupted"] = String(session.isInterrupted)
+        CameraDiagnostics.shared.record("single_preview_layer_bound", fields: fields)
+        scheduleReadbacks(for: session, generation: connectionGeneration)
+    }
+
+    func setCoordinateConverter(_ converter: CameraPreviewCoordinateConverter?) {
+        coordinateConverter = converter
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        previewLayer.frame = bounds
+        updateConnection()
+    }
+
+    func layerRect(fromMetadataRect rect: CGRect) -> CGRect {
+        previewLayer.layerRectConverted(fromMetadataOutputRect: rect)
+    }
+
+    func captureDevicePoint(fromLayerPoint point: CGPoint) -> CGPoint {
+        previewLayer.captureDevicePointConverted(fromLayerPoint: point)
+    }
+
+    func disconnect() {
+        coordinateConverter?.detach(self)
+        coordinateConverter = nil
+        bindSensorDriver(nil)
+        invalidateRotationCoordinator()
+        cancelPendingBinding()
+        let binding = nativeBinding
+        let request = binding.request(session: nil)
+        let reference = CameraNativePreviewLayerReference(binding: binding, request: request)
+        if let onBindingRequest {
+            // A retained reference keeps the layer alive until actor teardown.
+            Task { _ = await onBindingRequest(reference) }
+        }
+    }
+
+    private func bindSensorDriver(_ driver: CameraSensorDriver?) {
+        guard sensorDriver !== driver else { return }
+        if let sensorOrientationObserverID {
+            sensorDriver?.removePreviewOrientationObserver(sensorOrientationObserverID)
+        }
+        sensorDriver = driver
+        sensorOrientationObserverID = nil
+        guard let driver else { return }
+        let id = UUID()
+        sensorOrientationObserverID = id
+        driver.addPreviewOrientationObserver(id) { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                self?.updateConnection()
+            }
+        }
+    }
+
+    private func updateConnection() {
+        guard let connection = previewLayer.connection else { return }
+        let sensorAngle = sensorDriver?.previewOrientationTargetSnapshot.map {
+            CGFloat($0.previewRotationDegrees)
+        }
+        let resolvedAngle = usesHorizonLevelRotation
+            ? sensorAngle
+                ?? rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
+                ?? rotationAngle
+            : (sensorAngle ?? rotationAngle)
+        if connection.isVideoRotationAngleSupported(resolvedAngle) {
+            connection.videoRotationAngle = resolvedAngle
+        }
+        if connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = isMirrored
+        }
+        if CameraDiagnostics.shared.shouldSample("native_preview_connection", interval: 0.1) {
+            var fields = diagnosticVisibilityFields()
+            fields["requested_rotation"] = String(describing: resolvedAngle)
+            fields["actual_rotation"] = String(describing: connection.videoRotationAngle)
+            fields["rotation_supported"] = String(connection.isVideoRotationAngleSupported(resolvedAngle))
+            fields["actual_mirror"] = String(connection.isVideoMirrored)
+            fields["uses_horizon_level_rotation"] = String(usesHorizonLevelRotation)
+            if CameraDiagnostics.shared.shouldSample("native_device_state", interval: 1),
+               let device = previewLayer.session?.inputs.compactMap({ $0 as? AVCaptureDeviceInput }).first(where: { $0.device.hasMediaType(.video) })?.device {
+                fields.merge(CameraDiagnostics.deviceFields(device)) { _, new in new }
+            }
+            CameraDiagnostics.shared.record("native_preview_connection_readback", fields: fields)
+        }
+
+    }
+
+    private func diagnosticVisibilityFields() -> [String: String] {
+        var effectiveAlpha = CGFloat(1)
+        var hiddenAncestor = false
+        var ancestor: UIView? = self
+        while let view = ancestor {
+            effectiveAlpha *= view.alpha
+            hiddenAncestor = hiddenAncestor || view.isHidden
+            ancestor = view.superview
+        }
+        let visibleBounds: String
+        if let window {
+            let windowRect = convert(bounds, to: window).intersection(window.bounds)
+            visibleBounds = "\(Int(windowRect.width.rounded()))x\(Int(windowRect.height.rounded()))"
+        } else {
+            visibleBounds = "unattached"
+        }
+        return [
+            "layer_bounds": "\(Int(bounds.width.rounded()))x\(Int(bounds.height.rounded()))",
+            "window_attached": String(window != nil),
+            "view_hidden": String(isHidden),
+            "hidden_ancestor": String(hiddenAncestor),
+            "view_alpha": String(format: "%.3f", alpha),
+            "effective_alpha": String(format: "%.3f", effectiveAlpha),
+            "visible_bounds": visibleBounds
+        ]
+    }
+
+    private func scheduleReadbacks(for session: AVCaptureSession, generation: Int) {
+        for delayMilliseconds in SingleCameraPreviewReadbackPolicy.delayMilliseconds {
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + .milliseconds(delayMilliseconds)
+            ) { [weak self, weak session] in
+                guard let self else {
+                    CameraDiagnostics.shared.record("single_preview_layer_readback_skipped", fields: [
+                        "delay_ms": String(delayMilliseconds),
+                        "generation": String(generation),
+                        "reason": "view_deallocated"
+                    ])
+                    return
+                }
+                guard let session else {
+                    CameraDiagnostics.shared.record("single_preview_layer_readback_skipped", fields: [
+                        "delay_ms": String(delayMilliseconds),
+                        "generation": String(generation),
+                        "reason": "session_deallocated"
+                    ])
+                    return
+                }
+                guard self.previewLayer.session === session else {
+                    CameraDiagnostics.shared.record("single_preview_layer_readback_skipped", fields: [
+                        "delay_ms": String(delayMilliseconds),
+                        "generation": String(generation),
+                        "reason": "session_rebound"
+                    ])
+                    return
+                }
+                guard self.connectionGeneration == generation else {
+                    CameraDiagnostics.shared.record("single_preview_layer_readback_skipped", fields: [
+                        "delay_ms": String(delayMilliseconds),
+                        "generation": String(generation),
+                        "current_generation": String(self.connectionGeneration),
+                        "reason": "generation_changed"
+                    ])
+                    return
+                }
+                let connection = self.previewLayer.connection
+                let state = SingleCameraPreviewReadbackPolicy.classify(
+                    sessionRunning: session.isRunning,
+                    sessionInterrupted: session.isInterrupted,
+                    isPreviewing: self.previewLayer.isPreviewing,
+                    connectionAvailable: connection != nil,
+                    connectionEnabled: connection?.isEnabled ?? false
+                )
+                var fields = self.diagnosticVisibilityFields()
+                fields["delay_ms"] = String(delayMilliseconds)
+                fields["generation"] = String(generation)
+                fields["session_running"] = String(session.isRunning)
+                fields["session_interrupted"] = String(session.isInterrupted)
+                fields["is_previewing"] = String(self.previewLayer.isPreviewing)
+                fields["connection_available"] = String(connection != nil)
+                fields["connection_enabled"] = String(connection?.isEnabled ?? false)
+                fields["connection_rotation_angle"] = connection.map {
+                    String(describing: $0.videoRotationAngle)
+                } ?? "none"
+                fields["coordinator_preview_angle"] = self.rotationCoordinator.map {
+                    String(describing: $0.videoRotationAngleForHorizonLevelPreview)
+                } ?? "none"
+                fields["coordinator_capture_angle"] = self.rotationCoordinator.map {
+                    String(describing: $0.videoRotationAngleForHorizonLevelCapture)
+                } ?? "none"
+                fields["sensor_target_angle"] = self.sensorDriver?.previewOrientationTargetSnapshot.map {
+                    String(describing: $0.previewRotationDegrees)
+                } ?? "none"
+                if let device = session.inputs.compactMap({ $0 as? AVCaptureDeviceInput }).first(where: { $0.device.hasMediaType(.video) })?.device {
+                    fields.merge(CameraDiagnostics.deviceFields(device)) { _, new in new }
+                }
+                fields["state"] = state.rawValue
+                CameraDiagnostics.shared.record("single_preview_layer_readback", fields: fields)
+            }
+        }
+    }
+
+    private func configureRotationCoordinator(for session: AVCaptureSession) {
+        guard let device = session.inputs
+            .compactMap({ $0 as? AVCaptureDeviceInput })
+            .first(where: { $0.device.hasMediaType(.video) })?.device else { return }
+        guard rotationDeviceID != device.uniqueID else {
+            return
+        }
+        invalidateRotationCoordinator()
+        // The capture service publishes its registered sensor angle through
+        // sensorDriver. This local coordinator is only a fallback.
+        let coordinator = AVCaptureDevice.RotationCoordinator(
+            device: device,
+            previewLayer: nil
+        )
+        rotationCoordinator = coordinator
+        rotationDeviceID = device.uniqueID
+        rotationObservation = coordinator.observe(
+            \.videoRotationAngleForHorizonLevelCapture,
+            options: [.initial, .new]
+        ) { [weak self] _, _ in
+            self?.updateConnection()
+        }
+    }
+
+    private func invalidateRotationCoordinator() {
+        rotationObservation?.invalidate()
+        rotationObservation = nil
+        rotationCoordinator = nil
+        rotationDeviceID = nil
+    }
+}

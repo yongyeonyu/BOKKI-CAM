@@ -1,4 +1,5 @@
 import DeviceHealthKit
+import enum CameraCore.PhotoLibraryPaging
 import enum CameraCore.RecordingPhotoLibraryPolicy
 import CameraModesKit
 import CameraHardwareKit
@@ -1209,6 +1210,17 @@ final class CameraFeatureModelsTests: XCTestCase {
             DualCaptureVideoOption(resolution: .uhd4K, frameRate: 30, width: 3_840, height: 2_160),
             DualCaptureVideoOption(resolution: .uhd4K, frameRate: 60, width: 3_840, height: 2_160)
         ]
+
+        // FPSSEL1007: a portrait menu choice refers to the same sensor raster.
+        let portrait4K = CaptureVideoResolution(width: 2_160, height: 3_840)
+        XCTAssertEqual(preferredSensorVideoFrameRate(
+            selectedResolution: portrait4K, currentResolution: .hd1080,
+            currentFrameRate: 30, options: options
+        ), 60)
+        XCTAssertEqual(preferredSensorVideoFrameRate(
+            selectedResolution: portrait4K, currentResolution: .uhd4K,
+            currentFrameRate: 30, options: options
+        ), 30)
 
         XCTAssertEqual(
             preferredSensorVideoFrameRate(
@@ -2488,7 +2500,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(settings.waveformEnabled)
         XCTAssertFalse(settings.rideHUDEnabled)
         XCTAssertEqual(settings.rideHUDStyle, .dashboard)
-        XCTAssertEqual(settings.rideHUDDerivedOutput, .originalsOnly)
+        XCTAssertEqual(settings.rideHUDDerivedOutput, .synchronizedHUD)
         XCTAssertFalse(settings.rgbParadeEnabled)
         XCTAssertFalse(settings.vectorscopeEnabled)
         XCTAssertFalse(settings.frontScreenLightEnabled)
@@ -4453,10 +4465,16 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
         var settings = ShotGuideCaptureSettings.default
         settings.enhancedMicrophoneEnabled = true
-        CameraCaptureController.saveSettings(settings, defaults: defaults)
+        CameraCaptureController.saveSettings(settings, defaults: defaults, arguments: [])
+        XCTAssertTrue(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
+        // RESUME1007: even an isolated suite must honor the opt-in suppression contract.
+        var suppressed = settings
+        suppressed.enhancedMicrophoneEnabled = false
+        CameraCaptureController.saveSettings(suppressed, defaults: defaults,
+            arguments: ["-ShotGuideUITestNoPreferencePersistence"])
         XCTAssertTrue(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
         settings.enhancedMicrophoneEnabled = false
-        CameraCaptureController.saveSettings(settings, defaults: defaults)
+        CameraCaptureController.saveSettings(settings, defaults: defaults, arguments: [])
         XCTAssertFalse(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
     }
 

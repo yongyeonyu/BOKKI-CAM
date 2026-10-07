@@ -712,6 +712,11 @@ final class CameraCaptureController {
     }
     var dualPreviewSession: AVCaptureMultiCamSession { multiCamService.session }
     var dualPreviewService: MultiCamCaptureService { multiCamService }
+    // APRAUT1007: bridge existing graph owners to the isolated aperture display.
+    @ObservationIgnored lazy var apertureReadbackSource = CameraApertureReadbackSource(
+        single: captureService, multi: multiCamService,
+        dualAspect: dualAspectLensService, multiPhoto: multiPhotoCaptureService
+    )
     var dualFrontSensorDriver: CameraSensorDriver { multiCamService.frontSensorDriver }
     var dualBackSensorDriver: CameraSensorDriver { multiCamService.backSensorDriver }
     var dualAspectPreviewSensorDriver: CameraSensorDriver {
@@ -731,8 +736,7 @@ final class CameraCaptureController {
         didSet { scheduleDeferredCameraControlIfReady() }
     }
     private(set) var capability = CaptureCapability.unavailable
-    @ObservationIgnored private var modePreferencesPersistTask: Task<Void, Never>?
-    @ObservationIgnored private var modeDefaultsSubscription: AnyCancellable?
+    @ObservationIgnored private let modePreferencesCoordinator = CameraModePreferencesCoordinator()
     private var restoringModePreferences = false
     private var pendingModeProfile: CameraModeSettingsProfile?
     private var modePreferencesEnabled: Bool {
@@ -1194,13 +1198,21 @@ final class CameraCaptureController {
     private let photoLibrarySync = RecentPhotoLibrarySync()
     private let audioWaveformMeter = AudioWaveformMeter()
     private let locationService = CameraLocationService()
-    @ObservationIgnored private var startupTask: Task<Void, Never>?
+    // RFC0161006: generation and startup/shutdown tasks share one lifecycle owner.
+    @ObservationIgnored private let lifecycleTasks = CaptureLifecycleTaskCoordinator()
+    @ObservationIgnored private var startupTask: Task<Void, Never>? {
+        get { lifecycleTasks.pendingStartupTask }
+        set { lifecycleTasks.installStartup(newValue) }
+    }
     private var horizonLockPreflightTask: Task<Void, Never>?
     @ObservationIgnored private var horizonLockRuntimeRecoveryTask: Task<Void, Never>?
     private var horizonLockPreflightGeneration: UInt64 = 0
-    private var shutdownTask: Task<Void, Never>?
-    @ObservationIgnored private var captureTask: Task<Void, Never>?
-    private var captureTaskGeneration: UInt64 = 0
+    private var shutdownTask: Task<Void, Never>? {
+        get { lifecycleTasks.shutdownTask }
+        set { lifecycleTasks.shutdownTask = newValue }
+    }
+    // RFC0141006: one task/generation owner for photo, multi-photo and burst.
+    @ObservationIgnored private let captureTaskCoordinator = CaptureTaskCoordinator()
     @ObservationIgnored private var sensorRAWReviewTask: Task<Void, Never>?
     @ObservationIgnored private var multiPhotoProcessingTask: Task<Void, Never>?
     private var multiPhotoProcessingTaskIdentity: MultiPhotoProcessingIdentity?
@@ -1213,14 +1225,22 @@ final class CameraCaptureController {
     @ObservationIgnored private var zoomTask: Task<Void, Never>?
     @ObservationIgnored private var cinematicSubjectTask: Task<Void, Never>?
     @ObservationIgnored private var dualResourceMonitorTask: Task<Void, Never>?
-    @ObservationIgnored private var recordingStartOwnership = CaptureTaskOwnership()
+    // RFC0151006: keep recording-start identity and pending Task under one owner.
+    @ObservationIgnored private let recordingStartCoordinator = RecordingStartTaskCoordinator()
     @ObservationIgnored private var recordingStartTask: Task<Void, Never>? {
-        didSet {
-            if recordingStartTask == nil { recordingStartOwnership.invalidate() }
+        get { recordingStartCoordinator.pendingTask }
+        set {
+            recordingStartCoordinator.install(newValue)
             CameraProcessingActivity.shared.setRecording(isRecording || recordingStartTask != nil, owner: ObjectIdentifier(self))
         }
     }
-    private var recordingFinalizeTask: Task<Void, Never>?
+    // RFC0171006: one owner for observed finalization and its background lease.
+    @ObservationIgnored private let recordingFinalizationCoordinator =
+        RecordingFinalizationTaskCoordinator<UIBackgroundTaskIdentifier>(invalidBackgroundTaskIdentifier: .invalid)
+    private var recordingFinalizeTask: Task<Void, Never>? {
+        get { recordingFinalizationCoordinator.pendingTask }
+        set { recordingFinalizationCoordinator.pendingTask = newValue }
+    }
     private var recordingWantsPhotoLibrarySave = false
     private(set) var airPodsRecordingStatus: String?
     private var completedAirPodsAudioPlan: AirPodsMovieAudioPlan?
@@ -1233,7 +1253,6 @@ final class CameraCaptureController {
     @ObservationIgnored private var pendingVideoSaveTask: Task<Void, Never>?
     private var priorityProcessingTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var deferredControlTask: Task<Void, Never>?
-    private var recordingFinalizationBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var sensorShutdownBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var sensorShutdownBackgroundTaskGeneration: UInt64 = 0
     @ObservationIgnored private var recordingTimer: Timer?
@@ -1242,7 +1261,10 @@ final class CameraCaptureController {
     private var isLifecycleActive = false
     @ObservationIgnored private var deviceOrientationNotificationsActive = false
     private(set) var hasActiveCaptureSession = false
-    private var lifecycleGeneration = 0
+    private var lifecycleGeneration: Int {
+        get { lifecycleTasks.generation }
+        set { lifecycleTasks.generation = newValue }
+    }
     private var previewFrameDeliveryControlRevision: UInt64 = 0
     private var appliedPreviewFrameDeliveryPolicy: PreviewFrameDeliveryPolicySignature?
     private var previewFrameDeliveryPolicyRequestedCount: UInt64 = 0
@@ -2019,9 +2041,9 @@ final class CameraCaptureController {
         let sensorShutdownTaskID = sensorShutdownBackgroundTaskID
         let levelMonitor = levelMonitor
         let locationService = locationService
-        startupTask?.cancel()
+        lifecycleTasks.cancelStartup()
         horizonLockRuntimeRecoveryTask?.cancel()
-        captureTask?.cancel()
+        captureTaskCoordinator.cancel()
         sensorRAWReviewTask?.cancel()
         multiPhotoProcessingTask?.cancel()
         multiPhotoCompositionPreviewTask?.cancel()
@@ -2032,7 +2054,7 @@ final class CameraCaptureController {
         zoomTask?.cancel()
         cinematicSubjectTask?.cancel()
         dualResourceMonitorTask?.cancel()
-        recordingStartTask?.cancel()
+        recordingStartCoordinator.cancel()
         pendingVideoSaveTask?.cancel()
         deferredControlTask?.cancel()
         recordingTimer?.invalidate()
@@ -2429,20 +2451,19 @@ final class CameraCaptureController {
     }
 
     private func beginRecordingFinalizationBackgroundTask() {
-        guard recordingFinalizationBackgroundTaskID == .invalid else { return }
-        let identifier = UIApplication.shared.beginBackgroundTask(
-            withName: "ShotGuide Recording Finalization"
-        ) {
-            CameraDiagnostics.shared.record("recording_finalization_background_time_expired")
+        recordingFinalizationCoordinator.beginBackgroundTask {
+            UIApplication.shared.beginBackgroundTask(
+                withName: "ShotGuide Recording Finalization"
+            ) {
+                CameraDiagnostics.shared.record("recording_finalization_background_time_expired")
+            }
         }
-        recordingFinalizationBackgroundTaskID = identifier
     }
 
     private func endRecordingFinalizationBackgroundTask() {
-        guard recordingFinalizationBackgroundTaskID != .invalid else { return }
-        let identifier = recordingFinalizationBackgroundTaskID
-        recordingFinalizationBackgroundTaskID = .invalid
-        UIApplication.shared.endBackgroundTask(identifier)
+        recordingFinalizationCoordinator.endBackgroundTask {
+            UIApplication.shared.endBackgroundTask($0)
+        }
     }
 
     private func beginDeviceOrientationNotifications() {
@@ -2483,17 +2504,8 @@ final class CameraCaptureController {
     }
 
     private func invalidateCaptureTask(resetBusy: Bool = false) {
-        captureTaskGeneration &+= 1
-        captureTask?.cancel()
-        captureTask = nil
+        captureTaskCoordinator.invalidate()
         if resetBusy { isBusy = false }
-    }
-
-    @discardableResult
-    private func clearCaptureTask(if generation: UInt64) -> Bool {
-        guard captureTaskGeneration == generation else { return false }
-        captureTask = nil
-        return true
     }
 
     private func beginMultiPhotoProcessing() -> MultiPhotoProcessingIdentity {
@@ -3025,9 +3037,7 @@ final class CameraCaptureController {
             requestedHorizonActivationOrientation = Self.cameraInterfaceOrientation(from: physicalDeviceOrientation)
         }
 
-        // Macro switching is a hardware behaviour, not a preference: enable it
-        // whenever the device supports it. The old toggle was disabled on
-        // unsupported hardware, so this only ever repairs a stale `false`.
+        // MACROF1007: preserve the user's automatic macro choice in every mode.
         var updated = updated
         if updated.usesMultiCamSession {
             if updated.horizonLockMode.isEnabled {
@@ -3047,9 +3057,6 @@ final class CameraCaptureController {
                 }
                 updated.multiCamProcessingModeBeforeHorizon = nil
             }
-        }
-        if !updated.autoMacroEnabled, capability.supportsAutoMacro {
-            updated.autoMacroEnabled = true
         }
         let requestedSettings = updated
         updated = Self.settingsByEnforcingHorizonLockHDRCompatibility(updated)
@@ -4632,13 +4639,13 @@ final class CameraCaptureController {
             "rotation_angle": String(orientationState.videoRotationAngle),
             "epoch": String(orientationState.epoch)
         ])
-        let captureGeneration = captureTaskGeneration
-        captureTask = Task { [weak self] in
+        let captureGeneration = captureTaskCoordinator.generation
+        captureTaskCoordinator.install(Task { [weak self] in
             guard let self else { return }
             await Task.yield()
-            guard captureTaskGeneration == captureGeneration else { return }
+            guard captureTaskCoordinator.generation == captureGeneration else { return }
             defer {
-                if clearCaptureTask(if: captureGeneration) {
+                if captureTaskCoordinator.finish(if: captureGeneration) {
                     captureOrientationState = nil
                     isBusy = false
                     countdown = nil
@@ -4754,7 +4761,7 @@ final class CameraCaptureController {
                         metadataSnapshot: metadataSnapshot
                     )
                 }
-                guard captureTaskGeneration == captureGeneration else { return }
+                guard captureTaskCoordinator.generation == captureGeneration else { return }
                 captureOrientationState = nil
                 updateVideoRotation()
                 recentResult = result
@@ -4771,11 +4778,11 @@ final class CameraCaptureController {
             } catch is CancellationError {
                 return
             } catch {
-                guard captureTaskGeneration == captureGeneration else { return }
+                guard captureTaskCoordinator.generation == captureGeneration else { return }
                 setCaptureReliabilityFailure(for: settings.mode)
                 publishError(error)
             }
-        }
+        })
     }
 
     func dismissSensorRAWReview() {
@@ -4837,7 +4844,7 @@ final class CameraCaptureController {
         refreshMultiPhotoSupportedResolutions()
         let compositionRequest = multiPhotoCompositionRequest
         let generation = lifecycleGeneration
-        let captureGeneration = captureTaskGeneration
+        let captureGeneration = captureTaskCoordinator.generation
         updateVideoRotation()
         let orientationState = cameraOrientationState
         let physicalOrientation = appliedPhysicalDeviceOrientation
@@ -4850,9 +4857,9 @@ final class CameraCaptureController {
             "rotation_angle": String(orientationState.videoRotationAngle),
             "epoch": String(orientationState.epoch)
         ])
-        captureTask = Task { [weak self] in
+        captureTaskCoordinator.install(Task { [weak self] in
             guard let self else { return }
-            guard captureTaskGeneration == captureGeneration else { return }
+            guard captureTaskCoordinator.generation == captureGeneration else { return }
             isBusy = true
             countdown = nil
             multiPhotoProgress = MultiPhotoWorkProgress(
@@ -5015,7 +5022,7 @@ final class CameraCaptureController {
                     )
                     multiPhotoCaptureReadbackValue = "state=processing_lut;take_id=" + takeID
                     schedulePriorityPhotoProcessing(takeID: takeID)
-                    guard clearCaptureTask(if: captureGeneration) else { return }
+                    guard captureTaskCoordinator.finish(if: captureGeneration) else { return }
                     captureOrientationState = nil
                     updateVideoRotation()
                     try validateMultiPhotoCapture(generation: generation)
@@ -5026,7 +5033,7 @@ final class CameraCaptureController {
                     await restoreMultiPhotoPreviewIfNeeded(generation: generation)
                     return
                 }
-                guard clearCaptureTask(if: captureGeneration) else { return }
+                guard captureTaskCoordinator.finish(if: captureGeneration) else { return }
                 captureOrientationState = nil
                 updateVideoRotation()
                 try validateMultiPhotoCapture(generation: generation)
@@ -5051,7 +5058,7 @@ final class CameraCaptureController {
                     await self?.restoreMultiPhotoPreviewIfNeeded(generation: generation)
                 }
             } catch is CancellationError {
-                guard clearCaptureTask(if: captureGeneration) else { return }
+                guard captureTaskCoordinator.finish(if: captureGeneration) else { return }
                 CameraDiagnostics.shared.record("multi_photo_capture_cancelled")
                 multiPhotoCaptureReadbackValue = "state=cancelled"
                 countdown = nil
@@ -5060,7 +5067,7 @@ final class CameraCaptureController {
                 captureOrientationState = nil
                 updateVideoRotation()
             } catch {
-                guard clearCaptureTask(if: captureGeneration) else { return }
+                guard captureTaskCoordinator.finish(if: captureGeneration) else { return }
                 CameraDiagnostics.shared.record(error: error, event: "multi_photo_capture_failed")
                 multiPhotoCaptureReadbackValue = "state=failed"
                 publishError(error)
@@ -5071,7 +5078,7 @@ final class CameraCaptureController {
                 updateVideoRotation()
                 await restoreMultiPhotoPreviewIfNeeded(generation: generation)
             }
-        }
+        })
     }
 
     private func restoreMultiPhotoPreviewIfNeeded(generation: Int) async {
@@ -6029,13 +6036,13 @@ final class CameraCaptureController {
               settings.mode != .multiPhoto,
               !isBusy else { return }
         invalidateCaptureTask()
-        let captureGeneration = captureTaskGeneration
-        captureTask = Task { [weak self] in
+        let captureGeneration = captureTaskCoordinator.generation
+        captureTaskCoordinator.install(Task { [weak self] in
             guard let self else { return }
-            guard captureTaskGeneration == captureGeneration else { return }
+            guard captureTaskCoordinator.generation == captureGeneration else { return }
             isBusy = true
             defer {
-                if clearCaptureTask(if: captureGeneration) {
+                if captureTaskCoordinator.finish(if: captureGeneration) {
                     isBusy = false
                 }
             }
@@ -6086,7 +6093,7 @@ final class CameraCaptureController {
                         metadataSnapshot: metadataSnapshot
                     )
                 }
-                guard captureTaskGeneration == captureGeneration else { return }
+                guard captureTaskCoordinator.generation == captureGeneration else { return }
                 if let result = selectedResult {
                     recentResult = result
                     if let data = result.data { recentThumbnail = UIImage(data: data) }
@@ -6095,10 +6102,10 @@ final class CameraCaptureController {
             } catch is CancellationError {
                 return
             } catch {
-                guard captureTaskGeneration == captureGeneration else { return }
+                guard captureTaskCoordinator.generation == captureGeneration else { return }
                 publishError(error)
             }
-        }
+        })
     }
 
     func startQuickTake() {
@@ -6924,6 +6931,7 @@ final class CameraCaptureController {
                     }
                     await reconcileDualVideoConfiguration()
                     try await multiCamService.configureHorizonLock(settings: settings)
+                    capability.supportsAutoMacro = await multiCamService.supportsMacroControl()
                     dualPreviewGeneration += 1
                     try await finishStartup(graph: .multiCam, plan: plan)
                     return
@@ -7017,6 +7025,12 @@ final class CameraCaptureController {
                 ready = dualPreviewSession.isRunning
             }
         case .dualAspect:
+            let independentMacroSensors = Self.dualAspectReadinessUsesIndependentDrivers(
+                configuration: dualAspectPreviewConfiguration.lensConfiguration,
+                support: dualAspectLensSupport)
+            if independentMacroSensors {
+                capability.supportsAutoMacro = try await dualAspectLensService.setAutomaticMacroEnabled(settings.autoMacroEnabled)
+            }
             let usesIndependentDrivers = Self.dualAspectReadinessUsesIndependentDrivers(
                 configuration: dualAspectPreviewConfiguration.lensConfiguration,
                 support: dualAspectLensSupport
@@ -7040,6 +7054,7 @@ final class CameraCaptureController {
             }
             ready = await waitForAdvancingFrames(from: drivers)
         case .multiPhoto:
+            capability.supportsAutoMacro = try await multiPhotoCaptureService.setAutomaticMacroEnabled(settings.autoMacroEnabled)
             if let role = multiPhotoPreviewPlan?.liveRoles.first {
                 ready = (try? await multiPhotoCaptureService.waitForAdvancingPreviewFrame(
                     for: role,
@@ -7911,6 +7926,7 @@ final class CameraCaptureController {
                 )
                 await reconcileDualVideoConfiguration()
                 try await multiCamService.configureHorizonLock(settings: settings)
+                capability.supportsAutoMacro = await multiCamService.supportsMacroControl()
                 dualPreviewGeneration &+= 1
                 try await finishStartup(graph: .multiCam, plan: plan)
                 CameraDiagnostics.shared.record("multicam_warm_reconfiguration_ready", fields: [
@@ -7959,6 +7975,7 @@ final class CameraCaptureController {
                     capability.supportsCreator = report.isSupported
                     await reconcileDualVideoConfiguration()
                     try await multiCamService.configureHorizonLock(settings: settings)
+                    capability.supportsAutoMacro = await multiCamService.supportsMacroControl()
                     dualPreviewGeneration &+= 1
                     try await finishStartup(graph: .multiCam, plan: plan)
                     CameraDiagnostics.shared.record(
@@ -8525,13 +8542,13 @@ final class CameraCaptureController {
             "locked": String(orientationState.isLocked)
         ])
         if captureSettings.mode == .creator { countdown = 3 }
-        let startIdentity = recordingStartOwnership.begin()
+        let startIdentity = recordingStartCoordinator.begin()
         let task = Task { [weak self] in
             guard let self else { return }
             // RECICL1005: recovery can change the graph before this task catches cancellation.
             defer {
-                if recordingStartOwnership.finish(startIdentity) {
-                    recordingStartTask = nil
+                if recordingStartCoordinator.finish(startIdentity) {
+                    CameraProcessingActivity.shared.setRecording(isRecording || recordingStartTask != nil, owner: ObjectIdentifier(self))
                     CameraDiagnostics.shared.record("recording_start_task_released", fields: [
                         "mode": captureSettings.mode.rawValue,
                         "generation": String(generation),
@@ -8670,7 +8687,7 @@ final class CameraCaptureController {
                     if captureSettings.mode == .creator { countdown = nil }
                     if requestedSettings != nil { isQuickTake = false }
                 }
-                if recordingStartOwnership.owns(startIdentity) {
+                if recordingStartCoordinator.owns(startIdentity) {
                     recordingOrientationState = nil
                     recordingPhysicalOrientation = nil
                     recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
@@ -8712,7 +8729,7 @@ final class CameraCaptureController {
                 if requestedReliabilitySoakProfile != nil {
                     reliabilitySoakFinalResultValue = "fail:recording_start"
                 }
-                if recordingStartOwnership.owns(startIdentity) {
+                if recordingStartCoordinator.owns(startIdentity) {
                     recordingOrientationState = nil
                     recordingPhysicalOrientation = nil
                     recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
@@ -12465,7 +12482,7 @@ final class CameraCaptureController {
     private func updateVideoRotation(preferredOrientation: CameraInterfaceOrientation? = nil) {
         let orientation = effectiveInterfaceOrientation(preferredOrientation: preferredOrientation)
         let isLocked = orientationLock != .automatic || ((settings.mode == .video || settings.mode == .cinematic) && settings.horizonLockMode.isEnabled)
-        guard !isRecording, recordingStartTask == nil, recordingFinalizeTask == nil, captureTask == nil else {
+        guard !isRecording, recordingStartTask == nil, recordingFinalizeTask == nil, !captureTaskCoordinator.hasTask else {
             CameraDiagnostics.shared.record("camera_orientation_deferred_during_capture", fields: [
                 "interface_orientation": orientation.rawValue,
                 "rotation_angle": String(orientation.videoRotationAngle),
@@ -12503,7 +12520,7 @@ final class CameraCaptureController {
 
     var levelHapticsAllowed: Bool {
         // BUBHAP1003: guide the bubble in recording modes too; microphone haptics are allowed by ShotGuideApp.
-        !isBusy && !isModeTransitioning && captureTask == nil
+        !isBusy && !isModeTransitioning && !captureTaskCoordinator.hasTask
             && recordingStartTask == nil && recordingFinalizeTask == nil
     }
 
@@ -12711,7 +12728,7 @@ final class CameraCaptureController {
         guard !isRecording,
               recordingStartTask == nil,
               recordingFinalizeTask == nil,
-              captureTask == nil else { return }
+              !captureTaskCoordinator.hasTask else { return }
         var updated = sensorRotations
         updated[role] = rotation
         sensorRotations = updated
@@ -12756,7 +12773,7 @@ final class CameraCaptureController {
         guard !isRecording,
               recordingStartTask == nil,
               recordingFinalizeTask == nil,
-              captureTask == nil else { return }
+              !captureTaskCoordinator.hasTask else { return }
         if let supported = multiPhotoSupportedResolutions[role],
            !supported.isEmpty,
            !supported.contains(resolution) { return }
@@ -12796,7 +12813,7 @@ final class CameraCaptureController {
         if isRecording || recordingStartTask != nil || recordingFinalizeTask != nil {
             interfaceOrientation = recordingOrientationState?.interfaceOrientation
                 ?? cameraOrientationState.interfaceOrientation
-        } else if captureTask != nil {
+        } else if captureTaskCoordinator.hasTask {
             interfaceOrientation = captureOrientationState?.interfaceOrientation
                 ?? cameraOrientationState.interfaceOrientation
         } else {
@@ -13003,47 +13020,24 @@ final class CameraCaptureController {
         if let error = CameraModeSettingsStore.shared.loadError {
             CameraDiagnostics.shared.record(error: error, event: "mode_settings_json_load_failed")
         }
-        schedulePersistModeProfile()
-        observeModePreferenceChanges()
-        modeDefaultsSubscription = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
-            .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
-            .sink { [weak self] _ in self?.persistModeProfile() }
-
-    }
-
-    /// One-shot observation re-armed after each change (the @Observable
-    /// equivalent of merging the former `$property` publishers).
-    private func observeModePreferenceChanges() {
-        withObservationTracking {
-            _ = settings
-            _ = sensorRotations
-            _ = multiPhotoResolutions
-            _ = orientationLock
-            _ = dualPaneRotations
-            _ = dualPreviewConfiguration
-            _ = dualAspectPreviewConfiguration
-            _ = multiCameraLayout
-            _ = multiPhotoPreviewLayout
-            _ = selectedMultiPhotoRoles
-            _ = selectedLUTIdentifier
-            _ = lutIntensity
-            _ = regionalLUTRevision
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.schedulePersistModeProfile()
-                self?.observeModePreferenceChanges()
-            }
-        }
-    }
-
-    /// 200 ms trailing debounce, matching the former Combine pipeline.
-    private func schedulePersistModeProfile() {
-        modePreferencesPersistTask?.cancel()
-        modePreferencesPersistTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled else { return }
+        modePreferencesCoordinator.start(tracking: { [weak self] in
+            guard let self else { return }
+            _ = self.settings
+            _ = self.sensorRotations
+            _ = self.multiPhotoResolutions
+            _ = self.orientationLock
+            _ = self.dualPaneRotations
+            _ = self.dualPreviewConfiguration
+            _ = self.dualAspectPreviewConfiguration
+            _ = self.multiCameraLayout
+            _ = self.multiPhotoPreviewLayout
+            _ = self.selectedMultiPhotoRoles
+            _ = self.selectedLUTIdentifier
+            _ = self.lutIntensity
+            _ = self.regionalLUTRevision
+        }, persist: { [weak self] in
             self?.persistModeProfile()
-        }
+        })
     }
 
     private func persistModeProfile() {
@@ -13298,8 +13292,13 @@ final class CameraCaptureController {
         return settingsByEnforcingHorizonLockHDRCompatibility(settings)
     }
 
-    static func saveSettings(_ settings: ShotGuideCaptureSettings, defaults: UserDefaults = .standard) {
-        guard shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
+    // RESUME1007: inject launch arguments for isolated preference tests; production retains its guard.
+    static func saveSettings(
+        _ settings: ShotGuideCaptureSettings,
+        defaults: UserDefaults = .standard,
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) {
+        guard shouldPersistCapturePreferences(arguments: arguments) else { return }
         defaults.removeObject(forKey: "camera.video.includeAudio")
         defaults.removeObject(forKey: "camera.includeAudio")
         defaults.set(settings.creatorSingleSensor, forKey: "camera.creator.singleSensor")

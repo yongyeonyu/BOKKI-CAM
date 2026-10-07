@@ -1,0 +1,474 @@
+import CameraContracts
+import CameraCore
+import Foundation
+import Photos
+
+// RFC1231006: A single owner for staging, Photos transactions and recovery.
+// Capture-session mutations remain in CameraCaptureService.
+actor CameraPhotoLibraryImporter {
+    private var isRetryingPendingPhotoLibraryMedia = false
+    // PHFAST1006: Serialize Photos imports across actor re-entry so foreground
+    // saves and activation recovery cannot submit the same durable job twice.
+    private var photoLibraryImportInProgress = false
+    private var photoLibraryImportWaiters: [CheckedContinuation<Void, Never>] = []
+    private var recentPhotoLibraryImports: [String: String] = [:]
+    private var recentPhotoLibraryImportOrder: [String] = []
+
+    func savePhotoToLibrary(
+        _ data: Data,
+        pairedVideoURL: URL?,
+        isDeferredProxy: Bool,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws -> Bool {
+        let result = try await savePhotoToLibraryWithIdentifier(
+            data,
+            pairedVideoURL: pairedVideoURL,
+            isDeferredProxy: isDeferredProxy,
+            metadataSnapshot: metadataSnapshot
+        )
+        return result.saved
+    }
+
+    func savePhotoToLibraryWithIdentifier(
+        _ data: Data,
+        pairedVideoURL: URL?,
+        isDeferredProxy: Bool,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws -> (saved: Bool, identifier: String?) {
+        let savingStarted = ProcessInfo.processInfo.systemUptime
+        let pending = try stagePendingPhoto(
+            data: data,
+            pairedVideoURL: pairedVideoURL,
+            isDeferredProxy: isDeferredProxy,
+            metadataSnapshot: metadataSnapshot
+        )
+        let stagingMilliseconds = (ProcessInfo.processInfo.systemUptime - savingStarted) * 1_000
+        let status = await requestPhotoLibraryAuthorizationIfNeeded()
+        try Task.checkCancellation()
+        guard status == .authorized || status == .limited else {
+            recordPendingPhotoLibraryMedia(pending, reason: "authorization_\(status.rawValue)")
+            return (false, nil)
+        }
+        let identifier: String
+        do {
+            identifier = try await savePendingPhotoLibraryMedia(
+                pending.job,
+                directory: pending.directory
+            )
+            PendingPhotoLibraryMediaStore.remove(pending.directory)
+        } catch {
+            recordPendingPhotoLibraryMedia(pending, reason: "save_failed")
+            throw error
+        }
+        CameraDiagnostics.shared.record("photo_library_save_completed", fields: [
+            "id": pending.job.id, "asset_identifier": identifier,
+            "payload_bytes": String(data.count), "staging_milliseconds": String(stagingMilliseconds),
+            "total_milliseconds": String((ProcessInfo.processInfo.systemUptime - savingStarted) * 1_000)
+        ])
+        return (true, identifier)
+    }
+
+    func saveVideoToLibrary(
+        _ url: URL,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws -> Bool {
+        let pending = try stagePendingVideo(url: url, metadataSnapshot: metadataSnapshot)
+        let status = await requestPhotoLibraryAuthorizationIfNeeded()
+        guard status == .authorized || status == .limited else {
+            recordPendingPhotoLibraryMedia(pending, reason: "authorization_\(status.rawValue)")
+            return false
+        }
+        do {
+            _ = try await savePendingPhotoLibraryMedia(
+                pending.job,
+                directory: pending.directory
+            )
+            PendingPhotoLibraryMediaStore.remove(pending.directory)
+        } catch {
+            recordPendingPhotoLibraryMedia(pending, reason: "save_failed")
+            throw error
+        }
+        return true
+    }
+
+    private struct StagedPhotoLibraryMedia: Sendable {
+        let job: PendingPhotoLibraryMedia
+        let directory: URL
+    }
+
+    /// Import the native original and its derivative in one Photos transaction.
+    /// Each keeps its own durable payload, filename and recovery journal.
+    func savePhotoPairToLibrary(
+        original: Data, processed: Data, pairedVideoURL: URL?,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws -> [(saved: Bool, identifier: String?)] {
+        let started = ProcessInfo.processInfo.systemUptime
+        var pending: [StagedPhotoLibraryMedia] = []
+        do {
+            pending.append(try stagePendingPhoto(data: original, pairedVideoURL: nil,
+                isDeferredProxy: false, metadataSnapshot: metadataSnapshot))
+            pending.append(try stagePendingPhoto(data: processed, pairedVideoURL: pairedVideoURL,
+                isDeferredProxy: false, metadataSnapshot: metadataSnapshot))
+        } catch {
+            for item in pending { recordPendingPhotoLibraryMedia(item, reason: "pair_staging_failed") }
+            throw error
+        }
+        let status = await requestPhotoLibraryAuthorizationIfNeeded()
+        try Task.checkCancellation()
+        guard status == .authorized || status == .limited else {
+            for item in pending { recordPendingPhotoLibraryMedia(item, reason: "authorization_\(status.rawValue)") }
+            return pending.map { _ in (false, nil) }
+        }
+        var identifiers: [String: String]
+        do {
+            identifiers = try await savePendingPhotoLibraryMediaBatch(pending)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // A rejected batch must not prevent a valid native original from
+            // being saved. Retry the same journal identities individually.
+            identifiers = [:]
+            var firstError: Error?
+            for item in pending {
+                do {
+                    identifiers[item.job.id] = try await savePendingPhotoLibraryMedia(item.job, directory: item.directory)
+                    PendingPhotoLibraryMediaStore.remove(item.directory)
+                } catch {
+                    recordPendingPhotoLibraryMedia(item, reason: "save_failed")
+                    firstError = firstError ?? error
+                }
+            }
+            if let firstError { throw firstError }
+        }
+        let results = pending.map { item -> (saved: Bool, identifier: String?) in
+            let identifier = identifiers[item.job.id]
+            if identifier != nil { PendingPhotoLibraryMediaStore.remove(item.directory) }
+            return (identifier != nil, identifier)
+        }
+        CameraDiagnostics.shared.record("photo_library_pair_save_completed", fields: [
+            "asset_count": String(identifiers.count),
+            "total_milliseconds": String((ProcessInfo.processInfo.systemUptime - started) * 1_000)
+        ])
+        return results
+    }
+
+    /// Opt-in physical Photos failure/replay fixture. It touches only its two
+    /// new journals and assets, without starting a camera or draining old jobs.
+    func photoPairRecoveryAcceptance(original: Data) async throws -> [String: String] {
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestNoPreferencePersistence"),
+              ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_PHOTO_BATCH_RECOVERY"] == "1",
+              [.authorized, .limited].contains(PHPhotoLibrary.authorizationStatus(for: .readWrite)) else {
+            throw CaptureError.unsupported("Explicit photo-pair recovery acceptance is required")
+        }
+        let snapshot = CaptureMetadataSnapshot.current(location: nil,
+            mediaFields: ["request_id": "PHFAST1006-recovery"])
+        let invalid = Data("PHFAST1006-invalid-photo-fixture".utf8)
+        let first = try stagePendingPhoto(data: original, pairedVideoURL: nil,
+            isDeferredProxy: false, metadataSnapshot: snapshot)
+        let second = try stagePendingPhoto(data: invalid, pairedVideoURL: nil,
+            isDeferredProxy: false, metadataSnapshot: snapshot)
+        var batchWasRejected = false
+        do {
+            _ = try await savePendingPhotoLibraryMediaBatch([first, second])
+        } catch { batchWasRejected = true }
+        guard batchWasRejected,
+              FileManager.default.fileExists(atPath: first.directory.appendingPathComponent(first.job.payloadFilename).path),
+              FileManager.default.fileExists(atPath: second.directory.appendingPathComponent(second.job.payloadFilename).path) else {
+            throw CaptureError.saveFailed("Invalid batch was accepted or lost a durable original")
+        }
+        let firstID = try await savePendingPhotoLibraryMedia(first.job, directory: first.directory)
+        var invalidWasRejected = false
+        do { _ = try await savePendingPhotoLibraryMedia(second.job, directory: second.directory) }
+        catch { invalidWasRejected = true }
+        guard invalidWasRejected else { throw CaptureError.saveFailed("Invalid fixture was not rejected") }
+        try original.write(to: second.directory.appendingPathComponent(second.job.payloadFilename), options: .atomic)
+        async let resumeImport = savePendingPhotoLibraryMediaBatch([first, second])
+        async let concurrentReplay = savePendingPhotoLibraryMediaBatch([first, second])
+        let (resumed, replayed) = try await (resumeImport, concurrentReplay)
+        guard resumed == replayed, resumed[first.job.id] == firstID,
+              let secondID = resumed[second.job.id], secondID != firstID else {
+            throw CaptureError.saveFailed("Checkpoint replay duplicated a photo")
+        }
+        PendingPhotoLibraryMediaStore.remove(first.directory)
+        PendingPhotoLibraryMediaStore.remove(second.directory)
+        return ["batch_rejected": "true", "durable_files_after_failure": "true",
+            "individual_invalid_rejected": "true", "checkpoint_replay_same_identifiers": "true",
+            "concurrent_replay_same_identifiers": "true",
+            "original_identifier": firstID, "processed_identifier": secondID, "photos_deleted": "false"]
+        #else
+        throw CaptureError.unsupported("Photo-pair recovery acceptance is unavailable")
+        #endif
+    }
+
+    private func stagePendingPhoto(
+        data: Data,
+        pairedVideoURL: URL?,
+        isDeferredProxy: Bool,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) throws -> StagedPhotoLibraryMedia {
+        let id = UUID().uuidString
+        let directory = try PendingPhotoLibraryMediaStore.root()
+            .appendingPathComponent(id, isDirectory: true)
+        let fileExtension = PendingPhotoLibraryMediaStore.photoFileExtension(for: data)
+        let payloadFilename = "media.\(fileExtension)"
+        let pairedFilename = pairedVideoURL == nil ? nil : "paired.mov"
+        let job = PendingPhotoLibraryMedia(
+            id: id,
+            kind: .photo,
+            payloadFilename: payloadFilename,
+            pairedVideoFilename: pairedFilename,
+            originalFilename: "ShotGuide-Pending-\(id).\(fileExtension)",
+            isDeferredProxy: isDeferredProxy,
+            metadataSnapshot: metadataSnapshot
+        )
+        do {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true
+            )
+            try data.write(
+                to: directory.appendingPathComponent(payloadFilename),
+                options: .atomic
+            )
+            if let pairedVideoURL, let pairedFilename {
+                try FileManager.default.copyItem(
+                    at: pairedVideoURL,
+                    to: directory.appendingPathComponent(pairedFilename)
+                )
+            }
+            try PendingPhotoLibraryMediaStore.write(job, to: directory)
+            return StagedPhotoLibraryMedia(job: job, directory: directory)
+        } catch {
+            PendingPhotoLibraryMediaStore.remove(directory)
+            throw error
+        }
+    }
+
+    private func stagePendingVideo(
+        url: URL,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) throws -> StagedPhotoLibraryMedia {
+        let id = UUID().uuidString
+        let directory = try PendingPhotoLibraryMediaStore.root()
+            .appendingPathComponent(id, isDirectory: true)
+        let extensionName = url.pathExtension.isEmpty ? "mov" : url.pathExtension
+        let payloadFilename = "media.\(extensionName)"
+        let job = PendingPhotoLibraryMedia(
+            id: id,
+            kind: .video,
+            payloadFilename: payloadFilename,
+            pairedVideoFilename: nil,
+            originalFilename: "ShotGuide-Pending-\(id).\(extensionName)",
+            isDeferredProxy: false,
+            metadataSnapshot: metadataSnapshot
+        )
+        do {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true
+            )
+            try FileManager.default.copyItem(
+                at: url,
+                to: directory.appendingPathComponent(payloadFilename)
+            )
+            try PendingPhotoLibraryMediaStore.write(job, to: directory)
+            return StagedPhotoLibraryMedia(job: job, directory: directory)
+        } catch {
+            PendingPhotoLibraryMediaStore.remove(directory)
+            throw error
+        }
+    }
+
+    private func savePendingPhotoLibraryMedia(
+        _ job: PendingPhotoLibraryMedia,
+        directory: URL
+    ) async throws -> String {
+        let identifiers = try await savePendingPhotoLibraryMediaBatch([
+            StagedPhotoLibraryMedia(job: job, directory: directory)
+        ])
+        guard let identifier = identifiers[job.id] else {
+            throw CaptureError.saveFailed("미디어의 사진 보관함 저장 결과를 확인할 수 없습니다.")
+        }
+        return identifier
+    }
+
+    private func savePendingPhotoLibraryMediaBatch(
+        _ items: [StagedPhotoLibraryMedia]
+    ) async throws -> [String: String] {
+        while photoLibraryImportInProgress {
+            await withCheckedContinuation { photoLibraryImportWaiters.append($0) }
+            try Task.checkCancellation()
+        }
+        photoLibraryImportInProgress = true
+        defer {
+            photoLibraryImportInProgress = false
+            let waiters = photoLibraryImportWaiters
+            photoLibraryImportWaiters.removeAll(keepingCapacity: true)
+            for waiter in waiters { waiter.resume() }
+        }
+        try Task.checkCancellation()
+        var identifiers: [String: String] = [:]
+        var unresolved: [StagedPhotoLibraryMedia] = []
+        for item in items {
+            // Newly committed Photos assets can be fetched by ID before the
+            // creation-date/filename query catches up. Reuse the exact readback
+            // result for concurrent retries; bound it to the last 256 jobs.
+            if let recent = recentPhotoLibraryImports[item.job.id],
+               PHAsset.fetchAssets(withLocalIdentifiers: [recent], options: nil).firstObject != nil {
+                identifiers[item.job.id] = recent
+            } else if let existing = existingPhotoLibraryIdentifier(
+                originalFilename: item.job.originalFilename, capturedAt: item.job.metadataSnapshot?.capturedAt
+            ) {
+                identifiers[item.job.id] = existing
+            } else {
+                guard FileManager.default.fileExists(atPath: item.directory.appendingPathComponent(item.job.payloadFilename).path) else {
+                    throw CaptureError.saveFailed("대기 중인 미디어 원본을 읽을 수 없습니다.")
+                }
+                unresolved.append(item)
+            }
+        }
+        guard !unresolved.isEmpty else { return identifiers }
+        var mutationError: Error?
+        try await PHPhotoLibrary.shared().performChanges {
+            for item in unresolved {
+                let job = item.job
+                let directory = item.directory
+                let payloadURL = directory.appendingPathComponent(job.payloadFilename)
+                let request = PHAssetCreationRequest.forAsset()
+                request.creationDate = job.metadataSnapshot?.capturedAt
+                request.location = job.metadataSnapshot?.photoLibraryLocation
+                let options = PHAssetResourceCreationOptions()
+                options.originalFilename = job.originalFilename
+                if job.kind == .video {
+                    options.shouldMoveFile = false
+                    request.addResource(with: .video, fileURL: payloadURL, options: options)
+                } else {
+                    // The immutable encoded file is already durably staged. Let
+                    // Photos import it directly without another full-size heap copy.
+                    // Keep it until success so pending-media recovery remains valid.
+                    options.shouldMoveFile = false
+                    request.addResource(
+                        with: job.isDeferredProxy ? .photoProxy : .photo,
+                        fileURL: payloadURL,
+                        options: options
+                    )
+                }
+                if let pairedVideoFilename = job.pairedVideoFilename {
+                    let pairedURL = directory.appendingPathComponent(pairedVideoFilename)
+                    let pairedOptions = PHAssetResourceCreationOptions()
+                    pairedOptions.originalFilename = pairedVideoFilename
+                    pairedOptions.shouldMoveFile = false
+                    request.addResource(with: .pairedVideo, fileURL: pairedURL, options: pairedOptions)
+                }
+                guard let placeholder = request.placeholderForCreatedAsset else {
+                    mutationError = CaptureError.saveFailed("미디어 자산 식별자를 만들 수 없습니다.")
+                    return
+                }
+                identifiers[job.id] = placeholder.localIdentifier
+            }
+        }
+        if let mutationError { throw mutationError }
+        for item in unresolved {
+            guard let identifier = identifiers[item.job.id],
+                  PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject != nil else {
+                throw CaptureError.saveFailed("미디어의 사진 보관함 저장 결과를 확인할 수 없습니다.")
+            }
+            if recentPhotoLibraryImports[item.job.id] == nil {
+                recentPhotoLibraryImportOrder.append(item.job.id)
+            }
+            recentPhotoLibraryImports[item.job.id] = identifier
+        }
+        while recentPhotoLibraryImportOrder.count > 256 {
+            recentPhotoLibraryImports.removeValue(forKey: recentPhotoLibraryImportOrder.removeFirst())
+        }
+        CameraPerformanceProbe.shared.saved(Array(identifiers.values))
+        return identifiers
+    }
+
+    private func requestPhotoLibraryAuthorizationIfNeeded() async -> PHAuthorizationStatus {
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard current == .notDetermined else { return current }
+        return await withCheckedContinuation { continuation in
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+                continuation.resume(returning: status)
+            }
+        }
+    }
+
+    func resumeAuthorizedPhotoLibraryRecovery() async {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard status == .authorized || status == .limited else { return }
+        await retryPendingPhotoLibraryMedia()
+    }
+
+    private func retryPendingPhotoLibraryMedia() async {
+        guard !isRetryingPendingPhotoLibraryMedia else { return }
+        isRetryingPendingPhotoLibraryMedia = true
+        defer { isRetryingPendingPhotoLibraryMedia = false }
+        let status = await requestPhotoLibraryAuthorizationIfNeeded()
+        guard status == .authorized || status == .limited else { return }
+        for directory in PendingPhotoLibraryMediaStore.pendingDirectories() {
+            guard let job = PendingPhotoLibraryMediaStore.load(directory) else {
+                CameraDiagnostics.shared.record("photo_library_pending_invalid", fields: [
+                    "directory": directory.lastPathComponent
+                ])
+                continue
+            }
+            do {
+                _ = try await savePendingPhotoLibraryMedia(
+                    job,
+                    directory: directory
+                )
+                PendingPhotoLibraryMediaStore.remove(directory)
+                CameraDiagnostics.shared.record("photo_library_pending_completed", fields: [
+                    "kind": job.kind.rawValue,
+                    "id": job.id
+                ])
+            } catch {
+                CameraDiagnostics.shared.record(
+                    error: error,
+                    event: "photo_library_pending_retry_failed",
+                    fields: ["kind": job.kind.rawValue, "id": job.id]
+                )
+            }
+        }
+    }
+
+    private func existingPhotoLibraryIdentifier(
+        originalFilename: String,
+        capturedAt: Date?
+    ) -> String? {
+        let options = PHFetchOptions()
+        if let capturedAt {
+            options.predicate = NSPredicate(
+                format: "creationDate >= %@ AND creationDate <= %@",
+                capturedAt.addingTimeInterval(-1) as NSDate,
+                capturedAt.addingTimeInterval(1) as NSDate
+            )
+        }
+        let assets = PHAsset.fetchAssets(with: options)
+        var identifier: String?
+        assets.enumerateObjects { asset, _, stop in
+            guard PHAssetResource.assetResources(for: asset).contains(where: {
+                $0.originalFilename == originalFilename
+            }) else { return }
+            identifier = asset.localIdentifier
+            stop.pointee = true
+        }
+        return identifier
+    }
+
+    private func recordPendingPhotoLibraryMedia(
+        _ staged: StagedPhotoLibraryMedia,
+        reason: String
+    ) {
+        CameraDiagnostics.shared.record("photo_library_media_pending", fields: [
+            "kind": staged.job.kind.rawValue,
+            "id": staged.job.id,
+            "directory": staged.directory.path,
+            "reason": reason
+        ])
+    }
+
+}

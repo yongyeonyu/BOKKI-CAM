@@ -1,5 +1,297 @@
 # ShotGuide 검증 명령 — 2026-10-06 기준
 
+## RFC0161006 모드 시작·종료 Task와 lifecycle 세대 검증
+
+기존 CameraSessionRuntime의 CaptureLifecycleTaskCoordinator가 Int generation/ignored startup slot/observed shutdown Task를 단일 소유합니다. 부모3 getter/setter bridge와 deinit route 외 전체 본문은 byte 동일하며4 startup/6 shutdown Task도 body/SHA 동일합니다. 기존 Int/default0·expected generation adopt3·wrapping increment4·모든 current guard·weak-self/상속 actor·cold/warm/stop/suspend/recovery와 value-await drain 순서를 보존합니다. nonisolated startup snapshot/cancel은 Mutex lock 밖에서 Task.cancel합니다. shutdown과 recording-finalization의 완료/대기 수명은 유지합니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/RFC0161006/HostCaptureLifecycle --jobs 4
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+같은 실제 owner/native source의7개 테스트가 Task/Observation/Mutex/actor/XCTest로 관찰/ignored·live generation 변경·취소 handler 재진입/detached/반복·교체/미취소·nil snapshot value drain·shutdown chain 순서·deinit startup 취소/shutdown 지속·완료 후 owner 해제를 검증해7PASS/0FAIL/warning0입니다. adapter/stub/sleep polling0. SDK 계약은 이전 동일 SHA readback을 재사용했습니다. iOS 새 runtime/test2파일 SwiftCompile/warning0·변경 bridge/deinit warning0·native test7개 binary 포함을 확인했으며 기기 테스트 실행은0입니다.
+
+iPhone11 capture/save/process/delete terminal 미확인·iPhone18 연결 불가로 설치/실행/종료/촬영/Photos 쓰기0입니다. 두 실기기의 mode/cold/warm/stop/suspend/recovery/late callback·parent UI Observation/프리뷰/저장 수락과 이전 미완료를 유지합니다. 설정/앨범/원본/기존 큐 및 기존 capture/recording-start/finalization owner를 보존했습니다. 성공한 이번 host .build만 제거하고 source/recipe/SHA/log 및 고정 native cache를 유지했습니다. 검증 재실행으로 생성되는 host cache도 성공 후 이 요청의 것만 정리합니다.
+
+명령/결과/정리·source SHA는 /private/tmp/SG2801-devlogs/RFC0161006/commands.txt 및 validation-result.json·contract-comparison-r1.json·observation-contract.json·host-result.json·sdk-readback.json·compiled-native-r1.json·preservation-final.json·temporary-cleanup.json·documentation-preservation.json에 기록합니다.
+
+## RFC0151006 녹화 시작 Task·UUID 수명 검증
+
+녹화 시작 Task와 UUID를 기존 CameraSessionRuntime의 RecordingStartTaskCoordinator 한 객체로 옮겼고 원본 CaptureTaskOwnership은 그대로 재사용합니다. 부모 전체는 선언한7 라우팅 외 동일하며 원본 startRecording/Task와 Creator·오디오·LUT/HUD/저장 본문은5 라우팅 외 동일합니다. install 직접 대입/nil token 무효화, cancel-only의 slot/identity 유지, graph-generation 독립 current finish의 slot 해제/반복 false·stale completion 보호를 유지합니다. 기존 activity 알림은 같은 순서/조건이며 mode/startup/stop/suspend/recovery drain·finalization은 보존합니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/RFC0151006/HostRecordingStartLifetime --jobs 4
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+같은 실제 owner/UUID 정책/native test 소스로8개를 호스트에서 실행해8PASS/0FAIL/warning0입니다. 취소 handler slot 재진입/반복·late completion 교체 보호·nil/미취소·snapshot value drain·current finish·detached/deinit·Task가 붙잡은 owner의 완료 후 해제를 실제 Task/Mutex/actor/XCTest로 확인했습니다. adapter/stub/sleep polling0. SDK 계약은 이전 동일 SHA readback을 재사용했습니다. native runtime/test2파일 compile·warning0 및8 test method binary 포함을 확인했으나 기기 테스트 실행은0입니다.
+
+iPhone11 기존 capture/save/process/delete terminal 미확인·iPhone18 연결 불가로 설치/실행/종료/촬영/Photos 쓰기0입니다. 실제 녹화 시작/중단/stop/suspend/recovery·busy/activity·Creator/오디오/LUT/HUD·저장 수락은 두 실기기에서 확인해야 하며 설정/앨범/원본/기존 큐와 이전 미완료를 유지합니다. 성공한 이번 host .build만 삭제하고 source/recipe/SHA/log 및 고정 native cache를 보존했습니다. 검증 재실행은 host cache를 다시 생성하므로 성공 후 이 요청의 cache만 정리합니다.
+
+명령/결과/정리·source SHA는 /private/tmp/SG2801-devlogs/RFC0151006/commands.txt 및 validation-result.json·contract-comparison-r1.json·activity-callback-equivalence.json·host-result.json·sdk-readback.json·compiled-native-r1.json·preservation-final.json·temporary-cleanup.json·documentation-preservation.json에 기록합니다.
+
+## RFC0141006 사진·멀티사진·버스트 Task 수명 검증
+
+CameraCaptureController의 공유 Task/UInt64 generation을 기존 CameraSessionRuntime의 CaptureTaskCoordinator 한 객체로 옮겼습니다. 원래3 촬영 Task closure·6 완료 guard·나머지 부모 본문은 선언한31 라우팅 외 동일합니다. generation은 관찰 가능하고 slot은 관찰 제외입니다. install 직접 대입, invalidate의 증가→취소→nil, 현재 세대 반복 finish=true, 이전 세대=false, deinit/stop/suspend·busy/UI 정리 순서를 유지합니다. nonisolated slot/cancel은 Mutex snapshot 뒤 잠금 밖에서 Task.cancel합니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/RFC0141006/HostCaptureTaskLifecycle --jobs 4
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+원본 runtime/native test를 byte 그대로 사용한7개 테스트는 실제 Task/취소 handler 재진입·늦은 완료/교체·세대/반복 완료·detached cancel·install·Observation·owner 해제를 실행해7PASS/0FAIL/warning0입니다. 최초7PASS의 weak var 경고 gate 실패를 보존했고 weak let으로 수정했습니다. 실제 iOS SDK의 Mutex 계약/배포 범위도 readback했습니다. iOS에서는 새 runtime/test2파일 SwiftCompile/warning0·native test7개 binary 포함을 확인했으며 기기 테스트 실행은0입니다.
+
+iPhone11 기존 capture/save/process/delete terminal 미확인·iPhone18 연결 불가로 설치/실행/종료/촬영/Photos 쓰기0입니다. 두 실기기의 실제 사진·멀티사진·버스트/중단/복귀/late result·orientation/haptics·busy/UI·저장 수락과 기존 미완료를 유지합니다. 사용자 설정/앨범/원본/기존 큐를 보존합니다. 이번 성공 host .build만 제거하고 source/recipe/SHA/log·실패 및 고정 native cache를 보존했습니다. 검증을 재실행할 때 host cache는 다시 생성되므로 성공 후 이 요청의 cache만 정리합니다.
+
+명령/결과/실패/정리와 소스 SHA는 /private/tmp/SG2801-devlogs/RFC0141006/commands.txt 및 validation-result.json·contract-comparison-r2.json·host-result.json·host-r1-warning-gate.json·host-warning-correction.json·sdk-readback.json·compiled-native-r1.json·preservation-final.json·temporary-cleanup.json·documentation-preservation.json에 기록합니다.
+
+## RFC0131006 native·LUT/Metal·analysis 프리뷰 분리 검증
+
+CameraPreview6781→4248줄, native507/LUT1331/analysis782줄의3 app 파일을 등록했습니다. renderer 전체 본문은 byte/SHA 동일하고 기존 driver·공유 drawing helper·dual/multicam 모델/표시·frame sink는 세 block 제거 외 byte 동일합니다. 접근/actor/algorithm/queue/Task/state/버퍼/registry 소유자 변경0이며 LUT consumer5/analysis2·pool budget·generation reject/취소·disconnect/deinit·color/geometry/기능을 유지합니다.
+
+```sh
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+이번 unsigned iOS build에서 새3파일 SwiftCompile/warning0, 기존 관련 native test20개 binary 포함을 확인했습니다. test 실행0이며 native/Metal presentation·GPU frame lease/pool·pixels·저장/지연 성공 근거가 아닙니다. app1.0.2(15)·source474 drift0/기존469 SHA 동일·Xcode source 등록 외 resources/settings/version/dependency 변화0입니다. 원본 source ownership/import 검사 본문과7 unchanged manifest parse는 이번 실행 PASS/위반0이며 동일 declared-cycle 근거를 재사용하고 actual resolver는 native build로 확인합니다.
+
+LOG11O1005의 정책/test/manifest SHA와 original host log footer가 동일함을 readback해 기존 bounded pool arithmetic3PASS/0FAIL을 재사용합니다. 이번 swift test/새 테스트/stub/host compiler cache/fixture 생성0입니다. default bound8·consumer13·extreme33/2 순수 계산은 보조 근거이며 renderer가 실제 Vision/GPU consumer를 안전하게 유지하는 수락을 대신하지 않습니다.
+
+첫 선언 감사 스크립트의 leading whitespace가 빈 줄까지 캡처한 집계 오류는 제품 source 변경 없이 정규화/horizontal whitespace로 수정했습니다. whole body는 처음부터 byte 동일했고 r2 감사에서 type/attribute/lock/Task/generation/consumer/teardown을 확인했습니다. 원래 checker/실패 요약·raw whitespace differences·수정 proof를 보존합니다. 완료된 일회성 refactor/check/register/build/finalize script·before/log/snapshot을 덮어쓰거나 재실행하지 말고 필요하면 새 실행 label을 사용합니다.
+
+기기 실행 전 iPhone11 기존 녹화/저장/처리/삭제 terminal readback과 iPhone18 연결·설정/앨범/원본/큐 before 근거를 확보합니다. 두 기기의 native binding/세대 전환/취소/teardown·LUT native↔Metal route/회전/미러/HDR·analysis driver 교체와 선택 overlay·동시 consumer/pool recovery·프리뷰 복귀/저장본/표시 지연·화질을 확인합니다. source 동일성/compile/정책 host PASS를 실기기 기능/화면/저장 성공으로 올리지 않으며 RFC0131006은 temp.md에 유지합니다.
+
+명령/범위/보존/compile/host reuse/실패 수정/정리 readback: /private/tmp/SG2801-devlogs/RFC0131006/commands.txt·validation-result.json·contract-comparison-r2.json·consumer-registration-readback.json·declaration-audit-correction.json·compiled-native-r1.json·preservation-final.json·temporary-cleanup-readback.json 및 test.md RFC0131006.
+
+## RFC0121006 메인 카메라 RAW·LUT·그리드 경로 화면 분리 검증
+
+ShotGuideCameraView5368→4059줄, RAW review/LUT picker·private thumbnail actor/grid path editor3개 파일을 앱에 등록했습니다. 부모 호출/Binding/단일 controller owner·수명·촬영/store/import/설정 mutation은 byte 동일합니다. 새3파일에서 부모-facing View3개의 internal 선언만 private로 복원하면 원래 전체 본문과 동일하며 상태/AppStorage/Binding86개·접근성 식별자63개를 유지합니다. 새로운 정책/의존 계층/소유자0입니다.
+
+```sh
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+이번 unsigned native build에서 새3파일 SwiftCompile/warning0과 기존 RAW/LUT/grid 관련 test9개 binary 포함을 확인했습니다. native test 실행0이며 app version1.0.2(15)·source471 drift0/기존466 SHA 동일입니다. 원본 source ownership/import 검사 본문과7 unchanged manifest parse는 이번 실행 PASS/위반0, 동일 declared dependency cycle 근거는 재사용하고 actual resolver는 native build로 확인합니다. Xcode source 등록 외 resources/settings/version/dependency 변경0입니다.
+
+RFC0111006의 원본 CameraUI 모델/테스트 및 host 사본/test body·CameraContracts 입력 SHA가 같음을 readback해 기존 host6PASS/0FAIL/warning0 근거를 재사용합니다. 이번 swift test 실행/새 테스트/host compiler cache/fixture 생성0입니다. 범위는 실제 Foundation/CoreGraphics layout/accessibility/grid geometry/additive migration/clamp/Codable style이며 UI/정책 stub이 없습니다. 신규 View의 실제 RAW 이미지·LUT pixels/가져오기·Binding/tap·그리드 gesture/저장 수락은 별도입니다. 동일 소스의 검증을 반복하거나 이미 완료된 일회성 refactor/check/register/build/finalize script·before/log/snapshot을 덮어쓰지 말고, 필요할 때 새 실행 label을 사용합니다.
+
+기기 실행 전 iPhone11의 기존 녹화/저장/처리/삭제 terminal readback과 iPhone18 연결·설정/앨범/원본/큐 before 근거를 확보합니다. RAW 지원/미지원/DNG 표시/닫기·프리뷰 복귀, LUT 선택/강도/import/취소/recording guard/thumbnail, grid/path tool/point/move/shape/snap/style/history/취소·오류·저장·재열기와 원본/기존 큐 보존을 두 기기에서 실제 확인합니다. build/compile/기존 host PASS를 화면·RAW/LUT pixels·저장 수락으로 올리지 않습니다. RFC0121006은 temp.md에 유지합니다.
+
+명령·범위·보존·compile·host reuse·정리 readback: /private/tmp/SG2801-devlogs/RFC0121006/commands.txt·validation-result.json·contract-comparison-r1.json·host-reuse-readback.json·compiled-native-r1.json·preservation-final.json·temporary-cleanup-readback.json 및 test.md RFC0121006.
+
+## RFC0111006 CameraControls 설정 패널 책임 분리 검증
+
+호스트6PASS/0FAIL/warning0은 기존 실제 CameraUI layout/accessibility/grid/migration/clamp/Codable 계약의 보조 근거입니다. 원본 CameraUIModels 전체와 기존 CameraContracts 및 원본6개 테스트 body를 사용하며 UI/정책 stub이 없습니다. SwiftUI renderer를 요구하는 기존1개 메서드는 호스트에서 제외했습니다. 신규 View의 실제 화면·Binding/tap·카메라/Photos 수락은 두 실기기에서 수행합니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/RFC0111006/HostControlsContracts --jobs 4
+zsh /private/tmp/SG2801-devlogs/RFC0111006/audit-source-boundaries.sh
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+CameraControls4082→3395줄, format/aperture/stabilization/grid4패널과 공용 popover chrome5파일을 등록했습니다. 부모 state/gesture/capture/notify/설정 setter 소유권과 원본 state wrapper26개·접근성 식별자79개를 유지합니다. 기존 selection/action/guard/닫기 순서/하드웨어 readback·PhotosPicker current encoding·mode/FPS 정책을 byte 대조하고 click-time mode/settings/isRecording은 부모 Binding으로 전달합니다. source468 drift0/기존461 SHA 동일·Xcode 파일 등록 외 resource/settings/version/dependency 변경0입니다.
+
+첫 iOS r1에서 bounded menu에 필요한 private button style이 원래 파일에 남은 접근 오류를 확인했습니다. style과 문서를 유일한 호출 파일로 옮겨 private/body를 그대로 유지한 r2에서 TEST BUILD SUCCEEDED·새5파일 SwiftCompile/warning0을 확인했습니다. 기존 format/FPS/grid/mode/label native test8개 binary 포함은 compile 근거이며 실행 통과가 아닙니다. 7 unchanged manifest/source-boundary audit는 원본 검사 본문과 SHA를 readback해 재사용했고 actual resolver는 native build로 확인했습니다. app version1.0.2(15), 배포 변경0입니다.
+
+이번 성공 host .build는 제거했으므로 swift test 재실행 시 compiler cache가 재생성됩니다. 완료된 일회성 prepare/refactor/register/check/build/finalize script와 source-before/log/recipe/snapshot을 재실행하거나 덮어쓰지 말고 새 실행 label을 사용합니다. 기존 source/test SHA와 native 제품이 같으면 검증 근거를 재사용합니다. source/recipe/log/hash/실패·수정 근거 및 고정 native cache는 보존합니다.
+
+기기 실행 전 iPhone11의 기존 녹화/저장/처리/삭제 terminal readback과 iPhone18 연결, 사용자 설정/앨범/원본/기존 큐 before 근거를 확보합니다. 두 기기에서 메뉴 위치/스크롤/외부 탭/VoiceOver·설정 변경/메뉴 재열기·녹화 중 차단·mode/FPS/저해상도·하드웨어/SW 조리개·안정화/Horizon·그리드/N×N/overlay photo 선택/취소를 확인합니다. 기존 자료와 큐를 보존하고 build/host PASS를 실제 UI/저장 기능 수락으로 올리지 않습니다. 실기기 수락 전 RFC0111006은 temp.md에 유지합니다.
+
+실행 명령/범위/보존/실패/수정/native compile/host cleanup 근거: /private/tmp/SG2801-devlogs/RFC0111006/commands.txt·validation-result.json·contract-comparison-r2.json·style-boundary-correction.json·compiled-native-r2.json·preservation-final.json·temporary-cleanup.json 및 test.md RFC0111006.
+
+## RFC0101006 앨범 책임·시스템 선택 복사 파일 수명 검증
+
+고유 host18PASS/최종FAIL0: picker9개의 actual Foundation/AVPlayer URL working-file 수명과 기존 phase/activity7·paging2. UIKit import/UIImage만 macOS AppKit/NSImage로 변환한 원본 owner/test를 실행합니다. movie test는 URL 소유권을 위한 PNG fixture이며 동영상 decode/재생 통과를 뜻하지 않습니다. 실제 Photos/iCloud/permission/QR/gesture/UI는 실기기 수락 범위입니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/RFC0101006/HostPhotoLibraryOwnership --jobs 4
+swift test --package-path /private/tmp/SG2801-devlogs/RFC0101006/HostPhotoLibraryOwnership --jobs 4 --filter PhotoLibraryPickerSelectionTests
+zsh /private/tmp/SG2801-devlogs/RFC0101006/audit-source-boundaries.sh
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+store/image/video/playback 전체 본문·generation/취소/요청 옵션·inactivity/KVO·bounded pages/prefetch는 byte 동일입니다. 순수 paging은 기존 CameraCore에 source만 등록했고 enum/static 함수3개만 public입니다. View의 StateObject store/page/playback·item State·권한/QR/gesture 조립은 유지하고 시스템 선택 결과·Task·working copy만 한 StateObject owner에 둡니다. 내부 copied-file operation seam은 provider 원본이 아닌 이번 working copy만 반환합니다. 이를 통해 transfer를 무시하고 늦게 돌아오는 취소/교체/해제 결과도 정리합니다.
+
+RVWFIX1006 controlled regression은 source chunk5개 SHA 일치 후 재사용합니다. denied 포함 picker13분기·progress 뒤15초 초과 정상 완료·정체 timeout/late result reject·ready 이후 failed 정리·stop/교체 후 reject를 확인한 당시 SDK adapter probe이며 실제 Photos/iCloud 수락과 구분합니다. host-r1의 SwiftUI cross-import 누락과 r2의 테스트 weak var 경고2개는 원인·수정 전 source/manifest/log를 보존했습니다. r2에서18PASS, weak let 변경 후 r3에서 picker9PASS/warning0; 변경 없는 정책9개는 SHA readback으로 재사용합니다.
+
+최종 source463 drift0/기존453 SHA 동일. Xcode4 app+1 native source 등록과 CameraCore source1개 등록 외 build settings/resources/version/dependency graph 변경0. package source boundary7manifest/위반0, 동일 선언 cycle 근거 재사용·actual resolver 및 새6파일 SwiftCompile는 unsigned native build에서 확인했습니다. 관련 native test method21개가 binary에 포함됐으며 실기기 실행0입니다. CLEAN71006 당시 없던 Debug/compiler/dependency cache는 이번 native build로 고정 경로에 재생성됐습니다. host .build만 성공 후 삭제했으므로 위 swift test는 compiler 캐시를 다시 생성합니다. 새 실행 label로 검증하고 완료한 일회성 refactor/prepare/check/register/build/finalize script·before/log/snapshot은 재실행하거나 덮어쓰지 않습니다.
+
+기기 실행 전 iPhone11의 기존 녹화/저장/처리/삭제 terminal readback과 iPhone18 연결, 설정/앨범/원본/기존 큐의 before 근거를 확보합니다. 두 기기에서 denied/restricted/limited/authorized 및 시스템 선택 사진/영상·취소/교체/화면 종료, 실제 iCloud 진행/정체/재시도, ready 이후 실패 정리/재시도, 페이지 전환/연속 재생, QR/zoom/drag를 확인합니다. 사용자 원본/설정/Photos/기존 큐는 fixture 정리 대상이 아닙니다. build/host PASS를 실제 화면/Photos 기능 수락으로 올리지 않으며 RFC0101006은 temp.md에 유지합니다.
+
+실행 명령·보존 SHA·범위·실패/수정·native compile·호스트 cleanup 근거는 /private/tmp/SG2801-devlogs/RFC0101006/commands.txt·validation-result.json·compiled-native-r1.json·preservation-final.json·host-source-manifest.json·temporary-cleanup.json 및 test.md RFC0101006에 있습니다.
+
+## CLEAN71006 재생성 파일 정리 후 검증 안내
+
+2026-10-06 리팩토링 후 재생성된 ShotGuide 전용 compiler/debug/dependency cache7곳과 workspace package .build metadata7곳을 삭제했습니다. 삭제14경로 부재·source457 SHA·Git/WIP/HEAD 동일·보호25경로를 readback했습니다. 이전 RFC0091006의 동일 source 검증48 host PASS/unsigned iOS compile을 재사용했으며 정리 검사로 새 build/test를 실행하지 않았습니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/CLEAN71006/inventory-cleanup.py
+python3 /private/tmp/SG2801-devlogs/CLEAN71006/delete-generated.py
+python3 /private/tmp/SG2801-devlogs/CLEAN71006/finalize-cleanup.py
+git diff --check
+```
+
+위 정리 script는 완료된 일회성 실행 기록이며 재실행하지 않습니다. 삭제 목록/부재 근거는 delete-manifest.json·deletions.jsonl·validation-result.json, 보존 비교는 source-before/final.json·protected-before/readback.json입니다. source/recipe/log/실패 및 실기기 근거·archive/IPA/dSYM·기존 미완료 요청은 유지했습니다. 사용자 설정·앨범·원본·기존 처리 큐 및 다른 프로젝트/SDK/runtime/전역 cache는 변경하지 않았습니다.
+
+과거 compile/test 결과는 당시 source/binary SHA와 log에 대한 근거입니다. Debug app/test binary와 package download/cache는 현재 없습니다. 다음 필요 검증에서 새 label로 고정 /private/tmp/HZBLK92301-device-derived의 build-for-testing 및 대상 host package를 재생성합니다. resolved pins는 보존했고 네트워크 의존성을 재다운로드할 수 있습니다. .xctestrun 기록의 binary 경로는 먼저 재빌드해야 유효합니다. 기존 iPhone11 작업 terminal 미확인·iPhone18 연결 불가·실기기 수락 대기는 정리로 완료 처리하지 않습니다.
+
+## RFC0091006 Creator/HUD 독립 화면 분리 검증
+
+기존 정책/geometry와 native persistence/export method로 host48PASS/0FAIL. 실제 CameraContracts/CameraOverlayCore package 및 CameraUI source6개, 원본 Ride HUD layout/model/geometry와 기존 native method8개를 사용합니다. 새 테스트/UI mock을 추가하지 않았으며 UI pixels·키보드 focus·실제 gesture·MapLibre 렌더·카메라 session·저장본은 host PASS 범위에 포함하지 않습니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/RFC0091006/HostCameraLeafPolicies --jobs 4
+zsh /private/tmp/SG2801-devlogs/RFC0091006/audit-source-boundaries.sh
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+GuideEditorView/단일 StateObject controller owner·화면 조립/상태/지속 설정/큐는 기존 본문 그대로입니다. 이전 source453 중451 SHA 동일, 이동 대상과 app source4개 등록 외 변경0·최종 source457 drift0. 이동된 전체 view 본문은8개 private 선언의 cross-file access 변경만 되돌려 byte 대조합니다. 원래7 manifest가 변경되지 않았음을 확인하고 source ownership/import 검사 본문을 그대로 사용했으며 이전 동일 declared dependency cycle 근거를 재사용했습니다. 실제 resolver는 이번 native build로 확인합니다.
+
+host-r1의 subset 누락은 실제 원본 지도 policy/timeline source2개를 포함해 수정했습니다. Swift6.4의3개 runner를 마지막 결과 하나로 보던 집계 assertion은8/0/16 XCTest와0/24/0 Swift Testing을 합산한 readback으로 바로잡았습니다. 성공한 host-r2 테스트를 재실행하지 않았고 원래 실패·recipe·source hash·실행 log를 보존했습니다. 성공한 이번 host .build만 삭제했고 위 swift test는 이를 재생성합니다. 완료된 refactor/register/prepare/build/finalize 일회성 script·before/log/snapshot은 덮어쓰거나 재실행하지 않습니다.
+
+실기기 실행 전 iPhone11 기존 녹화/저장/처리/삭제 terminal 및 iPhone18 연결과 설정/앨범/원본/기존 큐 before 근거를 확보합니다. 두 기기에서 Creator prompt overlay/independent·single/dual·top/bottom/side·회전/키보드 높이·dimming/색/opacity·recording 편집 guard·TXT1MiB/UTF8/UTF16/교체 확인/취소·cursor/reflow, HUD speedometer/dashboard·지도 compass/opacity·long press/drag/pinch/resize handle·VoiceOver move/resize·편집 종료/레이아웃 persistence·live/export portrait/landscape geometry와 저장본을 수락합니다. controller/session 단일 소유권·기존 capture 기능/품질도 확인합니다. 설치/build/host PASS를 실제 화면/저장 기능 수락으로 바꾸지 않으며 RFC0091006은 실기기 완료 전 유지합니다. 기존 Auto/cadence/검은 frame 항목은 별도 미완료입니다.
+
+## RFC0081006 MultiCamCaptureService 모델·mapper·Dual Aspect adapter 검증
+
+host13PASS/0FAIL: 새 native configuration mapper fixture5·기존 native method8. 실제 macOS AVFoundation/CoreMedia/Foundation/CameraContracts와 원본 model/runtime DTO·method body를 사용합니다. host 사본에서는 unused iOS sessionPreset getter만 iOS conditional로 감쌌으며 native actor/graph/encoder·session preset/UI/실제 저장·진단 IO는 host 범위에 포함되지 않습니다. 기존 native8 method와 새 native5 source를 byte 그대로 재사용했습니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/RFC0081006/HostDualCaptureAdapters --jobs 4
+zsh /private/tmp/SG2801-devlogs/RFC0081006/audit-source-boundaries.sh
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+기존7 unchanged manifest는 dump-package로 parse하고 원래 source ownership/import 검사 본문을 유지했습니다. 과거 동일 declared graph cycle 근거와 이번 native resolver/build를 함께 확인하며 OpenCV binary 중복 다운로드를 만드는 describe/show-dependencies는 반복하지 않습니다. SourcePolicy host 누락/파일별 import·iOS-only getter 경계 수정은 source-import-repair.json·host-native-only-getter.json에 기록했습니다. 최종 source/recipe는 보존하며 성공한 이번 host .build만 삭제했습니다. 위 swift test는 compiler 출력을 재생성합니다. 완료된 refactor/register/prepare/check/build/finalize 일회성 script와 before/log/snapshot은 재실행·덮어쓰지 않습니다.
+
+실기기 실행 전 iPhone11 기존 작업 terminal readback·iPhone18 연결 상태와 설정/앨범/원본/기존 큐 before 근거를 확보합니다. 새5 fixture와 기존 필요한 multicamera/DualAspect 회귀를 새 label로 실행하고, 두 기기 native 지원/committed graph cost·HW only 기본/명시 SW + HW의 요청/적용/미지원 사유·선택 format/FPS/HDR/bitrate·공통 epoch·원본/오디오·recording start/stop/finishing/admission/teardown/FIFO/callback drain·다음 take/preview 복원·Photos 저장본을 수락합니다. 기존 Auto/cadence/검은 frame 미완료를 리팩토링 통과로 올리지 않습니다. 기존 사용자 작업은 초기화/삭제하지 않고 native compile/host PASS로 RFC0081006을 실기기 완료 처리하지 않습니다.
+
+## RFC0071006 MultiPhotoCaptureService 작업·결과·graph 준비 검증
+
+최종 host38PASS/0FAIL: production operation/coordinator fixture11, graph8, photo delegate5, 기존 제출 gate2/timing5/budget7. 실제 Foundation/CoreMedia/CameraContracts와 production 본문을 사용하되 runtime iOS guard/AVFoundation import를 host SDK-shape adapter로 치환했습니다. graph·photo bytes는 제어된 fixture이며 native 셔터/format 지원/화질/Photos 수락은 별도입니다. 새 native11개 fixture의 host source는 byte 동일하며 카메라 session·Photos 접근이 없습니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/RFC0071006/HostMultiPhotoCapture --jobs 4
+zsh /private/tmp/SG2801-devlogs/RFC0071006/audit-source-boundaries.sh
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+패키지 검사는 기존7 unchanged manifest dump-package와 원래 source ownership/import 검사 본문을 사용했습니다. 동일 dependency 선언의 과거 cycle 근거와 이번 native resolver/build를 함께 확인하며 describe/show-dependencies binary 중복 다운로드를 반복하지 않습니다. 수정한 adapter 최소 platform/import/fixture 초기화와 source 추출기의 첫 boundary 실패는 RFC0071006에 보존합니다. 성공한 host .build만 정리했고 위 swift test는 source/recipe로 compiler 출력만 재생성합니다. 완료된 refactor/register/prepare/check/build/finalize 일회성 script와 before/log/snapshot을 재실행·덮어쓰지 않습니다.
+
+실기기 실행 전 iPhone11 기존 capture/save/process/delete terminal readback, iPhone18 연결 가능 여부와 사용자 원본/설정/앨범/기존 큐 before 근거를 확보합니다. 새11개 native unit fixture와 기존 opt-in MultiPhotoCaptureTimingTests를 필요한 범위에서 새 label로 실행하고, 두 기기 native supported graph/committed cost·동시 셔터와 timestamp·operation 취소/late callback·역할별 최대 해상도·preview 역할 복원·Photos 저장본/원본 보존을 수락합니다. 기존 물리 timing test의 생성/저장은 explicit opt-in에 한하며 기존 사용자 자료를 지우지 않습니다. generic compile 또는 host PASS로 RFC0071006을 실기기 완료 처리하지 않습니다.
+
+## RFC0061006 DeferredPhotoProcessing manifest·파일·Photos adapter 검증
+
+CameraContracts의 순수 파일/LUT 정책6·production manifest/IO8·주입 Photos writer6의 최종20PASS입니다. store/writer와 native test는 module/root adapter 외 동일합니다. host filesystem 원본/paired는 합성 Data bytes, optional app metadata는 nil fixture의 controlled Codable DTO, live Photos API는 실행 시 실패하는 API-shape stand-in입니다. tests는 주입된 callbacks만 사용하므로 실제 Photos·기기 큐·HEIF/MOV/Live Photo 수락이 아닙니다. macOS에서는 iOS file protection을 실행하지 않았습니다. generic iOS app/native compile과14개 추가/16개 기존 method binary 포함은 실행 PASS와 별도입니다.
+
+```sh
+swift test --package-path Packages/CameraContracts --jobs 4 --filter DeferredPhotoFilePolicyTests
+swift test --package-path /private/tmp/SG2801-devlogs/RFC0061006/HostPhotoAdapters --jobs 4 --filter 'DeferredPhotoJobStoreTests|DeferredPhotoLibraryWriterTests'
+zsh /private/tmp/SG2801-devlogs/RFC0061006/audit-source-boundaries.sh
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+원래 scripts/audit_camera_package_boundaries.sh의 source ownership/import 검사 본문을 유지하고 unchanged7 manifest는 dump-package로 parse했습니다. 과거 동일 dependency 선언 그래프 근거와 이번 native resolver/build를 함께 확인하며 중복 binary download를 만드는 describe/show-dependencies 실행은 반복하지 않습니다. package-audit-result.json과 footer는 실제 parse/소스 검사 범위만 표시합니다.
+
+현재 host/package test .build와 빈 fixture를 정리했고 source/recipe·SHA/log/report·고정 iOS build 제품/의존성은 유지했습니다. 다시 검증할 때 위 swift test를 새 label로 실행하면 compiler 산출물만 재생성됩니다. 완료된 prepare/check/refactor/register/build/finalize 일회성 script와 before/log/snapshot을 재실행·덮어쓰지 않습니다. 첫 checker 분기 extraction 오류는 production 변경 없이 비교 경계만 고쳤고 contract-check-r1-failure.json에 보존합니다.
+
+iPhone11 기존 촬영/저장/삭제 terminal readback과18 연결 가능 확인 뒤 사용자 설정/원본/앨범/기존 큐 before snapshot을 보존하고, 추가14개 native fixture와 기존 DeferredPhotoProcessingTests의 필요한 회귀를 새 label로 실행합니다. 실제 native single/multi-photo 원본/파생·LUT/portrait/합성·Live Photo 식별자/still-image-time/paired video·EXIF/HDR/depth·asset readback/중복 방지·재시도/active 삭제·iOS file protection과 noncritical 선택 품질은 두 기기에서 별도 수락합니다. fixture의 생성 경로만 정리하고 기존 job/원본/실패 자료를 삭제하거나 초기화하지 않습니다. RFC0061006을 실기기 완료로 제거하지 않습니다.
+
+근거는 `/private/tmp/SG2801-devlogs/RFC0061006/commands.txt`, validation-result.json, preservation-final.json, compiled-native-r1.json, contract-comparison.json, source-before/build-r1/final.json, temporary-cleanup.json 및 test.md RFC0061006에 있습니다.
+
+
+## RFC0051006 DeferredCaptureProcessing journal·단계/경로 정책 검증
+
+기존 CameraContracts의 순수 단계4·경로6 및 격리 root의 실제 journal IO5가 최종15PASS입니다. 호스트 store/schema와 native test는 module/root adapter 외 동일하고, render/telemetry의 일부 nested DTO는 제어된 Codable adapter입니다. macOS 검사에서는 iOS file protection·실제 Photos·앱 처리 큐를 실행하지 않았습니다. generic iOS app/native test compile은 성공했으며 native5개 test method의 binary 포함은 실행 통과와 별도입니다.
+
+```sh
+swift test --package-path Packages/CameraContracts --jobs 4 --filter 'DeferredCaptureStagePlanTests|DeferredCaptureJournalPathPolicyTests'
+swift test --package-path /private/tmp/SG2801-devlogs/RFC0051006/HostJournals --jobs 4 --filter DeferredCaptureJournalStoreTests
+zsh /private/tmp/SG2801-devlogs/RFC0051006/audit-source-boundaries.sh
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+이번 source ownership/import 검사 본문은 원래 scripts/audit_camera_package_boundaries.sh와 같고, unchanged7 manifest를 dump-package로 parse해 중복 binary download를 피했습니다. 기존 dependency 선언 그래프 근거와 이번 native resolver/build를 함께 사용합니다. 전체 감사 스크립트의 describe/show-dependencies를 반복하여 별도 package .build에 대용량 binary를 다시 내려받지 않습니다. package-audit-result.json에 실제 범위를 기록했고 이번 footer도 parse/소스 검사 범위만 표시합니다.
+
+호스트 재검증은 위 package 경로의 swift test를 새 label로 실행합니다. 완료된 prepare/check/build/finalize 일회성 script를 재실행하지 않습니다. native test는 fixture 생성 뒤 standardizedFileURL을 적용하며 파일 탐색은 반환 경로의 원래 정렬과 표준화된 파일 목록/depth를 별도로 확인합니다. macOS alias로 실패했던 r3~r5와 수정 전 bridge compile 실패 r1/r2도 보존합니다. 현재 host/package .build와 empty fixture는 정리되어 compiler 산출물만 재생성하며 host source/recipe·log/SHA는 유지했습니다. 고정 iOS build 제품과 dependency는 유지합니다.
+
+iPhone11 기존 촬영/저장/삭제 terminal readback 및18 연결 가능 확인 뒤, 설정/기존 job/checkpoint/Photos before snapshot을 보존한 상태에서 native DeferredCaptureJournalStoreTests와 기존 DeferredCapture* recovery/backup 경계를 필요한 범위로 새 label에 실행합니다. 실제 original/derived Photos resource·중복 원본 방지·컨테이너/legacy 복구·재시도/active 삭제 보호·파일 보호/HUD backup·noncritical 선택 기능/품질 수락은 두 기기에서 별도 확인해야 합니다. 테스트 fixture는 이번 생성 경로만 삭제하며 사용자 원본/기존 큐를 정리 대상으로 삼지 않습니다. 구현/보조 검증으로 RFC0051006을 완료 제거하지 않습니다.
+
+명령·검증·보존 증거는 `/private/tmp/SG2801-devlogs/RFC0051006/commands.txt`, validation-result.json, preservation-final.json, compiled-native-r1.json, source-before/build-r4/final.json, contract-comparison.json 및 test.md RFC0051006을 따릅니다.
+
+
+## RFC0041006 CameraProcessing audio/DSP·LUT 책임 분리 검증
+
+기존 CameraQualityCore에 pure stereo fusion을 두고 AVFoundation companion movie·LUT library adapter를 별도 파일로 분리했습니다. 실제 source 공개 API DSP8·host-isolated AVFoundation4/LUT4가 통과했으며 iOS generic build-for-testing도 성공했습니다. host LUT는 원본 cube와 실제 parser/IO/cache를 사용하지만 library root/resource bundle을 새 fixture에 연결하고, audio host는 device identity/diagnostics만 adapter를 사용합니다. 기기 Photos·마이크·UI/저장 수락은 별도입니다.
+
+```sh
+swift test --package-path Packages/CameraQualityKit --jobs 4 --filter ClearSceneSelectiveFusionEngineTests
+swift test --package-path /private/tmp/SG2801-devlogs/RFC0041006/HostAdapters --jobs 4 --filter AdapterTests
+zsh /private/tmp/SG2801-devlogs/RFC0041006/audit-source-boundaries.sh
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+대상7 manifest와 dependency 선언은 원본 SHA를 보존합니다. r2 audit는 dump-package parse와 원본 source 경계 검사를 실행하며 이전 cycle 근거와 이번 iOS resolver/build를 함께 확인합니다. 기존 full audit는 show-dependencies에서 대용량 binary artifact를 별도 package .build에 재다운로드하므로 이번에는 중복 resolver만 중단했습니다. 실제 범위는 audit-scope.json/audit-result-r2.json을 따르고 원래 footer를 새 dependency-resolution 결과로 해석하지 않습니다.
+
+명령·로그·source SHA·추가 파일과 Xcode 등록 대조는 `/private/tmp/SG2801-devlogs/RFC0041006/commands.txt`, contract-comparison.json, source-before/build-r1/final.json, validation-result.json 및 test.md RFC0041006에 있습니다. 완료 로그/snapshot 이름과 일회성 generator/finalizer는 재사용하지 않습니다. 성공 후 host/package 임시 .build와 합성 fixture는 제거했으므로 host 재검증 시 compiler 산출물만 다시 생성됩니다. source/resource/재현 recipe는 보존했고 고정 iOS DerivedData는 유지합니다.
+
+iPhone11 기존 작업 terminal readback과18 연결 가능 확인 전 앱 종료/설치/실행을 하지 않습니다. 이후 native 기존 ClearScene/unused/final-mix·metadata/취소·LUT 회귀를 새 label로 실행하고, 실제 사용자 선택과 동일 route/PCM/PTS/metadata·preview/저장·import/relaunch를 두 기기에서 별도 수락해야 합니다. 이전 설정·Photos·원본·journal·큐를 유지하며 현재 build/install 단계만으로 RFC0041006을 닫지 않습니다.
+
+
+## CLEAN61006 재생성 파일 정리 이후 검증 안내
+
+2026-10-06 정리에서 package/host .build와 ShotGuide 고정 DerivedData의 compiler/download/debug 캐시, 정확히 일치한 IPA 압축 해제 사본·source가 있는 host 실행파일·Python bytecode·합성 fixture·stale module을 제거했습니다. source428개·기존 변경/HEAD·배포 archive/IPA/dSYM·실기기/실패 증거·검증 source/log/report는 보존했습니다. 일부 과거 binary/unpacked 경로는 이제 존재하지 않으며 삭제 목록은 `/private/tmp/SG2801-devlogs/CLEAN61006/delete-manifest-phase1.json` 및 delete-manifest-phase2.json에 있습니다.
+
+이전 PASS 기록은 당시 SHA·로그에 대한 근거입니다. 다시 실행할 때는 새 label로 host 실행파일/패키지 및 고정 `/private/tmp/HZBLK92301-device-derived`의 build-for-testing을 생성합니다. package download cache도 지워 pinned dependencies를 다시 내려받을 수 있습니다. 완료된 r1/r2 builder/finalizer와 snapshot/log 이름을 재사용하지 않습니다. 파일 정리 검사에서는 캐시를 다시 만드는 build/test를 실행하지 않고 source SHA·133경로 부재·보호 archive/IPA/dSYM·HEAD/Git·disk readback을 확인했습니다.
+
+build11 중간 Release app/extension3개는 archive와 실행 UUID가 일치하지 않아 dSYM과 함께 남겼습니다. test-run configuration·ProfileData·실기기 원본/xcresult·미완료 before snapshot은 캐시로 취급하지 않았습니다. 실기기 설정/앨범/처리 큐와 기존 미완료 항목은 유지합니다. 정리 명령은 `/private/tmp/SG2801-devlogs/CLEAN61006/commands.txt`, 결과는 validation-result.json 및 test.md CLEAN61006에 있습니다.
+
+## RFC1231006 권장 상위 1~3번 첫 책임 분리 검증
+
+설정 observation/debounce 조정자, Photos import/대기 저장소, 오디오 producer/UI를 분리했습니다. 기존 profile serialize/restore·pending schema/경로·직렬 gate/cache·renderer 본문을 대조하고 최근 RVWFIX1006 수정5개를 SHA로 보존했습니다. 호스트 PASS는 coordinator4·기존 audio8·제어된 Photos6의 총18건입니다. Photos/metadata는 host stand-in, root는 이 요청의 새 fixture이며 실제 앨범·iCloud·기기 수락은 별도입니다.
+
+실제 실행은 `/private/tmp/SG2801-devlogs/RFC1231006/commands.txt`와 execution.jsonl에 있습니다. 아래는 최신 source의 범위별 재검증 명령입니다. 완료 로그/snapshot을 덮어쓰거나 r1/r2 builder/finalizer를 재실행하지 말고 새 실행 label을 사용합니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/RFC1231006/HostRefactor --jobs 4 --filter 'CameraModePreferencesCoordinatorTests|ExistingAudioWaveformTests'
+swift test --package-path /private/tmp/SG2801-devlogs/RFC1231006/HostRefactor --jobs 4 --filter PhotoLibraryImportOwnershipTests
+zsh Scripts/audit_camera_package_boundaries.sh
+xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide -configuration Debug -destination generic/platform=iOS -derivedDataPath /private/tmp/HZBLK92301-device-derived -jobs 4 -parallel-testing-enabled NO -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+git diff --check
+```
+
+audit r1은7manifest·cycle0·금지 ownership/import0이며 source가 같아 재사용합니다. unsigned native r1/r2의 TEST BUILD SUCCEEDED, 최신 binary의 추가4 method 포함, 새6파일 경고0과 source drift0을 기준으로 합니다. observation/audio r1의12PASS와 Photos r2의6PASS 이후 새 test weak-reference 스타일 정리만 하여 observation r2의4PASS 및 native r2로 다시 확인했습니다. Photos r1의 async assertion 컴파일 오류는 fixture에서 수정했고 생산 본문은 바꾸지 않았습니다. 기기 실행/설치0·새 배포0입니다.
+
+iPhone 11 terminal 상태 미확인·18 연결 불가로 실기기 수락은 대기합니다. 기존 처리/촬영/삭제가 끝났다는 readback 후 설정 저장/복원·모드 전환, native/paired/processed photo와 영상 Photos 저장·실패 복구/중복 방지·큐 보존, audio mode/route/reset 및 실제 표시를 두 기기의 로그/저장본/UI로 확인합니다. 모든 source가 같은 기존 순수 정책 검증은 재사용하고, 기존 실패/미완료 ID를 이 구조 변경으로 PASS 처리하지 않습니다. 근거는 test.md RFC1231006 및 `/private/tmp/SG2801-devlogs/RFC1231006/validation-result.json`입니다.
+
+## RVWFIX1006 리뷰 지적 4건 수정 — 2026-10-06
+
+호스트 대상 회귀16PASS/0FAIL(앨범 phase/activity7·DeviceHealth9)와 생산 함수/분기 어댑터 회귀를 확인했습니다. 저전력/nominal·fair·serious/메모리 normal·warning12조합은 합성 완료, thermal/memory critical3조합은 대기입니다. 시스템 선택 항목 우선 표시13분기, ready→failed 정리/stop 이후 늦은 실패 차단, 실제 타이머에서16.764초 진행 후 사진 완료·정체15.114초 timeout/late callback 차단을 확인했습니다. 제어된 renderer/Photos/player 어댑터이며 실제 이미지 품질·iCloud·Photos·기기 기능 수락은 아닙니다.
+
+```sh
+swift test --package-path ShotGuideCameraKit --jobs 4 --filter 'PhotoLibraryLoadPhaseTests|DeviceHealthKitTests'
+python3 /private/tmp/SG2801-devlogs/RVWFIX1006/make-regressions.py
+python3 /private/tmp/SG2801-devlogs/RVWFIX1006/build-device.py
+python3 /private/tmp/SG2801-devlogs/RVWFIX1006/finalize-fix.py
+git diff --check
+```
+
+r1의 package audit7manifest·cycle0·금지 ownership/import0, 고정 DerivedData/단일 Xcode/jobs4 build-for-testing의 `TEST BUILD SUCCEEDED`와 source drift0이 기준입니다. 수정한 source5개 외 기존417개 SHA는 동일합니다. 앱·추가 native 회귀4건은 **unsigned 컴파일만** 확인했고 실제 기기 실행은0입니다. 새 순수 활동 정책은 CameraCore의 기존 PhotoLibraryLoadPhase.swift에 두어 새 package/타깃/의존성을 추가하지 않았습니다. 완료 r1 로그/probe/snapshot은 덮어쓰지 않고 새 실행이 필요하면 새 label을 사용합니다.
+
+아이폰11 녹화·저장 terminal 상태가 확인되지 않았고18은 연결 불가이므로 설치/종료/새 native 검사를 하지 않았습니다. terminal readback을 확보한 다음 같은 source의 서명 빌드와 두 기기의 실제 picker 권한·iCloud 진행·재생 오류·합성/Photos 수락을 별도로 확인해야 합니다. 기존 사용자 설정·앨범·처리 큐·배포15/심사 기록은 유지합니다. 근거는 test.md RVWFIX1006 및 `/private/tmp/SG2801-devlogs/RVWFIX1006/validation-result.json`, album-result-r1.json, composition-result-r1.json, host-counts-r1.json, compiled-native-r1.json, source-build-r1.json, commands.txt/execution.jsonl입니다.
+
 ## RELAPP1006 최신 소스 배포 검증 — 2026-10-06
 
 아이폰18은 사용자 연결 불가로 설치를 대기합니다. 최종 아이폰11 native 지연/녹화 회귀1PASS, HEVC1080p 시험3파일 전체 decode/audio, 설정 의미 변화0을 확인했습니다. clean main 소스의 archive/서명/HealthKit 제거·IPA·처리VALID·Internal 그룹/테스터·심사15 WAITING_FOR_REVIEW까지 API/web readback했습니다. 설치/빌드와 다른 기능의 수락은 구분합니다. 아래는 이번에 실행한 명령이며 완료 label/xcresult/before snapshot은 재실행하거나 덮어쓰지 않습니다. 추가 검사는 새 label로 진행합니다.
@@ -359,3 +651,361 @@ CRTPVW1005는 UI 화면에서 미리보기 영상 자체가 상단 공간을 채
 - native 검사는 production SwiftUI 컴포넌트를 UIWindow에 mount해 capsule 간격/여백·마이크 윗선·좁은 메뉴 leading·플로팅 위치의 실제 픽셀을 확인한다. 마이크 샘플과 플로팅 버튼 visual은 fixture이며 실제 카메라/녹음/메뉴 터치/손 회전 또는 통합 화면 수락의 증거가 아니다. public accessibility enumeration은 빈 결과로 실패했으므로 반복하지 않는다.
 - 정상 복귀: `python3 /private/tmp/SG2801-devlogs/CRLAYT1006/return-normal.py r7 final-r7`, export는 `export-results.py final-r7`. 최종 run 전후 설정/모드·기존 큐를 readback하고 startup pending transient는 안정화 후 대조한다. 더 이른 snapshot 차이는 원인 근거 없이 테스트/사용자 탓으로 단정하거나 임의 복원하지 않는다.
 - 완료에는 Creator 실제 앱 화면의 마이크/모드 메뉴 윗선·빈 preview 영역의 버튼·상단 gear 여백을 추가 수락한다. artifact `/private/tmp/SG2801-devlogs/CRLAYT1006/`; 명령·결과·제한은 test.md와 validation-result.json. 시뮬레이터 없음.
+
+## CINLAT1006 — Cine 미리보기 지연·전환 검증
+
+원본 로그의 timestamp는UTC이며 간격/구간은fields.log_host_seconds를 사용합니다. video_delivery_lag의 음수 staleness_ms를 반전한 값이 촬영→callback 지연이고 lut_preview_heartbeat의last_input_to_completion_ms/GPU 시간은 수신 후 렌더 단계입니다. 실제 화면 presentation은 별도입니다. 기존1.0.2(14) 로그의 Video Auto→Cine1.62초와 Off→Cine84~93ms 관찰을 수정 후 성능으로 사용하지 않습니다.
+
+이번 실행 명령은 다음과 같습니다. 완료 label/원본 로그·실패를 덮어쓰지 말고 다음 실행은 새 request/label의 source freeze와 terminal gate를 먼저 남깁니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/CINLAT1006/analyze-log.py
+python3 /private/tmp/SG2801-devlogs/CINLAT1006/run-policy-tests.py baseline
+python3 /private/tmp/SG2801-devlogs/CINLAT1006/run-policy-tests.py fixed
+python3 /private/tmp/SG2801-devlogs/CINLAT1006/prepare-validation.py
+python3 /private/tmp/SG2801-devlogs/CINLAT1006/build-device.py
+python3 /private/tmp/SG2801-devlogs/CINLAT1006/prepare-validation.py r2
+python3 /private/tmp/SG2801-devlogs/CINLAT1006/build-device.py r2
+python3 /private/tmp/SG2801-devlogs/CINLAT1006/native-readback.py r2
+python3 /private/tmp/SG2801-devlogs/CINLAT1006/cleanup-host-cache.py
+git diff --check
+```
+
+호스트는 실제VideoStabilizationPolicy.swift/VideoStabilizationPolicyTests.swift를 byte 그대로 복사하고 실제CameraContracts 로컬 패키지를 사용합니다. baseline은 컴파일 성공 후2기능FAIL,수정본은15PASS/0FAIL/경고0입니다. 추가 dependency·대체 CameraMode·adapter/stub는 없습니다. native 고정DerivedData/jobs4의unsigned build-for-testing 최종r2 성공·새 변경 행 경고0·480source drift0·실기기 실행0이며 실제 정책/XCTest text symbol을확인합니다. 정책/패키지 검증은 같은SHA로 재사용합니다.
+
+실기기에서는 기존 녹화/Photos/처리/삭제 terminal을 읽고 before설정·큐 snapshot을 보존한 다음 서명 빌드/테스트 호스트를 준비합니다. 현재18연결 불가/11terminal미확인에서는 종료/설치/실행하지 않습니다. 대상은 `ShotGuideTests/CameraProcessingTests/testCINLAT1006CinematicWarmPreviewLatencyAndRecordingPreservation`; opt-in launch 인자는 `-ShotGuideUITestPerformance`, `-ShotGuideUITestPerformanceStabilization`, `-ShotGuideUITestNoPreferencePersistence`이며 현재 카메라 권한과 실제 Cine 지원이 필수입니다. 지원되지 않으면SKIP이며 기능PASS가 아닙니다. Auto/Off/High→Cine를 반복해 실제callback>20/중앙값<250ms/preview active1·4·6/movie active3/4K30/f16·HEVC로컬 녹화의raster/FPS/duration을 확인하고 latency JSON/MOV를 export합니다. Photos 저장·라이브Metal presentation·지역LUT/수평고정/HDR·인물/이동 장면 수락은 별도 실제UI/저장본 검증으로 남깁니다. 사용자 설정·앨범·기존 큐를 보존하고 해당 수락 전CINLAT1006을temp에 유지합니다.
+
+로그 분석·정책/host원본manifest·SDK발췌·native symbol/readback·보존/삭제 확보량·실행 명령은 `/private/tmp/SG2801-devlogs/CINLAT1006/`의validation-result.json/commands.txt/log-analysis.json/host-* /sdk-contract.json/native-readback.json/preservation-r2.json/host-cache-cleanup.json에 기록했습니다. 실패symbol lookup과 r1새try경고도 보존합니다. 성공 요청 소유host cache만 폐기했고 native cache·사용자/기기/배포 산출물은 보존합니다.
+
+
+## RFC0171006 — 녹화 종료 Task·백그라운드 실행권 소유권
+
+CameraSessionRuntime의 RecordingFinalizationTaskCoordinator와 앱의 실제 UIBackgroundTaskIdentifier/.invalid 연결을 검증합니다. pending Task의 직접 관찰/교체/nil·취소 없는 snapshot drain, 실행권의 중복/invalid/reentrant 순서 및 Task/소유자 수명이 대상입니다. 부모의 실제 stopRecording 본문 1,453줄과 그 외 변경하지 않은 byte, UIKit API/이름/expiration 진단, CINLAT1006 4파일 SHA를 보존합니다.
+
+이번 실행 명령은 다음과 같습니다. 성공/실패 log와 frozen source를 덮어쓰지 말고 새 실행은 새 label·source freeze를 준비합니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/RFC0171006/register-sources.py
+python3 /private/tmp/SG2801-devlogs/RFC0171006/prepare-validation.py
+python3 /private/tmp/SG2801-devlogs/RFC0171006/run-host.py
+python3 /private/tmp/SG2801-devlogs/RFC0171006/build-device.py r1
+python3 /private/tmp/SG2801-devlogs/RFC0171006/native-readback.py
+python3 /private/tmp/SG2801-devlogs/RFC0171006/cleanup-host-cache.py
+python3 /private/tmp/SG2801-devlogs/RFC0171006/finalize-documents.py
+git diff --check
+```
+
+호스트는 실제 runtime/test 파일을 byte 그대로 복사한 얇은 SwiftPM recipe입니다. 실제 generic Int 계약·Task·Observation·Synchronization·continuation을 사용하고 UIKit 대체 타입이나 부모 알고리즘 복제를 넣지 않습니다. 결과는 7PASS/0FAIL/경고0입니다. 단일 고정 `/private/tmp/HZBLK92301-device-derived`, jobs4, generic/platform=iOS의 unsigned build-for-testing은 81.488초 성공·native 7개 compiled/실행0·새 변경 행 경고0입니다. 앱에 실제 generic UIKit ID/API가 컴파일됐고 7개 native 메서드 서명을 전체 Swift symbol demangle로 확인했습니다. 기존 경고/잘못된 raw-symbol lookup 근거를 보존합니다. 7개 manifest가 같아 기존 dependency-cycle 검증을 재사용했고 현재 source/import 경계 감사 위반0입니다. 기존 CINLAT1006 정책/검사 SHA가 같아 15PASS를 재실행하지 않습니다.
+
+실기기는 기존 녹화/Photos/처리/삭제 terminal을 읽고 설정·큐 snapshot을 보존한 뒤 서명 빌드/검사를 준비합니다. 현재 11 전체 terminal 미확인과 18 연결 불가 상태에서는 앱 종료/설치/실행하지 않습니다. native 대상은 `ShotGuideTests/RecordingFinalizationTaskCoordinatorTests`이며 실제 OS의 background allowance/expiration 수락과는 별도입니다. 두 기본 실기기에서 기존 녹화 stop/중복 stop·background drain·runtime 오류/복구·finalizing UI·durable staging/실제 저장본과 시네마틱 지연을 확인하고 사용자 설정·앨범·원본·기존 큐를 보존합니다. build/install만으로 기능 PASS로 보고하지 않으며 두 기기 수락 전 temp ID를 유지합니다. simulator 생성/runtime 설치는 하지 않았습니다.
+
+artifact는 `/private/tmp/SG2801-devlogs/RFC0171006/`입니다. commands.txt/validation-result.json/contract-comparison.json/host-source-manifest.json/build-result-r1.json/native-readback.json/source-final.json/documentation-preservation.json을 기준으로 source·보존·결과를 대조합니다. 성공 요청 소유 host cache 95,879,168bytes만 폐기·부재 확인했으며 실제 source/recipe/log/실패·고정 native cache·사용자/배포 자료는 보존합니다.
+
+
+## RFC0181006 — 네이티브 사진·영상 delegate 파일 경계
+
+CameraCaptureService의 PhotoCaptureDelegate/MovieRecordingDelegate를 앱 내 별도 파일로 이동합니다. 최상위 파일 private 제거와 Xcode 소스2개 등록 외 동작 변경은 없습니다. 두 delegate의 멤버 byte 및 actor 전체7,995줄, EOF 빈 줄1개 제거 외 나머지 service byte, internal private 상태·capture/lifetime·continuation/timeout/취소·RAW/깊이/matte/보정/Live Photo/proxy·영상 startPTS/완료 전달을 대조합니다. 순수 파일 이동을 복제하는 새 테스트는 추가하지 않습니다.
+
+이번 실행 명령은 다음과 같습니다. 성공 산출물/원본 recipe를 덮어쓰지 말고 재검증은 새 request/label 및 source freeze를 준비합니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/RFC0181006/extract-delegates.py
+python3 /private/tmp/SG2801-devlogs/RFC0181006/register-sources.py
+python3 /private/tmp/SG2801-devlogs/RFC0181006/prepare-validation.py
+python3 /private/tmp/SG2801-devlogs/RFC0181006/build-device.py
+python3 /private/tmp/SG2801-devlogs/RFC0181006/native-readback.py
+python3 /private/tmp/SG2801-devlogs/RFC0181006/build-device-r2.py
+python3 /private/tmp/SG2801-devlogs/RFC0181006/native-readback.py r2
+python3 /private/tmp/SG2801-devlogs/RFC0181006/finalize-documents.py
+python3 /private/tmp/SG2801-devlogs/RFC0181006/final-readback.py
+git diff --check
+```
+
+빌드는 단일 고정 `/private/tmp/HZBLK92301-device-derived`·jobs4·generic/platform=iOS·unsigned build-for-testing으로 r1 308.713초·최종r2 17.743초 성공입니다. 새 파일 경고0·실제 앱의 delegate2/Swift 콜백6 서명, 기존 녹화 종료7 native 메서드/Cine probe를 demangle readback했습니다. source484 drift0/기존480SHA 동일·project 등록 역변환 byte 동일·7manifest 보존·현재 source/import 경계 위반0입니다. r2는 EOF 빈 줄1개 정리이며 actor/delegate 본문과 나머지 SHA가 같아 기존15PASS/7PASS·패키지 감사·r1 새 delegate compile 근거를 재사용했습니다. 현재 호스트/실기기 실행0이며 기존 테스트의 범위를 이번 delegate 기능 수락으로 넓히지 않습니다.
+
+실기기는 기존 녹화/Photos/처리/삭제 terminal과 설정/큐 snapshot을 읽은 뒤 진행합니다. 현재11 전체 terminal 미확인과18연결불가에서는 종료/설치/실행·18재연결을 시도하지 않습니다. 두 기본 실기기에서 기존 Photo/Portrait/RAW·Live Photo/지원 proxy·cancel/timeout·영상 start/finish와 저장본 방향/해상도/FPS/오디오를 확인하며 사용자 설정·앨범·원본·기존 큐를 보존합니다. 지원되지 않은 조건은 별도이며 build/install만으로 기능 PASS로 보고하지 않습니다. 실제 수락 전 temp ID를 유지합니다.
+
+artifact는 `/private/tmp/SG2801-devlogs/RFC0181006/`입니다. commands.txt/validation-result.json/contract-comparison.json/extraction-manifest.json/implementation.patch/reused-validation.json/build-result-r1.json/native-readback.json/documentation-preservation.json을 대조합니다. 새 host cache/fixture·simulator/runtime 생성0·삭제0이며 이전 증거·기존 native cache·기기/배포 산출물을 보존합니다.
+
+
+## RFC0191006 — 프리뷰·녹화 프레임 전달 파일 경계
+
+CameraVideoDataMultiplexer의 기존 멤버171줄과 전체 actor7,995줄 및 나머지 service byte를 보존합니다. 타입 이름·기존 @unchecked Sendable/NSLock·capture/action_preview 인스턴스·sink 세대/revision/earliest·clock 변환·horizon/Enhanced/타임랩스 전달 순서·detach/retain·30frame/240 진단 기준이 동일해야 합니다. 파일 private 제거와 앱 소스1개 등록 외 API/로직/큐/포맷/기능 변경은 없습니다.
+
+이번 실행 명령은 아래와 같습니다. 재검증은 새 request/label과 source freeze를 준비하고 원본/성공/실패 산출물을 덮어쓰지 않습니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/RFC0191006/prepare-change.py
+python3 /private/tmp/SG2801-devlogs/RFC0191006/build-device.py
+python3 /private/tmp/SG2801-devlogs/RFC0191006/validate-and-record.py
+git diff --check
+```
+
+단일 고정 `/private/tmp/HZBLK92301-device-derived`·jobs4·generic/platform=iOS의 unsigned build-for-testing 109.526초 성공, 새 파일 경고0·앱 frame callback1/호출 메서드9·기존 사진/영상 callback6·녹화 종료 native7/Cine probe 포함을 확인합니다. nm의 Swift text symbol을 전체 demangle하여 서명을 대조합니다. source485 drift0/기존482SHA 동일·등록 역변환 byte 동일·7manifest/HEAD 보존·source/import 경계 위반0입니다. 같은 SHA인 기존15PASS/7PASS와 dependency-cycle 근거를 재사용했고 새 host/native 검사 실행0입니다. 순수 파일 이동을 복제하는 테스트는 추가하지 않습니다.
+
+11 Photos/처리큐 전체 terminal 미확인과18연결불가에서는 앱 종료/설치/실행·새 촬영·Photos 변경·18재연결을 하지 않습니다. 기존 작업 terminal readback 및 설정/큐 snapshot 보존 후 두 기본 실기기의 preview 전환/retired sample·수평고정/Enhanced/타임랩스·실제 Cine presentation/지연·녹화/저장본 방향/해상도/FPS/오디오를 수락합니다. 사용자 설정·앨범·원본·기존 큐와 배포/실패 자료를 유지하며 build/install만으로 기능 PASS로 처리하지 않습니다. 실기기 수락 전 temp ID를 유지합니다.
+
+artifact `/private/tmp/SG2801-devlogs/RFC0191006/`의 commands.txt/validation-result.json/contract-comparison.json/implementation.patch/source-final.json/build-result-r1.json/native-readback.json/documentation-preservation.json/final-readback.json을 대조합니다. host cache/fixture·simulator/runtime 생성0·삭제0이며 기존 native cache·기기/배포 자료를 보존합니다.
+
+
+## RFC0201007 / PRVREG1007 / PHYSRF1007 — 서명 빌드·두 실기기 회귀
+
+기존actor/member byte·source488/7manifest/HEAD를고정했습니다. delegate3개이동의signed build63.767초,기존test2개보정의signed build13.715초성공·새범위경고0입니다. 아래는이번에실행한명령기록이며, **18설정/큐변경원인이미확인인현재native/launch를재실행하지않습니다.** 원본before/성공/실패를덮어쓰지않습니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/PHYSRF1007/snapshot.py before
+python3 /private/tmp/SG2801-devlogs/PHYSRF1007/queue-snapshot.py before
+python3 /private/tmp/SG2801-devlogs/RFC0201007/build-device.py
+python3 /private/tmp/SG2801-devlogs/PHYSRF1007/native-validation.py 18 refactor-r1
+python3 /private/tmp/SG2801-devlogs/PHYSRF1007/native-validation.py 11 refactor-r1
+python3 /private/tmp/SG2801-devlogs/RFC0201007/build-device.py r2
+python3 /private/tmp/SG2801-devlogs/PHYSRF1007/native-validation.py 18 refactor-r2 r2 repair-only
+python3 /private/tmp/SG2801-devlogs/PHYSRF1007/native-validation.py 11 refactor-r2 r2 repair-only
+git diff --check
+```
+
+단일고정DerivedData/jobs4/Debug SHOTGUIDE_RECORDING_ACCEPTANCE·CameraRestricted/PerformanceManualStart·NoPreferencePersistence·PerformanceStabilization을사용합니다. ProcessingQueueManualStart는미구현이므로사용하지않습니다. 실제후면SDK Cine format count를먼저확인해unsupported만SKIP하고supported실패는FAIL로남깁니다. preview1/4/6과movie3/5를분리검사하고Auto/프레임전진/raster/FPS를유지합니다.
+
+최종고유결과11 41PASS/1SKIP·18 42PASS는최초42개와보정2개를합친결과입니다. 변경되지않은40사례는첫실행을재사용하고전체r2재실행으로표현하지않습니다.18 Cine callback120~122ms/p95약124ms·HEVC4K30 local MOV3.065초는통과했으나LCD/Metal·Photos저장·Enhanced/외부route는별도수락입니다.
+
+첫검사뒤journal93개SHA·설정·기존파일metadata는동일했습니다.18최종snapshot에서설정5개/mode JSON·기존journal4개갱신이확인됐고그시각은두번째native전입니다. 원인을단정하거나새사용자설정/큐를원본으로덮어쓰지않습니다.11active PID도완료test host와달라재실행을차단했습니다. 재검증은매실행직전fresh terminal/process/설정·큐snapshot과새label이필수이며18차이원인해소전재설치/launch/복원을하지않습니다. 20Mbyte부분로그는실패로보존하고수락에서제외합니다.
+
+정확한argv/근거는RFC0201007/commands.txt·native-readback-r2.json·validation-result.json,PRVREG1007/validation-result.json,PHYSRF1007/commands.txt·native-test-summary.json·cinematic-readback.json·preservation-readback.json·validation-result.json과test.md의같은ID를참조합니다. 중단후새기기동작0·simulator/runtime/배포/Git변경0입니다.
+
+## FPSSEL1007 — FPS 선택 및 프리뷰 적용 검증
+
+실제 VideoModes 정책/기존 테스트 소스를 host-source.json의 SHA로 고정한 한정 host target을 사용합니다. 시뮬레이터를 생성하지 않습니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/FPSSEL1007/HostFPS --jobs 4 --disable-sandbox --disable-index-store --filter VideoModeSelectionPolicyTests
+python3 /private/tmp/SG2801-devlogs/FPSSEL1007/build-device.py r1
+python3 /private/tmp/SG2801-devlogs/FPSSEL1007/snapshot.py readonly
+git diff --check
+```
+
+위 명령은 이번 실행 근거입니다. script는 산출물 덮어쓰기를 거부하므로 재검증 시 새 label과 fresh source freeze를 사용합니다. build는 고정 DerivedData/jobs4/단일 signed build-for-testing이며 native 해상도 선택 회귀는 컴파일만 했습니다. 호스트8PASS는 실제 두 기기 FPS 수락을 대신하지 않습니다.
+
+실기기 수락: PHYSRF1007의 설정/큐 차이 원인을 먼저 확인하고 각 동작 직전 fresh process/recording/busy/Photos·처리·삭제 terminal과 최신 설정/큐 snapshot을 확보합니다. 지원 렌즈/해상도/HDR별 최대표시와 FPS목록, portrait4K60 선택, preview/recording actualFPS, 로컬 녹화 저장본FPS를11/18별로 구분합니다. 미지원Cine는 SDK 미지원으로 기록하고 사용자 설정/앨범/기존큐를 복원하거나 삭제하지 않습니다. 이번 install/launch/terminate/촬영은0이며 FPSSEL1007은 대기입니다. 자세한 argv와 결과는 FPSSEL1007/commands.txt 및 validation-result.json입니다.
+
+## MACROF1007 — 접사 제어·광각 초점
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/MACROF1007/HostMacro --jobs 4 --disable-sandbox --disable-index-store --filter CameraMacroFocusPolicyTests
+python3 /private/tmp/SG2801-devlogs/MACROF1007/build-device.py r3
+python3 /private/tmp/SG2801-devlogs/MACROF1007/snapshot.py readonly
+git diff --check
+```
+
+이번 실행근거이며 산출물덮어쓰기/빌드중source drift는script가거부합니다. 재실행시새label/source freeze를사용합니다. 순수 정책3PASS와 signed iOS build는 실제초점/UI수락을대신하지 않습니다. 기존 PHYSRF1007 차이원인과fresh recording/busy/Photos·처리·삭제terminal을 먼저확인하며 기존설정/앨범/큐를복원하지 않습니다.
+
+두 기기별로 지원센서의 왼쪽하단 꽃 위치/터치/On·Off readback, 모든지원모드와렌즈전환·재실행 뒤꺼짐유지, 가까운/먼피사체 continuous/tapAF, macro off의virtual ultra-wide fallback 제외 및 telephoto-wide 유지, physical0.5x 선택보존을확인합니다. MultiPhoto순환센서와 독립/shared DualAspect도구분합니다. fixed-focus/SDK제어미지원은unsupported로기록하고 제어PASS로처리하지 않습니다. camera_macro_focus_applied의enabled/focus_range/switching_behavior와실제active lens·저장본을대조합니다. 이번실기기동작은readonly뿐이며 종료/설치/launch/촬영0입니다. 상세argv/근거는MACROF1007/commands.txt·validation-result.json과test.md입니다.
+
+## ALLVAL1007 — 재시동 중단 checkpoint
+
+실행명령은 /private/tmp/SG2801-devlogs/ALLVAL1007/commands.txt입니다. signed build r2가현재source freeze이며11전체unit실행은사용자중단(SIGINT/exit75)으로partial입니다. 사용자재개전새검사를실행하지않습니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/ALLVAL1007/build-device.py r2
+python3 /private/tmp/SG2801-devlogs/ALLVAL1007/run-tests.py 11 native-r1
+python3 /private/tmp/SG2801-devlogs/ALLVAL1007/snapshot.py stopped 11
+```
+
+재개시같은label을재사용하지말고source SHA와fresh lock/process/recording/busy/큐snapshot을확인합니다. NoPreferencePersistence·CameraRestricted/PerformanceManualStart(또는UI RecordingRepeat)로기존큐를격리합니다. UI단계는native지원근거를읽어새phone-ui-capability-environment.json을준비해야합니다. test.md ALLVAL1007과handoff prompt에실패2개·미실행·중단후보존제한을기록했습니다.
+
+## RESUME1007 — 재시동 후 검증 복구
+현재 /private/tmp 이전 검증 자료가 없어 새 baseline과 고정 DerivedData 서명 빌드를 생성합니다. 기존 기기 큐/설정은 read-only copy로 보존하고 현재 idle 확인 후 대상 테스트만 실행합니다.
+```sh
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 11 before
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 before
+python3 /private/tmp/SG2801-devlogs/RESUME1007/backup-json.py 11
+python3 /private/tmp/SG2801-devlogs/RESUME1007/backup-json.py 18
+```
+빌드의 실제 전체 명령은 RESUME1007/commands.txt, 로그는 build-r1.log이며 fixed DD/jobs4를 사용합니다. run-targets.py는 current idle-confirmed.json, 전체 JSON 복사 성공, TEST BUILD SUCCEEDED, source SHA 동등을 요구합니다. 과거 아티팩트를 새 결과로 대체하지 않습니다.
+
+RESUME1007 실제 수행 대상(각 실행의 전체 명령은commands.txt):
+```sh
+python3 /private/tmp/SG2801-devlogs/RESUME1007/run-targets.py 11 native-r2
+python3 /private/tmp/SG2801-devlogs/RESUME1007/run-targets.py 18 native-r1
+python3 /private/tmp/SG2801-devlogs/RESUME1007/run-targets.py 18 native-fps-r2
+python3 /private/tmp/SG2801-devlogs/RESUME1007/run-targets.py 11 ui-r1
+python3 /private/tmp/SG2801-devlogs/RESUME1007/run-targets.py 18 ui-r1
+python3 /private/tmp/SG2801-devlogs/RESUME1007/run-targets.py 18 native-latency-r1
+python3 /private/tmp/SG2801-devlogs/RESUME1007/run-targets.py 11 native-latency-r1
+python3 /private/tmp/SG2801-devlogs/RESUME1007/run-targets.py 11 native-album-r1
+python3 /private/tmp/SG2801-devlogs/RESUME1007/run-targets.py 18 native-album-r1
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 11 final
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 18 final
+```
+완료 label은재실행하지않습니다. 두UI는automation mode init timeout·본문0이므로동일blind재시도금지.새검사는fresh상태/설정/큐를보존한새label로실행합니다.18before-r2는사용자직접조작뒤현재설정과큐를새기준으로복사한것이며oldbaseline으로복원하지않습니다.
+
+## UINEXT1007 — USB 연결 및 실제 FPS·접사 UI
+미러링의 Apple 카메라 미지원 경고 후 사용자 아이폰18 USB 연결·잠금 해제를 확인했습니다. SPUSBHostDataType의 식별은18과 일치하며 CoreDevice는 localNetwork 표시입니다. 기존 상태/설정/큐를 보존한 새label로 검사합니다.
+```sh
+system_profiler SPUSBHostDataType -json
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 ui-usb-before
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 18 ui-usb-before
+python3 /private/tmp/SG2801-devlogs/RESUME1007/run-targets.py 18 ui-r2-usb
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 ui-usb-after-r2
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 18 ui-usb-after-r2
+python3 /private/tmp/SG2801-devlogs/UINEXT1007/run-ui-r3.py
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 ui-after-r3
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 18 ui-after-r3
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 11 ui-final-before
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 11 ui-final-before
+python3 /private/tmp/SG2801-devlogs/UINEXT1007/run-ui-final.py 18
+zsh Scripts/audit_camera_package_boundaries.sh
+```
+r2는 UI초기화 성공·본문2건, 실제 하단60이나 crop에도3840을 요구한 FPS테스트 오류입니다. macro9행 중legacy2행은Photo로 전환하여 제외하고7구성만유효합니다. r3FPS3모드PASS, Macro의DualAspect는UI표시용dualCapture와실제캡처모드가달라기준을capabilityReadback으로수정했습니다. r4는이기준까지빌드만확인했고실기기실행0입니다. 추가로Creator 실제꽃/앨범겹침이확인되어View의위치를기존Creator 대본geometry camera영역과bottomControlsTop안으로제한했습니다. r5는최종View/UITest2파일변경후FPS/Macro2건대상검증입니다. 빌드 전체명령·source SHA·서명·xcresult/export 명령은UINEXT1007/commands.txt·build-r5-command.json·readback.json. capture backend/native 정책은같아유효근거를재사용하고원본r2/r3실패근거를보존합니다.11은잠금해제확인전UI를실행하지않습니다.
+
+UINEXT1007 최종18 r5 UI2PASS/0FAIL: FPS3모드·Macro7지원구성. 후검증:
+```sh
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 ui-final-after-r5
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 18 ui-final-after-r5
+```
+설정변경0·기존삭제0·newfile0·journalmode28 SHA동일, source481 drift0.11은암호잠금상태로UI를실행하지않았고잠금해제를요청했습니다. 실제근원거리초점·회전·외부마이크 및기존수락은별도로남습니다. 최종readback/preservation/xcresult/screenshots는UINEXT1007 디렉터리에있으며초기실패근거는보존합니다.
+
+## APUIFX1007 — 조리개 팝업 실제 터치 검증
+
+Photo/Portrait/Creator/Cinematic의 실제 범위·±0.01·한계 버튼·ON/OFF·닫기/재열기 값 유지·iris 화면을 검사합니다. `NoPreferencePersistence` + `RecordingRepeat`로 설정·기존 큐를 격리하며 셔터/Photos 쓰기·삭제는 사용하지 않습니다. 완료된 CRTPOS1006 발표/디밍 및 변경 없는 촬영 backend/native 정책 검증은 재사용합니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/build.py r1
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 apuifx-before
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 18 apuifx-before
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/run-ui.py r1
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 apuifx-after-r1
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 18 apuifx-after-r1
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/build.py r2
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 apuifx-ready-r2
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/preflight.py r2
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/run-ui.py r2
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 apuifx-after-r2
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 18 apuifx-after-r2
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/build.py r3
+```
+
+실행 결과는 test.md의 APUIFX1007 표를 따릅니다. 원본 앱 r4 Photo/Creator PASS, Portrait/Cine 상한 FAIL. r5 준비 완료/느린 입력도 실패했고 r6는 Creator/공용 팝업2PASS·Photo 토글/Portrait/Cine3FAIL입니다. draft(r3)·UIKit chrome(r6) 실험은 원복했으며 최종 앱 소스는 작업 전 bytes 동일, UI 테스트만 추가됐습니다. Cine 요청16 미생성은 자동화 입력 실패 근거이며 SDK 거부/물리 품질 실패로 확정하지 않습니다. finite HW 완료와 nan 취소 콜백을 분리합니다.
+
+최종 복원과 추가 readback의 실행 명령은 아래와 같습니다. 이미 완료된 label은 다시 실행하거나 덮어쓰지 않습니다. 같은 실패를 반복하려면 새 원인/입력 조건 근거와 별도 label이 필요합니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/build.py r6
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 apuifx-ready-r6
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/preflight.py r6
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/run-ui.py r6
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/export.py r6
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 apuifx-after-r6
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 18 apuifx-after-r6
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/preservation.py r6
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/rollback-chrome.py
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/build.py r7
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 apuifx-ready-r7
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/preflight.py r7
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/install-original-app.py
+python3 /private/tmp/SG2801-devlogs/RESUME1007/snapshot.py 18 apuifx-after-r7
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 18 apuifx-after-r7
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/preservation.py r7
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/snapshot11-small.py ready
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/run-ui11-fps.py
+python3 /private/tmp/SG2801-devlogs/APUIFX1007/snapshot11-small.py after
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 11 apuifx-after-ui
+```
+
+r7 signed build14.182초·원복 앱18 재설치/1.0.2(15) readback은 기능 PASS가 아닙니다.11은 잠금 해제 상태에서도 automation mode 초기화 timeout/본문0건입니다. 큰 camera 로그 복사2건은20MB에서 잘렸으므로 재사용하지 않으며, 작은 설정/파일/tmp 메타데이터와67개 JSON SHA readback을 사용했습니다.18의28개를 합한95개 기존 job/mode JSON은 동일합니다. 전체 argv·실패 원본·첨부·원복 SHA·설정 보존은 APUIFX1007와 RESUME1007의 apuifx-* snapshot을 따릅니다. 광학 품질과 미완료 실제 UI 수락은 별도로 유지합니다.
+
+## APRGRP1007 — 다중 그래프 Auto 조리개 native 준비
+
+현재는 signed build/등록 검증까지만 수행했고 새 native3개 본문은 실행하지 않았습니다. 아이폰11 현재 앱 작업 유무를 사용자에게 질문한 상태이며, 현재 앱을 종료/재설치하지 않습니다. 사용자가 작업 없음을 확인하면 그 실제 응답을 `APRGRP1007/11-idle-confirmed.json`에 기록하고 fresh 보존 snapshot을 확인한 뒤 아래 대기 driver를 실행합니다. 답변을 임의로 생성하지 않습니다. 아이폰18 및 동일 UI 초기화 실패 재시도는 제외합니다.
+
+완료된 명령:
+
+```sh
+python3 /private/tmp/SG2801-devlogs/APRGRP1007/snapshot-small.py 11 before
+python3 /private/tmp/SG2801-devlogs/APRGRP1007/build.py r1
+python3 /private/tmp/SG2801-devlogs/APRGRP1007/build.py r2
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 11 aprgrp-before
+python3 /private/tmp/SG2801-devlogs/APRGRP1007/check-preservation.py before
+python3 /private/tmp/SG2801-devlogs/APRGRP1007/snapshot-small.py 11 final
+python3 /private/tmp/SG2801-devlogs/APRGRP1007/check-preservation.py final
+git diff --check
+```
+
+대기 중인 실기기 명령(현재 미실행):
+
+```sh
+python3 /private/tmp/SG2801-devlogs/APRGRP1007/snapshot-small.py 11 ready
+python3 /private/tmp/SG2801-devlogs/APRGRP1007/check-preservation.py ready
+python3 /private/tmp/SG2801-devlogs/APRGRP1007/run-native.py 11-native-r2
+```
+
+대상은 `ApertureControlRenderTests/testAPRGRP1007MultiCamUsesCurrentRearLensAndRejectsOldSelection`·`testAPRGRP1007DualAspectTracksVerticalPrimaryWhenPanesSwap`·`testAPRGRP1007MultiPhotoTracksWideAndFrontPreviewPrimary`입니다. `CameraRestricted`+`NoPreferencePersistence`+`RecordingRepeat`+`ApertureGraphs`를 설정하고 `Performance`를 켜지 않습니다. 각 backend의 실제 주 입력을4회250ms 읽어 native SDK 값과 비교하고 graph stop 후 nil을 확인합니다. 지원되는 다른 rear pair·역할별 실제 입력·strategy/all-live는 분리 기록하며 촬영/녹화/Photos를 호출하지 않습니다. 새 권한 프롬프트를 피하도록 현재 권한/SDK 미지원은 SKIP으로 분리합니다.
+
+r1 optional strategy 진단 문자열 컴파일 오류4.892초 후 r2 signed build8.360초·codesign PASS·native3개 실제 MachO 포함·source483 drift0입니다. 테스트 파일1개 외 앱/패키지/project bytes는 APRAUT r3와 동일합니다. 새 native0이며 과거6PASS와 합산하지 않습니다. 새11 prefs/보호 파일 변경0·67 job/mode SHA동일·임시 영상29/오디오1 메타데이터 동일, 설치/launch/종료0입니다. 명령·미실행 구분·source patch·compiled/preservation 근거는 `/private/tmp/SG2801-devlogs/APRGRP1007/commands.txt`·validation-result.json 및 test.md APRGRP1007을 따릅니다.
+
+## APRAUT1007 — Auto 조리개 실제 읽기·상단 iris
+
+사용자 지정으로 아이폰11만 검사했습니다. 기존 큐/설정을 격리하는 `NoPreferencePersistence`+`RecordingRepeat`를 사용하며 native host에는 `CameraRestricted`를 추가합니다. 실제 세션 검사는 별도 service를 직접 시작/정지하고 촬영·녹화·Photos 저장/삭제를 하지 않습니다. `Performance`는 켜지 않아 자동 녹화 probe가 실행되지 않습니다. `ApertureControlRenderTests/testAPRAUT1007LiveReadbackTracksModeAndLensAndRejectsOldSelection`은 `-ShotGuideUITestApertureReadback`을 추가해야 실행됩니다.
+
+아래는 완료된 실행 driver 기록입니다. 기존 label/xcresult/source manifest를 덮어쓰거나 동일 실패를 재시도하지 않습니다. 재실행은 새 상태·보존 기준과 별도 label이 필요하며18은 사용자 범위 확대 전까지 검사하지 않습니다. 단일 고정 DerivedData `/private/tmp/HZBLK92301-device-derived`,jobs4,병렬 검사NO를 사용합니다. 전체 실제 argv는 commands.txt와 각 xctestrun에 있습니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/build.py r2
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/snapshot-small.py 11 before
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 11 apraut-before
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/snapshot-small.py 11 ready-r2
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/check-small.py ready-r2
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/run-tests.py native-r2
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/snapshot-small.py 11 after-native-r2
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/check-small.py after-native-r2
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/run-tests.py ui-r2
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/build.py r3
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/snapshot-small.py 11 ready-r3
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/check-small.py ready-r3
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/run-tests.py native-live-r3
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/snapshot-small.py 11 final-r3
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/check-small.py final-r3
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 11 apraut-after-r3
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/snapshot-small.py 11 final-readback
+python3 /private/tmp/SG2801-devlogs/APRAUT1007/check-small.py final-readback
+zsh Scripts/audit_camera_package_boundaries.sh
+git diff --check
+```
+
+실제 결과: native r2 5PASS/0FAIL/0SKIP21.583초, live r3 1PASS/0FAIL/0SKIP34.681초. Photo/Video/singleCreator wide f1.8·Photo ultra f2.4/front f2.2,각3회250ms 읽기·이전 선택 거부·stop nil·수동 f8 유지. r2 UI는 preview 해제/native 성공 뒤 한 번 실행했지만 automation mode 초기화 timeout67.910초·본문0이므로 화면 수락 대기입니다. r2/r3 signed build65.316/14.292초·codesign PASS·source483 drift0,1.0.2(15),패키지7/위반0입니다.11 기존67 job/mode SHA동일·prefs/보호 메타데이터 변경0·기존 임시 영상29+오디오1 동일. 미디어 전체 bytes·실제 UI·18 HW/Cine·multi-graph live는 별도이며 APRAUT1007을 temp.md에 유지합니다. 실패/원본 로그·SDK 헤더·대상 source patch·xcresult/첨부·preservation·설치 readback은 `/private/tmp/SG2801-devlogs/APRAUT1007/`와 RESUME1007의 해당 journal-check에 있습니다.
+
+
+## APRREV1007 — Auto 조리개 코드리뷰·실제 입력 ID 비교 보완
+
+원본 `apertureReading` 본문을 추출한 최소 데이터 fixture 비교에서 기본→명시 선택만 원본 실패(7PASS/1FAIL), 수정본8PASS/0FAIL입니다. 실제 AVCaptureSession 검증이 아니며 native3개는 서명 컴파일/등록만 확인했습니다. 물리 센서 교체 검사에 stop을 추가하고 같은 센서 warm reuse는 유지했습니다. source483 중 앱1/테스트1 변경, 나머지 동일입니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/APRREV1007/verify-readback.py
+python3 /private/tmp/SG2801-devlogs/APRREV1007/build.py r1
+codesign --verify --deep --strict --verbose=2 /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 11 aprrev-final
+python3 /private/tmp/SG2801-devlogs/APRREV1007/snapshot-small.py 11 final
+python3 /private/tmp/SG2801-devlogs/APRREV1007/check-preservation.py final
+git diff --check
+```
+
+빌드·snapshot label은 실행 기록이며 덮어쓰지 않습니다. 새 실행은 새 label로 진행하세요. APRGRP1007의 이전 run-native r2는 source가 바뀌어 더 이상 현재 제품과 일치하지 않습니다. APRREV1007에 최신 build-r1/source manifest를 검사하는 `run-native.py 11-native-r1`을 준비했지만 실행하지 않았습니다. 현재 작업 없음이 확인된 후 그 실제 근거를 `11-idle-confirmed.json`에 기록하고 fresh journal/보존 readback·ready snapshot을 확인한 뒤 실행합니다. 확인 파일을 추정으로 만들지 않습니다. 아이폰18은 계속 제외합니다. 상세 리뷰/수정 diff/실행 범위는 `APRREV1007/review.md`·`validation-result.json`·`commands.txt`에 남깁니다.
+
+
+## APRREV1007 후속 — 실기기 native3개 수락 완료
+
+사용자 명시 override로 아이폰11 검사 재시작. idle 미확인 사실을 보존했고 설정/큐 초기화 없이 진행했습니다. r1 1PASS/2FAIL→테스트 계약 보완 후 실패2개만 r2 2PASS/0FAIL, 최종 고유3PASS입니다. MultiCam 센서 교체 전 reset, Multi Photo 조합별 front Wide/TrueDepth 실제 입력 역할 대조로 수정했습니다. 아래는 이미 실행한 명령 기록이며 같은 label을 다시 실행하지 않습니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/APRREV1007/snapshot-small.py 11 ready
+python3 /private/tmp/SG2801-devlogs/APRREV1007/check-preservation.py ready
+python3 /private/tmp/SG2801-devlogs/APRREV1007/run-native.py 11-native-r1
+python3 /private/tmp/SG2801-devlogs/APRREV1007/build.py r2
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 11 aprrev-native-r1
+python3 /private/tmp/SG2801-devlogs/APRREV1007/check-preservation-native.py after-native-r1 aprrev-native-r1
+python3 /private/tmp/SG2801-devlogs/APRREV1007/run-native-r2.py 11-native-r2
+python3 /private/tmp/SG2801-devlogs/RESUME1007/check-journals.py 11 aprrev-native-r2
+python3 /private/tmp/SG2801-devlogs/APRREV1007/snapshot-small.py 11 after-native-r2
+python3 /private/tmp/SG2801-devlogs/APRREV1007/check-preservation-native.py after-native-r2 aprrev-native-r2
+```
+
+xcresulttool summary/attachment export 명령과 실제 xcodebuild argv는 APRREV1007/commands.txt에 기록합니다. validation-native.json·11-native-r1/r2.xcresult/attachments와 새67 SHA를 근거로 APRREV/APRGRP는 완료, 실제 UI/18은 APRAUT에서 계속 추적합니다.

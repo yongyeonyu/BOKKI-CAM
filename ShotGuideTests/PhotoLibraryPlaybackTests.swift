@@ -103,6 +103,94 @@ final class PhotoLibraryPlaybackTests: XCTestCase {
         loader.stop()
     }
 
+    func testRVWFIX1006ReadyItemFailureReleasesPlayerAndAllowsRetry() async {
+        let requests = ControlledPhotoManager()
+        let loader = PhotoLibraryVideoLoader(playbackCoordinator: .init(), imageManager: requests)
+        let asset = AlbumTestAsset(identifier: "ready-then-failed")
+        let item = ControlledAlbumPlayerItem(asset: AVMutableComposition())
+        loader.load(asset)
+        requests.videoRequests[0].completion(item, nil)
+        await drainCallbacks()
+        item.setStatus(.readyToPlay)
+        await drainCallbacks()
+        XCTAssertEqual(loader.state, .loaded)
+        XCTAssertNotNil(loader.player)
+        item.setStatus(.failed)
+        await drainCallbacks()
+        guard case .failed = loader.state else { return XCTFail("A playback failure must leave loaded state") }
+        XCTAssertNil(loader.player)
+        loader.load(asset)
+        XCTAssertEqual(requests.videoRequests.count, 2)
+        loader.stop()
+    }
+
+    func testRVWFIX1006StoppedReadyItemCannotReportALateFailure() async {
+        let requests = ControlledPhotoManager()
+        let loader = PhotoLibraryVideoLoader(playbackCoordinator: .init(), imageManager: requests)
+        let item = ControlledAlbumPlayerItem(asset: AVMutableComposition())
+        loader.load(AlbumTestAsset(identifier: "stopped-ready-item"))
+        requests.videoRequests[0].completion(item, nil)
+        await drainCallbacks()
+        item.setStatus(.readyToPlay)
+        await drainCallbacks()
+        XCTAssertEqual(loader.state, .loaded)
+        loader.stop()
+        item.setStatus(.failed)
+        await drainCallbacks()
+        XCTAssertEqual(loader.state, .cancelled)
+        XCTAssertNil(loader.player)
+    }
+
+    func testRVWFIX1006PhotoCloudDownloadStaysExplicitAndCompletesCurrentRequest() async {
+        let requests = ControlledPhotoManager()
+        let loader = PhotoLibraryImageLoader(imageManager: requests)
+        let asset = AlbumTestAsset(identifier: "cloud-photo")
+        let size = CGSize(width: 100, height: 100)
+        loader.load(asset, targetSize: size)
+        XCTAssertFalse(requests.imageRequests[0].options.isNetworkAccessAllowed)
+        requests.imageRequests[0].completion(nil, [PHImageResultIsInCloudKey: true])
+        await drainCallbacks()
+        XCTAssertEqual(loader.state, .requiresDownload)
+        loader.load(asset, targetSize: size, allowNetwork: true)
+        let request = requests.imageRequests[1]
+        XCTAssertTrue(request.options.isNetworkAccessAllowed)
+        XCTAssertEqual(request.options.version, .current)
+        var stop: ObjCBool = false
+        request.options.progressHandler?(0.75, nil, &stop, nil)
+        await drainCallbacks()
+        XCTAssertEqual(loader.state, .downloading(progress: 0.75))
+        loader.load(asset, targetSize: size, allowNetwork: true)
+        XCTAssertEqual(requests.imageRequests.count, 2)
+        let image = UIImage()
+        request.completion(image, [PHImageResultIsDegradedKey: false])
+        await drainCallbacks()
+        XCTAssertEqual(loader.state, .loaded)
+        XCTAssertTrue(loader.image === image)
+        XCTAssertTrue(requests.cancelledRequests.isEmpty)
+        loader.cancel()
+    }
+
+    func testRVWFIX1006ReplacedPhotoRejectsOldImageAndProgress() async {
+        let requests = ControlledPhotoManager()
+        let loader = PhotoLibraryImageLoader(imageManager: requests)
+        let size = CGSize(width: 100, height: 100)
+        loader.load(AlbumTestAsset(identifier: "old-photo"), targetSize: size, allowNetwork: true)
+        let old = requests.imageRequests[0]
+        loader.load(AlbumTestAsset(identifier: "new-photo"), targetSize: size)
+        old.completion(UIImage(), nil)
+        var stop: ObjCBool = false
+        old.options.progressHandler?(0.9, nil, &stop, nil)
+        await drainCallbacks()
+        XCTAssertEqual(loader.state, .preparing)
+        XCTAssertNil(loader.image)
+        XCTAssertEqual(requests.cancelledRequests, [1])
+        loader.cancel()
+        requests.imageRequests[1].completion(UIImage(), nil)
+        await drainCallbacks()
+        XCTAssertEqual(loader.state, .cancelled)
+        XCTAssertNil(loader.image)
+    }
+
     /// CINALB1006: read-only real Photos playback, not a generated movie fixture.
     /// Compare both high-quality/current paths and retain a decoded playback frame.
     func testPhysicalPhotosPlaybackReadinessAndLegacyTiming() async throws {
@@ -327,12 +415,37 @@ private final class AlbumTestAsset: PHAsset, @unchecked Sendable {
     override var localIdentifier: String { identifier }
 }
 
+// RVWFIX1006: deterministic KVO transitions without corrupting real media.
+private final class ControlledAlbumPlayerItem: AVPlayerItem, @unchecked Sendable {
+    private let statusLock = NSLock()
+    private var controlledStatus = AVPlayerItem.Status.unknown
+
+    override var status: AVPlayerItem.Status {
+        statusLock.lock()
+        defer { statusLock.unlock() }
+        return controlledStatus
+    }
+
+    func setStatus(_ status: AVPlayerItem.Status) {
+        willChangeValue(forKey: "status")
+        statusLock.lock()
+        controlledStatus = status
+        statusLock.unlock()
+        didChangeValue(forKey: "status")
+    }
+}
+
 private final class ControlledPhotoManager: PHImageManager, @unchecked Sendable {
     struct VideoRequest {
         let options: PHVideoRequestOptions
         let completion: (AVPlayerItem?, [AnyHashable: Any]?) -> Void
     }
+    struct ImageRequest {
+        let options: PHImageRequestOptions
+        let completion: (UIImage?, [AnyHashable: Any]?) -> Void
+    }
     var videoRequests: [VideoRequest] = []
+    var imageRequests: [ImageRequest] = []
     var posterRequests = 0
     var posterNetworkAccess: [Bool] = []
     var cancelledRequests: [PHImageRequestID] = []
@@ -350,6 +463,7 @@ private final class ControlledPhotoManager: PHImageManager, @unchecked Sendable 
                                resultHandler: @escaping (UIImage?, [AnyHashable: Any]?) -> Void) -> PHImageRequestID {
         posterRequests += 1
         posterNetworkAccess.append(options?.isNetworkAccessAllowed ?? true)
+        imageRequests.append(.init(options: options ?? .init(), completion: resultHandler))
         nextRequestID += 1
         return nextRequestID
     }

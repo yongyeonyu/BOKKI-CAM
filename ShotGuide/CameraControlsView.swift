@@ -176,337 +176,6 @@ enum ShotGuideCameraControlMetrics {
     static let multiCameraBottomControlsHeight: CGFloat = 152
 }
 
-private struct CameraPopoverButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.65 : 1)
-    }
-}
-
-/// A menu body that stays inside the available camera surface and scrolls when
-/// a device exposes more choices than can fit in the popover.
-struct CameraBoundedScrollContent<Content: View>: View {
-    let maxHeight: CGFloat
-    let content: () -> Content
-
-    init(
-        maxHeight: CGFloat = CameraSettingsUIStyle.boundedPopoverMaximumHeight,
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.maxHeight = maxHeight
-        self.content = content
-    }
-
-    // POPUNI1001: short menus use their content height; only long menus scroll.
-    // A ScrollView as the sole root expanded even a few rows to maxHeight.
-    private var menuContent: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            content()
-        }
-        .buttonStyle(CameraPopoverButtonStyle())
-        .padding(8)
-    }
-
-    var body: some View {
-        ViewThatFits(in: .vertical) {
-            menuContent.fixedSize(horizontal: false, vertical: true)
-            ScrollView(.vertical, showsIndicators: true) {
-                menuContent
-            }
-        }
-        .frame(maxHeight: maxHeight)
-    }
-}
-
-// POPGRY1001: suppress UIKit's separate speech-bubble chrome. The rounded
-// surface belongs to the content, so every menu uses the same appearance.
-private final class CameraClearPopoverBackground: UIPopoverBackgroundView {
-    override class func arrowBase() -> CGFloat { 0 }
-    override class func arrowHeight() -> CGFloat { 0 }
-    override class func contentViewInsets() -> UIEdgeInsets { .zero }
-    override var arrowOffset: CGFloat { get { 0 } set {} }
-    override var arrowDirection: UIPopoverArrowDirection { get { [] } set {} }
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        isOpaque = false
-        layer.shadowOpacity = 0
-    }
-    required init?(coder: NSCoder) { super.init(coder: coder) }
-}
-
-private struct CameraPopoverChrome: UIViewControllerRepresentable {
-    let opensBelow: Bool
-    final class Controller: UIViewController {
-        var opensBelow = true
-        override func loadView() {
-            view = UIView()
-            view.backgroundColor = .clear
-            view.isUserInteractionEnabled = false
-        }
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            configure()
-        }
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            configure()
-        }
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            configure()
-        }
-        func configure() {
-            var owner: UIViewController? = self
-            while let current = owner {
-                if let popover = current.popoverPresentationController {
-                    // TOPPOS1001: keep arrowless chrome and constrain the layout
-                    // below the source row. Enabling arrows restores native chrome.
-                    popover.permittedArrowDirections = []
-                    popover.canOverlapSourceViewRect = false
-                    popover.backgroundColor = .clear
-                    popover.popoverBackgroundViewClass = CameraClearPopoverBackground.self
-                    if opensBelow, let sourceView = popover.sourceView,
-                       let container = popover.containerView ?? sourceView.window {
-                        let sourceRect = popover.sourceRect.isNull
-                            ? sourceView.bounds : popover.sourceRect
-                        let anchor = sourceView.convert(sourceRect, to: container)
-                        // UIKit adds the display safe area to its layout margins.
-                        let safeTop = container.window?.safeAreaInsets.top ?? container.safeAreaInsets.top
-                        let minimumTop = max(0, anchor.maxY - safeTop + 6)
-                        if popover.popoverLayoutMargins.top != minimumTop {
-                            var margins = popover.popoverLayoutMargins
-                            margins.top = minimumTop
-                            popover.popoverLayoutMargins = margins
-                        }
-                    }
-                }
-                owner = current.parent
-            }
-        }
-    }
-    func makeUIViewController(context: Context) -> Controller {
-        let controller = Controller()
-        controller.opensBelow = opensBelow
-        return controller
-    }
-    func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.opensBelow = opensBelow
-        controller.configure()
-    }
-}
-
-/// Shared surface for top controls and their list dropdowns.
-private struct CameraTopPopoverSurface: ViewModifier {
-    let opensBelow: Bool
-    func body(content: Content) -> some View {
-        content
-            .frame(width: 280)
-            .foregroundStyle(.white)
-            .tint(.yellow)
-            .preferredColorScheme(.dark)
-            // POPDES1001: match the camera's dark chrome and yellow selection tint.
-            .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(.white.opacity(0.16), lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
-            .background(CameraPopoverChrome(opensBelow: opensBelow).allowsHitTesting(false))
-            .presentationBackground(Color.clear)
-            .presentationCompactAdaptation(.popover)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("shotguide.camera.topPopover")
-    }
-}
-
-extension View {
-    func cameraTopPopoverSurface(opensBelow: Bool = true) -> some View {
-        modifier(CameraTopPopoverSurface(opensBelow: opensBelow))
-    }
-}
-
-private struct CameraTopPopoverChoice: View {
-    let title: String
-    let selected: Bool
-    var symbol: String? = nil
-
-    var body: some View {
-        HStack(spacing: 12) {
-            if let symbol, !symbol.isEmpty { Image(systemName: symbol) }
-            Text(title)
-            Spacer(minLength: 12)
-            if selected { Image(systemName: "checkmark").foregroundStyle(.yellow) }
-        }
-        .font(.system(size: 15))
-        .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
-    let title: String
-    let selected: Option
-    let options: [Option]
-    let optionTitle: (Option) -> String
-    let onSelect: (Option) -> Void
-    var optionIdentifier: (Option) -> String = { "shotguide.camera.topPopover.option.\(String(describing: $0))" }
-    @ViewBuilder let label: () -> LabelContent
-    @State private var isPresented = false
-
-    var body: some View {
-        Button { isPresented.toggle() } label: { label() }
-            .buttonStyle(.plain)
-            .frame(minHeight: 38)
-            .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-                CameraBoundedScrollContent {
-                    Text(title)
-                        .font(.headline)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
-                        .padding(.bottom, 4)
-                    ForEach(options, id: \.self) { option in
-                        Button {
-                            onSelect(option)
-                            isPresented = false
-                        } label: {
-                            CameraTopPopoverChoice(title: optionTitle(option), selected: selected == option)
-                        }
-                        .accessibilityIdentifier(optionIdentifier(option))
-                    }
-                }
-                .cameraTopPopoverSurface()
-            }
-    }
-}
-
-/// Shared top layout menu for multi-input preview surfaces.
-/// Callers provide the layout type and apply the resulting selection to their
-/// preview controller, keeping the capture settings model unchanged.
-struct CameraTopLayoutMenu<Layout: Hashable>: View {
-    let title: String
-    let selected: Layout
-    let options: [Layout]
-    let optionTitle: (Layout) -> String
-    let optionSymbol: (Layout) -> String
-    let optionIdentifier: (Layout) -> String
-    let onSelect: (Layout) -> Void
-    let accessibilityIdentifier: String
-    let maxHeight: CGFloat
-    let presetSelectionEnabled: Bool
-    @State private var isPresented = false
-    let customLayoutMenu: ((@escaping () -> Void) -> AnyView)?
-    let additionalMenuContent: ((@escaping () -> Void) -> AnyView)?
-
-    init(
-        title: String,
-        selected: Layout,
-        options: [Layout],
-        optionTitle: @escaping (Layout) -> String,
-        optionSymbol: @escaping (Layout) -> String,
-        optionIdentifier: @escaping (Layout) -> String = { String(describing: $0) },
-        onSelect: @escaping (Layout) -> Void,
-        accessibilityIdentifier: String,
-        maxHeight: CGFloat = CameraSettingsUIStyle.boundedPopoverMaximumHeight,
-        presetSelectionEnabled: Bool = true,
-        customLayoutMenu: ((@escaping () -> Void) -> AnyView)? = nil,
-        additionalMenuContent: ((@escaping () -> Void) -> AnyView)? = nil
-    ) {
-        self.title = title
-        self.selected = selected
-        self.options = options
-        self.optionTitle = optionTitle
-        self.optionSymbol = optionSymbol
-        self.optionIdentifier = optionIdentifier
-        self.onSelect = onSelect
-        self.accessibilityIdentifier = accessibilityIdentifier
-        self.maxHeight = maxHeight
-        self.presetSelectionEnabled = presetSelectionEnabled
-        self.customLayoutMenu = customLayoutMenu
-        self.additionalMenuContent = additionalMenuContent
-    }
-
-    var body: some View {
-        Button {
-            isPresented.toggle()
-        } label: {
-            Label(optionTitle(selected), systemImage: optionSymbol(selected))
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .padding(.horizontal, 10)
-                .frame(minHeight: CameraSettingsUIStyle.rowMinimumHeight)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white)
-        .popover(
-            isPresented: $isPresented,
-            attachmentAnchor: .rect(.bounds),
-            arrowEdge: .top
-        ) {
-            CameraBoundedScrollContent(maxHeight: maxHeight) {
-                if let customLayoutMenu {
-                    Text("Custom Layout")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.68))
-                    customLayoutMenu { isPresented = false }
-                    Divider()
-                }
-                ForEach(options, id: \.self) { option in
-                    Button {
-                        onSelect(option)
-                        isPresented = false
-                    } label: {
-                        CameraTopPopoverChoice(
-                            title: optionTitle(option),
-                            selected: option == selected,
-                            symbol: optionSymbol(option)
-                        )
-                    }
-                    .accessibilityAddTraits(option == selected ? .isSelected : [])
-                    .accessibilityIdentifier(
-                        "\(accessibilityIdentifier).option.\(optionIdentifier(option))"
-                    )
-                    .disabled(!presetSelectionEnabled)
-                }
-                if let additionalMenuContent {
-                    additionalMenuContent { isPresented = false }
-                        .disabled(!presetSelectionEnabled)
-                }
-            }
-            .cameraTopPopoverSurface()
-        }
-        .accessibilityLabel(title)
-        .accessibilityValue(optionTitle(selected))
-        .accessibilityIdentifier(accessibilityIdentifier)
-    }
-}
-
-private struct CameraExpandedPanelBoundsKey: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
-/// SETCLS1003: only the area outside the visible card accepts dismissal taps.
-private struct CameraSettingsOutsideShape: Shape {
-    let panelBounds: CGRect
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.addRect(rect)
-        path.addRoundedRect(in: panelBounds, cornerSize: CGSize(width: 28, height: 28))
-        return path
-    }
-}
-
 /// iOS 26-inspired controls for the live ShotGuide camera surface.
 ///
 /// The view only mutates bindings and calls closures. It does not own an
@@ -538,6 +207,8 @@ struct CameraControlsView: View {
     @Binding var isExpanded: Bool
 
     let capability: CaptureCapability
+    var apertureReadbackSource: CameraApertureReadbackSource? = nil
+    var apertureReadbackGraph: ActiveCaptureGraph = .none
     let availableModes: [CameraMode]
     let availableLenses: [CameraLens]
     let dualVideoOptions: [DualCaptureVideoOption]
@@ -625,6 +296,8 @@ struct CameraControlsView: View {
         isRecordingPaused: Binding<Bool> = .constant(false),
         isExpanded: Binding<Bool>,
         capability: CaptureCapability = .unavailable,
+        apertureReadbackSource: CameraApertureReadbackSource? = nil,
+        apertureReadbackGraph: ActiveCaptureGraph = .none,
         availableModes: [CameraMode] = CameraMode.allCases,
         availableLenses: [CameraLens] = [],
         dualVideoOptions: [DualCaptureVideoOption] = [],
@@ -678,6 +351,8 @@ struct CameraControlsView: View {
         _isRecordingPaused = isRecordingPaused
         _isExpanded = isExpanded
         self.capability = capability
+        self.apertureReadbackSource = apertureReadbackSource
+        self.apertureReadbackGraph = apertureReadbackGraph
         self.availableModes = availableModes
         self.availableLenses = availableLenses
         self.dualVideoOptions = dualVideoOptions
@@ -1172,97 +847,13 @@ struct CameraControlsView: View {
     }
 
     private var aperturePopoverButton: some View {
-        Button {
-            isAperturePopoverPresented.toggle()
-        } label: {
-            CameraApertureIris(
-                value: mode == .cinematic ? cinematicApertureBinding.wrappedValue : softwareApertureBinding.wrappedValue,
-                range: mode == .cinematic ? cinematicApertureRange : softwareApertureRange
-            )
-                .frame(width: 20, height: 20)
-                .foregroundStyle(softwareApertureActive ? .yellow : .white)
-                // APRBDG2801: which path drives the aperture — physical lens (HW)
-                // or background-blur rendering (SW). Shown only while it is on.
-                .overlay(alignment: .bottomTrailing) {
-                    if softwareApertureActive {
-                        Text(capability.hardwareApertureStatus.isSupported ? "HW" : "SW")
-                            .font(.system(size: 7, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 2)
-                            .background(.yellow, in: RoundedRectangle(cornerRadius: 2, style: .continuous))
-                            .offset(x: 6, y: 5)
-                    }
-                }
-                .rotationEffect(.degrees(contentRotationDegrees))
-                .frame(width: 32, height: 38)
-                .contentShape(Rectangle())
-        }
-        .accessibilityHint(softwareApertureActive
-            ? (capability.hardwareApertureStatus.isSupported ? "Hardware aperture" : "Software aperture") : "")
-        .buttonStyle(.plain)
-        .padding(.horizontal, -6)
-        .popover(isPresented: $isAperturePopoverPresented,
-                 attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-            CameraBoundedScrollContent(maxHeight: max(260, CameraSettingsUIStyle.boundedPopoverMinimumHeight)) {
-                if mode == .cinematic {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text(cameraUIString("camera.control.aperture"))
-                                .font(CameraSettingsUIStyle.rowFont)
-                            Spacer()
-                            Button("Reset") {
-                                settings.simulatedAperture = cinematicDefaultAperture
-                                notifySettingsChanged()
-                            }
-                            .foregroundStyle(.yellow)
-                        }
-                        CameraApertureEditor(value: cinematicApertureBinding, range: cinematicApertureRange,
-                            appliedValue: Double(cinematicAppliedAperture),
-                            title: cameraUIString("camera.accessibility.cinematicAperture"),
-                            accessibilityPrefix: "shotguide.camera.aperture.cinematic")
-                    }
-                    .padding(16)
-                    .disabled(isRecording)
-                } else {
-                    softwareAperturePopoverContent
-                }
-            }
-            .cameraTopPopoverSurface()
-        }
-        .accessibilityLabel(cameraUIString("camera.control.aperture"))
-        .accessibilityValue(mode == .cinematic ? cinematicApertureTitle : softwareApertureTitle)
-        .accessibilityIdentifier("shotguide.camera.aperture")
-        .disabled(isRecording)
-    }
-
-    /// APRALL2801: software depth-of-field controls for non-Cinematic modes.
-    /// A toggle turns the effect OFF (no blur, default) and the slider maps the
-    /// f-number to a background blur strength.
-    private var softwareAperturePopoverContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Toggle(isOn: Binding(
-                get: { settings.softwareApertureEnabled },
-                set: {
-                    if $0, !settings.softwareApertureEnabled { alignLensForHardwareAperture() }
-                    settings.softwareApertureEnabled = $0
-                    notifySettingsChanged()
-                }
-            )) {
-                Text(cameraUIString("camera.control.aperture"))
-            }
-            .toggleStyle(.switch)
-            .tint(.yellow)
-            .accessibilityIdentifier("shotguide.camera.softwareApertureToggle")
-
-            CameraApertureEditor(value: softwareApertureBinding, range: softwareApertureRange,
-                appliedValue: capability.hardwareApertureStatus.isActive
-                    ? Double(capability.hardwareApertureStatus.appliedAperture) : nil,
-                title: cameraUIString("camera.control.aperture"),
-                accessibilityPrefix: "shotguide.camera.aperture.adjustment")
-            .disabled(!settings.softwareApertureEnabled || isRecording)
-            .opacity(settings.softwareApertureEnabled ? 1 : 0.4)
-        }
-        .padding(16)
+        CameraLiveApertureButton(settings: $settings, isPresented: $isAperturePopoverPresented,
+            isRecording: isRecording, capability: capability,
+            editingBinding: mode == .cinematic ? cinematicApertureBinding : softwareApertureBinding,
+            editingRange: mode == .cinematic ? cinematicApertureRange : softwareApertureRange,
+            cinematicDefault: cinematicDefaultAperture, rotationDegrees: contentRotationDegrees,
+            source: apertureReadbackSource, graph: apertureReadbackGraph,
+            alignLens: alignLensForHardwareAperture, notifySettingsChanged: notifySettingsChanged)
     }
 
     private var stabilizationPopoverButton: some View {
@@ -1282,51 +873,16 @@ struct CameraControlsView: View {
         .popover(isPresented: $isStabilizationPopoverPresented,
                  attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
             CameraBoundedScrollContent(maxHeight: boundedPopoverHeight) {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(VideoStabilizationChoice.allCases, id: \.self) { choice in
-                        Button {
-                            guard !isRecording,
-                                  choice != .action || !settings.horizonLockMode.isEnabled else { return }
-                            isStabilizationPopoverPresented = false
-                            settings.videoStabilizationChoice = choice
-                            notifySettingsChanged()
-                        } label: {
-                            CameraTopPopoverChoice(
-                                title: stabilizationChoiceTitle(choice),
-                                selected: settings.effectiveVideoStabilizationChoice == choice
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isRecording || (choice == .action && settings.horizonLockMode.isEnabled))
-                        .opacity(choice == .action && settings.horizonLockMode.isEnabled ? 0.45 : 1)
-                        .accessibilityIdentifier("shotguide.camera.stabilizationChoice.\(choice.rawValue)")
-                    }
-                    Divider().overlay(.white.opacity(0.2)).padding(.vertical, 8)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Capture output").font(.caption.weight(.semibold))
-                        Text("Selected · \(stabilizationChoiceTitle(settings.effectiveVideoStabilizationChoice))")
-                        if settings.usesMultiCamSession {
-                            ForEach(["front", "back"], id: \.self) { side in
-                                Text("\(side == "front" ? "Front" : "Rear") · \(stabilizationStatusText(capability.multiCameraStabilization[side]))")
-                            }
-                            if settings.multiCamProcessingMode == .hardwareOnly {
-                                Text("HW preview stabilization depends on device support. Select SW + HW to preview the capture frames.")
-                            }
-                        } else {
-                            Text("Applied · \(capability.activeVideoStabilizationModeRawValue.map(stabilizationModeTitle) ?? "Pending")")
-                        }
-                        if settings.horizonLockMode.isEnabled {
-                            Text("Horizon Lock · Roll correction; hardware shake stabilization is off")
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.7))
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("shotguide.camera.stabilizationStatus")
-                }
-                .padding(.top, 8)
+                CameraStabilizationSettingsPanel(
+                    settings: $settings,
+                    isRecording: $isRecording,
+                    isStabilizationPopoverPresented: $isStabilizationPopoverPresented,
+                    capability: capability,
+                    stabilizationChoiceTitle: stabilizationChoiceTitle,
+                    stabilizationModeTitle: stabilizationModeTitle,
+                    stabilizationStatusText: stabilizationStatusText,
+                    notifySettingsChanged: notifySettingsChanged
+                )
             }
             .cameraTopPopoverSurface()
         }
@@ -1353,13 +909,6 @@ struct CameraControlsView: View {
         return true
     }
 
-    /// APRALL2801: whether the current (non-Cinematic) mode should apply the
-    /// software depth-of-field blur. OFF until the user enables it by moving the
-    /// slider off f/16 or toggling it on.
-    private var softwareApertureActive: Bool {
-        mode != .cinematic && settings.softwareApertureEnabled
-    }
-
     /// Software aperture range and default for non-Cinematic modes.
     private var softwareApertureRange: ClosedRange<Double> {
         // APRALL2801: on hardware with a physical variable aperture, the slider
@@ -1369,22 +918,6 @@ struct CameraControlsView: View {
             return Double(hardware.minimumAperture)...Double(hardware.maximumAperture)
         }
         return 1.4...16
-    }
-    private var softwareApertureTitle: String {
-        guard softwareApertureActive else { return cameraUIString("camera.value.off") }
-        // APRALL2801: mirror the Cinematic "f/req → f/applied" readback when a
-        // physical aperture is driving the lens; otherwise show the requested f.
-        let hardware = capability.hardwareApertureStatus
-        if hardware.isSupported {
-            // APRDET1006: show the edited value immediately, independently of
-            // the asynchronous hardware readback, without hiding hundredths.
-            let requested = softwareApertureBinding.wrappedValue
-            let applied = hardware.appliedAperture > 0 ? Double(hardware.appliedAperture) : requested
-            let req = ApertureControlScale.title(requested)
-            guard hardware.isActive, abs(Double(applied) - requested) >= 0.005 else { return req }
-            return "\(req) → \(ApertureControlScale.title(Double(applied)))"
-        }
-        return ApertureControlScale.title(softwareApertureBinding.wrappedValue)
     }
     private var softwareApertureBinding: Binding<Double> {
         Binding(
@@ -1901,194 +1434,19 @@ struct CameraControlsView: View {
         .accessibilityIdentifier("shotguide.camera.captureInfoRow")
     }
 
-    // Selectable video resolutions come from the active lens and mode policy.
-    private var standardVideoFormats: [CameraFormat] {
-        capability.formats.filter { $0.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled) }
-    }
-
-    private var videoResolutionChoices: [CaptureVideoResolution] {
-        if mode == .video {
-            let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
-            return Array(CaptureVideoResolution.sortedUnique(options.map(\.resolution)).reversed())
-        }
-        // Other modes use the observed active sensor's supported formats.
-        let lensID = capability.activeVideoDeviceID
-        let raw = standardVideoFormats
-            .filter { lensID == nil || $0.deviceID == lensID }
-            .map { CaptureVideoResolution(width: $0.width, height: $0.height) }
-            .filter(\.atLeastHD720)
-        return CaptureVideoResolution.sortedUnique(raw).reversed()
-    }
-
-    // Frame-rate choices for the active lens (video modes), high→low.
-    private var videoFrameRateChoices: [Double] {
-        if mode == .video {
-            return Array(Set(VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
-                .filter { sameVideoResolution($0.resolution, settings.videoResolution) }
-                .map(\.frameRate))).sorted(by: >)
-        }
-        let lensID = capability.activeVideoDeviceID
-        let matchingFormats = standardVideoFormats
-            .filter { format in
-                (lensID == nil || format.deviceID == lensID)
-                    && (settings.videoResolution.isAutomatic
-                        || sameVideoResolution(
-                            CaptureVideoResolution(width: format.width, height: format.height),
-                            settings.videoResolution
-                        ))
-            }
-        let rates = matchingFormats
-            .flatMap { [$0.minimumFrameRate, $0.maximumFrameRate] }
-            .filter { $0.isFinite && $0 > 0 }
-        let common: Set<Double> = [24, 25, 30, 60, 120, 240]
-        return Set(rates.map { $0.rounded() }).union(common.filter { rate in
-            matchingFormats.contains {
-                $0.minimumFrameRate <= rate + 0.01 && $0.maximumFrameRate >= rate - 0.01
-            }
-        }).sorted(by: >)
-    }
-
-    // Unified format popover: Resolution + Aspect + (video) Frame rate.
     private var topLeftFormatPopover: some View {
-        let isVideo = mode.requiresVideoRecording && !settings.usesMultiCamSession
-        return VStack(spacing: 0) {
-            popoverSectionHeader(cameraUIString("camera.menu.resolution"))
-            if isVideo {
-                ForEach(videoResolutionChoices, id: \.self) { resolution in
-                    popoverRow(
-                        title: videoResolutionLabel(resolution),
-                        selected: sameVideoResolution(settings.videoResolution, resolution)
-                    ) {
-                        settings.videoResolution = resolution
-                        let maximumFrameRate: Double? = if mode == .video {
-                            VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
-                                .filter { sameVideoResolution($0.resolution, resolution) }
-                                .map(\.frameRate)
-                                .max()
-                        } else {
-                            standardVideoFormats.filter({
-                                (capability.activeVideoDeviceID == nil
-                                    || $0.deviceID == capability.activeVideoDeviceID)
-                                    && sameVideoResolution(
-                                        CaptureVideoResolution(width: $0.width, height: $0.height),
-                                        resolution
-                                    )
-                            }).map(\.maximumFrameRate).filter({ $0.isFinite && $0 > 0 }).max()
-                        }
-                        if let highest = maximumFrameRate {
-                            settings.frameRate = highest
-                        }
-                        notifySettingsChanged()
-                    }
-                    .accessibilityIdentifier("shotguide.camera.videoResolution.\(resolution.rawValue)")
-                }
-            } else {
-                let photoStandard = capability.supportedPhotoResolutions.filter(\.atLeastHD1080)
-                let photoLow = capability.supportedPhotoResolutions.filter { !$0.atLeastHD1080 }
-                ForEach(photoStandard, id: \.self) { resolution in
-                    popoverRow(
-                        title: Self.resolutionOnly(resolution.displayLabel(portrait: outputIsPortrait)),
-                        selected: settings.photoResolution == resolution
-                    ) {
-                        settings.photoResolution = resolution
-                        notifySettingsChanged()
-                    }
-                    .accessibilityIdentifier("shotguide.camera.photoResolution.\(resolution.rawValue)")
-                }
-                if !photoLow.isEmpty {
-                    // Sub-1080 photo resolutions are collapsed under a
-                    // "Low Resolution" more-view so they don't clutter the list.
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) { showLowPhotoResolutions.toggle() }
-                    } label: {
-                        HStack {
-                            Text("Low Resolution").font(.system(size: 15))
-                            Spacer()
-                            Image(systemName: showLowPhotoResolutions ? "chevron.down" : "chevron.right")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .padding(.horizontal, 16)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("shotguide.camera.photoResolution.lowMore")
-                    if showLowPhotoResolutions {
-                        ForEach(photoLow, id: \.self) { resolution in
-                            popoverRow(
-                                title: Self.resolutionOnly(resolution.displayLabel(portrait: outputIsPortrait)),
-                                selected: settings.photoResolution == resolution
-                            ) {
-                                settings.photoResolution = resolution
-                                notifySettingsChanged()
-                            }
-                            .accessibilityIdentifier("shotguide.camera.photoResolution.\(resolution.rawValue)")
-                        }
-                    }
-                }
-            }
-
-            Divider().overlay(.white.opacity(0.15))
-            popoverSectionHeader("Aspect Ratio")
-            ForEach(settings.horizonLockMode.isEnabled
-                    ? (mode == .video ? [.fourByThree, .oneByOne] : [.fourByThree])
-                    : CameraAspectRatio.allCases) { ratio in
-                popoverRow(title: ratio.rawValue, selected: settings.aspectRatio == ratio) {
-                    settings.aspectRatio = ratio
-                    notifySettingsChanged()
-                }
-                .accessibilityIdentifier("shotguide.camera.aspect.\(ratio.rawValue)")
-            }
-
-            if isVideo, !videoFrameRateChoices.isEmpty {
-                Divider().overlay(.white.opacity(0.15))
-                popoverSectionHeader("Frame Rate")
-                ForEach(videoFrameRateChoices, id: \.self) { rate in
-                    popoverRow(
-                        title: "\(Int(rate)) FPS",
-                        selected: Int(settings.frameRate) == Int(rate)
-                    ) {
-                        settings.frameRate = rate
-                        notifySettingsChanged()
-                    }
-                    .accessibilityIdentifier("shotguide.camera.frameRate.\(Int(rate))")
-                }
-            }
-        }
-        .foregroundStyle(.white)
-    }
-
-    private func sameVideoResolution(_ a: CaptureVideoResolution, _ b: CaptureVideoResolution) -> Bool {
-        max(a.width, a.height) == max(b.width, b.height)
-            && min(a.width, a.height) == min(b.width, b.height)
-    }
-
-    private func popoverSectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.7))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 6)
-    }
-
-    private func popoverRow(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            action()
-            isVideoFormatPopoverPresented = false
-        } label: {
-            HStack {
-                Text(title).font(.system(size: 15))
-                Spacer()
-                if selected { Image(systemName: "checkmark").fontWeight(.semibold) }
-            }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(isRecording)
+        CameraFormatSettingsPanel(
+            mode: $mode,
+            settings: $settings,
+            isRecording: $isRecording,
+            isVideoFormatPopoverPresented: $isVideoFormatPopoverPresented,
+            showLowPhotoResolutions: $showLowPhotoResolutions,
+            capability: capability,
+            outputIsPortrait: outputIsPortrait,
+            videoResolutionLabel: videoResolutionLabel,
+            resolutionOnly: Self.resolutionOnly,
+            notifySettingsChanged: notifySettingsChanged
+        )
     }
 
     private var videoFormatControls: some View {
@@ -3795,120 +3153,23 @@ struct CameraControlsView: View {
 
     @ViewBuilder
     private var gridSelectionMenuItems: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                clearGridSelection()
-            } label: {
-                Label(cameraUIString("camera.grid.off"), systemImage: isGridSelectionEmpty
-                    ? "checkmark.square.fill" : CameraGridPreset.off.symbolName)
-            }
-            .accessibilityIdentifier("shotguide.camera.grid.off")
-
-            HStack(alignment: .top, spacing: 12) {
-              VStack(alignment: .leading, spacing: 4) {
-                Text("Overlay")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.68))
-                .padding(.top, 4)
-
-            ForEach(CameraOverlayGridSlot.allCases) { slot in
-                VStack(alignment: .leading, spacing: 2) {
-                    Button {
-                        isGridSelectionPopoverPresented = false
-                        onOverlayGridSlot(slot)
-                    } label: {
-                        Label("Overlay \(slot.rawValue)", systemImage: overlayGridSlotSymbolName(slot))
-                    }
-                    .accessibilityIdentifier("shotguide.camera.overlayGrid.slot.\(slot.rawValue)")
-                    .accessibilityValue(overlayGridSlotAccessibilityValue(slot))
-
-                    if configuredOverlayPhotoSlots.contains(slot) {
-                        Button {
-                            isGridSelectionPopoverPresented = false
-                            onOverlayGridPhotoRemoved(slot)
-                        } label: {
-                            Label("Remove Photo", systemImage: "checkmark.square.fill")
-                        }
-                        .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.toggle.\(slot.rawValue)")
-                        .accessibilityLabel("Remove Photo from Overlay \(slot.rawValue)")
-                        .accessibilityValue("Imported · 50% opacity")
-                    } else {
-                        PhotosPicker(
-                            selection: Binding<PhotosPickerItem?>(
-                                get: { nil },
-                                set: { item in
-                                    guard let item else { return }
-                                    isGridSelectionPopoverPresented = false
-                                    onOverlayGridPhotoSelected(slot, item)
-                                }
-                            ),
-                            matching: .images,
-                            preferredItemEncoding: .current,
-                            photoLibrary: .shared()
-                        ) {
-                            Label("Add Photo", systemImage: "photo.on.rectangle")
-                        }
-                        .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.import.\(slot.rawValue)")
-                        .accessibilityLabel("Add Photo to Overlay \(slot.rawValue)")
-                        .accessibilityValue("None")
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-
-            Button {
-                clearOverlayGridSelection()
-            } label: {
-                Label("Overlay Off", systemImage: settings.overlayGridSlot == nil
-                    ? "checkmark.square.fill" : "square")
-            }
-            .accessibilityIdentifier("shotguide.camera.overlayGrid.off")
-              }
-
-              Divider()
-
-              VStack(alignment: .leading, spacing: 4) {
-                Button {
-                    setGridPreset(.off)
-                } label: {
-                    Label("Turn built-in grid off", systemImage: isBuiltInGridSelectionEmpty
-                        ? "checkmark.square.fill" : "square")
-                }
-                .accessibilityIdentifier("shotguide.camera.grid.preset.off")
-
-                Text("Grid")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.68))
-                .padding(.top, 4)
-
-            ForEach(CameraGridPreset.allCases.filter { $0 != .off }) { preset in
-                Button {
-                    setGridPreset(preset)
-                } label: {
-                    Label(
-                        gridPresetTitle(preset),
-                        systemImage: settings.nByNGridDimension == nil && settings.gridPreset == preset
-                            ? "checkmark.square.fill" : preset.symbolName
-                    )
-                }
-                .accessibilityIdentifier("shotguide.camera.grid.preset.\(preset.rawValue)")
-            }
-
-            CameraTopSelectionMenu(
-                title: nByNGridTitle,
-                selected: settings.resolvedNByNGridDimension ?? 0,
-                options: Array(CameraGridLayerKind.minimumDimension...CameraGridLayerKind.maximumDimension),
-                optionTitle: { "\($0)×\($0)" },
-                onSelect: { setGridDimension($0) },
-                optionIdentifier: { "shotguide.camera.grid.dimension.\($0)" }
-            ) {
-                Label(nByNGridTitle, systemImage: settings.resolvedNByNGridDimension != nil
-                      ? "checkmark.square.fill" : "square.grid.3x3")
-            }
-            .accessibilityIdentifier("shotguide.camera.grid.nByN")
-              }
-            }
-        }
+        CameraGridSettingsPanel(
+            settings: $settings,
+            isGridSelectionPopoverPresented: $isGridSelectionPopoverPresented,
+            configuredOverlayGridSlots: configuredOverlayGridSlots,
+            configuredOverlayPhotoSlots: configuredOverlayPhotoSlots,
+            isGridSelectionEmpty: isGridSelectionEmpty,
+            isBuiltInGridSelectionEmpty: isBuiltInGridSelectionEmpty,
+            nByNGridTitle: nByNGridTitle,
+            clearGridSelection: clearGridSelection,
+            clearOverlayGridSelection: clearOverlayGridSelection,
+            setGridPreset: setGridPreset,
+            setGridDimension: setGridDimension,
+            onOverlayGridSlot: onOverlayGridSlot,
+            onOverlayGridPhotoSelected: onOverlayGridPhotoSelected,
+            onOverlayGridPhotoRemoved: onOverlayGridPhotoRemoved,
+            gridPresetTitle: gridPresetTitle
+        )
     }
 
     private var gridSelectionTitle: String {
@@ -3926,17 +3187,6 @@ struct CameraControlsView: View {
 
     private var gridSelectionSymbolName: String {
         isGridSelectionEmpty ? CameraGridPreset.off.symbolName : "square.grid.3x3.fill"
-    }
-
-    private func overlayGridSlotSymbolName(_ slot: CameraOverlayGridSlot) -> String {
-        if settings.overlayGridSlot == slot { return "checkmark.square.fill" }
-        return configuredOverlayGridSlots.contains(slot) ? "square.grid.3x3.fill" : "square.dashed"
-    }
-
-    private func overlayGridSlotAccessibilityValue(_ slot: CameraOverlayGridSlot) -> String {
-        let shape = configuredOverlayGridSlots.contains(slot) ? "Shape saved" : "Shape empty"
-        let photo = configuredOverlayPhotoSlots.contains(slot) ? "Album photo selected" : "No album photo"
-        return "\(shape), \(photo)"
     }
 
     private func setGridPreset(_ preset: CameraGridPreset) {

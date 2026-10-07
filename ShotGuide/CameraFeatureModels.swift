@@ -380,6 +380,9 @@ struct CameraFormat: Identifiable, Hashable, Sendable {
     var supportedColorSpaceRawValues: [Int] = [AVCaptureColorSpace.sRGB.rawValue]
 
     var supportedStabilizationModes: [Int] = []
+    // FPSSEL1007: generic video ranges may exceed native Cinematic support.
+    var cinematicMinimumFrameRate: Double? = nil
+    var cinematicMaximumFrameRate: Double? = nil
 
     func supportsStandardVideoColor(hdrEnabled: Bool) -> Bool {
         CameraCaptureColorSpacePolicy.preferred(

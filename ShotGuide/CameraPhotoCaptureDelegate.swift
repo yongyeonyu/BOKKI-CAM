@@ -1,0 +1,223 @@
+@preconcurrency import AVFoundation
+import CameraCore
+import CoreImage
+import CoreMedia
+import CoreVideo
+import Foundation
+import ImageIO
+import StillModes
+import UniformTypeIdentifiers
+
+// RFC0181006: native photo result assembly; CameraCaptureService owns its lifetime.
+final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
+    private let settings: ShotGuideCaptureSettings
+    private let capturedAt: Date
+    private let lensPosition: Float?
+    private let focusStackPlan: FocusStackPlan
+    private let completion: (Result<CaptureResult, Error>) -> Void
+    private var photoData: Data?
+    private var metadata: [String: String] = [:]
+    private var depthData: Data?
+    private var portraitEffectsMatte: Data?
+    private var calibrationData: Data?
+    private var timestampSeconds: Double = 0
+    private var livePhotoURL: URL?
+    private var processingError: Error?
+    private var didComplete = false
+
+    init(
+        settings: ShotGuideCaptureSettings,
+        livePhotoURL: URL?,
+        capturedAt: Date,
+        lensPosition: Float?,
+        focusStackPlan: FocusStackPlan,
+        completion: @escaping (Result<CaptureResult, Error>) -> Void
+    ) {
+        self.settings = settings
+        self.capturedAt = capturedAt
+        self.lensPosition = lensPosition
+        self.focusStackPlan = focusStackPlan
+        self.livePhotoURL = livePhotoURL
+        self.completion = completion
+        super.init()
+    }
+
+    func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishProcessingPhoto photo: AVCapturePhoto,
+        error: Error?
+    ) {
+        if let error {
+            processingError = error
+            return
+        }
+        guard let data = photo.fileDataRepresentation() else {
+            processingError = CaptureError.captureFailed("사진 데이터가 없습니다.")
+            return
+        }
+        photoData = data
+        if photo.isRawPhoto, let pixelBuffer = photo.pixelBuffer {
+            let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+            metadata["bayerRAW"] = String(AVCapturePhotoOutput.isBayerRAWPixelFormat(pixelFormat))
+            metadata["appleProRAW"] = String(AVCapturePhotoOutput.isAppleProRAWPixelFormat(pixelFormat))
+            metadata["rawPixelFormat"] = String(pixelFormat)
+        }
+        timestampSeconds = photo.timestamp.seconds
+        let exifOrientation = (photo.metadata[kCGImagePropertyOrientation as String] as? NSNumber)
+            .flatMap { CGImagePropertyOrientation(rawValue: $0.uint32Value) }
+        if let value = photo.depthData {
+            let sourcePixelFormat = CVPixelBufferGetPixelFormatType(value.depthDataMap)
+            let orientedDepth = exifOrientation.map(value.applyingExifOrientation) ?? value
+            let depthQualityIsUsable = value.depthDataQuality == .high
+            metadata["depthDataAccuracy"] = String(describing: value.depthDataAccuracy)
+            metadata["depthDataQuality"] = String(describing: value.depthDataQuality)
+            metadata["depthDataSourcePixelFormat"] = String(sourcePixelFormat)
+            let metricDepth: AVDepthData?
+            if orientedDepth.depthDataType == kCVPixelFormatType_DepthFloat32 {
+                metricDepth = orientedDepth
+            } else if orientedDepth.availableDepthDataTypes.contains(kCVPixelFormatType_DepthFloat32) {
+                metricDepth = orientedDepth.converting(
+                    toDepthDataType: kCVPixelFormatType_DepthFloat32
+                )
+            } else {
+                metricDepth = nil
+            }
+            if depthQualityIsUsable,
+               let metricDepth,
+               let normalized = PhotoDepthMapNormalizer.encode(metricDepth.depthDataMap) {
+                depthData = normalized.data
+                metadata["depthDataAvailable"] = "true"
+                metadata["depthDataDelivered"] = "true"
+                metadata["depthDataPixelFormat"] = String(kCVPixelFormatType_DepthFloat32)
+                metadata["depthDataEncoding"] = "normalized_metric_depth_png"
+                metadata["depthDataNearMeters"] = String(normalized.nearDepthMeters)
+                metadata["depthDataFarMeters"] = String(normalized.farDepthMeters)
+                metadata["depthDataValidPixelRatio"] = String(normalized.validPixelRatio)
+            } else {
+                metadata["depthDataAvailable"] = "false"
+                metadata["depthDataDelivered"] = "true"
+                if !depthQualityIsUsable {
+                    metadata["depthDataEncoding"] = "quality_low_vision_fallback"
+                } else {
+                    metadata["depthDataEncoding"] = metricDepth == nil
+                        ? "depth_float32_conversion_unsupported"
+                        : "normalization_failed"
+                }
+            }
+        } else {
+            metadata["depthDataAvailable"] = "false"
+            metadata["depthDataDelivered"] = "false"
+        }
+        if let value = photo.portraitEffectsMatte {
+            let orientedMatte = exifOrientation.map(value.applyingExifOrientation) ?? value
+            portraitEffectsMatte = auxiliaryImageData(from: orientedMatte.mattingImage)
+            // PORFIX1003: report the mask actually serialized for processing.
+            metadata["portraitEffectsMatteAvailable"] = String(portraitEffectsMatte != nil)
+        } else {
+            metadata["portraitEffectsMatteAvailable"] = "false"
+        }
+        if let value = photo.cameraCalibrationData {
+            calibrationData = try? NSKeyedArchiver.archivedData(
+                withRootObject: value,
+                requiringSecureCoding: false
+            )
+            metadata["calibrationDataAvailable"] = "true"
+        } else {
+            metadata["calibrationDataAvailable"] = "false"
+        }
+        for (key, value) in photo.metadata {
+            metadata[key] = String(describing: value)
+        }
+    }
+
+    func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishProcessingLivePhotoToMovieFileAt outputFileURL: URL,
+        duration: CMTime,
+        photoDisplayTime: CMTime,
+        resolvedSettings: AVCaptureResolvedPhotoSettings,
+        error: Error?
+    ) {
+        if let error {
+            processingError = error
+        } else {
+            livePhotoURL = outputFileURL
+        }
+    }
+
+    func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishCapturingDeferredPhotoProxy deferredPhotoProxy: AVCaptureDeferredPhotoProxy?,
+        error: Error?
+    ) {
+        if let error {
+            processingError = error
+            return
+        }
+        guard let data = deferredPhotoProxy?.fileDataRepresentation() else {
+            processingError = CaptureError.captureFailed("지연 처리 사진 데이터가 없습니다.")
+            return
+        }
+        photoData = data
+        metadata["resourceType"] = "photoProxy"
+    }
+
+    func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+        error: Error?
+    ) {
+        guard !didComplete else { return }
+        didComplete = true
+        if let error = error ?? processingError {
+            completion(.failure(CaptureError.captureFailed(error.localizedDescription)))
+            return
+        }
+        guard let photoData else {
+            completion(.failure(CaptureError.captureFailed("사진 데이터가 없습니다.")))
+            return
+        }
+        var resultMetadata = metadata
+        resultMetadata["captureTimestampSeconds"] = String(timestampSeconds)
+        resultMetadata["rawPhotoDimensions"] = "\(resolvedSettings.rawPhotoDimensions.width)x\(resolvedSettings.rawPhotoDimensions.height)"
+        resultMetadata["focusStackFrameCountRecommended"] = String(focusStackPlan.frameCount)
+        resultMetadata["focusStackCaptureExecuted"] = "false"
+        if let lensPosition {
+            resultMetadata["lensPosition"] = String(lensPosition)
+        }
+        let payload = PhotoCapturePayload(
+            imageData: photoData,
+            depthData: depthData,
+            portraitEffectsMatte: portraitEffectsMatte,
+            calibrationData: calibrationData,
+            timestampSeconds: timestampSeconds,
+            capturedAt: capturedAt,
+            lensPosition: lensPosition,
+            focusStackPlan: focusStackPlan
+        )
+        completion(.success(CaptureResult(
+            kind: .photo,
+            data: photoData,
+            pairedVideoURL: livePhotoURL,
+            mode: settings.mode,
+            capturedAt: capturedAt,
+            metadata: resultMetadata,
+            photoPayload: payload
+        )))
+    }
+
+    private func auxiliaryImageData(from pixelBuffer: CVPixelBuffer) -> Data? {
+        let context = CIContext(options: [.cacheIntermediates: false])
+        let image = CIImage(cvPixelBuffer: pixelBuffer)
+        guard let cgImage = context.createCGImage(image, from: image.extent) else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else { return nil }
+        CGImageDestinationAddImage(destination, cgImage, nil)
+        return CGImageDestinationFinalize(destination) ? output as Data : nil
+    }
+}

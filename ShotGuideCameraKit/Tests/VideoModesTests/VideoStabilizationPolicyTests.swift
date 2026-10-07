@@ -3,6 +3,97 @@ import XCTest
 @testable import VideoModes
 
 final class VideoStabilizationPolicyTests: XCTestCase {
+    func testCINLAT1006DormantVideoSettingsCannotDisableFastCinematicPreview() throws {
+        for enhanced in [false, true] {
+            for interval in [0.0, 1.0] {
+                for horizon in [false, true] {
+                    let carriesRecording = VideoModeStabilizationPolicy.videoDataOutputCarriesRecordingSamples(
+                        for: .cinematic, horizonLockEnabled: horizon,
+                        enhancedMicrophoneEnabled: enhanced, timeLapseIntervalSeconds: interval)
+                    XCTAssertEqual(carriesRecording, horizon)
+                    let requested = try XCTUnwrap(VideoModeStabilizationPolicy.videoDataOutputPreference(
+                        for: .cinematic, horizonLockEnabled: horizon, shakeStrength: .high,
+                        configured: nil, choice: .action))
+                    XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+                        recordingPreference: requested, carriesRecordingSamples: carriesRecording,
+                        previewSized: false, supportsPreviewOptimized: true,
+                        supportsLowLatency: true, supportsStandard: true), horizon ? .off : .lowLatency)
+                    XCTAssertEqual(VideoModeStabilizationPolicy.videoDataOutputCarriesRecordingSamples(
+                        for: .video, horizonLockEnabled: horizon,
+                        enhancedMicrophoneEnabled: enhanced, timeLapseIntervalSeconds: interval),
+                        horizon || enhanced || interval > 0)
+                    XCTAssertTrue(VideoModeStabilizationPolicy.videoDataOutputCarriesRecordingSamples(
+                        for: .timeLapse, horizonLockEnabled: horizon,
+                        enhancedMicrophoneEnabled: enhanced, timeLapseIntervalSeconds: interval))
+                }
+            }
+        }
+        for mode in [CameraMode.photo, .portrait, .slowMotion, .spatialVideo, .dualAspect] {
+            XCTAssertFalse(VideoModeStabilizationPolicy.videoDataOutputCarriesRecordingSamples(
+                for: mode, horizonLockEnabled: true, enhancedMicrophoneEnabled: true,
+                timeLapseIntervalSeconds: 1))
+        }
+    }
+
+    // CINLAT1006: Cine must replace a previous Video connection's Auto/High
+    // request even when the graph supplies no configured stabilization value.
+    func testCINLAT1006CinematicColdAndWarmTransitionsChooseExplicitPreview() throws {
+        let configuredValues: [CaptureStabilization?] = [nil, .off, .standard, .cinematic, .auto]
+        for configured in configuredValues {
+            for choice in VideoStabilizationChoice.allCases {
+                let requested = try XCTUnwrap(VideoModeStabilizationPolicy.videoDataOutputPreference(
+                    for: .cinematic, horizonLockEnabled: false, shakeStrength: .high,
+                    configured: configured, choice: choice))
+                XCTAssertEqual(requested, .cinematicExtended)
+                XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+                    recordingPreference: requested, carriesRecordingSamples: false,
+                    previewSized: false, supportsPreviewOptimized: true,
+                    supportsLowLatency: true, supportsStandard: true), .lowLatency)
+                XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+                    recordingPreference: requested, carriesRecordingSamples: false,
+                    previewSized: false, supportsPreviewOptimized: true,
+                    supportsLowLatency: false, supportsStandard: true), .standard)
+                XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+                    recordingPreference: requested, carriesRecordingSamples: false,
+                    previewSized: true, supportsPreviewOptimized: true,
+                    supportsLowLatency: true, supportsStandard: true), .previewOptimized)
+                XCTAssertEqual(VideoModeStabilizationPolicy.movieOutputPreference(
+                    for: .cinematic, horizonLockEnabled: false, shakeStrength: .high,
+                    fallback: configured ?? .auto, choice: choice), .cinematicExtended)
+            }
+        }
+    }
+
+    func testCINLAT1006CinematicHorizonRetainsLevelingAndMoviePolicy() throws {
+        for configured: CaptureStabilization? in [nil, .off, .cinematic, .auto] {
+            let requested = try XCTUnwrap(VideoModeStabilizationPolicy.videoDataOutputPreference(
+                for: .cinematic, horizonLockEnabled: true, shakeStrength: .high,
+                configured: configured, choice: .action))
+            XCTAssertEqual(requested, .off)
+            XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+                recordingPreference: requested, carriesRecordingSamples: true,
+                previewSized: false, supportsPreviewOptimized: true,
+                supportsLowLatency: true, supportsStandard: true), .off)
+            XCTAssertEqual(VideoModeStabilizationPolicy.movieOutputPreference(
+                for: .cinematic, horizonLockEnabled: true, shakeStrength: .high,
+                fallback: configured ?? .auto, choice: .action), .cinematicExtended)
+        }
+    }
+
+    func testCINLAT1006CinematicUnsupportedFastPreviewKeepsExplicitFallback() throws {
+        let requested = try XCTUnwrap(VideoModeStabilizationPolicy.videoDataOutputPreference(
+            for: .cinematic, horizonLockEnabled: false, shakeStrength: .off,
+            configured: nil))
+        XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+            recordingPreference: requested, carriesRecordingSamples: false,
+            previewSized: false, supportsPreviewOptimized: true,
+            supportsLowLatency: false, supportsStandard: false), .cinematicExtended)
+        XCTAssertEqual(VideoModeStabilizationPolicy.previewDataPreference(
+            recordingPreference: requested, carriesRecordingSamples: true,
+            previewSized: true, supportsPreviewOptimized: true,
+            supportsLowLatency: true, supportsStandard: true), .cinematicExtended)
+    }
+
     func testFastPreviewNeverChangesRecordingSamplesOrUnsupportedFormats() {
         for preference in [VideoConnectionStabilizationPreference.cinematicExtended,
                            .cinematicExtendedEnhanced] {

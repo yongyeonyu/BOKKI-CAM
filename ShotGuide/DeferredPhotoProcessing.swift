@@ -105,286 +105,15 @@ actor DeferredPhotoProcessing {
     }()
 
     private let renderer: PhotoRenderer
+    private let jobStore: DeferredPhotoJobStore
+    private let photoLibraryWriter: DeferredPhotoLibraryWriter
     private let lutVideoProcessor: CameraLUTVideoProcessor
     private let backgroundLUTVideoProcessor: CameraLUTVideoProcessor
     private var activeTakeIDs: Set<String> = []
     private var autoRetryAttempts: [String: Int] = [:]
     private var waitingTakeIDs: [String: [CheckedContinuation<Void, Never>]] = [:]
 
-    private enum JobKind: String, Codable, Sendable {
-        case multiPhoto
-        case singlePhoto
-    }
-
-    private enum JobStage: String, Codable, Sendable {
-        case originalsPersisted
-        case originalsSaved
-        case processing
-        case outputsPersisted
-        case completed
-        case blocked
-    }
-
-    private struct DeferredPhotoJob: Codable, Sendable {
-        static let currentSchemaVersion = 3
-
-        let schemaVersion: Int
-        let kind: JobKind
-        let takeID: String
-        let multiPhotoTake: MultiPhotoTake?
-        let phaseTimings: [MultiPhotoPhaseTiming]
-        let lutConfiguration: MultiPhotoLUTConfiguration?
-        let outputFormat: MultiPhotoOutputFormat?
-        let compositionRequest: MultiPhotoCompositionRequest?
-        let photoCodec: PhotoCodec?
-        let lutIdentifier: String?
-        let backgroundOnly: Bool
-        let standardIntensity: Double?
-        let metadataSnapshot: CaptureMetadataSnapshot?
-        let nativeMetadata: [String: String]
-        let originalFiles: [String: String]
-        let auxiliaryFiles: [String: String]
-        var lutFile: String?
-        let saveToPhotos: Bool
-        let createdAt: Date
-        var storagePolicy: CaptureOutputStoragePolicy
-        let regionalLUT: RegionLUTSnapshot?
-        /// APRALL2801: requested software depth-of-field f-number, nil when the
-        /// effect is off. Applied as a masked background blur during processing.
-        let softwareApertureFNumber: Double?
-        /// PORTRA1003: portrait-only controls, independent from the generic
-        /// photo software-aperture path.
-        let portraitEffects: PortraitEffectsConfiguration?
-        let portraitLightingEffect: PortraitLightingEffect?
-        let portraitLightingIntensity: Double?
-        let legacyOutputStoragePolicy: String?
-
-        var derivativeFiles: [String: String]
-        var derivativePairedVideoFiles: [String: String]
-        var compositionFiles: [String: String]
-        var originalPhotoLibraryIdentifiers: [String: String]
-        var derivativePhotoLibraryIdentifiers: [String: String]
-        var compositionPhotoLibraryIdentifiers: [String: String]
-        var failures: [String: String]
-        var stage: JobStage
-        var missingLUTIdentifier: String?
-
-        var isRunnable: Bool {
-            stage != .completed && (stage != .blocked || missingLUTIdentifier != nil)
-        }
-
-        var originalKeys: [String] {
-            originalFiles.keys.sorted()
-        }
-
-        init(
-            kind: JobKind,
-            takeID: String,
-            multiPhotoTake: MultiPhotoTake? = nil,
-            phaseTimings: [MultiPhotoPhaseTiming] = [],
-            lutConfiguration: MultiPhotoLUTConfiguration? = nil,
-            outputFormat: MultiPhotoOutputFormat? = nil,
-            compositionRequest: MultiPhotoCompositionRequest? = nil,
-            photoCodec: PhotoCodec? = nil,
-            lutIdentifier: String? = nil,
-            backgroundOnly: Bool = false,
-            standardIntensity: Double? = nil,
-            metadataSnapshot: CaptureMetadataSnapshot?,
-            nativeMetadata: [String: String] = [:],
-            originalFiles: [String: String],
-            auxiliaryFiles: [String: String] = [:],
-            lutFile: String?,
-            saveToPhotos: Bool,
-            createdAt: Date,
-            storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
-            regionalLUT: RegionLUTSnapshot? = nil,
-            softwareApertureFNumber: Double? = nil,
-            portraitEffects: PortraitEffectsConfiguration? = nil,
-            portraitLightingEffect: PortraitLightingEffect? = nil,
-            portraitLightingIntensity: Double? = nil,
-            legacyOutputStoragePolicy: String? = nil,
-            derivativeFiles: [String: String] = [:],
-            derivativePairedVideoFiles: [String: String] = [:],
-            compositionFiles: [String: String] = [:],
-            originalPhotoLibraryIdentifiers: [String: String] = [:],
-            derivativePhotoLibraryIdentifiers: [String: String] = [:],
-            compositionPhotoLibraryIdentifiers: [String: String] = [:],
-            failures: [String: String] = [:],
-            stage: JobStage = .originalsPersisted,
-            missingLUTIdentifier: String? = nil
-        ) {
-            self.schemaVersion = Self.currentSchemaVersion
-            self.kind = kind
-            self.takeID = takeID
-            self.multiPhotoTake = multiPhotoTake
-            self.phaseTimings = phaseTimings
-            self.lutConfiguration = lutConfiguration
-            self.outputFormat = outputFormat
-            self.compositionRequest = compositionRequest
-            self.photoCodec = photoCodec
-            self.lutIdentifier = lutIdentifier
-            self.backgroundOnly = backgroundOnly
-            self.standardIntensity = standardIntensity.map { min(max($0.isFinite ? $0 : 0, 0), 1) }
-            self.metadataSnapshot = metadataSnapshot
-            self.nativeMetadata = nativeMetadata
-            self.originalFiles = originalFiles
-            self.auxiliaryFiles = auxiliaryFiles
-            self.lutFile = lutFile
-            self.saveToPhotos = saveToPhotos
-            self.createdAt = createdAt
-            self.storagePolicy = storagePolicy
-            self.regionalLUT = regionalLUT
-            self.softwareApertureFNumber = softwareApertureFNumber
-            self.portraitEffects = portraitEffects
-            self.portraitLightingEffect = portraitLightingEffect
-            self.portraitLightingIntensity = portraitLightingIntensity.map {
-                min(max($0.isFinite ? $0 : 0, 0), 1)
-            }
-            self.legacyOutputStoragePolicy = legacyOutputStoragePolicy
-            self.derivativeFiles = derivativeFiles
-            self.derivativePairedVideoFiles = derivativePairedVideoFiles
-            self.compositionFiles = compositionFiles
-            self.originalPhotoLibraryIdentifiers = originalPhotoLibraryIdentifiers
-            self.derivativePhotoLibraryIdentifiers = derivativePhotoLibraryIdentifiers
-            self.compositionPhotoLibraryIdentifiers = compositionPhotoLibraryIdentifiers
-            self.failures = failures
-            self.stage = stage
-            self.missingLUTIdentifier = missingLUTIdentifier
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case schemaVersion, kind, takeID, multiPhotoTake, phaseTimings
-            case lutConfiguration, outputFormat, compositionRequest, photoCodec
-            case lutIdentifier, backgroundOnly, standardIntensity, metadataSnapshot, nativeMetadata
-            case originalFiles, auxiliaryFiles, lutFile, saveToPhotos, createdAt
-            case storagePolicy, regionalLUT, legacyOutputStoragePolicy
-            case softwareApertureFNumber, portraitEffects, portraitLightingEffect
-            case portraitLightingIntensity
-            case derivativeFiles, derivativePairedVideoFiles, compositionFiles
-            case originalPhotoLibraryIdentifiers, derivativePhotoLibraryIdentifiers
-            case compositionPhotoLibraryIdentifiers, failures, stage, missingLUTIdentifier
-        }
-
-        init(from decoder: Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            schemaVersion = try values.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
-            guard schemaVersion <= Self.currentSchemaVersion else {
-                throw DeferredPhotoProcessingError.unsupportedSchemaVersion(schemaVersion)
-            }
-            kind = try values.decode(JobKind.self, forKey: .kind)
-            takeID = try values.decode(String.self, forKey: .takeID)
-            multiPhotoTake = try values.decodeIfPresent(MultiPhotoTake.self, forKey: .multiPhotoTake)
-            phaseTimings = try values.decodeIfPresent([MultiPhotoPhaseTiming].self, forKey: .phaseTimings) ?? []
-            lutConfiguration = try values.decodeIfPresent(MultiPhotoLUTConfiguration.self, forKey: .lutConfiguration)
-            outputFormat = try values.decodeIfPresent(MultiPhotoOutputFormat.self, forKey: .outputFormat)
-            compositionRequest = try values.decodeIfPresent(MultiPhotoCompositionRequest.self, forKey: .compositionRequest)
-            photoCodec = try values.decodeIfPresent(PhotoCodec.self, forKey: .photoCodec)
-            lutIdentifier = try values.decodeIfPresent(String.self, forKey: .lutIdentifier)
-            backgroundOnly = try values.decodeIfPresent(Bool.self, forKey: .backgroundOnly) ?? false
-            standardIntensity = try values.decodeIfPresent(Double.self, forKey: .standardIntensity)
-            metadataSnapshot = try values.decodeIfPresent(CaptureMetadataSnapshot.self, forKey: .metadataSnapshot)
-            nativeMetadata = try values.decodeIfPresent([String: String].self, forKey: .nativeMetadata) ?? [:]
-            originalFiles = try values.decodeIfPresent([String: String].self, forKey: .originalFiles) ?? [:]
-            auxiliaryFiles = try values.decodeIfPresent([String: String].self, forKey: .auxiliaryFiles) ?? [:]
-            lutFile = try values.decodeIfPresent(String.self, forKey: .lutFile)
-            saveToPhotos = try values.decodeIfPresent(Bool.self, forKey: .saveToPhotos) ?? true
-            createdAt = try values.decodeIfPresent(Date.self, forKey: .createdAt) ?? .distantPast
-            let decodedSchema = schemaVersion
-            storagePolicy = try values.decodeIfPresent(
-                CaptureOutputStoragePolicy.self,
-                forKey: .storagePolicy
-            ) ?? Self.legacyDefaultStoragePolicy(for: decodedSchema)
-            regionalLUT = try values.decodeIfPresent(RegionLUTSnapshot.self, forKey: .regionalLUT)
-            softwareApertureFNumber = try values.decodeIfPresent(Double.self, forKey: .softwareApertureFNumber)
-            portraitEffects = try values.decodeIfPresent(
-                PortraitEffectsConfiguration.self,
-                forKey: .portraitEffects
-            )
-            portraitLightingEffect = try values.decodeIfPresent(
-                PortraitLightingEffect.self,
-                forKey: .portraitLightingEffect
-            )
-            portraitLightingIntensity = try values.decodeIfPresent(
-                Double.self,
-                forKey: .portraitLightingIntensity
-            ).map { min(max($0.isFinite ? $0 : 0, 0), 1) }
-            legacyOutputStoragePolicy = try values.decodeIfPresent(
-                String.self,
-                forKey: .legacyOutputStoragePolicy
-            )
-            derivativeFiles = try values.decodeIfPresent([String: String].self, forKey: .derivativeFiles) ?? [:]
-            derivativePairedVideoFiles = try values.decodeIfPresent(
-                [String: String].self,
-                forKey: .derivativePairedVideoFiles
-            ) ?? [:]
-            compositionFiles = try values.decodeIfPresent([String: String].self, forKey: .compositionFiles) ?? [:]
-            originalPhotoLibraryIdentifiers = try values.decodeIfPresent(
-                [String: String].self,
-                forKey: .originalPhotoLibraryIdentifiers
-            ) ?? [:]
-            derivativePhotoLibraryIdentifiers = try values.decodeIfPresent(
-                [String: String].self,
-                forKey: .derivativePhotoLibraryIdentifiers
-            ) ?? [:]
-            compositionPhotoLibraryIdentifiers = try values.decodeIfPresent(
-                [String: String].self,
-                forKey: .compositionPhotoLibraryIdentifiers
-            ) ?? [:]
-            failures = try values.decodeIfPresent([String: String].self, forKey: .failures) ?? [:]
-            stage = try values.decodeIfPresent(JobStage.self, forKey: .stage) ?? .originalsPersisted
-            missingLUTIdentifier = try values.decodeIfPresent(String.self, forKey: .missingLUTIdentifier)
-        }
-
-        static func legacyDefaultStoragePolicy(for schemaVersion: Int) -> CaptureOutputStoragePolicy {
-            schemaVersion >= currentSchemaVersion ? .processedOnly : .originalAndProcessed
-        }
-
-        var expectedDerivativeKeys: [String] {
-            switch kind {
-            case .multiPhoto:
-                guard let configuration = lutConfiguration else { return [] }
-                return storagePolicy == .processedOnly || DeferredPhotoProcessing.requestsLUT(configuration)
-                    ? originalKeys
-                    : []
-            case .singlePhoto:
-                guard let intensity = standardIntensity else {
-                    return storagePolicy == .processedOnly ? ["processed"] : []
-                }
-                let requestsLUT = (lutIdentifier.map {
-                    DeferredPhotoProcessing.requestsLUT(
-                        intensity: intensity,
-                        identifier: $0
-                    )
-                } ?? (intensity.isFinite && intensity > 0))
-                    || regionalLUT?.hasEffect == true
-                let requestsAperture = softwareApertureFNumber.map {
-                    SoftwareApertureRenderer.hasEffect(fNumber: $0)
-                } ?? false
-                return storagePolicy == .processedOnly || requestsLUT || requiresPortraitRender || requestsAperture
-                    ? ["processed"] : []
-            }
-        }
-
-        var expectedCompositionKeys: [String] {
-            compositionRequest.map { [$0.targetFOV.rawValue] } ?? []
-        }
-
-        var hasPortraitEffectsConfiguration: Bool {
-            portraitEffects != nil || portraitLightingEffect != nil
-        }
-
-        var requiresPortraitRender: Bool {
-            if let portraitEffects {
-                return portraitEffects.requiresRendering(
-                    lighting: portraitLightingEffect ?? .natural,
-                    intensity: portraitLightingIntensity ?? 1
-                )
-            }
-            guard let portraitLightingEffect else { return false }
-            let intensity = portraitLightingIntensity ?? 1
-            return portraitLightingEffect != .natural && intensity.isFinite && intensity > 0
-        }
-    }
+    private typealias DeferredPhotoJob = DeferredPhotoJobManifest
 
     private struct PhotoLibraryItem: Sendable {
         let key: String
@@ -403,16 +132,7 @@ actor DeferredPhotoProcessing {
         let stillImageTime: LivePhotoStillImageTime
     }
 
-    private struct PhotoSaveItem {
-        let key: String
-        let data: Data
-        let filename: String
-        let capturedAt: Date
-        let location: CLLocation?
-        let pairedVideoData: Data?
-        let pairedVideoFilename: String?
-        var isDeferredProxy = false
-    }
+    private typealias PhotoSaveItem = DeferredPhotoSaveItem
 
     init(
         imageProcessor: CameraEncodedImageProcessor = CameraEncodedImageProcessor(),
@@ -422,7 +142,9 @@ actor DeferredPhotoProcessing {
         backgroundImageProcessor: CameraEncodedImageProcessor? = nil,
         backgroundCompositionProcessor: MultiPhotoCompositionProcessor? = nil,
         backgroundProcessingContext: CIContext? = nil,
-        backgroundLUTVideoProcessor: CameraLUTVideoProcessor? = nil
+        backgroundLUTVideoProcessor: CameraLUTVideoProcessor? = nil,
+        jobStore: DeferredPhotoJobStore = DeferredPhotoJobStore(),
+        photoLibraryWriter: DeferredPhotoLibraryWriter = .live
     ) {
         let foregroundContext = processingContext ?? CIContext(options: [.cacheIntermediates: false])
         let softwareContext = backgroundProcessingContext ?? CIContext(options: [
@@ -436,6 +158,8 @@ actor DeferredPhotoProcessing {
             backgroundCompositionProcessor: backgroundCompositionProcessor ?? MultiPhotoCompositionProcessor(context: softwareContext),
             processingContext: foregroundContext, backgroundProcessingContext: softwareContext
         )
+        self.jobStore = jobStore
+        self.photoLibraryWriter = photoLibraryWriter
         self.lutVideoProcessor = lutVideoProcessor
         self.backgroundLUTVideoProcessor = backgroundLUTVideoProcessor
             ?? CameraLUTVideoProcessor(usesSoftwareRenderer: true)
@@ -801,7 +525,7 @@ actor DeferredPhotoProcessing {
         return jobDirectories()?.contains { directory in
             guard let job = try? Self.loadJob(at: directory) else { return true }
             if job.stage == .completed {
-                return !Self.pendingOutputsAreComplete(
+                return !pendingOutputsAreComplete(
                     for: job,
                     at: directory,
                     includeComposition: true
@@ -822,7 +546,7 @@ actor DeferredPhotoProcessing {
                 continue
             }
             if job.stage == .completed {
-                guard !Self.pendingOutputsAreComplete(
+                guard !pendingOutputsAreComplete(
                     for: job,
                     at: directory,
                     includeComposition: true
@@ -860,7 +584,7 @@ actor DeferredPhotoProcessing {
                 continue
             }
             if job.stage == .completed {
-                guard !Self.pendingOutputsAreComplete(
+                guard !pendingOutputsAreComplete(
                     for: job,
                     at: directory,
                     includeComposition: false
@@ -896,7 +620,7 @@ actor DeferredPhotoProcessing {
         let directory = try jobDirectory(for: validatedID, create: false)
         var job = try Self.loadJob(at: directory)
         guard job.stage != .completed else {
-            guard Self.priorityOutputsAreComplete(for: job, at: directory) else {
+            guard priorityOutputsAreComplete(for: job, at: directory) else {
                 throw DeferredPhotoProcessingError.photoLibraryReadbackFailed(
                     job.takeID
                 )
@@ -933,8 +657,8 @@ actor DeferredPhotoProcessing {
             )
         }
         let identifiers = Self.finalPhotoLibraryIdentifiers(for: job)
-        guard Self.priorityOutputsAreComplete(for: job, at: directory) else {
-            if !Self.photosAuthorizationIsGranted() {
+        guard priorityOutputsAreComplete(for: job, at: directory) else {
+            if !photosAuthorizationIsGranted() {
                 throw DeferredPhotoProcessingError.photosAuthorizationRequired
             }
             throw DeferredPhotoProcessingError.photoLibraryReadbackFailed(
@@ -1440,7 +1164,7 @@ actor DeferredPhotoProcessing {
             guard let identifier = identifiers[key],
                   let relativePath = job.originalFiles[key],
                   let safePath = try? Self.validatedRelativePath(relativePath) else { return true }
-            return !Self.validPhotoIdentifier(
+            return !validPhotoIdentifier(
                 identifier,
                 filename: URL(fileURLWithPath: safePath).lastPathComponent,
                 pairedFilename: Self.pairedVideoFilename(for: job)
@@ -1452,7 +1176,7 @@ actor DeferredPhotoProcessing {
             }
             return identifiers
         }
-        guard Self.photosAuthorizationIsGranted() else {
+        guard photosAuthorizationIsGranted() else {
             throw DeferredPhotoProcessingError.photosAuthorizationRequired
         }
         var firstError: Error?
@@ -1490,11 +1214,11 @@ actor DeferredPhotoProcessing {
                 pairedVideoData = nil
                 pairedVideoFilename = nil
             }
-            if let existing = Self.existingPhotoIdentifier(
+            if let existing = existingPhotoIdentifier(
                 filename: filename,
                 capturedAt: job.createdAt,
                 pairedFilename: pairedVideoFilename
-            ), Self.validPhotoIdentifier(
+            ), validPhotoIdentifier(
                 existing,
                 filename: filename,
                 pairedFilename: pairedVideoFilename
@@ -1517,7 +1241,7 @@ actor DeferredPhotoProcessing {
         if !pending.isEmpty {
             let batchIdentifiers: [String: String]
             do {
-                batchIdentifiers = try await Self.savePhotosBatch(pending)
+                batchIdentifiers = try await savePhotosBatch(pending)
             } catch {
                 batchIdentifiers = [:]
             }
@@ -1533,7 +1257,7 @@ actor DeferredPhotoProcessing {
             for item in pending where batchIdentifiers[item.key] == nil {
                 do {
                     try Task.checkCancellation()
-                    let identifier = try await Self.savePhoto(item)
+                    let identifier = try await savePhoto(item)
                     identifiers[item.key] = identifier
                     job.originalPhotoLibraryIdentifiers = identifiers
                     job.failures.removeValue(forKey: "original:\(item.key)")
@@ -1623,7 +1347,7 @@ actor DeferredPhotoProcessing {
             return job.stage == .completed
         }
         return job.stage != .blocked
-            && Self.priorityOutputsAreComplete(for: job, at: directory)
+            && priorityOutputsAreComplete(for: job, at: directory)
     }
 
     private func queueItem(for job: DeferredPhotoJob) -> CaptureProcessingQueueItem {
@@ -1713,10 +1437,10 @@ actor DeferredPhotoProcessing {
         let id = try validatedTakeID(takeID)
         let directory = try jobDirectory(for: id, create: false)
         let job = try Self.loadJob(at: directory)
-        guard Self.originalsAreComplete(for: job),
-              Self.priorityOutputsAreComplete(for: job, at: directory) else { return nil }
+        guard originalsAreComplete(for: job),
+              priorityOutputsAreComplete(for: job, at: directory) else { return nil }
         let complete = job.stage == .completed
-            && Self.pendingOutputsAreComplete(for: job, at: directory, includeComposition: true)
+            && pendingOutputsAreComplete(for: job, at: directory, includeComposition: true)
         let unsupportedReason: String?
         if complete {
             unsupportedReason = nil
@@ -1774,7 +1498,7 @@ actor DeferredPhotoProcessing {
         let directory = try jobDirectory(for: id, create: false)
         let job = try Self.loadJob(at: directory)
         guard job.stage == .completed,
-              Self.pendingOutputsAreComplete(for: job, at: directory, includeComposition: true) else { return nil }
+              pendingOutputsAreComplete(for: job, at: directory, includeComposition: true) else { return nil }
         return Array(Set(Array(job.originalPhotoLibraryIdentifiers.values)
             + Array(job.derivativePhotoLibraryIdentifiers.values)
             + Array(job.compositionPhotoLibraryIdentifiers.values))).sorted()
@@ -1888,7 +1612,7 @@ actor DeferredPhotoProcessing {
             try Self.persist(job, at: directory)
             return
         }
-        guard Self.photosAuthorizationIsGranted() else {
+        guard photosAuthorizationIsGranted() else {
             job.stage = .outputsPersisted
             try Self.persist(job, at: directory)
             return
@@ -1919,7 +1643,7 @@ actor DeferredPhotoProcessing {
                 let pairedPath = try item.pairedVideoRelativePath.map(Self.validatedRelativePath)
                 let pairedFilename = pairedPath.map { URL(fileURLWithPath: $0).lastPathComponent }
                 if let identifier = item.identifier,
-                   Self.validPhotoIdentifier(
+                   validPhotoIdentifier(
                        identifier,
                        filenames: [filename] + Self.legacyOutputFilenames(for: item, job: job),
                        pairedFilename: pairedFilename
@@ -1950,7 +1674,7 @@ actor DeferredPhotoProcessing {
                 } else {
                     pairedVideoData = nil
                 }
-                let identifier = try await Self.savePhoto(
+                let identifier = try await savePhoto(
                     data: data,
                     filename: filename,
                     capturedAt: job.createdAt,
@@ -1978,8 +1702,8 @@ actor DeferredPhotoProcessing {
             for: job,
             at: directory
         )
-        let outputsComplete = Self.photoLibraryOutputsAreComplete(for: job)
-        let originalsComplete = Self.originalsAreComplete(for: job)
+        let outputsComplete = photoLibraryOutputsAreComplete(for: job)
+        let originalsComplete = originalsAreComplete(for: job)
         if localArtifactsComplete && outputsComplete && originalsComplete {
             job.stage = .completed
         } else {
@@ -2013,20 +1737,20 @@ actor DeferredPhotoProcessing {
         }
     }
 
-    private static func priorityOutputsAreComplete(
+    private func priorityOutputsAreComplete(
         for job: DeferredPhotoJob,
         at directory: URL
     ) -> Bool {
-        guard derivativeArtifactsAreComplete(for: job, at: directory) else {
+        guard Self.derivativeArtifactsAreComplete(for: job, at: directory) else {
             return false
         }
         guard job.saveToPhotos else { return true }
         return job.expectedDerivativeKeys.allSatisfy { key in
             guard let identifier = job.derivativePhotoLibraryIdentifiers[key],
                   let path = job.derivativeFiles[key],
-                  let safePath = try? validatedRelativePath(path) else { return false }
+                  let safePath = try? Self.validatedRelativePath(path) else { return false }
             let pairedFilename = job.derivativePairedVideoFiles[key].flatMap {
-                try? validatedRelativePath($0)
+                try? Self.validatedRelativePath($0)
             }.map { URL(fileURLWithPath: $0).lastPathComponent }
             return validPhotoIdentifier(
                 identifier,
@@ -2036,27 +1760,27 @@ actor DeferredPhotoProcessing {
         }
     }
 
-    private static func pendingOutputsAreComplete(
+    private func pendingOutputsAreComplete(
         for job: DeferredPhotoJob,
         at directory: URL,
         includeComposition: Bool
     ) -> Bool {
         guard priorityOutputsAreComplete(for: job, at: directory) else { return false }
         guard includeComposition else { return true }
-        return localArtifactsAreComplete(for: job, at: directory)
+        return Self.localArtifactsAreComplete(for: job, at: directory)
             && photoLibraryOutputsAreComplete(for: job)
             && originalsAreComplete(for: job)
     }
 
-    private static func photoLibraryOutputsAreComplete(
+    private func photoLibraryOutputsAreComplete(
         for job: DeferredPhotoJob
     ) -> Bool {
         let derivativesComplete = job.expectedDerivativeKeys.allSatisfy { key in
             guard let identifier = job.derivativePhotoLibraryIdentifiers[key],
                   let path = job.derivativeFiles[key],
-                  let safePath = try? validatedRelativePath(path) else { return false }
+                  let safePath = try? Self.validatedRelativePath(path) else { return false }
             let pairedFilename = job.derivativePairedVideoFiles[key].flatMap {
-                try? validatedRelativePath($0)
+                try? Self.validatedRelativePath($0)
             }.map { URL(fileURLWithPath: $0).lastPathComponent }
             return validPhotoIdentifier(
                 identifier,
@@ -2067,7 +1791,7 @@ actor DeferredPhotoProcessing {
         let compositionsComplete = job.expectedCompositionKeys.allSatisfy { key in
             guard let identifier = job.compositionPhotoLibraryIdentifiers[key],
                   let path = job.compositionFiles[key],
-                  let safePath = try? validatedRelativePath(path) else { return false }
+                  let safePath = try? Self.validatedRelativePath(path) else { return false }
             let item = PhotoLibraryItem(
                 key: "composition:\(key)",
                 relativePath: path,
@@ -2077,20 +1801,20 @@ actor DeferredPhotoProcessing {
             return validPhotoIdentifier(
                 identifier,
                 filenames: [URL(fileURLWithPath: safePath).lastPathComponent]
-                    + legacyOutputFilenames(for: item, job: job)
+                    + Self.legacyOutputFilenames(for: item, job: job)
             )
         }
         return derivativesComplete && compositionsComplete
     }
 
-    private static func originalsAreComplete(for job: DeferredPhotoJob) -> Bool {
+    private func originalsAreComplete(for job: DeferredPhotoJob) -> Bool {
         guard job.storagePolicy == .originalAndProcessed else { return true }
         guard job.saveToPhotos else { return true }
         return job.originalKeys.allSatisfy { key in
             guard let identifier = job.originalPhotoLibraryIdentifiers[key],
                   let path = job.originalFiles[key],
-                  let safePath = try? validatedRelativePath(path) else { return false }
-            let pairedFilename = key == "original" ? pairedVideoFilename(for: job) : nil
+                  let safePath = try? Self.validatedRelativePath(path) else { return false }
+            let pairedFilename = key == "original" ? Self.pairedVideoFilename(for: job) : nil
             return validPhotoIdentifier(
                 identifier,
                 filename: URL(fileURLWithPath: safePath).lastPathComponent,
@@ -2263,22 +1987,11 @@ actor DeferredPhotoProcessing {
         from legacyDirectory: URL,
         to destination: URL
     ) throws -> String? {
-        guard let requestedIdentifier else { return nil }
-        let snapshotURL = legacyDirectory.appendingPathComponent("lut-snapshot.json")
-        guard FileManager.default.fileExists(atPath: snapshotURL.path) else { return nil }
-        let snapshotData = try Data(contentsOf: snapshotURL, options: .mappedIfSafe)
-        let cube = try JSONDecoder().decode(CubeLUT.self, from: snapshotData)
-        guard cube.descriptor.identifier == requestedIdentifier else {
-            throw DeferredPhotoProcessingError.missingLUT(requestedIdentifier)
-        }
-        return try persistLUT(cube, in: destination)
+        try DeferredPhotoJobStore.persistLegacyLUTSnapshot(requestedIdentifier: requestedIdentifier, from: legacyDirectory, to: destination)
     }
 
     private func moveLegacyDirectoryAside(_ directory: URL, takeID: String) {
-        let destination = directory.deletingLastPathComponent()
-            .appendingPathComponent(".migrated-\(safeFilename(takeID))", isDirectory: true)
-        guard !FileManager.default.fileExists(atPath: destination.path) else { return }
-        try? FileManager.default.moveItem(at: directory, to: destination)
+        jobStore.moveLegacyDirectoryAside(directory, takeID: takeID)
     }
 
     private static func legacyCompositionIdentifierKeys(
@@ -2298,179 +2011,71 @@ actor DeferredPhotoProcessing {
     }
 
     private func jobDirectories() -> [URL]? {
-        guard let root = try? jobRoot(create: false),
-              let directories = try? FileManager.default.contentsOfDirectory(
-                  at: root,
-                  includingPropertiesForKeys: [.isDirectoryKey],
-                  options: [.skipsHiddenFiles]
-              ) else { return nil }
-        return directories.filter {
-            (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        jobStore.jobDirectories()
     }
 
     private func jobDirectory(for takeID: String, create: Bool) throws -> URL {
-        let root = try jobRoot(create: create)
-        let directory = root.appendingPathComponent(try validatedTakeID(takeID), isDirectory: true)
-        if create {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try Self.protect(directory)
-        }
-        guard create || FileManager.default.fileExists(atPath: directory.path) else {
-            throw DeferredPhotoProcessingError.missingJob(takeID)
-        }
-        return directory
+        try jobStore.jobDirectory(for: takeID, create: create)
     }
 
     private func jobRoot(create: Bool) throws -> URL {
-        let applicationSupport = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: create
-        )
-        let root = applicationSupport
-            .appendingPathComponent("ShotGuide", isDirectory: true)
-            .appendingPathComponent("DeferredPhotos", isDirectory: true)
-        if create {
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            try Self.protect(root)
-        }
-        return root
+        try jobStore.jobRoot(create: create)
     }
 
     private func legacyPendingRoot() throws -> URL {
-        let applicationSupport = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: false
-        )
-        return applicationSupport
-            .appendingPathComponent("ShotGuide", isDirectory: true)
-            .appendingPathComponent("MultiPhoto", isDirectory: true)
-            .appendingPathComponent("Pending", isDirectory: true)
+        try jobStore.legacyPendingRoot()
     }
 
     private func validatedTakeID(_ takeID: String) throws -> String {
-        guard !takeID.isEmpty,
-              takeID.unicodeScalars.allSatisfy(Self.isSafeFilenameScalar) else {
-            throw DeferredPhotoProcessingError.invalidTakeID
-        }
-        return takeID
+        try jobStore.validatedTakeID(takeID)
     }
 
     private func safeFilename(_ value: String) -> String {
-        value.unicodeScalars.map { Self.isSafeFilenameScalar($0) ? String($0) : "_" }.joined()
+        DeferredPhotoFilePolicy.safeFilename(value)
     }
 
     private static func isSafeFilenameScalar(_ scalar: Unicode.Scalar) -> Bool {
-        scalar.isASCII && (
-            CharacterSet.alphanumerics.contains(scalar)
-                || scalar == "-"
-                || scalar == "_"
-                || scalar == "."
-        )
+        DeferredPhotoFilePolicy.isSafeFilenameScalar(scalar)
     }
 
     private static func validatedRelativePath(_ path: String) throws -> String {
-        let components = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard !path.isEmpty,
-              !path.hasPrefix("/"),
-              !path.hasPrefix("~"),
-              !path.contains("\\"),
-              !components.isEmpty,
-              components.allSatisfy({ component in
-                  !component.isEmpty && component != "." && component != ".."
-              }) else {
-            throw DeferredPhotoProcessingError.invalidJob("path")
-        }
-        return path
+        try DeferredPhotoJobStore.validatedRelativePath(path)
     }
 
     private static func persist(_ job: DeferredPhotoJob, at directory: URL) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(job)
-        try write(data, to: directory.appendingPathComponent("manifest.json"))
-        try protect(directory)
+        try DeferredPhotoJobStore.persist(job, at: directory)
     }
 
     private static func loadJob(at directory: URL) throws -> DeferredPhotoJob {
-        let url = directory.appendingPathComponent("manifest.json")
-        guard let data = try? Data(contentsOf: url) else {
-            throw DeferredPhotoProcessingError.invalidJob(directory.lastPathComponent)
-        }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(DeferredPhotoJob.self, from: data)
+        try DeferredPhotoJobStore.loadJob(at: directory)
     }
 
     private static func persistLUT(_ cube: CubeLUT, in directory: URL) throws -> String {
-        let relativePath = "lut/\(safeStaticFilename(cube.descriptor.identifier)).cube.json"
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        try write(
-            encoder.encode(cube),
-            to: directory.appendingPathComponent(relativePath)
-        )
-        return relativePath
+        try DeferredPhotoJobStore.persistLUT(cube, in: directory)
     }
 
     private static func loadLUT(at relativePath: String, directory: URL) throws -> CubeLUT {
-        let safePath = try validatedRelativePath(relativePath)
-        let data = try Data(contentsOf: directory.appendingPathComponent(safePath), options: .mappedIfSafe)
-        return try JSONDecoder().decode(CubeLUT.self, from: data)
+        try DeferredPhotoJobStore.loadLUT(at: relativePath, directory: directory)
     }
 
     private static func write(_ data: Data, to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
-        try protect(url.deletingLastPathComponent())
-        try protect(url)
+        try DeferredPhotoJobStore.write(data, to: url)
     }
 
     private static func protect(_ url: URL) throws {
-        try FileManager.default.setAttributes(
-            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-            ofItemAtPath: url.path
-        )
+        try DeferredPhotoJobStore.protect(url)
     }
 
     private static func loadFiles(_ files: [String: String], from directory: URL) throws -> [String: Data] {
-        var result: [String: Data] = [:]
-        for (key, relativePath) in files {
-            let safePath = try validatedRelativePath(relativePath)
-            let data = try Data(
-                contentsOf: directory.appendingPathComponent(safePath),
-                options: .mappedIfSafe
-            )
-            guard !data.isEmpty else {
-                throw DeferredPhotoProcessingError.missingOriginalData
-            }
-            result[key] = data
-        }
-        return result
+        try DeferredPhotoJobStore.loadFiles(files, from: directory)
     }
 
     private static func optionalData(at relativePath: String, in directory: URL) -> Data? {
-        guard let safePath = try? validatedRelativePath(relativePath) else { return nil }
-        guard let data = try? Data(
-            contentsOf: directory.appendingPathComponent(safePath),
-            options: .mappedIfSafe
-        ), !data.isEmpty else { return nil }
-        return data
+        DeferredPhotoJobStore.optionalData(at: relativePath, in: directory)
     }
 
     private static func fileExists(_ relativePath: String, in directory: URL) -> Bool {
-        guard let safePath = try? validatedRelativePath(relativePath) else { return false }
-        let url = directory.appendingPathComponent(safePath)
-        guard FileManager.default.fileExists(atPath: url.path),
-              let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
-              let size = values.fileSize else { return false }
-        return size > 0
+        DeferredPhotoJobStore.fileExists(relativePath, in: directory)
     }
 
     private static let requiredCompositionRoles: Set<MultiCameraRole> = [
@@ -2784,9 +2389,8 @@ actor DeferredPhotoProcessing {
         }
     }
 
-    private static func photosAuthorizationIsGranted() -> Bool {
-        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        return status == .authorized || status == .limited
+    private func photosAuthorizationIsGranted() -> Bool {
+        photoLibraryWriter.photosAuthorizationIsGranted()
     }
 
     private static func pairedVideoFilename(for job: DeferredPhotoJob) -> String? {
@@ -2795,66 +2399,15 @@ actor DeferredPhotoProcessing {
         return URL(fileURLWithPath: safePath).lastPathComponent
     }
 
-    private static func savePhoto(_ item: PhotoSaveItem) async throws -> String {
-        if let existing = existingPhotoIdentifier(
-            filename: item.filename,
-            capturedAt: item.capturedAt,
-            pairedFilename: item.pairedVideoFilename
-        ), validPhotoIdentifier(
-            existing,
-            filename: item.filename,
-            pairedFilename: item.pairedVideoFilename
-        ) {
-            return existing
-        }
-        let identifiers = try await savePhotosBatch([item])
-        guard let identifier = identifiers[item.key] else {
-            throw DeferredPhotoProcessingError.photoLibraryReadbackFailed(item.filename)
-        }
-        return identifier
+    private func savePhoto(_ item: PhotoSaveItem) async throws -> String {
+        try await photoLibraryWriter.savePhoto(item)
     }
 
-    private static func savePhotosBatch(_ items: [PhotoSaveItem]) async throws -> [String: String] {
-        guard !items.isEmpty else { return [:] }
-        var placeholders: [String: String] = [:]
-        try await PHPhotoLibrary.shared().performChanges {
-            for item in items {
-                let request = PHAssetCreationRequest.forAsset()
-                request.creationDate = item.capturedAt
-                request.location = item.location
-                let options = PHAssetResourceCreationOptions()
-                options.originalFilename = item.filename
-                request.addResource(with: item.isDeferredProxy ? .photoProxy : .photo, data: item.data, options: options)
-                if let pairedVideoData = item.pairedVideoData,
-                   let pairedVideoFilename = item.pairedVideoFilename {
-                    let pairedOptions = PHAssetResourceCreationOptions()
-                    pairedOptions.originalFilename = pairedVideoFilename
-                    request.addResource(
-                        with: .pairedVideo,
-                        data: pairedVideoData,
-                        options: pairedOptions
-                    )
-                }
-                if let identifier = request.placeholderForCreatedAsset?.localIdentifier {
-                    placeholders[item.key] = identifier
-                }
-            }
-        }
-        var identifiers: [String: String] = [:]
-        for item in items {
-            guard let identifier = placeholders[item.key],
-                  validPhotoIdentifier(
-                    identifier,
-                    filename: item.filename,
-                    pairedFilename: item.pairedVideoFilename
-                  ) else { continue }
-            identifiers[item.key] = identifier
-        }
-        CameraPerformanceProbe.shared.saved(Array(identifiers.values))
-        return identifiers
+    private func savePhotosBatch(_ items: [PhotoSaveItem]) async throws -> [String: String] {
+        try await photoLibraryWriter.savePhotosBatch(items)
     }
 
-    private static func savePhoto(
+    private func savePhoto(
         data: Data,
         filename: String,
         capturedAt: Date,
@@ -2862,44 +2415,23 @@ actor DeferredPhotoProcessing {
         pairedVideoData: Data? = nil,
         pairedVideoFilename: String? = nil
     ) async throws -> String {
-        return try await savePhoto(PhotoSaveItem(
-            key: "photo",
-            data: data,
-            filename: filename,
-            capturedAt: capturedAt,
-            location: location,
-            pairedVideoData: pairedVideoData,
-            pairedVideoFilename: pairedVideoFilename
-        ))
+        try await photoLibraryWriter.savePhoto(data: data, filename: filename, capturedAt: capturedAt, location: location, pairedVideoData: pairedVideoData, pairedVideoFilename: pairedVideoFilename)
     }
 
-    private static func validPhotoIdentifier(
+    private func validPhotoIdentifier(
         _ identifier: String,
         filename: String,
         pairedFilename: String? = nil
     ) -> Bool {
-        validPhotoIdentifier(
-            identifier,
-            filenames: [filename],
-            pairedFilename: pairedFilename
-        )
+        photoLibraryWriter.validPhotoIdentifier(identifier, filename: filename, pairedFilename: pairedFilename)
     }
 
-    private static func validPhotoIdentifier(
+    private func validPhotoIdentifier(
         _ identifier: String,
         filenames: [String],
         pairedFilename: String? = nil
     ) -> Bool {
-        guard let asset = PHAsset.fetchAssets(
-            withLocalIdentifiers: [identifier],
-            options: nil
-        ).firstObject else { return false }
-        let resources = PHAssetResource.assetResources(for: asset)
-        guard resources.contains(where: {
-            filenames.contains($0.originalFilename)
-        }) else { return false }
-        guard let pairedFilename else { return true }
-        return resources.contains { $0.originalFilename == pairedFilename }
+        photoLibraryWriter.validPhotoIdentifier(identifier, filenames: filenames, pairedFilename: pairedFilename)
     }
 
     private static func legacyOutputFilenames(
@@ -2919,37 +2451,19 @@ actor DeferredPhotoProcessing {
             }
     }
 
-    private static func existingPhotoIdentifier(
+    private func existingPhotoIdentifier(
         filename: String,
         capturedAt: Date,
         pairedFilename: String? = nil
     ) -> String? {
-        let options = PHFetchOptions()
-        options.predicate = NSPredicate(
-            format: "creationDate >= %@ AND creationDate <= %@",
-            capturedAt.addingTimeInterval(-2) as NSDate,
-            capturedAt.addingTimeInterval(2) as NSDate
-        )
-        let assets = PHAsset.fetchAssets(with: .image, options: options)
-        var identifier: String?
-        assets.enumerateObjects { asset, _, stop in
-            if validPhotoIdentifier(
-                asset.localIdentifier,
-                filename: filename,
-                pairedFilename: pairedFilename
-            ) {
-                identifier = asset.localIdentifier
-                stop.pointee = true
-            }
-        }
-        return identifier
+        photoLibraryWriter.existingPhotoIdentifier(filename: filename, capturedAt: capturedAt, pairedFilename: pairedFilename)
     }
 
     private static func heavyWorkIsDeferred() -> Bool {
-        let processInfo = ProcessInfo.processInfo
-        return processInfo.isLowPowerModeEnabled
-            || processInfo.thermalState == .serious
-            || processInfo.thermalState == .critical
+        // RVWFIX1006: finish the requested composition below critical without
+        // dropping it in Low Power Mode or at serious thermal pressure.
+        ProcessInfo.processInfo.thermalState == .critical
+            || CameraDiagnostics.currentMemoryPressure == .critical
     }
 
     private static func usesSoftwareRendererForPriority() async -> Bool {
@@ -2959,12 +2473,11 @@ actor DeferredPhotoProcessing {
     }
 
     private static func requestsLUT(_ configuration: MultiPhotoLUTConfiguration) -> Bool {
-        requestsLUT(intensity: configuration.intensity, identifier: configuration.identifier)
+        DeferredPhotoFilePolicy.requestsLUT(configuration)
     }
 
     private static func requestsLUT(intensity: Double, identifier: String?) -> Bool {
-        guard let identifier, !identifier.isEmpty, identifier != "identity" else { return false }
-        return intensity.isFinite && intensity > 0
+        DeferredPhotoFilePolicy.requestsLUT(intensity: intensity, identifier: identifier)
     }
 
     private static func captureCodec(for codec: PhotoCodec) -> CapturePhotoCodec {
@@ -2992,7 +2505,7 @@ actor DeferredPhotoProcessing {
     }
 
     private static func safeStaticFilename(_ value: String) -> String {
-        value.unicodeScalars.map { isSafeFilenameScalar($0) ? String($0) : "_" }.joined()
+        DeferredPhotoFilePolicy.safeFilename(value)
     }
 
     private static func multiPhotoResourceFilename(assetID: String, data: Data) -> String {

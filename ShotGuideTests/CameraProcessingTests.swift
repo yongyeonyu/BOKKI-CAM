@@ -4,6 +4,7 @@ import VideoToolbox
 import CoreImage
 import CryptoKit
 import CameraContracts
+import CameraHardwareKit
 import CameraCore
 import CameraUI
 import CameraMediaProcessing
@@ -28,6 +29,123 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    // ALLVAL1007: opt-in actual capture / movie readback, without writing Photos or preferences.
+    func testALLVAL1007SelectedSixtyFPSReachesCaptureAndSavedMovie() async throws {
+        let args = ProcessInfo.processInfo.arguments
+        try XCTSkipUnless(args.contains("-ShotGuideUITestPerformanceManualStart")
+            && args.contains("-ShotGuideUITestNoPreferencePersistence"))
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
+        let device = try XCTUnwrap(AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back))
+        let supportsCine60 = device.formats.contains {
+            let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+            return d.width == 3840 && d.height == 2160 && $0.isCinematicVideoCaptureSupported
+                && ($0.videoFrameRateRangeForCinematicVideo?.maxFrameRate ?? 0) >= 60
+        }
+        var rows: [[String: String]] = []
+        for mode in [CameraMode.video, .creator, .cinematic] {
+            if mode == .cinematic && !supportsCine60 {
+                rows.append(["mode": mode.rawValue, "state": "SDK_UNSUPPORTED_4K60"])
+                continue
+            }
+            let service = CameraCaptureService()
+            do {
+                var settings = ShotGuideCaptureSettings.default
+                settings.mode = mode
+                settings.creatorSingleSensor = true
+                settings.position = .back
+                settings.lensID = device.uniqueID
+                settings.videoResolution = .uhd4K
+                settings.frameRate = 60
+                settings.videoCodec = .hevc
+                settings.aspectRatio = .sixteenByNine
+                settings.videoCaptureFraming = .landscape
+                settings.hdrEnabled = false
+                settings.horizonLockMode = .off
+                settings.enhancedMicrophoneEnabled = false
+                settings.includeAudio = false
+                settings.saveToPhotos = false
+                await service.setVideoRotationAngle(0, physicalOrientation: .landscapeRight, usesHorizonLevelRotation: false)
+                let applied = try await service.start(settings: settings)
+                let previewFPS = try XCTUnwrap(applied.activeVideoFrameRate)
+                XCTAssertEqual(previewFPS, 60, accuracy: 0.1, mode.rawValue + " preview")
+                let active = await service.currentCaptureSettings()
+                XCTAssertEqual(active.frameRate, 60, accuracy: 0.1, "Selection must not be reconciled to30")
+                try await service.startRecording(settings: settings)
+                try await Task.sleep(for: .seconds(2))
+                let readback = await service.stabilizationProbeReadback()
+                XCTAssertEqual(try XCTUnwrap(Double(readback["device_fps"] ?? "")), 60, accuracy: 0.1)
+                let result = try await service.stopRecording(deferPostProcessing: true)
+                XCTAssertFalse(result.savedToPhotos)
+                let url = try XCTUnwrap(result.fileURL)
+                let asset = AVURLAsset(url: url)
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                let track = try XCTUnwrap(tracks.first)
+                let fps = try await track.load(.nominalFrameRate)
+                let size = try await track.load(.naturalSize)
+                XCTAssertEqual(fps, 60, accuracy: 0.5, mode.rawValue + " movie")
+                XCTAssertEqual(size.width, 3840)
+                XCTAssertEqual(size.height, 2160)
+                rows.append(["mode": mode.rawValue, "state": "PASS", "preview_fps": String(previewFPS),
+                    "recording_fps": readback["device_fps"] ?? "", "movie_fps": String(fps), "raster": "3840x2160"])
+                let attachment = XCTAttachment(contentsOfFile: url)
+                attachment.name = "ALLVAL1007-" + mode.rawValue + "-4K60-local"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                await service.stop()
+            } catch { await service.stop(); throw error }
+        }
+        let attachment = XCTAttachment(string: String(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]), encoding: .utf8)!)
+        attachment.name = "ALLVAL1007-FPS-native-readback"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testALLVAL1007MacroSDKToggleRestoresFullFocusAndPreservesOtherFallback() throws {
+        let args = ProcessInfo.processInfo.arguments
+        try XCTSkipUnless(args.contains("-ShotGuideUITestPerformanceManualStart")
+            && args.contains("-ShotGuideUITestNoPreferencePersistence"))
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        let devices = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInUltraWideCamera, .builtInDualWideCamera, .builtInTripleCamera],
+            mediaType: .video, position: .back).devices
+        var rows: [[String: String]] = []
+        for device in devices where CameraMacroFocusControl.supportsControl(for: device) {
+            try device.lockForConfiguration()
+            let range = device.autoFocusRangeRestriction
+            let mode = device.focusMode
+            let behavior = device.primaryConstituentDeviceSwitchingBehavior
+            let conditions = device.primaryConstituentDeviceRestrictedSwitchingBehaviorConditions
+            let fallback = device.fallbackPrimaryConstituentDevices
+            defer {
+                if device.isVirtualDevice, behavior != .unsupported {
+                    device.fallbackPrimaryConstituentDevices = fallback
+                    device.setPrimaryConstituentDeviceSwitchingBehavior(behavior, restrictedSwitchingBehaviorConditions: conditions)
+                }
+                if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = range }
+                device.focusMode = mode
+                device.unlockForConfiguration()
+            }
+            CameraMacroFocusControl.applyToLockedDevice(device, enabled: true)
+            if device.isAutoFocusRangeRestrictionSupported { XCTAssertEqual(device.autoFocusRangeRestriction, .none) }
+            CameraMacroFocusControl.applyToLockedDevice(device, enabled: false)
+            if device.deviceType == .builtInUltraWideCamera { XCTAssertEqual(device.autoFocusRangeRestriction, .far) }
+            if device.isVirtualDevice {
+                XCTAssertFalse(device.fallbackPrimaryConstituentDevices.contains { $0.deviceType == .builtInUltraWideCamera })
+                XCTAssertEqual(Set(device.fallbackPrimaryConstituentDevices.map(\.uniqueID)),
+                    Set(device.supportedFallbackPrimaryConstituentDevices.filter { $0.deviceType != .builtInUltraWideCamera }.map(\.uniqueID)))
+            }
+            CameraMacroFocusControl.applyToLockedDevice(device, enabled: true)
+            if device.isAutoFocusRangeRestrictionSupported { XCTAssertEqual(device.autoFocusRangeRestriction, .none) }
+            if device.isVirtualDevice { XCTAssertEqual(Set(device.fallbackPrimaryConstituentDevices.map(\.uniqueID)), Set(device.supportedFallbackPrimaryConstituentDevices.map(\.uniqueID))) }
+            rows.append(["device_type": device.deviceType.rawValue, "state": "PASS", "on_range": "none", "off_range": device.isVirtualDevice ? "none" : "far"])
+        }
+        let attachment = XCTAttachment(string: String(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]), encoding: .utf8)!)
+        attachment.name = "ALLVAL1007-macro-native-readback"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        try XCTSkipUnless(!rows.isEmpty, "No controllable autofocusing macro sensor on this device")
+    }
+
     func testCRTSAV1005AspectCropPreservesCodecHDRAndUprightFraming() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("CRTSAV1005-crop-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -477,13 +595,20 @@ final class CameraProcessingTests: XCTestCase {
                     let frame = try XCTUnwrap(driver.currentFrameSnapshot(), "No stabilized preview frame delivered")
                     XCTAssertGreaterThanOrEqual(frame.sequence, before + 6, "Preview must advance after each warm selection")
                     let readback = await service.stabilizationProbeReadback()
-                    let expected = VideoModeStabilizationPolicy.preference(for: choice).modeRawValue
+                    let expectedRecordingMode = VideoModeStabilizationPolicy.preference(for: choice).modeRawValue
                     XCTAssertEqual(readback["data_attached"], "true")
-                    XCTAssertEqual(readback["data_preferred"], String(expected))
+                    XCTAssertEqual(readback["movie_attached"], "true")
+                    XCTAssertEqual(readback["movie_preferred"], String(expectedRecordingMode))
                     if choice == .auto {
+                        XCTAssertEqual(readback["data_preferred"], String(expectedRecordingMode))
                         XCTAssertGreaterThan(Int(readback["data_active"] ?? "") ?? 0, 0)
+                        XCTAssertGreaterThan(Int(readback["movie_active"] ?? "") ?? 0, 0)
                     } else {
-                        XCTAssertEqual(readback["data_active"], String(expected))
+                        // PRVREG1007: these samples only feed the independent
+                        // preview; the selected High/Action remains on the movie.
+                        XCTAssertTrue(["1", "4", "6"].contains(readback["data_preferred"] ?? "unavailable"))
+                        XCTAssertEqual(readback["data_active"], readback["data_preferred"])
+                        XCTAssertEqual(readback["movie_active"], String(expectedRecordingMode))
                     }
                     XCTAssertEqual(applied.activeVideoResolution, settings.videoResolution)
                     XCTAssertEqual(applied.activeVideoFrameRate ?? 0, 30, accuracy: 0.1)
@@ -7602,5 +7727,152 @@ extension CameraProcessingTests {
         attachment.name = "ACTLAT1006-latency-and-recording-readback"
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+// CINLAT1006: opt-in real-camera callbacks and native movie preservation.
+// This does not measure Metal presentation or write to the user's Photos library.
+extension CameraProcessingTests {
+    func testCINLAT1006CinematicWarmPreviewLatencyAndRecordingPreservation() async throws {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("-ShotGuideUITestPerformance"),
+              arguments.contains("-ShotGuideUITestPerformanceStabilization"),
+              arguments.contains("-ShotGuideUITestNoPreferencePersistence"),
+              AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            throw XCTSkip("Explicit physical-camera probe and existing camera permission required")
+        }
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil,
+                      "Native Cinematic latency requires a supported physical iPhone")
+        // PRVREG1007: unsupported devices must be identified before a probe
+        // starts a session; a setup error must not stand in for a capability check.
+        let backDevices = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera, .builtInDualCamera,
+                          .builtInDualWideCamera, .builtInTripleCamera],
+            mediaType: .video, position: .back).devices
+        let supportedFormatCounts = backDevices.map { device in
+            device.formats.filter(\.isCinematicVideoCaptureSupported).count
+        }
+        let capabilityReport = XCTAttachment(string: "PRVREG1007 physical_back_device_count=\(backDevices.count) cinematic_format_counts=\(supportedFormatCounts)")
+        capabilityReport.name = "CINLAT1006-native-cinematic-format-support"
+        capabilityReport.lifetime = .keepAlways
+        add(capabilityReport)
+        try XCTSkipUnless(supportedFormatCounts.contains { $0 > 0 },
+                          "This physical device has no native Cinematic capture format")
+        let service = CameraCaptureService()
+        let driver = CameraSensorDriver(bufferLimit: 2, diagnosticLabel: "CINLAT1006")
+        let generation = CaptureGeneration(rawValue: 1006)
+        await service.advanceVideoFrameSinkGeneration(to: generation)
+        await service.setVideoFrameSink(driver, generation: generation,
+            queue: DispatchQueue(label: "CINLAT1006.frames", qos: .userInteractive))
+        var rows: [[String: String]] = []
+        do {
+            var settings = ShotGuideCaptureSettings.default
+            settings.mode = .video
+            settings.position = .back
+            settings.lensID = nil
+            settings.videoResolution = .uhd4K
+            settings.frameRate = 30
+            settings.videoCodec = .hevc
+            settings.aspectRatio = .sixteenByNine
+            settings.videoCaptureFraming = .landscape
+            settings.hdrEnabled = false
+            settings.horizonLockMode = .off
+            settings.enhancedMicrophoneEnabled = false
+            settings.timeLapseIntervalSeconds = 0
+            settings.includeAudio = false
+            settings.saveToPhotos = false
+            settings.simulatedAperture = 16
+            await service.setVideoRotationAngle(0, physicalOrientation: .landscapeRight,
+                usesHorizonLevelRotation: false)
+            let capability = try await service.start(settings: settings)
+            guard capability.supportsCinematic else {
+                throw XCTSkip("This physical device does not support native Cinematic capture")
+            }
+            for previousChoice in [VideoStabilizationChoice.auto, .off, .high] {
+                settings.mode = .video
+                settings.videoStabilizationChoice = previousChoice
+                _ = try await service.reconfigure(settings: settings)
+                try await Task.sleep(for: .seconds(2))
+                let previous = await service.stabilizationProbeReadback()
+                settings.mode = .cinematic
+                _ = try await service.reconfigure(settings: settings)
+                try await Task.sleep(for: .seconds(2))
+                let before = driver.frameProgress()
+                try await Task.sleep(for: .seconds(2))
+                let frames = driver.frameProgressWindow(after: before)
+                let clock = service.session.synchronizationClock
+                let lags = frames.compactMap { frame -> Double? in
+                    guard let pts = frame.presentationTimestamp, let delivered = frame.deliveryUptime else { return nil }
+                    let host = clock.map { CMSyncConvertTime(pts, from: $0, to: CMClockGetHostTimeClock()) } ?? pts
+                    let milliseconds = (delivered - host.seconds) * 1_000
+                    return milliseconds.isFinite && milliseconds >= 0 ? milliseconds : nil
+                }.sorted()
+                XCTAssertGreaterThan(lags.count, 20, "Need actual flowing Cine frames after warm reconfiguration")
+                let median = try XCTUnwrap(lags.isEmpty ? nil : lags[lags.count / 2])
+                let p95 = lags[min(lags.count - 1, Int(Double(lags.count) * 0.95))]
+                let readback = await service.stabilizationProbeReadback()
+                let cinematic = await service.cinematicCapabilityStatus()
+                XCTAssertTrue(cinematic.isActive)
+                XCTAssertEqual(cinematic.appliedAperture, 16, accuracy: 0.01)
+                XCTAssertTrue(["1", "4", "6"].contains(readback["data_active"] ?? "unavailable"),
+                    "Unsupported fast preview must fail explicitly rather than count retained lookahead as success")
+                XCTAssertEqual(readback["movie_active"], "3", "Native Cine recording retains extended stabilization")
+                XCTAssertEqual(readback["device_format"], "3840x2160")
+                XCTAssertEqual(try XCTUnwrap(Double(readback["device_fps"] ?? "")), 30, accuracy: 0.1)
+                XCTAssertLessThan(median, 250, "Cine preview must not inherit the previous Auto/High lookahead")
+                rows.append(readback.merging([
+                    "phase": "cinematic_after_warm_video", "previous_choice": previousChoice.rawValue,
+                    "previous_data_preferred": previous["data_preferred"] ?? "unavailable",
+                    "previous_data_active": previous["data_active"] ?? "unavailable",
+                    "sample_count": String(lags.count), "median_ms": String(median), "p95_ms": String(p95),
+                    "cinematic_active": String(cinematic.isActive), "applied_aperture": String(cinematic.appliedAperture),
+                    "display_presentation_measured": "false", "photos_written": "false"
+                ]) { _, new in new })
+            }
+            try await service.startRecording(settings: settings)
+            try await Task.sleep(for: .seconds(3))
+            let recording = await service.stabilizationProbeReadback()
+            XCTAssertEqual(recording["movie_active"], "3")
+            XCTAssertTrue(["1", "4", "6"].contains(recording["data_active"] ?? "unavailable"))
+            let result = try await service.stopRecording(deferPostProcessing: true)
+            XCTAssertFalse(result.savedToPhotos)
+            let url = try XCTUnwrap(result.fileURL)
+            let asset = AVURLAsset(url: url)
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let size = try await track.load(.naturalSize)
+            let fps = try await track.load(.nominalFrameRate)
+            let duration = try await asset.load(.duration).seconds
+            let formats = try await track.load(.formatDescriptions)
+            let format = try XCTUnwrap(formats.first)
+            XCTAssertEqual(size.width, 3840)
+            XCTAssertEqual(size.height, 2160)
+            XCTAssertEqual(fps, 30, accuracy: 0.5)
+            XCTAssertGreaterThan(duration, 2.5)
+            XCTAssertEqual(CMFormatDescriptionGetMediaSubType(format), kCMVideoCodecType_HEVC)
+            let movie = XCTAttachment(contentsOfFile: url)
+            movie.name = "CINLAT1006-native-cinematic-recording"
+            movie.lifetime = .keepAlways
+            add(movie)
+            rows.append(recording.merging([
+                "phase": "native_recording_preserved", "saved_dimensions": "\(Int(size.width))x\(Int(size.height))",
+                "saved_fps": String(fps), "duration_seconds": String(duration), "codec": "hevc",
+                "photos_written": "false", "display_presentation_measured": "false"
+            ]) { _, new in new })
+            await service.reset()
+        } catch {
+            await service.reset()
+            let report = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
+                uniformTypeIdentifier: "public.json")
+            report.name = "CINLAT1006-partial-readback"
+            report.lifetime = .keepAlways
+            add(report)
+            throw error
+        }
+        let report = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
+            uniformTypeIdentifier: "public.json")
+        report.name = "CINLAT1006-cinematic-latency-and-recording-readback"
+        report.lifetime = .keepAlways
+        add(report)
     }
 }
