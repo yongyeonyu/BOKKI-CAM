@@ -1009,3 +1009,21 @@ python3 /private/tmp/SG2801-devlogs/APRREV1007/check-preservation-native.py afte
 ```
 
 xcresulttool summary/attachment export 명령과 실제 xcodebuild argv는 APRREV1007/commands.txt에 기록합니다. validation-native.json·11-native-r1/r2.xcresult/attachments와 새67 SHA를 근거로 APRREV/APRGRP는 완료, 실제 UI/18은 APRAUT에서 계속 추적합니다.
+
+
+## RELAPP1007 — 1.0.3(16) TestFlight·출시 심사 재제출
+
+```sh
+python3 /private/tmp/SG2801-devlogs/RELAPP1007/asc.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1007/archive.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1007/export.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1007/upload.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1007/poll-build.py processing-04
+python3 /private/tmp/SG2801-devlogs/RELAPP1007/finish-internal.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1007/cancel-review.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1007/update-store-version.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1007/submit-review.py
+python3 /private/tmp/SG2801-devlogs/RELAPP1007/final-readback.py
+```
+
+실행 완료 기록입니다. archive/upload/심사 mutation helper를 다시 실행하지 마세요. 신규 변경은 새 build/label로 처리합니다. 키는 ASC_API_KEY/ASC_API_ISSUER와 기존 private_keys에서 프로세스 내부로만 읽고 명령 기록은 값을 마스킹합니다.1.0.3(16) VALID→ShotGuide Internal 그룹/테스터 노출 및 새 심사 WAITING_FOR_REVIEW를 API/Chrome에서 확인했습니다. Release 검증과 실기기/화면 미완료 수락은 분리합니다. 상세 결과는 test.md RELAPP1007과 artifact release-verification.json입니다.

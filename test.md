@@ -1,3 +1,12 @@
+## RELAPP1007 — TestFlight1.0.3(16)·출시 버전 변경/재제출 완료 (2026-10-07)
+
+- 요청: TestFlight 빌드업과 출시 앱 버전 변경. 앱·확장·Watch의 Debug/Release8개 버전 설정을1.0.2(15)→1.0.3(16)으로 올렸습니다. 기능 소스는 main07dbd08을 사용하고 source483 freeze와 archive 후 drift0을 확인했습니다. 이번 실기기 설치/기능 검사0이며 기존 아이폰11 native3PASS를 재사용합니다. 실제 Auto popup/UI 및18 HW/Cine 미완료 항목은 유지합니다.
+- 아카이브/전송: 고정 DerivedData·jobs4 Release archive101.731초 PASS, export17.519초 PASS, upload72.048초 exit0/UPLOAD SUCCEEDED. IPA21,396,128bytes, app/capture extension2개 실제 포함 bundle1.0.3(16)·strict deep 서명·HealthKit/CareKit 링크/entitlement/Health usage 없음 확인. Watch/Controls 설정은 버전 일치하지만 이번 archive에 포함된 것으로 확대 보고하지 않습니다. 암호화 비면제 사용false입니다.
+- TestFlight: delivery/build ID `56f658a3-8354-4bb3-8cbc-bf37b6a17450`, preReleaseVersion1.0.3/build16/processing VALID. ShotGuide Internal(`6a07ae25-4122-4f8d-b215-16874a39683b`) 연결, internalBuildState IN_BETA_TESTING·autoNotifyEnabled true. 한/영 테스트 안내를 등록하고 API 그룹 빌드·테스터1명 및 Chrome 그룹의1.0.3(16) “테스트 중”, 빌드 상세의“ShotGuide Internal 내부1”·그룹 전체 테스터 접근 안내를 readback했습니다. 개인 테스터 endpoint0은 그룹 접근과 다르며 그룹 접근을 UI로 확인했습니다. 테스터의 기존 설치는15이고16 설치 완료로 보고하지 않습니다.
+- 출시: 기존1.0.2/build15 심사`ced77b76-53b7-47e2-bb91-d71d5290ba79` 취소→DEVELOPER_REJECTED 확인 후 같은 출시 version ID `1b13ffbd-7e29-4a09-a338-6057e63c680b`를1.0.3/build16으로 교체했습니다. ko/en-US 메타데이터·연락처·로그인 불필요 설정과 AFTER_APPROVAL 자동 출시를 보존했습니다. HealthKit 제거 메모를 유지하고 새 버전/변경 내용을 추가했습니다. 새 submission`c19ada72-8388-4165-8692-d4630b77ba36` 제출 후 API/Chrome에서 WAITING_FOR_REVIEW/“1.0.3 심사 대기 중” 확인. Apple 승인·공개 완료가 아닙니다.
+- 명령/실패 기록: 이전 RELAPP1006 tmp helper는 없어 이번 helper를 재구성했습니다. build polling include 관계 이름2건400 응답 후 API가 제공하는 실제 buildBetaDetail로 수정했고 upload 중복 실행0입니다. `commands.txt`는 credential 값을 마스킹하고 `api-commands.jsonl`은 요청/상태를 기록합니다. 인증키·토큰을 repo에 저장하지 않습니다.
+- 산출물: `/private/tmp/SG2801-devlogs/RELAPP1007/ShotGuide-1.0.3-16.xcarchive`, `export/ShotGuide.ipa`, `archive-verification.json`, `ipa-verification.json`, `release-verification.json`, `internal-readback.json`, `web-readback.json`, `store-final.json`, `review-final.json`, `store-1.0.3-review.png`, `commands.txt`·`api-commands.jsonl`. main 최종 commit/push와 clean readback은 같은 폴더의`git-final.json`에 기록합니다. 이전 archive/원본/설정/앨범/큐를 삭제하거나 초기화하지 않았습니다.
+
 ## MAINCP1007 — main 커밋·푸시 요청 (2026-10-07)
 
 - 사용자 요청: “워크트리 클린. 매인 커밋 푸쉬”. main의 누적 ShotGuide 수정·리팩토링·새 테스트·문서102개 파일을 커밋/푸시 대상으로 확인했습니다. 별도 프로젝트·원본·앨범·큐·임시 산출물 삭제, reset, force push는 수행하지 않습니다.

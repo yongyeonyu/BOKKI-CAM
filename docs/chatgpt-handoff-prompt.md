@@ -1,3 +1,11 @@
+# 2026-10-07 최신 배포 — 1.0.3(16), 심사 대기 중
+
+사용자 요청으로 최신 main07dbd08 기능 소스를1.0.3(16) Release로 archive/export/upload했습니다. TestFlight build`56f658a3-8354-4bb3-8cbc-bf37b6a17450` VALID, ShotGuide Internal 그룹/테스터1명 노출을 API와 Chrome에서 확인했습니다. 그룹 빌드“테스트 중”과 상세“ShotGuide Internal 내부1”을 확인했으며 테스터 기기에16을 설치했다고 보고하지 않습니다.
+
+출시 version ID`1b13ffbd-7e29-4a09-a338-6057e63c680b`를1.0.3/build16으로 변경했습니다. 기존15 심사를 취소하고 새 submission`c19ada72-8388-4165-8692-d4630b77ba36`으로 재제출, API/Chrome WAITING_FOR_REVIEW입니다. 기존 ko/en-US 메타데이터·review 연락처·HealthKit 삭제 메모·AFTER_APPROVAL 자동 출시 설정 유지. Apple 승인/공개 완료와 구분하세요.
+
+배포 근거 `/private/tmp/SG2801-devlogs/RELAPP1007/release-verification.json`·internal-readback.json·web-readback.json·store-final.json·review-final.json·commands.txt/api-commands.jsonl·store-1.0.3-review.png 및 archive/IPA입니다. 최종 main commit/push·clean은 git-final.json. 실제 Auto popup/UI와 아이폰18 검증은 여전히 미완료이며18 제외 지시 유지. 이번 실기기 설치/기능 검사0, 설정/앨범/큐 변경0. 아래 이전1.0.2(15) 배포 기록은 과거 기록입니다.
+
 # 2026-10-07 최신 — 아이폰11 다중 그래프 조리개 native3개 완료
 
 APRREV1007/APRGRP1007은 실제 iPhone11 native3개 PASS로 완료했습니다. r1 Dual Aspect1PASS/나머지2FAIL 후 검사 오류(stop→테스트 소유 graph reset, 조합별 전면 Wide/TrueDepth를 실제 입력 역할로 대조)를 수정했고 r2 실패2개 재실행2PASS/0FAIL입니다. 앱 소스는 직전 리뷰 수정 그대로, 테스트1파일만 보완·signed build5.769초·codesign/source483 drift0입니다. wide1.8/ultra2.4/front2.2 실제 SDK값·렌즈 교체/정지 nil을 확인했습니다. Multi Photo capturePlan.strategy=unavailable이므로 preview readback 통과를 실제 촬영/저장 통과로 확대하지 않습니다.
