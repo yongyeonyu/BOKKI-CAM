@@ -1,3 +1,9 @@
+# MAINIP1010 — main commit/push 및 양 아이폰 설치 (2026-10-10)
+
+main 코드 commit `bea3272b90aa33b65b4d5710a4762a743084569e`/원격 SHA 일치/clean 확인 후 양 기기에 BOKKI CAM1.0.3(18)을 설치했다. 현재 source532와 PHAPQ01010 서명 app hash가 동일하여 유효한 host/native 결과와 빌드를 재사용했다. installer는 source/codesign 및 owner-aware `/tmp/.taption-build.lock`을 확인하며 앱 제거 없이 업데이트한다.11/18 설치 결과와 name/version/build/bundle readback·normal launch exit0를 별도 저장했다.
+
+정확한 Git/기기/복사 명령은 `/private/tmp/SG2801-devlogs/MAINIP1010/commands.txt`, 실행 helper는 install.py·snapshot.py·finalize-evidence.py, 결과는 verification.json·preservation.json·final-git.json을 따른다. 완료된 snapshot/artifact를 덮어쓰지 않고 후속 실행은 fresh stage로 한다. before→after-install 보존과 normal launch 이후18 새 사진/조리개 변경을 구분하며 현재 값을 복원하거나 삭제하지 않는다. 설치 완료는 기존 PHAPQ01010/MP4FOC1009/HUD/Photos 실물 수락과 별도다. 이번 source 변경/재빌드/새 시험·Store/TestFlight·simulator/runtime 작업0.
+
 # PHAPQ01010 — 일반 포토·SW 조리개·큐 (2026-10-10)
 
 두 실기기 native/설치·readback 완료.32고유host PASS, 최초11/18 native 각각18PASS·기존 실제 책상 reprocess1PASS, 마지막 queue18=10PASS/1SKIP·11=9PASS. SKIP은 대표님이 직접 삭제한 기존7합성 job이며 원본21 PhotoKit ID는 별도PASS다. Photos쓰기/삭제0·새 simulator0. 일반 main UI/새 Photos 및 실물 SW 조리개 경계 수락은 temp.md PHAPQ01010에 남아 있다.

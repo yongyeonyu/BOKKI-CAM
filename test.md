@@ -1,3 +1,13 @@
+## MAINIP1010 — 전체 변경 메인 커밋·푸시·두 아이폰 설치 (2026-10-10)
+
+- 결과: main의 누적 구현·테스트·BOKKI CAM 브랜드/스토어 자료177파일을 `bea3272b90aa33b65b4d5710a4762a743084569e`로 커밋하고 일반 push했다. 원격 main SHA 일치와 push 직후 git status --porcelain 빈 결과를 확인했다. 기존 변경과 공개 자료를 보존했고 새 브랜치/강제 push/파일 정리를 하지 않았다.
+- 검증 재사용: PHAPQ01010 signed Debug app과 현재 코드532파일 SHA가 모두 같다(drift0). 해당 host/native/큐 검증을 재사용하며 이번 요청에서 촬영/UI 시험과 재빌드는0회다. staged diff --check·JSON/xcstrings 파싱·자격증명 패턴 검사를 통과했다. 연락처 보존 증거는 값 대신 bool만 기록되어 있고 공개용 캡처에 개인 테스터 연락처가 없다.
+- 설치/실행: 고정 DerivedData의 BOKKI CAM1.0.3(18), bundle `com.taption.shotguide`, strict codesign PASS. binary SHA256 `202e459efba19d10965999987ecf0514a8a04023c557952e4ce96ef94a79f550`. 아이폰11 Pro 설치13.753초, 아이폰18 Pro Max3.278초, 모두 exit0·앱 이름/버전/build/bundle readback 일치·normal launch exit0다. owner-aware 설치 lock을 해제했다.
+- 설치 구간 보존: before→after-install 양 기기 prefs 설정값/mode-settings bytes 동일, 기존 사진·큐·원본 파일 metadata 변경/추가/삭제0.18의 Settings 파일에 OS containermanagerd의 data-protection extended attribute만 추가됐다. 앱 제거·Photos 쓰기/삭제·설정/큐 복원0이다.
+- 현재 활동은 별도 기록: 설치 전11에 새 multiPhoto2건이 있었고 원본3개씩 저장 후 measured_pts_delta_exceeded_50ms로 blocked였다. 두 manifest는 설치 후에도 동일하며 원본6개를 유지했다. normal launch 이후18에서는02:58:09KST의 singlePhoto1건이 completed, 원본1·처리본1 PhotoKit ID 저장, focusStackCaptureExecuted=false/recommended1이었다. 해당 사진 요청의 SW f/1.48과 이후 현재 설정 f/1.4 변경을 구분했다. 기존 파일 삭제/사진·큐 metadata 변경0이며 현재 사진/설정을 보존했다. 새 사진/값 변경의 실행 주체는 아직 확인되지 않았으며 사용자 확인을 요청했다. 이를 agent 촬영 시험이나 실물 조리개 수락으로 보고하지 않는다.
+- 완료 경계: main 코드 push→양 기기 설치 순서를 지켰다. 설치 후 검증 문서는 별도 commit/push하고 마지막 SHA/clean readback을 final-git.json에 남긴다. PHAPQ01010/MP4FOC1009 및 기존 HUD/Photos의 실물·시각 수락 대기 항목은 temp.md에 그대로 남는다. 새 simulator/runtime·Store/TestFlight 작업0이다.
+- 실행/산출물: [명령](/private/tmp/SG2801-devlogs/MAINIP1010/commands.txt), [검증](/private/tmp/SG2801-devlogs/MAINIP1010/verification.json), [보존](/private/tmp/SG2801-devlogs/MAINIP1010/preservation.json), [Git](/private/tmp/SG2801-devlogs/MAINIP1010/final-git.json). source-build.json·installed-source.json·git-code-verification.json·11/18-install-result.json·launch-results.json·각 기기 before/after-install/final snapshot·18-new-photo-manifest.json을 보존했다. App: `/private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app`.
+
 ## PHAPQ01010 — 일반 포토 단일 셔터·SW 조리개 피사체 보호·사진 큐 (2026-10-10)
 
 - 결과/원인: ordinary Photo의 자동 근접 focus stack3프레임을 명시적 요청으로 제한해 일반 셔터는1회로 고쳤다. 이전 native manifest7건의3-frame 실행과 실제 원본/처리 책상 사진을 대조했다. 기존 processed 사진은 사람 없는 all-background mask로 전체 블러였고, 수정본은 depth/matte 검증 또는 Vision foreground instance mask를 적용한다. 피사체가 없으면 입력을 그대로 유지하며 적용 성공으로 표시하지 않는다(subject_unavailable). LUT 영역 mask는 독립 유지, preview의64×64CPU mask 검증은 cadence를 따라 segmentation worker에서 수행한다.

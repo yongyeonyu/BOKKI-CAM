@@ -1,4 +1,12 @@
-# 2026-10-10 최신 — 일반 포토·SW 조리개·큐 수정, 두 실기기 설치/자동 검사 완료
+# 2026-10-10 최신 — 메인 커밋·푸시 및 두 아이폰 설치 완료
+
+MAINIP1010: 누적177파일을 main `bea3272b90aa33b65b4d5710a4762a743084569e`에 커밋/push하고 원격 SHA와 clean을 확인했다. 코드532파일은 PHAPQ01010 signed artifact와 동일해 재빌드/반복 시험 없이 사용했다. BOKKI CAM1.0.3(18)/com.taption.shotguide를11 Pro와18 Pro Max에 설치하고 이름·버전·build readback과 normal launch exit0를 모두 확인했다. 설치 후 문서만 추가 commit/push하며 최종 main SHA/clean은 `/private/tmp/SG2801-devlogs/MAINIP1010/final-git.json` 기준으로 확인한다.
+
+설치 구간의 양 기기 설정값/mode-settings bytes와 기존 사진·큐·원본 metadata는 동일했고 삭제0이다. 직전 기록 이후11에 추가된 multiPhoto2건은 각각 원본3개 저장/PTS 실패 blocked로 설치 후에도 보존됐다. normal launch 이후18에02:58:09KST singlePhoto1건 completed(원본1·처리본1, stackfalse)와 f/1.48→f/1.4 설정 변경을 관찰했다. 실행 주체는 아직 확인되지 않았으며 사용자 확인을 요청했다. 현재 상태를 이전 snapshot으로 되돌리지 않는다. 정상 실행과 이 journal readback을 일반 UI/실물 SW aperture 수락으로 대신하지 않는다.
+
+PHAPQ01010/MP4FOC1009와 기존 HUD/Photos 시각·실물 대기는 temp.md에 유지한다. Store/TestFlight·새 simulator/runtime 작업0. 후속은 현재 main/dirty 상태와 최신 기기 작업을 다시 확인하며 같은 source의 유효 검증을 재사용한다. 명령/검증/보존: `/private/tmp/SG2801-devlogs/MAINIP1010/commands.txt`·verification.json·preservation.json, test.md MAINIP1010. App: `/private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app`.
+
+# 2026-10-10 앞선 기록 — 일반 포토·SW 조리개·큐 수정, 두 실기기 설치/자동 검사 완료
 
 PHAPQ01010: 일반 Photo는 자동3-frame focus stack 대신native1회. SW aperture는 유효 depth/matte/foreground instance mask로 피사체를 보호하고 배경만 blur한다. 피사체를 구분하지 못하면 sharp bytes 그대로(subject_unavailable/SW·피사체 찾는 중)이며 전체 blur fallback 금지. LUT 사람 영역은 유지하고 preview CPU mask 검증은 cadence를 따른 worker에서만 한다. foreground pending wake는 coalesce/serial priority→composition이고 critical/촬영 중은 대기한다. measured_pts_delta_exceeded_50ms만 immutable failure로 정확히분류해 실패/noncompleted/재촬영 안내는 유지하면서 Start/Retry/자동 dispatch를 막는다. 다른 IO/Photos실패 retry와original/checkpoint를 보존한다.
 
