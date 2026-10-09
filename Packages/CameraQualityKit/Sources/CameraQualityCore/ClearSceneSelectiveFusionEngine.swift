@@ -111,6 +111,7 @@ public final class ClearSceneSelectiveFusionEngine {
     private var previousInput = SIMD2<Float>(repeating: 0)
     private var previousDCOutput = SIMD2<Float>(repeating: 0)
     private var previousNoiseEstimate = SIMD2<Float>(repeating: 0)
+    private var noiseReductionGain: Float = 0
     private var limiterGain: Float = 1
 
     public init() {}
@@ -200,6 +201,7 @@ public final class ClearSceneSelectiveFusionEngine {
             activeRoutes: selectedRoutes,
             metrics: metrics
         )
+        let previousWeights = currentWeights
         smoothWeights(toward: targetWeights, frameCount: frameCount)
         let selectedNuisance = currentWeights.reduce(Float.zero) { partial, item in
             partial + (metrics[item.key]?.nuisance ?? 0) * item.value
@@ -208,6 +210,7 @@ public final class ClearSceneSelectiveFusionEngine {
         var mixed = mix(
             activeRoutes: selectedRoutes,
             weights: currentWeights,
+            previousWeights: previousWeights.isEmpty ? currentWeights : previousWeights,
             frameCount: frameCount
         )
         applyDCBlockerAndNoiseReduction(
@@ -532,20 +535,27 @@ public final class ClearSceneSelectiveFusionEngine {
     private func mix(
         activeRoutes: [ClearSceneAudioRouteBlock],
         weights: [String: Float],
+        previousWeights: [String: Float],
         frameCount: Int
     ) -> [Float] {
         var output = [Float](repeating: 0, count: frameCount * 2)
         let capacity = frameCount * 2
         for route in activeRoutes {
             let weight = weights[route.routeID, default: 0]
-            guard weight > 0 else { continue }
+            let previousWeight = previousWeights[route.routeID, default: 0]
+            guard weight > 0 || previousWeight > 0 else { continue }
             // A selected route can be shorter than the mix block (routes are
             // clipped with prefix() but never zero-padded). Clamp to the
             // route's actual sample count so a short anchor never indexes past
             // its buffer; the missing tail stays silent (0) in the output.
             let usable = min(capacity, route.samples.count)
-            for sampleIndex in 0..<usable {
-                output[sampleIndex] += finiteSample(route.samples[sampleIndex]) * weight
+            // OMNASP1009: moving the gain once per 10ms block produces clicks.
+            // Complete the existing 50ms weight transition sample by sample.
+            for frame in 0..<(usable / 2) {
+                let progress = Float(frame + 1) / Float(frameCount)
+                let sampleWeight = previousWeight + (weight - previousWeight) * progress
+                output[frame * 2] += finiteSample(route.samples[frame * 2]) * sampleWeight
+                output[frame * 2 + 1] += finiteSample(route.samples[frame * 2 + 1]) * sampleWeight
             }
         }
         return output
@@ -558,6 +568,7 @@ public final class ClearSceneSelectiveFusionEngine {
     ) {
         let lowPassAlpha = 1 - exp(-2 * Float.pi * 160 / sampleRate)
         let reduction = suppressStationaryNoise ? max(0, min(1, noiseReduction)) * 0.35 : 0
+        let gainAlpha = 1 - exp(-1 / (sampleRate * 0.02))
         for frame in 0..<(samples.count / 2) {
             let input = SIMD2<Float>(
                 finiteSample(samples[frame * 2]),
@@ -567,7 +578,10 @@ public final class ClearSceneSelectiveFusionEngine {
             previousInput = input
             previousDCOutput = output
             previousNoiseEstimate += (output - previousNoiseEstimate) * lowPassAlpha
-            let reduced = output - previousNoiseEstimate * reduction
+            // OMNASP1009: nuisance confidence may cross its threshold between
+            // blocks; ramp suppression instead of cutting the waveform there.
+            noiseReductionGain += (reduction - noiseReductionGain) * gainAlpha
+            let reduced = output - previousNoiseEstimate * noiseReductionGain
             samples[frame * 2] = reduced.x
             samples[frame * 2 + 1] = reduced.y
         }

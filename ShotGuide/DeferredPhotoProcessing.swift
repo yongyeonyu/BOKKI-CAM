@@ -998,8 +998,8 @@ actor DeferredPhotoProcessing {
             } else if wantsSoftwareAperture, let fNumber = job.softwareApertureFNumber {
                 let blurred = try await renderer.applySoftwareAperture(
                     imageData: output, fNumber: fNumber, codec: codec,
-                    depthData: depthData, depthIsDisparity: depthIsDisparity,
-                    matteData: matteData, usesSoftwareRenderer: usesSoftwareRenderer
+                    depthData: auxiliaryGeometryMatches ? depthData : nil, depthIsDisparity: depthIsDisparity,
+                    matteData: auxiliaryGeometryMatches ? matteData : nil, usesSoftwareRenderer: usesSoftwareRenderer
                 )
                 apertureOutput = blurred.data
                 blurMaskSource = blurred.maskSource
@@ -1019,6 +1019,9 @@ actor DeferredPhotoProcessing {
                     String(format: "f/%.1f", $0)
                 } ?? "off",
                 "softwareApertureMaskSource": blurMaskSource ?? "none",
+                // PHAPQ01010: no subject is reported explicitly; never label a sharp fallback as applied.
+                "softwareApertureApplied": String(wantsSoftwareAperture && blurMaskSource != nil
+                    && blurMaskSource != "subject_unavailable"),
                 "pipeline": job.backgroundOnly
                     ? "shotguide_deferred_cinematic_background_lut"
                     : (wantsLUT ? "shotguide_deferred_lut"
@@ -1312,6 +1315,7 @@ actor DeferredPhotoProcessing {
         await acquireTakeLock(validatedID)
         defer { releaseTakeLock(validatedID) }
         guard var job = try? Self.loadJob(at: directory) else { return false }
+        guard !job.requiresNewCapture else { return false }
         if retryFailures, job.stage != .completed {
             job.stage = .originalsPersisted
             job.failures.removeAll()
@@ -1353,15 +1357,18 @@ actor DeferredPhotoProcessing {
     private func queueItem(for job: DeferredPhotoJob) -> CaptureProcessingQueueItem {
         let saved = !job.originalKeys.isEmpty && job.originalKeys.allSatisfy { job.originalPhotoLibraryIdentifiers[$0] != nil }
         let active = activeTakeIDs.contains(job.takeID)
-        let reason = active ? nil : job.failures.values.sorted().first
+        let needsNewCapture = job.requiresNewCapture
+        let reason = active ? nil : needsNewCapture
+            ? String(localized: "Photos were captured more than 50 ms apart. Originals are preserved. Capture again to compose.")
+            : job.failures.values.sorted().first
         let savingOriginals = !saved && job.saveToPhotos && job.storagePolicy == .originalAndProcessed
         let stage = job.stage == .completed ? "Completed" : active ? (savingOriginals ? "Saving Original" : "Processing Photo")
             : job.stage == .blocked || reason != nil
                 ? DeferredCaptureProcessing.failureStage(autoRetryAttempts[job.takeID, default: 0]) : "Queued"
         return CaptureProcessingQueueItem(id: "photo:" + job.takeID, kind: "Photo", capturedAt: job.createdAt,
             originalsSaved: saved, stage: stage, reason: reason,
-            canRetry: !active && job.stage != .completed && (job.stage == .blocked || reason != nil), completed: job.stage == .completed,
-            isProcessing: active, canStart: !active && job.stage != .completed, canDelete: !active,
+            canRetry: !active && !needsNewCapture && job.stage != .completed && (job.stage == .blocked || reason != nil), completed: job.stage == .completed,
+            isProcessing: active, canStart: !active && !needsNewCapture && job.stage != .completed, canDelete: !active,
             sourceCount: job.originalKeys.count,
             outputFormat: (job.photoCodec?.rawValue ?? job.outputFormat?.rawValue)?.uppercased(),
             operations: queueOperations(for: job), storagePolicy: job.storagePolicy, savesToPhotos: job.saveToPhotos)
@@ -1407,6 +1414,7 @@ actor DeferredPhotoProcessing {
         let directory = try jobDirectory(for: id, create: false)
         let job = try Self.loadJob(at: directory)
         if job.stage == .completed { return true }
+        guard !job.requiresNewCapture else { return false }
         if mode == .automaticRetry {
             guard queueItem(for: job).canRetry,
                   autoRetryAttempts[id, default: 0] < DeferredCaptureProcessing.maximumAutoRetryAttempts else { return false }
@@ -1414,7 +1422,8 @@ actor DeferredPhotoProcessing {
             try await Task.sleep(for: .seconds(2 * autoRetryAttempts[id, default: 1]))
             try Task.checkCancellation()
         }
-        let software = mode == .manual ? await Self.usesSoftwareRendererForPriority() : true
+        // PHAPQ01010: foreground instance masks may use the hardware; background remains CPU-only.
+        let software = await Self.usesSoftwareRendererForPriority()
         return await processPendingJob(jobID: id, at: directory, includeComposition: mode != .priorityRecovery,
                                        retryFailures: mode == .manual || mode == .automaticRetry,
                                        usesSoftwareRenderer: software)
@@ -1573,6 +1582,7 @@ actor DeferredPhotoProcessing {
         let directory = try jobDirectory(for: id, create: false)
         var job = try Self.loadJob(at: directory)
         guard job.stage != .completed, job.stage == .blocked || !job.failures.isEmpty else { return }
+        guard !job.requiresNewCapture else { return }
         job.stage = .originalsPersisted
         job.failures.removeAll()
         try Self.persist(job, at: directory)

@@ -71,7 +71,7 @@ struct PhotoLibraryView: View {
         case .denied:
             accessMessage(
                 title: "Photos access is off",
-                detail: "Allow ShotGuide to access Photos in Settings. Captured items stay in ShotGuide Pending until access is restored.",
+                detail: "Allow BOKKI CAM to access Photos in Settings. Captured items stay in BOKKI CAM until access is restored.",
                 showsSettingsButton: true
             )
         case .restricted:

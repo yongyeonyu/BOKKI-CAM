@@ -39,6 +39,7 @@ public struct FocusStackPlan: Codable, Equatable, Sendable {
 public enum AdaptiveFocusStackPlanner {
     public static func plan(
         nearSubject: Bool,
+        stackingRequested: Bool = false,
         lowLight: Bool = false,
         motionScore: Double = 0,
         focusConfidence: Double = 1,
@@ -46,7 +47,9 @@ public enum AdaptiveFocusStackPlanner {
     ) -> FocusStackPlan {
         let motion = min(max(motionScore, 0), 1)
         let confidence = min(max(focusConfidence, 0), 1)
-        guard nearSubject, motion < 0.35, thermalState != .critical else {
+        // PHAPQ01010: automatic macro focus does not authorize a focus bracket.
+        // Ordinary Photo must issue one shutter request, even on Ultra Wide.
+        guard stackingRequested, nearSubject, motion < 0.35, thermalState != .critical else {
             return .nativeSingleFrame
         }
 

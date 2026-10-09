@@ -5,17 +5,17 @@ import XCTest
 
 final class FocusStackCapturePolicyTests: XCTestCase {
     func testPlannerChoosesBoundedStackSizesAndNativeFallbacks() {
-        let daylight = AdaptiveFocusStackPlanner.plan(nearSubject: true)
+        let daylight = AdaptiveFocusStackPlanner.plan(nearSubject: true, stackingRequested: true)
         XCTAssertEqual(daylight.frameCount, 3)
         XCTAssertEqual(daylight.focusOffsets.count, 3)
         XCTAssertTrue(daylight.requiresStableScene)
         XCTAssertFalse(daylight.usesNativeSingleFrame)
 
-        let uncertain = AdaptiveFocusStackPlanner.plan(nearSubject: true, focusConfidence: 0.5)
+        let uncertain = AdaptiveFocusStackPlanner.plan(nearSubject: true, stackingRequested: true, focusConfidence: 0.5)
         XCTAssertEqual(uncertain.frameCount, 5)
 
         let lowLight = AdaptiveFocusStackPlanner.plan(
-            nearSubject: true,
+            nearSubject: true, stackingRequested: true,
             lowLight: true,
             focusConfidence: 0.2
         )
@@ -24,14 +24,28 @@ final class FocusStackCapturePolicyTests: XCTestCase {
 
         // CRITFL1005: thermal warning bands retain the computational capture.
         for thermal in [ProcessInfo.ThermalState.nominal, .fair, .serious] {
-            XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: true, thermalState: thermal), daylight)
+            XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: true, stackingRequested: true, thermalState: thermal), daylight)
         }
-        XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: true, motionScore: 0.8), .nativeSingleFrame)
-        XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: false), .nativeSingleFrame)
+        XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: true, stackingRequested: true, motionScore: 0.8), .nativeSingleFrame)
+        XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: false, stackingRequested: true), .nativeSingleFrame)
         XCTAssertEqual(
-            AdaptiveFocusStackPlanner.plan(nearSubject: true, thermalState: .critical),
+            AdaptiveFocusStackPlanner.plan(nearSubject: true, stackingRequested: true, thermalState: .critical),
             .nativeSingleFrame
         )
+    }
+
+    // PHAPQ01010: inferred close focus must not turn a normal shutter into three shots.
+    func testOrdinaryPhotoKeepsOneFrameInEveryNoncriticalCondition() {
+        for nearSubject in [false, true] {
+            for thermal in [ProcessInfo.ThermalState.nominal, .fair, .serious] {
+                for confidence in [0.2, 0.5, 1.0] {
+                    XCTAssertEqual(AdaptiveFocusStackPlanner.plan(
+                        nearSubject: nearSubject, lowLight: true,
+                        focusConfidence: confidence, thermalState: thermal
+                    ), .nativeSingleFrame)
+                }
+            }
+        }
     }
 
     func testPlanBoundsFrameCountsAndRoundTripsCodable() throws {
@@ -46,12 +60,12 @@ final class FocusStackCapturePolicyTests: XCTestCase {
         XCTAssertEqual(malformed.maximumDuration, 0)
         XCTAssertTrue(malformed.usesNativeSingleFrame)
 
-        let planned = AdaptiveFocusStackPlanner.plan(nearSubject: true, focusConfidence: 0.5)
+        let planned = AdaptiveFocusStackPlanner.plan(nearSubject: true, stackingRequested: true, focusConfidence: 0.5)
         XCTAssertEqual(try JSONDecoder().decode(FocusStackPlan.self, from: JSONEncoder().encode(planned)), planned)
     }
 
     func testCapturePolicyRejectsCheapGatesBeforeReadingCameraCapabilities() {
-        let plan = AdaptiveFocusStackPlanner.plan(nearSubject: true)
+        let plan = AdaptiveFocusStackPlanner.plan(nearSubject: true, stackingRequested: true)
         var capabilityReads = 0
         let disallowed: [(CameraMode, Bool, Bool, Bool, FocusStackPlan)] = [
             (.video, false, false, true, plan),
@@ -86,7 +100,7 @@ final class FocusStackCapturePolicyTests: XCTestCase {
     }
 
     func testCapturePolicyRequiresBothHardwareCapabilities() {
-        let plan = AdaptiveFocusStackPlanner.plan(nearSubject: true)
+        let plan = AdaptiveFocusStackPlanner.plan(nearSubject: true, stackingRequested: true)
         XCTAssertFalse(shouldExecute(plan: plan) {
             CameraCapabilities(supportsLockedFocus: false, supportsCustomLensPosition: true)
         })

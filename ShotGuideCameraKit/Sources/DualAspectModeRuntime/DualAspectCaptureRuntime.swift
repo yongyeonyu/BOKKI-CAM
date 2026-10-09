@@ -134,14 +134,14 @@ public actor DualAspectCaptureRuntime {
     }
 
     // MACROF1007: independent Dual Aspect sensors use the shared SDK control.
-    public func setAutomaticMacroEnabled(_ enabled: Bool) throws -> Bool {
+    public func configureAutomaticMacro() throws -> Bool {
         var supported = false
         var seen = Set<String>()
         for device in [verticalInput?.device, horizontalInput?.device].compactMap({ $0 }) {
             guard seen.insert(device.uniqueID).inserted else { continue }
             supported = supported || CameraMacroFocusControl.supportsControl(for: device)
             try device.lockForConfiguration()
-            CameraMacroFocusControl.applyToLockedDevice(device, enabled: enabled)
+            CameraMacroFocusControl.applyToLockedDevice(device)
             device.unlockForConfiguration()
         }
         return supported

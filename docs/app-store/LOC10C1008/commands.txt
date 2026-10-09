@@ -1,0 +1,32 @@
+LOC10C1008 — App Store title / thumbnail localization, 2026-10-08 KST
+
+Read current App Store status (secure ASC environment; no credentials printed):
+python3 /private/tmp/SG2801-devlogs/LOC10C1008/asc.py
+
+Source metadata / native text layout:
+/Users/u_mo_c/Documents/taption cam/docs/app-store/LOC10C1008/metadata.json
+/Users/u_mo_c/Documents/taption cam/docs/app-store/LOC10C1008/preview.html
+
+Local preview export (CUA Chrome; original actual UI retained):
+python3 docs/app-store/LOC10C1008/serve_preview.py /private/tmp/SG2801-devlogs/LOC10C1008
+Open http://127.0.0.1:8876/preview.html and press Save all 8 PNGs locally.
+
+Metadata/screenshot mutations executed, then verified, then submitted. Do not rerun mutation scripts after submission:
+python3 /private/tmp/SG2801-devlogs/LOC10C1008/apply-localizations.py
+python3 /private/tmp/SG2801-devlogs/LOC10C1008/verify-localizations.py
+python3 /private/tmp/SG2801-devlogs/LOC10C1008/resubmit-review.py
+
+Primary evidence:
+/private/tmp/SG2801-devlogs/LOC10C1008/api-commands.jsonl
+/private/tmp/SG2801-devlogs/LOC10C1008/upload-operations.jsonl
+/private/tmp/SG2801-devlogs/LOC10C1008/asset-preflight.json
+/private/tmp/SG2801-devlogs/LOC10C1008/target-market-availability.json
+/private/tmp/SG2801-devlogs/LOC10C1008/localization-verification.json
+/Users/u_mo_c/Documents/taption cam/docs/app-store/LOC10C1008/verification.json
+
+8 PNGs: docs/app-store/LOC10C1008/screenshots/bokki-cam-<locale>-01-horizon.png
+Each 1242x2688 RGB / no alpha. Original actual UI strip y=660..2240 pixel-identical.
+All server states COMPLETE; MD5, dimensions, order and names independently checked.
+English primary locale en-US; no en-GB / en-CA / en-AU added.
+Same version 1.0.3 / build 17, no binary or device work.
+New review 4ce3e64e-f73e-4b0e-91fe-56f548b03cb0, submitted 2026-10-08T07:03:30.818Z (16:03:30 KST), WAITING_FOR_REVIEW.

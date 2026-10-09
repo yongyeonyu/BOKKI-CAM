@@ -23,6 +23,7 @@ public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
     case operationInProgress
     case captureTimedOut
     case captureOutputNotReady(String)
+    case captureFocusNotReady(String)
     case previewLayerUnavailable(String)
     case videoPortUnavailable(String)
     case roleDeviceMismatch(role: String, deviceID: String)
@@ -41,6 +42,7 @@ public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
         case .operationInProgress: return "다른 멀티 카메라 작업이 진행 중입니다."
         case .captureTimedOut: return "멀티 사진 촬영 응답 시간이 초과되었습니다."
         case .captureOutputNotReady(let id): return "사진 출력이 촬영 준비 상태가 아닙니다: \(id)"
+        case .captureFocusNotReady(let roles): return "초점·노출이 아직 안정되지 않았습니다. 카메라를 고정하고 다시 촬영해 주세요: \(roles)"
         case .previewLayerUnavailable(let role): return "미리보기 레이어가 없습니다: \(role)"
         case .videoPortUnavailable(let id): return "카메라 비디오 포트가 없습니다: \(id)"
         case .roleDeviceMismatch(let role, let id): return "카메라 역할과 센서가 일치하지 않습니다: \(role), \(id)"
@@ -265,7 +267,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.taption.shotguide.multi-photo", qos: .userInitiated)
     private let maxInMemoryBytes: Int
     private var activeDelegates: [String: MultiPhotoDelegate] = [:]
-    private var autoMacroEnabled = true
     private var configuredOutputs: [ConfiguredPhotoOutput] = []
     private var configuredPreviewInputs: [ConfiguredPreviewInput] = []
     private var previewConnections: [AVCaptureConnection] = []
@@ -610,8 +611,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         )
     }
 
-    public func plan(for roles: [MultiCameraRole]) -> MultiPhotoCapturePlan {
-        AdaptiveMultiPhotoCapturePlanner(capability: discoverAdaptiveCapability()).plan(for: roles)
+    public func plan(for roles: [MultiCameraRole], preferredCaptureRole: MultiCameraRole? = nil) -> MultiPhotoCapturePlan {
+        MultiPhotoCapturePriorityPolicy.prioritizing(
+            AdaptiveMultiPhotoCapturePlanner(capability: discoverAdaptiveCapability()).plan(for: roles),
+            preferredRole: preferredCaptureRole
+        )
     }
 
     public func previewPlan(for roles: [MultiCameraRole]) -> MultiPhotoPreviewPlan {
@@ -642,11 +646,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     }
 
     // MACROF1007: include rotating selected sensors, not only the current phase.
-    public func setAutomaticMacroEnabled(_ enabled: Bool) async throws -> Bool {
+    public func configureAutomaticMacro() async throws -> Bool {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
-                    self.autoMacroEnabled = enabled
                     let roles = Set(self.previewMasterPlan?.requestedRoles
                         ?? self.configuredPreviewInputs.map(\.role))
                     let supported = self.makeDiscoverySession().devices.contains { device in
@@ -657,7 +660,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     for device in self.configuredPreviewInputs.map(\.device) + self.configuredOutputs.map(\.device) {
                         guard seen.insert(device.uniqueID).inserted else { continue }
                         try device.lockForConfiguration()
-                        CameraMacroFocusControl.applyToLockedDevice(device, enabled: enabled)
+                        CameraMacroFocusControl.applyToLockedDevice(device)
                         device.unlockForConfiguration()
                     }
                     continuation.resume(returning: supported)
@@ -1449,6 +1452,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     /// to restore the live preview immediately after the final photo delegate.
     public func captureOriginals(
         roles: [MultiCameraRole],
+        preferredCaptureRole: MultiCameraRole? = nil,
         requestedPhotoDimensions: MultiPhotoDimensions? = nil,
         maximumPhotoPixelCount: Int? = nil,
         horizonRollRadians: Double? = nil,
@@ -1464,17 +1468,19 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         previewRequestedPhotoDimensions = requestedPhotoDimensions
         previewMaximumPhotoPixelCount = maximumPhotoPixelCount
 
-        let originalPlan = self.plan(for: roles)
+        let originalPlan = self.plan(for: roles, preferredCaptureRole: preferredCaptureRole)
         var plan = await avoidingKnownHardwareBudgetRejections(
             in: originalPlan,
             requestedPhotoDimensions: requestedPhotoDimensions,
             maximumPhotoPixelCount: maximumPhotoPixelCount,
             operationID: operation.id
         )
+        plan = MultiPhotoCapturePriorityPolicy.prioritizing(plan, preferredRole: preferredCaptureRole)
         guard plan.kind != .unavailable else { throw MultiPhotoCaptureError.noSupportedPlan }
         emit("capture_originals_begin", [
             "operation_id": operation.id.uuidString,
             "roles": roles.map(\.rawValue).joined(separator: ","),
+            "preferred_capture_role": preferredCaptureRole?.rawValue ?? "none",
             "strategy": plan.strategy?.rawValue ?? "unknown",
             "phase_count": String(plan.phases.count),
             "planned_phases": capturePlanDescription(plan),
@@ -1531,6 +1537,15 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         try await startSession()
                     }
                     try await waitUntilCaptureReady(phase: phase, operation: operation)
+                    try await MultiPhotoCaptureFocusReadiness.waitUntilSettled(
+                        on: queue,
+                        operationID: operation.id,
+                        outputs: {
+                            try self.validate(operation)
+                            return self.configuredOutputs
+                        },
+                        record: { self.emit($0, $1) }
+                    )
                     emit("phase_prepare_ready", [
                         "operation_id": operation.id.uuidString,
                         "phase": String(manifestPhaseIndex),
@@ -1543,6 +1558,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     let phaseStart = hostClock()
                     let captured = try await capturePhase(
                         phase: phase,
+                        preferredCaptureRole: preferredCaptureRole,
                         fallbackTimestamp: phaseStart,
                         operation: operation,
                         maximumAdditionalBytes: maxInMemoryBytes - retainedBytes
@@ -1635,15 +1651,18 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 } else {
                     fallbackPlan = self.plan(for: remainingRoles)
                 }
+                let retryPlan = MultiPhotoCapturePriorityPolicy.prioritizing(
+                    fallbackPlan, preferredRole: preferredCaptureRole
+                )
                 emit("capture_sequential_fallback", [
                     "operation_id": operation.id.uuidString,
                     "error": captureError.localizedDescription,
                     "remaining_roles": remainingRoles.map(\.rawValue).joined(separator: ","),
-                    "plan_reason": fallbackPlan.reason ?? "none",
-                    "actual_plan": capturePlanDescription(fallbackPlan),
-                    "exact_simultaneous": String(fallbackPlan.isExactSimultaneous)
+                    "plan_reason": retryPlan.reason ?? "none",
+                    "actual_plan": capturePlanDescription(retryPlan),
+                    "exact_simultaneous": String(retryPlan.isExactSimultaneous)
                 ])
-                plan = fallbackPlan
+                plan = retryPlan
                 guard plan.kind != .unavailable else {
                     throw MultiPhotoCaptureError.noSupportedPlan
                 }
@@ -2822,7 +2841,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         if device.isSmoothAutoFocusSupported { device.isSmoothAutoFocusEnabled = false }
-        CameraMacroFocusControl.applyToLockedDevice(device, enabled: autoMacroEnabled)
+        CameraMacroFocusControl.applyToLockedDevice(device)
         if device.isFocusModeSupported(.continuousAutoFocus) {
             device.focusMode = .continuousAutoFocus
         } else if device.isFocusModeSupported(.autoFocus) {
@@ -2883,7 +2902,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
         try device.lockForConfiguration()
         if device.isSmoothAutoFocusSupported { device.isSmoothAutoFocusEnabled = false }
-        CameraMacroFocusControl.applyToLockedDevice(device, enabled: autoMacroEnabled)
+        CameraMacroFocusControl.applyToLockedDevice(device)
         if device.isFocusPointOfInterestSupported {
             device.focusPointOfInterest = devicePoint
             // A tap requests a fresh scan, including when continuous AF is idle.
@@ -4478,6 +4497,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             inputConfiguration.sustainableFormat,
                             on: device
                         )
+                        // MP4FOC1009: retain the selected AF point and restore
+                        // continuous AF after a format change. An explicit
+                        // user AE/AF lock must survive this graph transition.
+                        if self.requestedLockedRole != role {
+                            try self.configureContinuousPreviewFocus(on: device)
+                        }
                         let input = try AVCaptureDeviceInput(device: device)
                         guard self.session.canAddInput(input) else {
                             throw MultiPhotoCaptureError.cannotAddInput(deviceID)
@@ -4767,6 +4792,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     private func capturePhase(
         phase: MultiPhotoCapturePhase,
+        preferredCaptureRole: MultiCameraRole?,
         fallbackTimestamp: CaptureClock,
         operation: OperationToken,
         maximumAdditionalBytes: Int
@@ -4821,7 +4847,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     // two capturePhoto calls in a simultaneous phase.
                     var requests: [(output: AVCapturePhotoOutput, settings: AVCapturePhotoSettings,
                         delegate: MultiPhotoDelegate, delegateID: String, fields: [String: String])] = []
-                    for configured in outputs {
+                    let submissionOrder = MultiPhotoCapturePriorityPolicy.submissionOrder(
+                        roles: outputs.map(\.role), preferredRole: preferredCaptureRole
+                    )
+                    for outputIndex in submissionOrder {
+                        let configured = outputs[outputIndex]
                         let delegateID = UUID().uuidString
                         let orientationResolution = self.orientationResolution(for: configured.role)
                         let delegate = MultiPhotoDelegate(
@@ -4879,8 +4909,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             "mirrored": String(orientationResolution.captureTransform.mirrorsHorizontally),
                             "zero_shutter_lag": String(configured.output.isZeroShutterLagEnabled),
                             "responsive_capture": String(configured.output.isResponsiveCaptureEnabled),
-                            "fast_capture": String(configured.output.isFastCapturePrioritizationEnabled)
-                        ].merging(shutterSound.diagnosticFields) { _, value in value }
+                            "fast_capture": String(configured.output.isFastCapturePrioritizationEnabled),
+                            "preferred_capture_role": preferredCaptureRole?.rawValue ?? "none"
+                        ].merging(MultiPhotoCaptureFocusReadiness.diagnosticFields(for: configured.device)) { _, value in value }
+                            .merging(shutterSound.diagnosticFields) { _, value in value }
                         requests.append((configured.output, settings, delegate, delegateID, requestFields))
                     }
                     if !self.captureOperation.isOperationValid(operation) { submissionGate.cancel() }
@@ -5063,7 +5095,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let timescale = CMTimeScale(max(1, Int32(frameRate.rounded(.down))))
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
-        device.activeFormat = target
+        // MP4FOC1009: activeFormat resets the focus/exposure points of
+        // interest. A shutter-time graph change must keep the tapped subject;
+        // avoid resetting the format when the current one already matches.
+        if device.activeFormat !== target {
+            let focusPoint = device.focusPointOfInterest
+            let exposurePoint = device.exposurePointOfInterest
+            device.activeFormat = target
+            if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = focusPoint }
+            if device.isExposurePointOfInterestSupported { device.exposurePointOfInterest = exposurePoint }
+        }
         let duration = CMTime(value: 1, timescale: timescale)
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration
@@ -5133,7 +5174,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         device.activeFormat = target
-        CameraMacroFocusControl.applyToLockedDevice(device, enabled: autoMacroEnabled)
+        CameraMacroFocusControl.applyToLockedDevice(device)
         let duration = CMTime(value: 1, timescale: 30)
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration

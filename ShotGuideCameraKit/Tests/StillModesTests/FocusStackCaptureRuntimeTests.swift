@@ -3,6 +3,23 @@ import XCTest
 @testable import StillModes
 
 final class FocusStackCaptureRuntimeTests: XCTestCase {
+    // PHAPQ01010: a normal close-focus Photo performs exactly one native request.
+    func testOrdinaryPhotoDoesNotBracketOrMoveFocus() async throws {
+        var requests = 0
+        let outcome = try await FocusStackCaptureRuntime.execute(
+            plan: AdaptiveFocusStackPlanner.plan(nearSubject: true),
+            originalFocusPosition: 0.88,
+            captureNativeSingleFrame: { requests += 1; return 42 },
+            setFocus: { _ in XCTFail("Ordinary Photo must preserve autofocus") },
+            captureStackFrame: { XCTFail("Ordinary Photo must not bracket"); return 0 },
+            restoreFocus: { XCTFail("No focus change needs restoring") },
+            merge: { _ in XCTFail("No merge should run"); return Optional<Int>.none }
+        )
+        guard case .nativeSingleFrame(let frame) = outcome else { return XCTFail("Expected one frame") }
+        XCTAssertEqual(frame, 42)
+        XCTAssertEqual(requests, 1)
+    }
+
     func testFocusPositionsAreClampedAndDeduplicatedBeforeSequentialCapture() async throws {
         var events: [String] = []
         var frameID = 0

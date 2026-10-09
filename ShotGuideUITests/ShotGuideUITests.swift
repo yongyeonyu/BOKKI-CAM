@@ -7,8 +7,532 @@ import ImageIO
 import Photos
 
 final class ShotGuideUITests: XCTestCase {
+    @MainActor
+    func testOMNASP1009OmniOnAndOffRecordTheSamePortraitAspect() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
+        try XCTSkipIf(isSimulator, "Actual camera and microphone recording")
+        var reports: [String] = []
+        for enabled in [true, false] {
+            app = XCUIApplication()
+            var arguments = allvalPhysicalArguments(mode: "video")
+            let micIndex = try XCTUnwrap(arguments.firstIndex(of: "-camera.audio.enhancedMicrophoneEnabled"))
+            arguments[micIndex + 1] = enabled ? "YES" : "NO"
+            app.launchArguments = arguments + ["-ShotGuideUITestCaptureReliability", "-ShotGuideUITestSkipPhotoSave"]
+            launchAndAssertSurface(); dismissDeviceStatusAlertIfNeeded()
+            let capture = app.buttons["shotguide.capture"]
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+            XCTAssertEqual(app.buttons["shotguide.camera.enhancedMic"].value as? String, enabled ? "on" : "off")
+            let readback = app.descendants(matching: .any)["shotguide.capture.reliabilityReadback"].firstMatch
+            XCTAssertTrue(readback.waitForExistence(timeout: 5))
+            capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 45))
+            RunLoop.current.run(until: Date().addingTimeInterval(3))
+            capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 90))
+            let value = try XCTUnwrap(waitForAccessibilityValuePrefix("state=completed;kind=video", in: readback, timeout: 60),
+                                     readback.value as? String ?? "missing")
+            let width = try XCTUnwrap(captureDoubleField("presentationWidth", in: value))
+            let height = try XCTUnwrap(captureDoubleField("presentationHeight", in: value))
+            XCTAssertGreaterThan(width, 0); XCTAssertGreaterThan(height, width)
+            XCTAssertEqual(width / height, 0.75, accuracy: 0.002, value)
+            XCTAssertEqual(captureField("videoDecode", in: value), "true")
+            XCTAssertEqual(captureField("trackReadback", in: value), "valid")
+            XCTAssertGreaterThan(captureIntegerField("audioSamples", in: value) ?? 0, 0)
+            XCTAssertEqual(captureField("savedToPhotos", in: value), "false")
+            reports.append("omni=\(enabled);" + value)
+            keepScreenshot("OMNASP1009-omni-\(enabled)-portrait-recorded")
+            app.terminate()
+        }
+        let attachment = XCTAttachment(string: reports.joined(separator: "\n"))
+        attachment.name = "OMNASP1009-on-off-real-recording-readback"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    @MainActor
+    func testHUDOVL1009LongPaceClusterStaysSeparatedWhenMovedAndEnlarged() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
+        try XCTSkipIf(isSimulator, "Real camera HUD geometry")
+        var entries: [Any] = []
+        for (index, id) in ["date", "altitude", "grade", "gradient", "acceleration", "distance", "pace"].enumerated() {
+            entries += [id, ["normalizedX": 0.16, "normalizedY": 0.27 + Double(index) * 0.033, "scale": 1.0]]
+        }
+        entries += ["map", ["normalizedX": 0.5, "normalizedY": 1.0, "scale": 1.0]]
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: ["widgets": entries,
+            "mapOrientation": "courseUp", "mapBackgroundEnabled": false]), as: UTF8.self)
+        var arguments = allvalPhysicalArguments(mode: "dualCapture")
+        let localeIndex = try XCTUnwrap(arguments.firstIndex(of: "-AppleLocale")); arguments[localeIndex + 1] = "en_KR"
+        app.launchArguments = arguments + ["-ShotGuideUITestRideHUDPreview", "-ShotGuideUITestHUDLongPace",
+            "-ShotGuideUITestRideHUDLayoutJSON", json, "-camera.multicam.rotation.back", "0", "-camera.multicam.rotation.front", "0"]
+        launchAndAssertSurface(); defer { app.terminate() }
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 60))
+        let menu = app.buttons["shotguide.camera.dual.layout"]
+        menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let pip = app.buttons["shotguide.camera.dual.layout.option.pictureInPicture"]
+        XCTAssertTrue(pip.waitForExistence(timeout: 5)); pip.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 60))
+        let video = app.descendants(matching: .any)["shotguide.ride.hud.videoBounds"].firstMatch
+        XCTAssertTrue(video.waitForExistence(timeout: 10))
+        let ids = ["date", "altitude", "grade", "gradient", "acceleration", "distance", "pace"]
+        func verify() {
+            let widgets = ids.map { app.descendants(matching: .any)["shotguide.ride.hud.widget." + $0].firstMatch }
+            for (index, widget) in widgets.enumerated() {
+                XCTAssertTrue(widget.exists)
+                XCTAssertTrue(video.frame.insetBy(dx: -1, dy: -1).contains(widget.frame), "\(ids[index]) outside video")
+                for other in widgets.dropFirst(index + 1) {
+                    XCTAssertFalse(widget.frame.insetBy(dx: 0.5, dy: 0.5).intersects(other.frame.insetBy(dx: 0.5, dy: 0.5)),
+                        "Overlapping cards: \(widget.label)/\(other.label)")
+                }
+            }
+            XCTAssertEqual(app.staticTexts["shotguide.ride.hud.pace.value"].label, "485'24\"")
+        }
+        verify(); keepScreenshot("HUDOVL1009-cluster-long-pace-separated")
+        let pace = app.descendants(matching: .any)["shotguide.ride.hud.widget.pace"].firstMatch
+        pace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).press(forDuration: 0.65)
+        let handle = app.descendants(matching: .any)["shotguide.ride.hud.widget.pace.resizeHandle"].firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 5))
+        let before = pace.value as? String ?? ""
+        let center = pace.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+        center.press(forDuration: 0.1, thenDragTo: center.withOffset(CGVector(dx: -40, dy: -55)),
+            withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertNotNil(waitForValueChange(in: pace, from: before, timeout: 3)); verify()
+        let resizedFrom = pace.value as? String ?? ""
+        let grab = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        grab.press(forDuration: 0.1, thenDragTo: grab.withOffset(CGVector(dx: 24, dy: -24)),
+            withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertNotNil(waitForValueChange(in: pace, from: resizedFrom, timeout: 3)); verify()
+        keepScreenshot("HUDOVL1009-long-pace-moved-enlarged")
+        let attachment = XCTAttachment(string: ids.map { id in
+            let widget = app.descendants(matching: .any)["shotguide.ride.hud.widget." + id].firstMatch
+            return "\(id)=\(widget.frame);\(widget.value as? String ?? "")"
+        }.joined(separator: "\n"))
+        attachment.name = "HUDOVL1009-widget-readback"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
     private var app: XCUIApplication!
     private var systemDialogMonitor: NSObjectProtocol?
+
+    @MainActor
+    func testHUDREC1009IdleDistancePaceAndAllWidgetsFitEqualSplitVideo() throws {
+        try validateHUDREC1009RecordingBoundaryAndVideoPlacement(layout: "equalSplit", records: true)
+    }
+
+    @MainActor
+    func testHUDREC1009IdleDistancePaceAndAllWidgetsFitPictureInPictureVideo() throws {
+        try validateHUDREC1009RecordingBoundaryAndVideoPlacement(layout: "pictureInPicture", records: false)
+    }
+
+    @MainActor
+    private func validateHUDREC1009RecordingBoundaryAndVideoPlacement(layout: String, records: Bool) throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
+        try XCTSkipIf(isSimulator, "Native camera recording boundary and visible video geometry")
+        app.launchArguments = allvalPhysicalArguments(mode: "dualCapture") + [
+            "-ShotGuideUITestRideHUDPreview", "-ShotGuideUITestResetRideHUDLayout", "-ShotGuideUITestSkipPhotoSave",
+            "-ShotGuideUITestCaptureReliability",
+            "-camera.multicam.rotation.back", "0", "-camera.multicam.rotation.front", "0"]
+        launchAndAssertSurface()
+        defer { app.terminate() }
+        dismissDeviceStatusAlertIfNeeded()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+        let layoutMenu = app.buttons["shotguide.camera.dual.layout"]
+        XCTAssertTrue(layoutMenu.waitForExistence(timeout: 10))
+        layoutMenu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let choice = app.buttons["shotguide.camera.dual.layout.option." + layout]
+        XCTAssertTrue(choice.waitForExistence(timeout: 5))
+        choice.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+        XCTAssertEqual(layoutMenu.value as? String, layout == "pictureInPicture" ? "Picture in Picture" : "Equal Split")
+        let video = app.descendants(matching: .any)["shotguide.ride.hud.videoBounds"].firstMatch
+        XCTAssertTrue(video.waitForExistence(timeout: 10))
+        let distance = app.staticTexts["shotguide.ride.hud.distance.value"]
+        let pace = app.staticTexts["shotguide.ride.hud.pace.value"]
+        XCTAssertEqual(distance.label, "0.00"); XCTAssertEqual(pace.label, "--")
+        var frames: [String] = []
+        let bounds = video.frame.insetBy(dx: -1, dy: -1)
+        for id in ["date", "altitude", "grade", "gradient", "acceleration", "distance", "pace", "map"] {
+            let widget = app.descendants(matching: .any)["shotguide.ride.hud.widget." + id].firstMatch
+            XCTAssertTrue(widget.waitForExistence(timeout: 5))
+            XCTAssertTrue(bounds.contains(widget.frame), "Widget outside recorded image: \(id) \(widget.frame) video=\(video.frame)")
+            frames.append("\(id)=\(widget.frame)")
+        }
+        keepScreenshot("HUDREC1009-" + layout + "-idle-video-bounds")
+        if records {
+            let readback = app.descendants(matching: .any)["shotguide.capture.reliabilityReadback"].firstMatch
+            XCTAssertTrue(readback.waitForExistence(timeout: 5))
+            for cycle in 1...2 {
+                XCTAssertTrue(capture.isEnabled && app.frame.contains(capture.frame), "Shutter unavailable: \(capture.frame)")
+                capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 45),
+                    "Cycle \(cycle): \(readback.value as? String ?? "missing")")
+                XCTAssertEqual(distance.label, "0.00"); XCTAssertEqual(pace.label, "--")
+                keepScreenshot("HUDREC1009-recording-\(cycle)-zero-missing-movement")
+                capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 90))
+                XCTAssertNotNil(waitForAccessibilityValuePrefix("state=completed;kind=video", in: readback, timeout: 30),
+                    readback.value as? String ?? "missing")
+                XCTAssertEqual(distance.label, "0.00"); XCTAssertEqual(pace.label, "--")
+            }
+        } else {
+            let map = app.descendants(matching: .any)["shotguide.ride.hud.widget.map"].firstMatch
+            map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(forDuration: 0.65)
+            XCTAssertTrue(app.descendants(matching: .any)["shotguide.ride.hud.deselect"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.descendants(matching: .any)["shotguide.ride.hud.widget.map.resizeHandle"].firstMatch.exists)
+            keepScreenshot("HUDREC1009-" + layout + "-map-edit-after-controls-priority")
+        }
+        let attachment = XCTAttachment(string: "layout=\(layout);video=\(video.frame);distance=\(distance.label);pace=\(pace.label);recordings=\(records ? 2 : 0);GPS fixture stationary;Photos save skipped;" + frames.joined(separator: ";"))
+        attachment.name = "HUDREC1009-" + layout + "-readback"
+        attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    @MainActor
+    func testHUDGRD1009DashboardShowsSpeedAndGradeInMetricAndEditsIndependently() throws {
+        try validateHUDGRD1009SpeedAndGrade(locale: "en_KR", value: "9.3", unit: "KM/H")
+    }
+
+    @MainActor
+    func testHUDGRD1009DashboardShowsSpeedAndGradeInImperialAndEditsIndependently() throws {
+        try validateHUDGRD1009SpeedAndGrade(locale: "en_US", value: "5.8", unit: "MPH")
+    }
+
+    @MainActor
+    private func validateHUDGRD1009SpeedAndGrade(locale: String, value: String, unit: String) throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
+        try XCTSkipIf(isSimulator, "Dashboard speed acceptance on a real camera preview")
+        var arguments = allvalPhysicalArguments(mode: "dualCapture")
+        let localeIndex = try XCTUnwrap(arguments.firstIndex(of: "-AppleLocale"))
+        arguments[localeIndex + 1] = locale
+        app.launchArguments = arguments + ["-ShotGuideUITestRideHUDPreview", "-ShotGuideUITestResetRideHUDLayout",
+            "-camera.multicam.rotation.back", "0", "-camera.multicam.rotation.front", "0"]
+        launchAndAssertSurface()
+        defer { app.terminate() }
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 60))
+        // The persisted grade ID remains stable; its presentation is now Speed.
+        let widget = app.descendants(matching: .any)["shotguide.ride.hud.widget.grade"].firstMatch
+        let title = app.staticTexts["shotguide.ride.hud.grade.title"]
+        let number = app.staticTexts["shotguide.ride.hud.grade.value"]
+        let units = app.staticTexts["shotguide.ride.hud.grade.unit"]
+        XCTAssertTrue(widget.waitForExistence(timeout: 10))
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "Speed"); XCTAssertEqual(widget.label, "Speed")
+        XCTAssertEqual(number.label, value); XCTAssertEqual(units.label, unit)
+        let grade = app.descendants(matching: .any)["shotguide.ride.hud.widget.gradient"].firstMatch
+        let gradeTitle = app.staticTexts["shotguide.ride.hud.gradient.title"]
+        let gradeNumber = app.staticTexts["shotguide.ride.hud.gradient.value"]
+        let gradeUnits = app.staticTexts["shotguide.ride.hud.gradient.unit"]
+        XCTAssertTrue(grade.waitForExistence(timeout: 5))
+        XCTAssertEqual(gradeTitle.label, "Grade"); XCTAssertEqual(grade.label, "Grade")
+        XCTAssertEqual(gradeNumber.label, "3"); XCTAssertEqual(gradeUnits.label, "%")
+        XCTAssertFalse(widget.frame.intersects(grade.frame))
+        keepScreenshot("HUDGRD1009-" + locale + "-speed-grade-preview")
+        widget.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).press(forDuration: 0.65)
+        let finish = app.descendants(matching: .any)["shotguide.ride.hud.deselect"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["shotguide.ride.hud.widget.grade.resizeHandle"].firstMatch.exists)
+        XCTAssertEqual(widget.label, "Speed"); XCTAssertEqual(title.label, "Speed")
+        XCTAssertEqual(number.label, value); XCTAssertEqual(units.label, unit)
+        let speedLayout = widget.value as? String
+        grade.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).tap()
+        let gradeHandle = app.descendants(matching: .any)["shotguide.ride.hud.widget.gradient.resizeHandle"].firstMatch
+        XCTAssertTrue(gradeHandle.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.descendants(matching: .any)["shotguide.ride.hud.widget.grade.resizeHandle"].firstMatch.exists)
+        let before = grade.value as? String ?? ""
+        let center = grade.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+        center.press(forDuration: 0.1, thenDragTo: center.withOffset(CGVector(dx: -25, dy: 25)),
+            withVelocity: .slow, thenHoldForDuration: 0)
+        let moved = try XCTUnwrap(waitForValueChange(in: grade, from: before, timeout: 3))
+        let handle = gradeHandle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        handle.press(forDuration: 0.1, thenDragTo: handle.withOffset(CGVector(dx: 20, dy: -20)),
+            withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertNotNil(waitForValueChange(in: grade, from: moved, timeout: 3))
+        XCTAssertEqual(widget.value as? String, speedLayout, "Editing Grade must leave Speed unchanged")
+        XCTAssertEqual(gradeNumber.label, "3"); XCTAssertEqual(gradeUnits.label, "%")
+        keepScreenshot("HUDGRD1009-" + locale + "-grade-edit")
+        let attachment = XCTAttachment(string: "GPS fixture=2.58m/s;locale=\(locale);title=\(title.label);value=\(number.label);unit=\(units.label);widget=\(widget.frame);grade=\(gradeTitle.label) \(gradeNumber.label)\(gradeUnits.label);before=\(before);moved=\(moved);resized=\(grade.value as? String ?? "")")
+        attachment.name = "HUDGRD1009-" + locale + "-speed-grade-readback"
+        attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    @MainActor
+    private func selectHUDLAN1009PictureInPicture() throws {
+        let menu = app.buttons["shotguide.camera.dual.layout"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        if menu.value as? String == "Picture in Picture" { return }
+        menu.tap()
+        let pip = app.buttons["shotguide.camera.dual.layout.option.pictureInPicture"]
+        XCTAssertTrue(pip.waitForExistence(timeout: 5)); pip.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "Picture in Picture"), object: menu)], timeout: 10), .completed)
+    }
+
+    @MainActor
+    func testHUDLAN1009BothLandscapeDirectionsPlaceMenuAboveSidebarAndVerticalMap() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
+        try XCTSkipIf(isSimulator, "Real multi-camera landscape HUD")
+        defer { app.terminate() }
+        for pose in ["landscapeLeft", "landscapeRight"] {
+            app = XCUIApplication()
+            app.launchArguments = allvalPhysicalArguments(mode: "dualCapture") + [
+                "-ShotGuideUITestRideHUDPreview", "-ShotGuideUITestResetRideHUDLayout", "-ShotGuideUITestSkipPhotoSave",
+                "-ShotGuideUITestOrientation", "-ShotGuideUITestPhysicalOrientation", pose,
+                "-camera.multicam.rotation.back", "auto", "-camera.multicam.rotation.front", "auto"]
+            launchAndAssertSurface(); dismissDeviceStatusAlertIfNeeded()
+            try selectHUDLAN1009PictureInPicture()
+            let region = app.descendants(matching: .any)["shotguide.ride.hud.videoBounds"].firstMatch
+            let orientation = app.descendants(matching: .any)["shotguide.camera.orientationReadback"].firstMatch
+            XCTAssertTrue(region.waitForExistence(timeout: 20)); XCTAssertTrue(orientation.waitForExistence(timeout: 5))
+            let value = try XCTUnwrap(orientation.value as? String)
+            let angle = try XCTUnwrap(Double(value.split(separator: "|").last.map(String.init) ?? ""))
+            XCTAssertEqual(abs(angle), 90)
+            let canvas = CGSize(width: region.frame.height, height: region.frame.width)
+            func upright(_ frame: CGRect) -> CGRect {
+                let r = frame.offsetBy(dx: -region.frame.minX, dy: -region.frame.minY)
+                return angle > 0
+                    ? CGRect(x: r.minY, y: region.frame.width - r.maxX, width: r.height, height: r.width)
+                    : CGRect(x: region.frame.height - r.maxY, y: r.minX, width: r.height, height: r.width)
+            }
+            let map = app.descendants(matching: .any)["shotguide.ride.hud.widget.map"].firstMatch
+            XCTAssertTrue(map.waitForExistence(timeout: 5))
+            let mapFrame = upright(map.frame)
+            XCTAssertGreaterThan(mapFrame.height, mapFrame.width)
+            XCTAssertGreaterThanOrEqual(mapFrame.minX, canvas.width * 0.74)
+            XCTAssertLessThanOrEqual(mapFrame.maxX, canvas.width + 1)
+            var cards: [CGRect] = []
+            for id in ["date", "altitude", "grade", "gradient", "acceleration", "distance", "pace"] {
+                let widget = app.descendants(matching: .any)["shotguide.ride.hud.widget." + id].firstMatch
+                XCTAssertTrue(widget.waitForExistence(timeout: 3))
+                let frame = upright(widget.frame)
+                XCTAssertLessThanOrEqual(frame.maxX, canvas.width * 0.36 + 1)
+                XCTAssertGreaterThanOrEqual(frame.minX, -1)
+                for other in cards { XCTAssertFalse(frame.intersects(other)) }
+                cards.append(frame)
+            }
+            let layout = app.buttons["shotguide.camera.dual.layout"]
+            let hud = app.buttons["shotguide.ride.hud.menu"]
+            XCTAssertTrue(layout.exists); XCTAssertTrue(hud.exists)
+            let menu = upright(layout.frame.union(hud.frame))
+            XCTAssertLessThanOrEqual(menu.maxY, 80)
+            // The union measures visible glyphs, whose padding is asymmetric.
+            XCTAssertEqual(menu.midX, canvas.width / 2, accuracy: 8)
+            XCTAssertFalse(menu.intersects(mapFrame))
+            keepScreenshot("HUDLAN1009-" + pose + "-layout")
+            // The same rotated control still opens its real HUD menu.
+            hud.tap()
+            XCTAssertTrue(app.buttons["Turn GPS HUD Off"].waitForExistence(timeout: 5))
+            keepScreenshot("HUDLAN1009-" + pose + "-hud-menu")
+            let text = XCTAttachment(string: "requestedPose=\(pose);orientation=\(value);canvas=\(canvas);map=\(mapFrame);menu=\(menu);cards=\(cards)")
+            text.name = "HUDLAN1009-" + pose + "-readback"; text.lifetime = .keepAlways; add(text)
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testHUDSIZ1009MapReadoutAdvancesOneStepAndStopsAtVideoWidth() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
+        try XCTSkipIf(isSimulator, "Dashboard size gestures on a real camera preview")
+        app.launchArguments = allvalPhysicalArguments(mode: "dualCapture") + [
+            "-ShotGuideUITestRideHUDPreview", "-ShotGuideUITestResetRideHUDLayout", "-ShotGuideUITestSkipPhotoSave",
+            "-ShotGuideUITestOrientation", "-ShotGuideUITestPhysicalOrientation", "portrait",
+            "-camera.multicam.rotation.back", "0", "-camera.multicam.rotation.front", "0"]
+        launchAndAssertSurface()
+        defer { app.terminate() }
+        dismissDeviceStatusAlertIfNeeded()
+        try selectHUDLAN1009PictureInPicture()
+        let map = app.descendants(matching: .any)["shotguide.ride.hud.widget.map"].firstMatch
+        let region = app.descendants(matching: .any)["shotguide.ride.hud.videoBounds"].firstMatch
+        XCTAssertTrue(map.waitForExistence(timeout: 20))
+        XCTAssertTrue(region.waitForExistence(timeout: 10))
+        map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).press(forDuration: 0.65)
+        let badge = app.descendants(matching: .any)["shotguide.ride.hud.widget.map.sizeStep"].firstMatch
+        let handle = app.descendants(matching: .any)["shotguide.ride.hud.widget.map.resizeHandle"].firstMatch
+        XCTAssertTrue(badge.waitForExistence(timeout: 5))
+        XCTAssertTrue(handle.waitForExistence(timeout: 5))
+        func assertStep(_ step: Int) {
+            let ready = NSPredicate { _, _ in badge.value as? String == String(step) }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: badge)], timeout: 5), .completed)
+            XCTAssertGreaterThanOrEqual(map.frame.minX, region.frame.minX - 1)
+            XCTAssertLessThanOrEqual(map.frame.maxX, region.frame.maxX + 1)
+            let scale = 0.55 + Double(step) * 0.05
+            XCTAssertEqual(map.frame.width / region.frame.width, scale, accuracy: 0.015)
+            keepScreenshot("HUDSIZ1009-map-step-\(step)")
+        }
+        assertStep(9)
+        // A maximum-size drag cannot enlarge the map beyond the actual video.
+        let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let expand = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: handle.frame.midX, dy: handle.frame.midY - 90))
+        start.press(forDuration: 0.25, thenDragTo: expand, withVelocity: .slow, thenHoldForDuration: 0)
+        assertStep(9)
+        map.pinch(withScale: 0.1, velocity: -1)
+        assertStep(0)
+        // One scale increment is one visible integer step, using a real handle drag.
+        let delta = region.frame.width * 0.05
+        let minimum = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let next = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: handle.frame.midX + delta, dy: handle.frame.midY - delta))
+        minimum.press(forDuration: 0.25, thenDragTo: next, withVelocity: .slow, thenHoldForDuration: 0)
+        assertStep(1)
+        map.pinch(withScale: 3, velocity: 1)
+        assertStep(9)
+    }
+
+    @MainActor
+    func testMAPBGO1009BackgroundMenuTogglesPortraitPreviewWithoutMovingMap() throws {
+        try validateMAPBGO1009BackgroundMenu(rotation: "0", label: "portrait")
+    }
+
+    @MainActor
+    func testMAPBGO1009BackgroundMenuTogglesLandscapePreviewWithoutMovingMap() throws {
+        try validateMAPBGO1009BackgroundMenu(rotation: "90", label: "landscape")
+    }
+
+    @MainActor
+    private func validateMAPBGO1009BackgroundMenu(rotation: String, label: String) throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
+        try XCTSkipIf(isSimulator, "Real camera and GPS HUD menu acceptance")
+        app.launchArguments = allvalPhysicalArguments(mode: "dualCapture") + [
+            "-ShotGuideUITestRideHUDPreview", "-ShotGuideUITestResetRideHUDLayout",
+            "-camera.multicam.rotation.back", rotation, "-camera.multicam.rotation.front", "0"
+        ]
+        launchAndAssertSurface()
+        defer { app.terminate() }
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 60))
+        let widget = app.descendants(matching: .any)["shotguide.ride.hud.widget.map"].firstMatch
+        let map = app.descendants(matching: .any)["shotguide.ride.hud.map"].firstMatch
+        let menu = app.buttons["shotguide.ride.hud.menu"]
+        XCTAssertTrue(widget.waitForExistence(timeout: 10))
+        XCTAssertTrue(map.waitForExistence(timeout: 10))
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        let originalFrame = widget.frame
+        var evidence = ["initial map=\(originalFrame);value=\(map.value ?? "missing")"]
+        for enabled in [false, true] {
+            menu.tap()
+            let on = app.buttons["shotguide.ride.hud.map.background.on"]
+            let off = app.buttons["shotguide.ride.hud.map.background.off"]
+            XCTAssertTrue(on.waitForExistence(timeout: 5)); XCTAssertTrue(off.waitForExistence(timeout: 5))
+            XCTAssertEqual((enabled ? off : on).value as? String, "Selected")
+            keepScreenshot("MAPBGO1009-" + label + (enabled ? "-menu-off-selected" : "-menu-on-selected"))
+            let target = enabled ? on : off
+            XCTAssertTrue(target.isEnabled); XCTAssertTrue(target.isHittable)
+            target.tap()
+            let value = "map background: " + (enabled ? "On" : "Off")
+            let updated = NSPredicate(format: "value CONTAINS %@", value)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: updated, object: map)],
+                                         timeout: 5), .completed)
+            XCTAssertEqual(widget.frame.minX, originalFrame.minX, accuracy: 1)
+            XCTAssertEqual(widget.frame.minY, originalFrame.minY, accuracy: 1)
+            XCTAssertEqual(widget.frame.width, originalFrame.width, accuracy: 1)
+            XCTAssertEqual(widget.frame.height, originalFrame.height, accuracy: 1)
+            evidence.append("background=\(enabled);map=\(widget.frame);value=\(map.value ?? "missing")")
+            keepScreenshot("MAPBGO1009-" + label + (enabled ? "-preview-on" : "-preview-off"))
+        }
+        let attachment = XCTAttachment(string: evidence.joined(separator: "\n"))
+        attachment.name = "MAPBGO1009-" + label + "-menu-preview-readback"
+        attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    func testHUDVPT1009MapStaysFlushInsideActualVideoDuringDragAndResize() throws {
+        try validateHUDVPT1009VideoEdges(rotation: "0", aspect: CGSize(width: 9, height: 16), label: "portrait")
+    }
+
+    func testHUDVPT1009MapStaysInsideLandscapeVideoDuringDragAndResize() throws {
+        try validateHUDVPT1009VideoEdges(rotation: "90", aspect: CGSize(width: 16, height: 9), label: "landscape")
+    }
+
+    func testHUDDIM1009NarrowPortraitMapDimmingAndVideoEdges() throws {
+        try validateHUDVPT1009VideoEdges(rotation: "0", aspect: CGSize(width: 9, height: 16), label: "portrait", narrow: true)
+    }
+
+    func testHUDDIM1009NarrowLandscapeMapDimmingAndVideoEdges() throws {
+        try validateHUDVPT1009VideoEdges(rotation: "90", aspect: CGSize(width: 16, height: 9), label: "landscape", narrow: true)
+    }
+
+    private func validateHUDVPT1009VideoEdges(rotation: String, aspect: CGSize, label: String, narrow: Bool = false) throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
+        try XCTSkipIf(isSimulator, "실제 카메라 미리보기 경계 검증")
+        app.launchArguments = allvalPhysicalArguments(mode: "dualCapture") + [
+            "-ShotGuideUITestRideHUDPreview", "-ShotGuideUITestResetRideHUDLayout",
+            "-camera.multicam.rotation.back", rotation, "-camera.multicam.rotation.front", "0"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 60))
+        let region = app.descendants(matching: .any)["shotguide.ride.hud.videoBounds"].firstMatch
+        let map = app.descendants(matching: .any)["shotguide.ride.hud.widget.map"].firstMatch
+        XCTAssertTrue(region.waitForExistence(timeout: 10))
+        XCTAssertTrue(map.waitForExistence(timeout: 10))
+        let front = app.descendants(matching: .any)["shotguide.multicam.preview.front"].firstMatch
+        let back = app.descendants(matching: .any)["shotguide.multicam.preview.back"].firstMatch
+        XCTAssertTrue(front.waitForExistence(timeout: 10))
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        let pane = front.frame.width * front.frame.height > back.frame.width * back.frame.height
+            ? front.frame : back.frame
+        let expected = AVMakeRect(aspectRatio: aspect, insideRect: pane)
+        let settled = NSPredicate { _, _ in abs(region.frame.minY - expected.minY) <= 1 }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: settled, object: region)], timeout: 10), .completed)
+        XCTAssertEqual(region.frame.minY, expected.minY, accuracy: 1)
+        XCTAssertEqual(region.frame.maxY, expected.maxY, accuracy: 1)
+        XCTAssertEqual(region.frame.minX, expected.minX, accuracy: 1)
+        XCTAssertEqual(region.frame.maxX, expected.maxX, accuracy: 1)
+
+        let request = narrow ? "HUDDIM1009" : "HUDVPT1009"
+        var evidence: [String] = ["nativePane=\(pane);expectedVideo=\(expected);HUDVideo=\(region.frame)"]
+        func assertDock(top: Bool, stage: String) {
+            let check = NSPredicate { _, _ in
+                let card = map.frame, video = region.frame
+                return abs((top ? card.minY - video.minY : card.maxY - video.maxY)) <= 1
+                    && card.minY >= video.minY - 1 && card.maxY <= video.maxY + 1
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: check, object: map)], timeout: 5),
+                           .completed, "\(stage): map=\(map.frame), video=\(region.frame)")
+            evidence.append("\(stage): map=\(map.frame);video=\(region.frame);value=\(map.value ?? "missing")")
+            keepScreenshot(request + "-" + label + "-" + stage)
+        }
+        assertDock(top: false, stage: "default-bottom")
+        map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).press(forDuration: 0.65)
+        let finish = app.descendants(matching: .any)["shotguide.ride.hud.deselect"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 5))
+        if narrow {
+            let handle = app.descendants(matching: .any)["shotguide.ride.hud.widget.map.resizeHandle"].firstMatch
+            XCTAssertTrue(handle.waitForExistence(timeout: 5))
+            // HUDTAL1009: target the handle, but freeze its moving destination in app coordinates.
+            XCTAssertTrue(handle.isHittable)
+            let origin = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let shrink = map.frame.width * 0.46
+            let destination = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: handle.frame.midX - shrink, dy: handle.frame.midY + shrink))
+            origin.press(forDuration: 0.25, thenDragTo: destination,
+                         withVelocity: .slow, thenHoldForDuration: 0)
+            XCTAssertTrue(finish.exists, "Resizing must keep the HUD editor active")
+            XCTAssertLessThan(map.frame.width, region.frame.width * 0.65)
+            XCTAssertGreaterThan(map.frame.minX, region.frame.minX + 20)
+            XCTAssertLessThan(map.frame.maxX, region.frame.maxX - 20)
+            assertDock(top: false, stage: "narrow-bottom-side-surround")
+        }
+        for top in [true, false] {
+            // Pull beyond the video itself: clamping must leave the map flush inside it.
+            let start = map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            start.press(forDuration: 0.05,
+                        thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: top ? 0.03 : 0.97)),
+                        withVelocity: .slow, thenHoldForDuration: 0)
+            assertDock(top: top, stage: top ? "drag-top" : "drag-bottom")
+            let handle = app.descendants(matching: .any)["shotguide.ride.hud.widget.map.resizeHandle"].firstMatch
+            XCTAssertTrue(handle.waitForExistence(timeout: 5))
+            XCTAssertTrue(handle.isHittable)
+            let origin = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let destination = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: handle.frame.midX - 65, dy: handle.frame.midY + 25))
+            origin.press(forDuration: 0.25, thenDragTo: destination,
+                         withVelocity: .slow, thenHoldForDuration: 0)
+            XCTAssertTrue(finish.exists, "Resizing must keep the HUD editor active")
+            assertDock(top: top, stage: top ? "resize-top" : "resize-bottom")
+        }
+        let attachment = XCTAttachment(string: evidence.joined(separator: "\n"))
+        attachment.name = request + "-native-video-and-HUD-bounds"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
 
     // ALLVAL1007: physical UI acceptance with existing queues and preferences isolated.
     func testALLVAL1007FrameRateMenuSelectsSixtyAndBottomShowsActualSixty() throws {
@@ -53,85 +577,47 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
-    func testALLVAL1007MacroFlowerToggleAcrossSupportedPhysicalModes() throws {
+    func testMACAUT1008AutomaticMacroHasNoControlsAcrossPhysicalModes() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_MACRO_CONTROL"] == "1",
-            "Native probe found no controllable macro sensor")
-        // UINEXT1007: enumerate the real rail; removed legacy modes can resolve
-        // to Photo and must never count as acceptance for the requested mode.
+        // Enumerate actual advertised modes; a legacy Off preference must not bring back a toggle.
         app = XCUIApplication()
-        app.launchArguments = allvalPhysicalArguments(mode: "photo") + ["-ShotGuideUITestResourceCapability"]
+        app.launchArguments = allvalAutomaticMacroArguments(mode: "photo") + ["-ShotGuideUITestResourceCapability"]
         app.launch()
         let capability = app.staticTexts["shotguide.resource.capabilityReadback"]
         let ready = NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@ AND value CONTAINS %@",
             ";modes=", "photo", "video")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: capability)], timeout: 20), .completed)
-        let capabilityValue = capability.value as? String ?? ""
-        let modes = capabilityValue.components(separatedBy: ";modes=").last?
+        let modes = (capability.value as? String ?? "").components(separatedBy: ";modes=").last?
             .split(separator: ",").map(String.init) ?? []
         XCTAssertFalse(modes.isEmpty)
-        let advertised = XCTAttachment(string: modes.joined(separator: ","))
-        advertised.name = "ALLVAL1007-advertised-physical-modes"
-        advertised.lifetime = .keepAlways
-        add(advertised)
         app.terminate()
-        var accepted = 0
         var rows: [String] = []
         for mode in modes {
             app = XCUIApplication()
-            app.launchArguments = allvalPhysicalArguments(mode: mode)
+            app.launchArguments = allvalAutomaticMacroArguments(mode: mode)
             app.launch()
             XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 20))
             assertAllvalMacroCaptureMode(mode)
-            // A physical ultra-wide permits the range control; virtual inputs expose automatic handoff.
-            let triggers = app.buttons.matching(NSPredicate(format: "label == %@", "Sensor settings"))
-            if triggers.firstMatch.waitForExistence(timeout: 10) {
-                let trigger = triggers.allElementsBoundByIndex.first { !$0.identifier.contains(".front") && $0.isHittable }
-                if let trigger {
-                    let prefix = trigger.identifier
-                    trigger.tap()
-                    let sensor = app.buttons[prefix + ".sensor"]
-                    if sensor.waitForExistence(timeout: 5), sensor.isHittable {
-                        sensor.tap()
-                        let ultra = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS[c] %@", prefix + ".sensor.", "Ultra")).firstMatch
-                        if ultra.waitForExistence(timeout: 3), ultra.isHittable { ultra.tap() }
-                        else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.3)).tap() }
-                    }
-                }
-            }
-            assertAllvalMacroCaptureMode(mode)
-            let flower = app.buttons["shotguide.camera.macro.toggle"]
-            if !flower.waitForExistence(timeout: 12) {
-                rows.append(mode + ": control unavailable for the configured sensor/format")
-                keepScreenshot("ALLVAL1007-" + mode + "-macro-control-unavailable")
-                app.terminate()
-                continue
-            }
-            let enabled = NSPredicate(format: "enabled == true")
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: flower)], timeout: 20), .completed)
-            XCTAssertEqual(flower.value as? String, "On")
-            XCTAssertLessThan(flower.frame.midX, app.frame.midX)
-            XCTAssertTrue(flower.isHittable)
-            // UINEXT1007: full-screen Creator used to put the flower on the album.
-            XCTAssertFalse(flower.frame.intersects(app.buttons["shotguide.camera.recent"].frame))
-            XCTAssertFalse(flower.frame.intersects(app.buttons["shotguide.capture"].frame))
-            flower.tap()
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Off"), object: flower)], timeout: 20), .completed)
-            keepScreenshot("ALLVAL1007-" + mode + "-macro-off")
-            XCTAssertTrue(flower.exists, "Off state must remain re-enableable")
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: flower)], timeout: 20), .completed)
-            flower.tap()
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "On"), object: flower)], timeout: 20), .completed)
-            keepScreenshot("ALLVAL1007-" + mode + "-macro-on")
-            accepted += 1
-            rows.append(mode + ": On/Off/On PASS")
+            XCTAssertFalse(app.buttons["shotguide.camera.macro.toggle"].exists)
+            XCTAssertFalse(app.buttons["Automatic Macro"].exists)
+            XCTAssertTrue(app.buttons["shotguide.camera.recent"].exists)
+            XCTAssertTrue(app.buttons["shotguide.capture"].exists)
+            keepScreenshot("MACAUT1008-" + mode + "-automatic-no-macro-control")
+            rows.append(mode + ": legacy Off preference; macro control absent")
             app.terminate()
         }
         let evidence = XCTAttachment(string: rows.joined(separator: "\n"))
-        evidence.name = "ALLVAL1007-macro-physical-mode-matrix"
+        evidence.name = "MACAUT1008-automatic-macro-mode-matrix"
         evidence.lifetime = .keepAlways
         add(evidence)
-        XCTAssertGreaterThan(accepted, 0)
+    }
+
+    private func allvalAutomaticMacroArguments(mode: String) -> [String] {
+        var arguments = allvalPhysicalArguments(mode: mode)
+        if let index = arguments.firstIndex(of: "-camera.autoMacro") {
+            arguments[index + 1] = "NO"
+        }
+        return arguments
     }
 
     private func assertAllvalMacroCaptureMode(_ mode: String) {
@@ -3179,7 +3665,7 @@ final class ShotGuideUITests: XCTestCase {
         let finish = app.descendants(matching: .any)
             .matching(identifier: "shotguide.ride.hud.deselect")
             .firstMatch
-        for id in ["date", "altitude", "grade", "acceleration", "distance", "pace", "map"] {
+        for id in ["date", "altitude", "grade", "gradient", "acceleration", "distance", "pace", "map"] {
             let widget = app.descendants(matching: .any)
                 .matching(identifier: "shotguide.ride.hud.widget.\(id)").firstMatch
             XCTAssertTrue(widget.waitForExistence(timeout: 5))
@@ -3471,7 +3957,7 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.ride.hud")
             .firstMatch
         XCTAssertTrue(hud.waitForExistence(timeout: 10))
-        for label in ["Altitude", "Grade", "Total Distance", "Pace", "1.62"] {
+        for label in ["Altitude", "Speed", "Grade", "Total Distance", "Pace", "0.00"] {
             XCTAssertTrue(
                 app.staticTexts[label].waitForExistence(timeout: 5),
                 "대시보드 텍스트 누락: \(label)"
@@ -3562,7 +4048,7 @@ final class ShotGuideUITests: XCTestCase {
             "HUD 편집 모드가 활성화되어야 개별 위젯 제스처를 검증할 수 있습니다."
         )
 
-        let widgets = ["date", "altitude", "grade", "acceleration", "distance", "pace", "map"]
+        let widgets = ["date", "altitude", "grade", "gradient", "acceleration", "distance", "pace", "map"]
         for id in widgets {
             XCTAssertTrue(
                 app.descendants(matching: .any)["shotguide.ride.hud.widget.\(id)"].waitForExistence(timeout: 5),

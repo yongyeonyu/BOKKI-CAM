@@ -18,12 +18,14 @@ struct DualPreviewLayoutBar: View {
     let rideHUDEnabled: Bool
     let rideHUDStyle: RideHUDStyle
     let rideHUDDerivedOutput: RideHUDDerivedOutputPolicy
+    let rideHUDMapBackgroundEnabled: Bool
     let isRideHUDEditing: Bool
     let isCustomLayoutEditing: Bool
     let onToggleRideHUD: () -> Void
     let onSelectRideHUDStyle: (RideHUDStyle) -> Void
     let onToggleRideHUDDerivedOutput: () -> Void
     let onSetRideHUDOpacity: (Double) -> Void
+    let onSetRideHUDMapBackgroundEnabled: (Bool) -> Void
     let onPromptEdit: () -> Void
     let onPromptOpenTextFile: () -> Void
     let onPromptSettings: () -> Void
@@ -160,7 +162,7 @@ struct DualPreviewLayoutBar: View {
                 .accessibilityLabel("GPS HUD")
                 .accessibilityValue(
                     rideHUDEnabled
-                        ? "On, \(rideHUDStyle.title), \(rideHUDDerivedOutput == .synchronizedHUD ? "Save HUD Video" : "Save Originals Only")"
+                        ? "On, \(rideHUDStyle.title), \(rideHUDDerivedOutput == .synchronizedHUD ? "Save HUD Video" : "Save Originals Only"), Map Background \(rideHUDMapBackgroundEnabled ? "On" : "Off")"
                         : "Off"
                 )
                 .accessibilityIdentifier("shotguide.ride.hud.menu")
@@ -209,6 +211,23 @@ struct DualPreviewLayoutBar: View {
                         }
                         .disabled(isRecording || isRideHUDEditing)
                         .accessibilityValue(style == rideHUDStyle ? "Selected" : "Not Selected")
+                    }
+                }
+                if rideHUDStyle == .dashboard {
+                    Section("Map Background") {
+                        ForEach([true, false], id: \.self) { enabled in
+                            Button {
+                                onSetRideHUDMapBackgroundEnabled(enabled)
+                                isRideHUDMenuPresented = false
+                            } label: {
+                                Label(enabled ? LocalizedStringKey("On") : LocalizedStringKey("Off"),
+                                      systemImage: enabled == rideHUDMapBackgroundEnabled
+                                        ? "checkmark.circle.fill" : "circle")
+                            }
+                            .disabled(isRecording || isRideHUDEditing)
+                            .accessibilityValue(enabled == rideHUDMapBackgroundEnabled ? "Selected" : "Not Selected")
+                            .accessibilityIdentifier("shotguide.ride.hud.map.background.\(enabled ? "on" : "off")")
+                        }
                     }
                 }
                 Button(action: toggleRideHUDDerivedOutputAndDismiss) {

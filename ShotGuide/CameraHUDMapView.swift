@@ -41,9 +41,9 @@ enum RacingHUDMapStyle {
     }
 
     // HUDPOS1004: keep the existing map instance/tiles while dragging between docks.
-    static func apply(placement: HUDMapFadeLayout.Placement, to style: MLNStyle) {
+    static func apply(placement: HUDMapFadeLayout.Placement, backgroundEnabled: Bool = true, to style: MLNStyle) {
         for identifier in ["background", "water", "landuse", "building", "road-label"] {
-            style.layer(withIdentifier: identifier)?.isVisible = placement.hasBackground
+            style.layer(withIdentifier: identifier)?.isVisible = backgroundEnabled && placement.hasBackground
         }
     }
 
@@ -80,35 +80,43 @@ struct RacingHUDMapSurface: View {
     let layoutAccessibilityValue: String?
     var placement: HUDMapFadeLayout.Placement = .bottom
     var orientation: RideHUDMapOrientation = .northUp
+    var backgroundEnabled: Bool = true
 
     @State private var mapAvailable = true
 
     var body: some View {
         ZStack {
             if location != nil {
-                // HUDPOS1004: only a docked map has a dimmed background.
-                if placement.hasBackground {
-                    Color(uiColor: RacingHUDMapStyle.dimColor)
-                        .mask(fade(HUDMapFadeLayout.backgroundStops(for: placement)))
-                }
                 GeometryReader { proxy in
                     let renderSize = HUDMapFadeLayout.renderSize(for: proxy.size)
-                    Group {
-                        if forceRadar || !mapAvailable {
-                            RacingHUDRadar(location: location, track: track, bearingDegrees: bearingDegrees)
-                        } else {
-                            RacingHUDVectorMap(
-                                location: location,
-                                track: track,
-                                placement: placement,
-                                orientation: orientation,
-                                bearingDegrees: bearingDegrees,
-                                onAvailabilityChange: { mapAvailable = $0 }
-                            )
+                    let featureSize = HUDMapFadeLayout.featureRenderSize(for: proxy.size)
+                    ZStack {
+                        // HUDDIM1009: dimming shares the map's expanded surround.
+                        if backgroundEnabled && placement.hasBackground {
+                            Color(uiColor: RacingHUDMapStyle.dimColor)
+                                .mask(fade(HUDMapFadeLayout.backgroundStops(for: placement)))
+                                .mask(horizontalFade(HUDMapFadeLayout.horizontalBackgroundStops))
                         }
+                        Group {
+                            if forceRadar || !mapAvailable {
+                                RacingHUDRadar(location: location, track: track, bearingDegrees: bearingDegrees)
+                            } else {
+                                RacingHUDVectorMap(
+                                    location: location,
+                                    track: track,
+                                    placement: placement,
+                                    backgroundEnabled: backgroundEnabled,
+                                    orientation: orientation,
+                                    bearingDegrees: bearingDegrees,
+                                    onAvailabilityChange: { mapAvailable = $0 }
+                                )
+                            }
+                        }
+                        .frame(width: featureSize.width, height: featureSize.height)
+                        .mask(fade(HUDMapFadeLayout.featureStops(for: placement)))
+                        .mask(horizontalFade(HUDMapFadeLayout.horizontalStops))
                     }
                     .frame(width: renderSize.width, height: renderSize.height)
-                    .mask(fade(HUDMapFadeLayout.featureStops(for: placement)))
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
                     .allowsHitTesting(false)
                 }
@@ -174,13 +182,19 @@ struct RacingHUDMapSurface: View {
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("shotguide.ride.hud.map")
         .accessibilityLabel(forceRadar || !mapAvailable ? "GPS radar map" : "OpenFreeMap driving map")
-        .accessibilityValue((layoutAccessibilityValue ?? (location == nil ? "Waiting for GPS" : headingText)) + "; map placement: " + placement.rawValue + "; map orientation: " + orientation.rawValue)
+        .accessibilityValue((layoutAccessibilityValue ?? (location == nil ? "Waiting for GPS" : headingText)) + "; map placement: " + placement.rawValue + "; map orientation: " + orientation.rawValue + "; map background: " + (backgroundEnabled ? "On" : "Off"))
     }
 
     private func fade(_ stops: [HUDMapFadeLayout.Stop]) -> LinearGradient {
         LinearGradient(stops: stops.map {
             .init(color: .black.opacity(Double($0.alpha)), location: $0.location)
         }, startPoint: .top, endPoint: .bottom)
+    }
+
+    private func horizontalFade(_ stops: [HUDMapFadeLayout.Stop]) -> LinearGradient {
+        LinearGradient(stops: stops.map {
+            .init(color: .black.opacity(Double($0.alpha)), location: $0.location)
+        }, startPoint: .leading, endPoint: .trailing)
     }
 
     private var headingText: String {
@@ -230,6 +244,7 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
     let location: RideLocationSnapshot?
     let track: [RideCoordinate]
     let placement: HUDMapFadeLayout.Placement
+    let backgroundEnabled: Bool
     let orientation: RideHUDMapOrientation
     let bearingDegrees: Double
     let onAvailabilityChange: (Bool) -> Void
@@ -308,6 +323,7 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
         private var lastPublishedAvailability: Bool?
         private weak var lastStyledMap: MLNStyle?
         private var lastStyledPlacement: HUDMapFadeLayout.Placement?
+        private var lastStyledBackgroundEnabled: Bool?
 
         init(parent: RacingHUDVectorMap) {
             self.parent = parent
@@ -329,10 +345,13 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
             // attached. GPS camera updates must never depend on that callback.
             if let style = mapView.style {
                 installRouteLayers(in: style)
-                if lastStyledMap !== style || lastStyledPlacement != parent.placement {
-                    RacingHUDMapStyle.apply(placement: parent.placement, to: style)
+                if lastStyledMap !== style || lastStyledPlacement != parent.placement
+                    || lastStyledBackgroundEnabled != parent.backgroundEnabled {
+                    RacingHUDMapStyle.apply(placement: parent.placement,
+                                            backgroundEnabled: parent.backgroundEnabled, to: style)
                     lastStyledMap = style
                     lastStyledPlacement = parent.placement
+                    lastStyledBackgroundEnabled = parent.backgroundEnabled
                 }
             }
             let uptime = ProcessInfo.processInfo.systemUptime

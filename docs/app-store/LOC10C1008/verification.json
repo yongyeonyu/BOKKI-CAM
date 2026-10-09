@@ -1,0 +1,314 @@
+{
+  "requestId": "LOC10C1008",
+  "version": "1.0.3",
+  "build": "17",
+  "versionState": "WAITING_FOR_REVIEW",
+  "primaryLocale": "en-US",
+  "markets": {
+    "JPN": "ja",
+    "CHN": "zh-Hans",
+    "TWN": "zh-Hant",
+    "HKG": "zh-Hant",
+    "IDN": "id",
+    "MYS": "ms",
+    "VNM": "vi",
+    "THA": "th",
+    "IND": "hi",
+    "SGP": "zh-Hans"
+  },
+  "newLocales": 8,
+  "totalLocales": 10,
+  "newScreenshots": 8,
+  "existingMetadataAnd12ScreenshotsPreserved": true,
+  "reviewDetailSHA256": "70f3a46880212fa522be8bbc948eb5918ec8b2ec5d6c4761aeb592aa58c237b9",
+  "localizations": [
+    {
+      "locale": "en-US",
+      "name": "BOKKI CAM",
+      "subtitle": "Horizon Lock & Multi-Cam",
+      "screenshots": 6,
+      "screenshotIds": [
+        "62a2295c-4363-4308-ba85-cd9c64371f20",
+        "b965d7b6-7ac7-455b-b5dc-eb9e2f028677",
+        "ebe6ca40-cceb-43c0-ab96-1abb3516b844",
+        "ef340d64-e6de-44a5-841e-2632e24a9c81",
+        "7f6a7f49-9a3e-4cd2-8a05-abf6da8cfacb",
+        "dca202c4-789a-4f91-8273-b59989f0b61d"
+      ],
+      "assetStates": [
+        "COMPLETE",
+        "COMPLETE",
+        "COMPLETE",
+        "COMPLETE",
+        "COMPLETE",
+        "COMPLETE"
+      ],
+      "sourceChecksums": [
+        "7cbfd48538d5bb196650a2f8a9998bca",
+        "91623961738be0710269b0e50635ef71",
+        "33a40df3c42773734b33f34f6dd830c3",
+        "a0b5ee5d1da30df5512facc810959d20",
+        "5505261762616334dfec4dd149d8c844",
+        "b2e73955c04b38d8ea224c803a820922"
+      ]
+    },
+    {
+      "locale": "hi",
+      "name": "BOKKI CAM: कैमरा",
+      "subtitle": "हॉराइज़न लॉक और मल्टीकैम",
+      "screenshots": 1,
+      "screenshotIds": [
+        "e2400019-59ad-8c71-800e-a91312aa10f9"
+      ],
+      "assetStates": [
+        "COMPLETE"
+      ],
+      "sourceChecksums": [
+        "0648afd60bedf6bb61d9f690f31c5ea1"
+      ]
+    },
+    {
+      "locale": "id",
+      "name": "BOKKI CAM: Kamera Multi",
+      "subtitle": "Kunci horizon & teleprompter",
+      "screenshots": 1,
+      "screenshotIds": [
+        "d0c00019-59ad-8c71-801f-79ea5953bbab"
+      ],
+      "assetStates": [
+        "COMPLETE"
+      ],
+      "sourceChecksums": [
+        "985913f6bd22758ce21f4133f8bd8424"
+      ]
+    },
+    {
+      "locale": "ja",
+      "name": "BOKKI CAM - マルチカメラ",
+      "subtitle": "水平ロック・撮影用プロンプター",
+      "screenshots": 1,
+      "screenshotIds": [
+        "4f000019-59ad-8c71-8016-9b0ab37f6f2e"
+      ],
+      "assetStates": [
+        "COMPLETE"
+      ],
+      "sourceChecksums": [
+        "704f08a91b883427107888dbae63ab1b"
+      ]
+    },
+    {
+      "locale": "ko",
+      "name": "BOKKI CAM",
+      "subtitle": "수평 고정·멀티캠, 브이로그 카메라",
+      "screenshots": 6,
+      "screenshotIds": [
+        "7ec5085a-2145-4ad1-b7f0-d05e6d945bc2",
+        "af1f36cc-0c8e-44df-b878-03e1975f3292",
+        "04d082bc-0333-4c58-81e0-c461fda9fdee",
+        "a0c4936a-ed91-4885-97f4-95fe1f916d19",
+        "cb429913-39cc-44cf-9531-9079b323bd45",
+        "868b0234-a2ff-4c5f-8209-b6a3ce3c5431"
+      ],
+      "assetStates": [
+        "COMPLETE",
+        "COMPLETE",
+        "COMPLETE",
+        "COMPLETE",
+        "COMPLETE",
+        "COMPLETE"
+      ],
+      "sourceChecksums": [
+        "be90d13cefb1273f76c728698b65cea3",
+        "00e0c92f2f4c27eec2b177f8acd204db",
+        "380c4d24ce84aacb695f127fb8319acf",
+        "b10faef83962b5337caa09b40e4aae3b",
+        "f8dd490b51aa71e34aab60128f1a46af",
+        "9de4b088cfb7ba0c03d817c48df13088"
+      ]
+    },
+    {
+      "locale": "ms",
+      "name": "BOKKI CAM: Kamera Multi",
+      "subtitle": "Kunci ufuk & teleprompter",
+      "screenshots": 1,
+      "screenshotIds": [
+        "d3800019-59ad-8c71-8019-fb47c4e5e744"
+      ],
+      "assetStates": [
+        "COMPLETE"
+      ],
+      "sourceChecksums": [
+        "366964176c8ca696c883ad9add23e2a2"
+      ]
+    },
+    {
+      "locale": "th",
+      "name": "BOKKI CAM: กล้องหลายตัว",
+      "subtitle": "ล็อกแนวระดับและ LUT",
+      "screenshots": 1,
+      "screenshotIds": [
+        "86400019-59ad-8c71-8002-340d81b02a9e"
+      ],
+      "assetStates": [
+        "COMPLETE"
+      ],
+      "sourceChecksums": [
+        "d394318c3d28f014dea538ea38184cce"
+      ]
+    },
+    {
+      "locale": "vi",
+      "name": "BOKKI CAM: Máy ảnh đa camera",
+      "subtitle": "Khóa đường chân trời & LUT",
+      "screenshots": 1,
+      "screenshotIds": [
+        "8e400019-59ad-8c71-8021-97c0f9cf7aa5"
+      ],
+      "assetStates": [
+        "COMPLETE"
+      ],
+      "sourceChecksums": [
+        "593649eb7643a0441e40fcbe5a936614"
+      ]
+    },
+    {
+      "locale": "zh-Hans",
+      "name": "BOKKI CAM - 多摄像头相机",
+      "subtitle": "水平锁定、提词器与 LUT 色彩",
+      "screenshots": 1,
+      "screenshotIds": [
+        "c4400019-59ad-8c71-8023-7f46aa969abb"
+      ],
+      "assetStates": [
+        "COMPLETE"
+      ],
+      "sourceChecksums": [
+        "fc2bf0350d0b3d847ff33ddd7e220c9f"
+      ]
+    },
+    {
+      "locale": "zh-Hant",
+      "name": "BOKKI CAM - 多鏡頭相機",
+      "subtitle": "水平鎖定、提詞器與 LUT 色彩",
+      "screenshots": 1,
+      "screenshotIds": [
+        "0bc00019-59ad-8c71-8005-1817add946f7"
+      ],
+      "assetStates": [
+        "COMPLETE"
+      ],
+      "sourceChecksums": [
+        "5ca8314af9c24eb6db6be3f8c6d62f05"
+      ]
+    }
+  ],
+  "reviewState": "WAITING_FOR_REVIEW",
+  "reviewSubmissionId": "4ce3e64e-f73e-4b0e-91fe-56f548b03cb0",
+  "submittedDate": "2026-10-08T07:03:30.818Z",
+  "verifiedAt": "2026-10-08T07:03:34.488263+00:00",
+  "sameBuildPreserved": true,
+  "targetMarketAvailability": {
+    "TWN": {
+      "available": true,
+      "releaseDate": null,
+      "preOrderEnabled": false,
+      "preOrderPublishDate": null,
+      "contentStatuses": [
+        "CANNOT_SELL",
+        "AVAILABLE_FOR_SALE_UNRELEASED_APP"
+      ]
+    },
+    "IND": {
+      "available": true,
+      "releaseDate": null,
+      "preOrderEnabled": false,
+      "preOrderPublishDate": null,
+      "contentStatuses": [
+        "CANNOT_SELL",
+        "AVAILABLE_FOR_SALE_UNRELEASED_APP"
+      ]
+    },
+    "VNM": {
+      "available": true,
+      "releaseDate": null,
+      "preOrderEnabled": false,
+      "preOrderPublishDate": null,
+      "contentStatuses": [
+        "CANNOT_SELL",
+        "AVAILABLE_FOR_SALE_UNRELEASED_APP"
+      ]
+    },
+    "THA": {
+      "available": true,
+      "releaseDate": null,
+      "preOrderEnabled": false,
+      "preOrderPublishDate": null,
+      "contentStatuses": [
+        "CANNOT_SELL",
+        "AVAILABLE_FOR_SALE_UNRELEASED_APP"
+      ]
+    },
+    "MYS": {
+      "available": true,
+      "releaseDate": null,
+      "preOrderEnabled": false,
+      "preOrderPublishDate": null,
+      "contentStatuses": [
+        "CANNOT_SELL",
+        "AVAILABLE_FOR_SALE_UNRELEASED_APP"
+      ]
+    },
+    "SGP": {
+      "available": true,
+      "releaseDate": null,
+      "preOrderEnabled": false,
+      "preOrderPublishDate": null,
+      "contentStatuses": [
+        "CANNOT_SELL",
+        "AVAILABLE_FOR_SALE_UNRELEASED_APP"
+      ]
+    },
+    "IDN": {
+      "available": true,
+      "releaseDate": null,
+      "preOrderEnabled": false,
+      "preOrderPublishDate": null,
+      "contentStatuses": [
+        "CANNOT_SELL",
+        "AVAILABLE_FOR_SALE_UNRELEASED_APP"
+      ]
+    },
+    "JPN": {
+      "available": true,
+      "releaseDate": null,
+      "preOrderEnabled": false,
+      "preOrderPublishDate": null,
+      "contentStatuses": [
+        "CANNOT_SELL",
+        "AVAILABLE_FOR_SALE_UNRELEASED_APP"
+      ]
+    },
+    "CHN": {
+      "available": true,
+      "releaseDate": null,
+      "preOrderEnabled": false,
+      "preOrderPublishDate": null,
+      "contentStatuses": [
+        "CANNOT_SELL",
+        "AVAILABLE_FOR_SALE_UNRELEASED_APP"
+      ]
+    },
+    "HKG": {
+      "available": true,
+      "releaseDate": null,
+      "preOrderEnabled": false,
+      "preOrderPublishDate": null,
+      "contentStatuses": [
+        "CANNOT_SELL",
+        "AVAILABLE_FOR_SALE_UNRELEASED_APP"
+      ]
+    }
+  },
+  "closingVerifiedAt": "2026-10-08T07:13:49.283811+00:00"
+}

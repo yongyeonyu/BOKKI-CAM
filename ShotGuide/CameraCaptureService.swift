@@ -1683,7 +1683,6 @@ actor CameraCaptureService {
             || previousSettings.photoCodec != requested.photoCodec
             || previousSettings.livePhotoEnabled != requested.livePhotoEnabled
             || previousSettings.hdrEnabled != requested.hdrEnabled
-            || previousSettings.autoMacroEnabled != requested.autoMacroEnabled
         if needsConfiguration {
             try configureSession(for: requested)
         } else if let device = currentVideoInput?.device {
@@ -1986,6 +1985,7 @@ actor CameraCaptureService {
         // SHUSIL1006: retain the actual native request, so a quiet Portrait
         // render is not mistaken for a different shutter policy or photo size.
         let shutterReadback = [
+            "photoNativeRequestID": String(photoSettings.uniqueID),
             "photoShutterSoundRequested": "true",
             "photoShutterSoundSupported": String(photoOutput.isShutterSoundSuppressionSupported),
             "photoShutterSoundEnabled": String(photoSettings.isShutterSoundSuppressionEnabled),
@@ -2021,6 +2021,12 @@ actor CameraCaptureService {
                     guard !Task.isCancelled else { return }
                     await self?.photoCaptureTimedOut()
                 }
+                // PHAPQ01010: count native shutter submissions independently of Photos outputs.
+                CameraDiagnostics.shared.record("photo_native_request_begin", fields: [
+                    "request_id": String(photoSettings.uniqueID),
+                    "mode": settings.mode.rawValue,
+                    "focus_stack_frames": String(focusStackPlan.frameCount)
+                ])
                 photoOutput.capturePhoto(with: photoSettings, delegate: delegate)
             }
         }, onCancel: { [weak self] in
@@ -2121,15 +2127,13 @@ actor CameraCaptureService {
 
     private func makeFocusStackPlan(settings: ShotGuideCaptureSettings) -> FocusStackPlan {
         guard let device = currentVideoInput?.device else { return .nativeSingleFrame }
-        // `autoMacroEnabled` is the user's macro switch, but here it only gates
-        // the close-focus heuristic; the hardware macro handoff is applied when
-        // the graph is built. It is pinned on whenever the device supports it.
-        let nearSubject = settings.autoMacroEnabled
-            && (device.deviceType == .builtInUltraWideCamera || device.lensPosition <= 0.38)
+        // MACAUT1008: automatic close-focus planning ignores the retired macro toggle.
+        let nearSubject = device.deviceType == .builtInUltraWideCamera || device.lensPosition <= 0.38
         let lowLight = device.iso > (device.activeFormat.maxISO * 0.45)
             || CMTimeGetSeconds(device.exposureDuration) > (1.0 / 30.0)
         return AdaptiveFocusStackPlanner.plan(
             nearSubject: nearSubject,
+            stackingRequested: false, // PHAPQ01010: ordinary Photo has one native shutter.
             lowLight: lowLight,
             thermalState: ProcessInfo.processInfo.thermalState
         )
@@ -2834,7 +2838,8 @@ actor CameraCaptureService {
                 // while the audio tap uses the host clock. Hand the video clock
                 // over so the recorder can put both tracks on one timeline
                 // instead of letting their lengths drift apart.
-                videoClock: session.synchronizationClock
+                videoClock: session.synchronizationClock,
+                expectedAudioRouteIDs: Set(enhancedAudioDelegates.map(\.routeID))
             )
             enhancedRecorder = recorder
             for delegate in enhancedAudioDelegates { delegate.setRecorder(recorder) }
@@ -3854,9 +3859,8 @@ actor CameraCaptureService {
         }
         try device.lockForConfiguration()
         device.focusPointOfInterest = normalizedPoint
-        configureNearFocus(
+        configureAutomaticMacro(
             for: device,
-            enabled: currentSettings.autoMacroEnabled,
             prioritizesRequestedPhysicalLens: currentSettings.mode == .cinematic
         )
         if device.isFocusModeSupported(.continuousAutoFocus) {
@@ -3874,12 +3878,10 @@ actor CameraCaptureService {
         }
 
         if device.isAdjustingFocus,
-           currentSettings.autoMacroEnabled,
            device.isVirtualDevice {
             try device.lockForConfiguration()
-            configureNearFocus(
+            configureAutomaticMacro(
                 for: device,
-                enabled: true,
                 prioritizesRequestedPhysicalLens: currentSettings.mode == .cinematic
             )
             if device.isFocusModeSupported(.continuousAutoFocus) {
@@ -5465,9 +5467,8 @@ actor CameraCaptureService {
             }
         }
 
-        configureNearFocus(
+        configureAutomaticMacro(
             for: device,
-            enabled: settings.autoMacroEnabled,
             prioritizesRequestedPhysicalLens: settings.mode == .cinematic
         )
 
@@ -5660,16 +5661,15 @@ actor CameraCaptureService {
         ])
     }
 
-    private func configureNearFocus(
+    private func configureAutomaticMacro(
         for device: AVCaptureDevice,
-        enabled: Bool,
         prioritizesRequestedPhysicalLens: Bool
     ) {
-        // MACROF1007: one SDK implementation for single and multi-sensor paths.
-        CameraMacroFocusControl.applyToLockedDevice(device, enabled: enabled,
+        // MACAUT1008: allow SDK-managed close focus without a user-visible switch.
+        CameraMacroFocusControl.applyToLockedDevice(device,
             prioritizesPhysicalLens: prioritizesRequestedPhysicalLens)
         CameraDiagnostics.shared.record("camera_macro_focus_applied", fields: [
-            "enabled": String(enabled), "device_type": device.deviceType.rawValue,
+            "enabled": "true", "device_type": device.deviceType.rawValue,
             "focus_range": String(device.autoFocusRangeRestriction.rawValue),
             "switching_behavior": String(device.primaryConstituentDeviceSwitchingBehavior.rawValue)
         ])

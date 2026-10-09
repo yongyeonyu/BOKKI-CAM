@@ -13,7 +13,7 @@ public enum CameraMacroFocusControl {
     }
 
     /// The caller owns the device configuration lock.
-    public static func applyToLockedDevice(_ device: AVCaptureDevice, enabled: Bool, prioritizesPhysicalLens: Bool = false) {
+    public static func applyToLockedDevice(_ device: AVCaptureDevice, enabled: Bool = true, prioritizesPhysicalLens: Bool = false) {
         let allowsFallback = CameraMacroFocusPolicy.allowsFallback(
             enabled: enabled, prioritizesPhysicalLens: prioritizesPhysicalLens)
         if device.isVirtualDevice, device.primaryConstituentDeviceSwitchingBehavior != .unsupported {

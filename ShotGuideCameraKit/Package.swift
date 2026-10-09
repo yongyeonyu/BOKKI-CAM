@@ -52,9 +52,9 @@ let package = Package(
                 "CameraCore.swift", "HorizonLeveling.swift", "HorizonLockContracts.swift", "MediaTimelineSelection.swift",
                 "RealtimeVideoPairingPolicy.swift", "ScreenPiPQualityPolicy.swift", "MediaWallClock.swift",
                 "HorizonLockGeometry.swift", "HorizonLockAlgorithm.swift",
-                "RecordingPhotoLibraryPolicy.swift", "CaptureProcessingQueueOrder.swift",
+                "RecordingPhotoLibraryPolicy.swift", "CaptureProcessingQueueOrder.swift", "CaptureProcessingWakeState.swift",
                 "BubbleLevelHapticPolicy.swift", "BubbleLevelProjection.swift", "RideHUDMapCameraPolicy.swift",
-                "RideHUDMapDirectionPolicy.swift", "RideHUDRecordingOutputPolicy.swift", "PhotoLibraryLoadPhase.swift", "PhotoLibraryPaging.swift",
+                "RideHUDMapDirectionPolicy.swift", "RideHUDRecordingOutputPolicy.swift", "RideRecordingMetrics.swift", "PhotoLibraryLoadPhase.swift", "PhotoLibraryPaging.swift",
                 "PhotoQRCodePayload.swift"
             ]
         ),

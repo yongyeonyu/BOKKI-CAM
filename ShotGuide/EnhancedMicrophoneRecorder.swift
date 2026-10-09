@@ -113,6 +113,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
     /// ~0.78 s over a 5.5 s take, which is what rejected the recording — so the
     /// video timestamps are converted into the host clock on ingest.
     private let videoClock: CMClock?
+    private let expectedAudioRouteIDs: Set<String>
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
@@ -199,6 +200,8 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
     private var pendingPreVideoAudio: [PendingAudioSample] = []
     private var pendingPreVideoAudioFrames = 0
     private var mixCursorFrame: Int64?
+    private var mixOriginFrame: Int64?
+    private var mixFallbackRouteIDs: Set<String> = []
     private var pendingAudio: [MixedAudioChunk] = []
     private var pendingAudioFrames = 0
     private var pendingVideo: [CMSampleBuffer] = []
@@ -217,12 +220,14 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         videoSettings: [String: Any],
         metadata: [AVMetadataItem],
         transform: CGAffineTransform = .identity,
-        videoClock: CMClock? = nil
+        videoClock: CMClock? = nil,
+        expectedAudioRouteIDs: Set<String> = []
     ) throws {
         self.outputURL = outputURL
         self.videoSettings = videoSettings
         self.videoTransform = transform
         self.videoClock = videoClock
+        self.expectedAudioRouteIDs = expectedAudioRouteIDs
         // The recorder is created when recording starts, so this is the
         // reference point for "how much pre-roll did the video tap hand us".
         self.createdAtHostSeconds = Self.hostSeconds()
@@ -830,9 +835,30 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             throw RecorderError.writer("Enhanced microphone writer가 없습니다.")
         }
 
+        // OMNASP1009: capture connections can physically rotate the buffer.
+        // MultiCam's fallback settings still describe the unrotated sensor;
+        // encoding that portrait buffer into landscape dimensions stretches it.
+        let dimensions = CMVideoFormatDescriptionGetDimensions(sourceFormat)
+        let requestedWidth = (videoSettings[AVVideoWidthKey] as? NSNumber)?.intValue ?? 0
+        let requestedHeight = (videoSettings[AVVideoHeightKey] as? NSNumber)?.intValue ?? 0
+        let width = Int(dimensions.width), height = Int(dimensions.height)
+        guard width > 0, height > 0,
+              (width == requestedWidth && height == requestedHeight)
+                || (width == requestedHeight && height == requestedWidth) else {
+            throw RecorderError.invalidSample("Enhanced microphone video raster differs from requested encoding dimensions.")
+        }
+        var encodingSettings = videoSettings
+        encodingSettings[AVVideoWidthKey] = width
+        encodingSettings[AVVideoHeightKey] = height
+        CameraDiagnostics.shared.record("enhanced_microphone_video_raster_applied", fields: [
+            "requested_dimensions": "\(requestedWidth)x\(requestedHeight)",
+            "source_dimensions": "\(width)x\(height)",
+            "encoded_dimensions": "\(width)x\(height)",
+            "rotation_radians": String(atan2(videoTransform.b, videoTransform.a))
+        ])
         let videoInput = AVAssetWriterInput(
             mediaType: .video,
-            outputSettings: videoSettings,
+            outputSettings: encodingSettings,
             sourceFormatHint: sourceFormat
         )
         videoInput.expectsMediaDataInRealTime = true
@@ -1054,6 +1080,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             guard !availableRoutes.isEmpty else { return }
             if mixCursorFrame == nil {
                 mixCursorFrame = availableRoutes.map(\.startFrame).min()
+                mixOriginFrame = mixCursorFrame
             }
             guard let cursor = mixCursorFrame else { return }
             guard let maximumEndFrame = availableRoutes.map(\.endFrame).max(), cursor < maximumEndFrame else {
@@ -1074,7 +1101,31 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
                 return
             }
 
-            let availableFrames = maximumEndFrame - cursor
+            // OMNASP1009: the fastest callback must not consume PCM that the
+            // other configured microphones have not delivered yet.
+            let externalIDs = routeBuffers.keys.filter { $0.hasSuffix("external") }
+            let expectedIDs = externalIDs.isEmpty ? expectedAudioRouteIDs : Set(externalIDs)
+            let routeEnds = expectedIDs.isEmpty ? routeBuffers.values.map { Optional($0.endFrame) }
+                : expectedIDs.map { routeBuffers[$0]?.endFrame }
+            let mixEnd = AudioRouteMixWindow.endFrame(routeEnds: routeEnds, maximumEnd: maximumEndFrame,
+                origin: mixOriginFrame ?? cursor, maximumLag: Int64(Self.sampleRate * Self.routeRetirementGapSeconds),
+                final: final)
+            if !final {
+                let lagLimit = Int64(Self.sampleRate * Self.routeRetirementGapSeconds)
+                let lagging = Set(expectedIDs.filter {
+                    maximumEndFrame - (routeBuffers[$0]?.endFrame ?? mixOriginFrame ?? cursor) >= lagLimit
+                })
+                if lagging != mixFallbackRouteIDs {
+                    mixFallbackRouteIDs = lagging
+                    CameraDiagnostics.shared.record("enhanced_microphone_mix_input_timing_changed", fields: [
+                        "reason": lagging.isEmpty ? "inputs_caught_up" : "audio_input_lag_timeout",
+                        "lagging_route_ids": lagging.sorted().joined(separator: ","),
+                        "wait_limit_seconds": String(Self.routeRetirementGapSeconds)
+                    ])
+                }
+            }
+            let availableFrames = mixEnd - cursor
+            guard availableFrames > 0 else { return }
             if !final,
                availableFrames < Int64(Self.mixBlockFrameCount + Self.mixLookaheadFrameCount) {
                 return
@@ -1084,8 +1135,9 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             )
             guard frameCount > 0 else { return }
 
-            let blocks = overlappingRoutes.map { routeID, route in
-                ClearSceneAudioRouteBlock(
+            let blocks = overlappingRoutes.keys.sorted().compactMap { routeID -> ClearSceneAudioRouteBlock? in
+                guard let route = overlappingRoutes[routeID] else { return nil }
+                return ClearSceneAudioRouteBlock(
                     routeID: routeID,
                     samples: blockSamples(
                         from: route,

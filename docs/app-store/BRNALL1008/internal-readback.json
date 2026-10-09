@@ -1,0 +1,15 @@
+{
+  "buildId": "e2c37aae-6d88-4686-b6be-da7ce20bd4a5",
+  "version": "1.0.3",
+  "build": "18",
+  "groupId": "6a07ae25-4122-4f8d-b215-16874a39683b",
+  "groupName": "BOKKI CAM Internal",
+  "sameGroupRenamed": true,
+  "containsBuild": true,
+  "testerCount": 1,
+  "detail": {
+    "autoNotifyEnabled": true,
+    "internalBuildState": "IN_BETA_TESTING",
+    "externalBuildState": "READY_FOR_BETA_SUBMISSION"
+  }
+}

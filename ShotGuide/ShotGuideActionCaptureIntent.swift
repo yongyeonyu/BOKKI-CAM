@@ -5,7 +5,7 @@ import Foundation
 /// Runs in the foreground app; the lock-screen camera intent remains viewfinder-only.
 struct ShotGuideOpenAndCaptureIntent: AppIntent {
     static let title: LocalizedStringResource = "Open and Capture"
-    static let description = IntentDescription("Open ShotGuide and take a photo or start recording in the last used mode.")
+    static let description = IntentDescription("Open BOKKI CAM and take a photo or start recording in the last used mode.")
     static let openAppWhenRun = true
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 

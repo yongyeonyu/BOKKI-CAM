@@ -1,11 +1,214 @@
 import Foundation
+import CryptoKit
 import CameraCore
 import CameraUI
 import UIKit
+import SwiftUI
 import XCTest
 @testable import ShotGuide
 
 final class RideHUDMapSnapshotProviderTests: XCTestCase {
+    func testMAPBGO1009OffCacheIsSeparateAndLegacyOnCacheStillLoads() throws {
+        // Exact version 11 input schema before background selection existed.
+        struct LegacyInput: Encodable {
+            let timeline = RideTelemetryTimeline()
+            let commonStartSeconds = 10.0, duration = 0.0, width = 8.0, height = 8.0
+            let manifestVersion = 11
+            let mapStyleSignature: String
+            let placement = HUDMapFadeLayout.Placement.bottom
+            let orientation = RideHUDMapOrientation.northUp
+        }
+        let style = try XCTUnwrap(RacingHUDMapStyle.data())
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let legacyBytes = try encoder.encode(LegacyInput(mapStyleSignature:
+            SHA256.hash(data: style).map { String(format: "%02x", $0) }.joined()))
+        let legacySignature = SHA256.hash(data: legacyBytes).map { String(format: "%02x", $0) }.joined()
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let size = CGSize(width: 8, height: 8), timeline = RideTelemetryTimeline()
+        let on = try RideHUDMapSnapshotProvider.cacheInputSignature(timeline: timeline,
+            commonStartSeconds: 10, duration: 0, size: size)
+        let off = try RideHUDMapSnapshotProvider.cacheInputSignature(timeline: timeline,
+            commonStartSeconds: 10, duration: 0, size: size, backgroundEnabled: false)
+        XCTAssertEqual(on, legacySignature, "Default On must reuse pre-existing cache signatures")
+        XCTAssertNotEqual(on, off)
+        try writeManifest(in: directory, signature: legacySignature, commonStartSeconds: 10, duration: 0,
+                          size: size, samples: [["mediaSeconds": 0.0, "fileName": NSNull()]])
+        XCTAssertNotNil(try RideHUDMapSnapshotProvider.loadValidated(cacheDirectory: directory,
+            timeline: timeline, commonStartSeconds: 10, duration: 0, size: size))
+        XCTAssertNil(try RideHUDMapSnapshotProvider.loadValidated(cacheDirectory: directory,
+            timeline: timeline, commonStartSeconds: 10, duration: 0, size: size, backgroundEnabled: false))
+    }
+
+    @MainActor
+    func testMAPBGO1009OffRemovesPreviewSavedDimmingAndOpaqueDockStrip() throws {
+        let size = CGSize(width: 320, height: 200), renderSize = HUDMapFadeLayout.renderSize(for: size)
+        let card = HUDMapFadeLayout.cardFrame(in: size)
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
+        let source = try XCTUnwrap(UIGraphicsImageRenderer(size: HUDMapFadeLayout.featureRenderSize(for: size),
+            format: format).image { _ in }.cgImage)
+        let state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 37.56648,
+            longitude: 126.97795, speedMetersPerSecond: 0, altitudeMeters: 21, horizontalAccuracy: 4,
+            courseDegrees: 0, distanceMeters: 0, gradePercent: 0, elapsedSeconds: 0)
+        let location = RideLocationSnapshot(latitude: state.latitude, longitude: state.longitude,
+            speedMetersPerSecond: 0, altitude: 21, horizontalAccuracy: 4, verticalAccuracy: 4,
+            courseDegrees: 0, isFullAccuracy: true, timestamp: state.timestamp)
+        func pixels(_ image: CGImage) throws -> [UInt8] {
+            var rgba = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            let context = try XCTUnwrap(CGContext(data: &rgba, width: image.width, height: image.height,
+                bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return rgba
+        }
+        for placement in [HUDMapFadeLayout.Placement.bottom, .top, .floating] {
+            let saved = try RideHUDMapSnapshotProvider.decorate(source, state: state, size: size,
+                placement: placement, backgroundEnabled: false)
+            let renderer = ImageRenderer(content: RacingHUDMapSurface(location: location, track: [],
+                forceRadar: true, layoutAccessibilityValue: nil, placement: placement, backgroundEnabled: false)
+                .frame(width: size.width, height: size.height)
+                .frame(width: renderSize.width, height: renderSize.height))
+            renderer.scale = 1
+            let preview = try XCTUnwrap(renderer.cgImage)
+            for (kind, image) in [("saved", saved), ("preview", preview)] {
+                let bytes = try pixels(image)
+                // Core and wide surrounds are clear; avoid the marker, roads and footer.
+                for point in [CGPoint(x: card.minX + 40, y: card.midY),
+                              CGPoint(x: card.minX - 80, y: card.midY),
+                              CGPoint(x: card.maxX + 80, y: card.midY),
+                              CGPoint(x: card.minX + 40, y: card.minY - 150),
+                              CGPoint(x: card.minX + 40, y: card.maxY + 150)] {
+                    XCTAssertEqual(bytes[(Int(point.y) * image.width + Int(point.x)) * 4 + 3], 0,
+                        "\(placement) \(kind): background must be transparent")
+                }
+                XCTAssertGreaterThan(stride(from: 3, to: bytes.count, by: 4).filter { bytes[$0] > 200 }.count, 50,
+                    "Position arrow and attribution must remain visible")
+                let attachment = XCTAttachment(image: UIImage(cgImage: image))
+                attachment.name = "MAPBGO1009-" + placement.rawValue + "-off-" + kind
+                attachment.lifetime = .keepAlways; add(attachment)
+            }
+            guard placement.hasBackground else { continue }
+            let canvas = CGSize(width: 390, height: 844)
+            var layout = RideHUDLayoutSnapshot.dashboardDefault
+            layout.mapBackgroundEnabled = false
+            layout.set(.init(normalizedX: 0.5, normalizedY: placement == .top ? 0 : 1), for: .map)
+            let composed = try XCTUnwrap(UIGraphicsImageRenderer(size: canvas, format: format).image {
+                RideHUDDashboardRenderer.draw(in: $0.cgContext, canvasSize: canvas, state: state,
+                    measurementSystem: .metric, layout: layout.exportLayout(style: .dashboard, opacity: 1), mapImage: saved)
+            }.cgImage)
+            let bytes = try pixels(composed), row = placement == .top ? 0 : composed.height - 1
+            for x in 140...160 {
+                XCTAssertEqual(bytes[(row * composed.width + x) * 4 + 3], 0,
+                    "Off cannot leave the opaque export dock strip")
+            }
+        }
+    }
+
+    @MainActor
+    func testMAPBGO1009RealOffSnapshotKeepsRoadsAndValidatesOnlyOffCache() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 37.56648,
+            longitude: 126.97795, speedMetersPerSecond: 0, altitudeMeters: 21, horizontalAccuracy: 4,
+            courseDegrees: 90, distanceMeters: 0, gradePercent: 0, elapsedSeconds: 0)
+        var timeline = RideTelemetryTimeline(); timeline.append(.init(hostTimeSeconds: 10, state: state))
+        let size = CGSize(width: 320, height: 200)
+        let snapshots = try await RideHUDMapSnapshotProvider.build(timeline: timeline,
+            commonStartSeconds: 10, duration: 0, size: size, cacheDirectory: directory, backgroundEnabled: false)
+        let image = try XCTUnwrap(snapshots.value(atMediaSeconds: 0))
+        var rgba = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        let context = try XCTUnwrap(CGContext(data: &rgba, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let card = HUDMapFadeLayout.cardFrame(in: size)
+        var roads = 0, clear = 0, count = 0
+        for y in Int(card.minY)..<Int(card.maxY - 30) {
+            for x in Int(card.minX)..<Int(card.maxX) where abs(x - image.width / 2) > 30 {
+                let i = (y * image.width + x) * 4; count += 1
+                if rgba[i + 3] == 0 { clear += 1 }
+                if rgba[i + 3] > 100, rgba[i + 1] > 45,
+                   Int(rgba[i + 2]) > Int(rgba[i + 1]) + 35,
+                   Int(rgba[i + 1]) > Int(rgba[i]) + 30 { roads += 1 }
+            }
+        }
+        XCTAssertGreaterThan(roads, 50, "Real vector roads must remain after hiding map fill layers")
+        XCTAssertGreaterThan(clear, count / 2, "Road-free pixels must expose the camera")
+        XCTAssertNotNil(try RideHUDMapSnapshotProvider.loadValidated(cacheDirectory: directory,
+            timeline: timeline, commonStartSeconds: 10, duration: 0, size: size, backgroundEnabled: false))
+        XCTAssertNil(try RideHUDMapSnapshotProvider.loadValidated(cacheDirectory: directory,
+            timeline: timeline, commonStartSeconds: 10, duration: 0, size: size))
+        print("MAPBGO1009 real off map: roads=\(roads), transparent=\(clear)/\(count)")
+        let attachment = XCTAttachment(image: UIImage(cgImage: image))
+        attachment.name = "MAPBGO1009-real-off-map"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    @MainActor
+    func testHUDTAL1009PreviewAndSavedDimmingBlendAcrossWideSurround() throws {
+        let size = CGSize(width: 320, height: 200)
+        let renderSize = HUDMapFadeLayout.renderSize(for: size)
+        let card = HUDMapFadeLayout.cardFrame(in: size)
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
+        let source = try XCTUnwrap(UIGraphicsImageRenderer(size: HUDMapFadeLayout.featureRenderSize(for: size), format: format).image { _ in }.cgImage)
+        let state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 37.7749, longitude: -122.4194,
+            speedMetersPerSecond: 0, altitudeMeters: 1, horizontalAccuracy: 1, courseDegrees: 0,
+            distanceMeters: 0, gradePercent: 0, elapsedSeconds: 0)
+        let location = RideLocationSnapshot(latitude: state.latitude, longitude: state.longitude,
+            speedMetersPerSecond: 0, altitude: 1, horizontalAccuracy: 1, verticalAccuracy: 1,
+            courseDegrees: 0, isFullAccuracy: true, timestamp: state.timestamp)
+        func pixels(_ image: CGImage) throws -> [UInt8] {
+            var rgba = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            let context = try XCTUnwrap(CGContext(data: &rgba, width: image.width, height: image.height,
+                bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(origin: .zero, size: renderSize))
+            return rgba
+        }
+        for placement in [HUDMapFadeLayout.Placement.bottom, .top, .floating] {
+            let output = try RideHUDMapSnapshotProvider.decorate(source, state: state, size: size, placement: placement)
+            // Use the production SwiftUI surface without remote tiles or route pixels.
+            let renderer = ImageRenderer(content: RacingHUDMapSurface(location: location, track: [],
+                forceRadar: true, layoutAccessibilityValue: nil, placement: placement)
+                .frame(width: size.width, height: size.height)
+                .frame(width: renderSize.width, height: renderSize.height))
+            renderer.scale = 1
+            let preview = try XCTUnwrap(renderer.cgImage)
+            XCTAssertEqual(preview.width, output.width); XCTAssertEqual(preview.height, output.height)
+            let savedPixels = try pixels(output), previewPixels = try pixels(preview)
+            func alpha(_ bytes: [UInt8], _ x: Int, _ y: Int) -> Int {
+                Int(bytes[(y * output.width + x) * 4 + 3])
+            }
+            func row(_ bottomY: Int) -> Int { placement == .top ? output.height - 1 - bottomY : bottomY }
+            let coreX = Int(card.minX + 40), coreY = Int(card.maxY - 20)
+            let leftX = Int(card.minX - size.width * 0.3), rightX = output.width - 1 - leftX
+            let farY = Int(card.minY - size.height * 1.3), cornerY = Int(card.minY - size.height * 0.9)
+            for (x, y) in [(0, coreY), (output.width - 1, coreY), (leftX, coreY), (rightX, coreY), (coreX, coreY),
+                           (coreX, farY), (coreX, cornerY), (leftX, cornerY), (rightX, cornerY), (coreX, 0)] {
+                XCTAssertEqual(Double(alpha(savedPixels, x, row(y))), Double(alpha(previewPixels, x, row(y))),
+                    accuracy: 4, "\(placement): preview/export dim at \(x),\(row(y))")
+            }
+            if placement.hasBackground {
+                XCTAssertGreaterThanOrEqual(alpha(savedPixels, coreX, row(coreY)), 250)
+                for x in [leftX, rightX] {
+                    XCTAssertTrue((110...145).contains(alpha(savedPixels, x, row(coreY))), "Both side surrounds must dim")
+                    XCTAssertTrue((10...25).contains(alpha(savedPixels, x, row(cornerY))), "Corner must multiply both fades")
+                }
+                XCTAssertTrue((20...45).contains(alpha(savedPixels, coreX, row(cornerY))))
+                XCTAssertTrue((10...21).contains(alpha(savedPixels, coreX, row(farY))),
+                    "A visible 4–8% tail must reach the user's red-line distance")
+                XCTAssertLessThan(alpha(savedPixels, 0, row(coreY)), 3)
+                XCTAssertLessThan(alpha(savedPixels, output.width - 1, row(coreY)), 3)
+            } else {
+                XCTAssertEqual(alpha(savedPixels, coreX, cornerY), 0, "Floating road-only style remains transparent")
+            }
+            for (kind, image) in [("preview", preview), ("saved", output)] {
+                let attachment = XCTAttachment(image: UIImage(cgImage: image))
+                attachment.name = "HUDTAL1009-" + placement.rawValue + "-" + kind
+                attachment.lifetime = .keepAlways; add(attachment)
+            }
+        }
+    }
+
     @MainActor
     func testMAPDIR1005RenderedSnapshotSwitchesAtDirectionEventAndCacheMatches() async throws {
         let directory = try makeDirectory()
@@ -21,7 +224,8 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
             commonStartSeconds: 100, duration: 1, size: size, cacheDirectory: directory)
         let before = try XCTUnwrap(snapshots.value(atMediaSeconds: 0.399))
         let after = try XCTUnwrap(snapshots.value(atMediaSeconds: 0.401))
-        XCTAssertEqual(before.width, 320); XCTAssertEqual(after.height, 360)
+        let renderSize = HUDMapFadeLayout.renderSize(for: size)
+        XCTAssertEqual(before.width, Int(renderSize.width)); XCTAssertEqual(after.height, Int(renderSize.height))
         XCTAssertNotEqual(UIImage(cgImage: before).pngData(), UIImage(cgImage: after).pngData())
         let cached = try XCTUnwrap(try RideHUDMapSnapshotProvider.loadValidated(cacheDirectory: directory,
             timeline: timeline, commonStartSeconds: 100, duration: 1, size: size))
@@ -85,7 +289,7 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         var snapshot = RideHUDLayoutSnapshot.dashboardDefault
         // The observed user18 placement exposed the original overlap.
         for (widget, y) in [(RideHUDWidgetID.date, 0.228), (.pace, 0.295), (.altitude, 0.371),
-                            (.grade, 0.441), (.acceleration, 0.515), (.distance, 0.599)] {
+                            (.speed, 0.441), (.acceleration, 0.515), (.distance, 0.599)] {
             snapshot.set(.init(normalizedX: 0.206, normalizedY: y, scale: 1), for: widget)
         }
         snapshot.set(.init(normalizedX: 0.5, normalizedY: 0.8221757, scale: 1), for: .map)
@@ -109,7 +313,7 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         }
         let manifestURL = directory.appendingPathComponent("manifest.json")
         var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
-        XCTAssertEqual(manifest["version"] as? Int, 8)
+        XCTAssertEqual(manifest["version"] as? Int, 11)
         manifest["version"] = 6
         try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL, options: .atomic)
         XCTAssertNil(try RideHUDMapSnapshotProvider.loadValidated(cacheDirectory: directory,
@@ -132,7 +336,7 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
             XCTAssertEqual(options.camera.heading, 0)
             XCTAssertEqual(options.camera.centerCoordinate.latitude, state.latitude)
             XCTAssertEqual(options.camera.centerCoordinate.longitude, state.longitude)
-            XCTAssertEqual(options.size, CGSize(width: 320, height: 360))
+            XCTAssertEqual(options.size, HUDMapFadeLayout.featureRenderSize(for: CGSize(width: 320, height: 200)))
             print("HUDSPD1003 saved speed_kmh=\(kmh) zoom=\(options.zoomLevel) north=\(options.camera.heading)")
         }
     }
@@ -244,7 +448,7 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         let size = CGSize(width: 320, height: 200)
         let renderSize = HUDMapFadeLayout.renderSize(for: size)
         let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
-        let source = try XCTUnwrap(UIGraphicsImageRenderer(size: renderSize, format: format).image { _ in }.cgImage)
+        let source = try XCTUnwrap(UIGraphicsImageRenderer(size: HUDMapFadeLayout.featureRenderSize(for: size), format: format).image { _ in }.cgImage)
         func render(course: Double) throws -> [UInt8] {
             var state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0),
                 latitude: 37.5, longitude: 127, speedMetersPerSecond: 0.1,
@@ -269,7 +473,7 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         let size = CGSize(width: 320, height: 200)
         let renderSize = HUDMapFadeLayout.renderSize(for: size)
         let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
-        let sourceImage = UIGraphicsImageRenderer(size: renderSize, format: format).image { _ in }
+        let sourceImage = UIGraphicsImageRenderer(size: HUDMapFadeLayout.featureRenderSize(for: size), format: format).image { _ in }
         let source = try XCTUnwrap(sourceImage.cgImage)
         var state = RideTelemetryState(timestamp: Date(), latitude: 37.56648, longitude: 126.97795,
             speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: 90,
@@ -297,8 +501,8 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
             for x in 0..<northUp.width {
                 let offset = (y * northUp.width + x) * 4
                 guard northPixels[offset..<(offset + 4)] != coursePixels[offset..<(offset + 4)] else { continue }
-                if (135..<185).contains(x) && (150..<220).contains(y) { markerDifferences += 1 }
-                if x < 40 && compassIndicatorRows.contains(y) {
+                if abs(CGFloat(x) - cardBounds.midX) < 25 && abs(CGFloat(y) - cardBounds.midY) < 35 { markerDifferences += 1 }
+                if CGFloat(x) >= cardBounds.minX && CGFloat(x) < cardBounds.minX + 40 && compassIndicatorRows.contains(y) {
                     compassDifferences += 1
                 }
             }
@@ -312,7 +516,7 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         let size = CGSize(width: 320, height: 200)
         let renderSize = HUDMapFadeLayout.renderSize(for: size)
         let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
-        let source = try XCTUnwrap(UIGraphicsImageRenderer(size: renderSize, format: format).image { _ in }.cgImage)
+        let source = try XCTUnwrap(UIGraphicsImageRenderer(size: HUDMapFadeLayout.featureRenderSize(for: size), format: format).image { _ in }.cgImage)
         func render(_ course: Double) throws -> (CGImage, [UInt8]) {
             let state = RideTelemetryState(timestamp: Date(), latitude: 37.56648, longitude: 126.97795,
                 speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: course,
@@ -326,14 +530,15 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
             return (image, rgba)
         }
         let north = try render(0), east = try render(90)
+        let cardBounds = HUDMapFadeLayout.cardFrame(in: size)
         // Footer compass pixels are unchanged; center course glyph pixels differ.
         var compassDifferences = 0, markerDifferences = 0
         for y in 0..<north.0.height {
             for x in 0..<north.0.width {
                 let offset = (y * north.0.width + x) * 4
                 let changed = north.1[offset..<(offset + 4)] != east.1[offset..<(offset + 4)]
-                if x < 40 && changed { compassDifferences += 1 }
-                if (135..<185).contains(x) && (150..<220).contains(y) && changed { markerDifferences += 1 }
+                if CGFloat(x) >= cardBounds.minX && CGFloat(x) < cardBounds.minX + 40 && changed { compassDifferences += 1 }
+                if abs(CGFloat(x) - cardBounds.midX) < 25 && abs(CGFloat(y) - cardBounds.midY) < 35 && changed { markerDifferences += 1 }
             }
         }
         XCTAssertEqual(compassDifferences, 0)
@@ -363,14 +568,16 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
             orientation: .courseUp), "Course-up and north-up exports cannot share cached map pixels")
         let output = try XCTUnwrap(cached.value(atMediaSeconds: 0))
         XCTAssertNotNil(snapshots.value(atMediaSeconds: 0))
-        XCTAssertEqual(output.width, 320); XCTAssertEqual(output.height, 360)
+        let renderSize = HUDMapFadeLayout.renderSize(for: cardSize)
+        XCTAssertEqual(output.width, Int(renderSize.width)); XCTAssertEqual(output.height, Int(renderSize.height))
         var rgba = [UInt8](repeating: 0, count: output.width * output.height * 4)
         let context = try XCTUnwrap(CGContext(data: &rgba, width: output.width, height: output.height,
             bitsPerComponent: 8, bytesPerRow: output.width * 4, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         context.draw(output, in: CGRect(x: 0, y: 0, width: output.width, height: output.height))
         var clear = 0; var features = 0
-        for y in 20..<70 {
+        let cardBounds = HUDMapFadeLayout.cardFrame(in: cardSize)
+        for y in Int(cardBounds.maxY + 10)..<output.height {
             for x in 0..<output.width {
                 let offset = (y * output.width + x) * 4
                 if rgba[offset + 3] == 0 { clear += 1 }
@@ -378,7 +585,15 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
             }
         }
         print("HUDFADE03A real snapshot overhang: clear=\(clear), features=\(features)")
-        XCTAssertGreaterThan(clear, 50, "Native snapshot must preserve transparent space above the dim")
+        XCTAssertGreaterThan(clear, 50, "Unused dock-side overhang must stay transparent")
+        features = 0
+        for y in 20..<Int(cardBounds.minY) {
+            for x in 0..<output.width {
+                let i = (y * output.width + x) * 4
+                if rgba[i + 3] > 40, Int(rgba[i + 2]) > Int(rgba[i + 1]) + 25,
+                   Int(rgba[i + 1]) > Int(rgba[i]) + 25 { features += 1 }
+            }
+        }
         XCTAssertGreaterThan(features, 20, "Real map features must extend beyond the dim card")
         let attachment = XCTAttachment(image: UIImage(cgImage: output))
         attachment.name = "HUDFADE03A-real-map-snapshot"; attachment.lifetime = .keepAlways; add(attachment)
@@ -394,29 +609,33 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
     func testHUDFADE03AFeaturesExtendBeyondDimWithoutMovingMarker() throws {
         let cardSize = CGSize(width: 320, height: 200)
         let renderSize = HUDMapFadeLayout.renderSize(for: cardSize)
+        let card = HUDMapFadeLayout.cardFrame(in: cardSize)
+        let sourceSize = HUDMapFadeLayout.featureRenderSize(for: cardSize)
         let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
-        let source = UIGraphicsImageRenderer(size: renderSize, format: format).image {
+        let source = UIGraphicsImageRenderer(size: HUDMapFadeLayout.featureRenderSize(for: cardSize), format: format).image {
             UIColor.cyan.setFill()
-            $0.fill(CGRect(x: 10, y: 0, width: 3, height: renderSize.height))
+            $0.fill(CGRect(x: (sourceSize.width - cardSize.width) / 2 + 10, y: 0, width: 3, height: sourceSize.height))
         }
         let state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 0, longitude: 0,
             speedMetersPerSecond: 3, altitudeMeters: 1, horizontalAccuracy: 1, courseDegrees: 0,
             distanceMeters: 10, gradePercent: 0, elapsedSeconds: 1)
         let output = try RideHUDMapSnapshotProvider.decorate(try XCTUnwrap(source.cgImage), state: state, size: cardSize)
-        XCTAssertEqual(output.width, 320)
-        XCTAssertEqual(output.height, 360)
+        XCTAssertEqual(output.width, Int(renderSize.width))
+        XCTAssertEqual(output.height, Int(renderSize.height))
         var rgba = [UInt8](repeating: 0, count: output.width * output.height * 4)
         let context = try XCTUnwrap(CGContext(data: &rgba, width: output.width, height: output.height,
             bitsPerComponent: 8, bytesPerRow: output.width * 4, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         context.draw(output, in: CGRect(origin: .zero, size: renderSize))
         func alpha(_ x: Int, _ y: Int) -> Int { Int(rgba[(y * output.width + x) * 4 + 3]) }
-        // The cyan road is visible above the logical card, while its dark background is clear.
-        XCTAssertGreaterThan(alpha(11, 40), 90)
-        XCTAssertEqual(alpha(40, 40), 0)
-        XCTAssertTrue((110...145).contains(alpha(40, 160)), "Dim at 40% must be half opacity")
-        XCTAssertGreaterThanOrEqual(alpha(40, 240), 250, "Dim reaches full opacity at 80%")
-        XCTAssertEqual(alpha(40, 310), 0, "Bottom overscan must not extend the background")
+        let roadX = Int(card.minX + 11), backgroundX = Int(card.minX + 40)
+        // HUDDIM1009: roads retain their own stronger fade above the wider dim.
+        let roadOverhangY = Int(card.minY - cardSize.height * 0.375)
+        XCTAssertGreaterThan(alpha(roadX, roadOverhangY), alpha(backgroundX, roadOverhangY) + 50)
+        XCTAssertTrue((110...145).contains(alpha(backgroundX, Int(card.minY - cardSize.height * 0.25))),
+            "Mid-transition dim must be half opacity")
+        XCTAssertGreaterThanOrEqual(alpha(backgroundX, Int(card.maxY - 20)), 250)
+        XCTAssertEqual(alpha(backgroundX, Int(card.maxY + 20)), 0, "Unused dock-side overhang must stay clear")
         let attachment = XCTAttachment(image: UIImage(cgImage: output))
         attachment.name = "HUDFADE03A-saved-map-layers"; attachment.lifetime = .keepAlways; add(attachment)
 
@@ -436,11 +655,11 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         dashboardContext.draw(composed, in: CGRect(origin: .zero, size: canvas))
         func composedAlpha(_ x: Int, _ y: Int) -> Int { Int(dashboardRGBA[(y * 320 + x) * 4 + 3]) }
         XCTAssertGreaterThan(composedAlpha(11, Int(cardFrame.minY - cardFrame.height * 0.2)), 90)
-        XCTAssertEqual(composedAlpha(40, Int(cardFrame.minY - cardFrame.height * 0.2)), 0)
+        XCTAssertGreaterThan(composedAlpha(40, Int(cardFrame.minY - cardFrame.height * 0.2)), 0)
         XCTAssertGreaterThanOrEqual(composedAlpha(40, Int(cardFrame.minY + cardFrame.height * 0.8)), 250)
-        let belowCardY = Int(cardFrame.maxY + 2)
-        XCTAssertLessThan(belowCardY, 1000, "Probe must remain inside the actual saved canvas")
-        XCTAssertEqual(composedAlpha(11, belowCardY), 0)
+        // HUDEDG1008 removed this margin; probe the last actual video row.
+        XCTAssertEqual(cardFrame.maxY, canvas.height, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(composedAlpha(40, Int(canvas.height) - 1), 250)
         let dashboardAttachment = XCTAttachment(image: dashboard)
         dashboardAttachment.name = "HUDFADE03A-saved-dashboard-map"
         dashboardAttachment.lifetime = .keepAlways; add(dashboardAttachment)
@@ -449,9 +668,11 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
     func testHUDPOS1004SavedMapFadesOnlyAtUndockedEdgeOrShowsRoadsAlone() throws {
         let size = CGSize(width: 320, height: 200)
         let renderSize = HUDMapFadeLayout.renderSize(for: size)
+        let card = HUDMapFadeLayout.cardFrame(in: size)
+        let sourceSize = HUDMapFadeLayout.featureRenderSize(for: size)
         let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
-        let source = UIGraphicsImageRenderer(size: renderSize, format: format).image {
-            UIColor.cyan.setFill(); $0.fill(CGRect(x: 10, y: 0, width: 3, height: renderSize.height))
+        let source = UIGraphicsImageRenderer(size: HUDMapFadeLayout.featureRenderSize(for: size), format: format).image {
+            UIColor.cyan.setFill(); $0.fill(CGRect(x: (sourceSize.width - size.width) / 2 + 10, y: 0, width: 3, height: sourceSize.height))
         }
         let state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 0, longitude: 0,
             speedMetersPerSecond: 3, altitudeMeters: 1, horizontalAccuracy: 1, courseDegrees: 0,
@@ -465,22 +686,26 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
             context.draw(output, in: CGRect(origin: .zero, size: renderSize))
             func alpha(_ x: Int, _ y: Int) -> Int { Int(rgba[(y * output.width + x) * 4 + 3]) }
+            let roadX = Int(card.minX + 11), backgroundX = Int(card.minX + 60)
             switch placement {
             case .bottom:
-                XCTAssertLessThan(alpha(60, 90), 10)
-                XCTAssertGreaterThan(alpha(60, 260), 250)
-                XCTAssertGreaterThan(alpha(11, 260), 250, "Docked road edge stays opaque")
-                XCTAssertEqual(alpha(60, 310), 0)
+                XCTAssertLessThan(alpha(backgroundX, 20), 10)
+                XCTAssertGreaterThan(alpha(backgroundX, Int(card.maxY - 20)), 250)
+                XCTAssertGreaterThan(alpha(roadX, Int(card.maxY - 20)), 250, "Docked road edge stays opaque")
+                XCTAssertEqual(alpha(backgroundX, Int(card.maxY + 20)), 0)
             case .top:
-                XCTAssertGreaterThan(alpha(60, 100), 250)
-                // Attribution stays readable above the fade; sample the clear gap before the heading.
-                XCTAssertLessThan(alpha(280, 270), 10)
-                XCTAssertGreaterThan(alpha(11, 100), 250, "Docked road edge stays opaque")
-                XCTAssertEqual(alpha(60, 40), 0)
+                XCTAssertGreaterThan(alpha(backgroundX, Int(card.minY + 20)), 250)
+                XCTAssertLessThan(alpha(backgroundX, output.height - 20), 10)
+                XCTAssertGreaterThan(alpha(roadX, Int(card.minY + 20)), 250, "Docked road edge stays opaque")
+                XCTAssertEqual(alpha(backgroundX, Int(card.minY - 20)), 0)
             case .floating:
-                for y in [40, 100, 180, 240, 320] {
-                    XCTAssertEqual(alpha(60, y), 0, "Floating map cannot cover camera with a dim panel")
-                    XCTAssertGreaterThan(alpha(11, y), 250, "Only road pixels remain")
+                for y in [Int(card.minY + 10), Int(card.midY), Int(card.maxY - 30)] {
+                    XCTAssertEqual(alpha(backgroundX, y), 0, "Floating map cannot cover camera with a dim panel")
+                    XCTAssertGreaterThan(alpha(roadX, y), 250, "Core road pixels remain opaque")
+                }
+                for y in [Int(card.minY - size.height * 0.375), Int(card.maxY + size.height * 0.375)] {
+                    XCTAssertEqual(alpha(backgroundX, y), 0)
+                    XCTAssertTrue((110...145).contains(alpha(roadX, y)), "Floating roads fade beyond both vertical sides")
                 }
             }
             let attachment = XCTAttachment(image: UIImage(cgImage: output))
@@ -536,13 +761,14 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         let mask = try XCTUnwrap(RideHUDMapSnapshotProvider.makeMapMask(size: CGSize(width: 8, height: 200)))
         let data = try XCTUnwrap(mask.dataProvider?.data)
         let bytes = try XCTUnwrap(CFDataGetBytePtr(data))
-        let levels = [0, 40, 80, 120, 160].map { Int(bytes[$0 * mask.bytesPerRow + 4]) }
-        print("HUDFADE03A alpha rows 0/40/80/120/160: \(levels)")
-        XCTAssertLessThan(levels[0], 10)
-        XCTAssertTrue((25...65).contains(levels[1]))
-        XCTAssertTrue((110...145).contains(levels[2]))
-        XCTAssertTrue((200...240).contains(levels[3]))
-        XCTAssertGreaterThanOrEqual(levels[4], 250)
+        let levels = [0, 20, 40, 70, 100, 110].map { Int(bytes[$0 * mask.bytesPerRow + 4]) }
+        print("HUDTAL1009 alpha rows 0/20/40/70/100/110: \(levels)")
+        XCTAssertLessThan(levels[0], 3)
+        XCTAssertTrue((1...6).contains(levels[1]))
+        XCTAssertTrue((10...21).contains(levels[2]), "The long tail must remain faint but visible")
+        XCTAssertTrue((95...120).contains(levels[3]))
+        XCTAssertTrue((235...249).contains(levels[4]))
+        XCTAssertGreaterThanOrEqual(levels[5], 250)
         XCTAssertEqual(levels.sorted(), levels)
     }
 
@@ -702,7 +928,7 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         samples: [[String: Any]]
     ) throws {
         let object: [String: Any] = [
-            "version": 8,
+            "version": 11,
             "inputSignature": signature,
             "commonStartSeconds": commonStartSeconds,
             "duration": duration,

@@ -1,0 +1,16 @@
+[
+  {
+    "locale": "en",
+    "valueCount": 332,
+    "legacyBrandValueCount": 0,
+    "permissionDenied": "Allow BOKKI CAM in Settings > Privacy & Security > Camera.",
+    "backgroundComposition": "Composition can continue in the background or while the screen is locked. If you force quit BOKKI CAM, the saved job resumes when you next open it. iOS controls background time, so work may pause."
+  },
+  {
+    "locale": "ko",
+    "valueCount": 336,
+    "legacyBrandValueCount": 0,
+    "permissionDenied": "설정의 개인정보 보호 및 보안 > 카메라에서 BOKKI CAM을 허용하세요.",
+    "backgroundComposition": "화면이 잠기거나 앱이 백그라운드에 있어도 합성을 진행할 수 있습니다. BOKKI CAM을 강제 종료하면 저장된 작업은 다음에 앱을 열 때 다시 시작됩니다. 백그라운드 처리 시간은 iOS가 관리하므로 작업이 일시 중지될 수 있습니다."
+  }
+]

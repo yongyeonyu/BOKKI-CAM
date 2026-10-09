@@ -11,9 +11,11 @@ final class CameraChromeLayoutTests: XCTestCase {
         let bar = DualPreviewLayoutBar(isCreator: true, isRecording: false, selected: .singleSensor,
             includesAspectLayouts: false, lutStatus: nil, mask: .roundedRectangle, onSelect: { _ in },
             customLayoutMenu: nil, onToggleMask: {}, rideHUDEnabled: false, rideHUDStyle: .dashboard,
-            rideHUDDerivedOutput: .synchronizedHUD, isRideHUDEditing: false, isCustomLayoutEditing: false,
+            rideHUDDerivedOutput: .synchronizedHUD, rideHUDMapBackgroundEnabled: true,
+            isRideHUDEditing: false, isCustomLayoutEditing: false,
             onToggleRideHUD: {}, onSelectRideHUDStyle: { _ in }, onToggleRideHUDDerivedOutput: {},
-            onSetRideHUDOpacity: { _ in }, onPromptEdit: {}, onPromptOpenTextFile: {}, onPromptSettings: {},
+            onSetRideHUDOpacity: { _ in }, onSetRideHUDMapBackgroundEnabled: { _ in },
+            onPromptEdit: {}, onPromptOpenTextFile: {}, onPromptSettings: {},
             creatorPromptLayout: .bottom, onSelectCreatorPromptLayout: { _ in },
             creatorPromptPresentation: .overlay, onSelectCreatorPromptPresentation: { _ in })
         try await withMountedView(bar.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

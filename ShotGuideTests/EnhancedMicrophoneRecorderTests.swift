@@ -3,9 +3,116 @@ import AudioToolbox
 import CoreMedia
 import CoreVideo
 import XCTest
+import UIKit
 @testable import ShotGuide
 
 final class EnhancedMicrophoneRecorderTests: XCTestCase {
+    func testOMNASP1009PhysicallyRotatedFramesKeepPortraitDimensionsAndCircleShape() async throws {
+        let directory = try makeTemporaryDirectory(prefix: "OMNASP1009-raster")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("portrait.mov")
+        let recorder = try makeRecorder(outputURL: url) // sensor recommendation: 160 × 120
+        let pixels = try makePixelBuffer(width: 120, height: 160) // physically rotated data output
+        CVPixelBufferLockBaseAddress(pixels, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixels))
+        let bytes = base.assumingMemoryBound(to: UInt8.self), rowBytes = CVPixelBufferGetBytesPerRow(pixels)
+        for y in 0..<160 {
+            for x in 0..<120 {
+                let white: UInt8 = (x - 60) * (x - 60) + (y - 80) * (y - 80) <= 24 * 24 ? 255 : 0
+                let offset = y * rowBytes + x * 4
+                bytes[offset] = white; bytes[offset + 1] = white; bytes[offset + 2] = white; bytes[offset + 3] = 255
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pixels, [])
+        let format = try makeVideoFormat(for: pixels)
+        for index in 0..<6 {
+            let time = CMTime(value: Int64(index), timescale: 30)
+            recorder.appendVideo(try makeVideoSample(pixelBuffer: pixels, format: format, presentationTimeStamp: time))
+            recorder.appendAudio(try makeStereoAudioSample(presentationTimeStamp: time,
+                sampleRate: 48_000, frameCount: 1600, leftAmplitude: 0.2, rightAmplitude: 0.15), routeID: "omni")
+        }
+        _ = try await recorder.finish()
+        let cropped = try await CameraCaptureService.applyVideoAspectCropIfNeeded(at: url, aspect: .fourByThree)
+        let asset = AVURLAsset(url: cropped)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let size = try await XCTUnwrap(tracks.first).load(.naturalSize)
+        XCTAssertEqual(size, CGSize(width: 120, height: 160))
+        let generator = AVAssetImageGenerator(asset: asset); generator.appliesPreferredTrackTransform = true
+        let image = try await generator.image(at: CMTime(value: 1, timescale: 30)).image
+        let data = try XCTUnwrap(image.dataProvider?.data) as Data
+        var minX = image.width, maxX = 0, minY = image.height, maxY = 0
+        for y in 0..<image.height {
+            for x in 0..<image.width {
+                let offset = y * image.bytesPerRow + x * (image.bitsPerPixel / 8)
+                if data[offset] > 180 && data[offset + 1] > 180 && data[offset + 2] > 180 {
+                    minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+                }
+            }
+        }
+        XCTAssertGreaterThan(maxX - minX, 40)
+        XCTAssertLessThanOrEqual(abs((maxX - minX) - (maxY - minY)), 2, "Encoding must not squash the circle")
+        let attachment = XCTAttachment(data: try Data(contentsOf: cropped), uniformTypeIdentifier: "com.apple.quicktime-movie")
+        attachment.name = "OMNASP1009-portrait-circle-movie"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    func testOMNASP1009AsynchronousMicrophoneOrderDoesNotChangeTheEncodedMix() async throws {
+        let directory = try makeTemporaryDirectory(prefix: "OMNASP1009-mix")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let routes = ["front", "back", "omni"]
+        var decoded: [[Float]] = []
+        for order in [routes, Array(routes.reversed())] {
+            let url = directory.appendingPathComponent(order[0] + ".mov")
+            let recorder = try EnhancedMicrophoneRecorder(outputURL: url,
+                videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 120],
+                metadata: [], expectedAudioRouteIDs: Set(routes))
+            let pixels = try makePixelBuffer(width: 160, height: 120)
+            let format = try makeVideoFormat(for: pixels)
+            recorder.appendVideo(try makeVideoSample(pixelBuffer: pixels, format: format, presentationTimeStamp: .zero))
+            for block in 0..<12 {
+                for route in order {
+                    let amplitude: Float = route == "omni" ? 0.35 : (route == "back" ? 0.2 : 0.08)
+                    recorder.appendAudio(try makeStereoAudioSample(
+                        presentationTimeStamp: CMTime(value: Int64(block * 1024), timescale: 48_000),
+                        sampleRate: 48_000, frameCount: 1024, leftAmplitude: amplitude,
+                        rightAmplitude: amplitude * 0.8), routeID: route)
+                }
+            }
+            recorder.appendVideo(try makeVideoSample(pixelBuffer: pixels, format: format,
+                presentationTimeStamp: CMTime(value: 8, timescale: 30)))
+            _ = try await recorder.finish()
+            decoded.append(try await decodedStereoPCM(at: url))
+            let attachment = XCTAttachment(data: try Data(contentsOf: url), uniformTypeIdentifier: "com.apple.quicktime-movie")
+            attachment.name = "OMNASP1009-mix-callback-order-" + order[0]; attachment.lifetime = .keepAlways; add(attachment)
+        }
+        XCTAssertEqual(decoded[0].count, decoded[1].count)
+        XCTAssertGreaterThan(decoded[0].count, 20_000)
+        let count = min(decoded[0].count, decoded[1].count)
+        let mse = zip(decoded[0].prefix(count), decoded[1].prefix(count)).reduce(Double.zero) { $0 + pow(Double($1.0 - $1.1), 2) } / Double(count)
+        XCTAssertLessThan(sqrt(mse), 0.000_1, "Callback order introduced audible mix discontinuities")
+        print("OMNASP1009 callback-order PCM RMSE=\(sqrt(mse)); samples=\(count)")
+    }
+
+    private func decodedStereoPCM(at url: URL) async throws -> [Float] {
+        let asset = AVURLAsset(url: url)
+        let reader = try AVAssetReader(asset: asset)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let output = AVAssetReaderTrackOutput(track: try XCTUnwrap(tracks.first), outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false, AVNumberOfChannelsKey: 2])
+        reader.add(output); XCTAssertTrue(reader.startReading())
+        var decoded: [Float] = []
+        while let sample = output.copyNextSampleBuffer() {
+            guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
+            let length = CMBlockBufferGetDataLength(block)
+            var data = [Float](repeating: 0, count: length / MemoryLayout<Float>.size)
+            let status = data.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0,
+                dataLength: length, destination: $0.baseAddress!) }
+            XCTAssertEqual(status, kCMBlockBufferNoErr); decoded.append(contentsOf: data)
+        }
+        XCTAssertEqual(reader.status, .completed)
+        return decoded
+    }
+
     // AIR18T1004: opt-in physical Bluetooth capture; never substitutes synthetic
     // samples for the connected AirPods input or triggers the camera shutter.
     @MainActor

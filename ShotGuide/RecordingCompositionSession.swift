@@ -95,7 +95,8 @@ final class RecordingCompositionSession {
         do {
             let image = try await RideHUDMapSnapshotProvider.realtimeSnapshot(state: telemetry,
                 track: mapTrack, size: size, placement: dashboard.mapPlacement(snapshotSize: size),
-                orientation: telemetry.mapOrientation ?? dashboard.mapOrientation)
+                orientation: telemetry.mapOrientation ?? dashboard.mapOrientation,
+                backgroundEnabled: dashboard.mapBackgroundEnabled)
             guard acceptsHUDUpdates, generation == mapGeneration, !Task.isCancelled else { return }
             state.update(hudState: telemetry, mapCGImage: image)
         } catch is CancellationError { return }

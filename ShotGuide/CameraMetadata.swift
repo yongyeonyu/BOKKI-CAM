@@ -158,7 +158,7 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             Self.metadataItem(identifier: .commonIdentifierModel, value: hardwareModel),
             Self.metadataItem(
                 identifier: .commonIdentifierSoftware,
-                value: "ShotGuide \(appVersion) (\(buildNumber)); \(operatingSystem)"
+                value: "BOKKI CAM \(appVersion) (\(buildNumber)); \(operatingSystem)"
             )
         ]
         if let location {
@@ -188,7 +188,7 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             kCGImagePropertyTIFFDictionary: [
                 kCGImagePropertyTIFFMake: manufacturer,
                 kCGImagePropertyTIFFModel: hardwareModel,
-                kCGImagePropertyTIFFSoftware: "ShotGuide \(appVersion) (\(buildNumber))",
+                kCGImagePropertyTIFFSoftware: "BOKKI CAM \(appVersion) (\(buildNumber))",
                 kCGImagePropertyTIFFDateTime: date
             ],
             kCGImagePropertyExifDictionary: [
@@ -217,7 +217,7 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
         )?.mutableCopy() as? NSMutableDictionary ?? NSMutableDictionary()
         tiff[kCGImagePropertyTIFFMake] = manufacturer
         tiff[kCGImagePropertyTIFFModel] = hardwareModel
-        tiff[kCGImagePropertyTIFFSoftware] = "ShotGuide \(appVersion) (\(buildNumber))"
+        tiff[kCGImagePropertyTIFFSoftware] = "BOKKI CAM \(appVersion) (\(buildNumber))"
         tiff[kCGImagePropertyTIFFDateTime] = Self.exifDate(capturedAt)
         properties[kCGImagePropertyTIFFDictionary] = tiff
 
@@ -278,7 +278,7 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             .sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }
             .joined(separator: ";")
-        return fields.isEmpty ? "ShotGuide;\(operatingSystem)" : "ShotGuide;\(operatingSystem);\(fields)"
+        return fields.isEmpty ? "BOKKI CAM;\(operatingSystem)" : "BOKKI CAM;\(operatingSystem);\(fields)"
     }
 
     private static func iso8601(_ date: Date) -> String {

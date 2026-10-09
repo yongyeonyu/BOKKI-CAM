@@ -71,12 +71,13 @@ struct CameraLiveApertureButton: View {
                 .foregroundStyle(automatic || isCinematic ? .white : .yellow)
                 .opacity(automatic && applied == nil ? 0.4 : 1)
                 .overlay(alignment: .bottomTrailing) {
-                    if !isCinematic {
-                        Text(automatic ? "Auto" : (capability.hardwareApertureStatus.isSupported ? "HW" : "SW"))
+                    // APRICO1008: automatic aperture needs only the live iris icon.
+                    if !isCinematic && !automatic {
+                        Text(capability.hardwareApertureStatus.isSupported ? "HW" : "SW")
                             .font(.system(size: 7, weight: .heavy, design: .rounded))
                             .foregroundStyle(.black)
                             .padding(.horizontal, 2)
-                            .background(automatic ? .white : .yellow,
+                            .background(.yellow,
                                 in: RoundedRectangle(cornerRadius: 2, style: .continuous))
                             .offset(x: 6, y: 5)
                     }

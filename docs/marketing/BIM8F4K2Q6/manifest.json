@@ -1,0 +1,62 @@
+{
+  "request": "BIM8F4K2Q6",
+  "date": "2026-10-08",
+  "source_commit": "64c653ee1977fea1667404f6e88098da38efb4f8",
+  "feature_build": "1.0.3(16)",
+  "kind": "AI-generated illustrative marketing artwork; NOT genuine screenshots",
+  "generator": "image_gen built-in",
+  "export": "sips resampling only",
+  "full_size": [
+    1206,
+    2622
+  ],
+  "web_size": [
+    603,
+    1311
+  ],
+  "alpha": false,
+  "layered_editable_source": false,
+  "logo_note": "Poster marks are generated interpretations of the official icon reference. official-AppIcon.png is the exact unchanged source copy.",
+  "files": [
+    {
+      "file": "bokki-cam-compose-1206x2622.png",
+      "bytes": 2740988,
+      "sha256": "d6602240a873a4d225ff0e977c86112b85b3f4c9d6ff25be806e779658fee71a"
+    },
+    {
+      "file": "bokki-cam-compose-web.jpg",
+      "bytes": 208819,
+      "sha256": "e27ff374f53a708be0dade079d79febe17c01d4b0acc3126beee54bacb47cb0f"
+    },
+    {
+      "file": "bokki-cam-creator-1206x2622.png",
+      "bytes": 3036781,
+      "sha256": "f7a877394dde07549eabb24de9563e6d9d53fa98d2e149d1435d37db8c1ac228"
+    },
+    {
+      "file": "bokki-cam-creator-web.jpg",
+      "bytes": 204361,
+      "sha256": "ff6a2f2fb59ffec2b0d1e89d38e564a76c1e7c2b8a090a6059fe5946fec3c9ba"
+    },
+    {
+      "file": "composition-original.png",
+      "bytes": 1637141,
+      "sha256": "39fce6e18f14366358710b001bba3d359230152640783aceb3338ba31501ef14"
+    },
+    {
+      "file": "creator-original.png",
+      "bytes": 1771836,
+      "sha256": "1dda8f1fc971cf7e0213c41e39ee0705a9fac14a7472d9373cb4693915d190c3"
+    },
+    {
+      "file": "official-AppIcon.png",
+      "bytes": 690436,
+      "sha256": "1b6e6d343c349a883211ae7f1c820e4139dbf8c57f6f09f6de1342fee0ec101a"
+    },
+    {
+      "file": "prompts.json",
+      "bytes": 3216,
+      "sha256": "f3a700840fe15277d2798d5b9d82ed29577c73b211b928d7d8b636e7914753c9"
+    }
+  ]
+}

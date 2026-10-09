@@ -67,6 +67,12 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
         stage != .completed && (stage != .blocked || missingLUTIdentifier != nil)
     }
 
+    // PHAPQ01010: retain failed journals and originals, without repeating an immutable failure.
+    var requiresNewCapture: Bool {
+        kind == .multiPhoto && stage == .blocked
+            && DeferredPhotoFailurePolicy.requiresNewCapture(failures)
+    }
+
     var originalKeys: [String] {
         originalFiles.keys.sorted()
     }

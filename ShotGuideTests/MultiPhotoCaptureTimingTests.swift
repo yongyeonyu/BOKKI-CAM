@@ -10,6 +10,90 @@ import XCTest
 // MPFAST1005: opt-in, native stills only. The normal suite never takes photos.
 @MainActor
 final class MultiPhotoCaptureTimingTests: XCTestCase {
+    func testMP4FOC1009TelephotoFirstAndSettledOriginals() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_MULTIPHOTO_PRIORITY_RUN"] == "1",
+                          "Requires explicit physical capture validation")
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
+        try XCTSkipUnless(AVCaptureMultiCamSession.isMultiCamSupported)
+        let roles: [MultiCameraRole] = [.backUltraWide, .backWide, .backTelephoto]
+        let service = MultiPhotoCaptureService(maxInMemoryBytes: 128 * 1024 * 1024)
+        let available = Set(service.discoverCapability().devices.map(\.role))
+        try XCTSkipUnless(Set(roles).isSubset(of: available), "Three physical rear sensors required")
+        let events = MPFASTCaptureEventLog()
+        service.eventHandler = { events.append($0, $1) }
+        defer { service.clearHandlers() }
+        let directory = try FileManager.default.url(for: .documentDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("MP4FOC1009/\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var assets: [[String: Any]] = []
+        var report: [String: Any] = ["request_id": "MP4FOC1009", "photos_written": false,
+            "physical_sensor_fallback": false, "optical_acceptance": "pending"]
+        func writeReport(_ status: String, error: String? = nil) throws {
+            report["status"] = status
+            report["events"] = events.snapshot()
+            report["assets"] = assets
+            if let error { report["error"] = error }
+            try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+                .write(to: directory.appendingPathComponent("report.json"), options: .atomic)
+        }
+        do {
+            await service.setVideoRotationAngle(90, physicalOrientation: .portrait,
+                usesHorizonLevelRotation: false)
+            let dimensions = MultiPhotoDimensions(width: 4032, height: 3024)
+            _ = try await service.preparePreview(roles: roles, requestedPhotoDimensions: dimensions)
+            // Use an off-centre point so a format change that resets AF to the
+            // centre cannot pass unnoticed. The raw optical scene is retained.
+            try await service.focusAndExpose(role: .backTelephoto,
+                atDisplayPoint: CGPoint(x: 0.35, y: 0.55))
+            try await Task.sleep(for: .milliseconds(500))
+            let staged = try await service.captureOriginals(roles: roles,
+                preferredCaptureRole: .backTelephoto, requestedPhotoDimensions: dimensions)
+            XCTAssertEqual(Set(staged.take.assets.map(\.role)), Set(roles))
+            let snapshot = events.snapshot()
+            let requests = snapshot.filter { $0["name"] as? String == "photo_request_begin" }
+            let fields = requests.compactMap { $0["fields"] as? [String: String] }
+            XCTAssertEqual(fields.count, roles.count)
+            XCTAssertEqual(fields.first?["role"], MultiCameraRole.backTelephoto.rawValue)
+            XCTAssertTrue(fields.allSatisfy { $0["quality"] == "2" })
+            XCTAssertTrue(fields.allSatisfy { $0["adjusting_focus"] == "false" })
+            XCTAssertTrue(fields.allSatisfy { $0["adjusting_exposure"] == "false" })
+            XCTAssertFalse(snapshot.filter { $0["name"] as? String == "capture_focus_settled" }.isEmpty)
+            let focusStart = try XCTUnwrap(snapshot.last(where: {
+                $0["name"] as? String == "preview_focus_started"
+                    && ($0["fields"] as? [String: String])?["role"] == MultiCameraRole.backTelephoto.rawValue
+            })?["fields"] as? [String: String])
+            let teleRequest = try XCTUnwrap(fields.first)
+            for axis in ["x", "y"] {
+                let expected = try XCTUnwrap(focusStart["device_" + axis].flatMap(Double.init))
+                let actual = try XCTUnwrap(teleRequest["focus_point_" + axis].flatMap(Double.init))
+                XCTAssertEqual(actual, expected, accuracy: 0.00001, "AF point changed during still graph setup")
+            }
+            for asset in staged.take.assets {
+                let data = try XCTUnwrap(staged.dataByAssetID[asset.id])
+                let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+                let raster = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+                let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+                let exif = properties?[kCGImagePropertyExifDictionary] as? [CFString: Any]
+                let type = CGImageSourceGetType(source) as String?
+                let filename = asset.role.rawValue + (type == UTType.jpeg.identifier ? ".jpg" : ".heic")
+                try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
+                assets.append(["role": asset.role.rawValue, "filename": filename,
+                    "width": raster.width, "height": raster.height, "bytes": data.count,
+                    "exposure_seconds": exif?[kCGImagePropertyExifExposureTime] ?? "unknown",
+                    "iso": exif?[kCGImagePropertyExifISOSpeedRatings] ?? "unknown",
+                    "focal_length_mm": exif?[kCGImagePropertyExifFocalLength] ?? "unknown",
+                    "capture_timestamp_ns": asset.captureTimestamp.nanoseconds])
+            }
+            try await service.stop()
+            try writeReport("completed")
+        } catch {
+            try? await service.stop()
+            try writeReport("failed", error: error.localizedDescription)
+            throw error
+        }
+    }
+
     func testRearThreeNativeCaptureTimingAndSavedOriginals() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let label = environment["SHOTGUIDE_MULTIPHOTO_TIMING_RUN"] else {

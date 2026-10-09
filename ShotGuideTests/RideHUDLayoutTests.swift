@@ -8,9 +8,431 @@ import MapLibre
 import Foundation
 import UIKit
 import XCTest
+import Vision
 @testable import ShotGuide
 
 final class RideHUDLayoutTests: XCTestCase {
+    func testHUDLAN1009SidebarAndVerticalMapFitWithoutChangingPortraitSnapshot() throws {
+        for size in [CGSize(width: 782, height: 440), CGSize(width: 735, height: 375), CGSize(width: 3840, height: 2160)] {
+            for scale in [0.55, 1, 1.6] {
+                var snapshot = RideHUDLayoutSnapshot.dashboardDefault
+                for id in RideHUDWidgetID.allCases { snapshot.set(.init(normalizedX: 0.84, normalizedY: 0.4, scale: scale), for: id) }
+                let original = snapshot
+                let export = snapshot.exportLayout(style: .dashboard, opacity: 1, landscapePresentation: true)
+                let resolved = RideHUDDashboardLayoutMetrics.resolvingCollisions(export, in: size)
+                let sidebar = HUDLandscapeLayout.sidebar(in: size)
+                let frames = RideHUDWidgetID.allCases.filter { $0 != .map }.map {
+                    RideHUDDashboardLayoutMetrics.placedFrame(for: $0, layout: resolved, in: size)
+                }
+                for (i, frame) in frames.enumerated() {
+                    XCTAssertGreaterThanOrEqual(frame.minX, sidebar.minX - 0.001)
+                    XCTAssertLessThanOrEqual(frame.maxX, sidebar.maxX + 0.001)
+                    XCTAssertGreaterThanOrEqual(frame.minY, sidebar.minY - 0.001)
+                    XCTAssertLessThanOrEqual(frame.maxY, sidebar.maxY + 0.001)
+                    for other in frames.dropFirst(i + 1) { XCTAssertFalse(frame.intersects(other)) }
+                }
+                let map = RideHUDDashboardLayoutMetrics.placedFrame(for: .map, layout: resolved, in: size)
+                XCTAssertGreaterThan(map.height, map.width)
+                XCTAssertLessThanOrEqual(map.maxX, size.width + 0.001)
+                XCTAssertGreaterThanOrEqual(map.minX, size.width * 0.75 - 0.001)
+                XCTAssertEqual(resolved.mapPlacement(snapshotSize: map.size),
+                    RideHUDDashboardLayoutMetrics.mapPlacement(layout: resolved, in: size))
+                XCTAssertEqual(snapshot, original)
+                XCTAssertFalse(snapshot.exportLayout(style: .dashboard, opacity: 1).landscapePresentation)
+            }
+        }
+    }
+
+    func testHUDLAN1009ExportJournalKeepsPresentationAndLegacyDefaults() throws {
+        let legacy = Data(#"{"style":"dashboard","opacity":1,"widgets":[],"mapOrientation":"northUp","mapBackgroundEnabled":false}"#.utf8)
+        XCTAssertFalse(try JSONDecoder().decode(RideHUDExportLayout.self, from: legacy).landscapePresentation)
+        let export = RideHUDLayoutSnapshot.dashboardDefault.exportLayout(style: .dashboard, opacity: 0.8, landscapePresentation: true)
+        XCTAssertEqual(try JSONDecoder().decode(RideHUDExportLayout.self, from: JSONEncoder().encode(export)), export)
+    }
+
+    @MainActor
+    func testHUDLAN1009LandscapeDashboardRendersVerticalMapAndLeftCards() throws {
+        let size = CGSize(width: 782, height: 440)
+        let snapshot = RideHUDLayoutSnapshot.dashboardDefault
+        let content = RideDashboardHUD(telemetry: nil, location: nil, track: [], authorization: .denied,
+            measurementSystem: .metric, levelMonitor: CameraLevelMonitor(), forceMapRadar: true, opacity: 1,
+            isEditing: true, videoBounds: CGRect(origin: .zero, size: size), landscapePresentation: true,
+            layout: .constant(snapshot), selectedWidget: .constant(.map), onBeginEditing: { _ in },
+            onSelectionChanged: { _ in }, onLayoutChanged: { })
+            .frame(width: size.width, height: size.height).background(.black)
+            .environment(\.locale, Locale(identifier: "en_US"))
+        let renderer = ImageRenderer(content: content); renderer.scale = 3
+        let image = try XCTUnwrap(renderer.cgImage)
+        XCTAssertEqual(image.width, 2346); XCTAssertEqual(image.height, 1320)
+        let attachment = XCTAttachment(image: UIImage(cgImage: image))
+        attachment.name = "HUDLAN1009-landscape-dashboard"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    func testHUDSIZ1009LegacyMapScaleFitsBothCanvasesWithoutRewritingLayout() throws {
+        let legacy = Data(#"{"widgets":["map",{"normalizedX":0.19,"normalizedY":1,"scale":1.6},"altitude",{"normalizedX":0.3,"normalizedY":0.4,"scale":1.034}],"mapOrientation":"courseUp","mapBackgroundEnabled":false}"#.utf8)
+        let snapshot = try JSONDecoder().decode(RideHUDLayoutSnapshot.self, from: legacy)
+        let original = try JSONEncoder().encode(snapshot)
+        XCTAssertEqual(snapshot.layout(for: .map).scale, 1.6)
+        XCTAssertEqual(snapshot.layout(for: .altitude).displayScale(for: .altitude), 1.034)
+        XCTAssertEqual(snapshot.layout(for: .map).displayScale(for: .map), 1)
+        for canvas in [CGSize(width: 390, height: 844), CGSize(width: 844, height: 390),
+                       CGSize(width: 1080, height: 1920), CGSize(width: 3840, height: 2160)] {
+            let export = snapshot.exportLayout(style: .dashboard, opacity: 1)
+            let map = RideHUDDashboardLayoutMetrics.frame(for: .map, layout: export, in: canvas)
+            XCTAssertEqual(map.width, canvas.width, accuracy: 1e-6)
+            XCTAssertGreaterThanOrEqual(map.minX, -1e-6)
+            XCTAssertLessThanOrEqual(map.maxX, canvas.width + 1e-6)
+            XCTAssertEqual(map.maxY, canvas.height, accuracy: 1e-6)
+            XCTAssertEqual(export.mapPlacement(snapshotSize: map.size), .bottom)
+            XCTAssertEqual(export.widgets.first { $0.id == "map" }?.scale, 1.6)
+        }
+        XCTAssertEqual(try JSONDecoder().decode(RideHUDLayoutSnapshot.self,
+            from: JSONEncoder().encode(snapshot)), snapshot)
+        XCTAssertEqual(try JSONDecoder().decode(RideHUDLayoutSnapshot.self, from: original), snapshot)
+    }
+
+    func testHUDSIZ1009EveryMapStepFitsAndKeepsItsAspectAndDock() {
+        for canvas in [CGSize(width: 390, height: 844), CGSize(width: 844, height: 390)] {
+            for step in 0...9 {
+                for (y, dock) in [(0.0, HUDMapFadeLayout.Placement.top), (0.5, .floating), (1.0, .bottom)] {
+                    var snapshot = RideHUDLayoutSnapshot.dashboardDefault
+                    let scale = HUDWidgetSizeSteps.scale(for: step, isMap: true)
+                    snapshot.set(.init(normalizedX: 0, normalizedY: y, scale: scale), for: .map)
+                    let export = snapshot.exportLayout(style: .dashboard, opacity: 1)
+                    let map = RideHUDDashboardLayoutMetrics.frame(for: .map, layout: export, in: canvas)
+                    XCTAssertEqual(map.width / canvas.width, scale, accuracy: 1e-6)
+                    XCTAssertEqual(map.width / map.height, canvas.width / (canvas.height * 0.18), accuracy: 1e-6)
+                    XCTAssertGreaterThanOrEqual(map.minX, -1e-6)
+                    XCTAssertLessThanOrEqual(map.maxX, canvas.width + 1e-6)
+                    XCTAssertEqual(export.mapPlacement(snapshotSize: map.size), dock)
+                    if dock == .top { XCTAssertEqual(map.minY, 0, accuracy: 1e-6) }
+                    if dock == .bottom { XCTAssertEqual(map.maxY, canvas.height, accuracy: 1e-6) }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testHUDSIZ1009DashboardReadoutRendersAtMinimumAndNextMapStep() throws {
+        let canvas = CGSize(width: 390, height: 844)
+        let monitor = CameraLevelMonitor()
+        for step in [0, 1, 9] {
+            var snapshot = RideHUDLayoutSnapshot.dashboardDefault
+            snapshot.set(.init(normalizedX: 0.5, normalizedY: 1,
+                scale: HUDWidgetSizeSteps.scale(for: step, isMap: true)), for: .map)
+            let content = RideDashboardHUD(telemetry: nil, location: nil, track: [],
+                authorization: .denied, measurementSystem: .metric, levelMonitor: monitor,
+                forceMapRadar: true, opacity: 1, isEditing: true, videoBounds: CGRect(origin: .zero, size: canvas),
+                layout: .constant(snapshot), selectedWidget: .constant(.map),
+                onBeginEditing: { _ in }, onSelectionChanged: { _ in }, onLayoutChanged: { })
+                .frame(width: canvas.width, height: canvas.height).background(.black)
+                .environment(\.locale, Locale(identifier: "en_US"))
+            let renderer = ImageRenderer(content: content)
+            renderer.scale = 3
+            let full = try XCTUnwrap(renderer.cgImage)
+            let map = RideHUDDashboardLayoutMetrics.frame(for: .map,
+                layout: snapshot.exportLayout(style: .dashboard, opacity: 1), in: canvas)
+            let badge = CGRect(x: (map.minX + 2) * 3, y: (map.minY + 2) * 3, width: 90 * 3, height: 32 * 3)
+            let crop = try XCTUnwrap(full.cropping(to: badge))
+            let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate
+            request.recognitionLanguages = ["en-US"]; request.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: crop).perform([request])
+            let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            // Vision can read the rounded zero glyph as O; normalize only the number token.
+            let number = text.split(separator: " ").last.map(String.init)?
+                .replacingOccurrences(of: "O", with: "0")
+            XCTAssertEqual(number, String(step), "Dashboard badge step \(step): \(text)")
+            let attachment = XCTAttachment(image: UIImage(cgImage: full))
+            attachment.name = "HUDSIZ1009-dashboard-map-step-\(step)"
+            attachment.lifetime = .keepAlways; add(attachment)
+        }
+    }
+
+    func testHUDOVL1009ReportedClusterKeepsPaceAltitudeSpeedAccelerationOrder() {
+        var snapshot = RideHUDLayoutSnapshot.dashboardDefault
+        snapshot.set(.init(normalizedX: 0.206, normalizedY: 0.092), for: .date)
+        snapshot.set(.init(normalizedX: 0.206, normalizedY: 0.329), for: .pace)
+        snapshot.set(.init(normalizedX: 0.206, normalizedY: 0.371), for: .altitude)
+        snapshot.set(.init(normalizedX: 0.206, normalizedY: 0.397), for: .speed)
+        snapshot.set(.init(normalizedX: 0.225, normalizedY: 0.434), for: .acceleration)
+        snapshot.set(.init(normalizedX: 0.232, normalizedY: 0.704), for: .distance)
+        snapshot.set(.init(normalizedX: 0.79, normalizedY: 0.4), for: .grade)
+        let resolved = snapshot.resolvingCollisions(in: CGSize(width: 440, height: 780))
+        for id in [RideHUDWidgetID.date, .distance, .grade, .map] {
+            XCTAssertEqual(resolved.layout(for: id), snapshot.layout(for: id), "Keep valid \(id) placements")
+        }
+        let ids: [RideHUDWidgetID] = [.pace, .altitude, .speed, .acceleration]
+        for index in 0..<(ids.count - 1) {
+            XCTAssertLessThan(resolved.layout(for: ids[index]).normalizedY, resolved.layout(for: ids[index + 1]).normalizedY)
+        }
+    }
+
+    func testHUDOVL1009ClusteredWidgetsSeparateWithoutChangingStoredLayoutOrMap() throws {
+        var original = RideHUDLayoutSnapshot.dashboardDefault
+        for (index, widget) in RideHUDWidgetID.allCases.filter({ $0 != .map }).enumerated() {
+            original.set(.init(normalizedX: 0.16, normalizedY: 0.3 + Double(index) * 0.03,
+                               scale: 1.25), for: widget)
+        }
+        let bytes = try JSONEncoder().encode(original)
+        for size in [CGSize(width: 393, height: 698), CGSize(width: 1080, height: 1920),
+                     CGSize(width: 1920, height: 1080), CGSize(width: 320, height: 180)] {
+            let resolved = original.resolvingCollisions(in: size)
+            XCTAssertEqual(resolved.layout(for: .map), original.layout(for: .map))
+            XCTAssertEqual(resolved.resolvingCollisions(in: size), resolved, "Layout must not wander on redraw")
+            let exported = resolved.exportLayout(style: .dashboard, opacity: 1)
+            let ids = RideHUDWidgetID.allCases.filter { $0 != .map }
+            for (index, id) in ids.enumerated() {
+                XCTAssertEqual(resolved.layout(for: id).scale, original.layout(for: id).scale)
+                let frame = RideHUDDashboardLayoutMetrics.frame(for: id, layout: exported, in: size)
+                XCTAssertTrue(CGRect(origin: .zero, size: size).contains(frame))
+                for other in ids.dropFirst(index + 1) {
+                    XCTAssertFalse(frame.intersects(RideHUDDashboardLayoutMetrics.frame(for: other,
+                        layout: exported, in: size)), "\(id)/\(other) overlap")
+                }
+            }
+        }
+        XCTAssertEqual(try JSONDecoder().decode(RideHUDLayoutSnapshot.self, from: bytes), original)
+    }
+
+    @MainActor
+    func testHUDOVL1009LongPaceIsReadableInsideItsSeparatedSavedWidget() throws {
+        let size = CGSize(width: 1080, height: 1920)
+        var snapshot = RideHUDLayoutSnapshot.dashboardDefault
+        for (index, id) in [RideHUDWidgetID.pace, .altitude, .speed, .acceleration].enumerated() {
+            snapshot.set(.init(normalizedX: 0.16, normalizedY: 0.32 + Double(index) * 0.035), for: id)
+        }
+        let layout = snapshot.exportLayout(style: .dashboard, opacity: 1)
+        let state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 37,
+            longitude: 127, speedMetersPerSecond: 0, altitudeMeters: 12, horizontalAccuracy: 4,
+            courseDegrees: 0, distanceMeters: 10, gradePercent: nil, elapsedSeconds: 291.24,
+            recordingMetrics: .init(distanceMeters: 10, elapsedSeconds: 291.24))
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
+        let full = try XCTUnwrap(UIGraphicsImageRenderer(size: size, format: format).image {
+            RideHUDDashboardRenderer.draw(in: $0.cgContext, canvasSize: size, state: state,
+                measurementSystem: .metric, layout: layout, accelerationG: 0.09)
+        }.cgImage)
+        let frame = RideHUDDashboardLayoutMetrics.frame(for: .pace, layout: layout, in: size).integral
+        let image = try XCTUnwrap(full.cropping(to: frame))
+        let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US"]; request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        let digits = text.filter(\.isNumber)
+        XCTAssertTrue(digits.hasPrefix("48524"), text)
+        let attachment = XCTAttachment(image: UIImage(cgImage: full))
+        attachment.name = "HUDOVL1009-separated-long-pace-saved"; attachment.lifetime = .keepAlways; add(attachment)
+        print("HUDOVL1009 long Pace OCR: \(text); frame=\(frame)")
+    }
+
+    @MainActor
+    func testHUDREC1009SavedDistanceAndPaceUseRecordingMetricsInBothUnitSystems() throws {
+        let size = CGSize(width: 1080, height: 1920)
+        let layout = RideHUDLayoutSnapshot.dashboardDefault.exportLayout(style: .dashboard, opacity: 1)
+        let legacy = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 37.56648,
+            longitude: 126.97795, speedMetersPerSecond: 5, altitudeMeters: 21, horizontalAccuracy: 4,
+            courseDegrees: 90, distanceMeters: 1_620, gradePercent: 3, elapsedSeconds: 628)
+        let idle = legacy.applyingRecordingMetrics(.init())
+        let recorded = legacy.applyingRecordingMetrics(.init(distanceMeters: 100, elapsedSeconds: 30))
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
+        func render(_ state: RideTelemetryState, _ system: RideMeasurementSystem) throws -> CGImage {
+            try XCTUnwrap(UIGraphicsImageRenderer(size: size, format: format).image {
+                RideHUDDashboardRenderer.draw(in: $0.cgContext, canvasSize: size, state: state,
+                    measurementSystem: system, layout: layout)
+            }.cgImage)
+        }
+        for (system, distanceDigits, paceDigits) in [(RideMeasurementSystem.metric, "010", "500"), (.imperial, "006", "803")] {
+            let full = try render(recorded, system)
+            for (widget, digits) in [(RideHUDWidgetID.distance, distanceDigits), (.pace, paceDigits)] {
+                let frame = RideHUDDashboardLayoutMetrics.frame(for: widget, layout: layout, in: size).integral
+                let image = try XCTUnwrap(full.cropping(to: frame))
+                let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate
+                request.recognitionLanguages = ["en-US"]; request.usesLanguageCorrection = false
+                try VNImageRequestHandler(cgImage: image).perform([request])
+                let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                // HUDREC1009: Vision can read the unit slash as "1"; inspect the value token.
+                let numericToken = text.split(whereSeparator: \.isWhitespace).first { $0.first?.isNumber == true }
+                let recognizedDigits = numericToken.map { String($0.filter(\.isNumber)) } ?? ""
+                XCTAssertEqual(recognizedDigits, digits, text)
+                print("HUDREC1009 saved \(system.rawValue) \(widget): \(text)")
+                let idleCrop = try XCTUnwrap(render(idle, system).cropping(to: frame))
+                XCTAssertNotEqual(UIImage(cgImage: idleCrop).pngData(), UIImage(cgImage: image).pngData())
+            }
+            let attachment = XCTAttachment(image: UIImage(cgImage: full))
+            attachment.name = "HUDREC1009-saved-recording-" + system.rawValue
+            attachment.lifetime = .keepAlways; add(attachment)
+        }
+    }
+
+    func testHUDGRD1009AddsIndependentGradeWithoutMovingSavedSpeedAndMap() throws {
+        let legacy = Data(#"{"widgets":["grade",{"normalizedX":0.206,"normalizedY":0.448,"scale":0.7},"map",{"normalizedX":0.5,"normalizedY":1,"scale":0.982}],"mapOrientation":"courseUp","mapBackgroundEnabled":false}"#.utf8)
+        var snapshot = try JSONDecoder().decode(RideHUDLayoutSnapshot.self, from: legacy)
+        let speed = snapshot.layout(for: .speed), map = snapshot.layout(for: .map)
+        XCTAssertEqual(snapshot.layout(for: .grade), RideHUDLayoutSnapshot.dashboardDefault.layout(for: .grade))
+        XCTAssertNotEqual(RideHUDWidgetID.grade.rawValue, RideHUDWidgetID.speed.rawValue)
+        snapshot.set(.init(normalizedX: 0.72, normalizedY: 0.61, scale: 0.6), for: .grade)
+        let restored = try JSONDecoder().decode(RideHUDLayoutSnapshot.self, from: JSONEncoder().encode(snapshot))
+        XCTAssertEqual(restored.layout(for: .speed), speed)
+        XCTAssertEqual(restored.layout(for: .map), map)
+        XCTAssertEqual(restored.layout(for: .grade), .init(normalizedX: 0.72, normalizedY: 0.61, scale: 0.6))
+        XCTAssertEqual(restored.mapOrientation, .courseUp); XCTAssertFalse(restored.mapBackgroundEnabled)
+        let exported = restored.exportLayout(style: .dashboard, opacity: 0.65)
+        XCTAssertEqual(Set(exported.widgets.map(\.id)).count, 8)
+        XCTAssertEqual(exported.widgets.first { $0.id == RideHUDWidgetID.speed.rawValue }?.normalizedY, speed.normalizedY)
+        XCTAssertEqual(exported.widgets.first { $0.id == RideHUDWidgetID.grade.rawValue }?.normalizedY, 0.61)
+        for size in [CGSize(width: 1080, height: 1920), CGSize(width: 1920, height: 1080)] {
+            let layout = RideHUDLayoutSnapshot.dashboardDefault.exportLayout(style: .dashboard, opacity: 1)
+            let grade = RideHUDDashboardLayoutMetrics.frame(for: .grade, layout: layout, in: size)
+            for id in RideHUDWidgetID.allCases where id != .grade && id != .map {
+                XCTAssertFalse(grade.intersects(RideHUDDashboardLayoutMetrics.frame(for: id, layout: layout, in: size)), "Default Grade overlaps \(id)")
+            }
+        }
+    }
+
+    @MainActor
+    func testHUDGRD1009SavedGradeShowsSlopeAndLeavesOldJournalsUnchanged() throws {
+        let size = CGSize(width: 1080, height: 1920)
+        let layout = RideHUDLayoutSnapshot.dashboardDefault.exportLayout(style: .dashboard, opacity: 1)
+        let legacy = RideHUDExportLayout(style: layout.style, opacity: layout.opacity,
+            widgets: layout.widgets.filter { $0.id != RideHUDWidgetID.grade.rawValue },
+            mapOrientation: layout.mapOrientation, mapBackgroundEnabled: layout.mapBackgroundEnabled)
+        XCTAssertEqual(try JSONDecoder().decode(RideHUDExportLayout.self, from: JSONEncoder().encode(legacy)), legacy)
+        XCTAssertEqual(legacy.widgets.count, 7)
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
+        func render(grade: Double?, layout: RideHUDExportLayout) throws -> CGImage {
+            let state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 37.56648,
+                longitude: 126.97795, speedMetersPerSecond: 2.58, altitudeMeters: 21, horizontalAccuracy: 4,
+                courseDegrees: 90, distanceMeters: 1620, gradePercent: grade, elapsedSeconds: 10)
+            return try XCTUnwrap(UIGraphicsImageRenderer(size: size, format: format).image {
+                RideHUDDashboardRenderer.draw(in: $0.cgContext, canvasSize: size, state: state,
+                    measurementSystem: .metric, layout: layout)
+            }.cgImage)
+        }
+        XCTAssertEqual(UIImage(cgImage: try render(grade: 3, layout: legacy)).pngData(),
+                       UIImage(cgImage: try render(grade: -12, layout: legacy)).pngData(),
+                       "Adding Grade must not change existing queued layouts")
+        let frame = RideHUDDashboardLayoutMetrics.frame(for: .grade, layout: layout, in: size).integral
+        for (grade, expected) in [(3.0, "3"), (-12.0, "-12")] {
+            let full = try render(grade: grade, layout: layout)
+            let image = try XCTUnwrap(full.cropping(to: frame))
+            let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate
+            request.recognitionLanguages = ["en-US"]; request.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                .joined(separator: " ").uppercased()
+            XCTAssertTrue(text.contains("GRADE"), text)
+            XCTAssertTrue(text.contains(expected), text); XCTAssertTrue(text.contains("%"), text)
+            print("HUDGRD1009 saved slope=\(grade): \(text)")
+            let attachment = XCTAttachment(image: UIImage(cgImage: full))
+            attachment.name = "HUDGRD1009-saved-slope-\(Int(grade))"
+            attachment.lifetime = .keepAlways; add(attachment)
+        }
+        let unavailable = try XCTUnwrap(render(grade: nil, layout: layout).cropping(to: frame))
+        let level = try XCTUnwrap(render(grade: 0, layout: layout).cropping(to: frame))
+        XCTAssertNotEqual(UIImage(cgImage: unavailable).pngData(), UIImage(cgImage: level).pngData(),
+                          "Missing slope must not be shown as a real zero grade")
+    }
+
+    func testHUDSPD1009LegacyGradeSlotKeepsPositionSizeAndRecordedLayout() throws {
+        let data = Data(#"{"widgets":["grade",{"normalizedX":0.73,"normalizedY":0.42,"scale":0.7},"map",{"normalizedX":0.5,"normalizedY":1,"scale":0.55}],"mapOrientation":"courseUp","mapBackgroundEnabled":false}"#.utf8)
+        let restored = try JSONDecoder().decode(RideHUDLayoutSnapshot.self, from: data)
+        XCTAssertEqual(restored.layout(for: .speed), .init(normalizedX: 0.73, normalizedY: 0.42, scale: 0.7))
+        XCTAssertEqual(RideHUDWidgetID.speed.rawValue, "grade", "Persisted IDs must not reset existing layouts or queues")
+        XCTAssertEqual(RideHUDWidgetID.allCases.count, 8)
+        XCTAssertFalse(restored.mapBackgroundEnabled)
+        XCTAssertEqual(restored.mapOrientation, .courseUp)
+        let exported = restored.exportLayout(style: .dashboard, opacity: 0.65)
+        let oldJournal = try JSONDecoder().decode(RideHUDExportLayout.self, from: JSONEncoder().encode(exported))
+        XCTAssertEqual(oldJournal, exported)
+        let speed = try XCTUnwrap(oldJournal.widgets.first { $0.id == "grade" })
+        XCTAssertEqual(speed.normalizedX, 0.73); XCTAssertEqual(speed.normalizedY, 0.42)
+        XCTAssertEqual(speed.scale, 0.7)
+    }
+
+    @MainActor
+    func testHUDSPD1009SavedSpeedUsesGPSAndBothUnitSystems() throws {
+        let size = CGSize(width: 1080, height: 1920)
+        let layout = RideHUDLayoutSnapshot.dashboardDefault.exportLayout(style: .dashboard, opacity: 1)
+        let frame = RideHUDDashboardLayoutMetrics.frame(for: .speed, layout: layout, in: size)
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = false
+        func render(speed: Double?, grade: Double, system: RideMeasurementSystem) throws -> CGImage {
+            let state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 37.56648,
+                longitude: 126.97795, speedMetersPerSecond: speed, altitudeMeters: 21, horizontalAccuracy: 4,
+                courseDegrees: 90, distanceMeters: 1620, gradePercent: grade, elapsedSeconds: 10)
+            return try XCTUnwrap(UIGraphicsImageRenderer(size: size, format: format).image {
+                RideHUDDashboardRenderer.draw(in: $0.cgContext, canvasSize: size, state: state,
+                    measurementSystem: system, layout: layout)
+            }.cgImage?.cropping(to: frame.integral))
+        }
+        for (system, expected, unit) in [(RideMeasurementSystem.metric, "9.3", "KM/H"), (.imperial, "5.8", "MPH")] {
+            let image = try render(speed: 2.58, grade: 99, system: system)
+            let sameSpeed = try render(speed: 2.58, grade: -23, system: system)
+            XCTAssertEqual(UIImage(cgImage: image).pngData(), UIImage(cgImage: sameSpeed).pngData(),
+                "Changing slope must not change the new speed widget")
+            let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate
+            request.recognitionLanguages = ["en-US"]; request.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                .joined(separator: " ").uppercased()
+            XCTAssertTrue(text.contains("SPEED"), text)
+            XCTAssertTrue(text.contains(expected), "Saved GPS speed must match the preview: \(text)")
+            // HUDSPD1009: Vision read the Latin KM glyphs as Cyrillic КМ on device.
+            // Normalize these known OCR lookalikes; keep raw text as evidence.
+            let recognizedUnit = text.replacingOccurrences(of: " ", with: "")
+                .replacingOccurrences(of: "К", with: "K").replacingOccurrences(of: "М", with: "M")
+                .replacingOccurrences(of: "Н", with: "H").replacingOccurrences(of: "Р", with: "P")
+            XCTAssertTrue(recognizedUnit.contains(unit), text)
+            XCTAssertFalse(text.contains("GRADE"), text)
+            print("HUDSPD1009 saved \(system.rawValue): \(text)")
+            let attachment = XCTAttachment(image: UIImage(cgImage: image))
+            attachment.name = "HUDSPD1009-saved-" + system.rawValue
+            attachment.lifetime = .keepAlways; add(attachment)
+        }
+        let unavailable = try render(speed: nil, grade: 99, system: .metric)
+        let stopped = try render(speed: 0, grade: 99, system: .metric)
+        XCTAssertNotEqual(UIImage(cgImage: unavailable).pngData(), UIImage(cgImage: stopped).pngData(),
+            "Unavailable GPS must not be rendered as a real zero speed")
+    }
+
+    func testMAPBGO1009LegacyLayoutsAndJournalsKeepBackgroundOnAndPositions() throws {
+        var layout = RideHUDLayoutSnapshot.dashboardDefault
+        layout.mapOrientation = .courseUp
+        layout.set(.init(normalizedX: 0.31, normalizedY: 0.42, scale: 0.7), for: .map)
+        func legacyData<T: Encodable>(_ value: T) throws -> Data {
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+            object.removeValue(forKey: "mapBackgroundEnabled")
+            return try JSONSerialization.data(withJSONObject: object)
+        }
+        let restored = try JSONDecoder().decode(RideHUDLayoutSnapshot.self, from: legacyData(layout))
+        XCTAssertTrue(restored.mapBackgroundEnabled)
+        XCTAssertEqual(restored.widgets, layout.widgets)
+        XCTAssertEqual(restored.mapOrientation, .courseUp)
+        let exported = layout.exportLayout(style: .dashboard, opacity: 0.65)
+        let journal = try JSONDecoder().decode(RideHUDExportLayout.self, from: legacyData(exported))
+        XCTAssertTrue(journal.mapBackgroundEnabled)
+        XCTAssertEqual(journal.widgets, exported.widgets)
+        XCTAssertEqual(journal.mapOrientation, .courseUp)
+        XCTAssertEqual(journal.opacity, 0.65)
+    }
+
+    func testMAPBGO1009BackgroundOffPersistsAndRecordingSnapshotStaysFrozen() throws {
+        let suite = "MAPBGO1009-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var layout = RideHUDLayoutSnapshot.dashboardDefault
+        layout.mapBackgroundEnabled = false
+        layout.mapOrientation = .courseUp
+        layout.set(.init(normalizedX: 0.4, normalizedY: 1, scale: 0.55), for: .map)
+        layout.save(defaults: defaults)
+        XCTAssertEqual(RideHUDLayoutSnapshot.load(defaults: defaults), layout)
+        let recorded = layout.exportLayout(style: .dashboard, opacity: 0.65)
+        layout.mapBackgroundEnabled = true
+        let journal = try JSONDecoder().decode(RideHUDExportLayout.self, from: JSONEncoder().encode(recorded))
+        XCTAssertFalse(journal.mapBackgroundEnabled)
+        XCTAssertEqual(journal, recorded)
+        XCTAssertEqual(journal.widgets, layout.exportLayout(style: .dashboard, opacity: 0.65).widgets)
+        XCTAssertTrue(layout.diagnosticValue.contains("mapBackgroundEnabled=true"))
+    }
+
     func testMAPDIR1005DirectionTicksNeverExtendGPSValidityOrRouteHistory() throws {
         let fix = RideTelemetryState(timestamp: Date(), latitude: 37.5, longitude: 127,
             speedMetersPerSecond: 5, altitudeMeters: 20, horizontalAccuracy: 4, courseDegrees: 90,
@@ -374,7 +796,7 @@ final class RideHUDLayoutTests: XCTestCase {
     @MainActor
     func testHUDTXT1004SavedTextKeepsContrastOnWhiteAtBothEdgesAndRespectsOpacity() throws {
         let size = CGSize(width: 600, height: 1000)
-        let widgets: [RideHUDWidgetID] = [.date, .altitude, .grade, .acceleration, .distance, .pace]
+        let widgets: [RideHUDWidgetID] = [.date, .altitude, .speed, .acceleration, .distance, .pace]
         let state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 0, longitude: 0,
             speedMetersPerSecond: 3, altitudeMeters: 21, horizontalAccuracy: 1, courseDegrees: 0,
             distanceMeters: 260, gradePercent: -2, elapsedSeconds: 1)
@@ -476,11 +898,13 @@ final class RideHUDLayoutTests: XCTestCase {
             speedMetersPerSecond: 3, altitudeMeters: 21, horizontalAccuracy: 4,
             courseDegrees: 0, distanceMeters: 1620, gradePercent: 3, elapsedSeconds: 10
         )
-        for id in [RideHUDWidgetID.altitude, .grade, .acceleration, .distance, .pace] {
+        for id in [RideHUDWidgetID.altitude, .speed, .grade, .acceleration, .distance, .pace] {
             for center in [0.25, 0.5, 0.75] {
                 var snapshot = RideHUDLayoutSnapshot.dashboardDefault
                 var position = snapshot.layout(for: id)
                 position.normalizedX = center
+                // HUDGRD1009: isolate the accent from other widgets while moving sideways.
+                position.normalizedY = 0.80
                 snapshot.set(position, for: id)
                 let layout = snapshot.exportLayout(style: .dashboard, opacity: 1)
                 let frame = RideHUDDashboardLayoutMetrics.frame(for: id, layout: layout, in: size)
@@ -525,7 +949,7 @@ final class RideHUDLayoutTests: XCTestCase {
         XCTAssertEqual(restored.layout(for: .map), .init(normalizedX: 0.73, normalizedY: 0.28, scale: 0.8))
         XCTAssertEqual(restored.layout(for: .altitude), .init(normalizedX: 0.37, normalizedY: 0.62, scale: 1.25))
         let exported = restored.exportLayout(style: .dashboard, opacity: 1)
-        XCTAssertEqual(exported.widgets.count, 7)
+        XCTAssertEqual(exported.widgets.count, 8)
         XCTAssertFalse(exported.widgets.contains { $0.id == "heartRate" })
         restored.save(defaults: defaults)
         XCTAssertEqual(RideHUDLayoutSnapshot.load(defaults: defaults), restored)
@@ -634,13 +1058,15 @@ final class RideHUDLayoutTests: XCTestCase {
     func testHUDPOS1004LiveMapReusesViewAndTogglesOnlyNonRoadLayers() async throws {
         final class Presentation: ObservableObject {
             @Published var placement = HUDMapFadeLayout.Placement.bottom
+            @Published var backgroundEnabled = true
         }
         struct Surface: View {
             @ObservedObject var presentation: Presentation
             let location: RideLocationSnapshot
             var body: some View {
                 RacingHUDMapSurface(location: location, track: [], forceRadar: false,
-                    layoutAccessibilityValue: nil, placement: presentation.placement)
+                    layoutAccessibilityValue: nil, placement: presentation.placement,
+                    backgroundEnabled: presentation.backgroundEnabled)
             }
         }
         let presentation = Presentation()
@@ -665,14 +1091,16 @@ final class RideHUDLayoutTests: XCTestCase {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         let map = try XCTUnwrap(originalMap)
-        for placement in [HUDMapFadeLayout.Placement.bottom, .floating, .top, .bottom] {
+        for (placement, backgroundEnabled) in [(HUDMapFadeLayout.Placement.bottom, true), (.bottom, false),
+                                              (.top, false), (.top, true), (.floating, true), (.bottom, true)] {
             presentation.placement = placement
+            presentation.backgroundEnabled = backgroundEnabled
             try await Task.sleep(nanoseconds: 250_000_000)
             XCTAssertTrue(findMap(host.view) === map, "Dragging must preserve the MapLibre view and tiles")
             let style = try XCTUnwrap(map.style)
             for id in ["background", "water", "landuse", "building", "road-label"] {
                 XCTAssertEqual(try XCTUnwrap(style.layer(withIdentifier: id)).isVisible,
-                               placement.hasBackground, "Layer: " + id)
+                               backgroundEnabled && placement.hasBackground, "Layer: " + id)
             }
             for id in ["road-casing", "road-glow", "road", "shotguide-route-line"] {
                 XCTAssertTrue(try XCTUnwrap(style.layer(withIdentifier: id)).isVisible, "Road layer: " + id)
@@ -682,10 +1110,10 @@ final class RideHUDLayoutTests: XCTestCase {
             let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
                 host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
             })
-            attachment.name = "HUDPOS1004-live-" + placement.rawValue
+            attachment.name = "MAPBGO1009-live-" + placement.rawValue + (backgroundEnabled ? "-on" : "-off")
             attachment.lifetime = .keepAlways; add(attachment)
         }
-        print("HUDPOS1004 native live: bottom/floating/top/bottom; same MapLibre view; layer visibility and north fixed")
+        print("MAPBGO1009 native live: On/Off at both docks and floating; same MapLibre view; roads, route, camera preserved")
     }
 
     func testHUDPOS1004DefaultDockAndExportClassificationPreserveCustomPositions() throws {
@@ -698,10 +1126,18 @@ final class RideHUDLayoutTests: XCTestCase {
                     snapshot.set(.init(normalizedX: 0.5, normalizedY: y, scale: scale), for: .map)
                     let export = snapshot.exportLayout(style: .dashboard, opacity: 1)
                     let frame = RideHUDDashboardLayoutMetrics.frame(for: .map, layout: export, in: canvas)
-                    XCTAssertGreaterThanOrEqual(frame.minY, 0)
-                    XCTAssertLessThanOrEqual(frame.maxY, canvas.height)
+                    XCTAssertGreaterThanOrEqual(frame.minY, -0.000001)
+                    XCTAssertLessThanOrEqual(frame.maxY, canvas.height + 0.000001)
                     XCTAssertEqual(RideHUDDashboardLayoutMetrics.mapPlacement(layout: export, in: canvas), expected)
                     XCTAssertEqual(export.mapPlacement(snapshotSize: frame.size), expected)
+                    // HUDEDG1008: docked media must leave no camera strip at either edge.
+                    if expected == .top {
+                        XCTAssertEqual(frame.minY, 0, accuracy: 0.000001)
+                    } else if expected == .bottom {
+                        XCTAssertEqual(frame.maxY, canvas.height, accuracy: 0.000001)
+                    } else {
+                        XCTAssertEqual(frame.midY / canvas.height, y, accuracy: 0.000001)
+                    }
                     let restored = try JSONDecoder().decode(RideHUDLayoutSnapshot.self,
                         from: JSONEncoder().encode(snapshot))
                     XCTAssertEqual(restored.layout(for: .map), snapshot.layout(for: .map))

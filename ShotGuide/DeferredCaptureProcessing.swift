@@ -924,7 +924,8 @@ actor DeferredCaptureProcessing {
                 size: size,
                 cacheDirectory: cacheDirectory,
                 placement: hud.layout.dashboardLayout?.mapPlacement(snapshotSize: size) ?? .bottom,
-                orientation: hud.layout.dashboardLayout?.mapOrientation ?? .northUp
+                orientation: hud.layout.dashboardLayout?.mapOrientation ?? .northUp,
+                backgroundEnabled: hud.layout.dashboardLayout?.mapBackgroundEnabled ?? true
             )
             try Task.checkCancellation()
             guard try RideHUDMapSnapshotProvider.loadValidated(
@@ -934,7 +935,8 @@ actor DeferredCaptureProcessing {
                 duration: mapTimeline.duration,
                 size: size,
                 placement: hud.layout.dashboardLayout?.mapPlacement(snapshotSize: size) ?? .bottom,
-                orientation: hud.layout.dashboardLayout?.mapOrientation ?? .northUp
+                orientation: hud.layout.dashboardLayout?.mapOrientation ?? .northUp,
+                backgroundEnabled: hud.layout.dashboardLayout?.mapBackgroundEnabled ?? true
             ) != nil else {
                 throw ProcessingError.mapCacheUnavailable(
                     "Ride HUD map snapshot cache was not published"
@@ -1019,7 +1021,8 @@ actor DeferredCaptureProcessing {
             duration: mapTimeline.duration,
             size: size,
             placement: hud.layout.dashboardLayout?.mapPlacement(snapshotSize: size) ?? .bottom,
-            orientation: hud.layout.dashboardLayout?.mapOrientation ?? .northUp
+            orientation: hud.layout.dashboardLayout?.mapOrientation ?? .northUp,
+            backgroundEnabled: hud.layout.dashboardLayout?.mapBackgroundEnabled ?? true
         )
     }
 

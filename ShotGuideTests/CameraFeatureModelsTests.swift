@@ -2534,9 +2534,88 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
     }
 
+    func testHUDREC1009DistanceAndAveragePaceStartAtRecordTapFreezeAndRestart() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var reducer = RideTelemetryReducer()
+        func input(_ seconds: Double, _ meters: Double) -> RideTelemetryInput {
+            .init(timestamp: start.addingTimeInterval(seconds), latitude: meters / 111_194.92664455874,
+                longitude: 0, speedMetersPerSecond: 2.58, altitudeMeters: 10,
+                horizontalAccuracy: 4, verticalAccuracy: 3, courseDegrees: 0, isFullAccuracy: true)
+        }
+        for (t, d) in [(0.0, 0.0), (1.0, 20.0)] {
+            let state = try XCTUnwrap(reducer.consume(input(t, d), now: start.addingTimeInterval(t)))
+            XCTAssertEqual(state.distanceMeters, 0); XCTAssertEqual(state.elapsedSeconds, 0)
+            XCTAssertNil(state.paceSecondsPerKilometer)
+        }
+        _ = reducer.beginRecording(at: start.addingTimeInterval(1.5))
+        XCTAssertEqual(reducer.state?.distanceMeters, 0)
+        let recording = try XCTUnwrap(reducer.consume(input(2, 40), now: start.addingTimeInterval(2)))
+        XCTAssertEqual(recording.distanceMeters, 10, accuracy: 0.001)
+        XCTAssertEqual(recording.elapsedSeconds, 0.5)
+        XCTAssertEqual(try XCTUnwrap(recording.paceSecondsPerKilometer), 50, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(recording.speedMetersPerSecond), 2.58, accuracy: 0.001)
+        _ = reducer.finishRecording(at: start.addingTimeInterval(3))
+        let stopped = try XCTUnwrap(reducer.state?.recordingMetrics)
+        XCTAssertEqual(try XCTUnwrap(stopped.paceSecondsPerKilometer), 150, accuracy: 0.001)
+        let after = try XCTUnwrap(reducer.consume(input(4, 100), now: start.addingTimeInterval(4)))
+        XCTAssertEqual(after.recordingMetrics, stopped)
+        _ = reducer.beginRecording(at: start.addingTimeInterval(4.5))
+        let next = try XCTUnwrap(reducer.consume(input(5, 120), now: start.addingTimeInterval(5)))
+        XCTAssertEqual(next.distanceMeters, 10, accuracy: 0.001); XCTAssertEqual(next.elapsedSeconds, 0.5)
+        _ = reducer.cancelRecording()
+        let cancelled = try XCTUnwrap(reducer.consume(input(6, 140), now: start.addingTimeInterval(6)))
+        XCTAssertEqual(cancelled.distanceMeters, 0); XCTAssertNil(cancelled.paceSecondsPerKilometer)
+    }
+
+    func testHUDREC1009GPSOutageDoesNotBridgeMissingMovementOrRewindLocation() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var reducer = RideTelemetryReducer(); _ = reducer.beginRecording(at: start)
+        func consume(_ seconds: Double, _ meters: Double) throws -> RideTelemetryState {
+            let input = RideTelemetryInput(timestamp: start.addingTimeInterval(seconds),
+                latitude: meters / 111_194.92664455874, longitude: 0,
+                speedMetersPerSecond: 2.58, altitudeMeters: 10,
+                horizontalAccuracy: 4, verticalAccuracy: 3, courseDegrees: 0, isFullAccuracy: true)
+            return try XCTUnwrap(reducer.consume(input, now: start.addingTimeInterval(seconds)))
+        }
+        _ = try consume(0, 0); let before = try consume(4, 20)
+        reducer.markLocationUnavailable()
+        let resumed = try consume(8, 200)
+        XCTAssertEqual(resumed.distanceMeters, before.distanceMeters, accuracy: 0.001)
+        XCTAssertEqual(try consume(7, 15), resumed)
+        let continued = try consume(9, 210)
+        XCTAssertEqual(continued.distanceMeters, 30, accuracy: 0.001)
+        XCTAssertEqual(continued.elapsedSeconds, 9)
+        let finished = reducer.finishRecording(at: start.addingTimeInterval(10))
+        reducer.clearLocation()
+        XCTAssertNil(reducer.state)
+        let foreground = try consume(15, 700)
+        XCTAssertEqual(foreground.recordingMetrics, finished, "Foreground GPS must retain the finished take")
+    }
+
+    func testHUDREC1009RecordingAveragePaceKeepsLegacyJournalAndTimelineCompatibility() throws {
+        let legacy = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 0), latitude: 0, longitude: 0,
+            speedMetersPerSecond: 5, altitudeMeters: 10, horizontalAccuracy: 4, courseDegrees: 0,
+            distanceMeters: 100, gradePercent: 3, elapsedSeconds: 30)
+        let restoredLegacy = try JSONDecoder().decode(RideTelemetryState.self, from: JSONEncoder().encode(legacy))
+        XCTAssertNil(restoredLegacy.recordingMetrics)
+        XCTAssertEqual(restoredLegacy.paceSecondsPerKilometer, 200)
+        let recorded = legacy.applyingRecordingMetrics(.init(distanceMeters: 100, elapsedSeconds: 30))
+        XCTAssertEqual(try XCTUnwrap(RideMeasurementSystem.metric.paceSecondsPerUnit(for: recorded)), 300)
+        XCTAssertEqual(try XCTUnwrap(RideMeasurementSystem.imperial.paceSecondsPerUnit(for: recorded)), 482.8032, accuracy: 0.001)
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: 10, state: recorded))
+        timeline.append(.init(hostTimeSeconds: 12, state: recorded.applyingRecordingMetrics(.init(distanceMeters: 120, elapsedSeconds: 32))))
+        let saved = try JSONDecoder().decode(RideTelemetryTimeline.self, from: JSONEncoder().encode(timeline))
+        let middle = try XCTUnwrap(saved.state(atMediaSeconds: 1, commonStartSeconds: 10))
+        XCTAssertEqual(middle.distanceMeters, 110); XCTAssertEqual(middle.elapsedSeconds, 31)
+        XCTAssertEqual(try XCTUnwrap(middle.paceSecondsPerKilometer), 31 / 110 * 1_000, accuracy: 0.001)
+        XCTAssertEqual(middle.recordingMetrics?.distanceMeters, middle.distanceMeters)
+    }
+
     func testRideTelemetryReducerRejectsStaleGPSAndBuildsDistanceGradeAndPace() throws {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         var reducer = RideTelemetryReducer()
+        _ = reducer.beginRecording(at: start)
         let first = RideTelemetryInput(
             timestamp: start,
             latitude: 37.5665,
@@ -2551,7 +2630,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         let firstState = try XCTUnwrap(reducer.consume(first, now: start))
         XCTAssertEqual(firstState.distanceMeters, 0)
         XCTAssertEqual(firstState.speedMetersPerSecond, 5)
-        XCTAssertEqual(try XCTUnwrap(firstState.paceSecondsPerKilometer), 200, accuracy: 0.001)
+        XCTAssertNil(firstState.paceSecondsPerKilometer, "Pace needs recorded movement")
 
         let second = RideTelemetryInput(
             timestamp: start.addingTimeInterval(2),
@@ -2571,6 +2650,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertNotNil(secondState.gradePercent)
         XCTAssertEqual(secondState.elapsedSeconds, 2, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(secondState.speedMetersPerSecond), 5.14, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(secondState.paceSecondsPerKilometer),
+                       secondState.elapsedSeconds / secondState.distanceMeters * 1_000, accuracy: 0.001)
 
         let stale = RideTelemetryInput(
             timestamp: start,

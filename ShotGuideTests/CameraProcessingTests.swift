@@ -29,6 +29,197 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    // PHAPQ01010: one real Photo request on the lens that previously triggered automatic stacking.
+    func testPHAPQ01010ActualPhotoUsesOneNativeShutterWithoutPhotosWrites() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_PHAPQ_CAMERA_RUN"] == "1")
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
+        let device = try XCTUnwrap(AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
+            ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back))
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .photo; settings.position = .back; settings.lensID = device.uniqueID
+        settings.photoResolution = .megapixels12; settings.photoCodec = .heif
+        settings.saveToPhotos = false; settings.livePhotoEnabled = false; settings.flashMode = .off
+        settings.softwareApertureEnabled = true; settings.simulatedAperture = 1.4
+        let service = CameraCaptureService()
+        do {
+            _ = try await service.start(settings: settings)
+            try await Task.sleep(for: .milliseconds(400))
+            let result = try await service.capturePhoto(settings: settings)
+            XCTAssertEqual(result.mode, .photo)
+            XCTAssertFalse(result.savedToPhotos)
+            XCTAssertEqual(result.metadata["focusStackFrameCountRecommended"], "1")
+            XCTAssertEqual(result.metadata["focusStackCaptureExecuted"], "false")
+            XCTAssertNotNil(result.metadata["photoNativeRequestID"])
+            let data = try XCTUnwrap(result.data)
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+            XCTAssertEqual(CGImageSourceGetCount(source), 1)
+            let directory = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                appropriateFor: nil, create: true).appendingPathComponent("PHAPQ01010", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let take = UUID().uuidString
+            try data.write(to: directory.appendingPathComponent(take + ".heic"), options: .atomic)
+            let report = result.metadata.merging(["testLens": device.deviceType.rawValue,
+                "photosWrites": "0"]) { _, new in new }
+            try JSONEncoder().encode(report).write(to: directory.appendingPathComponent(take + ".json"), options: .atomic)
+            await service.stop()
+        } catch {
+            await service.stop()
+            throw error
+        }
+    }
+
+    // PHAPQ01010: reprocess the preserved affected photo read-only, outside Photos and the user's queue.
+    func testPHAPQ01010PreservedClutteredPhotoStaysSharpWithoutSubject() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_PHAPQ_REPROCESS_RUN"] == "1")
+        let relativePath = try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTGUIDE_PHAPQ_ORIGINAL_PATH"])
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: false)
+        let originalURL = support.appendingPathComponent(relativePath)
+        let data = try Data(contentsOf: originalURL)
+        let result = try CinematicBackgroundLUTRenderer.applySoftwareAperture(
+            to: data, fNumber: 1.4, depthData: nil, depthIsDisparity: false,
+            portraitEffectsMatte: nil, codec: .heif)
+        // The real cluttered desk has no separated foreground instance on this device.
+        // Its unsupported scene must retain the exact sharp bytes rather than global blur.
+        XCTAssertEqual(result.maskSource, "subject_unavailable")
+        XCTAssertEqual(result.data, data)
+        XCTAssertEqual(try Data(contentsOf: originalURL), data)
+        let before = try XCTUnwrap(CIImage(data: data, options: [.applyOrientationProperty: true]))
+        let after = try XCTUnwrap(CIImage(data: result.data, options: [.applyOrientationProperty: true]))
+        XCTAssertEqual(before.extent, after.extent)
+        let directory = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true).appendingPathComponent("PHAPQ01010", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try result.data.write(to: directory.appendingPathComponent("preserved-photo-reprocess.heic"), options: .atomic)
+        let report = ["maskSource": result.maskSource, "originalSHA256": SHA256.hash(data: data).description,
+            "originalPreserved": "true", "photosWrites": "0", "queueWrites": "0"]
+        try JSONEncoder().encode(report).write(to: directory.appendingPathComponent("preserved-photo-reprocess.json"), options: .atomic)
+    }
+
+    // PHAPQ01010: verify the actual encoded still protects its subject and blurs only background.
+    func testPHAPQ01010SoftwareApertureProtectsSubjectAndOutputDimensions() throws {
+        let extent = CGRect(x: 0, y: 0, width: 640, height: 480)
+        var pixels = [UInt8](repeating: 255, count: 640 * 480 * 4)
+        for y in 0..<480 {
+            for x in 0..<640 {
+                let value: UInt8 = (x / 4 + y / 4).isMultiple(of: 2) ? 255 : 0
+                for c in 0..<3 { pixels[(y * 640 + x) * 4 + c] = value }
+            }
+        }
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let image = CIImage(bitmapData: Data(pixels), bytesPerRow: 640 * 4,
+            size: extent.size, format: .RGBA8, colorSpace: colorSpace)
+        let context = CIContext(options: [.cacheIntermediates: false])
+        let original = try XCTUnwrap(context.jpegRepresentation(of: image, colorSpace: colorSpace, options: [:]))
+        let matte = CIImage(color: .white).cropped(to: CGRect(x: 160, y: 120, width: 320, height: 240))
+            .composited(over: CIImage(color: .black).cropped(to: extent))
+        let matteData = try XCTUnwrap(context.pngRepresentation(of: matte, format: .RGBA8,
+            colorSpace: colorSpace, options: [:]))
+        let output = try CinematicBackgroundLUTRenderer.applySoftwareAperture(
+            to: original, fNumber: 1.4, depthData: nil, depthIsDisparity: false,
+            portraitEffectsMatte: matteData, codec: .jpeg)
+        XCTAssertEqual(output.maskSource, "portrait_effects_matte")
+        let before = try XCTUnwrap(CIImage(data: original)), after = try XCTUnwrap(CIImage(data: output.data))
+        XCTAssertEqual(after.extent, before.extent)
+        func contrast(_ source: CIImage, _ rect: CGRect) -> Double {
+            var values = [UInt8](repeating: 0, count: Int(rect.width * rect.height) * 4)
+            values.withUnsafeMutableBytes {
+                context.render(source, toBitmap: $0.baseAddress!, rowBytes: Int(rect.width) * 4,
+                    bounds: rect, format: .RGBA8, colorSpace: colorSpace)
+            }
+            let reds = stride(from: 0, to: values.count, by: 4).map { Double(values[$0]) }
+            let mean = reds.reduce(0, +) / Double(reds.count)
+            return sqrt(reds.reduce(0) { $0 + pow($1 - mean, 2) } / Double(reds.count))
+        }
+        let subject = CGRect(x: 220, y: 180, width: 160, height: 120)
+        let background = CGRect(x: 60, y: 60, width: 64, height: 64)
+        XCTAssertGreaterThan(contrast(after, subject), contrast(before, subject) * 0.8)
+        XCTAssertLessThan(contrast(after, background), contrast(before, background) * 0.65)
+    }
+
+    func testPHAPQ01010SubjectFreeSceneKeepsOriginalBytes() throws {
+        let context = CIContext(options: [.cacheIntermediates: false])
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let source = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5))
+            .cropped(to: CGRect(x: 0, y: 0, width: 256, height: 256))
+        let data = try XCTUnwrap(context.jpegRepresentation(of: source, colorSpace: colorSpace, options: [:]))
+        let output = try CinematicBackgroundLUTRenderer.applySoftwareAperture(
+            to: data, fNumber: 1.4, depthData: nil, depthIsDisparity: false,
+            portraitEffectsMatte: nil, codec: .jpeg)
+        XCTAssertEqual(output.maskSource, "subject_unavailable")
+        XCTAssertEqual(output.data, data)
+    }
+
+    // OMNASP1009: actual camera/microphone capture without the UI automation authentication gate.
+    func testOMNASP1009ActualOmniOnAndOffSavePortraitFourByThreeAtSupportedResolutions() async throws {
+        let args = ProcessInfo.processInfo.arguments
+        try XCTSkipUnless(args.contains("-ShotGuideUITestPerformanceManualStart")
+            && args.contains("-ShotGuideUITestNoPreferencePersistence"))
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+            "Existing camera/microphone permission required")
+        let device = try XCTUnwrap(AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back))
+        var rows: [[String: String]] = []
+        for resolution in [CaptureVideoResolution(width: 1920, height: 1080), .uhd4K] {
+            let supports = device.formats.contains {
+                let size = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                return size.width == resolution.width && size.height == resolution.height
+                    && $0.isMultiCamSupported && $0.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 30 }
+            }
+            guard supports else {
+                rows.append(["requested": "\(resolution.width)x\(resolution.height)", "state": "SDK_UNSUPPORTED_MULTICAM"])
+                continue
+            }
+            for enabled in [true, false] {
+                let service = CameraCaptureService()
+                do {
+                    var settings = ShotGuideCaptureSettings.default
+                    settings.mode = .video; settings.position = .back; settings.lensID = device.uniqueID
+                    settings.videoResolution = resolution; settings.frameRate = 30; settings.videoCodec = .hevc
+                    settings.aspectRatio = .fourByThree; settings.videoCaptureFraming = .automatic
+                    settings.hdrEnabled = false; settings.horizonLockMode = .off
+                    settings.includeAudio = true; settings.enhancedMicrophoneEnabled = enabled
+                    settings.saveToPhotos = false
+                    await service.setVideoRotationAngle(90, physicalOrientation: .portrait, usesHorizonLevelRotation: false)
+                    let applied = try await service.start(settings: settings)
+                    try await Task.sleep(for: .seconds(1))
+                    try await service.startRecording(settings: settings)
+                    try await Task.sleep(for: .seconds(3))
+                    let result = try await service.stopRecording()
+                    XCTAssertFalse(result.savedToPhotos)
+                    let url = try XCTUnwrap(result.fileURL), asset = AVURLAsset(url: try XCTUnwrap(result.fileURL))
+                    let tracks = try await asset.loadTracks(withMediaType: .video)
+                    let track = try XCTUnwrap(tracks.first)
+                    let size = try await track.load(.naturalSize), transform = try await track.load(.preferredTransform)
+                    let presented = CGRect(origin: .zero, size: size).applying(transform).standardized.size
+                    let fps = try await track.load(.nominalFrameRate)
+                    let audio = try await asset.loadTracks(withMediaType: .audio)
+                    XCTAssertGreaterThan(presented.height, presented.width)
+                    XCTAssertEqual(presented.width / presented.height, 0.75, accuracy: 0.002)
+                    XCTAssertEqual(fps, 30, accuracy: 0.5)
+                    XCTAssertFalse(audio.isEmpty); XCTAssertEqual(result.metadata["recordingVideoDecode"], "true")
+                    var row = ["requested": "\(resolution.width)x\(resolution.height)", "omni": String(enabled),
+                        "state": "PASS", "presented": "\(Int(presented.width))x\(Int(presented.height))",
+                        "encoded": "\(Int(size.width))x\(Int(size.height))", "fps": String(fps),
+                        "audio_track_count": String(audio.count), "saved_to_photos": "false",
+                        "orientation": "portrait_capture_angle_90_API"]
+                    row["active_resolution"] = applied.activeVideoResolution.map { "\($0.width)x\($0.height)" } ?? "unknown"
+                    row["audio_route_count"] = result.metadata["audioRouteCount"] ?? "system"
+                    rows.append(row)
+                    let clip = XCTAttachment(contentsOfFile: url)
+                    clip.name = "OMNASP1009-actual-\(resolution.width)-omni-\(enabled)"
+                    clip.lifetime = .keepAlways; add(clip)
+                    await service.stop()
+                } catch { await service.stop(); throw error }
+            }
+        }
+        XCTAssertTrue(rows.contains { $0["omni"] == "true" && $0["state"] == "PASS" }, "Must record an actual supported Omni take")
+        let attachment = XCTAttachment(string: String(decoding: try JSONSerialization.data(withJSONObject: rows,
+            options: [.prettyPrinted, .sortedKeys]), as: UTF8.self))
+        attachment.name = "OMNASP1009-actual-camera-microphone-readback"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
     // ALLVAL1007: opt-in actual capture / movie readback, without writing Photos or preferences.
     func testALLVAL1007SelectedSixtyFPSReachesCaptureAndSavedMovie() async throws {
         let args = ProcessInfo.processInfo.arguments
@@ -125,7 +316,7 @@ final class CameraProcessingTests: XCTestCase {
                 device.focusMode = mode
                 device.unlockForConfiguration()
             }
-            CameraMacroFocusControl.applyToLockedDevice(device, enabled: true)
+            CameraMacroFocusControl.applyToLockedDevice(device)
             if device.isAutoFocusRangeRestrictionSupported { XCTAssertEqual(device.autoFocusRangeRestriction, .none) }
             CameraMacroFocusControl.applyToLockedDevice(device, enabled: false)
             if device.deviceType == .builtInUltraWideCamera { XCTAssertEqual(device.autoFocusRangeRestriction, .far) }
@@ -134,7 +325,7 @@ final class CameraProcessingTests: XCTestCase {
                 XCTAssertEqual(Set(device.fallbackPrimaryConstituentDevices.map(\.uniqueID)),
                     Set(device.supportedFallbackPrimaryConstituentDevices.filter { $0.deviceType != .builtInUltraWideCamera }.map(\.uniqueID)))
             }
-            CameraMacroFocusControl.applyToLockedDevice(device, enabled: true)
+            CameraMacroFocusControl.applyToLockedDevice(device)
             if device.isAutoFocusRangeRestrictionSupported { XCTAssertEqual(device.autoFocusRangeRestriction, .none) }
             if device.isVirtualDevice { XCTAssertEqual(Set(device.fallbackPrimaryConstituentDevices.map(\.uniqueID)), Set(device.supportedFallbackPrimaryConstituentDevices.map(\.uniqueID))) }
             rows.append(["device_type": device.deviceType.rawValue, "state": "PASS", "on_range": "none", "off_range": device.isVirtualDevice ? "none" : "far"])
@@ -926,7 +1117,7 @@ final class CameraProcessingTests: XCTestCase {
             "The time line must not be clipped by landscape date height")
         XCTAssertFalse(containsReadableGlyph(in: date, image: faded), "Faded date text must not pass the coverage test")
         var previous: CGRect?
-        for id in [RideHUDWidgetID.altitude, .grade, .acceleration, .distance] {
+        for id in [RideHUDWidgetID.altitude, .speed, .acceleration, .distance] {
             let frame = RideHUDDashboardLayoutMetrics.frame(for: id, layout: export, in: extent.size)
             if let previous { XCTAssertGreaterThan(frame.minY, previous.maxY) }
             previous = frame
@@ -962,7 +1153,7 @@ final class CameraProcessingTests: XCTestCase {
             timestamp: capturedAt, measurementSystem: .metric, sourceExtent: extent, layout: layout, mapImage: map)
         XCTAssertEqual(gpsHUD1004Pixels(absent, in: extent), gpsHUD1004Pixels(stale, in: extent))
         let export = try XCTUnwrap(layout.dashboardLayout)
-        for widget in [RideHUDWidgetID.date, .pace, .altitude, .grade, .acceleration, .distance] {
+        for widget in [RideHUDWidgetID.date, .pace, .altitude, .speed, .acceleration, .distance] {
             let topDown = RideHUDDashboardLayoutMetrics.frame(for: widget, layout: export, in: extent.size)
             let region = CGRect(x: topDown.minX, y: extent.height - topDown.maxY,
                                 width: topDown.width, height: topDown.height).integral
@@ -1086,6 +1277,61 @@ final class CameraProcessingTests: XCTestCase {
                     commonStartSeconds: 100, layout: layout))
             XCTFail("A valid GPS track with a missing map must retain strict map validation")
         } catch { XCTAssertTrue(String(describing: error).contains("HUD 지도 준비")) }
+    }
+
+    func testHUDEDG1008DockedHUDCoversOutputEdgeAtEveryResolutionAndScale() throws {
+        let state = RideTelemetryState(timestamp: Date(timeIntervalSince1970: 1_800_000_000),
+            latitude: 37.56648, longitude: 126.97795, speedMetersPerSecond: 0,
+            altitudeMeters: 21, horizontalAccuracy: 4, courseDegrees: 0,
+            distanceMeters: 0, gradePercent: 0, elapsedSeconds: 1)
+        for size in [CGSize(width: 1080, height: 1920), CGSize(width: 1920, height: 1080),
+                     CGSize(width: 2160, height: 3840), CGSize(width: 3840, height: 2160)] {
+            let extent = CGRect(origin: .zero, size: size)
+            for scale in [0.55, 1.0, 1.6] {
+                for (y, placement) in [(0.0, HUDMapFadeLayout.Placement.top), (1.0, .bottom)] {
+                    for opacity in [1.0, 0.25] {
+                        var snapshot = RideHUDLayoutSnapshot.dashboardDefault
+                        snapshot.set(.init(normalizedX: 0.5, normalizedY: y, scale: scale), for: .map)
+                        let export = snapshot.exportLayout(style: .dashboard, opacity: opacity)
+                        let layout = RideHUDVideoLayout(normalizedX: 0.5, normalizedY: 0.7,
+                            scale: 1, opacity: opacity, dashboardLayout: export)
+                        // Use the same bounded map raster and decoration as saved video.
+                        let mapCanvas = CGSize(width: 540, height: 540 * size.height / size.width)
+                        let mapSize = RideHUDDashboardLayoutMetrics.frame(for: .map,
+                            layout: export, in: mapCanvas).size
+                        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+                        let empty = try XCTUnwrap(UIGraphicsImageRenderer(
+                            size: HUDMapFadeLayout.renderSize(for: mapSize), format: format).image { _ in }.cgImage)
+                        let map = try RideHUDMapSnapshotProvider.decorate(empty,
+                            state: state, size: mapSize, placement: placement)
+                        let overlay = RideHUDVideoProcessor.makeOverlayFrame(style: .dashboard,
+                            state: state, measurementSystem: .metric, sourceExtent: extent,
+                            layout: layout, mapImage: map)
+                        let row = CGRect(x: size.width * 0.3,
+                            y: placement == .top ? size.height - 1 : 0,
+                            width: size.width * 0.4, height: 1)
+                        let pixels = gpsHUD1004Pixels(overlay, in: row)
+                        // Saved layouts retain the existing minimum-opacity contract.
+                        let expectedAlpha = Int((export.opacity * 255).rounded())
+                        let matching = stride(from: 3, to: pixels.count, by: 4).filter {
+                            abs(Int(pixels[$0]) - expectedAlpha) <= 1
+                        }.count
+                        let label = "\(Int(size.width))x\(Int(size.height)) \(placement.rawValue) scale=\(scale) opacity=\(export.opacity) requested=\(opacity)"
+                        XCTAssertEqual(matching, pixels.count / 4, "HUD edge must retain the requested opacity: \(label)")
+                        print("HUDEDG1008 raster \(label) edge_matching=\(matching)/\(pixels.count / 4)")
+                        let alphas = stride(from: 3, to: pixels.count, by: 4).map { pixels[$0] }
+                        print("HUDEDG1008 diagnostic \(label) alpha=\(alphas.min() ?? 0)...\(alphas.max() ?? 0) extent=\(overlay.extent)")
+                        if size.width == 1080 && scale == 1 && opacity == 1 {
+                            let context = CIContext(options: [.cacheIntermediates: false])
+                            let attachment = XCTAttachment(image: UIImage(cgImage: try XCTUnwrap(
+                                context.createCGImage(overlay, from: extent))))
+                            attachment.name = "HUDEDG1008-" + placement.rawValue
+                            attachment.lifetime = .keepAlways; add(attachment)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func gpsHUD1004Pixels(_ image: CIImage, in bounds: CGRect) -> [UInt8] {

@@ -15,7 +15,7 @@ struct ShotGuideCameraControl: ControlWidget {
                 Label("Camera", systemImage: "camera.shutter.button.fill")
             }
         }
-        .displayName("ShotGuide Camera")
-        .description("Open ShotGuide directly in capture mode.")
+        .displayName("BOKKI CAM Camera")
+        .description("Open BOKKI CAM directly in capture mode.")
     }
 }

@@ -942,7 +942,7 @@ enum ShotGuideDiagnosticsICloudExporter {
         case iCloudUnavailable
 
         var errorDescription: String? {
-            "iCloud Drive를 사용할 수 없습니다. iPad의 iCloud Drive와 ShotGuide 접근 권한을 확인해 주세요."
+            "iCloud Drive를 사용할 수 없습니다. iPad의 iCloud Drive와 BOKKI CAM 접근 권한을 확인해 주세요."
         }
     }
 

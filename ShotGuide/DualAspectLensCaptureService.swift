@@ -85,8 +85,8 @@ actor DualAspectLensCaptureService {
         await runtime.primaryApertureReading()
     }
 
-    func setAutomaticMacroEnabled(_ enabled: Bool) async throws -> Bool {
-        try await runtime.setAutomaticMacroEnabled(enabled)
+    func configureAutomaticMacro() async throws -> Bool {
+        try await runtime.configureAutomaticMacro()
     }
 
     func focusAndExpose(at devicePoint: CGPoint, pane: DualAspectPreviewPane) async throws {

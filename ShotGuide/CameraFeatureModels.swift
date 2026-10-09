@@ -1467,6 +1467,10 @@ enum RideMeasurementSystem: String, Codable, Equatable, Sendable {
         guard value >= 0.5 else { return nil }
         return (self == .metric ? 1_000 : 1_609.344) / value
     }
+
+    func paceSecondsPerUnit(for state: RideTelemetryState) -> Double? {
+        state.paceSecondsPerKilometer.map { $0 * (self == .metric ? 1 : 1.609344) }
+    }
 }
 
 struct RideTelemetryInput: Equatable, Sendable {
@@ -1489,17 +1493,28 @@ struct RideTelemetryState: Codable, Equatable, Sendable {
     let altitudeMeters: Double?
     let horizontalAccuracy: Double
     let courseDegrees: Double?
-    let distanceMeters: Double
+    var distanceMeters: Double
     let gradePercent: Double?
-    let elapsedSeconds: Double
+    var elapsedSeconds: Double
     var accelerationG: Double? = nil
     // MAPDIR1005: optional fields keep existing capture journals readable.
     var headingDegrees: Double? = nil
     var mapOrientation: RideHUDMapOrientation? = nil
+    // HUDREC1009: absent in old journals, which retain their instantaneous pace.
+    var recordingMetrics: RideRecordingMetrics.Measurement? = nil
 
     var paceSecondsPerKilometer: Double? {
+        if let recordingMetrics { return recordingMetrics.paceSecondsPerKilometer }
         guard let speedMetersPerSecond, speedMetersPerSecond >= 0.5 else { return nil }
         return 1_000 / speedMetersPerSecond
+    }
+
+    func applyingRecordingMetrics(_ metrics: RideRecordingMetrics.Measurement) -> Self {
+        var updated = self
+        updated.distanceMeters = metrics.distanceMeters
+        updated.elapsedSeconds = metrics.elapsedSeconds
+        updated.recordingMetrics = metrics
+        return updated
     }
 }
 
@@ -1642,19 +1657,49 @@ struct RideTelemetryTimeline: Codable, Equatable, Sendable {
             accelerationG: optional(lhs.accelerationG, rhs.accelerationG),
             headingDegrees: progress < 1 ? lhs.headingDegrees : rhs.headingDegrees,
             // A button tap changes mode at its timestamp, never halfway before it.
-            mapOrientation: progress < 1 ? lhs.mapOrientation : rhs.mapOrientation
+            mapOrientation: progress < 1 ? lhs.mapOrientation : rhs.mapOrientation,
+            recordingMetrics: lhs.recordingMetrics != nil && rhs.recordingMetrics != nil
+                ? .init(distanceMeters: scalar(lhs.distanceMeters, rhs.distanceMeters),
+                        elapsedSeconds: scalar(lhs.elapsedSeconds, rhs.elapsedSeconds)) : nil
         )
     }
 }
 
 struct RideTelemetryReducer: Sendable {
     private(set) var state: RideTelemetryState?
-    private var startedAt: Date?
     private var previousInput: RideTelemetryInput?
+    private var recordingMetrics = RideRecordingMetrics()
+
+    mutating func beginRecording(at timestamp: Date) -> RideRecordingMetrics.Measurement {
+        recordingMetrics.begin(atSeconds: timestamp.timeIntervalSince1970)
+        state = state?.applyingRecordingMetrics(recordingMetrics.measurement)
+        return recordingMetrics.measurement
+    }
+
+    mutating func finishRecording(at timestamp: Date) -> RideRecordingMetrics.Measurement {
+        recordingMetrics.finish(atSeconds: timestamp.timeIntervalSince1970)
+        state = state?.applyingRecordingMetrics(recordingMetrics.measurement)
+        return recordingMetrics.measurement
+    }
+
+    mutating func cancelRecording() -> RideRecordingMetrics.Measurement {
+        recordingMetrics.reset()
+        state = state?.applyingRecordingMetrics(recordingMetrics.measurement)
+        return recordingMetrics.measurement
+    }
+
+    mutating func markLocationUnavailable() {
+        previousInput = nil
+    }
+
+    mutating func clearLocation() {
+        previousInput = nil
+        state = nil
+    }
 
     mutating func reset() {
         state = nil
-        startedAt = nil
+        recordingMetrics.reset()
         previousInput = nil
     }
 
@@ -1672,8 +1717,7 @@ struct RideTelemetryReducer: Sendable {
               input.horizontalAccuracy <= 65 else { return state }
         if let now, abs(now.timeIntervalSince(input.timestamp)) > 5 { return state }
 
-        let sessionStart = startedAt ?? input.timestamp
-        startedAt = sessionStart
+        if let previousInput, input.timestamp <= previousInput.timestamp { return state }
         let rawSpeed = input.speedMetersPerSecond.flatMap {
             $0.isFinite && $0 >= 0 ? ($0 < 0.35 ? 0 : $0) : nil
         }
@@ -1684,14 +1728,15 @@ struct RideTelemetryReducer: Sendable {
             rawSpeed
         }
 
-        var distance = state?.distanceMeters ?? 0
         var grade = state?.gradePercent
         if let previousInput {
             let elapsed = input.timestamp.timeIntervalSince(previousInput.timestamp)
             let segment = Self.distanceMeters(from: previousInput, to: input)
             let maximumPlausible = max(80, elapsed * 70)
             if elapsed > 0, elapsed <= 30, segment >= 1, segment <= maximumPlausible {
-                distance += segment
+                recordingMetrics.consume(segmentDistanceMeters: segment,
+                    fromSeconds: previousInput.timestamp.timeIntervalSince1970,
+                    toSeconds: input.timestamp.timeIntervalSince1970)
                 if segment >= 5,
                    let previousAltitude = previousInput.altitudeMeters,
                    let altitude = input.altitudeMeters,
@@ -1711,6 +1756,8 @@ struct RideTelemetryReducer: Sendable {
                   input.verticalAccuracy.map({ $0 >= 0 && $0 <= 50 }) ?? false else { return nil }
             return altitude
         }
+        recordingMetrics.observe(atSeconds: input.timestamp.timeIntervalSince1970)
+        let metrics = recordingMetrics.measurement
         let next = RideTelemetryState(
             timestamp: input.timestamp,
             latitude: input.latitude,
@@ -1719,9 +1766,10 @@ struct RideTelemetryReducer: Sendable {
             altitudeMeters: validAltitude,
             horizontalAccuracy: input.horizontalAccuracy,
             courseDegrees: validCourse,
-            distanceMeters: distance,
+            distanceMeters: metrics.distanceMeters,
             gradePercent: grade,
-            elapsedSeconds: max(0, input.timestamp.timeIntervalSince(sessionStart))
+            elapsedSeconds: metrics.elapsedSeconds,
+            recordingMetrics: metrics
         )
         previousInput = input
         state = next
@@ -1890,6 +1938,7 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var horizonLockResponsiveness: HorizonLockResponsiveness = .medium
     var mirrorFrontCamera: Bool
     var focusExposureLocked: Bool
+    // MACAUT1008: legacy Codable field retained for existing settings/queued jobs; live capture ignores it.
     var autoMacroEnabled: Bool
     var locationTaggingEnabled: Bool
     var rideHUDEnabled: Bool

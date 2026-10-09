@@ -2180,7 +2180,7 @@ struct CameraControlsView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(height: 28, alignment: .bottom)
                     .offset(y: -12)
-                    .allowsHitTesting(!modeSwitchOnly)
+                    .allowsHitTesting(false)
                     .accessibilityHidden(modeSwitchOnly)
             }
             .background(alignment: .center) {
@@ -2192,8 +2192,8 @@ struct CameraControlsView: View {
                     .frame(height: 112)
                     .padding(.horizontal, 8)
                     .offset(y: 3)
+                    .allowsHitTesting(false)
             }
-            .contentShape(Rectangle())
             .onChange(of: modePickerDragInProgress) { wasInProgress, isInProgress in
                 guard wasInProgress,
                       !isInProgress,
@@ -2221,7 +2221,7 @@ struct CameraControlsView: View {
                 : CameraUIControlMetrics.bottomControlsHeight
         )
         .offset(y: bottomControlsVerticalOffset)
-        .contentShape(Rectangle())
+        // HUDREC1009: empty control space lets through HUD widget editing.
     }
 
     private var bottomControlsVerticalOffset: CGFloat {

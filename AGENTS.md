@@ -1,6 +1,6 @@
-# Taption Cam 작업 규칙
+# BOKKI CAM 작업 규칙
 
-- `TFINT82901`: TestFlight 빌드업 요청은 별도 재확인 없이 처리 완료된 빌드를 항상 `ShotGuide Internal` 그룹에 추가한다. 그룹 빌드 목록과 테스터 화면 노출까지 readback한 뒤에만 완료로 보고한다.
+- `TFINT82901`: TestFlight 빌드업 요청은 별도 재확인 없이 처리 완료된 빌드를 항상 `BOKKI CAM Internal` 그룹에 추가한다. BRNALL1008에서 기존 ShotGuide Internal의 이름만 변경했으며 동일한 그룹 ID `6a07ae25-4122-4f8d-b215-16874a39683b`를 사용한다. 그룹 빌드 목록과 테스터 화면 노출까지 readback한 뒤에만 완료로 보고한다.
 - `MCOPT82901`: 멀티카메라 처리 모드는 `HW only`를 기본으로 하며, `SW + HW`는 동일한 하드웨어 입력 위에 소프트웨어 preview 합성을 명시적으로 선택한 경우에만 사용한다. 두 모드의 선택·실제 적용·미지원 사유와 실기기 결과를 분리 기록한다.
 - 구현은 `ShotGuide/`, 테스트는 `ShotGuideTests/`, 검증 명령은 `docs/development-validation.md`, 요청·완료 증거는 `temp.md`와 `test.md`를 기준으로 찾는다.
 - `DOCUPD2901`: 코드 변경 규칙(완료 정의·성능·구조·빌드)은 `docs/engineering-rules.md`를 따른다. 문서 목록은 `docs/README.md`.

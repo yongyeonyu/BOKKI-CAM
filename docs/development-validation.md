@@ -1,4 +1,303 @@
+# PHAPQ01010 — 일반 포토·SW 조리개·큐 (2026-10-10)
+
+두 실기기 native/설치·readback 완료.32고유host PASS, 최초11/18 native 각각18PASS·기존 실제 책상 reprocess1PASS, 마지막 queue18=10PASS/1SKIP·11=9PASS. SKIP은 대표님이 직접 삭제한 기존7합성 job이며 원본21 PhotoKit ID는 별도PASS다. Photos쓰기/삭제0·새 simulator0. 일반 main UI/새 Photos 및 실물 SW 조리개 경계 수락은 temp.md PHAPQ01010에 남아 있다.
+
+명령/정확한 options와 기기별 source/lock guard는 /private/tmp/SG2801-devlogs/PHAPQ01010/commands.txt, build.py, run-device.py, run-reprocess.py, run-retake.py, run-retake-photos.py, snapshot.py, install.py를 따른다. build는 owner-aware /tmp/.taption-build.lock, 고정 /private/tmp/HZBLK92301-device-derived, jobs4, serial native, opt-in NoPreferencePersistence/ManualProcessingQueue/PerformanceManualStart 격리다. 새 revision/현재 unlocked+idle readback을 확인하고 시작하며 source hash가 같은 유효 결과는 재사용한다. 실패/부분 복사와 유효 결과를 섞거나 source/원본/기존 큐/사용자 삭제를 되돌리지 않는다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/PHAPQ01010/host --jobs 4
+swift test --package-path Packages/CameraQualityKit --jobs 4 --filter CameraSubjectMaskRendererTests
+swift test --package-path Packages/CameraContracts --filter DeferredPhotoFailurePolicyTests
+python3 /private/tmp/SG2801-devlogs/PHAPQ01010/build.py
+python3 /private/tmp/SG2801-devlogs/PHAPQ01010/run-device.py 18 native NEW_REVISION
+python3 /private/tmp/SG2801-devlogs/PHAPQ01010/run-reprocess.py 18 native NEW_REVISION
+python3 /private/tmp/SG2801-devlogs/PHAPQ01010/run-retake-photos.py 18 native NEW_REVISION
+python3 /private/tmp/SG2801-devlogs/PHAPQ01010/run-retake-photos.py 11 native NEW_REVISION
+python3 /private/tmp/SG2801-devlogs/PHAPQ01010/install.py 18 11
+git diff --check
+```
+
+verification.json·preservation.json·review.json·change.patch와test.md PHAPQ01010에서 재사용 범위/실패/남은 수락을 확인한다. MP4FOC1009 구현도 이 빌드에 포함되어 양기기 설치 완료지만 별도의4배 광학/첫센서 수락은 미완료다.
+
+# HUDLAN1009 — 멀티카메라 가로 HUD 배치 (2026-10-09 23:50 KST)
+
+host13PASS/native11PASS와 아이폰18 양 가로 UI1PASS + 세로 크기 UI1PASS, signed build/설치/readback 완료. 가로 UI는 실제 카메라에 방향/GPS metadata를 주입한 PiP 검사입니다. 손 회전·Photos·아이폰11 수락은 temp.md에 남습니다. 아래는 실행 이력입니다. 완료된 snapshot/xcresult label을 재실행하거나 덮어쓰지 않습니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/HUDLAN1009/host --jobs 4
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/build.py
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/run-device.py 18 native r1
+# fractional full-width ClosedRange 보완 후 build/native r2
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/run-device.py 18 native r2
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/collect-results.py 18-native-r2
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/run-device.py 18 ui r1
+# 식별자/PiP fixture 보완, safe-area 좌표 보완 후 각 build/UI
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/run-device.py 18 ui r2
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/run-device.py 18 ui r3
+# 모호한 popover 종료 tap 제거, 화면 캡처 순서 보완 후 최종 build
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/build.py
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/run-device.py 18 ui r4 landscape
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/collect-results.py 18-ui-r4
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/install.py 18
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/snapshot.py 18 after
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/snapshot.py 11 after
+python3 /private/tmp/SG2801-devlogs/HUDLAN1009/verify-preservation.py
+git diff --check
+```
+
+native r2와 최종 renderer/model/policy/test source는 같고, portrait UI r3와 최종 production source/portrait fixture도 같습니다. native-validation-reuse.json·portrait-validation-reuse.json에 재사용 근거를 남겼습니다. 전체 실제 기기/Xcode/서명/복사 인자는 commands.txt에 있습니다. 고정 DerivedData·jobs4·소유 lock을 사용했으며 새 simulator/runtime은 없습니다.11은 locked로 검사/설치를 요청하지 않았습니다.
+
+최초 snapshot부터 최종까지의 비교에는 자동 검사 전 일반 실행의 사진/설정 변경과 UI r1의 오터치 Take가 포함됩니다. preservation.json의 전체 비교와 after-ui-r1 이후 자동 검사 구간을 구분합니다. 현재 설정·모든 기존 파일 및 미완결 테스트 Take를 보존했고 과거 값으로 복원하거나 삭제하지 않았습니다. 검증 기준/실패/화면/제한은 test.md HUDLAN1009와 verification.json에 있습니다.
+
+# HUDSIZ1009 — 위젯 크기 단계·지도 폭 제한 (2026-10-09 22:42 KST)
+
+최종 host8/native8/UI1PASS 및 아이폰18 설치/readback 완료. 일반 위젯0~21, 지도0~9(1배=영상 가로 폭). 기존 저장 크기/설정을 자동 재작성하지 않으며 표시/renderer만 지도 폭을 제한합니다.11은 잠금 guard에서 검사 전 중단·설치0입니다. 아래는 수행 이력이며 기존 snapshot/xcresult를 덮어쓰지 않습니다. 새 실행은 새 revision·fresh snapshot·source freeze·소유 lock을 사용합니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/HUDSIZ1009/host --jobs 4
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/build.py
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/run-device.py 18 native r1
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/collect-results.py 18-native-r1
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/run-device.py 18 ui r1
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/collect-results.py 18-ui-r1
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/run-device.py 11 native r1
+# 최소 크기 손잡이 touch target 및 OCR 숫자 token 보완 후 최종 build
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/build.py
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/run-device.py 18 ui r2
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/collect-results.py 18-ui-r2
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/run-device.py 18 native r2
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/collect-results.py 18-native-r2
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/install.py 18
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/snapshot.py 18 after
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/snapshot.py 11 after
+python3 /private/tmp/SG2801-devlogs/HUDSIZ1009/verify-preservation.py
+git diff --check
+```
+
+모든 실제 인자/추가 read-only 명령은 commands.txt, 결과는 verification.json·preservation.json·review.json·18-native-r2/UI-r2 xcresult와0/1/9 PNG에 있습니다. 실제 UI touch/readout·export geometry 검증이며 새 Photos 녹화본이나 손 회전/옴니 수락은 미실행입니다.
+
+# MCROTA1009 — Auto preview/capture 분리 검증 (2026-10-09 22:00 KST)
+
+아이폰18은 host3/native6PASS(240sensor rows)·최종capture fixture1PASS·실제8MOV decode8PASS·signed build/install/readback 완료입니다. 요청 방향은 metadata matrix이며 실물 손 회전·Photos/UI 수락을 대신하지 않습니다.11은 잠금 guard로 테스트 전 중단/설치0입니다. 새 실행은 기존 결과와 snapshot을 덮어쓰지 않고 새 revision/fresh snapshot·source freeze·owner lock을 사용합니다.
+
+```sh
+swift test --package-path Packages/CameraPreviewKit --filter MultiCamPreviewRotationPolicyTests
+python3 /private/tmp/SG2801-devlogs/MCROTA1009/build.py
+python3 /private/tmp/SG2801-devlogs/MCROTA1009/run-device.py 18 native r1
+python3 /private/tmp/SG2801-devlogs/MCROTA1009/collect-results.py 18-native-r1
+python3 /private/tmp/SG2801-devlogs/MCROTA1009/run-device.py 11 native r1
+python3 /private/tmp/SG2801-devlogs/MCROTA1009/run-device.py 18 native r2
+python3 /private/tmp/SG2801-devlogs/MCROTA1009/collect-results.py 18-native-r2
+python3 /private/tmp/SG2801-devlogs/MCROTA1009/analyze-media.py r2
+python3 /private/tmp/SG2801-devlogs/MCROTA1009/install.py 18
+python3 /private/tmp/SG2801-devlogs/MCROTA1009/snapshot.py 18 after-final
+python3 /private/tmp/SG2801-devlogs/MCROTA1009/snapshot.py 11 after
+python3 /private/tmp/SG2801-devlogs/MCROTA1009/verify-preservation.py
+```
+
+전체 실행 인자/순서는 /private/tmp/SG2801-devlogs/MCROTA1009/commands.txt, 결과는 verification.json·preservation.json·review.json·18-native-r1/r2.xcresult와 final8MOV에 있습니다.
+
 # ShotGuide 검증 명령 — 2026-10-06 기준
+
+## OMNCHK1009 실제 옴니 On/Off 카메라·마이크 확인 (2026-10-09 21:25 KST)
+
+```sh
+python3 /private/tmp/SG2801-devlogs/OMNCHK1009/snapshot.py 18 before
+python3 /private/tmp/SG2801-devlogs/OMNCHK1009/snapshot.py 11 before
+python3 /private/tmp/SG2801-devlogs/OMNCHK1009/run-device.py 18 native physical2
+python3 /private/tmp/SG2801-devlogs/OMNCHK1009/collect-results.py 18-native-physical2
+python3 /private/tmp/SG2801-devlogs/OMNCHK1009/run-device.py 11 native physical2
+python3 /private/tmp/SG2801-devlogs/OMNCHK1009/analyze-audio.py
+python3 /private/tmp/SG2801-devlogs/OMNCHK1009/snapshot.py 18 after
+python3 /private/tmp/SG2801-devlogs/OMNCHK1009/snapshot.py 11 after
+python3 /private/tmp/SG2801-devlogs/OMNCHK1009/verify-preservation.py
+git diff --check
+```
+
+수행 이력입니다. source513/hash가 HUDOVL1009 final과 같아 기존 signed build를 재사용했습니다.18 actual native1PASS/0FAIL/0SKIP 안에서4take(FHD/4K × 옴니 On/Off)가 PASS. 세 입력 live와1080×1440/2160×2880·약30fps·AAC decode를 확인했습니다. 옴니48kHz stereo, 실제 음원 finite/nonzero·clipping0·exact 연속무음0. 녹화 전 epoch warm-up drop32/30은 이유를 별도 확인했고 accepted recording gap0과 혼동하지 않습니다.11은 잠금 guard에서 실행 전 중단. Photos save Off·NoPreferencePersistence/ManualStart로 검사했고 양 preferences/mode-settings 의미 변화0·기존 큐/원본 존재/size/mtime 변화0·삭제0입니다. 서로 다른 시간의 주변 소리4take를 음성/야외 소음의 통제 A/B로 해석하지 않습니다. limits·verification.json·preservation.json·18-actual-media-analysis.json·commands.txt/test.md 참조. 기존 label/xcresult를 덮어쓰지 않습니다.
+
+## IP18OM1009 아이폰18 최신 옴니/HUD 수정본 설치 (2026-10-09 21:08 KST)
+
+```sh
+python3 /private/tmp/SG2801-devlogs/IP18OM1009/snapshot.py 18 before
+python3 /private/tmp/SG2801-devlogs/IP18OM1009/install.py 18
+python3 /private/tmp/SG2801-devlogs/IP18OM1009/snapshot.py 18 after
+python3 /private/tmp/SG2801-devlogs/IP18OM1009/verify-preservation.py
+git diff --check
+```
+
+수행 이력이며 기존 stage를 덮어쓰지 않습니다. HUDOVL1009 최종 signed source513/hash와 executable SHA가 동일해 재빌드·반복 검사 없이 재사용했습니다. 아이폰18 연결/잠금 해제 확인, 설치7.651초/exit0 및 BOKKI CAM1.0.3(18)/com.taption.shotguide readbackPASS. 현재 전후 preferences/mode-settings 의미 변화0, 기존 Application Support JSON125개와 큐/원본 존재·size/mtime 변화0·삭제0. Photos 쓰기/삭제/열거 및 앱 실행 요청0. 실제 옴니 On/Off 촬영·소리/Photos·HUD UI 수락은 OMNASP1009/HUDOVL1009에서 별도 대기입니다. commands.txt·verification.json·preservation.json 및 test.md가 근거입니다. 앱 artifact는 /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app입니다.
+
+## HUDOVL1009 / OMNASP1009 위젯 충돌·옴니 비율/합성 오디오 (2026-10-09)
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/HUDOVL1009/host --jobs 4
+python3 /private/tmp/SG2801-devlogs/HUDOVL1009/build.py
+python3 /private/tmp/SG2801-devlogs/HUDOVL1009/run-device.py 11 native r1
+python3 /private/tmp/SG2801-devlogs/HUDOVL1009/run-device.py 11 native r2
+python3 /private/tmp/SG2801-devlogs/HUDOVL1009/run-device.py 11 ui r1
+python3 /private/tmp/SG2801-devlogs/HUDOVL1009/run-device.py 11 ui r2
+python3 /private/tmp/SG2801-devlogs/HUDOVL1009/run-device.py 11 native physical1
+python3 /private/tmp/SG2801-devlogs/HUDOVL1009/install.py
+python3 /private/tmp/SG2801-devlogs/HUDOVL1009/snapshot.py 11 after
+# 최종 독립 테스트의 warning 보정 후 다시 build.py, 최종 binary만 11에 설치
+python3 /private/tmp/SG2801-devlogs/HUDOVL1009/install.py 11
+python3 /private/tmp/SG2801-devlogs/HUDOVL1009/snapshot.py 11 after-r2
+python3 /private/tmp/SG2801-devlogs/HUDOVL1009/verify-preservation.py
+python3 /private/tmp/SG2801-devlogs/HUDOVL1009/final-audit.py
+git diff --check
+```
+
+위는 수행 이력입니다. 기존 stage/xcresult를 덮어쓰지 않습니다. 순서 보존까지 반영한 최종 호스트15PASS와 정확한 source parity, 아이폰11 native r2의11PASS/0FAIL/0SKIP을 재사용합니다. native r1의 AVAssetReader fixture 실패는 같은 AVURLAsset을 reader/track에 사용하도록 고쳤고 원래 실패를 보존했습니다. 이후 production 변경은 없고 실제 촬영 전용 독립 테스트만 추가해 컴파일했습니다. UI r1/r2는 runner 인증12 초기화 실패로 요청된 테스트 실행0, physical1은 잠금 guard에서 실행 전 중단됐습니다. 최종 signed source513/drift0, 아이폰11 BOKKI CAM1.0.3(18) 로컬 설치/readback. 아이폰18은 CoreDevice4016/unavailable로 설치/현재 native/UI/사후 snapshot이 대기입니다. 아이폰11 설정 의미 변화0·기존 큐/원본 존재/size/mtime 변화0·삭제0. Photos 쓰기/삭제/열거0이며 통제 입력 영상·렌더 검사는 실제 camera/mic·야외 소리·Photos 수락과 구분합니다. verification.json·review.json·preservation.json·validation-reuse.json·commands.txt/test.md 참조.
+
+후속은 두 기기 잠금/연결 상태를 먼저 확인한 뒤 **새 label/stage**로 `run-device.py <11 또는 18> native physical2` 및 `ui r3`의 미실행 범위를 순차 진행합니다. 현재 source hash가 바뀌면 build/selector를 갱신하고 소유 lock을 사용합니다. 아이폰18 재설치는 현재 binary/source guard와 전후 보존 snapshot을 먼저 확보합니다. 실제 촬영 테스트는 Photos 저장을 꺼 원본·앨범을 보호하며, 새 Photos 저장본 수락은 별도입니다.
+
+## HUDREC1009 녹화 구간 거리·평균 페이스/영상 좌표 및 터치 검증 (2026-10-09)
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/HUDREC1009/host --jobs 4
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/build.py
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/run-device.py 18 native r2
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/run-device.py 18 native r3
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/snapshot.py 11 before-r2
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/run-device.py 11 native r1
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/run-device.py 11 native r2
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/run-device.py 11 ui r1
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/run-device.py 18 ui r5
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/install.py
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/snapshot.py 11 after
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/snapshot.py 18 after
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/verify-preservation.py
+python3 /private/tmp/SG2801-devlogs/HUDREC1009/final-audit.py
+git diff --check
+```
+
+위 명령은 **수행 이력**입니다. 기존 stage/xcresult를 덮어쓰지 않으며 후속 검사는 새 stage/label/source guard를 사용합니다. host3PASS·18/11 native고유9PASS·UI고유3PASS, 각 실제 녹화2회 완료/재시작·8위젯 실제 video bounds containment·PiP 실제 UI선택/지도 편집·Speed/Grade 독립 편집을 확인했습니다.18 초기 OCR와 UI터치/접근성 assertion,11 OCR 실패는 보존하고 변경 없는 production/계산/저장 source의 유효 검사를 SHA/역변환 확인 후 재사용했습니다(validation-reuse.json). 최종 source509 drift0/strict signaturePASS·로컬 BOKKI CAM1.0.3(18) 양 설치/readbackPASS. 양 설정 내용/JSON raw SHA 동일,18 설정 mtime만 변경·기존 큐/원본 metadata 변화0·삭제0(설정 JSON 제외). 실제 GPS 위치·이동·새 Photos 저장본/대표님 배치 수락은 별도이며 pending은 temp.md에 유지합니다. verification.json·runtime-recording-readback.json·preservation-interpretation.json·commands.txt/test.md가 근거입니다.
+
+
+## HUDGRD1009 Dashboard Speed + Grade 검증 (2026-10-09)
+
+```sh
+python3 /private/tmp/SG2801-devlogs/HUDGRD1009/snapshot.py 18 before
+python3 /private/tmp/SG2801-devlogs/HUDGRD1009/snapshot.py 11 before
+python3 /private/tmp/SG2801-devlogs/HUDGRD1009/build.py
+python3 /private/tmp/SG2801-devlogs/HUDGRD1009/run-device.py 18 native r1
+# r1 accent fixture 중첩만 보정 후 build.py, 실패1개 r2 재실행. production SHA 동일/기존7PASS 재사용.
+python3 /private/tmp/SG2801-devlogs/HUDGRD1009/run-device.py 18 native r2
+python3 /private/tmp/SG2801-devlogs/HUDGRD1009/run-device.py 18 ui r1
+python3 /private/tmp/SG2801-devlogs/HUDGRD1009/install.py
+python3 /private/tmp/SG2801-devlogs/HUDGRD1009/snapshot.py 18 after
+python3 /private/tmp/SG2801-devlogs/HUDGRD1009/snapshot.py 11 after
+python3 /private/tmp/SG2801-devlogs/HUDGRD1009/verify-preservation.py
+git diff --check
+```
+
+위 명령은 수행 기록이며 **기존 stage/결과를 덮어쓰지 않습니다**. Source507 drift0/signaturePASS,18 native고유8PASS/UI2PASS/0FAIL/0SKIP. Speed9.3KM/H·5.8MPH와 Grade3% 동시 표시·Grade이동/resize·Speed불변·legacy journal 렌더/설정 보존을 검사합니다. 실제 카메라 UI와 고정 GPS fixture, 저장 raster 근거는 실제 이동/새촬영·Photos 수락과 구분합니다. 양 기기 로컬1.0.3(18) 설치/readback 및 설정/mode-settings/기존 원본·큐 metadata변화0/삭제0.11은 잠겨 native/UI 대기입니다. 해제 후 최신 source guard와 새 전후 stage로 동일 scoped 검사를 이어가며 과거 결과를 보존합니다. 이전 HUDSPD1009의 Grade부재 UI 기준은 이번 Speed+Grade 동시 표시로 대체되었습니다. HUDGRD1009/commands.txt·verification.json·preservation.json·validation-reuse.json 및 test.md/temp.md가 최신 근거입니다.
+
+## HUDSPD1009 Dashboard 속도 위젯 검증 (2026-10-09)
+
+```sh
+python3 /private/tmp/SG2801-devlogs/HUDSPD1009/snapshot.py 18 before
+python3 /private/tmp/SG2801-devlogs/HUDSPD1009/snapshot.py 11 before
+swift test --package-path /private/tmp/SG2801-devlogs/HUDSPD1009/host --jobs 4
+python3 /private/tmp/SG2801-devlogs/HUDSPD1009/build.py
+python3 /private/tmp/SG2801-devlogs/HUDSPD1009/run-device.py 18 native r1
+# r1 OCR만 보정해 build.py 후 실패1개 재실행. 기존6PASS/production SHA는 동일합니다.
+python3 /private/tmp/SG2801-devlogs/HUDSPD1009/run-device.py 18 native r2
+python3 /private/tmp/SG2801-devlogs/HUDSPD1009/run-device.py 18 ui r1
+python3 /private/tmp/SG2801-devlogs/HUDSPD1009/install.py
+python3 /private/tmp/SG2801-devlogs/HUDSPD1009/snapshot.py 18 after
+python3 /private/tmp/SG2801-devlogs/HUDSPD1009/snapshot.py 11 after
+python3 /private/tmp/SG2801-devlogs/HUDSPD1009/verify-preservation.py
+git diff --check
+```
+
+Grade→Speed, 기존 rawgrade ID/위치·크기·schema 유지. host2PASS,18 native고유7PASS(r1 6PASS/단위OCR1FAIL→r2 failed-only1PASS), actual camera+GPS fixture2.58m/s UI2PASS/화면4장. preview/저장에9.3 KM/H·5.8 MPH와 edit 표시, nil/zero 차이를 확인한다. 새촬영/Photos나 실제 이동GPS 측정과 구분한다. signed source507 drift0/signaturePASS, 양 기기 BOKKI CAM1.0.3(18) 설치/readback.11 설정 변화0/잠금으로 native/UI 대기.18은 검사 종료 이후 별도10:38:08~46 실행의 widget/배경/모드 변경과 prefs15키·mode-settings 변화가 일치하며 실행주체 질문 중, 현재값 유지/복원0이다. 원본·큐의 Settings 이외 metadata변화/삭제0. raw preservation와interpretation, verification.json·commands.txt·test.md 참조.11 해제 후 **새 stage** snapshot/현재 source 기준 `run-device.py 11 native r1`·`11 ui r1` 순차 수행; 이전 결과를 덮어쓰지 않는다.
+
+## MAPBGO1009 지도 배경 On/Off 검증 (2026-10-09)
+
+```sh
+python3 /private/tmp/SG2801-devlogs/MAPBGO1009/snapshot.py 18 before
+python3 /private/tmp/SG2801-devlogs/MAPBGO1009/snapshot.py 11 before
+python3 /private/tmp/SG2801-devlogs/MAPBGO1009/build.py
+python3 /private/tmp/SG2801-devlogs/MAPBGO1009/run-device.py 18 native r1
+python3 /private/tmp/SG2801-devlogs/MAPBGO1009/run-device.py 18 ui r1
+python3 /private/tmp/SG2801-devlogs/MAPBGO1009/install.py
+python3 /private/tmp/SG2801-devlogs/MAPBGO1009/snapshot.py 18 after
+python3 /private/tmp/SG2801-devlogs/MAPBGO1009/snapshot.py 11 after
+python3 /private/tmp/SG2801-devlogs/MAPBGO1009/verify-preservation.py
+git diff --check
+```
+
+signed build r2 PASS/source505 drift0/signaturePASS,18 native10PASS/UI2PASS 및 메뉴/미리보기8스크린샷. 기본On의 이전 cache11 signature·기존 설정/journal을 그대로 읽고 Off cache를 구분한다. Off에서도 실제 도로·경로·marker/출처를 유지하며 양 dock/floating/preview/saved alpha 및 export 띠 제거를 확인했다. real Off snapshot road3814pixel/clear38715of44030pixel. 양 기기 BOKKI CAM1.0.3(18) 로컬 설치/readback·설정/mode-settings 의미 변화0·기존 큐/미디어 존재·size/mtime 변화0·삭제0. Photos 쓰기/삭제0이며 native 저장 raster 근거는 새 Photos 영상 수락과 구분한다.11은 계속 잠겨 native/UI 대기이다. 해제 후 **새 stage** snapshot/최신 source guard로 `run-device.py 11 native r1`·`run-device.py 11 ui r1`을 순차 수행하며 기존 결과를 덮어쓰지 않는다. 대표님 화면/새촬영·Photos/실물 회전 수락은 별도다. MAPBGO1009/commands.txt·verification.json·preservation.json·test.md가 근거이다.
+
+## HUDTAL1009 희미한 디밍 구간 확대 검증 (2026-10-09)
+
+```sh
+python3 /private/tmp/SG2801-devlogs/HUDTAL1009/snapshot.py 18 before
+python3 /private/tmp/SG2801-devlogs/HUDTAL1009/snapshot.py 11 before
+swift test --package-path /private/tmp/SG2801-devlogs/HUDTAL1009/host --jobs 4
+python3 /private/tmp/SG2801-devlogs/HUDTAL1009/build.py
+python3 /private/tmp/SG2801-devlogs/HUDTAL1009/run-device.py 18 native
+python3 /private/tmp/SG2801-devlogs/HUDTAL1009/run-device.py 18 ui
+# UI fixture 보정 후 각각 build.py 및 아래 검사를 실행했다. 초기 build/source/log는 r1/r2 파일로 보존했다.
+python3 /private/tmp/SG2801-devlogs/HUDTAL1009/run-device.py 18 ui r2
+python3 /private/tmp/SG2801-devlogs/HUDTAL1009/run-device.py 18 ui r3
+python3 /private/tmp/SG2801-devlogs/HUDTAL1009/install.py
+python3 /private/tmp/SG2801-devlogs/HUDTAL1009/snapshot.py 18 after
+python3 /private/tmp/SG2801-devlogs/HUDTAL1009/snapshot.py 11 after
+python3 /private/tmp/SG2801-devlogs/HUDTAL1009/verify-preservation.py
+/Users/u_mo_c/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3 /private/tmp/SG2801-devlogs/HUDTAL1009/compare-fade.py
+git diff --check
+```
+
+host10/native15/UI r3의2PASS. 실제 저장 PNG의1~10% tail65→159px, 빨간 선 추정 거리1.3H alpha0.8→6.7%. 양 경로 alpha 일치/실제 MapLibre5속도 viewport 유지/저장 도킹48조합 및 실제 카메라 세로·가로 영상의 좁은 map drag/resize/screenshot12장을 확인했다. UI r1/r2의 실패를 보존하고 화면 기준 목적 좌표·손잡이 직접 시작/0.25초 press/편집 유지 assertion으로 검사 보정 후 r3 통과. production/native/host source는 이후 변경0이며 재사용 근거는 validation-reuse.json이다.
+
+두 기기 BOKKI CAM1.0.3(18) signed 로컬 설치/readback 완료.11 설정 변화0,18 mode-settings 의미 변화0.18 지도 설정3키는09:45:12~35의 별도 실행 이동/pinch 로그와 일치하며 현재 값 유지/복원0이고 직접 조작 여부는 비동기 확인 중이다. Settings JSON 재직렬화 이외 기존 원본/큐 metadata 변화0·삭제0. raw preservation.json과 preservation-interpretation.json을 함께 읽는다.11은 계속 잠겨 UI/native 대기: 해제 후 새 stage의 snapshot을 만들고 현재 source hash/lock을 확인하여 `run-device.py 11 native r1`·`run-device.py 11 ui r1`을 순차 실행한다. 이전 HUDSOF/HUDDIM/HUDVPT의11 대기는 최신 공통 검사로 확인하며 stale source의 이전 script를 바로 실행하지 않는다. 실제 Photos/실물 회전/사용자 연결감 수락은 별도다. 명령·근거는 HUDTAL1009/commands.txt·verification.json·test.md다.
+
+## HUDSOF1009 디밍 경계 완화·확대 검증 (2026-10-09)
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/HUDSOF1009/host --jobs 4
+python3 /private/tmp/SG2801-devlogs/HUDSOF1009/build.py
+python3 /private/tmp/SG2801-devlogs/HUDSOF1009/run-device.py 18 native
+python3 /private/tmp/SG2801-devlogs/HUDSOF1009/run-device.py 18 ui
+python3 /private/tmp/SG2801-devlogs/HUDSOF1009/install.py
+python3 /private/tmp/SG2801-devlogs/HUDSOF1009/verify-preservation.py
+git diff --check
+```
+
+host9/native15/UI2PASS. iPhone18의 production SwiftUI·저장 composite alpha, 실제 MapLibre5속도 투영/지도 viewport 유지, 저장 도킹48조합 및 실제 세로·가로 영상의 좁은 map drag/resize/screenshot12장을 확인했다. fade-comparison.json은 이전 HUDDIM1009 저장 mask와 현재 mask를 동일 core에 맞춰 비교한 수치다. signed source505 drift0/signaturePASS, 두 기기 BOKKI CAM1.0.3(18) 로컬 설치/readback 및 설정/원본/큐 보존. iPhone11은 잠겨 UI/native 대기: 해제 후 최신 source hash/lock/current snapshot을 대조하고 `run-device.py 11 native r1`·`run-device.py 11 ui r1`을 순서대로 실행한다. 이전 HUDDIM/HUDVPT의11 검사는 최신 공통 검사를 우선하며 stale source로 이전 script를 바로 실행하지 않는다. 원본 xcresult의 UI 테스트 이름은 재사용한 HUDDIM1009이며 새 source에서 실행한 결과는 HUDSOF1009 폴더에 있다. 실제 Photos/실물 회전/사용자 연결감 수락은 별도다. 명령/근거는 HUDSOF1009/commands.txt·verification.json·test.md.
+
+## HUDDIM1009 지도 축소·양축 디밍 검증 (2026-10-09)
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/HUDDIM1009/host --jobs 4
+python3 /private/tmp/SG2801-devlogs/HUDDIM1009/build.py
+python3 /private/tmp/SG2801-devlogs/HUDDIM1009/run-device.py 18 native
+python3 /private/tmp/SG2801-devlogs/HUDDIM1009/run-device.py 18 native r2
+python3 /private/tmp/SG2801-devlogs/HUDDIM1009/run-device.py 18 ui
+python3 /private/tmp/SG2801-devlogs/HUDDIM1009/install.py
+python3 /private/tmp/SG2801-devlogs/HUDDIM1009/verify-preservation.py
+git diff --check
+```
+
+host8PASS, iPhone18 native14PASS(r1의13개+옛 경계 probe를 고친 r2의1개 재사용)/저장 도킹48조합, 실제 카메라 세로·가로 영상의 좁은 지도 UI2PASS/스크린샷12장. 두 렌더링 경로의 좌우·모서리·상하 fade alpha는4/255 이내로 일치한다. signed source505 drift0/signaturePASS, 양 기기 로컬 BOKKI CAM1.0.3(18) 설치/readback 및 설정·원본·큐 metadata 보존. 실제 Photos 저장본과 실물 폰 회전은 별도다. iPhone11은 잠겨 UI/native 대기이며 새 source hash·lock·현재 snapshot을 확인한 뒤 `run-device.py 11 native r1` 및 `run-device.py 11 ui r1`을 순서대로 실행한다. 기존 result bundle/실패 근거를 덮어쓰지 않는다. 실제 명령/근거는 HUDDIM1009/commands.txt·verification.json·test.md다.
+
+## HUDVPT1009 촬영 HUD 실제 영상 경계 검증 (2026-10-09)
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/HUDVPT1009/host
+python3 /private/tmp/SG2801-devlogs/HUDVPT1009/build.py
+python3 /private/tmp/SG2801-devlogs/HUDVPT1009/run-device.py 18 ui r2
+python3 /private/tmp/SG2801-devlogs/HUDVPT1009/run-device.py 18 native
+python3 /private/tmp/SG2801-devlogs/HUDVPT1009/install.py
+python3 /private/tmp/SG2801-devlogs/HUDVPT1009/verify-preservation.py
+git diff --check
+```
+
+host7/native2/UI2PASS, iPhone18 실제 카메라 + GPS fixture 세로/가로 영상에서 native 영상 bounds와 map의 top/bottom/drag/resize 비교·screenshot10장. NoPreferencePersistence/RecordingRepeat로 기존 설정·큐를 격리하며 녹화/Photos 쓰기는 요청하지 않는다. signed source505 drift0, 양 기기 로컬1.0.3(18) 설치·readback·설정/원본/큐 metadata 보존. iPhone11은 잠겨 UI/native 대기. 잠금 해제 후 `run-device.py 11 ui r1` 및 `run-device.py 11 native r1`을 순서대로 실행하되 live source hash/lock/새 snapshot을 먼저 대조한다. 이미 존재하는 result bundle 이름을 덮어쓰지 않는다. commands.txt/verification.json/test.md를 기준으로 현재 진행 범위를 구분한다.
+
 
 ## RFC0161006 모드 시작·종료 Task와 lifecycle 세대 검증
 
@@ -564,7 +863,7 @@ native 검사는 `CameraRestricted/NoPreferencePersistence/Performance/ManualSta
 - 과거 Simulator 검증: 당시 ShotGuide scheme `build-for-testing` 뒤 생성된 `.xctestrun`으로 `test-without-building`했습니다. 2026-10-03 `SIMDEL1003` 정리로 과거 simulator xcresult·스크린샷·runner·로그는 삭제했으며, 결과·명령 요약은 `/private/tmp/SG2801-devlogs/SIMDEL1003/retained-verification-evidence.json`·`metadata-classification.json`·`additional-retained-evidence.json`에 보존했습니다. 새 source 목록을 추가할 때 Package.swift의 명시적 `sources`를 확인합니다. 이 과거 이력은 simulator 재생성/재실행 승인이 아닙니다.
 - 기기: native 테스트는 synthetic media/queue/clock 범위입니다. 촬영 버튼 손조작·저장본의 실제 품질은 대표님 실기기 확인 게이트를 유지합니다.
 - Release archive: `ci/ExportOptions-AppStore.plist`는 upload destination입니다. 검증용 IPA export가 필요하면 artifact 디렉터리에 export destination의 옵션 사본을 만들고, 서명된 앱·확장 HealthKit 부재/GPU entitlement/버전·iPhone family·Watch 제외와 dSYM UUID를 검사한 뒤 업로드합니다. 인증값은 실행 argv로만 전달하고 명령 기록에는 마스킹합니다.
-- 처리 완료 빌드는 `ShotGuide Internal`에 연결하고 API 관계 + 웹 그룹 목록 + 테스터 화면 최신 빌드 노출을 모두 readback합니다. 진행 중인 심사 제출은 별도 사용자 요청 없이 변경하지 않습니다.
+- 처리 완료 빌드는 `BOKKI CAM Internal`(기존 ShotGuide Internal, 동일 그룹 ID)에 연결하고 API 관계 + 웹 그룹 목록 + 테스터 화면 최신 빌드 노출을 모두 readback합니다. 진행 중인 심사 제출은 별도 사용자 요청 없이 변경하지 않습니다.
 - ASC 빌드 선택은 build number만으로 확정하지 않습니다. altool Delivery UUID와 build ID, preReleaseVersion(앱 버전), uploadedDate를 함께 대조한 뒤 안내·그룹을 변경합니다. 같은 번호의 과거 버전이 조회될 수 있습니다. FINREV1003은1.0.2(12)/`64a0410a-a506-40aa-bc0d-2505baac4673`로 대조 완료했습니다.
 
 ## 기기
@@ -1027,3 +1326,124 @@ python3 /private/tmp/SG2801-devlogs/RELAPP1007/final-readback.py
 ```
 
 실행 완료 기록입니다. archive/upload/심사 mutation helper를 다시 실행하지 마세요. 신규 변경은 새 build/label로 처리합니다. 키는 ASC_API_KEY/ASC_API_ISSUER와 기존 private_keys에서 프로세스 내부로만 읽고 명령 기록은 값을 마스킹합니다.1.0.3(16) VALID→ShotGuide Internal 그룹/테스터 노출 및 새 심사 WAITING_FOR_REVIEW를 API/Chrome에서 확인했습니다. Release 검증과 실기기/화면 미완료 수락은 분리합니다. 상세 결과는 test.md RELAPP1007과 artifact release-verification.json입니다.
+
+## BIM8F4K2Q6 — English marketing image export
+
+기능별 생성 프롬프트: `docs/marketing/BIM8F4K2Q6/prompts.json`. 실행한 export/규격 검사 명령: `docs/marketing/BIM8F4K2Q6/commands.txt`. 결과·출처·제한: 같은 폴더 README.md/manifest.json 및 test.md/BIM8F4K2Q6. 앱 실행/빌드 없이 시안 2장만 생성.
+
+## BNM8C2R5D7 — 표시명·홈페이지 연동 검증
+
+실행 명령: `/private/tmp/SG2801-devlogs/BNM8C2R5D7/build-command.txt` 및 메타데이터 변경 `update_metadata.py`(이미 실행됨, 재실행 금지). 최종 결과 `build-final.log`; 별도 GET 결과 `store-verification.json`. 검증은 plist 비교·JSON parse·codesign --verify --deep --strict 및 git diff --check. 제공한 4개 홈페이지 URL을 HTTPS GET으로 확인. 앱 코드/문구 상세와 홈페이지 수정 권고: `docs/app-store/BNM8C2R5D7/website-review.md`. 실기기 disconnected로 설치/UI 미실행.
+
+## BNMIMG1008 — 기능 이미지 브랜드 표기 수정
+
+Imagegen 편집 프롬프트 및 sips export/크기·알파 readback: `docs/marketing/BIM8F4K2Q6/uppercase-v2/prompts.json`, `commands.txt`, `verification.json`. 원본과 앱 소스140파일 SHA 보존.
+
+## RELNAM1008 — BOKKI CAM 1.0.3(17) 배포
+
+실행한 archive/export/upload/내부 그룹/심사 mutation 전체 명령은 `/private/tmp/SG2801-devlogs/RELNAM1008/commands.txt`와 `api-commands.jsonl` 참조. 이미 실행됐으므로 재업로드·중복 제출하지 않습니다. 종료코드·실제 bundle3·서명·IPA·기존 메타데이터 보존·새 심사 상태는 `docs/app-store/RELNAM1008/release-verification.json`, 상세 근거 test.md RELNAM1008. TestFlight 브라우저 로그인 만료로 화면 readback만 대기.
+
+
+## MACAUT1008 — 자동 접사·꽃 UI 제거 (2026-10-08)
+
+기존 서명 Debug build 1.0.3(17)을 자동 접사 코드로 다시 빌드합니다. 기존 배포 archive/IPA 및 제출 build17은 변경하지 않습니다. 두 실기기 중 18만 연결/잠금 해제 상태여서 대상 native/UI 검사를 실행했습니다. 새 simulator/runtime은 생성하지 않았습니다. 기존 작업 여부를 모르는 상태에서도 검사를 진행하라는 사용자의 명시 지시를 restart-authority.json에 기록하며, idle 확인으로 바꾸지 않습니다.
+
+```zsh
+python3 /private/tmp/SG2801-devlogs/MACAUT1008/build.py
+python3 /private/tmp/SG2801-devlogs/MACAUT1008/snapshot.py before
+python3 /private/tmp/SG2801-devlogs/MACAUT1008/run-target.py native
+python3 /private/tmp/SG2801-devlogs/MACAUT1008/run-target.py ui
+python3 /private/tmp/SG2801-devlogs/MACAUT1008/snapshot.py after
+python3 /private/tmp/SG2801-devlogs/MACAUT1008/verify.py
+zsh Scripts/audit_camera_package_boundaries.sh
+git diff --check
+```
+
+- native 대상: CameraProcessingTests/testALLVAL1007MacroSDKToggleRestoresFullFocusAndPreservesOtherFallback (SDK의 기본 자동 인자 → legacy Off → 기본 자동 복구).
+- UI 대상: ShotGuideUITests/testMACAUT1008AutomaticMacroHasNoControlsAcrossPhysicalModes (legacy camera.autoMacro=NO, 실제 advertised mode 및 ready 확인, 꽃 UI 부재·앨범/셔터 존재).
+- 전체 실행 명령: /private/tmp/SG2801-devlogs/MACAUT1008/commands.txt. Xcode는 동일 DerivedData·jobs4·순차 실행, 새 시뮬레이터 없음.
+- 근거: build-result.json·18-native/18-ui-r1.xcresult·native-readback.json·ui-readback.json·preservation.json·validation-result.json 및 UI PNG8개. 설치/ready와 실제 근원거리 광학 초점·거리별 센서 전환은 별개입니다.
+- 보존 대조는 실제 설정 값과 JSON encoding 순서/앱 컨테이너 경로 재배치를 구분합니다. 테스트 종료 후 새 앱 PID에서 Video profile의 lens/zoom/SW aperture 변경을 발견해 현재 값은 보존하고 사용자 직접 조작 여부를 질문했습니다. 원본 미디어는 size/mtime만 대조하고 전체 bytes는 재복사하지 않았습니다.
+
+
+## APRICO1008 — 조리개 Auto 배지 제거 (2026-10-08)
+
+```zsh
+python3 /private/tmp/SG2801-devlogs/APRICO1008/build.py
+python3 /private/tmp/SG2801-devlogs/APRICO1008/snapshot.py before
+python3 /private/tmp/SG2801-devlogs/APRICO1008/run-target.py ui
+python3 /private/tmp/SG2801-devlogs/APRICO1008/snapshot.py after
+python3 /private/tmp/SG2801-devlogs/APRICO1008/verify.py
+git diff --check
+```
+
+기존 physical UI testMACAUT1008AutomaticMacroHasNoControlsAcrossPhysicalModes를 현재 빌드에서 재사용했습니다. native/카메라 정책 소스는 이번에 바꾸지 않아 SDK 테스트를 반복하지 않습니다. Auto 배지 자체는 Video/Photo 실제 PNG와 단일 View diff로 확인하며 f값/iris 계산·읽기·접근성은 유지합니다. source505 freeze, fixed DerivedData·jobs4·순차 Xcode·서명 확인입니다. 새 simulator/runtime 생성 없음. 단순 표시 변경에 새 테스트를 추가하지 않았습니다.
+
+실행된 xcodebuild/기기/xcresult/codesign 명령 전체와 결과는 /private/tmp/SG2801-devlogs/APRICO1008/commands.txt·validation-result.json·18-ui-r1.xcresult·ui-readback.json. 복사 hash는 exact fresh 기기 metadata가 같은 앞선 유효 검증을 재사용합니다. 검사 뒤 새 앱 실행의 설정·큐/staging 차이는 preservation.json에 별도로 남겼습니다. 사용자 직접 변경·삭제 여부가 미확인인 현재 상태를 무단 복원하거나 누락 파일을 정상 완료로 처리하지 않습니다. 이 helper는 이미 실행된 label이며 같은 결과 경로로 재실행하지 않습니다. 소스 변경을 TestFlight17에 업로드하지 않았습니다.
+
+
+## LOC10C1008 — App Store 현지화·심사 재제출
+
+메타데이터/사진 작업의 실행 근거는 `docs/app-store/LOC10C1008/commands.txt`와 `/private/tmp/SG2801-devlogs/LOC10C1008/api-commands.jsonl`입니다. secure ASC helper가 GET/PATCH/POST를 수행했고 uploadOperations의 method/header/offset/length로 PNG를 업로드한 뒤 MD5 commit과독립GET COMPLETE를 확인했습니다. native canvas 템플릿을 Chrome CUA의 실제 버튼으로 내보냈으며 bundled Python/Pillow는 규격·alpha·원본UI 영역 pixel equality의 읽기 전용 분석에 사용했습니다.
+
+```zsh
+python3 docs/app-store/LOC10C1008/serve_preview.py '/Users/u_mo_c/Documents/taption cam/docs/app-store/LOC10C1008'
+# Chrome CUA: localhost8876/preview.html → Save all 8 PNGs locally
+# 이미 실행한 mutation 기록이며 완료된 요청에서 아래 helper를 재실행하지 않습니다.
+python3 /private/tmp/SG2801-devlogs/LOC10C1008/apply-localizations.py
+python3 /private/tmp/SG2801-devlogs/LOC10C1008/verify-localizations.py
+python3 /private/tmp/SG2801-devlogs/LOC10C1008/resubmit-review.py
+git diff --check
+```
+
+version1.0.3/build17 VALID·최종 WAITING_FOR_REVIEW,8신규 locale/8asset COMPLETE·MD5일치,기존2locale/12asset보존,대상10개국·지역 availability=true 및미출시상태입니다. 입력/산출물/최종서버 readback은 같은 docs/app-store/LOC10C1008 아래보존합니다. 새조회/수정이필요하면 현재심사상태를 다시읽고 별도label로근거를저장하며 과거before/final파일을덮어쓰지않습니다. 앱/기기/Git/TestFlight 변경은이번범위에서0입니다.
+
+
+## BRNALL1008 — 전체 표시 브랜드·1.0.3(18) 배포/심사
+
+실행 명령은 `docs/app-store/BRNALL1008/commands.txt`, API 실제 요청은 같은 폴더의 `api-commands.jsonl`입니다. helper/전체 로그는 `/private/tmp/SG2801-devlogs/BRNALL1008/`에 있습니다. 네이티브canvas의 브랜드영역만 수정하여 원본밖pixel동일/Pillow읽기전용분석과Vision OCR, 서버20asset COMPLETE/MD5/순서 및10locale보존,4AppID이름/실제식별자보존,compiled locale값·3bundle서명·sourcefreeze를검증했습니다. 새빌드18VALID·동일Internal그룹을BOKKI CAM Internal로이름만변경·18/17테스트중·테스터1명실제Chrome확인,HealthKit메모/연락처/AFTER_APPROVAL보존 후심사재제출 1dcd4968-91ba-49cd-9f55-62bade63ce92/WAITING_FOR_REVIEW(2026-10-08 18:29:17 KST)입니다.
+
+이미실행한archive/export/upload·사진12교체·그룹·심사mutation을다시실행하지않습니다. 과거1.0.0(18)과현재1.0.3(18)은preReleaseVersion+build ID까지대조합니다. assetCOMPLETE후에도MD5/실제크기가준비될때까지원본삭제를미룹니다. 새로운작업에서는현재상태와소스를읽고새ID/label을사용합니다. 기기·Photos·Git·simulator작업0이며실기기기능/18클라이언트설치미확인입니다.
+## HUDEDG1008 HUD 상·하단 도킹·픽셀 경계 검증 — 2026-10-08
+
+최종 `/private/tmp/SG2801-devlogs/HUDEDG1008/verification.json`·preservation.json·commands.txt와 native-r6.xcresult가 기준입니다. build/source505 drift0·strict signature·host5PASS·11/18 각각 native4PASS·각48 raster 조합을 확인했습니다. 같은 소스의 유효한 검사를 반복하지 않습니다. 새 camera/Photos 저장본의 시각 수락은 별도입니다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/HUDEDG1008/host --jobs 4
+python3 /private/tmp/SG2801-devlogs/HUDEDG1008/build.py
+python3 /private/tmp/SG2801-devlogs/HUDEDG1008/run-native.py 11
+python3 /private/tmp/SG2801-devlogs/HUDEDG1008/run-native.py 18
+python3 /private/tmp/SG2801-devlogs/HUDEDG1008/verify-preservation.py
+```
+
+host fixture는 실제 HUDMapFadeLayout.swift와 원본 HUDMapFadeLayoutTests.swift의 SHA가 동일하며 CameraHardwareKit의 기존 macOS 미지원 API 실패를 우회한 검증 범위입니다. native 실행은 owner-aware build lock·고정 DerivedData·NoPreferencePersistence/CameraRestricted/PerformanceManualStart로 사용자 큐와 설정을 격리합니다. run-native.py의 sealed r6 결과 경로는 재사용하거나 덮어쓰지 말고, 소스 변경으로 새 검증이 필요할 때 새 실행 라벨을 부여합니다. 초기 실패와 실제 opacity35% 하한에 맞춘 assertion 수정은 test.md에 별도 기록했습니다.
+## IP18DL1009 아이폰18 설치·보존 readback — 2026-10-09
+
+HUDEDG1008 signed Debug/source505/native-r6가 동일해 재빌드·테스트 반복 없이 사용했습니다. 설치 명령은3.813초/exit0, 앱 readback은 BOKKI CAM1.0.3(18)이며 설정·기존 JSON124·원본 metadata/삭제 변화0입니다. `/private/tmp/SG2801-devlogs/IP18DL1009/verification.json`·preservation.json·commands.txt가 기준입니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/IP18DL1009/install.py
+python3 /private/tmp/SG2801-devlogs/IP18DL1009/verify-preservation.py
+```
+
+완료된 설치를 재실행할 필요는 없습니다. 새로운 설치 요청에는 새 실행 ID/현재 소스 SHA/설치 직전 현재 상태를 사용하며 기존 설정을 과거 snapshot으로 복원하지 않습니다. 이 검사는 설치/readback 범위이고 실제 카메라·Photos/HUD 화면 수락을 대신하지 않습니다.
+
+
+## MP4FOC1009 — 멀티포토 선택 센서 우선·촬영 전 AF/AE 준비
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/MP4FOC1009/host --jobs 4
+python3 /private/tmp/SG2801-devlogs/MP4FOC1009/build.py
+codesign --verify --deep --strict /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app
+```
+
+host17PASS 및 signed source526/drift0/PASS입니다. host는 실제 CameraContracts package와 MultiPhotoModeKit 정책/테스트 파일을복사하고 host-source.json SHA를대조합니다. build.py는기존 owner lock·고정 DerivedData·jobs4를사용합니다. 이미유효한검증은SHA를대조해재사용하고 build.log/source-build/실패근거를덮어쓰지않습니다. command line의authentication값은기록에서redacted입니다.
+
+native는현재미실행입니다.11은locked,18은현재촬영/처리상태확인대기라app을종료/설치하지않았습니다.사용자idle답변또는현재UI/terminal완료readback이확보되면fresh snapshot을새stage로저장합니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/MP4FOC1009/snapshot.py 18 pre-native-r1
+python3 /private/tmp/SG2801-devlogs/MP4FOC1009/run-device.py 18 native r1
+```
+
+run-device.py는18-idle-confirmation.json의activity=idle·evidence_kind=user_reply또는visible_ui_and_terminal_log·snapshot_stage=18-pre-native-r1과현재unlock/source를요구합니다.확인되지않은기기에confirmation을만들지않습니다.11도동일규칙으로새label/snapshot을사용합니다.대상은MultiPhotoCaptureTimingTests/testMP4FOC1009TelephotoFirstAndSettledOriginals및기존MultiPhotoCaptureOwnershipTests입니다.기존prefs/큐는NoPreferencePersistence·ManualProcessingQueue·CameraRestricted/manual-start로격리하고물리촬영test만SHOTGUIDE_MULTIPHOTO_PRIORITY_RUN=1로opt-in합니다.Photos저장/삭제없이ownDocuments원본과report를보존하고최초baseline→현재값을대조합니다.실제UI선택전달·설치/readback·근원거리/손떨림·Photos수락은별도이며native기계적settling을광학선명도성공으로보고하지않습니다.상세실행·미완료는test.md/temp.md와MP4FOC1009/verification.json·commands.txt를참조합니다.

@@ -2980,6 +2980,7 @@ struct MultiCamPreview: UIViewRepresentable {
     let graphGeneration: Int
     let attachesPreviewConnections: Bool
     let rotationAngle: CGFloat
+    let fixedCanvasPreviewRotation: CGFloat?
     let usesHorizonLevelRotation: Bool
     let horizonLockMode: HorizonLockMode
     let processingMode: MultiCamProcessingMode
@@ -2999,6 +3000,7 @@ struct MultiCamPreview: UIViewRepresentable {
     let onConfigurationChanged: ((MultiCamPreviewConfiguration) -> Void)?
     let onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)?
     let onPaneFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)?
+    let onVideoFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)?
 
     init(
         session: AVCaptureMultiCamSession,
@@ -3010,6 +3012,7 @@ struct MultiCamPreview: UIViewRepresentable {
         graphGeneration: Int = 0,
         attachesPreviewConnections: Bool = true,
         rotationAngle: CGFloat = 90,
+        fixedCanvasPreviewRotation: CGFloat? = nil,
         usesHorizonLevelRotation: Bool = true,
         horizonLockMode: HorizonLockMode = .off,
         processingMode: MultiCamProcessingMode = .hardwareOnly,
@@ -3029,7 +3032,8 @@ struct MultiCamPreview: UIViewRepresentable {
         onActivePaneChanged: ((MultiCamPreviewPane) -> Void)? = nil,
         onConfigurationChanged: ((MultiCamPreviewConfiguration) -> Void)? = nil,
         onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)? = nil,
-        onPaneFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)? = nil
+        onPaneFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)? = nil,
+        onVideoFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)? = nil
     ) {
         self.allowsCustomization = allowsCustomization
         self.fillsPreviewBounds = fillsPreviewBounds
@@ -3041,6 +3045,7 @@ struct MultiCamPreview: UIViewRepresentable {
         self.graphGeneration = graphGeneration
         self.attachesPreviewConnections = attachesPreviewConnections
         self.rotationAngle = rotationAngle
+        self.fixedCanvasPreviewRotation = fixedCanvasPreviewRotation
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.horizonLockMode = horizonLockMode
         self.processingMode = processingMode
@@ -3060,6 +3065,7 @@ struct MultiCamPreview: UIViewRepresentable {
         self.onConfigurationChanged = onConfigurationChanged
         self.onFocusRequested = onFocusRequested
         self.onPaneFramesChanged = onPaneFramesChanged
+        self.onVideoFramesChanged = onVideoFramesChanged
     }
 
     func makeUIView(context: Context) -> MultiCamPreviewView {
@@ -3069,6 +3075,7 @@ struct MultiCamPreview: UIViewRepresentable {
         view.onConfigurationChanged = onConfigurationChanged
         view.onFocusRequested = onFocusRequested
         view.onPaneFramesChanged = onPaneFramesChanged
+        view.onVideoFramesChanged = onVideoFramesChanged
         view.configure(
             session: session,
             captureSessionCoordinator: captureSessionCoordinator,
@@ -3076,6 +3083,7 @@ struct MultiCamPreview: UIViewRepresentable {
             graphGeneration: graphGeneration,
             attachesPreviewConnections: attachesPreviewConnections,
             rotationAngle: rotationAngle,
+            fixedCanvasPreviewRotation: fixedCanvasPreviewRotation,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             horizonLockMode: horizonLockMode,
             processingMode: processingMode,
@@ -3104,6 +3112,7 @@ struct MultiCamPreview: UIViewRepresentable {
         uiView.onConfigurationChanged = onConfigurationChanged
         uiView.onFocusRequested = onFocusRequested
         uiView.onPaneFramesChanged = onPaneFramesChanged
+        uiView.onVideoFramesChanged = onVideoFramesChanged
         uiView.configure(
             session: session,
             captureSessionCoordinator: captureSessionCoordinator,
@@ -3111,6 +3120,7 @@ struct MultiCamPreview: UIViewRepresentable {
             graphGeneration: graphGeneration,
             attachesPreviewConnections: attachesPreviewConnections,
             rotationAngle: rotationAngle,
+            fixedCanvasPreviewRotation: fixedCanvasPreviewRotation,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
             horizonLockMode: horizonLockMode,
             processingMode: processingMode,
@@ -3156,6 +3166,7 @@ final class MultiCamPreviewView: UIView {
     private var previewConnectionCaptureGeneration: CaptureGeneration?
     private var previewConnectionAttachmentID: UUID?
     private var rotationAngle: CGFloat = 90
+    private var fixedCanvasPreviewRotation: CGFloat?
     private var usesHorizonLevelRotation = true
     private var horizonLockMode: HorizonLockMode = .off
     private var processingMode: MultiCamProcessingMode = .hardwareOnly
@@ -3174,6 +3185,7 @@ final class MultiCamPreviewView: UIView {
     var onConfigurationChanged: ((MultiCamPreviewConfiguration) -> Void)?
     var onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)?
     var onPaneFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)?
+    var onVideoFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)?
     private var focusPoints: [MultiCamPreviewPane: CGPoint] = [:]
     private var pipPanStartRect: MultiCamPreviewNormalizedRect?
     private var pipPinchStartRect: MultiCamPreviewNormalizedRect?
@@ -3238,6 +3250,7 @@ final class MultiCamPreviewView: UIView {
         graphGeneration: Int = 0,
         attachesPreviewConnections: Bool = true,
         rotationAngle: CGFloat = 90,
+        fixedCanvasPreviewRotation: CGFloat? = nil,
         usesHorizonLevelRotation: Bool = true,
         horizonLockMode: HorizonLockMode = .off,
         processingMode: MultiCamProcessingMode = .hardwareOnly,
@@ -3264,6 +3277,7 @@ final class MultiCamPreviewView: UIView {
             ])
         }
         self.rotationAngle = rotationAngle
+        self.fixedCanvasPreviewRotation = fixedCanvasPreviewRotation
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.horizonLockMode = horizonLockMode
         self.processingMode = processingMode
@@ -3607,6 +3621,20 @@ final class MultiCamPreviewView: UIView {
             lastLayoutReadback = nil
         }
         onPaneFramesChanged?(frames)
+        // HUDVPT1009: native conversion includes the source mounting, applied
+        // rotation and video gravity; controls/pane bounds include letterboxing.
+        if let onVideoFramesChanged {
+            let imageFrames = Dictionary(uniqueKeysWithValues: MultiCamPreviewPane.allCases.compactMap { pane -> (MultiCamPreviewPane, CGRect)? in
+                let preview = pane == .front ? frontLayer : backLayer
+                let paneBounds = frames[pane] ?? .zero
+                if horizonLockMode.isEnabled { return (pane, paneBounds) }
+                guard preview.connection != nil else { return nil }
+                let image = preview.layerRectConverted(fromMetadataOutputRect: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let visible = preview.convert(image, to: layer).intersection(paneBounds)
+                return visible.isNull || visible.isEmpty ? nil : (pane, visible)
+            })
+            onVideoFramesChanged(imageFrames)
+        }
     }
 
     private lazy var frontLayerView = PreviewLayerContainer(layer: frontLayer)
@@ -3693,13 +3721,16 @@ final class MultiCamPreviewView: UIView {
         case .back:
             size = backOutputSize
         }
-        // ROTAUT1005: these are logical output-format dimensions. A sensor's
-        // mounting angle (for example iPhone 18 front portrait = native 0°)
-        // must not flip the PIP aspect relative to the saved upright output.
+        // MCROTA1009: logical dimensions use the preview canvas orientation,
+        // independently of the saved raster and the sensor's mounting angle.
         let outputRotation = pane == .front ? frontOutputRotation : backOutputRotation
         return MultiCamPreviewNormalizedRect.rotatedOutputAspectRatio(
             sourceSize: size,
-            rotationAngle: outputRotation ?? rotationAngle
+            rotationAngle: CGFloat(MultiCamPreviewRotationPolicy.deviceAngle(
+                captureAngle: Double(rotationAngle),
+                paneOverride: outputRotation.map { Double($0) },
+                fixedCanvasAngle: fixedCanvasPreviewRotation.map { Double($0) }
+            ))
         )
     }
 

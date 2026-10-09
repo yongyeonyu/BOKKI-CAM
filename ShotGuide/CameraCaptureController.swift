@@ -1396,6 +1396,8 @@ final class CameraCaptureController {
         multiPhotoRoles.filter(selectedMultiPhotoRoles.contains)
     }
 
+    var preferredMultiPhotoCaptureRole: MultiCameraRole?
+
     private var multiPhotoMaximumPhotoPixelCount: Int? {
         settings.photoResolution.pixelCount
     }
@@ -1784,9 +1786,11 @@ final class CameraCaptureController {
                 altitudeMeters: 21,
                 horizontalAccuracy: 4,
                 courseDegrees: 180,
-                distanceMeters: 1_620,
+                distanceMeters: 0,
                 gradePercent: 3,
-                elapsedSeconds: 628
+                elapsedSeconds: 0,
+                recordingMetrics: launchArguments.contains("-ShotGuideUITestHUDLongPace")
+                    ? .init(distanceMeters: 10, elapsedSeconds: 291.24) : .init()
             )
         }
         let soakProfile = CameraReliabilitySoakProfile.requested(arguments: launchArguments)
@@ -2353,7 +2357,12 @@ final class CameraCaptureController {
             rideTrack.removeAll(keepingCapacity: true)
             lastRideTrackLocation = nil
             rideTelemetry = nil
-            rideTelemetryReducer.reset()
+            // HUDREC1009: suspension clears GPS, while retaining this take's metrics.
+            if isRecordingRideTelemetry || (settings.mode == .dualCapture && settings.rideHUDEnabled) {
+                rideTelemetryReducer.clearLocation()
+            } else {
+                rideTelemetryReducer.reset()
+            }
             if !isRecording {
                 recordingRideTelemetryTimeline = RideTelemetryTimeline()
                 isRecordingRideTelemetry = false
@@ -2371,6 +2380,7 @@ final class CameraCaptureController {
                 nowSeconds: now.timeIntervalSince1970
               ) else {
             rideLocation = nil
+            rideTelemetryReducer.markLocationUnavailable()
             recordingCompositionSession?.updateTelemetry(nil)
             if isRecordingRideTelemetry {
                 recordingRideTelemetryTimeline.markLocationUnavailable(atHostSeconds: Self.currentHostTimeSeconds)
@@ -2743,7 +2753,7 @@ final class CameraCaptureController {
                         try ShotGuideDiagnosticsICloudExporter.export(packageURL: packageURL)
                     }.value
                     diagnosticsShareURL = nil
-                    publishDiagnosticsStatus("iCloud Drive/ShotGuide/ShotGuideLogs에 저장했습니다. 동기화 중입니다.")
+                    publishDiagnosticsStatus("BOKKI CAM 진단 로그를 iCloud Drive에 저장했습니다. 동기화 중입니다.")
                     CameraDiagnostics.shared.record("diagnostics_icloud_export_queued", fields: [
                         "filename": result.destinationURL.lastPathComponent,
                         "folder": ShotGuideDiagnosticsICloudExporter.folderName,
@@ -3037,7 +3047,6 @@ final class CameraCaptureController {
             requestedHorizonActivationOrientation = Self.cameraInterfaceOrientation(from: physicalDeviceOrientation)
         }
 
-        // MACROF1007: preserve the user's automatic macro choice in every mode.
         var updated = updated
         if updated.usesMultiCamSession {
             if updated.horizonLockMode.isEnabled {
@@ -3354,7 +3363,6 @@ final class CameraCaptureController {
             || previous.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled
             || previous.horizonLockMode != updated.horizonLockMode
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
-            || previous.autoMacroEnabled != updated.autoMacroEnabled
             || (updated.mode == .cinematic
                 && previous.zoomFactor != updated.zoomFactor
                 && (updated.zoomFactor < capability.cinematicMinimumZoomFactor - 0.01
@@ -3986,6 +3994,7 @@ final class CameraCaptureController {
             updated.insert(role)
         }
         selectedMultiPhotoRoles = updated
+        if updated.contains(role) { preferMultiPhotoCaptureRole(role) }
         if settings.multiCamProcessingMode == .softwareAndHardware {
             resetMultiPhotoCompositionPreview(
                 state: "waiting_for_three_live_frames",
@@ -4005,6 +4014,7 @@ final class CameraCaptureController {
 
     func focusMultiPhotoRole(_ role: MultiCameraRole, at point: CGPoint) {
         guard settings.mode == .multiPhoto, !isBusy, multiPhotoRoles.contains(role) else { return }
+        preferMultiPhotoCaptureRole(role)
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -4023,6 +4033,7 @@ final class CameraCaptureController {
 
     func toggleMultiPhotoFocusExposureLock(_ role: MultiCameraRole, at point: CGPoint) {
         guard settings.mode == .multiPhoto, !isBusy, multiPhotoRoles.contains(role) else { return }
+        preferMultiPhotoCaptureRole(role)
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -4824,7 +4835,8 @@ final class CameraCaptureController {
     private func captureMultiPhoto() {
         guard accessState == .ready, !isBusy, !isModeTransitioning else { return }
         let captureRoles = multiPhotoCaptureRoles
-        let selectedPlan = multiPhotoCaptureService.plan(for: captureRoles)
+        let preferredRole = preferredMultiPhotoCaptureRole.flatMap { captureRoles.contains($0) ? $0 : nil }
+        let selectedPlan = multiPhotoCaptureService.plan(for: captureRoles, preferredCaptureRole: preferredRole)
         let maximumPhotoPixelCount = multiPhotoMaximumPhotoPixelCount
         guard !captureRoles.isEmpty,
               selectedPlan.kind != .unavailable,
@@ -4955,6 +4967,7 @@ final class CameraCaptureController {
                 CameraDiagnostics.shared.record("multi_photo_capture_started", fields: horizonAngleFields)
                 let staged = try await multiPhotoCaptureService.captureOriginals(
                     roles: captureRoles,
+                    preferredCaptureRole: preferredRole,
                     requestedPhotoDimensions: multiPhotoRequestedPhotoDimensions,
                     maximumPhotoPixelCount: maximumPhotoPixelCount,
                     horizonRollRadians: multiPhotoHorizonRoll,
@@ -7029,7 +7042,7 @@ final class CameraCaptureController {
                 configuration: dualAspectPreviewConfiguration.lensConfiguration,
                 support: dualAspectLensSupport)
             if independentMacroSensors {
-                capability.supportsAutoMacro = try await dualAspectLensService.setAutomaticMacroEnabled(settings.autoMacroEnabled)
+                capability.supportsAutoMacro = try await dualAspectLensService.configureAutomaticMacro()
             }
             let usesIndependentDrivers = Self.dualAspectReadinessUsesIndependentDrivers(
                 configuration: dualAspectPreviewConfiguration.lensConfiguration,
@@ -7054,7 +7067,7 @@ final class CameraCaptureController {
             }
             ready = await waitForAdvancingFrames(from: drivers)
         case .multiPhoto:
-            capability.supportsAutoMacro = try await multiPhotoCaptureService.setAutomaticMacroEnabled(settings.autoMacroEnabled)
+            capability.supportsAutoMacro = try await multiPhotoCaptureService.configureAutomaticMacro()
             if let role = multiPhotoPreviewPlan?.liveRoles.first {
                 ready = (try? await multiPhotoCaptureService.waitForAdvancingPreviewFrame(
                     for: role,
@@ -8457,8 +8470,12 @@ final class CameraCaptureController {
         recordingRideTelemetryTimeline = RideTelemetryTimeline()
         isRecordingRideTelemetry = recordsRideHUD
         if recordsRideHUD {
+            // HUDREC1009: reset at the record request, before asynchronous camera admission.
+            let timestamp = Date()
+            let metrics = rideTelemetryReducer.beginRecording(at: timestamp)
+            rideTelemetry = rideTelemetry?.applyingRecordingMetrics(metrics)
             recordingRideTelemetryTimeline.beginPresentation(
-                atHostSeconds: Self.currentHostTimeSeconds, timestamp: Date())
+                atHostSeconds: Self.currentHostTimeSeconds, timestamp: timestamp)
         }
         recordingRideHUDStyleSnapshot = recordsRideHUD ? captureSettings.rideHUDStyle : nil
         recordingRideHUDLayoutSnapshot = recordsRideHUD ? .current() : nil
@@ -8703,6 +8720,8 @@ final class CameraCaptureController {
                     recordingRideHUDDerivedOutputSnapshot = nil
                     recordingRideTelemetryTimeline = RideTelemetryTimeline()
                     isRecordingRideTelemetry = false
+                    let metrics = rideTelemetryReducer.cancelRecording()
+                    rideTelemetry = rideTelemetry?.applyingRecordingMetrics(metrics)
                     recordingMetadataSnapshot = nil
                 }
                 setCaptureReliabilityState("cancelled", mode: captureSettings.mode)
@@ -8745,6 +8764,8 @@ final class CameraCaptureController {
                     recordingRideHUDDerivedOutputSnapshot = nil
                     recordingRideTelemetryTimeline = RideTelemetryTimeline()
                     isRecordingRideTelemetry = false
+                    let metrics = rideTelemetryReducer.cancelRecording()
+                    rideTelemetry = rideTelemetry?.applyingRecordingMetrics(metrics)
                     recordingMetadataSnapshot = nil
                 }
             }
@@ -8795,6 +8816,14 @@ final class CameraCaptureController {
         recordingRideMeasurementSnapshot = nil
         let rideHUDDerivedOutputSnapshot = recordingRideHUDDerivedOutputSnapshot
         recordingRideHUDDerivedOutputSnapshot = nil
+        if isRecordingRideTelemetry {
+            let metrics = rideTelemetryReducer.finishRecording(at: Date())
+            rideTelemetry = rideTelemetry?.applyingRecordingMetrics(metrics)
+            if let rideTelemetry, rideLocation != nil {
+                recordingRideTelemetryTimeline.append(.init(
+                    hostTimeSeconds: Self.currentHostTimeSeconds, state: rideTelemetry))
+            }
+        }
         let rideTelemetryTimelineSnapshot = recordingRideTelemetryTimeline
         recordingRideTelemetryTimeline = RideTelemetryTimeline()
         isRecordingRideTelemetry = false
@@ -9420,7 +9449,8 @@ final class CameraCaptureController {
                                     commonStartSeconds: take.manifest.commonStartSeconds,
                                     duration: duration.seconds, size: size, cacheDirectory: mapDirectory,
                                     placement: layout.dashboardLayout?.mapPlacement(snapshotSize: size) ?? .bottom,
-                                    orientation: layout.dashboardLayout?.mapOrientation ?? .northUp
+                                    orientation: layout.dashboardLayout?.mapOrientation ?? .northUp,
+                                    backgroundEnabled: layout.dashboardLayout?.mapBackgroundEnabled ?? true
                                 )
                             }
                             let derivative = try await rideHUDVideoProcessor.process(
@@ -12389,6 +12419,8 @@ final class CameraCaptureController {
         await multiCamService.setRecordingRotationAngle(
             angle,
             physicalOrientation: physicalOrientation,
+            fixedCanvasPreviewRotation: orientationLock == .automatic && !settings.horizonLockMode.isEnabled
+                ? CGFloat(CameraCaptureService.portraitCanvasVideoPreviewAngle) : nil,
             frontRotationOverride: dualPaneRotation(for: .front).videoRotationAngle,
             backRotationOverride: dualPaneRotation(for: .back).videoRotationAngle
         )
@@ -13144,7 +13176,7 @@ final class CameraCaptureController {
         settings.livePhotoEnabled = defaults.object(forKey: "camera.livePhoto") as? Bool ?? settings.livePhotoEnabled
         settings.mirrorFrontCamera = defaults.object(forKey: "camera.mirrorFront") as? Bool ?? settings.mirrorFrontCamera
         settings.focusExposureLocked = defaults.object(forKey: "camera.focusExposureLocked") as? Bool ?? settings.focusExposureLocked
-        settings.autoMacroEnabled = defaults.object(forKey: "camera.autoMacro") as? Bool ?? settings.autoMacroEnabled
+        // MACAUT1008: legacy macro preference is no longer read; capture is automatic.
         settings.portraitLightingEffect = defaults.string(forKey: "camera.portrait.lighting.effect").flatMap(PortraitLightingEffect.init(rawValue:)) ?? .natural
         settings.portraitLightingIntensity = min(max((defaults.object(forKey: "camera.portrait.lighting.intensity") as? NSNumber)?.floatValue ?? 1, 0), 1)
         settings.simulatedAperture = (defaults.object(forKey: "camera.cinematic.aperture") as? NSNumber)?.floatValue
@@ -13323,7 +13355,6 @@ final class CameraCaptureController {
         defaults.set(settings.livePhotoEnabled, forKey: "camera.livePhoto")
         defaults.set(settings.mirrorFrontCamera, forKey: "camera.mirrorFront")
         defaults.set(settings.focusExposureLocked, forKey: "camera.focusExposureLocked")
-        defaults.set(settings.autoMacroEnabled, forKey: "camera.autoMacro")
         defaults.set(settings.portraitLightingEffect.rawValue, forKey: "camera.portrait.lighting.effect")
         defaults.set(settings.portraitLightingIntensity, forKey: "camera.portrait.lighting.intensity")
         defaults.set(settings.simulatedAperture, forKey: "camera.cinematic.aperture")

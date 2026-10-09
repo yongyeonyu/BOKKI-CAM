@@ -4,6 +4,17 @@ import CameraQualityCore
 
 // RFC0041006: Existing ClearScene behavioral regressions exercise the public package boundary.
 final class ClearSceneSelectiveFusionEngineTests: XCTestCase {
+    func testOMNASP1009NoiseAttenuationChangesDoNotClickAtTenMillisecondBoundaries() throws {
+        let engine = ClearSceneSelectiveFusionEngine()
+        let route = ClearSceneAudioRouteBlock(routeID: "omni", samples: [Float](repeating: 0.1, count: 960))
+        let first = engine.process([route], controls: .init(noiseReduction: 0))
+        let second = engine.process([route], controls: .init(noiseReduction: 1))
+        XCTAssertTrue(second.decision.highConfidenceNoiseAttenuation)
+        let jump = abs(try XCTUnwrap(first.samples.last) - XCTUnwrap(second.samples.first))
+        XCTAssertLessThan(jump, 0.000_2, "Blockwise gain changes created a digital click: \(jump)")
+        print("OMNASP1009 10ms boundary jump=\(jump)")
+    }
+
     func testClearSceneUsesAtMostThreeUniqueRoutesAndRejectsDuplicateBeam() {
         let engine = ClearSceneSelectiveFusionEngine()
         let front = makeStereoAudioBlock(routeID: "front", frequency: 880, amplitude: 0.25)

@@ -98,6 +98,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var sceneInterfaceOrientation = CameraInterfaceOrientation.portrait
     @State private var dualAspectMenuLayout: DualAspectPreviewLayout?
     @State private var dualMenuFrames: [MultiCamPreviewPane: CGRect] = [:]
+    @State private var dualHUDVideoFrames: [MultiCamPreviewPane: CGRect] = [:]
     @State private var singleMenuFrame: CGRect = .zero
     @State private var multiPreviewOrigin: CGPoint = .zero
     @State private var multiPhotoRoleOrder = MultiPhotoProductionResultPolicy.allowedRoles
@@ -182,8 +183,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         _overlayGridLoadError = State(initialValue: overlayGridLoadError)
         _overlayGridPhotoLoadError = State(initialValue: overlayGridPhotoLoadError)
         // MAPNEO1002: preview fixtures reset only their in-memory layout.
-        _rideHUDLayout = State(initialValue: arguments.contains("-ShotGuideUITestResetRideHUDLayout")
-            ? .dashboardDefault : RideHUDLayoutSnapshot.load())
+        let hudFixture = arguments.firstIndex(of: "-ShotGuideUITestRideHUDLayoutJSON").flatMap { index in
+            arguments.indices.contains(index + 1)
+                ? try? JSONDecoder().decode(RideHUDLayoutSnapshot.self, from: Data(arguments[index + 1].utf8)) : nil
+        }
+        _rideHUDLayout = State(initialValue: hudFixture ?? (arguments.contains("-ShotGuideUITestResetRideHUDLayout")
+            ? .dashboardDefault : RideHUDLayoutSnapshot.load()))
         _controlsExpanded = State(
             initialValue: arguments.contains("-ShotGuideControlsExpanded")
         )
@@ -284,7 +289,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
             }
             .overlay { settingsPanelOverlay }
-            .alert("ShotGuide", isPresented: errorPresented) {
+            .alert("BOKKI CAM", isPresented: errorPresented) {
                 Button(cameraUIString("camera.alert.saveDiagnostics")) { camera.exportDiagnostics() }
                 Button(cameraUIString("camera.alert.ok"), role: .cancel) { camera.lastError = nil }
             } message: {
@@ -512,6 +517,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             attachesPreviewConnections: camera.multiCamPreviewAttachAllowed
                                 && nativePreviewReady,
                             rotationAngle: camera.videoRotationAngle,
+                            fixedCanvasPreviewRotation: camera.orientationLock == .automatic
+                                && !camera.settings.horizonLockMode.isEnabled
+                                ? CGFloat(CameraCaptureService.portraitCanvasVideoPreviewAngle) : nil,
                             usesHorizonLevelRotation: camera.orientationLock == .automatic,
                             horizonLockMode: camera.settings.horizonLockMode,
                             processingMode: camera.settings.multiCamProcessingMode,
@@ -544,6 +552,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             onPaneFramesChanged: { frames in
                                 DispatchQueue.main.async {
                                     if dualMenuFrames != frames { dualMenuFrames = frames }
+                                }
+                            },
+                            onVideoFramesChanged: { frames in
+                                DispatchQueue.main.async {
+                                    if dualHUDVideoFrames != frames { dualHUDVideoFrames = frames }
                                 }
                             }
                         )
@@ -730,12 +743,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         rideHUDEnabled: camera.settings.rideHUDEnabled,
                         rideHUDStyle: camera.settings.rideHUDStyle,
                         rideHUDDerivedOutput: camera.settings.rideHUDDerivedOutput,
+                        rideHUDMapBackgroundEnabled: rideHUDLayout.mapBackgroundEnabled,
                         isRideHUDEditing: isRideHUDEditing,
                         isCustomLayoutEditing: previewCustomization.editing,
                         onToggleRideHUD: { setRideHUDEnabled(!camera.settings.rideHUDEnabled) },
                         onSelectRideHUDStyle: setRideHUDStyle,
                         onToggleRideHUDDerivedOutput: toggleRideHUDDerivedOutput,
                         onSetRideHUDOpacity: setRideHUDOpacity,
+                        onSetRideHUDMapBackgroundEnabled: setRideHUDMapBackgroundEnabled,
                         onPromptEdit: {
                             guard camera.settings.mode == .creator, !camera.isRecording else { return }
                             creatorPromptEditing = true
@@ -755,13 +770,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         onSelectCreatorPromptPresentation: setCreatorPromptPresentation
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding)
+                    .padding(.top, multiCameraLandscapePresentation ? 8 : CameraUIControlMetrics.secondaryMenuTopPadding)
                     // CRLAYT1006: a narrow phone must leave room for the meter
                     // now sharing this row, rather than centering beneath it.
-                    .padding(.leading, portraitLayout && reservesDockedAudioWaveform
+                    .padding(.leading, !multiCameraLandscapePresentation && portraitLayout && reservesDockedAudioWaveform
                         ? CameraUIControlMetrics.secondaryMenuAudioLeadingInset
                         : CameraUIControlMetrics.topBarOuterMargin)
                     .padding(.trailing, CameraUIControlMetrics.topBarOuterMargin)
+                    .modifier(CameraLandscapeOverlayModifier(bounds: { rideHUDVideoBounds(in: $0) },
+                        rotationDegrees: multiCameraLandscapePresentation ? cameraContentRotationDegrees : 0))
                     .zIndex(5)
                     .allowsHitTesting(!isRideHUDEditing)
                 }
@@ -804,6 +821,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                    camera.settings.rideHUDEnabled {
                     GeometryReader { hudProxy in
                         if camera.settings.rideHUDStyle == .dashboard {
+                            // HUDREC1009: all widgets share the same video canvas as the map/export.
+                            let videoBounds = rideHUDVideoBounds(in: hudProxy.size)
+                            CameraOrientedOverlay(bounds: videoBounds,
+                                rotationDegrees: multiCameraLandscapePresentation ? cameraContentRotationDegrees : 0) { hudSize in
                             RideDashboardHUD(
                                 telemetry: camera.rideTelemetry,
                                 location: camera.rideLocation,
@@ -816,13 +837,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                     || camera.resourceHealth.memoryPressure == "critical",
                                 opacity: rideHUDOpacity,
                                 isEditing: isRideHUDEditing,
+                                videoBounds: CGRect(origin: .zero, size: hudSize),
+                                landscapePresentation: multiCameraLandscapePresentation,
                                 layout: $rideHUDLayout,
                                 selectedWidget: $rideHUDSelectedWidget,
                                 onBeginEditing: { beginRideHUDEditing(selecting: $0) },
                                 onSelectionChanged: setRideHUDSelection,
                                 onLayoutChanged: saveRideHUDLayout
                             )
-                            .frame(width: hudProxy.size.width, height: hudProxy.size.height)
+                            }
                         } else {
                             let width = rideHUDWidth(in: hudProxy.size)
                             RideSpeedometerHUD(
@@ -854,8 +877,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         }
                     }
                     .ignoresSafeArea()
-                    // HUDLNG1003: clear bottom-control bounds must not intercept
-                    // widget holds. Preview-corner menus keep priority at zIndex 3.
+                    // HUDLNG1003: widgets keep their editing gestures below the camera controls.
                     .zIndex(isRideHUDEditing ? 4 : 2.5)
                     .allowsHitTesting(!previewCustomization.editing)
                     .accessibilityAction(.escape, endRideHUDEditing)
@@ -863,48 +885,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
                 multiPhotoLayoutMenu(safeTop: safeTop, cameraLayout: cameraLayout, isCreatorPromptEditing: isCreatorPromptEditing)
                     .zIndex(5)
-                // MACROF1007: keep the off control visible so macro can be re-enabled.
-                if camera.capability.supportsAutoMacro, !isCreatorPromptEditing, !isRideHUDEditing {
-                    // UINEXT1007: Creator's preview extends behind the controls.
-                    // Place macro in the camera region outside the prompt and rail.
-                    let macroFrame = camera.settings.mode == .creator
-                        ? CGRect(
-                            x: CGFloat(creatorPromptGeometry.camera.x) * proxy.size.width,
-                            y: CGFloat(creatorPromptGeometry.camera.y) * proxy.size.height,
-                            width: CGFloat(creatorPromptGeometry.camera.width) * proxy.size.width,
-                            height: CGFloat(creatorPromptGeometry.camera.height) * proxy.size.height
-                        )
-                        : (previewSurface == .single && !singleMenuFrame.isEmpty
-                            ? singleMenuFrame
-                            : CGRect(x: safeLeading, y: cameraLayout.previewTop,
-                                width: safeWidth, height: cameraLayout.bottomControlsTop - cameraLayout.previewTop))
-                    Button {
-                        var updated = camera.settings
-                        updated.autoMacroEnabled.toggle()
-                        camera.applySettings(updated)
-                    } label: {
-                        Image(systemName: "camera.macro")
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundStyle(camera.settings.autoMacroEnabled ? Color.yellow : Color.white)
-                            .frame(width: 48, height: 48)
-                            .background(.black.opacity(0.65), in: Circle())
-                            .overlay {
-                                if !camera.settings.autoMacroEnabled {
-                                    Rectangle().fill(.white).frame(width: 29, height: 2).rotationEffect(.degrees(-45))
-                                }
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .position(x: macroFrame.minX + 34,
-                        y: max(macroFrame.minY + 34,
-                            min(macroFrame.maxY, cameraLayout.bottomControlsTop) - 34))
-                    .disabled(camera.isBusy || camera.isModeTransitioning || camera.isRecording || camera.countdown != nil)
-                    .accessibilityLabel("Automatic Macro")
-                    .accessibilityValue(camera.settings.autoMacroEnabled ? "On" : "Off")
-                    .accessibilityHint("Toggle close focus and automatic macro lens switching")
-                    .accessibilityIdentifier("shotguide.camera.macro.toggle")
-                    .zIndex(5)
-                }
                 dualAspectLayoutOrderMenu(safeTop: safeTop, cameraLayout: cameraLayout)
 
                 if camera.settings.mode == .creator {
@@ -954,7 +934,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             ? 10
                             : isRideHUDEditing || previewCustomization.editing
                             ? 6
-                            : (camera.settings.rideHUDEnabled ? 2 : 0)
+                            : (camera.settings.rideHUDEnabled ? 3 : 0)
                     )
                     // Keep toolbar rendering above the HUD, but let outside
                     // touches reach the save-and-finish surface during editing.
@@ -1677,6 +1657,25 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         return AVMakeRect(aspectRatio: CGSize(width: portrait ? min(ratio, 1 / ratio) : max(ratio, 1 / ratio), height: 1), insideRect: frame)
     }
 
+    private func rideHUDVideoBounds(in size: CGSize) -> CGRect {
+        // HUDVPT1009: the map belongs to the image, not the full-screen controls.
+        let canvas = CGRect(origin: .zero, size: size)
+        let image: CGRect
+        if previewSurface == .dualAspect, let layout = dualAspectMenuLayout {
+            image = layout.verticalFrame.union(layout.horizontalFrame)
+        } else if camera.dualPreviewConfiguration.mode == .pictureInPicture {
+            let pane = camera.dualPreviewConfiguration.mainPane
+            image = dualHUDVideoFrames[pane]
+                ?? dualMenuFrame(dualMenuFrames[pane] ?? canvas, pane: pane)
+        } else {
+            image = dualHUDVideoFrames.values.reduce(CGRect.null) { bounds, frame in
+                bounds.union(frame)
+            }
+        }
+        let clipped = image.intersection(canvas)
+        return clipped.isNull || clipped.isEmpty ? canvas : clipped
+    }
+
     private func multiVideoOutputPixelSize(for pane: MultiCamPreviewPane) -> CGSize? {
         guard camera.appliedDualVideoConfiguration != nil else { return nil }
         let source = camera.dualPaneOutputSize(for: pane)
@@ -1903,6 +1902,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                           let targetIndex = order.firstIndex(of: targetRole) else { return }
                     order.swapAt(sourceIndex, targetIndex)
                     multiPhotoRoleOrder = order
+                    camera.preferMultiPhotoCaptureRole(targetRole)
                 } else if dual {
                     camera.setDualSensor(lens.id, pane: multiPane ?? .back)
                 } else {
@@ -2257,6 +2257,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         var restored: [MultiCameraRole] = []
         for role in saved + allowed where allowed.contains(role) && !restored.contains(role) { restored.append(role) }
         multiPhotoRoleOrder = restored
+        camera.preferMultiPhotoCaptureRole(restored.first)
     }
 
     private func handleCameraAppear() {
@@ -2357,6 +2358,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         )
         .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var multiCameraLandscapePresentation: Bool {
+        camera.settings.mode == .dualCapture && HUDLandscapeLayout.isQuarterTurn(cameraContentRotationDegrees)
     }
 
     private var cameraContentRotationDegrees: Double {
@@ -3082,8 +3087,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         rideHUDOpacity = min(max(opacity, 0.35), 1)
     }
 
+    private func setRideHUDMapBackgroundEnabled(_ enabled: Bool) {
+        guard !camera.isRecording, camera.countdown == nil, !isRideHUDEditing else { return }
+        rideHUDLayout.mapBackgroundEnabled = enabled
+        saveRideHUDLayout()
+    }
+
     var rideHUDExportLayout: RideHUDExportLayout {
-        rideHUDLayout.exportLayout(style: camera.settings.rideHUDStyle, opacity: rideHUDOpacity)
+        let output = multiVideoOutputPixelSize(for: camera.dualPreviewConfiguration.mainPane)
+        return rideHUDLayout.exportLayout(style: camera.settings.rideHUDStyle, opacity: rideHUDOpacity,
+            landscapePresentation: multiCameraLandscapePresentation && (output.map { $0.width > $0.height } ?? false))
     }
 
     private func saveRideHUDLayout() {
@@ -3780,12 +3793,13 @@ private struct CameraAdvancedSettingsView: View {
                         }
                     }
                 } header: {
-                    Text("ShotGuide Processing")
+                    Text("BOKKI CAM Processing")
                 } footer: {
-                    Text("ShotGuide processing uses public on-device APIs and does not claim Apple Camera algorithm parity. Automatic adjustment, HDR-like tone, low-light recovery and portrait depth are applied automatically whenever the capture supports them.")
+                    Text("BOKKI CAM processing uses public on-device APIs and does not claim Apple Camera algorithm parity. Automatic adjustment, HDR-like tone, low-light recovery and portrait depth are applied automatically whenever the capture supports them.")
                 }
 
                 Section {
+                    LabeledContent("App", value: "BOKKI CAM")
                     LabeledContent("Version", value: AppVersionInfo.current.version)
                     LabeledContent("Build", value: AppVersionInfo.current.build)
                     LabeledContent("RAW", value: supported(camera.capability.supportsRAW))
@@ -3796,6 +3810,21 @@ private struct CameraAdvancedSettingsView: View {
                     Text("About")
                 } footer: {
                     Text("Unsupported modes are hidden. Framing guides appear only in the preview and are never composited into saved media.")
+                }
+                // BNM8C2R5D7: public support links do not change capture settings or storage.
+                Section("BOKKI CAM") {
+                    if let url = URL(string: "https://bokkiyaw.com/products/cam/") {
+                        Link("Product Website", destination: url)
+                    }
+                    if let url = URL(string: "https://bokkiyaw.com/support/cam/") {
+                        Link("Support", destination: url)
+                    }
+                    if let url = URL(string: "https://bokkiyaw.com/privacy/cam/") {
+                        Link("Privacy Policy", destination: url)
+                    }
+                    if let url = URL(string: "mailto:support@bokkiyaw.com") {
+                        Link("support@bokkiyaw.com", destination: url)
+                    }
                 }
             }
             .font(CameraSettingsUIStyle.rowFont)

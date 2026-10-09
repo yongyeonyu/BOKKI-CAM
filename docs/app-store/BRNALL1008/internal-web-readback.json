@@ -1,0 +1,17 @@
+{
+  "verifiedAt": "2026-10-08T09:07:52.761Z",
+  "groupName": "BOKKI CAM Internal",
+  "groupId": "6a07ae25-4122-4f8d-b215-16874a39683b",
+  "testerCountVisible": 1,
+  "build18Visible": true,
+  "build18Status": "테스트 중",
+  "build18Id": "e2c37aae-6d88-4686-b6be-da7ce20bd4a5",
+  "build17Visible": true,
+  "build17Status": "테스트 중",
+  "testerInstalledVersionObserved": "1.0.3 (17)",
+  "build18ClientInstallVerified": false,
+  "screenshots": [
+    "testflight-builds.jpg",
+    "testflight-testers.jpg"
+  ]
+}

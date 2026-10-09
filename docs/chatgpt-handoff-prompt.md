@@ -1,3 +1,181 @@
+# 2026-10-10 최신 — 일반 포토·SW 조리개·큐 수정, 두 실기기 설치/자동 검사 완료
+
+PHAPQ01010: 일반 Photo는 자동3-frame focus stack 대신native1회. SW aperture는 유효 depth/matte/foreground instance mask로 피사체를 보호하고 배경만 blur한다. 피사체를 구분하지 못하면 sharp bytes 그대로(subject_unavailable/SW·피사체 찾는 중)이며 전체 blur fallback 금지. LUT 사람 영역은 유지하고 preview CPU mask 검증은 cadence를 따른 worker에서만 한다. foreground pending wake는 coalesce/serial priority→composition이고 critical/촬영 중은 대기한다. measured_pts_delta_exceeded_50ms만 immutable failure로 정확히분류해 실패/noncompleted/재촬영 안내는 유지하면서 Start/Retry/자동 dispatch를 막는다. 다른 IO/Photos실패 retry와original/checkpoint를 보존한다.
+
+host32PASS.11 Pro iOS27.0.1/18 Pro Max iOS27.2 최초native 각18PASS(실제UW Photo native1회/recommended1/stackfalse4032×3024;Photos쓰기0). 실제 기존 desk photo18 reprocess1PASS: Vision 분리 피사체 없음→sourcebytes/SHA256 동일sharp fallback. encodedvalid matte는foregroundcontrast 유지/background blur/원래dimensions 통과. 마지막 queue18=10PASS/0FAIL/1SKIP,11=9PASS/0FAIL/0SKIP. SKIP은 사용자가 삭제한 기존7failed job readback이며 Photos의 정확한원본21ID는21/21존재를별도PASS했다.
+
+사용자가02:08:25KST에7failed composition queue jobs를 직접삭제했다고확인했다. 로그7delete events와42경로삭제가일치하며 복원/재생성금지다. native fixture own UUID 삭제1event와 구분한다. 현재visiblephoto manifests11=33completed,18=29completed. mode-settings bytes동일·prefs 설정값동일(JSON Data3키씩normal launch재직렬화순서만변경),agent Photos쓰기/삭제0. 실패한23MB camera log partial/stale는.invalid.json으로제외하고 native1MiBtail export의2026-10-09T17:23:08Z현재이벤트를사용했다.
+
+finalsignedDebug BOKKI CAM1.0.3(18), source532/drift0/codesignPASS. binary202e459efba19d10965999987ecf0514a8a04023c557952e4ce96ef94a79f550.11/18둘다최종설치/이름·version·build·bundle IDreadback 및normal launch exit0. 이전 MP4FOC1009 코드도포함돼설치됐지만4배 실제선택→첫센서 UI·근원거리선명도/손떨림·Photos수락은여전히대기다. 아래 “설치0” 기록은과거상태다.
+
+남은PHAPQ수락: 일반mainUI셔터→새Photos의원본+처리본화면,실물피사체SW조리개foreground경계/초점/background blur. 기존원본+처리본설정을유지하므로촬영1회와앨범2결과를혼동하지마세요. build/native/install을화면/새Photos수락으로대신하지말고temp.md의ID를유지합니다. 다른HUD/Omni/rotation/광학대기도그대로입니다. Git/Store/TestFlight/simulator 작업0. 현재source/WIP/사용자설정/앨범/삭제/큐를초기화·옛상태복원·임의정리하지마세요.
+
+근거 /private/tmp/SG2801-devlogs/PHAPQ01010/verification.json·preservation.json·review.json·change.patch·commands.txt·source-build.json·native-validation-reuse-final.json·host로그·18-native-r1/r3/r4/r5.xcresult·11-native-r1/r3.xcresult·18-native-reprocess-r3/·18-photos-original-readback.json·18-queue-readback.json·user-queue-deletion-confirmation.json 및test.md/temp.md. 고정app /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app. 실패artifact/잠금guard/partial복사도보존합니다.
+
+# 2026-10-10 최신 — 멀티포토4배 우선 촬영·초점 수정, 실기기 대기
+
+MP4FOC1009: 실제 sensor 선택/focus/LOCK 역할을 shutter 시점에 고정하여 해당 phase와 그룹 내 요청을 먼저 제출합니다. 동시 그룹/물리 센서·해상도·balanced 화질·cache/이미 촬영한 역할 제외·AE/AF LOCK·기존 prefs/큐를 보존합니다. capture graph의 AF/AE·렌즈 이동이150ms 안정된 뒤 요청하고 약2초 미수렴은 실패/재시도 안내입니다. activeFormat이 동일하면 재설정하지 않고 변경 시 터치 AF/AE 위치를복원합니다. 광각 digital 대체를허용하지않습니다(MPTELE0001).
+
+host17PASS·최종signed Debug BOKKI CAM1.0.3(18) source526/drift0/codesignPASS. binary7c36e18074335615354d029042f79d293968069d3f7cc195af1adea77feaebd3. 현재 수정 앱의 설치/실기기 검사는0입니다.11 locked/mainPID19429,18 unlocked/mainPID42514이나 camera-latest 마지막은10/09 14:39:55UTC여서 현재 작업 여부 질문 대기입니다. §11 때문에 현재 process를 유지했습니다.18 설정두파일 bytes·app support/tmp metadata 변화0. 미러링 대상은11,QuickTime USB 확인은noWindowsAvailable로18 현재 화면을 확보하지 못했습니다. 이를idle/기능PASS로오인하지마세요.
+
+10/09UTC13:49~13:50의 옛 일반session에서는물리망원minimumFocusDistance1160mm·근접한계2회/초점수렴timeout1회가있었습니다. 이는현재피사체의거리측정/수정후기능근거가아닙니다. native opt-in fixture는Tele 첫요청·터치point·AF/AE·원본EXIF를검사하고Photos없이ownDocuments폴더에근거를남깁니다.컴파일만됐고실행하지않았습니다. idle readback+fresh snapshot/새revision 후 guarded run-device.py로양기기native/실제선택UI·설치/readback을이어가고근원거리선명도/손떨림·Photos를따로수락하세요. MP4FOC1009/MPTELE0001과기존HUDLAN/HUDSIZ등미완료항목을유지합니다.
+
+근거 /private/tmp/SG2801-devlogs/MP4FOC1009/verification.json·commands.txt·activity-guard.json·preservation.json·review.json·change.patch·historical-focus-and-order.json·host.log/host-source.json·build.log/build-result.json/source-build.json·signature.log 및test.md/temp.md. app은 /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app. 이전 실패/성공artifact를덮어쓰거나현재설정/원본/큐를복원/삭제하지마세요. Git/Store/TestFlight/simulator변경0입니다.
+
+# 2026-10-09 23:50 KST 앞선 기록 — 멀티카메라 가로 HUD 배치
+
+HUDLAN1009: 양 가로 방향에서 PiP/HUD 플로팅 메뉴를 영상 상단 중앙, 정보7위젯을 왼쪽, 지도를 오른쪽 세로형 영역으로 배치했습니다. CameraUI의 upright canvas/영역 정책과 live/저장 renderer가 같은 경계를 사용합니다. menu/HUD safe-area 좌표를 통일했고 단순 회전으로 저장 위치/크기/지도 방향/배경을 재작성하지 않습니다. 새 journal optional landscapePresentation은 물리 가로 UI와 실제 main-pane 가로 출력일 때만 true이며 기존 journal은 false입니다.
+
+최종 source520/drift0·새 변경 라인 경고0·signed Debug BOKKI CAM1.0.3(18) 아이폰18 설치/readback 완료. host13/native-r2 11PASS(동일 source 재사용), 최종 가로 UI-r4 1PASS(양 방향) 및 동일 production/portrait fixture의 UI-r3 크기1PASS입니다. 실제 카메라+방향/GPS metadata 주입으로 menu 중심 오차1pt·왼쪽7카드 비충돌·오른쪽195.33×440pt 지도·0/1/9 크기 단계/영상 폭 경계를 확인했습니다. 손으로 돌린 센서 전이·새 Photos 저장본·다른 MultiCam 배치의 직접 UI 수락은 이 결과로 대신하지 않습니다.
+
+11은 마지막 snapshot도 locked라 검사/설치0, 기존 mainPID19429 유지. 초기18 snapshot 이후 자동 검사 전에 기존 일반 session에서 추가된13사진 manifest와 설정6키/Settings JSON 변경은 현재 값으로 보존했습니다. 첫 UI r1의 map press가 기존 Equal Split의 셔터에 걸려 Take-3B50D048-6219-49E7-AF21-CFA1B68BBD23을 생성했고 teardown 때문에 MOV2개가 미완결이며 WAV3.611초입니다. 기기 파일/정확한 복사본을 ui-r1-capture-preserved에 보존했고 Photos save-completed는 관찰되지 않았습니다. 이후 PiP/SkipPhotoSave로 보완했고 after-ui-r1→최종 설정 의미 변화0·원본/큐 추가/변경/삭제0(진단 로그 제외)입니다. 과거 설정 복원/파일 정리/초기화하지 않습니다.
+
+남은 HUDLAN1009는11 잠금 해제 후 현재 작업 guard·최신 source/fresh snapshot/새 revision으로 native/UI·설치, 실물 가로 양 방향/세로 복귀 화면 및 새 HUD Photos 시각 수락입니다. MCROTA/HUDSIZ/옴니 등 기존 temp 항목의 남은 기준은 그대로 유지합니다. 유효한 native/portrait UI는 hash 대조 후 재사용하며 같은 xcresult/snapshot을 덮어쓰지 않습니다. Git/Store/TestFlight/simulator 작업0입니다.
+
+근거 /private/tmp/SG2801-devlogs/HUDLAN1009/verification.json·commands.txt·review.json·preservation.json·task.patch·source-build.json·native-validation-reuse.json·portrait-validation-reuse.json·18-native-r2.xcresult·18-ui-r3/r4.xcresult·양 방향 layout/menu PNG·18-final-relevant-events.json·ui-r1-capture-preserved/ 및 test.md HUDLAN1009. app은 /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app 입니다.
+
+# 2026-10-09 22:42 KST 앞선 기록 — HUD 위젯 크기 단계 표시·지도 폭 제한
+
+HUDSIZ1009: 크기 조절 중 현재 크기를 최소0부터1씩 늘어나는 정수 단계로 표시합니다. CameraUI의 공유 정책을 pinch/handle/VoiceOver와 badge가 사용하며 일반0~21, 지도0~9입니다. 실제 최소 배율0.55에서0단계,1단계당0.05, 지도9단계가 영상 전체폭입니다. 지도preview/compass/drag와 저장renderer/snapshot도킹에 같은 폭cap을 적용합니다. 기존 연속·oversized저장값을 로드 중 재작성하지 않고 새resize만 정수로 저장합니다. badge 글자/손잡이44pt touch target은 축소해도 유지됩니다.
+
+최종 source517/drift0·새경고0·signedDebug BOKKI CAM1.0.3(18) 아이폰18 설치/readback완료. host8PASS/native-r2 8PASS/UI-r2 1PASS. 실제preview에서9→확대9→최소0→손잡이1→확대9의 정수표시/지도폭비율/영상내bounds를 확인했고 commit로그도9/0/1/9입니다. 첫 UI 실패는 최소손잡이13.2pt target을44pt로 보완했고 native OCR0/O는 실제캡처 확인 후 숫자token만 정규화했습니다. 최초 실패 evidence를 보존합니다.
+
+양 설정/mode-settings 의미변화0·기존media/queue metadata변화0·삭제0, Photos쓰기/삭제/열거0.11은 freshlocked guard로 검사시작전중단·설치0, 기존 mainPID19429 유지.18 main/testhost는 종료됐습니다. **HUDSIZ1009 남은 범위는11 잠금해제 후 같은native/UI/설치입니다.** 새Photos저장본·실물Auto회전·옴니청감과 이전 수락기준은 별도로 그대로 남아있습니다. 새simulator/Git/Store/TestFlight작업0입니다.
+
+현재 근거는 /private/tmp/SG2801-devlogs/HUDSIZ1009/verification.json·commands.txt·preservation.json·review.json·task.patch·source-build.json·host-source-parity.json·18-native-r2.xcresult·18-ui-r2.xcresult·0/1/9 PNG·18-final-widget-events.json 및 test.md HUDSIZ1009입니다. 후속 검사는 최신source확인·freshsnapshot·새revision·소유lock을 사용하고 같은 유효결과를 반복하지 않습니다.
+
+# 2026-10-09 22:00 KST 앞선 기록 — 멀티카메라 Auto 가로 미리보기 수정
+
+MCROTA1009: 세로 고정 UI에서 Auto capture의 가로 각도를 preview에도 적용한 불일치를 수정했습니다. per-sensor SDK mount map/physical observer는 정상이었고 rear 수동0도는 portrait logical90이라 정상 표시됐습니다. Auto preview를 portrait canvas90으로 센서별 변환하고 capture는 기존 물리 각도를 유지합니다. PiP rectangle display aspect도 같은 정책을 적용합니다. manual pane 우선·전역 lock/Horizon 기존 basis를 보존합니다.
+
+최종 source515/drift0·signed Debug BOKKI CAM1.0.3(18), 아이폰18 설치/readback 완료. host3PASS/native-r1 6PASS·240sensor matrix, metadata report MainActor 경고만 수정 후 해당 actual-capture fixture-r2 1PASS·최종 실제 카메라8MOV decode8PASS입니다. 가로 Auto좌/우1920×1080, Auto세로/수동0도1080×1920·30fps. 실제 phone pose는 faceUp이고 requested pose metadata matrix라 손 회전이나 Photos/UI 통과가 아닙니다.11은 locked guard에서 검사 전 중단하고 기존 앱을 종료·설치하지 않았습니다. 양 설정/mode-settings 의미 변화0·기존 원본/큐 metadata 변경0·삭제0, Photos 쓰기/삭제0.
+
+남은 MCROTA1009 기준은11 잠금/기존 작업 guard 확인 후 최신 source/새 snapshot을 이용한 native·설치,18의 실물 Auto 가로 양방향 화면과 Photos/UI 수락입니다. 손 회전 비동기 질문 응답은 아직 없습니다. 이전 HUDOVL1009/OMNASP1009의11 실제 입력·음질/Photos 수락도 그대로 남습니다. /private/tmp/SG2801-devlogs/MCROTA1009/verification.json·commands.txt·preservation.json·review.json·source-build.json·18-native-r1/r2.xcresult·matrix/final8MOV·test.md MCROTA1009가 현재 근거입니다. 새 simulator/Git/Store 작업은 없습니다.
+
+# 2026-10-09 21:25 KST 최신 — 옴니 실제 카메라·마이크 동작 확인
+
+OMNCHK1009: 대표님의 "옴니 마이크 제대로 동작하냐" 문의에 실제 아이폰18 촬영으로 확인했습니다. HUDOVL1009 final source513/drift0/signed binary 동일, production 수정·재빌드0. 실제 CameraCaptureService의 Video/물리 Wide·세로4:3·HEVC30·HDR/Horizon Off, FHD/4K × 옴니 On/Off의4take가 native1PASS/0FAIL/0SKIP 안에서 전부 통과했습니다. Front/Rear/Omni 세 SDK 입력 live·외부 입력false·mix lag0, 세로1080×1440와2160×2880·약30fps·비디오 decode/audio track을 readback했습니다. 옴니48kHz stereo AAC, Off는 이번 설정의 system mono AAC입니다. 실제 audio decode finite/nonzero·clipping0·연속 exact무음0, 480sample phase 지표는 옴니1.20/1.17입니다. 다른 시점의 주변 소리4take이므로 잡음 제거율/음성 선명도의 통제 A/B 수락은 아닙니다.
+
+검사전 일반 앱 로그에서도 최근 옴니2take의3입력 live와3840×2160 요청→2160×3840 encoder 적용을 확인했습니다. 실행 주체는 추정하지 않습니다. actual native의 video_drops32/30은 before_recording_epoch warm-up이며 accepted recording gap0; 총 drop을 녹화 중 손실로 보고하지 않습니다.11은 새 physical2 잠금 guard로 실행 전 중단했습니다. 양 설정·mode-settings 의미 변화0·기존 큐/원본 metadata 변화0·삭제0,18 진단 로그와 검사 생성 tmp영상4/profraw만 추가·변경,11 기존 appfiles 변화0입니다. Photos쓰기·삭제·열거/초기화/Git/Store 작업0.18 test host는 종료됐으며 현재 사용자 설정을 복원하거나 초기화하지 않았습니다.
+
+확인 문의와18 실제 입력/저장 검증은 test.md OMNCHK1009에 기록했습니다. **남은11 actual 촬영·같은 음원/환경의 음성/야외 잡음·Photos와 HUD UI 수락은 기존 OMNASP1009/HUDOVL1009에 유지합니다.** 아래 설치 직후 "실제18 촬영 대기"는 당시 상태이며 이번4take 근거로 갱신됐습니다. /private/tmp/SG2801-devlogs/OMNCHK1009/verification.json·commands.txt·preservation.json·18-native-physical2.xcresult·18-physical2-relevant-events.json·18-actual-media-analysis.json·18-native-physical2-OMNASP1009-actual-camera-microphone-readback.txt와4MOV가 최신 근거입니다. 후속은 최신 source guard/소유 lock/새 stage로 진행하고 현재 유효한 검사를 무조건 반복하지 않습니다.
+
+# 2026-10-09 21:08 KST 앞선 기록 — 아이폰18 옴니/HUD 수정본 설치 완료
+
+IP18OM1009: 대표님의 "아이폰18 다운" 요청에 따라 연결/잠금 해제된 아이폰18 Pro Max에 최신 BOKKI CAM1.0.3(18) 수정본을 설치했습니다. CoreDevice 설치7.651초/exit0과 앱 이름·버전·build18·com.taption.shotguide readbackPASS. 이전4016 설치 대기는 해소됐습니다. HUDOVL1009 final source513/drift0 및 signed executable SHA b2c90b6191d77ddc874fee6822b4c8df4d017c49fb4d8ed3edaec8ee8d4716a7이 같아 재빌드/반복 검사0입니다.
+
+이번 fresh before/after는18 preferences/mode-settings 의미 변화0, 현재 Application Support JSON125개 및 기존 큐/원본 존재·size/mtime 변화0·삭제0입니다. 앱 실행 요청/Photos쓰기·삭제·열거/Git/Store 작업0. 설치 요청은 완료했고 temp에서 IP18OM1009만 제거했습니다. **실제 옴니 On/Off camera/mic·야외 소리/Photos와 HUD UI 수락은 여전히 OMNASP1009/HUDOVL1009에 남아 있습니다.** 아래 이전 기록의18 설치/사후 보존 미확인은 당시 경계이며 이번 현재 설치 보존과 구분합니다. 사용자 설정·앨범·기존 처리 큐를 초기화하지 않습니다.
+
+근거 /private/tmp/SG2801-devlogs/IP18OM1009/verification.json·commands.txt·preservation.json·18-install-result.json·18-apps.json 및 전후 snapshot. 앱 artifact /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app. 후속 실제 검사는 현재 source guard/소유 lock/새 stage로 진행하며 통과한 source의 검사 결과는 재사용합니다.
+
+# 2026-10-09 앞선 기록 — 위젯 겹침·옴니 영상 비율/합성 잡음
+
+HUDOVL1009: 실촬영 화면에서 Pace·Altitude·Speed·Acceleration이 겹친 제보를 처리했습니다. 새 CameraUI/HUDWidgetCollisionLayout이 기존 비충돌 카드·크기를 보존하고 충돌한 카드를 영상 내부의 유효 위치로 옮깁니다. 표시/저장/이동·확대가 공통 정책을 사용하며 지도는 배경 계층입니다. 표시 보정은 메모리에서만 적용하고 사용자 편집 때만 기존 저장 경로로 반영합니다. 긴485'24" Pace의 한 줄 축소와 실제 제보 순서/작은 화면·회전·최대 확대·idempotence를 검사했습니다.
+
+OMNASP1009: 대표님이 "옴니를 끄면 정상 비율"이라고 확인했습니다. 제공 MOV는 회전 metadata 없는 가로2880×2160이고 당시 로그는 unrotated3840×2160 fallback을 세로 pixel buffer에 적용했습니다. EnhancedMicrophoneRecorder가 요청 크기 쌍과 일치하는 실제 buffer 크기로 encoder를 구성하게 수정했습니다. 해상도·codec·bitrate를 낮추지 않습니다. 오디오는 설정된 마이크가 공통 PCM을 전달한 지점까지만 합성하고 미도착 입력 대기는1초로 제한/진단합니다. route weight와 잡음 감쇠 gain의10ms block 경계 변경을 sample별 ramp로 바꿨습니다. 원본 audio는 clipping0과10ms 경계 derivative5.01배, 실제 엔진의 통제 재현은 수정 전0.004182099→후0.000049619935로 통과했습니다. 이 수치를 야외 전체 노이즈 감소율로 보고하지 않습니다.
+
+최종 호스트15PASS/source byte parity, 아이폰11 native r2의11PASS/0FAIL/0SKIP. 세로120×160 codec 저장과 원형shape, AAC callback 순서 비교24576sample/RMSE0, stereo/resample·외부 입력·pause·기존 파일·누락 오디오 보호와 long Pace saved renderer를 확인했습니다. r1의 AVAssetReader fixture 실패는 reader/track에 같은 asset을 쓰도록 고쳤고 실패 산출물을 유지합니다. 이후 production source는 그대로이며 실제 camera/mic 촬영 독립 테스트만 추가했습니다. final signed source513/drift0/diff-checkPASS/new-line warning0, 아이폰11 BOKKI CAM1.0.3(18) 로컬 설치/readback. 마지막 독립 테스트 warning 보정 후 재빌드된 signed binary도 다시 설치/readback 완료했습니다. 아이폰11 설정 의미 변화0·기존 큐/원본 존재/size/mtime 변화0·삭제0. 검사 생성 tmp 영상/profraw와 진단 로그만 추가/변경됐습니다. Photos 쓰기·삭제·열거0, Git/Store 작업0.
+
+**현재 미완료:** 아이폰11 UI r1/r2는 runner 초기화의 com.apple.sharing.authentication12 실패로 요청 UI 실행0. 실제 옴니 On/Off camera/mic native 테스트도 컴파일만 됐고 physical1은11 잠금 guard에서 실행 전 중단했습니다. 아이폰18은 마지막 CoreDevice4016/unavailable로 이번 설치/native/UI/사후 보존 비교가 미확인입니다. 두 기기 잠금/연결 질문은 미답변이며 같은 재시도를 반복하지 않습니다. 해소되면 최신 source guard/소유 lock/새 전후 stage로 physical2·UI r3 등 미실행 범위를 순차 진행하고, 실제 야외 소리·새 Photos 저장본·대표님 HUD 배치 수락을 별도 확인합니다. 이미 유효한15/11 결과는 hash 대조 후 재사용하며 옛 전체11회귀 대기를 이번 fixture로 완료 처리하지 않습니다.
+
+근거: /private/tmp/SG2801-devlogs/HUDOVL1009/verification.json·review.json·scope-audit.json·incremental.patch·commands.txt·preservation.json·validation-reuse.json·11-native-r2.xcresult와 PNG/MOV 첨부. 원본 분석은 /private/tmp/SG2801-devlogs/OMNASP1009/user-video-metadata.json·original-raster-evidence.json·user-audio-analysis.json·user-frame.jpg. 남은 기준은 temp.md, 완료된 구현/검사 범위는 test.md입니다. 사용자 원본·설정·앨범·기존 처리 큐는 보존합니다.
+
+# 2026-10-09 앞선 기록 — 녹화 구간 거리·평균 페이스 및 HUD 위치/터치
+
+HUDREC1009: 녹화 요청에서 거리/경과시간을0으로 시작하고 Pace는 녹화 경과시간÷거리의 평균으로 계산합니다. 미리보기 이동 제외, stop후 동결/새 녹화 초기화/취소·GPS갭·역순 보호. 녹화 전 및 유효 이동 없음은0.00/--, Speed·Grade는 기존 실시간 값입니다. 값은 preview/실시간·지연 saved HUD에 동일하게 전달하고 기존 journal은 새 optional recordingMetrics가 없으면 기존 순간 Pace를 유지합니다. 평균 기준 및 위치의 GPS/HUD 대상 질문은 미답변이라 평균과 확정 HUD 배치 문제를 먼저 처리했습니다.
+
+Dashboard 전체 화면 좌표를 실제 영상 좌표로 맞췄고 저장된 위젯 위치·크기는 초기화하지 않았습니다. 하단 지도보다 camera controls를 위에 배치하고 빈 영역·정보행은 HUD 편집 터치를 통과시켜 셔터와 지도 편집을 함께 복구했습니다. signed source509 drift0, host3/양 기기 native고유9·UI고유3PASS, 양 BOKKI CAM1.0.3(18) 로컬 install/readbackPASS. 실제 카메라/고정 GPS fixture의8위젯 video containment, actual Equal Split/PiP 선택, 각2회 녹화 완료·재시작, 지도 길게 누르기·Speed/Grade 독립 편집을 확인했습니다. Photos save는 껐으며 실제 이동 GPS 검사는 아닙니다. 초기 OCR/터치/접근성 assertion 실패와 source SHA 재사용 근거는 보존했습니다.
+
+양 prefs/mode-settings 내용 변화0·설정 JSON raw SHA도 동일,18 설정 JSON mtime만 변경. 기존 큐·원본 존재/size/mtime 변화0·삭제0(설정 JSON 제외), Photos쓰기/삭제0.11은 이번에 해제돼 최신 scoped native/UI도 완료했습니다. 이전 지도 디밍 등 과거의 전체11검사/Photos·실제 이동 수락은 개별 temp 항목을 유지합니다. 이번 ID의 남은 실제 GPS 위치/이동·거리/평균 페이스·새 Photos 저장본·대표님 화면 수락만 이어가며 이미 통과한 scoped 검사를 무조건 반복하지 않습니다. /private/tmp/SG2801-devlogs/HUDREC1009/verification.json·commands.txt·preservation-interpretation.json·runtime-recording-readback.json·validation-reuse.json·review.json 및 test.md/temp.md가 최신 근거입니다. 새 검사는 새 전후 stage·source guard·소유 lock으로 수행하고 현재 사용자 설정·앨범·큐를 보존합니다.
+
+# 2026-10-09 최신 — Dashboard Speed 유지 + Grade 추가
+
+HUDGRD1009: Speed와 Grade(경사도 %)를 함께 표시/독립 편집한다. Speed rawgrade/사용자 위치·크기는 유지하고 새 Grade rawgradient를 오른쪽(.84,.40)에 추가했다. preview/저장 renderer 모두 기존 telemetry.gradePercent를 정수 %/nil--로 표시한다. 새 export8위젯, 기존 journal에 gradient 없으면 새 Grade를 그리지 않으며 현재 mapBackgroundEnabled/direction·큐를 보존한다. 새 timer/observer/Published0, xcstrings Grade en/ko1줄만 추가.
+
+signed build(source507 drift0/signaturePASS),18 native고유8PASS(r1 7PASS/위젯중첩 fixture1FAIL→대상 Y.80 분리 r2 failed-only1PASS/production동일·inverseSHA검증),18 UI2PASS/0FAIL/0SKIP. 실제 camera+GPS fixture2.58m/s의9.3KM/H·5.8MPH와 Grade3% 동시 표시, Grade이동·크기1→1.12/Speed배치불변을 검증했다. Grade3/-12% saved raster 및 옛 journal 불변도 확인. 화면4/텍스트2·저장대표이미지는 HUDGRD1009 root에 있다. 양 기기 BOKKI CAM1.0.3(18) 로컬 설치/readback·양 설정/mode-settings 의미변화0·기존 원본/큐 metadata/삭제변화0. 이번 검사 기준은 이전 HUDSPD1009의 Grade부재 UI 조건을 대체한다.
+
+iPhone11은 여전히 잠겨 native/UI0, 해제 후 최신 source guard/새 전후stage로 동일 검사 대기. 실제 이동GPS/Grade·새촬영/Photos·대표님 화면 수락은 별도다. 과거 세션 설정의 실행주체 질문은 기존 기록에 유지하며 현재값을 초기화/복원하지 않는다. `/private/tmp/SG2801-devlogs/HUDGRD1009/verification.json`·commands.txt·test.md/temp.md가 최신 근거다. Git/스토어 수정0.
+
+# 2026-10-09 최신 — Dashboard Grade를 Speed로 교체
+
+HUDSPD1009: Grade(경사도%) 슬롯을 Speed(속도)로 교체했다. 기존 GPS telemetry와 km/h/mph 변환을 사용하고 preview/저장 renderer가 CameraUI HUDSpeedText를 공유한다. nil/음수/비유한값--,정지0.0,100미만1소수/이상정수. Swift case는 speed지만 raw persisted/accessibility ID grade를 유지해 기존 위치·크기·journal/큐를 초기화하지 않는다. 새 프레임 observer/timer/Published 없음. 오래된 dashboardLayout 없는 journal의 fallback renderer는 당시 배치를 유지한다.
+
+host2/native고유7/UI2PASS, 실제 두단위 카메라 화면4장과 저장 crop2장을 확인했다. 고정GPS fixture2.58m/s→9.3 KM/H·5.8 MPH 및 Speed longpress/edit/Grade 부재를 검사했으며 실제 이동GPS나 새촬영/Photos 수락은 별도다. native r1의6PASS/1FAIL은 OCR이Latin KM을Cyrillic КМ으로 읽은 harness 비교 문제이고, 두lookalike만 정규화한 r2 failed-only1PASS. production source동일 및 test assertion 역변환SHA 일치로 기존6PASS를 재사용했으며 r1실패/원본 근거는 보존한다. signed build/source507 drift0/signaturePASS, 양 기기 BOKKI CAM1.0.3(18) 로컬 설치/readback 완료. Git/Store 작업0.
+
+보존:11 prefs/mode-settings 변화0,여전히 잠겨native/UI 미실행.18은 자동UI 종료10:37:17 이후10:38:08~46의 별도 session84F65E0C-F895-4E31-92F8-D86F195EE0F5에서 Speed(rawgrade) 이동/배경Off/Video↔Cine가 기록돼 prefs15키·mode-settings가 바뀌었다. 실행주체를 비동기 확인 중이고 사용자라고 단정하지 않는다. 현재gradeY0.4476987/mapBackgroundEnabled=false등 최신값 유지·복원/종료0. 원본/큐 metadata는 Settings 이외 변화0·삭제0; Photos 쓰기/삭제0이며 전체미디어 bytes/앨범열거는 하지 않았다. raw preservation.json을 의미 변화0으로 바꾸지 말고 preservation-interpretation.json을 함께 읽는다. 이전09:45 사용자 변경 질문도 별도 미답변 상태이다.
+
+11 해제 후 새stage snapshot·현재source/ownerlock 기준 HUDSPD1009 `run-device.py 11 native r1`·`11 ui r1`을 순차 실행한다. 기존 MAPBGO/HUDTAL 등의11 대기는 이전source runner를 그대로 실행하지 말고 현재source로 selector를 구성한다. 실제이동GPS/새촬영·Photos/대표님 화면과18 후속실행주체 확인은 temp에 유지. 최신화면 `/private/tmp/SG2801-devlogs/HUDSPD1009/18-HUDSPD1009-en_KR-speed-preview.png`·en_US-speed-edit.png, 최신근거 `/private/tmp/SG2801-devlogs/HUDSPD1009/verification.json`·validation-reuse.json·preservation.json·preservation-interpretation.json·commands.txt 및 test.md이다.
+
+# 2026-10-09 최신 — 지도 배경 On/Off 메뉴
+
+MAPBGO1009: 상단 GPS HUD 메뉴의 Dashboard에 Map Background On/Off(한국어 지도 배경 켬/끔)를 추가했다. Off는 사방 디밍·지도 fill·저장 raster의 도킹 띠를 숨기고 도로/경로/marker/방향/출처를 유지한다. UI 레이아웃/녹화 snapshot에 저장하고 실시간 PIP 및 지연 map build/검증/재사용 모두 기록값을 사용한다. 이전 설정/journal 기본On, cache version11/defaultOn signature는 유지하고 Off signature만 구분한다. 녹화/countdown/편집 중에는 배경 변경을 막으며 현재 설정/큐를 초기화하지 않는다.
+
+signed build r2/source505 drift0/signaturePASS,18 native10/UI2PASS 및 actual menu/preview screenshot8장. 실제 Off map 도로3814pixel/빈 영역38715of44030pixel 투명, preview/saved alpha·2px export strip 제거·실제 MapLibre view/tiles 재사용·기존 On 저장 도킹48조합을 확인했다. 두 기기 BOKKI CAM1.0.3(18) 로컬 개발 빌드 설치/readback 완료. 이번 fresh before/after는 두 기기 prefs/mode-settings 의미 변화0, 기존 큐/미디어 존재·size/mtime 변화0·삭제0이며 촬영/Photos 쓰기·삭제0이다. 아래 HUDTAL1009의 이전 지도 변경 attribution 질문은 미답변이며 현재 값을 유지한다. 이번 보존을 과거 차이의 원인 확인으로 확대하지 않는다. Git/Store 작업0이다.
+
+11은 fresh before/after에서 계속 잠겨 native/UI 미실행. 잠금 해제 후 새 stage snapshot·최신 source guard/lock 기준 MAPBGO1009 `run-device.py 11 native r1`·`run-device.py 11 ui r1`을 순차 수행한다. 이전 HUDTAL/HUDSOF/HUDDIM/HUDVPT의11 대기도 현재 공통 렌더링 기준으로 추가 검증한다. 새녹화/Photos 저장본·대표님 화면/실물 회전 수락은 별도이다. native saved 경로 근거는 실제 snapshot/cache와 production raster이며 Photos 새 영상은 아니다. 새화면 `/private/tmp/SG2801-devlogs/MAPBGO1009/18-MAPBGO1009-portrait-menu-on-selected.png`·portrait-preview-off.png·portrait-preview-on.png. `/private/tmp/SG2801-devlogs/MAPBGO1009/verification.json`·commands.txt·preservation.json 및 test.md가 최신 근거이다. 이전 source의 runner/보존 snapshot을 그대로 실행하지 않는다.
+
+# 2026-10-09 최신 — 빨간 선까지 희미한 디밍 구간 확대
+
+HUDTAL1009: 디밍 배경만 Gaussian falloff와 투명 외곽 taper64분할로 변경하고 좌우75%/상하250% 범위를 사용한다. 기존 full-opacity 위치core+0.8H와 지도 tile/route viewport1.5W×2.5H·위치/크기/방향·floating/도킹/clipping은 유지했다. preview/export 공통 mask와 cache version11. 실제 저장 PNG의1~10% tail65→159px(2.45배), 사용자 빨간 선 추정 거리1.3H에서 alpha0.8→6.7%. host10/native15/UI r3의2PASS 및 screenshot12장. r1/r2 UI 실패를 보존하고 검사 목적 좌표 고정·직접 손잡이 시작/0.25초 press/편집 유지 assertion을 적용했다. production/native/host source는 이후 변경0이라 host/native 통과를 재사용했다. 최종 source505 drift0/signaturePASS, 두 기기 BOKKI CAM1.0.3(18) 로컬 설치/readback 완료. Git/Store 변경0.
+
+보존:11 설정 변화0,18 mode-settings 의미 변화0.18 지도 설정3키는09:45:12~35 별도 실행의 이동/pinch 로그와 일치해 현재 값(x0.5, scale0.982448)을 유지했고 과거 복원0이다. 직접 조작 여부를 비동기로 확인 중이며 답이 오면 attribution만 보완한다. Settings JSON 재직렬화 이외 기존 원본/큐 metadata 변화0·삭제0. raw preservation.json과 preservation-interpretation.json을 구분한다. iPhone11은 계속 잠겨 UI/native 미실행: 해제 후 최신 HUDTAL1009 source/snapshot 기준으로 검사하며 이전 HUDSOF/HUDDIM/HUDVPT의11 대기도 이 공통 검사로 확인한다. 현재 값 초기화/과거 값 복원/큐 삭제 금지. 가로 검사는 portrait UI 안의 landscape video이며 실물 회전·새촬영/Photos 수락은 별도다. `/private/tmp/SG2801-devlogs/HUDTAL1009/verification.json`·commands.txt·fade-comparison.json·test.md가 현재 기준이다.
+
+## 2026-10-09 앞선 기록 — 디밍 경계 완화·범위 추가 확대
+
+HUDSOF1009: 디밍 외곽을 좌우50%/상하150%로 두 배 확대하고32분할 quintic smootherstep으로 본체/외곽 연결을 완만하게 했다. 실제 map tile/route viewport는 이전 좌우25%/상하75%의 크기·배율을 유지한다. SwiftUI와 저장 composite의 배경/feature 범위를 분리했고 cache version10을 사용한다. host9PASS, iPhone18 native15PASS(양 경로 alpha 일치/실제 MapLibre5속도 투영/저장 도킹48조합), 실제 세로·가로 영상의 좁은 지도 UI2PASS/스크린샷12장. 이전 mask와의 fade-comparison.json에서 외곽2배와 본체 접합 기울기 완화를 확인했다. signed source505 drift0/signaturePASS, 두 기기에 BOKKI CAM1.0.3(18) 로컬 개발 빌드 설치/readback 완료. 설정/mode-settings 의미 변화0 및 기존 JSON11=173/18=124·원본/큐 metadata/삭제 변화0. Git/Store 변경0.
+
+iPhone11은 계속 잠겨 UI/native 미실행. 최신 HUDSOF1009 source/현재 snapshot에 맞춰 해당 검사를 이어가며 이전 HUDDIM/HUDVPT의11 대기도 최신 공통 검사로 확인한다. 사용자 현재 값 초기화/과거 값 복원/큐 삭제 금지. 사용자 연결감 수락 및 HUDEDG1008의 새촬영/Photos 저장본 화면 수락은 별도다. 가로 검사는 portrait UI 안의 가로 영상이며 실물 폰 회전은 미실행이다. `/private/tmp/SG2801-devlogs/HUDSOF1009/verification.json`·commands.txt·fade-comparison.json·test.md가 현재 기준이다.
+
+## 2026-10-09 앞선 기록 — 지도 축소 시 사방 디밍 확대
+
+HUDDIM1009: 지도 render overscan을 좌우25%/상하75%로 넓히고 preview/export의 alpha mask를 양축으로 곱했다. 축소 map 양옆과 모서리 fade가 화면에 보이며 도킹 면은 영상에 flush다. floating road-only·기존 위치/크기/방향/opacity·큐를 유지했고 cache version9로 구분한다. host8PASS, iPhone18 native14PASS(r1에서13개 통과+r2에서 옛 probe 수정1개 통과 재사용), 저장 도킹48조합 PASS, 실제 카메라 세로/가로 영상 UI2PASS/스크린샷12장. signed source505 drift0/signaturePASS 및 양 기기 BOKKI CAM1.0.3(18) 로컬 개발 빌드 설치·readback 완료. preferences/mode-settings 의미 변화0, 기존 JSON11=173/18=124 및 원본·큐 metadata/삭제 변화0, Git/스토어 변경0.
+
+iPhone11은 계속 잠겨 UI/native 실행0이다. temp.md HUDDIM1009/HUDVPT1009의 해당 검사를 잠금 해제 후 이어가며 새촬영/Photos 화면 수락은 기존 HUDEDG1008과 별도다. 현재 검증은 portrait UI 안의 세로/가로 영상이며 실물 폰 회전은 미실행이다. 초기 HUDDIM native r1의 실패는 옛 검사에서 영상 밖1002행을 읽은 test host crash였고 production source는 그대로다. 실패 자료를 보존하고 수정한 검사만 재실행했다. `/private/tmp/SG2801-devlogs/HUDDIM1009/verification.json`·commands.txt·test.md가 기준이다. 사용자 현재 값 초기화/과거 값 복원/큐 삭제를 하지 않는다.
+
+## 2026-10-09 앞선 기록 — 촬영 HUD 경계 수정/아이폰18 실제 UI 통과
+
+HUDVPT1009: live 지도 HUD가 실제 native 영상의 top/bottom에 붙고 영상 밖으로 이동하지 않도록 수정했다. host7PASS, iPhone18 실제 카메라 세로/가로 영상 UI2PASS(드래그/resize/screenshot10), native2PASS(저장 경계48조합), signed Debug build/source505 drift0/signaturePASS. 양 기기 BOKKI CAM1.0.3(18) 로컬 개발 빌드 설치/readback 완료. 사용자 설정/mode-settings 의미 변화0, 기존 JSON11=173/18=124 및 원본/큐 metadata/삭제 변화0. Git/스토어 변경0.
+
+iPhone11은 잠겨 UI/native 실행0, 잠금 해제 후 동일 검사 대기라 temp.md HUDVPT1009 유지. 실제 phone rotation 및 기존 HUDEDG1008의 새 촬영/Photos 화면 수락은 별도다. `/private/tmp/SG2801-devlogs/HUDVPT1009/verification.json`·commands.txt·test.md가 기준이다. 초기18 UI 실패는 저장된 back rotation270의 가로 영상을 세로로 기대한 검사 조건 문제였으며 실패 증거를 보존했다. 사용자 현재 회전/HUD 설정을 초기화하거나 과거 snapshot으로 복원하지 않는다.
+
+## 2026-10-09 앞선 기록 — 아이폰18 저장 HUD 수정 빌드 설치
+
+IP18DL1009: 아이폰18에 HUD 수정 포함 BOKKI CAM1.0.3(18) 로컬 개발 빌드를 재설치하고 CoreDevice3.813초/exit0 및 앱 이름·버전 readback을 확인했다. HUDEDG1008의 source505 drift0/signature/native-r6 검증을 재사용해 재빌드/반복 검사0. 현재 설정·기존 JSON124개·원본 metadata/삭제 변화0. 설치만 수행했고 앱 실행/Photos/스토어/Git 작업은0이다. `/private/tmp/SG2801-devlogs/IP18DL1009/verification.json`·commands.txt 및 test.md가 근거다. IP18DL1009는 완료, 아래 HUDEDG1008의 실제 촬영/Photos 화면 수락은 유지한다.
+
+## 2026-10-08 19:42 KST HUD 자동 회귀 기록
+
+HUDEDG1008: 저장 영상 HUD의6pt 도킹 여백 및 지도 bitmap 확대의 투명 가장자리 틈을 수정했다. signed Debug build/source505 drift0, host5PASS, iPhone 11 Pro/18 Pro Max 각각 native4PASS 및48가지 FHD/4K/세로/가로/scale/도킹/opacity raster 조합 PASS. 두 기기1.0.3(18) 로컬 개발 빌드 설치·readback 완료. 실제 새 촬영/Photos 저장본의 화면 수락은 별도이므로 temp.md ID 유지. test.md와 `/private/tmp/SG2801-devlogs/HUDEDG1008/verification.json`·commands.txt가 기준이다.
+
+기존 큐/JSON/원본 변화0.18의18:49:08 map drag로 위치Y0.799→0.097이 바뀐2설정은 현재값 그대로 유지했고 에이전트 UI gesture는0이다. 일반 앱 실행 주체를 추측하거나 기존 설정을 복원하지 않는다. 이 수정의 Git push/스토어 업로드는0이며 기존 제출 archive를 보존했다. 스토어 마지막 확인은 아래18:29 기록이므로 배포 후속 작업 전 현재 상태를 새로 읽는다.
+
+## 2026-10-08 18:29:17 KST 배포 확인 기록 — BOKKI CAM 1.0.3(18)
+
+BRNALL1008 스토어/배포 완료. 현재 build **e2c37aae-6d88-4686-b6be-da7ce20bd4a5**, version1.0.3/build18 VALID, review **1dcd4968-91ba-49cd-9f55-62bade63ce92**, 2026-10-08T09:11:05.544Z 제출, version/review **WAITING_FOR_REVIEW**. 새작업전현재ASC상태를읽습니다. 숫자app6804921457·com.taption.shotguide·SKU/확장식별자·기존기기데이터는유지했습니다. HealthKit메모·연락처·AFTER_APPROVAL유지, 메모는현재18에맞게갱신했습니다. 승인/공개완료아닙니다.
+
+ko/en-US사진12장도이전YYY CAM→BOKKI CAM교체완료. 원본UI/사진/기능설명/고지/순서보존·브랜드영역밖pixel동일, 다른8언어사진8장의ID/MD5보존. 전체10locale/20PNG COMPLETE/MD5/순서/OCR·이전브랜드0. 제목·설명/URL등10locale은이미새브랜드이며현재값/ID까지보존했습니다. Developer App ID4표시명·앱/확장CFBundleName·권한/배경안내6값·Photos/iCloud안내·photo/videoSoftware도BOKKI CAM에반영했습니다. 실제앱ID/모듈·기존저장파일/앨범/설정/큐ID는호환을위해그대로입니다.
+
+기본Internal그룹표시명은이제 **BOKKI CAM Internal**, 기존그룹과동일ID **6a07ae25-4122-4f8d-b215-16874a39683b**입니다. 새그룹을만들지않습니다. 18추가/IN_BETA_TESTING·실제그룹18/17 “테스트 중”·테스터1명화면확인. 기존133build모두보존·현재134. 이전RELNAM1008의17브라우저노출pending은완료했습니다. 테스터화면설치보고는17이며18클라이언트설치나11/18실기기기능통과를뜻하지않습니다.
+
+현재MACAUT1008/APRICO1008소스가새18에포함됩니다. 이전단락의“submitted17미포함”은당시상태입니다. 이두ID와BNM8C2R5D7의실물/브랜드UI·11수락/설정·기존큐차이원인대기는temp에유지합니다. 이번기기도구/데이터변경0·Gitcommit/push0·새simulator/runtime0·source262drift0. 워크트리변경분을보존합니다.
+
+명령/결과 `docs/app-store/BRNALL1008/README.md`·commands.txt·verification.json·asset-manifest.json·screenshots/12PNG·실제ASC화면3JPG 및 `/private/tmp/SG2801-devlogs/BRNALL1008/`. archive BOKKI-CAM-1.0.3-18.xcarchive·export/ShotGuide.ipa 보존. 이미완료한upload/asset교체/그룹추가/심사mutation을재실행하지않습니다. 아래는이전작업당시기록입니다.
+
+# 2026-10-08 16:03 KST 최신 — BOKKI CAM 1.0.3(17),8언어 현지화 후 심사 대기
+
+LOC10C1008 완료. 영어권은사용자지시대로기존en-US공통이며새영어locale추가없음. 일본/중국본토/대만/홍콩/인도네시아/말레이시아/베트남/태국/인도/싱가포르10개국·지역 대상으로ja,zh-Hans,zh-Hant,id,ms,vi,th,hi 제목·부제·설명·키워드·promo와대표사진1장씩8장을추가했습니다. 전체10locale/사진20장. 신규사진원본UIpixel차이0·1242×2688 RGB·서버COMPLETE/MD5일치. 기존ko/en-US정보와사진12장은ID/순서/checksum까지보존했고기존사진의YYY CAM문구는남아있습니다. 앱UI번역/새binary배포는아닙니다.
+
+대기submission e1367317-e1bf-477e-aa4f-d396dde63c38은심사전상태확인후회수/COMPLETE. 현재submission **4ce3e64e-f73e-4b0e-91fe-56f548b03cb0**,2026-10-08T07:03:30.818Z제출. 독립GET으로version/review **WAITING_FOR_REVIEW**,samebuild17/4b3ded30-7ff2-4701-9f4f-8f860983461a VALID. review메모/AFTER_APPROVAL/primaryen-US유지. 대상10지역판매설정true지만미출시이므로공개PASS가아닙니다. 가격/지역mutation0.
+
+자료 `docs/app-store/LOC10C1008/README.md`·verification.json·commands.txt·metadata.json·screenshots/8PNG·readback-gallery.jpg와 `/private/tmp/SG2801-devlogs/LOC10C1008/`. 이미완료한metadata/screenshot/review mutation을재실행하지않습니다. 새작업시fresh심사상태/새label을사용합니다. 이번앱소스/기기/Git/TestFlight작업0. 이전MACAUT1008/APRICO1008개발소스는submitted17에미포함이며실기기차이/11수락대기는그대로입니다. 이전배포기록은당시상태입니다.
+
+# 2026-10-08 최신 — BOKKI CAM 1.0.3(17), 심사 대기 중
+
+사용자 요청 “APP이름 BOKKI CAM으로 변경해서 올려”에 따라 앱/확장 표시명과 권한·설정·지원 링크가 새 이름인 바이너리를 업로드했습니다. build`4b3ded30-7ff2-4701-9f4f-8f860983461a` VALID, ShotGuide Internal API IN_BETA_TESTING 및 테스터1명 연결 확인. 브라우저 로그인 만료로 그룹 빌드·테스터 화면 readback은 pending입니다. 새 로그인 후 화면만 검증하며 업로드/심사 mutation을 반복하지 않습니다.
+
+기존16 심사를 취소하고 같은 출시1.0.3을build17로 교체, submission`e1367317-e1bf-477e-aa4f-d396dde63c38` WAITING_FOR_REVIEW. 스토어 한국어/영어 BOKKI CAM·새 bokkiyaw.com URL/지원 메일·AFTER_APPROVAL 유지. Apple 승인/공개 완료가 아닙니다. main HEAD64c653e 위의 이름/문서/마케팅 변경 및 build17은 아직 미커밋이며 commit/push하지 않았습니다. 원본/앨범/큐/기존 변경분을 보존했습니다.
+
+명령·증거 `/private/tmp/SG2801-devlogs/RELNAM1008/` 및 `docs/app-store/RELNAM1008/release-verification.json`, test.md RELNAM1008. Release archive/export/upload PASS, 실제main/Controls/Lock Screen capture3bundle 새 이름/서명 PASS. 현재11 disconnected; 실기기 이름/설정 링크 UI 및 기존 Auto/광학 수락은 pending. 아래 이전 배포/검증 기록은 당시 상태입니다.
+
 # 2026-10-07 최신 배포 — 1.0.3(16), 심사 대기 중
 
 사용자 요청으로 최신 main07dbd08 기능 소스를1.0.3(16) Release로 archive/export/upload했습니다. TestFlight build`56f658a3-8354-4bb3-8cbc-bf37b6a17450` VALID, ShotGuide Internal 그룹/테스터1명 노출을 API와 Chrome에서 확인했습니다. 그룹 빌드“테스트 중”과 상세“ShotGuide Internal 내부1”을 확인했으며 테스터 기기에16을 설치했다고 보고하지 않습니다.
@@ -111,3 +289,13 @@ RELAPP1006 호스트690PASS/0FAIL과 수정 뒤 CameraKit552PASS·package audit 
 검증은 기존 source SHA·실행 명령·xcresult·Photos 내보내기 근거가 유효하면 재사용하고 새로운 변경/실패에 필요한 범위만 실행하세요. 새 label을 쓰고 before snapshot/완료 산출물을 덮어쓰지 마세요. 녹화·저장 작업의 terminal readback을 확인하기 전 앱을 재설치/종료하지 마세요. noncritical 열/메모리/저전력에서 선택 기능·포맷·FPS·HDR·화질·bitrate를 낮추지 말고 실제 미지원·권한/IO 오류를 구분하세요. HW only가 멀티카메라 기본입니다. 새 외부 라이브러리보다 기존 패키지 책임 분리를 우선하고 독립 읽기 리뷰만 병렬로 맡기세요. Xcode는 한 번에 하나, jobs4와 `/private/tmp/HZBLK92301-device-derived`만 재사용하세요.
 
 배포·심사 근거/명령은 `/private/tmp/SG2801-devlogs/RELAPP1006/`의 release-verification.json, ipa-health-check.json, archive-runtime-ownership.json, install11-readback.json, testflight-api-readback.json, web-readback.json, review-api-readback.json, commands.txt/api-commands.jsonl입니다. 기존 기능 근거는 docs/development-validation.md 및 temp.md의 ID로 찾고 긴 기록/캐시·DerivedData·archive를 재귀 검색하지 마세요. TestFlight 후속 요청도 처리된 빌드를 ShotGuide Internal에 넣고 그룹/테스터 노출까지 readback하세요. 메인 commit/push·외부 제출은 현재 사용자 요청 범위만 수행하세요.
+
+
+### MACAUT1008 — 2026-10-08 자동 접사·꽃 UI 제거
+접사 수동 꽃 버튼 삭제·legacy Off 기본설정 키 읽기/쓰기 중단·모든 live 경로 SDK 기본 자동 설정을 구현했습니다. legacy Codable 필드는 profile/기존 큐 호환을 위해 유지합니다. signed build71.488초·아이폰18 SDK3센서/대상1 PASS·actual ready 8모드 UI/대상1 PASS. 원본 삭제0·원본 미디어 size/mtime 차이0·source505 drift0. Preferences3 raw 변화는 semantic동일, 큐3 raw 변화는 dictionary 순서/컨테이너 경로 재배치로 semantic동일, Video profile은 lens UW→Wide/zoom0.5→1/SW aperture true→false입니다. UI 종료13:57:21 후 새 앱 PID34594(실행 주체 미확인)와13:57:30 profile 갱신이 있어 사용자 직접 조작 여부 질문은 대기합니다. 현재 설정과 새 처리 산출물은 보존하고 무단 복원/삭제/새 PID 종료하지 않습니다. 사용자 명시 restart override로 검사했으며 idle 확인으로 보고하지 않습니다.11 disconnected·근원거리 실제 초점/handoff 미검증. 기존 배포1.0.3(17) archive/IPA/심사에는 이번 개발 변경이 포함되지 않으며 새 업로드하지 않았습니다. 세부 명령·실행·차이는 MACAUT1008/commands.txt·validation-result.json·preservation.json 및 test.md 해당 ID를 좁게 읽습니다.
+
+
+### APRICO1008 — 2026-10-08 조리개 Auto 배지 제거
+상단 iris 위 Auto 문자/사각 배지만 제거했습니다. 자동 조리개/f값 읽기/iris/접근성/popup/HW·SW 수동 배지 유지. 단일 View 표시 변경·다른 source504 SHA동일·signed build14.148초/codesign PASS·505 drift0·18 기존 UI 대상1 PASS(69.750초)/지원8모드 ready. Video/Photo PNG에서 Auto 배지 부재와 iris 유지 확인.11 disconnected·TestFlight 미반영.
+
+보존 대조는 별도 미완료: 검사 종료14:28:07 후 새 앱 PID34823/profile mtime14:29:05에서 Video→dualCapture/HW only→SW+HW 등 실제 prefs12개 및 mode-settings가 바뀌었습니다. 기존 blocked MultiPhoto3·LUT 실패 Dual1 take의 큐/staging이 사라져 before JSON127→after122(121 SHA동일+mode-settings1 변경/누락JSON5)입니다. 이전 원본 Photos 저장 ID11개는 JSON에 있지만 live asset 존재는 재조회하지 않았습니다. 직접 설정 변경/처리 목록 삭제 여부 질문은 대기이며 현재 값/파일을 무단 복원·추가 삭제/새 PID 종료하지 않습니다. 이 UI 검사는 앱 launch/terminate·ready 검사·screenshot뿐이며 촬영/Photos 쓰기·삭제/처리 목록 삭제를 호출하지 않았습니다. 현재 차이를 보존 PASS·완료 정리로 단정하지 않습니다. source 반영과 데이터 차이 조사를 분리하며 새 실행 전 APRICO1008/preservation.json·test.md 해당 ID를 좁게 읽으세요. 명령/증거는 APRICO1008/commands.txt·validation-result.json·18-ui-r1.xcresult·ui-readback.json·aperture-button.patch.

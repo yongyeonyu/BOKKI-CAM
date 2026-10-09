@@ -77,6 +77,8 @@ struct RideDashboardHUD: View {
     let forceMapRadar: Bool
     let opacity: Double
     let isEditing: Bool
+    let videoBounds: CGRect
+    var landscapePresentation: Bool = false
     @Binding var layout: RideHUDLayoutSnapshot
     @Binding var selectedWidget: RideHUDWidgetID?
     let onBeginEditing: (RideHUDWidgetID) -> Void
@@ -89,15 +91,17 @@ struct RideDashboardHUD: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let displayedLayout = layout.resolvingCollisions(in: proxy.size, landscapePresentation: landscapePresentation)
             ZStack {
                 editableWidget(
                     .date,
                     in: proxy.size,
-                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .date, in: proxy.size)
+                    displayedLayout: displayedLayout,
+                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .date, in: proxy.size, landscapePresentation: landscapePresentation)
                 ) {
                     // HUDFADE03A: align the full-width date text to its canvas-center side.
                     let dateEdge = HUDMetricAlignment(
-                        normalizedCenterX: layout.layout(for: .date).normalizedX
+                        normalizedCenterX: landscapePresentation ? 0 : displayedLayout.layout(for: .date).normalizedX
                     )
                     let dateAlignment: Alignment = dateEdge == .leading ? .leading : .trailing
                     TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -116,65 +120,96 @@ struct RideDashboardHUD: View {
                 editableWidget(
                     .altitude,
                     in: proxy.size,
-                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .altitude, in: proxy.size)
+                    displayedLayout: displayedLayout,
+                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .altitude, in: proxy.size, landscapePresentation: landscapePresentation)
                 ) {
-                    dashboardMetric("Altitude", value: altitudeValue, unit: measurementSystem.altitudeUnit, widget: .altitude, canvasSize: proxy.size)
+                    dashboardMetric("Altitude", value: altitudeValue, unit: measurementSystem.altitudeUnit, widget: .altitude, canvasSize: proxy.size, displayedLayout: displayedLayout)
+                }
+                editableWidget(
+                    .speed,
+                    in: proxy.size,
+                    displayedLayout: displayedLayout,
+                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .speed, in: proxy.size, landscapePresentation: landscapePresentation)
+                ) {
+                    dashboardMetric(String(localized: "Speed"), value: speedValue,
+                        unit: measurementSystem.speedUnit, widget: .speed, canvasSize: proxy.size, displayedLayout: displayedLayout)
                 }
                 editableWidget(
                     .grade,
                     in: proxy.size,
-                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .grade, in: proxy.size)
+                    displayedLayout: displayedLayout,
+                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .grade, in: proxy.size, landscapePresentation: landscapePresentation)
                 ) {
-                    dashboardMetric("Grade", value: gradeValue, unit: "%", widget: .grade, canvasSize: proxy.size)
+                    dashboardMetric(String(localized: "Grade"), value: gradeValue,
+                        unit: "%", widget: .grade, canvasSize: proxy.size, displayedLayout: displayedLayout)
                 }
                 editableWidget(
                     .acceleration,
                     in: proxy.size,
-                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .acceleration, in: proxy.size)
+                    displayedLayout: displayedLayout,
+                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .acceleration, in: proxy.size, landscapePresentation: landscapePresentation)
                 ) {
                     dashboardMetric(
                         "Acceleration",
                         value: String(format: "%.2f", levelMonitor.userAccelerationG),
                         unit: "G",
                         widget: .acceleration,
-                        canvasSize: proxy.size
+                        canvasSize: proxy.size,
+                        displayedLayout: displayedLayout
                     )
                 }
                 editableWidget(
                     .distance,
                     in: proxy.size,
-                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .distance, in: proxy.size)
+                    displayedLayout: displayedLayout,
+                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .distance, in: proxy.size, landscapePresentation: landscapePresentation)
                 ) {
-                    dashboardMetric("Total Distance", value: distanceValue, unit: measurementSystem.distanceUnit, widget: .distance, canvasSize: proxy.size)
+                    dashboardMetric("Total Distance", value: distanceValue, unit: measurementSystem.distanceUnit, widget: .distance, canvasSize: proxy.size, displayedLayout: displayedLayout)
                 }
                 editableWidget(
                     .pace,
                     in: proxy.size,
-                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .pace, in: proxy.size)
+                    displayedLayout: displayedLayout,
+                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .pace, in: proxy.size, landscapePresentation: landscapePresentation)
                 ) {
-                    dashboardMetric("Pace", value: paceValue, unit: "/\(measurementSystem.distanceUnit)", widget: .pace, canvasSize: proxy.size)
+                    dashboardMetric("Pace", value: paceValue, unit: "/\(measurementSystem.distanceUnit)", widget: .pace, canvasSize: proxy.size, displayedLayout: displayedLayout)
                 }
                 editableWidget(
                     .map,
                     in: proxy.size,
-                    baseSize: RideHUDDashboardLayoutMetrics.baseSize(for: .map, in: proxy.size)
+                    displayedLayout: displayedLayout,
+                    baseSize: mapBaseSize(in: proxy.size)
                 ) {
                     RideMapCard(
                         location: RacingHUDMapStyle.mapLocation(location, telemetry: telemetry),
                         track: track,
                         forceRadar: forceMapRadar,
-                        placement: RideHUDDashboardLayoutMetrics.mapPlacement(
-                            layout: layout.exportLayout(style: .dashboard, opacity: opacity), in: proxy.size),
+                        placement: HUDMapFadeLayout.placement(
+                            normalizedCenterY: layout.layout(for: .map).normalizedY,
+                            verticalLimits: normalizedLimits(for: .map, in: proxy.size,
+                                baseSize: mapBaseSize(in: proxy.size)).y),
                         layoutAccessibilityValue: isEditing ? dashboardMapPositionAccessibilityValue : nil,
-                        orientation: layout.mapOrientation
+                        orientation: layout.mapOrientation,
+                        backgroundEnabled: layout.mapBackgroundEnabled
                     )
                 }
+                .clipShape(Path(videoBounds))
                 RideHUDMapCompassButton(orientation: layout.mapOrientation) {
                     layout.mapOrientation = layout.mapOrientation == .northUp ? .courseUp : .northUp
                     onLayoutChanged()
                 }
                 .position(mapCompassCenter(in: proxy.size))
+                .clipShape(Path(videoBounds))
                 .zIndex(2)
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestRideHUDPreview") {
+                    Color.clear
+                        .frame(width: videoBounds.width, height: videoBounds.height)
+                        .position(x: videoBounds.midX, y: videoBounds.midY)
+                        .allowsHitTesting(false)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("HUD video region")
+                        .accessibilityIdentifier("shotguide.ride.hud.videoBounds")
+                }
             }
             .coordinateSpace(name: Self.canvasCoordinateSpace)
         }
@@ -191,11 +226,13 @@ struct RideDashboardHUD: View {
     private func editableWidget<Content: View>(
         _ widget: RideHUDWidgetID,
         in size: CGSize,
+        displayedLayout: RideHUDLayoutSnapshot,
         baseSize: CGSize,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        let widgetLayout = layout.layout(for: widget)
-        let scale = widgetLayout.scale
+        let widgetLayout = displayedLayout.layout(for: widget)
+        let scale = widgetLayout.displayScale(for: widget)
+        let sizeStep = HUDWidgetSizeSteps.step(for: scale, isMap: widget == .map)
         ZStack {
             content()
                 .frame(width: baseSize.width, height: baseSize.height)
@@ -209,23 +246,26 @@ struct RideDashboardHUD: View {
                     if isEditing { onSelectionChanged(widget) }
                 }
                 .simultaneousGesture(widgetDragGesture(for: widget, in: size, baseSize: baseSize))
-                .simultaneousGesture(widgetMagnificationGesture(for: widget))
+                .simultaneousGesture(widgetMagnificationGesture(for: widget, in: size))
                 .accessibilityHidden(true)
             if isEditing && selectedWidget == widget {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(.yellow, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
                     .allowsHitTesting(false)
+                sizeStepBadge(for: widget, step: sizeStep, scale: CGFloat(scale))
                 Circle()
                     .fill(.yellow)
-                    .frame(width: 24, height: 24)
+                    // HUDSIZ1009: shrinking a card must not shrink its resize target.
+                    .frame(width: 24 / scale, height: 24 / scale)
                     .overlay(Circle().stroke(.black.opacity(0.65), lineWidth: 1))
+                    .frame(width: 44 / scale, height: 44 / scale)
                     .contentShape(Circle())
-                    .gesture(widgetResizeHandleGesture(for: widget, baseSize: baseSize))
+                    .gesture(widgetResizeHandleGesture(for: widget, in: size, baseSize: baseSize))
                     .accessibilityIdentifier("shotguide.ride.hud.widget.\(widget.rawValue).resizeHandle")
                     .accessibilityLabel("Resize \(widget.title)")
                     .accessibilityHint("Drag to resize")
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(4)
+                    .padding(4 / scale)
             }
         }
         .frame(width: baseSize.width, height: baseSize.height)
@@ -233,7 +273,7 @@ struct RideDashboardHUD: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.ride.hud.widget.\(widget.rawValue)")
         .accessibilityLabel(widget.title)
-        .accessibilityValue(widgetAccessibilityValue(for: widget))
+        .accessibilityValue(widgetAccessibilityValue(for: widget, displayedLayout: displayedLayout))
         .accessibilityHint(isEditing
             ? Text("Drag to move. Pinch to resize.")
             : Text("Touch and hold to edit the HUD."))
@@ -258,24 +298,45 @@ struct RideDashboardHUD: View {
         .scaleEffect(scale)
         // MAPHUD1001: the wider map must not cover telemetry text.
         .zIndex(isEditing && selectedWidget == widget ? 1 : (widget == .map ? -1 : 0))
-        .position(widgetCenter(for: widget, in: size, baseSize: baseSize))
+        .position(widgetCenter(for: widget, in: size, baseSize: baseSize, displayedLayout: displayedLayout))
+    }
+
+    private func sizeStepBadge(for widget: RideHUDWidgetID, step: Int, scale: CGFloat) -> some View {
+        // HUDSIZ1009: keep the editing readout legible even at step 0.
+        HStack(spacing: 4 / scale) {
+            Text("Size")
+            Text(verbatim: String(step)).monospacedDigit()
+        }
+        .font(.system(size: 12 / scale, weight: .semibold))
+        .foregroundStyle(.yellow)
+        .padding(.horizontal, 6 / scale)
+        .padding(.vertical, 3 / scale)
+        .background(.black.opacity(0.85), in: Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Size"))
+        .accessibilityValue(String(step))
+        .accessibilityIdentifier("shotguide.ride.hud.widget.\(widget.rawValue).sizeStep")
+        .allowsHitTesting(false)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(4 / scale)
     }
 
     private func mapCompassCenter(in size: CGSize) -> CGPoint {
-        let baseSize = RideHUDDashboardLayoutMetrics.baseSize(for: .map, in: size)
+        let baseSize = mapBaseSize(in: size)
         let map = layout.layout(for: .map)
         let center = widgetCenter(for: .map, in: size, baseSize: baseSize)
-        let width = baseSize.width * CGFloat(map.scale)
-        let height = baseSize.height * CGFloat(map.scale)
+        let width = baseSize.width * CGFloat(map.displayScale(for: .map))
+        let height = baseSize.height * CGFloat(map.displayScale(for: .map))
         // The edit resize handle keeps its own upper corner.
         let inset: CGFloat = isEditing && selectedWidget == .map ? 60 : 28
         return CGPoint(x: center.x + width / 2 - min(inset, width / 2),
                        y: center.y - height / 2 + min(28, height / 2))
     }
 
-    private func widgetAccessibilityValue(for widget: RideHUDWidgetID) -> String {
-        let value = layout.layout(for: widget)
-        return "Position \(value.normalizedX.formatted(.number.precision(.fractionLength(3)))), \(value.normalizedY.formatted(.number.precision(.fractionLength(3)))); Scale \(value.scale.formatted(.number.precision(.fractionLength(2))))"
+    private func widgetAccessibilityValue(for widget: RideHUDWidgetID, displayedLayout: RideHUDLayoutSnapshot) -> String {
+        let value = displayedLayout.layout(for: widget)
+        let scale = value.displayScale(for: widget)
+        return "Position \(value.normalizedX.formatted(.number.precision(.fractionLength(3)))), \(value.normalizedY.formatted(.number.precision(.fractionLength(3)))); Scale \(scale.formatted(.number.precision(.fractionLength(2)))); Size \(HUDWidgetSizeSteps.step(for: scale, isMap: widget == .map))"
     }
 
     private func moveWidget(
@@ -288,16 +349,20 @@ struct RideDashboardHUD: View {
         guard isEditing else { return }
         onSelectionChanged(widget)
         let limits = normalizedLimits(for: widget, in: size, baseSize: baseSize)
-        var updated = layout.layout(for: widget)
+        var updated = layout.resolvingCollisions(in: size, landscapePresentation: landscapePresentation).layout(for: widget)
         updated.normalizedX = min(
             max(updated.normalizedX + deltaX, limits.x.lowerBound),
             limits.x.upperBound
         )
         updated.normalizedY = min(
-            max(updated.normalizedY + deltaY, limits.y.lowerBound),
+            max((widget == .map
+                ? min(max(updated.normalizedY, limits.y.lowerBound), limits.y.upperBound)
+                : updated.normalizedY) + deltaY,
+                limits.y.lowerBound),
             limits.y.upperBound
         )
-        layout.set(updated, for: widget)
+        if widget == .map { preserveMapDock(&updated, limits: limits.y) }
+        updateWidget(updated, for: widget, in: size)
         recordCommittedInteraction(for: widget, action: "accessibility_move")
         onLayoutChanged()
     }
@@ -309,16 +374,17 @@ struct RideDashboardHUD: View {
         baseSize: CGSize
     ) {
         guard isEditing else { return }
-        let delta: Double
+        let delta: Int
         switch direction {
-        case .increment: delta = 0.1
-        case .decrement: delta = -0.1
+        case .increment: delta = 1
+        case .decrement: delta = -1
         @unknown default: return
         }
         onSelectionChanged(widget)
-        var updated = layout.layout(for: widget)
-        updated.scale = min(max(updated.scale + delta, 0.55), 1.6)
-        layout.set(updated, for: widget)
+        let step = HUDWidgetSizeSteps.step(for: layout.layout(for: widget).scale, isMap: widget == .map)
+        var updated = resizedWidget(widget,
+            scale: HUDWidgetSizeSteps.scale(for: step + delta, isMap: widget == .map), in: size)
+        updateWidget(updated, for: widget, in: size)
         let limits = normalizedLimits(for: widget, in: size, baseSize: baseSize)
         updated.normalizedX = min(
             max(updated.normalizedX, limits.x.lowerBound),
@@ -328,7 +394,8 @@ struct RideDashboardHUD: View {
             max(updated.normalizedY, limits.y.lowerBound),
             limits.y.upperBound
         )
-        layout.set(updated, for: widget)
+        if widget == .map { preserveMapDock(&updated, limits: limits.y) }
+        updateWidget(updated, for: widget, in: size)
         recordCommittedInteraction(for: widget, action: "accessibility_resize")
         onLayoutChanged()
     }
@@ -336,25 +403,30 @@ struct RideDashboardHUD: View {
     private func widgetCenter(
         for widget: RideHUDWidgetID,
         in size: CGSize,
-        baseSize: CGSize
+        baseSize: CGSize,
+        displayedLayout: RideHUDLayoutSnapshot? = nil
     ) -> CGPoint {
-        let value = layout.layout(for: widget)
-        let halfWidth = baseSize.width * CGFloat(value.scale) / 2
-        let halfHeight = baseSize.height * CGFloat(value.scale) / 2
-        let textCenter = HUDWidgetBounds.center(
-            normalizedCenter: CGPoint(x: value.normalizedX, y: value.normalizedY),
-            widgetSize: CGSize(width: halfWidth * 2, height: halfHeight * 2), canvasSize: size)
+        let value = (displayedLayout ?? (widget == .map ? layout : layout.resolvingCollisions(in: size, landscapePresentation: landscapePresentation))).layout(for: widget)
+        let scale = value.displayScale(for: widget)
+        let halfWidth = baseSize.width * CGFloat(scale) / 2
+        let halfHeight = baseSize.height * CGFloat(scale) / 2
+        if landscapePresentation {
+            let displayed = displayedLayout ?? layout.resolvingCollisions(in: size, landscapePresentation: true)
+            let frame = RideHUDDashboardLayoutMetrics.placedFrame(for: widget,
+                layout: displayed.exportLayout(style: .dashboard, opacity: 1, landscapePresentation: true), in: size)
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
         return CGPoint(
             x: widget == .map
-                ? RideHUDDashboardLayoutMetrics.mapCenterX(
-                    normalizedX: value.normalizedX,
-                    mapWidth: halfWidth * 2, canvasWidth: size.width
-                )
-                : textCenter.x,
+                ? min(max(CGFloat(value.normalizedX) * size.width,
+                          videoBounds.minX + min(halfWidth, videoBounds.width / 2)),
+                      videoBounds.maxX - min(halfWidth, videoBounds.width / 2))
+                : CGFloat(value.normalizedX) * size.width,
             y: widget == .map
-                ? RideHUDDashboardLayoutMetrics.mapCenterY(normalizedY: value.normalizedY,
-                    mapHeight: halfHeight * 2, canvasSize: size)
-                : textCenter.y
+                ? HUDMapFadeLayout.previewCenterY(normalizedCenterY: value.normalizedY,
+                    cardHeight: halfHeight * 2, canvasSize: size, videoBounds: videoBounds,
+                    layoutCardHeight: size.height * 0.18 * CGFloat(scale))
+                : CGFloat(value.normalizedY) * size.height
         )
     }
 
@@ -384,21 +456,34 @@ struct RideDashboardHUD: View {
                     onSelectionChanged(widget)
                 }
                 if dragOrigins[widget] == nil {
-                    let current = layout.layout(for: widget)
-                    dragOrigins[widget] = CGPoint(x: current.normalizedX, y: current.normalizedY)
+                    let current = layout.resolvingCollisions(in: size, landscapePresentation: landscapePresentation).layout(for: widget)
+                    let limits = normalizedLimits(for: widget, in: size, baseSize: baseSize)
+                    dragOrigins[widget] = CGPoint(
+                        x: widget == .map
+                            ? min(max(current.normalizedX, limits.x.lowerBound), limits.x.upperBound)
+                            : current.normalizedX,
+                        y: widget == .map
+                            ? min(max(current.normalizedY, limits.y.lowerBound), limits.y.upperBound)
+                            : current.normalizedY)
                 }
                 guard let origin = dragOrigins[widget] else { return }
                 let limits = normalizedLimits(for: widget, in: size, baseSize: baseSize)
-                var updated = layout.layout(for: widget)
+                var updated = layout.resolvingCollisions(in: size, landscapePresentation: landscapePresentation).layout(for: widget)
                 updated.normalizedX = min(
-                    max(origin.x + value.translation.width / size.width, limits.x.lowerBound),
+                    max(origin.x + value.translation.width / dragWidth(for: widget, in: size), limits.x.lowerBound),
                     limits.x.upperBound
                 )
                 updated.normalizedY = min(
-                    max(origin.y + value.translation.height / size.height, limits.y.lowerBound),
+                    max(origin.y + (widget == .map && !landscapePresentation
+                        ? HUDMapFadeLayout.previewDragDeltaY(translation: value.translation.height,
+                            cardHeight: baseSize.height * CGFloat(updated.displayScale(for: widget)),
+                            canvasSize: size, videoBounds: videoBounds,
+                            layoutCardHeight: size.height * 0.18 * CGFloat(updated.displayScale(for: widget)))
+                        : Double(value.translation.height / size.height)), limits.y.lowerBound),
                     limits.y.upperBound
                 )
-                layout.set(updated, for: widget)
+                if widget == .map { preserveMapDock(&updated, limits: limits.y) }
+                updateWidget(updated, for: widget, in: size)
             }
             .onEnded { _ in
                 guard dragOrigins.removeValue(forKey: widget) != nil else { return }
@@ -407,7 +492,7 @@ struct RideDashboardHUD: View {
             }
     }
 
-    private func widgetMagnificationGesture(for widget: RideHUDWidgetID) -> some Gesture {
+    private func widgetMagnificationGesture(for widget: RideHUDWidgetID, in size: CGSize) -> some Gesture {
         MagnificationGesture()
             .onChanged { value in
                 guard isEditing,
@@ -418,12 +503,11 @@ struct RideDashboardHUD: View {
                     onSelectionChanged(widget)
                 }
                 if scaleOrigins[widget] == nil {
-                    scaleOrigins[widget] = layout.layout(for: widget).scale
+                    scaleOrigins[widget] = layout.layout(for: widget).displayScale(for: widget)
                 }
                 guard let origin = scaleOrigins[widget] else { return }
-                var updated = layout.layout(for: widget)
-                updated.scale = min(max(origin * Double(value), 0.55), 1.6)
-                layout.set(updated, for: widget)
+                let updated = resizedWidget(widget, scale: origin * Double(value), in: size)
+                updateWidget(updated, for: widget, in: size)
             }
             .onEnded { _ in
                 guard scaleOrigins.removeValue(forKey: widget) != nil else { return }
@@ -434,6 +518,7 @@ struct RideDashboardHUD: View {
 
     private func widgetResizeHandleGesture(
         for widget: RideHUDWidgetID,
+        in size: CGSize,
         baseSize: CGSize
     ) -> some Gesture {
         DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.canvasCoordinateSpace))
@@ -441,17 +526,14 @@ struct RideDashboardHUD: View {
                 guard isEditing, selectedWidget == widget else { return }
                 activeResizeHandleWidget = widget
                 if scaleOrigins[widget] == nil {
-                    scaleOrigins[widget] = layout.layout(for: widget).scale
+                    scaleOrigins[widget] = layout.layout(for: widget).displayScale(for: widget)
                 }
                 guard let origin = scaleOrigins[widget] else { return }
                 let outwardDrag = max(value.translation.width, -value.translation.height)
                 let denominator = max(baseSize.width, baseSize.height)
-                var updated = layout.layout(for: widget)
-                updated.scale = min(
-                    max(origin + Double(outwardDrag / max(denominator, 1)), 0.55),
-                    1.6
-                )
-                layout.set(updated, for: widget)
+                let updated = resizedWidget(widget,
+                    scale: origin + Double(outwardDrag / max(denominator, 1)), in: size)
+                updateWidget(updated, for: widget, in: size)
             }
             .onEnded { _ in
                 guard scaleOrigins.removeValue(forKey: widget) != nil else {
@@ -471,13 +553,13 @@ struct RideDashboardHUD: View {
         baseSize: CGSize
     ) -> Bool {
         let value = layout.layout(for: widget)
-        let scale = CGFloat(value.scale)
+        let scale = CGFloat(value.displayScale(for: widget))
         let center = widgetCenter(for: widget, in: size, baseSize: baseSize)
         let handleCenter = CGPoint(
-            x: center.x + (baseSize.width / 2 - 16) * scale,
-            y: center.y - (baseSize.height / 2 - 16) * scale
+            x: center.x + baseSize.width * scale / 2 - 26,
+            y: center.y - baseSize.height * scale / 2 + 26
         )
-        let hitSize = max(44, 32 * scale)
+        let hitSize: CGFloat = 44
         return CGRect(
             x: handleCenter.x - hitSize / 2,
             y: handleCenter.y - hitSize / 2,
@@ -496,7 +578,8 @@ struct RideDashboardHUD: View {
             "widget_id": widget.rawValue,
             "normalized_x": value.normalizedX.formatted(.number.precision(.fractionLength(4))),
             "normalized_y": value.normalizedY.formatted(.number.precision(.fractionLength(4))),
-            "scale": value.scale.formatted(.number.precision(.fractionLength(4)))
+            "scale": value.scale.formatted(.number.precision(.fractionLength(4))),
+            "size_step": String(HUDWidgetSizeSteps.step(for: value.scale, isMap: widget == .map))
         ])
     }
 
@@ -506,16 +589,88 @@ struct RideDashboardHUD: View {
         baseSize: CGSize
     ) -> (x: ClosedRange<Double>, y: ClosedRange<Double>) {
         let value = layout.layout(for: widget)
-        let halfWidth = baseSize.width * CGFloat(value.scale) / 2
-        let halfHeight = baseSize.height * CGFloat(value.scale) / 2
-        let horizontalInset = widget == .map ? min(halfWidth, size.width / 2) : max(18, halfWidth + 6)
+        let scale = value.displayScale(for: widget)
+        let halfWidth = baseSize.width * CGFloat(scale) / 2
+        let halfHeight = baseSize.height * CGFloat(scale) / 2
+        if landscapePresentation {
+            let width = dragWidth(for: widget, in: size)
+            let inset = min(0.5, Double(halfWidth / max(width, 1)))
+            let yInset = min(0.5, Double(halfHeight / max(size.height, 1)))
+            return (inset...(1 - inset), yInset...(1 - yInset))
+        }
+        let horizontalInset = widget == .map ? min(halfWidth, size.width / 2) : halfWidth + size.width * 0.01
         let xLower = min(0.5, max(0, Double(horizontalInset / max(size.width, 1))))
         let xUpper = max(xLower, min(1, Double(size.width - horizontalInset) / Double(max(size.width, 1))))
-        let yLower = min(0.5, max(0, Double(max(72, halfHeight + 6) / max(size.height, 1))))
-        let yUpper = max(yLower, min(1, Double((size.height - max(170, halfHeight + 6)) / max(size.height, 1))))
-        return (xLower...xUpper, widget == .map
-            ? HUDMapFadeLayout.verticalCenterLimits(cardHeight: halfHeight * 2, canvasSize: size)
+        let yLower = min(0.5, max(0, Double((halfHeight + size.height * 0.006) / max(size.height, 1))))
+        let yUpper = max(yLower, min(1, Double((size.height - halfHeight - size.height * 0.006) / max(size.height, 1))))
+        let mapInset = min(halfWidth, videoBounds.width / 2)
+        let mapXLower = Double((videoBounds.minX + mapInset) / max(size.width, 1))
+        let mapXUpper = max(mapXLower, Double((videoBounds.maxX - mapInset) / max(size.width, 1)))
+        return (widget == .map ? mapXLower...mapXUpper : xLower...xUpper, widget == .map
+            ? HUDMapFadeLayout.verticalCenterLimits(cardHeight: size.height * 0.18 * CGFloat(scale), canvasSize: size)
             : yLower...yUpper)
+    }
+
+    private func dragWidth(for widget: RideHUDWidgetID, in size: CGSize) -> CGFloat {
+        guard landscapePresentation else { return size.width }
+        return widget == .map ? HUDLandscapeLayout.mapRegion(in: size).width : HUDLandscapeLayout.sidebar(in: size).width
+    }
+
+    private func mapBaseSize(in size: CGSize) -> CGSize {
+        // HUDVPT1009: only the map changes canvas; telemetry preferences stay intact.
+        landscapePresentation ? HUDLandscapeLayout.mapRegion(in: size).size
+            : CGSize(width: videoBounds.width, height: videoBounds.height * 0.18)
+    }
+
+    private func resizedWidget(_ widget: RideHUDWidgetID, scale: Double, in size: CGSize) -> RideHUDWidgetLayout {
+        var value = layout.resolvingCollisions(in: size, landscapePresentation: landscapePresentation).layout(for: widget)
+        if widget == .map {
+            let limits = HUDMapFadeLayout.verticalCenterLimits(
+                cardHeight: mapBaseSize(in: size).height * CGFloat(value.displayScale(for: .map)), canvasSize: size,
+                canvas: landscapePresentation ? .media : .preview)
+            preserveMapDock(&value, limits: limits)
+        }
+        value.scale = HUDWidgetSizeSteps.resizedScale(scale, isMap: widget == .map)
+        return value
+    }
+
+    // HUDOVL1009: constrain the edited card without moving any other displayed card.
+    private func updateWidget(_ candidate: RideHUDWidgetLayout, for widget: RideHUDWidgetID, in size: CGSize) {
+        if widget == .map {
+            layout.set(candidate, for: widget)
+            return
+        }
+        var displayed = layout.resolvingCollisions(in: size, landscapePresentation: landscapePresentation)
+        var candidateLayout = displayed
+        candidateLayout.set(candidate, for: widget)
+        let frame = RideHUDDashboardLayoutMetrics.placedFrame(for: widget,
+            layout: candidateLayout.exportLayout(style: .dashboard, opacity: 1,
+                landscapePresentation: landscapePresentation), in: size)
+        let exported = displayed.exportLayout(style: .dashboard, opacity: 1,
+            landscapePresentation: landscapePresentation)
+        let obstacles = RideHUDWidgetID.allCases.filter { $0 != widget && $0 != .map }.map {
+            RideHUDDashboardLayoutMetrics.placedFrame(for: $0, layout: exported, in: size)
+        }
+        let bounds = landscapePresentation ? HUDLandscapeLayout.sidebar(in: size)
+            : RideHUDDashboardLayoutMetrics.textBounds(in: size)
+        guard let placed = HUDWidgetCollisionLayout.nearest(frame, avoiding: obstacles,
+            in: bounds, spacing: size.height * (landscapePresentation ? 0.004 : 0.006)) else { return }
+        let x = landscapePresentation ? (placed.midX - bounds.minX) / bounds.width : placed.midX / size.width
+        displayed.set(.init(normalizedX: x, normalizedY: placed.midY / size.height,
+                            scale: candidate.scale), for: widget)
+        if landscapePresentation {
+            layout.set(displayed.layout(for: widget), for: widget)
+        } else {
+            layout = displayed
+        }
+    }
+
+    private func preserveMapDock(_ value: inout RideHUDWidgetLayout, limits: ClosedRange<Double>) {
+        switch HUDMapFadeLayout.placement(normalizedCenterY: value.normalizedY, verticalLimits: limits) {
+        case .top: value.normalizedY = 0
+        case .bottom: value.normalizedY = 1
+        case .floating: break
+        }
     }
 
     private var dashboardMapPositionAccessibilityValue: String {
@@ -529,9 +684,10 @@ struct RideDashboardHUD: View {
         value: String,
         unit: String,
         widget: RideHUDWidgetID,
-        canvasSize: CGSize
+        canvasSize: CGSize,
+        displayedLayout: RideHUDLayoutSnapshot
     ) -> some View {
-        let edge = HUDMetricAlignment(normalizedCenterX: layout.layout(for: widget).normalizedX)
+        let edge = HUDMetricAlignment(normalizedCenterX: landscapePresentation ? 0 : displayedLayout.layout(for: widget).normalizedX)
         let alignment: HorizontalAlignment = edge == .leading ? .leading : .trailing
         VStack(alignment: alignment, spacing: 2) {
             Rectangle()
@@ -548,6 +704,8 @@ struct RideDashboardHUD: View {
                     weight: .medium
                 ))
                 .foregroundStyle(.white.opacity(0.82))
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
                 .accessibilityIdentifier("shotguide.ride.hud.\(widget.rawValue).title")
             HStack(alignment: .lastTextBaseline, spacing: 4) {
                 Text(value)
@@ -557,13 +715,17 @@ struct RideDashboardHUD: View {
                         design: .rounded
                     ).italic())
                     .monospacedDigit()
-                    .minimumScaleFactor(0.55)
+                    .minimumScaleFactor(0.1)
                     .lineLimit(1)
+                    .accessibilityIdentifier("shotguide.ride.hud.\(widget.rawValue).value")
                 Text(unit.uppercased())
                     .font(.system(
                         size: RideHUDDashboardLayoutMetrics.fontSize(for: .unit, in: canvasSize),
                         weight: .bold
                     ))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityIdentifier("shotguide.ride.hud.\(widget.rawValue).unit")
             }
         }
         .frame(maxWidth: .infinity, alignment: edge == .leading ? .leading : .trailing)
@@ -575,6 +737,10 @@ struct RideDashboardHUD: View {
             .map { String(format: "%.0f", $0) } ?? "--"
     }
 
+    private var speedValue: String {
+        HUDSpeedText.format(telemetry?.speedMetersPerSecond.map(measurementSystem.speed(fromMetersPerSecond:)))
+    }
+
     private var gradeValue: String {
         telemetry?.gradePercent.map { String(format: "%.0f", $0) } ?? "--"
     }
@@ -584,8 +750,8 @@ struct RideDashboardHUD: View {
     }
 
     private var paceValue: String {
-        guard let speed = telemetry?.speedMetersPerSecond,
-              let pace = measurementSystem.paceSecondsPerUnit(fromMetersPerSecond: speed) else { return "--" }
+        guard let pace = telemetry.flatMap(measurementSystem.paceSecondsPerUnit(for:)),
+              pace >= 0, pace < Double(Int.max) else { return "--" }
         let seconds = Int(pace.rounded())
         return String(format: "%d'%02d\"", seconds / 60, seconds % 60)
     }
@@ -635,6 +801,7 @@ private struct RideMapCard: View {
     let placement: HUDMapFadeLayout.Placement
     let layoutAccessibilityValue: String?
     let orientation: RideHUDMapOrientation
+    let backgroundEnabled: Bool
 
     var body: some View {
         RacingHUDMapSurface(
@@ -643,7 +810,8 @@ private struct RideMapCard: View {
             forceRadar: forceRadar,
             layoutAccessibilityValue: layoutAccessibilityValue,
             placement: placement,
-            orientation: orientation
+            orientation: orientation,
+            backgroundEnabled: backgroundEnabled
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

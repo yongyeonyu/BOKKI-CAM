@@ -39,7 +39,7 @@ final class RideHUDMapExtentDiagnosticsTests: XCTestCase {
         // Production export uses a portrait 540pt canvas and the default map-card ratio.
         let exportCanvas = CGSize(width: 540, height: 960)
         let exportMapCard = mapCardSize(for: exportCanvas)
-        let exportMapViewport = HUDMapFadeLayout.renderSize(for: exportMapCard)
+        let exportMapViewport = HUDMapFadeLayout.featureRenderSize(for: exportMapCard)
 
         let mapView = MLNMapView(frame: .zero, styleURL: styleURL)
         mapView.automaticallyAdjustsContentInset = false
@@ -84,7 +84,7 @@ final class RideHUDMapExtentDiagnosticsTests: XCTestCase {
 
         for (name, canvas, source) in canvases {
             let cardSize = mapCardSize(for: canvas)
-            let expectedViewport = HUDMapFadeLayout.renderSize(for: cardSize)
+            let expectedViewport = HUDMapFadeLayout.featureRenderSize(for: cardSize)
             rootView.frame = CGRect(origin: .zero, size: canvas)
             window.frame = rootView.bounds
             mapView.frame = CGRect(origin: .zero, size: expectedViewport)
@@ -199,7 +199,7 @@ final class RideHUDMapExtentDiagnosticsTests: XCTestCase {
             var referenceSpan: ProjectedSpan?
             for width in widths {
                 let cardSize = CGSize(width: width, height: width / 2)
-                let size = HUDMapFadeLayout.renderSize(for: cardSize)
+                let size = HUDMapFadeLayout.featureRenderSize(for: cardSize)
                 let center = CLLocationCoordinate2D(latitude: 37.7749, longitude: -122.4194)
                 let location = RideLocationSnapshot(latitude: center.latitude, longitude: center.longitude,
                     speedMetersPerSecond: kmh / 3.6, altitude: 10, horizontalAccuracy: 4,
@@ -223,7 +223,7 @@ final class RideHUDMapExtentDiagnosticsTests: XCTestCase {
                 XCTAssertEqual(measuredCardSize.width, cardSize.width, accuracy: 0.001,
                                "The actual surface must respect the requested card width")
                 XCTAssertEqual(measuredCardSize.height, cardSize.height, accuracy: 0.001)
-                XCTAssertEqual(map.bounds.size, HUDMapFadeLayout.renderSize(for: measuredCardSize))
+                XCTAssertEqual(map.bounds.size, HUDMapFadeLayout.featureRenderSize(for: measuredCardSize))
                 XCTAssertEqual(map.minimumZoomLevel,
                     RideHUDMapCameraPolicy.rendererZoomLevel(logicalZoomLevel:
                         RideHUDMapCameraPolicy.minimumZoomLevel, viewportSize: map.bounds.size), accuracy: 0.0001)
@@ -351,7 +351,7 @@ final class RideHUDMapExtentDiagnosticsTests: XCTestCase {
         XCTAssertTrue(projectionStyleReady, "Hosted production map must load the local source-free test style")
         guard projectionStyleReady else { return }
 
-        let mediaViewportForLayout = HUDMapFadeLayout.renderSize(for: mediaCardSize)
+        let mediaViewportForLayout = HUDMapFadeLayout.featureRenderSize(for: mediaCardSize)
         let mediaMap = MLNMapView(frame: CGRect(origin: .zero, size: mediaViewportForLayout),
                                   styleURL: styleURL)
         mediaMap.automaticallyAdjustsContentInset = false
@@ -402,8 +402,8 @@ final class RideHUDMapExtentDiagnosticsTests: XCTestCase {
                 try await Task.sleep(nanoseconds: 100_000_000)
                 if measuredPreviewCardSize.width > 0,
                    previewMap.style != nil,
-                   abs(previewMap.bounds.width - HUDMapFadeLayout.renderSize(for: measuredPreviewCardSize).width) < 0.1,
-                   abs(previewMap.bounds.height - HUDMapFadeLayout.renderSize(for: measuredPreviewCardSize).height) < 0.1,
+                   abs(previewMap.bounds.width - HUDMapFadeLayout.featureRenderSize(for: measuredPreviewCardSize).width) < 0.1,
+                   abs(previewMap.bounds.height - HUDMapFadeLayout.featureRenderSize(for: measuredPreviewCardSize).height) < 0.1,
                    previewMap.styleURL == styleURL,
                    abs(previewMap.zoomLevel - RacingHUDMapStyle.zoomLevel(
                     speedMetersPerSecond: currentLocation.speedMetersPerSecond,

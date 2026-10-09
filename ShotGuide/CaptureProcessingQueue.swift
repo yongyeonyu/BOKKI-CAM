@@ -139,7 +139,10 @@ actor CaptureProcessingQueue {
             do { try await acquire() } catch { return false }
             let items = await orderedInventory()
             guard !Task.isCancelled, !CameraProcessingActivity.shared.isRecording else { release(); return false }
-            if items.contains(where: { $0.stage == "Unsupported Version" || $0.canRetry }) { succeeded = false }
+            // PHAPQ01010: a preserved, unrepairable failure must not be reported as a completed queue.
+            if items.contains(where: { !$0.completed && ($0.stage == "Unsupported Version" || $0.canRetry || !$0.canStart) }) {
+                succeeded = false
+            }
             let item = items.first {
                 !attempted.contains($0.id) && $0.canStart
                     && (mode == .automaticRetry ? $0.canRetry : !$0.canRetry)

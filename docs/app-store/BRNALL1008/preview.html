@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<title>BOKKI CAM · BRNALL1008</title>
+<style>
+body{margin:24px;background:#142019;color:#eef2e8;font:16px system-ui}button,select{font:inherit;padding:12px;margin:8px}canvas{display:block;width:310.5px;height:672px}main{display:flex;gap:24px;align-items:flex-start}section{max-width:700px}#gallery{display:grid;grid-template-columns:repeat(6,1fr);gap:14px;margin-top:24px}figure{margin:0}figure img{width:100%;height:auto}figcaption{font-size:12px;margin-top:6px}h1{font-size:24px}p{line-height:1.6}
+</style>
+<h1>BOKKI CAM · 한국어 / 영어 스토어 사진 교체</h1>
+<p>BRNALL1008 · 원본 사진·앱 UI·기능 설명을 보존하고 상단 브랜드 글자만 변경합니다.</p>
+<label>사진 <select id="asset"></select></label><button id="export" disabled>사진 12장 저장</button>
+<p id="status">원본 불러오는 중…</p>
+<main><canvas id="poster" width="1242" height="2688"></canvas><section><h2 id="name"></h2><p>PNG 1242 × 2688 · RGB · 브랜드 영역 (154, 88, 420, 72) 밖의 모든 픽셀을 원본과 비교합니다.</p><p>아래는 로컬 교체안입니다. 서버 업로드 결과는 별도 API readback으로 검증합니다.</p></section></main>
+<div id="gallery"></div>
+<script>
+// BRNALL1008: native text layout, preserving original image and app UI pixels.
+const canvas=document.querySelector('#poster'),ctx=canvas.getContext('2d',{alpha:false}),select=document.querySelector('#asset'),button=document.querySelector('#export');
+let records,images;
+const mask={x:154,y:88,width:420,height:72};
+function render(key){
+ const record=records.find(r=>r.key===key),img=images[key];
+ ctx.drawImage(img,0,0);
+ // Restore the smooth header backdrop from the untouched boundary pixels.
+ const original=ctx.getImageData(0,mask.y,1242,mask.height).data;
+ for(let y=0;y<mask.height;y++){
+  const a=(y*1242+mask.x-1)*4,b=(y*1242+mask.x+mask.width)*4;
+  const gradient=ctx.createLinearGradient(mask.x,0,mask.x+mask.width,0);
+  gradient.addColorStop(0,`rgb(${original[a]},${original[a+1]},${original[a+2]})`);
+  gradient.addColorStop(1,`rgb(${original[b]},${original[b+1]},${original[b+2]})`);
+  ctx.fillStyle=gradient;ctx.fillRect(mask.x,mask.y+y,mask.width,1);
+ }
+ ctx.font='750 31px system-ui, sans-serif';ctx.fillStyle='#f0f2e8';ctx.textAlign='left';
+ let x=160;for(const character of 'BOKKI CAM'){ctx.fillText(character,x,125);x+=ctx.measureText(character).width+3.5;}
+ document.querySelector('#name').textContent=`${record.locale} · ${record.ordinal} / 6 · ${record.output}`;
+ return record;
+}
+select.addEventListener('change',()=>{render(select.value);document.querySelector('#status').textContent='교체안 확인 · '+select.value;});
+button.addEventListener('click',async()=>{
+ button.disabled=true;const saved=[];
+ try{for(const record of records){
+  select.value=record.key;render(record.key);
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+  const response=await fetch('/save/'+record.key,{method:'POST',headers:{'Content-Type':'image/png'},body:blob});
+  if(!response.ok)throw new Error(record.key+': '+response.status);
+  saved.push(record.key);
+  const figure=document.createElement('figure'),thumb=new Image,caption=document.createElement('figcaption');
+  thumb.src=URL.createObjectURL(blob);thumb.alt='BOKKI CAM '+record.key;caption.textContent=record.locale+' · '+record.ordinal+'/6';figure.append(thumb,caption);document.querySelector('#gallery').append(figure);
+ }document.querySelector('#status').textContent='사진 12장 저장 완료: '+saved.join(', ');
+ }catch(error){document.querySelector('#status').textContent='저장 실패: '+error.message;}finally{button.disabled=false;}
+});
+fetch('assets.json').then(r=>r.json()).then(async data=>{
+ records=data;images={};await Promise.all(records.map(record=>new Promise((resolve,reject)=>{const img=new Image;img.onload=()=>{images[record.key]=img;resolve();};img.onerror=reject;img.src=record.source;})));
+ for(const record of records){const option=document.createElement('option');option.value=record.key;option.textContent=record.key;select.append(option);}
+ render(select.value);button.disabled=false;document.querySelector('#status').textContent='원본 12장 준비 완료 · 브랜드만 교체';
+}).catch(error=>document.querySelector('#status').textContent='불러오기 실패: '+error.message);
+</script>
+</html>

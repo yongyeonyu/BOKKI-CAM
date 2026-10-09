@@ -1657,9 +1657,7 @@ actor RideHUDVideoProcessor {
         let speed = state?.speedMetersPerSecond.map(measurementSystem.speed(fromMetersPerSecond:))
         let altitude = state?.altitudeMeters.map(measurementSystem.altitude(fromMeters:))
         let distance = state.map { measurementSystem.distance(fromMeters: $0.distanceMeters) }
-        let pace = state?.speedMetersPerSecond.flatMap(
-            measurementSystem.paceSecondsPerUnit(fromMetersPerSecond:)
-        )
+        let pace = state.flatMap(measurementSystem.paceSecondsPerUnit(for:))
         let dateFormatter = DateFormatter()
         dateFormatter.locale = Locale(identifier: "en_US_POSIX")
         dateFormatter.dateFormat = "yyyy/MM/dd\nHH:mm:ss"
@@ -1717,6 +1715,7 @@ actor RideHUDVideoProcessor {
     }
 
     private static func formatPace(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return "--" }
         guard seconds.isFinite, seconds > 0 else { return "--" }
         let rounded = Int(seconds.rounded())
         return String(format: "%d'%02d\"", rounded / 60, rounded % 60)
@@ -2065,6 +2064,45 @@ enum CinematicBackgroundLUTRenderer {
         portraitEffectsMatte: Data?,
         usesSoftwareRenderer: Bool
     ) -> (mask: CIImage, source: String)? {
+        let auxiliary = auxiliaryBackgroundMasks(for: source, depthData: depthData,
+            depthIsDisparity: depthIsDisparity, portraitEffectsMatte: portraitEffectsMatte)
+        return CameraMaskCompositor.selectBackgroundMask(
+            depthMask: auxiliary.depth,
+            portraitEffectsMatteMask: auxiliary.matte,
+            visionMask: visionBackgroundMask(for: source,
+                quality: CameraPersonMaskQualityPolicy.quality(for: .stillPhoto),
+                usesCPUOnly: usesSoftwareRenderer)
+        )
+    }
+
+    // PHAPQ01010: reject empty depth/matte maps and segment objects as well as people.
+    static func softwareApertureBackgroundMask(
+        for source: CIImage,
+        depthData: Data?,
+        depthIsDisparity: Bool,
+        portraitEffectsMatte: Data?,
+        usesSoftwareRenderer: Bool
+    ) throws -> (mask: CIImage, source: String)? {
+        let auxiliary = auxiliaryBackgroundMasks(for: source, depthData: depthData,
+            depthIsDisparity: depthIsDisparity, portraitEffectsMatte: portraitEffectsMatte)
+        if let depth = auxiliary.depth.flatMap(CameraSubjectMaskRenderer.validatedBackgroundMask) {
+            return (depth, "avdepthdata")
+        }
+        if let matte = auxiliary.matte.flatMap(CameraSubjectMaskRenderer.validatedBackgroundMask) {
+            return (matte, "portrait_effects_matte")
+        }
+        guard let mask = try CameraSubjectMaskRenderer.backgroundMask(
+            for: source, usesCPUOnly: usesSoftwareRenderer
+        ) else { return nil }
+        return (mask, "vision_foreground_instances")
+    }
+
+    private static func auxiliaryBackgroundMasks(
+        for source: CIImage,
+        depthData: Data?,
+        depthIsDisparity: Bool,
+        portraitEffectsMatte: Data?
+    ) -> (depth: CIImage?, matte: CIImage?) {
         let depthMask = depthData.flatMap { data -> CIImage? in
             guard let container = CGImageSourceCreateWithData(data as CFData, nil),
                   let image = CGImageSourceCreateImageAtIndex(container, 0, nil) else { return nil }
@@ -2081,20 +2119,11 @@ enum CinematicBackgroundLUTRenderer {
             return CameraMaskCompositor.normalizedMask(CIImage(cgImage: image), to: source.extent)
                 .applyingFilter("CIColorInvert")
         }
-        return CameraMaskCompositor.selectBackgroundMask(
-            depthMask: depthMask,
-            portraitEffectsMatteMask: portraitMask,
-            visionMask: visionBackgroundMask(
-                for: source,
-                quality: CameraPersonMaskQualityPolicy.quality(for: .stillPhoto),
-                usesCPUOnly: usesSoftwareRenderer
-            )
-        )
+        return (depthMask, portraitMask)
     }
 
     /// APRALL2801: apply the software depth-of-field blur to already-encoded
-    /// photo data, reusing the same background-mask selection as the LUT paths
-    /// (depth → portrait matte → Vision person segmentation). Returns the input
+    /// photo data with a validated depth/matte or foreground-instance mask. Returns the input
     /// unchanged when the aperture produces no visible blur. Used for the Photo,
     /// Portrait and multiPhoto still save paths (never Cinematic).
     static func applySoftwareAperture(
@@ -2110,21 +2139,22 @@ enum CinematicBackgroundLUTRenderer {
               let source = orientedSourceImage(from: imageData) else {
             return (imageData, "software_aperture_off")
         }
-        guard let resolvedMask = backgroundMask(
+        guard let resolvedMask = try softwareApertureBackgroundMask(
             for: source,
             depthData: depthData,
             depthIsDisparity: depthIsDisparity,
             portraitEffectsMatte: portraitEffectsMatte,
             usesSoftwareRenderer: usesSoftwareRenderer
         ) else {
-            throw CaptureError.captureFailed("소프트웨어 조리개 심도 마스크를 만들 수 없습니다.")
+            // A subject-free scene is a terminal no-effect result, not an endless queue retry.
+            return (imageData, "subject_unavailable")
         }
         guard let blurred = SoftwareApertureRenderer.blurredBackground(
             source: source,
             backgroundMask: resolvedMask.mask,
             fNumber: fNumber
         ) else {
-            return (imageData, resolvedMask.source)
+            throw CaptureError.captureFailed("소프트웨어 조리개 배경 렌더링을 완료하지 못했습니다.")
         }
         return (
             data: try encodedData(

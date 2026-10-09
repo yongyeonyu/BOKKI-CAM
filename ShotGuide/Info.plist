@@ -5,7 +5,9 @@
     <key>NSScreenCaptureUsageDescription</key>
     <string>Save the camera preview and HUD together as a picture-in-picture video.</string>
 	<key>CFBundleDisplayName</key>
-	<string>YYY CAM</string>
+	<string>BOKKI CAM</string>
+	<key>CFBundleName</key>
+	<string>BOKKI CAM</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -23,17 +25,17 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
-	<string>YYY CAM uses the camera to capture photos and videos with framing guides.</string>
+	<string>BOKKI CAM uses the camera to capture photos and videos with framing guides.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>YYY CAM uses the microphone when you record video.</string>
+	<string>BOKKI CAM uses the microphone when you record video.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>YYY CAM uses your location for the live camera HUD and can add it to new captures when Location Tagging is enabled.</string>
+	<string>BOKKI CAM uses your location for the live camera HUD and can add it to new captures when Location Tagging is enabled.</string>
 	<key>NSMotionUsageDescription</key>
-	<string>YYY CAM uses motion sensors to keep the horizon level while recording video and display motion in the camera HUD.</string>
+	<string>BOKKI CAM uses motion sensors to keep the horizon level while recording video and display motion in the camera HUD.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>YYY CAM saves captured photos and videos to your photo library.</string>
+	<string>BOKKI CAM saves captured photos and videos to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>YYY CAM lets you browse photos and videos in your photo library.</string>
+	<string>BOKKI CAM lets you browse photos and videos in your photo library.</string>
 	<key>NSUbiquitousContainers</key>
 	<dict>
 		<key>iCloud.com.taption.shotguide</key>
@@ -41,7 +43,7 @@
 			<key>NSUbiquitousContainerIsDocumentScopePublic</key>
 			<true/>
 			<key>NSUbiquitousContainerName</key>
-			<string>YYY CAM</string>
+			<string>BOKKI CAM</string>
 			<key>NSUbiquitousContainerSupportedFolderLevels</key>
 			<string>Any</string>
 		</dict>

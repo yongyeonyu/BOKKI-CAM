@@ -11,8 +11,8 @@ struct ShotGuideCameraContext: Codable, Equatable, Sendable {
 struct ShotGuideCameraCaptureIntent: CameraCaptureIntent {
     typealias AppContext = ShotGuideCameraContext
 
-    static let title: LocalizedStringResource = "ShotGuide Camera"
-    static let description = IntentDescription("Open ShotGuide directly in its camera capture experience.")
+    static let title: LocalizedStringResource = "BOKKI CAM Camera"
+    static let description = IntentDescription("Open BOKKI CAM directly in its camera capture experience.")
 
     @MainActor
     func perform() async throws -> some IntentResult {

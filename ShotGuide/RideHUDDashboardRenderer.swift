@@ -5,11 +5,16 @@ import UIKit
 
 /// Geometry shared by the live Dashboard HUD and its video derivative.
 enum RideHUDDashboardLayoutMetrics {
-    static func baseSize(for widget: RideHUDWidgetID, in canvasSize: CGSize) -> CGSize {
+    static func baseSize(for widget: RideHUDWidgetID, in canvasSize: CGSize, landscapePresentation: Bool = false) -> CGSize {
+        if landscapePresentation {
+            if widget == .map { return HUDLandscapeLayout.mapRegion(in: canvasSize).size }
+            let height = canvasSize.height * (widget == .date ? 0.069 : 0.083)
+            return CGSize(width: HUDLandscapeLayout.sidebar(in: canvasSize).width / 1.6, height: height)
+        }
         switch widget {
         case .date:
             return CGSize(width: canvasSize.width * 0.385, height: canvasSize.height * 0.069)
-        case .altitude, .grade, .pace:
+        case .altitude, .speed, .grade, .pace:
             return CGSize(width: canvasSize.width * 0.385, height: canvasSize.height * 0.083)
         case .acceleration:
             return CGSize(width: canvasSize.width * 0.423, height: canvasSize.height * 0.083)
@@ -54,18 +59,59 @@ enum RideHUDDashboardLayoutMetrics {
         layout: RideHUDExportLayout,
         in canvasSize: CGSize
     ) -> CGRect {
+        let layout = widget == .map ? layout : resolvingCollisions(layout, in: canvasSize)
+        return placedFrame(for: widget, layout: layout, in: canvasSize)
+    }
+
+    static func textBounds(in size: CGSize) -> CGRect {
+        CGRect(origin: .zero, size: size).insetBy(dx: size.width * 0.01, dy: size.height * 0.006)
+    }
+
+    // HUDOVL1009: the map is a background layer, not an obstacle for text cards.
+    static func resolvingCollisions(_ layout: RideHUDExportLayout, in size: CGSize) -> RideHUDExportLayout {
+        let ids = RideHUDWidgetID.allCases.filter {
+            $0 != .map && ($0 != .grade || layout.widgets.contains { $0.id == RideHUDWidgetID.grade.rawValue })
+        }
+        let requested = ids.map { placedFrame(for: $0, layout: layout, in: size) }
+        let bounds = layout.landscapePresentation ? HUDLandscapeLayout.sidebar(in: size) : textBounds(in: size)
+        guard let frames = HUDWidgetCollisionLayout.resolve(requested, in: bounds,
+            spacing: size.height * (layout.landscapePresentation ? 0.004 : 0.006)) else { return layout }
+        let placements = Dictionary(uniqueKeysWithValues: zip(ids, frames))
+        let widgets = layout.widgets.map { widget in
+            guard let id = RideHUDWidgetID(rawValue: widget.id), let frame = placements[id] else { return widget }
+            let x = layout.landscapePresentation ? (frame.midX - bounds.minX) / bounds.width : frame.midX / size.width
+            let y = frame.midY / size.height
+            guard abs(x - widget.normalizedX) > 1e-9 || abs(y - widget.normalizedY) > 1e-9 else { return widget }
+            return RideHUDExportWidget(id: widget.id, normalizedX: x, normalizedY: y, scale: widget.scale)
+        }
+        return RideHUDExportLayout(style: layout.style, opacity: layout.opacity, widgets: widgets,
+            mapOrientation: layout.mapOrientation, mapBackgroundEnabled: layout.mapBackgroundEnabled,
+            landscapePresentation: layout.landscapePresentation)
+    }
+
+    // The caller has already resolved the normalized placement for this canvas.
+    static func placedFrame(for widget: RideHUDWidgetID, layout: RideHUDExportLayout,
+                            in canvasSize: CGSize) -> CGRect {
         let value = layout.widgets.first { $0.id == widget.rawValue }
-        let baseSize = baseSize(for: widget, in: canvasSize)
-        let scale = CGFloat(value?.scale ?? 1)
+        let baseSize = baseSize(for: widget, in: canvasSize, landscapePresentation: layout.landscapePresentation)
+        let scale = CGFloat(HUDWidgetSizeSteps.displayScale(value?.scale ?? 1, isMap: widget == .map))
         let size = CGSize(width: baseSize.width * scale, height: baseSize.height * scale)
+        if layout.landscapePresentation {
+            if widget == .map {
+                return HUDLandscapeLayout.mapFrame(in: canvasSize, normalizedX: value?.normalizedX ?? 0.5,
+                    normalizedY: value?.normalizedY ?? 1, scale: Double(scale))
+            }
+            let sidebar = HUDLandscapeLayout.sidebar(in: canvasSize)
+            return CGRect(x: sidebar.minX + CGFloat(value?.normalizedX ?? 0.5) * sidebar.width - size.width / 2,
+                y: CGFloat(value?.normalizedY ?? 0.5) * canvasSize.height - size.height / 2, width: size.width, height: size.height)
+        }
         let center = widget == .map
             ? CGPoint(x: mapCenterX(normalizedX: value?.normalizedX ?? 0.5,
                                    mapWidth: size.width, canvasWidth: canvasSize.width),
                       y: mapCenterY(normalizedY: value?.normalizedY ?? 1,
                                    mapHeight: size.height, canvasSize: canvasSize, canvas: .media))
-            : HUDWidgetBounds.center(normalizedCenter: CGPoint(x: value?.normalizedX ?? 0.5,
-                                                               y: value?.normalizedY ?? 0.5),
-                                     widgetSize: size, canvasSize: canvasSize, canvas: .media)
+            : CGPoint(x: CGFloat(value?.normalizedX ?? 0.5) * canvasSize.width,
+                      y: CGFloat(value?.normalizedY ?? 0.5) * canvasSize.height)
         return CGRect(
             x: center.x - size.width / 2,
             y: center.y - size.height / 2,
@@ -87,7 +133,13 @@ enum RideHUDDashboardLayoutMetrics {
 
     static func mapPlacement(layout: RideHUDExportLayout, in canvasSize: CGSize) -> HUDMapFadeLayout.Placement {
         let map = layout.widgets.first { $0.id == RideHUDWidgetID.map.rawValue }
-        let height = baseSize(for: .map, in: canvasSize).height * CGFloat(map?.scale ?? 1)
+        if layout.landscapePresentation {
+            let scale = HUDWidgetSizeSteps.displayScale(map?.scale ?? 1, isMap: true)
+            return HUDMapFadeLayout.placement(normalizedCenterY: map?.normalizedY ?? 1,
+                verticalLimits: (scale / 2)...(1 - scale / 2))
+        }
+        let height = baseSize(for: .map, in: canvasSize).height
+            * CGFloat(HUDWidgetSizeSteps.displayScale(map?.scale ?? 1, isMap: true))
         return HUDMapFadeLayout.placement(normalizedCenterY: map?.normalizedY ?? 1,
             verticalLimits: HUDMapFadeLayout.verticalCenterLimits(cardHeight: height, canvasSize: canvasSize))
     }
@@ -113,14 +165,28 @@ enum RideHUDDashboardRenderer {
         timestamp: Date? = nil
     ) {
         guard let timestamp = timestamp ?? state?.timestamp else { return }
+        let layout = RideHUDDashboardLayoutMetrics.resolvingCollisions(layout, in: canvasSize)
         let opacity = layout.opacity
         // MAPHUD1001: match the live HUD's map-behind-metrics ordering.
         if state != nil, let mapImage {
             context.saveGState()
             context.setAlpha(CGFloat(opacity))
             // HUDFADE03A: use the same UIKit orientation as the text renderer.
-            UIImage(cgImage: mapImage).draw(in: HUDMapFadeLayout.renderFrame(for:
-                RideHUDDashboardLayoutMetrics.frame(for: .map, layout: layout, in: canvasSize)))
+            let mapFrame = RideHUDDashboardLayoutMetrics.placedFrame(for: .map, layout: layout, in: canvasSize)
+            UIImage(cgImage: mapImage).draw(in: HUDMapFadeLayout.renderFrame(for: mapFrame))
+            let placement = RideHUDDashboardLayoutMetrics.mapPlacement(layout: layout, in: canvasSize)
+            if layout.mapBackgroundEnabled && placement.hasBackground {
+                // HUDEDG1008: rounded snapshot overscan can interpolate transparent
+                // pixels into a flush dock. Paint its opaque edge at raster size.
+                let edgeHeight = min(2, mapFrame.height)
+                let edgeY = placement == .top ? mapFrame.minY : mapFrame.maxY - edgeHeight
+                // Copy keeps the requested HUD opacity when replacing the edge.
+                context.setBlendMode(.copy)
+                context.setAlpha(1)
+                context.setFillColor(RacingHUDMapStyle.dimColor.withAlphaComponent(CGFloat(opacity)).cgColor)
+                context.fill(CGRect(x: mapFrame.minX, y: edgeY,
+                                    width: mapFrame.width, height: edgeHeight))
+            }
             context.restoreGState()
         }
         let dateFormatter = DateFormatter()
@@ -130,7 +196,7 @@ enum RideHUDDashboardRenderer {
 
         drawText(
             dateFormatter.string(from: timestamp),
-            in: RideHUDDashboardLayoutMetrics.frame(for: .date, layout: layout, in: canvasSize),
+            in: RideHUDDashboardLayoutMetrics.placedFrame(for: .date, layout: layout, in: canvasSize),
             fontSize: RideHUDDashboardLayoutMetrics.fontSize(
                 for: .date,
                 in: canvasSize,
@@ -139,15 +205,13 @@ enum RideHUDDashboardRenderer {
             weight: .bold,
             color: UIColor.white.withAlphaComponent(CGFloat(opacity)),
             alignment: HUDMetricAlignment(normalizedCenterX:
-                layout.widgets.first { $0.id == RideHUDWidgetID.date.rawValue }?.normalizedX ?? 0.5) == .leading ? .left : .right,
+                layout.landscapePresentation ? 0 : layout.widgets.first { $0.id == RideHUDWidgetID.date.rawValue }?.normalizedX ?? 0.5) == .leading ? .left : .right,
             context: context
         )
 
         let altitude = state?.altitudeMeters.map(measurementSystem.altitude(fromMeters:))
         let distance = state.map { measurementSystem.distance(fromMeters: $0.distanceMeters) }
-        let pace = state?.speedMetersPerSecond.flatMap(
-            measurementSystem.paceSecondsPerUnit(fromMetersPerSecond:)
-        )
+        let pace = state.flatMap(measurementSystem.paceSecondsPerUnit(for:))
         drawMetric(
             "Altitude",
             value: altitude.map { String(format: "%.0f", $0) } ?? "--",
@@ -159,15 +223,28 @@ enum RideHUDDashboardRenderer {
             context: context
         )
         drawMetric(
-            "Grade",
-            value: state?.gradePercent.map { String(format: "%.0f", $0) } ?? "--",
-            unit: "%",
-            widget: .grade,
+            String(localized: "Speed"),
+            value: HUDSpeedText.format(state?.speedMetersPerSecond.map(measurementSystem.speed(fromMetersPerSecond:))),
+            unit: measurementSystem.speedUnit,
+            widget: .speed,
             layout: layout,
             canvasSize: canvasSize,
             opacity: opacity,
             context: context
         )
+        // HUDGRD1009: keep recorded layouts without this widget unchanged.
+        if layout.widgets.contains(where: { $0.id == RideHUDWidgetID.grade.rawValue }) {
+            drawMetric(
+                String(localized: "Grade"),
+                value: state?.gradePercent.map { String(format: "%.0f", $0) } ?? "--",
+                unit: "%",
+                widget: .grade,
+                layout: layout,
+                canvasSize: canvasSize,
+                opacity: opacity,
+                context: context
+            )
+        }
         drawMetric(
             "Acceleration",
             value: accelerationG.map { String(format: "%.2f", $0) } ?? "--",
@@ -210,9 +287,9 @@ enum RideHUDDashboardRenderer {
         opacity: Double,
         context: CGContext
     ) {
-        let widgetFrame = RideHUDDashboardLayoutMetrics.frame(for: widget, layout: layout, in: canvasSize)
+        let widgetFrame = RideHUDDashboardLayoutMetrics.placedFrame(for: widget, layout: layout, in: canvasSize)
         let centerX = layout.widgets.first { $0.id == widget.rawValue }?.normalizedX ?? 0.5
-        let edge = HUDMetricAlignment(normalizedCenterX: centerX)
+        let edge = HUDMetricAlignment(normalizedCenterX: layout.landscapePresentation ? 0 : centerX)
         let alignment: NSTextAlignment = edge == .leading ? .left : .right
         let widgetScale = scale(for: widget, layout: layout)
         let parts = HUDMetricRowLayout.frames(in: widgetFrame)
@@ -343,6 +420,7 @@ enum RideHUDDashboardRenderer {
     }
 
     private static func formatPace(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return "--" }
         guard seconds.isFinite, seconds > 0 else { return "--" }
         let rounded = Int(seconds.rounded())
         return String(format: "%d'%02d\"", rounded / 60, rounded % 60)

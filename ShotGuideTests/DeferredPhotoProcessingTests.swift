@@ -5,12 +5,186 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import ImageIO
+import Photos
 import UniformTypeIdentifiers
 import XCTest
 import UIKit
 @testable import ShotGuide
 
 final class DeferredPhotoProcessingTests: XCTestCase {
+    // PHAPQ01010: the user removed failed queue jobs; read the exact saved assets without restoring them.
+    @MainActor
+    func testPHAPQ01010UserDeletedQueueJobsKeepSavedPhotosOriginals() throws {
+        guard let value = ProcessInfo.processInfo.environment["SHOTGUIDE_PHAPQ_ORIGINAL_IDS"] else {
+            throw XCTSkip("Only reads the specifically preserved original PhotoKit identifiers")
+        }
+        let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(authorization == .authorized || authorization == .limited,
+            "Existing Photos read permission is required; never request a new permission in this test")
+        let identifiers = value.split(separator: ",").map(String.init)
+        XCTAssertEqual(identifiers.count, 21)
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
+        var found: [String] = []
+        assets.enumerateObjects { asset, _, _ in found.append(asset.localIdentifier) }
+        XCTAssertEqual(Set(found), Set(identifiers))
+        let documents = try FileManager.default.url(for: .documentDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
+        let directory = documents.appendingPathComponent("PHAPQ01010", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let report: [String: Any] = ["requested_count": identifiers.count, "found_count": found.count,
+            "identifiers_match": Set(found) == Set(identifiers), "photos_write_requests": 0,
+            "photos_delete_requests": 0, "queue_restore_requests": 0]
+        try JSONSerialization.data(withJSONObject: report, options: .sortedKeys)
+            .write(to: directory.appendingPathComponent("photos-original-readback.json"), options: .atomic)
+    }
+
+    // PHAPQ01010: an immutable capture mismatch stays visible without changing its journal or originals.
+    @MainActor
+    func testPHAPQ01010TimestampMismatchDoesNotRetryOrRewriteOriginals() async throws {
+        let processing = DeferredPhotoProcessing()
+        let data = makeTestImageData()
+        let id = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: data, mode: .photo),
+            lutCube: LUTCatalog.identity3D(size: 2), intensity: 0, codec: .jpeg,
+            backgroundOnly: false, metadataSnapshot: nil, saveToPhotos: false)
+        defer { removeJobDirectory(id) }
+        let directory = try jobDirectory(id)
+        let journal = directory.appendingPathComponent("manifest.json")
+        var manifest = try readManifest(id)
+        manifest["kind"] = "multiPhoto"
+        manifest["stage"] = "blocked"
+        manifest["failures"] = ["composition": "composition_blocked: strategy=threeSimultaneous, reason=measured_pts_delta_exceeded_50ms"]
+        let originalPath = try XCTUnwrap((manifest["originalFiles"] as? [String: String])?["original"])
+        let journalData = try JSONSerialization.data(withJSONObject: manifest, options: .sortedKeys)
+        try journalData.write(to: journal, options: .atomic)
+        let snapshot = await processing.queueSnapshot()
+        let item = try XCTUnwrap(snapshot.first { $0.id == "photo:" + id })
+        XCTAssertFalse(item.canStart)
+        XCTAssertFalse(item.canRetry)
+        XCTAssertFalse(item.completed)
+        XCTAssertTrue(item.canDelete)
+        XCTAssertEqual(item.reason, String(localized: "Photos were captured more than 50 ms apart. Originals are preserved. Capture again to compose."))
+        for mode in [CaptureProcessingQueue.RunMode.manual, .automaticRetry, .priorityRecovery, .background] {
+            let result = try await processing.runQueueJob(id, mode: mode)
+            XCTAssertFalse(result)
+        }
+        try await processing.retryQueueJob(id)
+        let queue = CaptureProcessingQueue(orderURL: directory.appendingPathComponent("test-order.json"),
+            inventory: { [item] }, runner: { _, _ in
+                XCTFail("An immutable mismatch must not be dispatched")
+                return false
+            })
+        let backgroundComplete = await queue.runPending(mode: .background)
+        let retryComplete = await queue.runPending(mode: .automaticRetry)
+        XCTAssertFalse(backgroundComplete)
+        XCTAssertFalse(retryComplete)
+        XCTAssertEqual(try Data(contentsOf: journal), journalData)
+        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent(originalPath)), data)
+    }
+
+    @MainActor
+    func testPHAPQ01010ExistingTimestampMismatchQueueReadbackPreservesSavedOriginals() async throws {
+        guard let value = ProcessInfo.processInfo.environment["SHOTGUIDE_PHAPQ_RETAKE_IDS"] else {
+            throw XCTSkip("Only reads the specifically inventoried affected jobs")
+        }
+        let ids = value.split(separator: ",").map(String.init)
+        XCTAssertEqual(ids.count, 7)
+        let snapshot = await DeferredPhotoProcessing.shared.queueSnapshot()
+        // A user can remove failed jobs while this read-only validation is pending.
+        // Record that state and recent queue events; never restore or recreate the jobs.
+        let missing = try ids.filter {
+            let path = try jobDirectory($0).appendingPathComponent("manifest.json").path
+            return !FileManager.default.fileExists(atPath: path)
+        }
+        let support = try FileManager.default.url(for: .applicationSupportDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: false)
+        let log = support.appendingPathComponent("ShotGuide/Diagnostics/camera-latest.jsonl")
+        let handle = try FileHandle(forReadingFrom: log)
+        defer { try? handle.close() }
+        let end = try handle.seekToEnd()
+        try handle.seek(toOffset: end > 1_048_576 ? end - 1_048_576 : 0)
+        let tail = try handle.readToEnd() ?? Data()
+        let rows = String(decoding: tail, as: UTF8.self).split(separator: "\n").compactMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        }
+        let events = rows.filter {
+            guard let event = $0["event"] as? String else { return false }
+            return event == "processing_queue_job_deleted" || event == "processing_queue_auto_retry"
+                || event.hasPrefix("deferred_photo_")
+        }.map { row -> [String: Any] in
+            let fields = row["fields"] as? [String: Any] ?? [:]
+            return ["timestamp": row["timestamp"] ?? "unavailable",
+                "event": row["event"] ?? "unavailable",
+                "fields": fields.filter { ["kind", "job", "take_id", "stage", "reason", "attempt", "originals_saved"].contains($0.key) }]
+        }
+        let report: [String: Any] = ["requested_jobs": ids, "missing_jobs": missing,
+            "last_log_timestamp": rows.last?["timestamp"] ?? "unavailable",
+            "queue_events": events, "photos_write_requests": 0]
+        let documents = try FileManager.default.url(for: .documentDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
+        let reportDirectory = documents.appendingPathComponent("PHAPQ01010", isDirectory: true)
+        try FileManager.default.createDirectory(at: reportDirectory, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
+            .write(to: reportDirectory.appendingPathComponent("queue-readback.json"), options: .atomic)
+        guard missing.isEmpty else {
+            throw XCTSkip("Inventoried failed jobs are no longer present; see PHAPQ01010/queue-readback.json")
+        }
+        var originalCount = 0
+        for id in ids {
+            let journal = try jobDirectory(id).appendingPathComponent("manifest.json")
+            let before = try Data(contentsOf: journal)
+            let manifest = try readManifest(id)
+            let item = try XCTUnwrap(snapshot.first { $0.id == "photo:" + id })
+            XCTAssertFalse(item.canStart)
+            XCTAssertFalse(item.canRetry)
+            XCTAssertFalse(item.completed)
+            XCTAssertTrue(item.originalsSaved)
+            XCTAssertEqual(item.reason, String(localized: "Photos were captured more than 50 ms apart. Originals are preserved. Capture again to compose."))
+            let files = try XCTUnwrap(manifest["originalFiles"] as? [String: String])
+            let identifiers = try XCTUnwrap(manifest["originalPhotoLibraryIdentifiers"] as? [String: String])
+            XCTAssertEqual(Set(files.keys), Set(identifiers.keys))
+            XCTAssertEqual(files.count, 3)
+            originalCount += files.count
+            for path in files.values {
+                let size = try FileManager.default.attributesOfItem(atPath: jobDirectory(id).appendingPathComponent(path).path)[.size] as? NSNumber
+                XCTAssertGreaterThan(try XCTUnwrap(size).intValue, 0)
+            }
+            XCTAssertEqual(try Data(contentsOf: journal), before)
+        }
+        XCTAssertEqual(originalCount, 21)
+    }
+
+    // PHAPQ01010: a subject-free scene completes without leaving a failed aperture job.
+    @MainActor
+    func testPHAPQ01010SubjectFreePhotoCompletesAndRepeatedProcessingKeepsCheckpoint() async throws {
+        let processing = DeferredPhotoProcessing()
+        let context = CIContext(options: [.cacheIntermediates: false])
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let source = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5))
+            .cropped(to: CGRect(x: 0, y: 0, width: 256, height: 256))
+        let data = try XCTUnwrap(context.jpegRepresentation(of: source, colorSpace: colorSpace, options: [:]))
+        let id = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: data, mode: .photo),
+            lutCube: LUTCatalog.identity3D(size: 2), intensity: 0, codec: .jpeg,
+            backgroundOnly: false, metadataSnapshot: CaptureMetadataSnapshot.current(location: nil),
+            storagePolicy: .originalAndProcessed, saveToPhotos: false, softwareApertureFNumber: 1.4)
+        defer { removeJobDirectory(id) }
+        _ = try await processing.processPriority(takeID: id)
+        let first = try readManifest(id)
+        XCTAssertEqual(first["stage"] as? String, "completed")
+        XCTAssertTrue((first["failures"] as? [String: String] ?? [:]).isEmpty)
+        let originalPath = try XCTUnwrap((first["originalFiles"] as? [String: String])?["original"])
+        XCTAssertEqual(try Data(contentsOf: jobDirectory(id).appendingPathComponent(originalPath)), data)
+        let path = try XCTUnwrap((first["derivativeFiles"] as? [String: String])?["processed"])
+        let processed = try Data(contentsOf: jobDirectory(id).appendingPathComponent(path))
+        XCTAssertNotNil(processed.range(of: Data("subject_unavailable".utf8)))
+        _ = try await processing.processPriority(takeID: id)
+        XCTAssertEqual((try readManifest(id))["derivativeFiles"] as? [String: String], first["derivativeFiles"] as? [String: String])
+        XCTAssertEqual(try Data(contentsOf: jobDirectory(id).appendingPathComponent(path)), processed)
+        let remaining = await processing.queueSnapshot()
+        XCTAssertFalse(remaining.contains { $0.id == "photo:" + id })
+    }
+
     @MainActor
     func testPORTRA1003PhotoApertureOnlyRetainsProcessedCheckpoint() async throws {
         let processing = DeferredPhotoProcessing()

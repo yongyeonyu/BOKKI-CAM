@@ -1,0 +1,163 @@
+{
+  "requestId": "LOC10C1008",
+  "brand": "BOKKI CAM",
+  "englishLocale": "en-US",
+  "targetMarkets": {
+    "JPN": "ja",
+    "CHN": "zh-Hans",
+    "TWN": "zh-Hant",
+    "HKG": "zh-Hant",
+    "IDN": "id",
+    "MYS": "ms",
+    "VNM": "vi",
+    "THA": "th",
+    "IND": "hi",
+    "SGP": "zh-Hans"
+  },
+  "localizations": {
+    "ja": {
+      "name": "BOKKI CAM - マルチカメラ",
+      "subtitle": "水平ロック・撮影用プロンプター",
+      "keywords": "カメラ,動画,自撮り,水平,マルチカメラ,プロンプター,LUT",
+      "promotionalText": "水平ロック、マルチカメラ、撮影用プロンプター、構図ガイド、HUD、マイク設定、LUT。BOKKI CAMで次のストーリーを撮影しましょう。",
+      "description": "YouTuberとVloggerのためのiPhoneカメラ、BOKKI CAM。水平ロック、マルチカメラ、撮影用プロンプター、構図ガイド、HUD、マイク設定、LUTをひとつのアプリで。\n\n水平ロック\n端末の傾きに基づく水平補正で構図を整えます。対応する端末とモードで利用でき、補正により画面の一部が切り取られる場合があります。\n\nマルチカメラ\n対応する前面・背面カメラの組み合わせとピクチャ・イン・ピクチャで、自分と風景を一緒に撮影できます。利用できる組み合わせは端末によって異なります。\n\n撮影用プロンプター\n台本を入力し、Creatorモードの撮影画面で確認できます。Vlogやプレゼンテーションの言葉をカメラの近くに。\n\n構図ガイドとHUD\nアスペクト比と構図ガイドで画面を整えます。撮影画面にGPSに基づく速度、高度、距離、ペースや端末の動きに関する情報を表示できます。表示内容は選択したHUD、端末、許可した権限によって異なります。\n\nマイク設定とLUT\n対応する撮影モードでEnhanced Microphoneの設定を選択できます。入力と音声構成は端末と撮影設定によって異なります。LUTと強度を選び、色を調整できます。プレビューと撮影結果への適用はモードと処理経路によって異なります。\n\n写真と動画を撮影し、写真ライブラリに保存できます。\niPhone専用。iOS 26以降が必要です。\n機能、レンズの組み合わせ、解像度、フレームレート、処理結果は端末、モード、リソース状況によって異なります。\n\nサポート: support@bokkiyaw.com",
+      "screenshotCopy": {
+        "feature": "水平ロック",
+        "headline": "スマホを傾けても。\n海は水平に。",
+        "subhead": "画面の中の水平線を整える。",
+        "tilt": "スマホを傾ける",
+        "level": "画面の中で水平に",
+        "illustration": "実際のアプリ画面を回転させた機能イメージ",
+        "platform": "iPhone · iOS 26以降",
+        "disclosure": "実際のアプリUI · AI生成の作例 · シミュレータのサンプル値",
+        "availability": "利用できる機能は端末とモードによって異なります。"
+      }
+    },
+    "zh-Hans": {
+      "name": "BOKKI CAM - 多摄像头相机",
+      "subtitle": "水平锁定、提词器与 LUT 色彩",
+      "keywords": "相机,视频,自拍,水平锁定,多摄像头,提词器,LUT",
+      "promotionalText": "水平锁定、多摄像头、提词器、构图参考线、HUD、麦克风设置与 LUT 色彩。用 BOKKI CAM 记录你的下一个故事。",
+      "description": "BOKKI CAM 是为 YouTuber 和 Vlogger 打造的 iPhone 相机。水平锁定、多摄像头、拍摄提词器、构图参考线、HUD 信息、麦克风设置和 LUT 色彩，尽在一个应用中。\n\n水平锁定\n根据设备方向进行水平校正，帮助构图。此功能适用于支持的设备和模式，校正可能裁切部分画面。\n\n多摄像头\n使用支持的前后摄像头组合和画中画布局，同时记录自己与场景。可用摄像头组合因设备而异。\n\n提词器\n输入脚本，在 Creator 模式的拍摄画面中查看。让台词靠近镜头，准备你的 Vlog 或演示视频。\n\n构图参考线与 HUD\n使用画面比例和构图参考线安排场景。在拍摄画面查看基于 GPS 的速度、海拔、距离、配速及设备运动信息。显示内容取决于所选 HUD、设备及授予的权限。\n\n麦克风设置与 LUT\n在支持的拍摄模式中选择 Enhanced Microphone 设置。可用输入和音频配置取决于设备及拍摄设置。选择 LUT 并调整强度，塑造画面色彩。对预览和拍摄结果的应用因模式及处理路径而异。\n\n拍摄照片和视频，并保存到照片图库。\n仅适用于 iPhone，需要 iOS 26 或更高版本。\n功能、镜头组合、分辨率、帧率及处理结果因设备、模式和资源状况而异。\n\n支持: support@bokkiyaw.com",
+      "screenshotCopy": {
+        "feature": "水平锁定",
+        "headline": "倾斜手机。\n海面依然水平。",
+        "subhead": "让画面中的海平线保持水平。",
+        "tilt": "倾斜手机",
+        "level": "画面中的水平线",
+        "illustration": "使用旋转的实际应用截图展示功能",
+        "platform": "iPhone · iOS 26 及以上",
+        "disclosure": "实际应用界面 · AI 生成的示例照片 · 模拟器示例数值",
+        "availability": "可用功能因设备和模式而异。"
+      }
+    },
+    "zh-Hant": {
+      "name": "BOKKI CAM - 多鏡頭相機",
+      "subtitle": "水平鎖定、提詞器與 LUT 色彩",
+      "keywords": "相機,影片,自拍,水平鎖定,多鏡頭,提詞器,LUT",
+      "promotionalText": "水平鎖定、多鏡頭、提詞器、構圖參考線、HUD、麥克風設定與 LUT 色彩。用 BOKKI CAM 記錄你的下一個故事。",
+      "description": "BOKKI CAM 是為 YouTuber 和 Vlogger 打造的 iPhone 相機。水平鎖定、多鏡頭、拍攝提詞器、構圖參考線、HUD 資訊、麥克風設定和 LUT 色彩，盡在一個 App。\n\n水平鎖定\n根據裝置方向進行水平校正，協助構圖。此功能適用於支援的裝置和模式，校正可能裁切部分畫面。\n\n多鏡頭\n使用支援的前後鏡頭組合和子母畫面，同時記錄自己與場景。可用鏡頭組合因裝置而異。\n\n提詞器\n輸入腳本，在 Creator 模式的拍攝畫面中查看。讓台詞靠近鏡頭，準備你的 Vlog 或簡報影片。\n\n構圖參考線與 HUD\n使用畫面比例和構圖參考線安排場景。在拍攝畫面查看基於 GPS 的速度、海拔、距離、配速及裝置動態資訊。顯示內容取決於所選 HUD、裝置及授予的權限。\n\n麥克風設定與 LUT\n在支援的拍攝模式中選擇 Enhanced Microphone 設定。可用輸入和音訊設定取決於裝置及拍攝設定。選擇 LUT 並調整強度，塑造畫面色彩。對預覽和拍攝結果的套用因模式及處理路徑而異。\n\n拍攝照片和影片，並儲存到照片圖庫。\n僅適用於 iPhone，需要 iOS 26 或以上版本。\n功能、鏡頭組合、解析度、影格率及處理結果因裝置、模式和資源狀況而異。\n\n支援: support@bokkiyaw.com",
+      "screenshotCopy": {
+        "feature": "水平鎖定",
+        "headline": "傾斜手機。\n海面依然水平。",
+        "subhead": "讓畫面中的海平線保持水平。",
+        "tilt": "傾斜手機",
+        "level": "畫面中的水平線",
+        "illustration": "使用旋轉的實際 App 截圖展示功能",
+        "platform": "iPhone · iOS 26 及以上",
+        "disclosure": "實際 App 介面 · AI 生成的範例照片 · 模擬器範例數值",
+        "availability": "可用功能因裝置和模式而異。"
+      }
+    },
+    "id": {
+      "name": "BOKKI CAM: Kamera Multi",
+      "subtitle": "Kunci horizon & teleprompter",
+      "keywords": "kamera,video,vlog,swafoto,multikamera,teleprompter,horizon,LUT",
+      "promotionalText": "Kunci horizon, multikamera, teleprompter, panduan komposisi, HUD, pengaturan mikrofon, dan warna LUT. Rekam cerita berikutnya dengan BOKKI CAM.",
+      "description": "BOKKI CAM adalah kamera iPhone untuk YouTuber dan vlogger. Kunci horizon, multikamera, teleprompter, panduan komposisi, HUD, pengaturan mikrofon, dan warna LUT dalam satu aplikasi.\n\nKUNCI HORIZON\nAtur komposisi dengan koreksi horizon berdasarkan orientasi perangkat. Tersedia pada perangkat dan mode yang didukung; koreksi dapat memotong sebagian bingkai.\n\nMULTIKAMERA\nRekam diri Anda dan pemandangan dengan kombinasi kamera depan dan belakang serta tata letak gambar dalam gambar yang didukung. Kombinasi kamera yang tersedia berbeda menurut perangkat.\n\nTELEPROMPTER\nMasukkan naskah dan lihat di layar perekaman mode Creator. Siapkan vlog atau presentasi dengan kata-kata Anda dekat kamera.\n\nPANDUAN KOMPOSISI DAN HUD\nAtur bingkai dengan rasio aspek dan panduan komposisi. Lihat kecepatan, ketinggian, jarak, dan pace berbasis GPS, serta informasi gerak perangkat di layar perekaman. Informasi yang tampil bergantung pada HUD yang dipilih, perangkat, dan izin Anda.\n\nMIKROFON DAN LUT\nPilih pengaturan Enhanced Microphone pada mode yang didukung. Input dan konfigurasi audio bergantung pada perangkat dan pengaturan perekaman. Pilih LUT dan atur intensitasnya untuk membentuk warna. Penerapan pada pratinjau dan hasil bergantung pada mode dan jalur pemrosesan.\n\nAmbil foto dan video, lalu simpan ke perpustakaan foto.\nKhusus iPhone. Memerlukan iOS 26 atau lebih baru.\nFitur, kombinasi lensa, resolusi, frame rate, dan hasil pemrosesan berbeda menurut perangkat, mode, dan kondisi sumber daya.\n\nDukungan: support@bokkiyaw.com",
+      "screenshotCopy": {
+        "feature": "KUNCI HORIZON",
+        "headline": "Miringkan ponsel.\nLaut tetap rata.",
+        "subhead": "Jaga horizon laut sejajar di layar.",
+        "tilt": "MIRINGKAN PONSEL",
+        "level": "HORIZON RATA DI LAYAR",
+        "illustration": "Ilustrasi fitur memakai tangkapan layar aplikasi yang diputar",
+        "platform": "iPhone · iOS 26+",
+        "disclosure": "UI aplikasi asli · Foto contoh buatan AI · Nilai contoh simulator",
+        "availability": "Ketersediaan fitur berbeda menurut perangkat dan mode."
+      }
+    },
+    "ms": {
+      "name": "BOKKI CAM: Kamera Multi",
+      "subtitle": "Kunci ufuk & teleprompter",
+      "keywords": "kamera,video,vlog,swafoto,multikamera,teleprompter,ufuk,LUT",
+      "promotionalText": "Kunci ufuk, multikamera, teleprompter, panduan komposisi, HUD, tetapan mikrofon dan warna LUT. Rakam kisah seterusnya dengan BOKKI CAM.",
+      "description": "BOKKI CAM ialah kamera iPhone untuk YouTuber dan vlogger. Kunci ufuk, multikamera, teleprompter, panduan komposisi, HUD, tetapan mikrofon dan warna LUT dalam satu aplikasi.\n\nKUNCI UFUK\nSusun bingkai dengan pembetulan ufuk berdasarkan orientasi peranti. Tersedia pada peranti dan mod yang disokong; pembetulan boleh memangkas sebahagian bingkai.\n\nMULTIKAMERA\nRakam diri anda dan pemandangan menggunakan gabungan kamera hadapan dan belakang serta susun atur gambar dalam gambar yang disokong. Gabungan kamera yang tersedia berbeza mengikut peranti.\n\nTELEPROMPTER\nMasukkan skrip dan lihat pada skrin rakaman mod Creator. Sediakan vlog atau pembentangan dengan kata-kata anda dekat dengan kamera.\n\nPANDUAN KOMPOSISI DAN HUD\nSusun bingkai dengan nisbah aspek dan panduan komposisi. Lihat kelajuan, altitud, jarak dan pace berasaskan GPS serta maklumat gerakan peranti pada skrin rakaman. Maklumat yang dipaparkan bergantung pada HUD yang dipilih, peranti dan kebenaran anda.\n\nMIKROFON DAN LUT\nPilih tetapan Enhanced Microphone dalam mod yang disokong. Input dan konfigurasi audio bergantung pada peranti dan tetapan rakaman. Pilih LUT dan laraskan keamatan untuk membentuk warna. Penggunaan pada pratonton dan hasil bergantung pada mod dan laluan pemprosesan.\n\nAmbil foto dan video, kemudian simpan ke pustaka foto.\nUntuk iPhone sahaja. Memerlukan iOS 26 atau lebih baharu.\nCiri, gabungan lensa, resolusi, kadar bingkai dan hasil pemprosesan berbeza mengikut peranti, mod dan keadaan sumber.\n\nSokongan: support@bokkiyaw.com",
+      "screenshotCopy": {
+        "feature": "KUNCI UFUK",
+        "headline": "Condongkan telefon.\nLaut kekal rata.",
+        "subhead": "Pastikan ufuk laut sejajar pada skrin.",
+        "tilt": "CONDONGKAN TELEFON",
+        "level": "UFUK RATA PADA SKRIN",
+        "illustration": "Ilustrasi ciri menggunakan tangkapan skrin aplikasi yang diputar",
+        "platform": "iPhone · iOS 26+",
+        "disclosure": "UI aplikasi sebenar · Foto contoh janaan AI · Nilai contoh simulator",
+        "availability": "Ketersediaan ciri berbeza mengikut peranti dan mod."
+      }
+    },
+    "vi": {
+      "name": "BOKKI CAM: Máy ảnh đa camera",
+      "subtitle": "Khóa đường chân trời & LUT",
+      "keywords": "camera,video,vlog,selfie,đa camera,máy nhắc chữ,LUT",
+      "promotionalText": "Khóa đường chân trời, đa camera, máy nhắc chữ, hướng dẫn bố cục, HUD, cài đặt micrô và màu LUT. Ghi lại câu chuyện tiếp theo với BOKKI CAM.",
+      "description": "BOKKI CAM là ứng dụng camera iPhone dành cho YouTuber và vlogger. Khóa đường chân trời, đa camera, máy nhắc chữ, hướng dẫn bố cục, HUD, cài đặt micrô và màu LUT trong một ứng dụng.\n\nKHÓA ĐƯỜNG CHÂN TRỜI\nBố cục với hiệu chỉnh đường chân trời dựa trên hướng thiết bị. Khả dụng trên thiết bị và chế độ được hỗ trợ; hiệu chỉnh có thể cắt một phần khung hình.\n\nĐA CAMERA\nGhi lại bạn và cảnh vật bằng tổ hợp camera trước, sau và bố cục hình trong hình được hỗ trợ. Tổ hợp camera khả dụng tùy thiết bị.\n\nMÁY NHẮC CHỮ\nNhập kịch bản và xem trên màn hình quay của chế độ Creator. Chuẩn bị vlog hoặc bài thuyết trình với lời thoại gần camera.\n\nHƯỚNG DẪN BỐ CỤC VÀ HUD\nBố cục bằng tỉ lệ khung hình và hướng dẫn. Xem tốc độ, độ cao, khoảng cách, nhịp độ dựa trên GPS cùng thông tin chuyển động thiết bị trên màn hình quay. Nội dung hiển thị tùy HUD đã chọn, thiết bị và quyền bạn cấp.\n\nMICRÔ VÀ LUT\nChọn cài đặt Enhanced Microphone trong chế độ được hỗ trợ. Đầu vào và cấu hình âm thanh tùy thiết bị và cài đặt quay. Chọn LUT và chỉnh cường độ để tạo màu sắc. Việc áp dụng vào bản xem trước và kết quả tùy chế độ và đường xử lý.\n\nChụp ảnh, quay video và lưu vào thư viện ảnh.\nChỉ dành cho iPhone. Yêu cầu iOS 26 trở lên.\nTính năng, tổ hợp ống kính, độ phân giải, tốc độ khung hình và kết quả xử lý tùy thiết bị, chế độ và điều kiện tài nguyên.\n\nHỗ trợ: support@bokkiyaw.com",
+      "screenshotCopy": {
+        "feature": "KHÓA ĐƯỜNG CHÂN TRỜI",
+        "headline": "Nghiêng điện thoại.\nBiển vẫn ngang.",
+        "subhead": "Giữ đường chân trời thẳng trong khung hình.",
+        "tilt": "NGHIÊNG ĐIỆN THOẠI",
+        "level": "ĐƯỜNG CHÂN TRỜI NGANG TRONG KHUNG",
+        "illustration": "Minh họa tính năng bằng ảnh chụp màn hình ứng dụng được xoay",
+        "platform": "iPhone · iOS 26+",
+        "disclosure": "UI ứng dụng thực · Ảnh mẫu tạo bằng AI · Giá trị mẫu của trình mô phỏng",
+        "availability": "Tính năng khả dụng tùy thiết bị và chế độ."
+      }
+    },
+    "th": {
+      "name": "BOKKI CAM: กล้องหลายตัว",
+      "subtitle": "ล็อกแนวระดับและ LUT",
+      "keywords": "กล้อง,วิดีโอ,เซลฟี,vlog,LUT",
+      "promotionalText": "ล็อกแนวระดับ กล้องหลายตัว เทเลพรอมป์เตอร์ เส้นช่วยจัดองค์ประกอบ HUD การตั้งค่าไมโครโฟน และสี LUT บันทึกเรื่องราวใหม่ด้วย BOKKI CAM",
+      "description": "BOKKI CAM คือแอปกล้อง iPhone สำหรับ YouTuber และ vlogger รวมการล็อกแนวระดับ กล้องหลายตัว เทเลพรอมป์เตอร์ เส้นช่วยจัดองค์ประกอบ HUD การตั้งค่าไมโครโฟน และสี LUT ไว้ในแอปเดียว\n\nล็อกแนวระดับ\nจัดองค์ประกอบด้วยการแก้แนวระดับตามทิศทางของอุปกรณ์ ใช้ได้กับอุปกรณ์และโหมดที่รองรับ การแก้แนวระดับอาจครอบตัดบางส่วนของภาพ\n\nกล้องหลายตัว\nบันทึกตัวคุณและฉากด้วยชุดกล้องหน้าและหลัง รวมถึงภาพซ้อนภาพที่รองรับ ชุดกล้องที่ใช้ได้ขึ้นอยู่กับอุปกรณ์\n\nเทเลพรอมป์เตอร์\nป้อนสคริปต์และดูบนหน้าจอถ่ายในโหมด Creator เตรียม vlog หรือวิดีโอนำเสนอพร้อมข้อความใกล้กล้อง\n\nเส้นช่วยจัดองค์ประกอบและ HUD\nจัดภาพด้วยอัตราส่วนและเส้นช่วยจัดองค์ประกอบ ดูความเร็ว ความสูง ระยะทาง และเพซจาก GPS พร้อมข้อมูลการเคลื่อนไหวของอุปกรณ์บนหน้าจอถ่าย ข้อมูลที่แสดงขึ้นอยู่กับ HUD อุปกรณ์ และสิทธิ์ที่อนุญาต\n\nไมโครโฟนและ LUT\nเลือกการตั้งค่า Enhanced Microphone ในโหมดที่รองรับ อินพุตและการตั้งค่าเสียงขึ้นอยู่กับอุปกรณ์และการตั้งค่าถ่าย เลือก LUT และปรับความเข้มเพื่อสร้างโทนสี การใช้กับภาพพรีวิวและผลลัพธ์ขึ้นอยู่กับโหมดและเส้นทางการประมวลผล\n\nถ่ายภาพและวิดีโอ แล้วบันทึกลงคลังรูปภาพ\nสำหรับ iPhone เท่านั้น ต้องใช้ iOS 26 ขึ้นไป\nฟีเจอร์ ชุดเลนส์ ความละเอียด อัตราเฟรม และผลการประมวลผลขึ้นอยู่กับอุปกรณ์ โหมด และทรัพยากรที่มี\n\nฝ่ายสนับสนุน: support@bokkiyaw.com",
+      "screenshotCopy": {
+        "feature": "ล็อกแนวระดับ",
+        "headline": "เอียงโทรศัพท์\nทะเลยังได้ระดับ",
+        "subhead": "รักษาเส้นขอบฟ้าของทะเลให้ได้ระดับในจอ",
+        "tilt": "เอียงโทรศัพท์",
+        "level": "แนวระดับในหน้าจอ",
+        "illustration": "ภาพอธิบายฟีเจอร์จากภาพหน้าจอจริงที่หมุนเอียง",
+        "platform": "iPhone · iOS 26 ขึ้นไป",
+        "disclosure": "UI แอปจริง · ภาพตัวอย่างจาก AI · ค่าตัวอย่างจากตัวจำลอง",
+        "availability": "ฟีเจอร์ที่ใช้ได้ขึ้นอยู่กับอุปกรณ์และโหมด"
+      }
+    },
+    "hi": {
+      "name": "BOKKI CAM: कैमरा",
+      "subtitle": "हॉराइज़न लॉक और मल्टीकैम",
+      "keywords": "कैमरा,वीडियो,vlog,selfie,LUT",
+      "promotionalText": "हॉराइज़न लॉक, मल्टीकैम, टेलीप्रॉम्प्टर, फ़्रेमिंग गाइड, HUD, माइक्रोफ़ोन सेटिंग और LUT रंग। BOKKI CAM से अपनी अगली कहानी रिकॉर्ड करें।",
+      "description": "BOKKI CAM, YouTuber और vlogger के लिए iPhone कैमरा है। हॉराइज़न लॉक, मल्टीकैम, टेलीप्रॉम्प्टर, फ़्रेमिंग गाइड, HUD, माइक्रोफ़ोन सेटिंग और LUT रंग एक ही ऐप में।\n\nहॉराइज़न लॉक\nडिवाइस की दिशा के आधार पर क्षितिज सुधार से फ़्रेम बनाएँ। यह समर्थित डिवाइस और मोड में उपलब्ध है; सुधार से फ़्रेम का कुछ हिस्सा कट सकता है।\n\nमल्टीकैम\nसमर्थित फ्रंट और रियर कैमरा संयोजन तथा पिक्चर-इन-पिक्चर लेआउट से स्वयं और दृश्य को साथ रिकॉर्ड करें। उपलब्ध कैमरा संयोजन डिवाइस पर निर्भर हैं।\n\nटेलीप्रॉम्प्टर\nअपनी स्क्रिप्ट दर्ज करें और Creator मोड की रिकॉर्डिंग स्क्रीन पर देखें। कैमरे के पास शब्दों के साथ अगला vlog या प्रस्तुति तैयार करें।\n\nफ़्रेमिंग गाइड और HUD\nआस्पेक्ट रेशियो और फ़्रेमिंग गाइड से दृश्य बनाएँ। रिकॉर्डिंग स्क्रीन पर GPS आधारित गति, ऊँचाई, दूरी और पेस के साथ डिवाइस की गति संबंधी जानकारी देखें। दिखाई गई जानकारी चुने हुए HUD, डिवाइस और दी गई अनुमतियों पर निर्भर है।\n\nमाइक्रोफ़ोन और LUT\nसमर्थित रिकॉर्डिंग मोड में Enhanced Microphone सेटिंग चुनें। उपलब्ध इनपुट और ऑडियो कॉन्फ़िगरेशन डिवाइस तथा रिकॉर्डिंग सेटिंग पर निर्भर हैं। LUT चुनें और उसकी तीव्रता बदलकर रंग तय करें। प्रीव्यू और रिकॉर्ड किए गए परिणाम पर लागू होना मोड और प्रोसेसिंग पथ पर निर्भर है।\n\nफ़ोटो और वीडियो लेकर फ़ोटो लाइब्रेरी में सहेजें।\nकेवल iPhone के लिए। iOS 26 या बाद का संस्करण चाहिए।\nफ़ीचर, लेंस संयोजन, रिज़ॉल्यूशन, फ़्रेम रेट और प्रोसेसिंग परिणाम डिवाइस, मोड तथा संसाधनों की स्थिति पर निर्भर हैं।\n\nसहायता: support@bokkiyaw.com",
+      "screenshotCopy": {
+        "feature": "हॉराइज़न लॉक",
+        "headline": "फ़ोन झुकाएँ।\nसमुद्र रहे सीधा।",
+        "subhead": "स्क्रीन में समुद्र का क्षितिज सीधा रखें।",
+        "tilt": "फ़ोन झुकाएँ",
+        "level": "स्क्रीन में सीधा क्षितिज",
+        "illustration": "घुमाए गए वास्तविक ऐप स्क्रीनशॉट से फ़ीचर चित्रण",
+        "platform": "iPhone · iOS 26+",
+        "disclosure": "वास्तविक ऐप UI · AI निर्मित नमूना फ़ोटो · सिम्युलेटर के नमूना मान",
+        "availability": "फ़ीचर की उपलब्धता डिवाइस और मोड पर निर्भर है।"
+      }
+    }
+  }
+}

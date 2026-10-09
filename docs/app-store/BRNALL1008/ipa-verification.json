@@ -1,0 +1,9 @@
+{
+  "display_name": "BOKKI CAM",
+  "ipa": "/private/tmp/SG2801-devlogs/BRNALL1008/export/BOKKI CAM.ipa",
+  "sha256": "69dd3dfccfc71f9c37bca6269cd7d84843e18c3f63211b8fd006910b3a70e52e",
+  "bytes": 21384130,
+  "version": "1.0.3",
+  "build": "18",
+  "usesNonExemptEncryption": false
+}

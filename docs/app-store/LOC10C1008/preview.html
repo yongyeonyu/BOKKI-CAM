@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>BOKKI CAM · LOC10C1008 localization preview</title>
+<style>
+body{margin:24px;background:#142019;color:#eff4e6;font:16px system-ui}button,select{font:inherit;padding:10px;margin:8px}canvas{display:block;width:414px;height:896px;border:1px solid #60715b}pre{white-space:pre-wrap;max-width:700px}main{display:flex;gap:30px;align-items:flex-start}
+</style>
+<h1>BOKKI CAM · Store localization preview</h1>
+<label>Language <select id="locale"></select></label>
+<button id="download" disabled>Download PNG</button>
+<button id="export" disabled>Save all 8 PNGs locally</button>
+<p id="status">Loading original screenshot…</p>
+<main><canvas id="poster" width="1242" height="2688"></canvas><pre id="metadata"></pre></main>
+<script>
+// LOC10C1008: text is authored separately; the registered app UI pixels stay intact.
+const canvas=document.querySelector('#poster'),ctx=canvas.getContext('2d',{alpha:false});
+const select=document.querySelector('#locale'),button=document.querySelector('#download');
+let payload,original;
+function font(size,weight=400){ctx.font=`${weight} ${size}px system-ui, sans-serif`;}
+function fit(text,size,width,weight=400){while(size>14){font(size,weight);if(ctx.measureText(text).width<=width)break;size--;}return size;}
+function text(value,x,y,size,width,weight=400,align='left',color='#edf0e5'){
+ ctx.textAlign=align;ctx.fillStyle=color;fit(value,size,width,weight);ctx.fillText(value,x,y);
+}
+function render(){
+ const locale=select.value,m=payload.localizations[locale],c=m.screenshotCopy;
+ ctx.drawImage(original,0,0,1242,2688);
+ // The phone / actual UI is entirely within the untouched strip y=660...2240.
+ const top=ctx.createLinearGradient(0,0,0,660);top.addColorStop(0,'#141e19');top.addColorStop(1,'#1b2520');ctx.fillStyle=top;ctx.fillRect(0,0,1242,660);
+ ctx.fillStyle='#101a15';ctx.fillRect(0,2240,1242,448);
+ text('BOKKI CAM',80,126,38,950,750);text('01 / 01',1162,126,26,200,650,'right','#a7b69c');
+ text(c.feature,80,230,32,1082,650,'left','#d1e49a');
+ c.headline.split('\n').forEach((s,i)=>text(s,80,338+i*100,74,1082,800));
+ text(c.subhead,80,525,35,1082);text('↶ '+c.tilt,80,621,32,1082,500,'left','#d1e49a');
+ text(c.level,621,2324,33,1082,650,'center','#d1e49a');
+ text(c.illustration,621,2390,25,1082,400,'center','#b4c1aa');
+ text(c.platform,80,2518,26,1082,650);
+ text(c.disclosure,80,2573,25,1082,400,'left','#b4c1aa');
+ text(c.availability,80,2627,25,1082,400,'left','#b4c1aa');
+ document.querySelector('#metadata').textContent=JSON.stringify({locale,name:m.name,subtitle:m.subtitle,keywords:m.keywords,promotionalText:m.promotionalText,description:m.description,screenshotCopy:c},null,2);
+ document.querySelector('#status').textContent=`Ready · ${locale} · 1242 × 2688 · opaque PNG · original app UI preserved`;
+ document.documentElement.lang=locale;button.disabled=false;document.querySelector('#export').disabled=false;
+}
+select.addEventListener('change',render);
+button.addEventListener('click',()=>{const locale=select.value;canvas.toBlob(blob=>{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`bokki-cam-${locale}-01-horizon.png`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);},'image/png');});
+document.querySelector('#export').addEventListener('click',async()=>{
+ const saved=[];
+ try{for(const locale of Object.keys(payload.localizations)){
+  select.value=locale;render();const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+  const response=await fetch('/save/'+locale,{method:'POST',headers:{'Content-Type':'image/png'},body:blob});
+  if(!response.ok)throw new Error(locale+': '+response.status);saved.push(locale);
+ }document.querySelector('#status').textContent='Saved all 8 PNGs locally: '+saved.join(', ');
+ }catch(e){document.querySelector('#status').textContent='Export failed: '+e.message;}
+});
+Promise.all([fetch('metadata.json').then(r=>r.json()),new Promise((resolve,reject)=>{const img=new Image;img.onload=()=>resolve(img);img.onerror=reject;img.src='source-screenshots/en-01-horizon.png';})]).then(([data,img])=>{
+ payload=data;original=img;for(const locale of Object.keys(data.localizations)){const o=document.createElement('option');o.value=o.textContent=locale;select.append(o);}render();
+}).catch(e=>document.querySelector('#status').textContent='Failed: '+e.message);
+</script>
+</html>

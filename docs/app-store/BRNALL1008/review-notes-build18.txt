@@ -1,0 +1,15 @@
+BOKKI CAM 1.0.3 (Build 18)
+
+Guideline 2.5.1: HealthKit, CareKit, and heart-rate functionality have been removed. This build does not link or use HealthKit/CareKit APIs, contains no HealthKit entitlement or health-data usage descriptions, and does not request access to Apple Health. Camera HUD information uses Core Location and Core Motion for location, speed, heading, altitude, and motion only.
+
+This submission uses version 1.0.3 (Build 18). Photo QR recognition is available in the in-app album: open a photo containing a QR code, then tap Open QR Link. Multiple codes can be selected in QR Details. Recognition is performed on the device and never opens a website automatically. Text-only codes can be viewed or copied.
+
+This build also improves camera preview latency, Video/Creator recording and saving, dual-camera PIP/HUD recording, high-quality photo saving, Multi Photo timing, and local album playback. The Creator teleprompter supports overlay or separate presentation with configurable overlay dimming. Aperture values can be adjusted in fine steps and the Dashboard map has north-up/direction-up controls.
+
+Camera, microphone, Photos, location, and motion permissions are used for their corresponding camera/HUD features. Unsupported camera/stabilization features are reported according to device capability. Background composition uses supported iOS background-task APIs and does not guarantee continued execution after a user force-quits the app.
+
+No login or demo account is required for the camera features. Existing review contact details and release settings are unchanged.
+
+Version 1.0.3 additionally updates automatic aperture readback, automatic macro focusing on supported devices, supported frame-rate selection, preview stabilization, and local media loading/retry handling. Internal capture and processing components have been refactored. Device support and permissions continue to determine feature availability.
+
+Build 18 completes BOKKI CAM branding in app/extension names, permission and background-processing guidance, and photo/video software metadata. Macro focusing is automatic on supported hardware. Macro flower controls and the aperture Auto badge have been removed; live aperture/iris values remain available. App Store titles, descriptions, and all 20 screenshots across 10 localizations use BOKKI CAM. Product: https://bokkiyaw.com/products/cam/ Support: https://bokkiyaw.com/support/cam/ Privacy: https://bokkiyaw.com/privacy/cam/ Contact: support@bokkiyaw.com. Existing bundle identifiers, settings, albums, and processing queues are preserved.

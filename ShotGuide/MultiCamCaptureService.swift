@@ -98,6 +98,7 @@ actor MultiCamCaptureService {
     private var requestedStabilization: VideoConnectionStabilizationPreference = .off
     private var recordingRotationAngle: CGFloat = 90
     private var physicalOrientation = CameraPhysicalOrientation.portrait
+    private var fixedCanvasPreviewRotation: CGFloat?
     private var frontRotationOverride: Double?
     private var backRotationOverride: Double?
     private var orientationEpoch: UInt64 = 0
@@ -128,12 +129,12 @@ actor MultiCamCaptureService {
         guard !isRecording, !isFinishingRecording, pendingGraphTeardownCount == 0 else {
             throw CaptureError.alreadyRecording
         }
-        // MACROF1007: apply the same preference to every configured sensor.
+        // MACAUT1008: keep every configured sensor in automatic macro mode.
         var configuredMacroDevices = Set<String>()
         for device in [frontInput?.device, backInput?.device].compactMap({ $0 }) {
             guard configuredMacroDevices.insert(device.uniqueID).inserted else { continue }
             try device.lockForConfiguration()
-            CameraMacroFocusControl.applyToLockedDevice(device, enabled: settings.autoMacroEnabled)
+            CameraMacroFocusControl.applyToLockedDevice(device)
             device.unlockForConfiguration()
         }
         horizonGeneration &+= 1
@@ -889,6 +890,7 @@ actor MultiCamCaptureService {
     func setRecordingRotationAngle(
         _ angle: CGFloat,
         physicalOrientation: CameraPhysicalOrientation = .portrait,
+        fixedCanvasPreviewRotation: CGFloat? = nil,
         frontRotationOverride: Double? = nil,
         backRotationOverride: Double? = nil
     ) {
@@ -896,6 +898,7 @@ actor MultiCamCaptureService {
               [0, 90, 180, 270].contains(angle) else { return }
         recordingRotationAngle = angle
         self.physicalOrientation = physicalOrientation
+        self.fixedCanvasPreviewRotation = fixedCanvasPreviewRotation
         self.frontRotationOverride = frontRotationOverride
         self.backRotationOverride = backRotationOverride
         refreshSensorOrientationResolutions()
@@ -2385,12 +2388,20 @@ actor MultiCamCaptureService {
             let resolvedAngle = sensorOrientationRegistry.captureRotationAngle(
                 for: device, deviceOrientationAngle: requestedAngle
             )
+            let previewDeviceAngle = MultiCamPreviewRotationPolicy.deviceAngle(
+                captureAngle: Double(recordingRotationAngle),
+                paneOverride: manualAngle,
+                fixedCanvasAngle: fixedCanvasPreviewRotation.map { Double($0) }
+            )
+            let previewAngle = sensorOrientationRegistry.captureRotationAngle(
+                for: device, deviceOrientationAngle: previewDeviceAngle
+            )
             driver.setPreviewOrientationTarget(CameraOrientationResolution(
                 sensor: sensor,
                 canvas: .followDevice,
                 mirror: isPhysicallyFront,
                 physicalOrientation: physicalOrientation,
-                previewRotationDegrees: resolvedAngle,
+                previewRotationDegrees: previewAngle,
                 captureRotationDegrees: resolvedAngle,
                 orientationEpoch: orientationEpoch
             ))
@@ -2404,7 +2415,9 @@ actor MultiCamCaptureService {
                 "sensor_upright_angle": sensor.portraitCaptureAngle.map { String($0) } ?? "unknown",
                 "coordinator_capture_angle": String(sensor.captureAngle),
                 "coordinator_preview_angle": String(sensor.previewAngle),
-                "target_preview_angle": String(resolvedAngle),
+                "preview_device_angle": String(previewDeviceAngle),
+                "fixed_canvas_preview_angle": fixedCanvasPreviewRotation.map { String(describing: $0) } ?? "none",
+                "target_preview_angle": String(previewAngle),
                 "target_capture_angle": String(resolvedAngle),
                 "physical_orientation": physicalOrientation.rawValue
             ])

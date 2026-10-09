@@ -1,0 +1,85 @@
+{
+  "version": "1.0.3",
+  "build": "17",
+  "build_id": "4b3ded30-7ff2-4701-9f4f-8f860983461a",
+  "processing": "VALID",
+  "group": {
+    "build_id": "4b3ded30-7ff2-4701-9f4f-8f860983461a",
+    "group_id": "6a07ae25-4122-4f8d-b215-16874a39683b",
+    "group_contains_build": true,
+    "tester_count": 1,
+    "beta_detail": {
+      "autoNotifyEnabled": true,
+      "internalBuildState": "IN_BETA_TESTING",
+      "externalBuildState": "READY_FOR_BETA_SUBMISSION"
+    }
+  },
+  "web": {
+    "group_tester_browser_readback": false,
+    "reason": "Browser authentication expired; awaiting user login"
+  },
+  "store_version_id": "1b13ffbd-7e29-4a09-a338-6057e63c680b",
+  "review_submission_id": "e1367317-e1bf-477e-aa4f-d396dde63c38",
+  "store_state": "WAITING_FOR_REVIEW",
+  "review_state": "WAITING_FOR_REVIEW",
+  "prior_review_canceled": true,
+  "existing_localizations_contact_release_settings_preserved": true,
+  "source_count": 423,
+  "source_drift": [],
+  "archive": "/private/tmp/SG2801-devlogs/RELNAM1008/ShotGuide-1.0.3-17.xcarchive",
+  "ipa": "/private/tmp/SG2801-devlogs/RELNAM1008/export/ShotGuide.ipa",
+  "device_install_or_test_count": 0,
+  "pending_functional_acceptance": "Existing Auto popup/actual UI and iPhone18 validation remain pending; not a release deployment blocker asserted by this record.",
+  "display_name": "BOKKI CAM",
+  "archive_bundles": [
+    {
+      "display_name": "BOKKI CAM",
+      "bundle": "com.taption.shotguide",
+      "version": "1.0.3",
+      "build": "17",
+      "signature": true,
+      "no_health_framework_or_entitlement": true
+    },
+    {
+      "display_name": "BOKKI CAM Controls",
+      "bundle": "com.taption.shotguide.controls",
+      "version": "1.0.3",
+      "build": "17",
+      "signature": true,
+      "no_health_framework_or_entitlement": true
+    },
+    {
+      "display_name": "BOKKI CAM Camera",
+      "bundle": "com.taption.shotguide.capture",
+      "version": "1.0.3",
+      "build": "17",
+      "signature": true,
+      "no_health_framework_or_entitlement": true,
+      "location": "Extensions"
+    }
+  ],
+  "binary": {
+    "name": "BOKKI CAM",
+    "version": "1.0.3",
+    "build": "17",
+    "archive": {
+      "exit": 0,
+      "seconds": 152.53483414649963
+    },
+    "export": {
+      "exit": 0,
+      "seconds": 17.022125005722046
+    },
+    "upload": {
+      "exit": 0,
+      "seconds": 86.42447900772095
+    },
+    "source_files": 423,
+    "source_drift": [],
+    "device11": "disconnected; no installation or runtime test performed",
+    "existing_user_data": "No device mutation, settings reset, album or queue deletion",
+    "functional_tests": "Prior valid tests reused; Auto/optical/UI acceptances remain pending"
+  },
+  "testflight_browser_readback_complete": false,
+  "pending": "App Store Connect browser login expired; group build list and tester screen readback pending. API confirms group/build/tester membership and IN_BETA_TESTING. Physical app display/link UI acceptance remains pending."
+}

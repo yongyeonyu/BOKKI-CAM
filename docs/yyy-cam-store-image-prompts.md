@@ -1,6 +1,8 @@
-# YYY CAM 판매 이미지 생성 프롬프트
+# BOKKI CAM 판매 이미지 생성 프롬프트
 
 작성일: 2026-09-28 · 최종 반영: STORE28012
+
+BRNALL1008 (2026-10-08): 재생성용 문안의 브랜드를 BOKKI CAM으로 변경했습니다. 아래 STORE28012 원본 경로와 제작 당시 증거는 보존합니다.
 
 ## 기록 범위
 
@@ -13,7 +15,7 @@
 ## 공통 사진 생성 지시
 
 ```text
-Create a photorealistic camera sample photograph for the YYY CAM App Store marketing images. Generate only the photographic scene. No app UI, phone frame, typography, logos, watermarks, dashboard, guides, or recording controls. Those elements will come from actual app simulator captures. Use natural light, realistic anatomy and photographic detail. Preserve enough space around important subjects so the face, helmet, and pose are not cut off when composed into a preview.
+Create a photorealistic camera sample photograph for the BOKKI CAM App Store marketing images. Generate only the photographic scene. No app UI, phone frame, typography, logos, watermarks, dashboard, guides, or recording controls. Those elements will come from actual app simulator captures. Use natural light, realistic anatomy and photographic detail. Preserve enough space around important subjects so the face, helmet, and pose are not cut off when composed into a preview.
 ```
 
 ## 1. 수평 고정 — 바다 풍경

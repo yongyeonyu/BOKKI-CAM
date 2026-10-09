@@ -1,6 +1,7 @@
 import SwiftUI
 import BackgroundTasks
 import AVFoundation
+import CameraCore
 
 @main
 struct ShotGuideApp: App {
@@ -58,6 +59,7 @@ enum CaptureIdleScheduler {
     static let identifier = "com.taption.shotguide.media-processing"
     private static var processingTask: Task<Void, Never>?
     private static var priorityRecoveryTask: Task<Void, Never>?
+    private static var foregroundWakeState = CaptureProcessingWakeState()
 
     // REC11T1004: keep pre-existing user jobs intact and out of the explicitly
     // enabled recording benchmark. Newly recorded PiP jobs still use their
@@ -98,14 +100,39 @@ enum CaptureIdleScheduler {
 
     static func resumePriorityWhenActive() {
         guard !isControlledRecordingTest else { return }
-        priorityRecoveryTask?.cancel()
+        // PHAPQ01010: normal queued work also needs a foreground wakeup.
+        // Automatic retry alone only selects failures and leaves new jobs waiting.
+        foregroundWakeState.request()
+        guard priorityRecoveryTask == nil else { return }
         let interruptedWork = processingTask
-        priorityRecoveryTask = Task {
+        priorityRecoveryTask = Task(priority: .utility) {
+            defer {
+                priorityRecoveryTask = nil
+                // A new active/enqueue event may arrive while an old pass is cancelling.
+                if Task.isCancelled, foregroundWakeState.hasPendingRequest,
+                   UIApplication.shared.applicationState == .active {
+                    resumePriorityWhenActive()
+                }
+            }
             await interruptedWork?.value
-            guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
-            _ = await CaptureProcessingQueue.shared.runPending(mode: .priorityRecovery)
+            while !Task.isCancelled,
+                  foregroundWakeState.takeRequest(
+                    isActive: UIApplication.shared.applicationState == .active,
+                    isRecording: CameraProcessingActivity.shared.isRecording,
+                    isCritical: ProcessInfo.processInfo.thermalState == .critical
+                        || CameraDiagnostics.currentMemoryPressure == .critical
+                  ) {
+                _ = await CaptureProcessingQueue.shared.runPending(mode: .priorityRecovery)
+                guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
+                // Complete requested compositions too, through the same serial worker/checkpoints.
+                _ = await CaptureProcessingQueue.shared.runPending(mode: .background)
+            }
+            guard !Task.isCancelled, UIApplication.shared.applicationState == .active,
+                  !CameraProcessingActivity.shared.isRecording,
+                  ProcessInfo.processInfo.thermalState != .critical,
+                  CameraDiagnostics.currentMemoryPressure != .critical else { return }
             startAutoRetry()
-            schedule()
+            scheduleBackgroundTask()
         }
     }
 
@@ -130,9 +157,11 @@ enum CaptureIdleScheduler {
 
     static func schedule() {
         guard !isControlledRecordingTest else { return }
-        Task { @MainActor in
-            if UIApplication.shared.applicationState == .active { startAutoRetry() }
-        }
+        if UIApplication.shared.applicationState == .active { resumePriorityWhenActive() }
+        scheduleBackgroundTask()
+    }
+
+    private static func scheduleBackgroundTask() {
         Task {
             let videosPending = await DeferredCaptureProcessing.shared.hasPendingJobs()
             let photosPending = await DeferredPhotoProcessing.shared.hasPendingJobs()

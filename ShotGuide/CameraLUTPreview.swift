@@ -148,11 +148,15 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let inputUptime: TimeInterval
         let maximumAnalysisDimension: CGFloat
         let requiresPerson: Bool
+        let requiresColorMask: Bool
+        let requiresApertureMask: Bool
+        let normalizedDepth: CVPixelBuffer?
     }
 
     private struct SegmentationSample {
         let frame: SegmentationFrame
         let backgroundMask: CIImage
+        let apertureBackgroundMask: CIImage?
         let source: String
     }
 
@@ -648,7 +652,11 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             colorPlan: colorPlan,
             inputUptime: now,
             maximumAnalysisDimension: cadence.maximumSegmentationDimension,
-            requiresPerson: portraitMode
+            requiresPerson: portraitMode,
+            requiresColorMask: backgroundOnly || requiresRegionalMask || portraitMode,
+            requiresApertureMask: softwareApertureActive && !portraitMode,
+            normalizedDepth: requiresMask && !portraitMode
+                ? sourceDriver.currentDepthFrame(matching: timestamp)?.pixelBuffer : nil
         )
         let segmentationGeneration = self.segmentationGeneration
         var segmentationFrameToSchedule: SegmentationFrame?
@@ -657,9 +665,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             // PORMAT1003: a normalized depth plane (including invalid zero
             // samples) is not a person silhouette. Portrait uses semantic Vision
             // masks; generic LUT/aperture previews keep their existing depth path.
-            let depth = segmentationFrame.requiresPerson ? nil
-                : sourceDriver.currentDepthFrame(matching: timestamp)?.pixelBuffer
-            if let depth,
+            // PHAPQ01010: aperture mask validation renders pixels only on the segmentation worker.
+            if !segmentationFrame.requiresApertureMask, let depth = segmentationFrame.normalizedDepth,
                let sample = Self.depthSegmentationSample(
                    frame: segmentationFrame,
                    normalizedDepth: depth
@@ -747,6 +754,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             ?? self.rotationAngle
         let mirrored = segmentationSample?.frame.mirrored ?? latestOrientation?.mirror ?? self.mirrored
         let backgroundMask = segmentationSample?.backgroundMask
+        let apertureBackgroundMask = segmentationSample?.apertureBackgroundMask
         let previousValidDisplayImage = latestValidDisplayImage
         let sourceInputUptime = segmentationSample?.frame.inputUptime ?? latestImageUptime
         let colorPlan = segmentationSample?.frame.colorPlan ?? latestDisplayColorPlan
@@ -906,11 +914,16 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 ])
             }
         } else if !preparingLUT, softwareApertureActive, let fNumber = softwareApertureFNumber,
-                  let backgroundMask,
+                  let apertureBackgroundMask,
                   let blurred = SoftwareApertureRenderer.blurredBackground(
-                      source: filtered, backgroundMask: backgroundMask, fNumber: fNumber
+                      source: filtered, backgroundMask: apertureBackgroundMask, fNumber: fNumber
                   ) {
             filtered = blurred
+        }
+        // PHAPQ01010: keep color-region masks independent of the aperture subject mask.
+        if !portraitMode && softwareApertureActive && !preparingLUT {
+            lightingStatusLabel.text = apertureBackgroundMask == nil
+                ? String(localized: "SW · finding subject") : nil
         }
         if preparingLUT {
             lightingStatusLabel.text = "LUT mask: preparing"
@@ -1011,6 +1024,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         guard let frame else { return }
         segmentationQueue.async { [weak self] in
             guard let self else { return }
+            let depthSample = frame.normalizedDepth.flatMap {
+                Self.depthSegmentationSample(frame: frame, normalizedDepth: $0)
+            }
             let oriented = Self.orientedImage(
                 frame.source,
                 rotationAngle: frame.rotationAngle,
@@ -1020,14 +1036,17 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 oriented,
                 maximumDimension: frame.maximumAnalysisDimension
             )
-            let mask = (try? CameraPersonMaskRenderer.backgroundMask(
+            let colorMask = depthSample?.backgroundMask ?? (frame.requiresColorMask ? (try? CameraPersonMaskRenderer.backgroundMask(
                 for: analysisImage,
                 quality: CameraPersonMaskQualityPolicy.quality(for: frame.requiresPerson ? .portraitPreview : .livePreview),
                 requiresPerson: frame.requiresPerson,
                 feathersEdges: !frame.requiresPerson
-            )).map {
-                CameraMaskCompositor.normalizedMask($0, to: oriented.extent)
-            }
+            )).map { CameraMaskCompositor.normalizedMask($0, to: oriented.extent) } : nil)
+            let apertureMask = depthSample?.apertureBackgroundMask ?? (frame.requiresApertureMask ? (try? CameraSubjectMaskRenderer.backgroundMask(
+                for: analysisImage,
+                maximumDimension: frame.maximumAnalysisDimension
+            )).map { CameraMaskCompositor.normalizedMask($0, to: oriented.extent) } : nil)
+            let mask = colorMask ?? apertureMask
             var nextFrame: SegmentationFrame?
             var didPublish = false
             var sourceChanged = false
@@ -1044,14 +1063,15 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 let sample = SegmentationSample(
                     frame: frame,
                     backgroundMask: mask,
-                    source: "vision_person_segmentation"
+                    apertureBackgroundMask: apertureMask,
+                    source: depthSample?.source ?? (colorMask == nil ? "vision_foreground_instances" : "vision_person_segmentation")
                 )
                 sourceChanged = self.latestBackgroundMaskSource != sample.source
                 self.latestSegmentationSample = sample
                 self.latestBackgroundMaskSource = sample.source
                 didPublish = true
             }
-            if mask == nil, frame.requiresPerson,
+            if mask == nil, (frame.requiresPerson || frame.requiresApertureMask),
                (self.latestSegmentationSample?.frame.sequence ?? 0) <= frame.sequence {
                 self.latestSegmentationSample = nil
                 self.latestBackgroundMaskSource = "unavailable"
@@ -1067,7 +1087,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             self.renderLock.unlock()
             if sourceChanged {
                 CameraDiagnostics.shared.record("lut_preview_background_mask_source", fields: [
-                    "source": "vision_person_segmentation"
+                    "source": depthSample?.source ?? (colorMask == nil ? "vision_foreground_instances" : "vision_person_segmentation")
                 ])
             }
             if didPublish {
@@ -1099,9 +1119,14 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             isDisparity: false,
             to: oriented.extent
         ) else { return nil }
+        let apertureMask = frame.requiresApertureMask
+            ? CameraSubjectMaskRenderer.validatedBackgroundMask(mask) : nil
+        // PHAPQ01010: invalid depth needs a semantic subject mask, not full-frame blur.
+        if frame.requiresApertureMask && apertureMask == nil { return nil }
         return SegmentationSample(
             frame: frame,
             backgroundMask: mask,
+            apertureBackgroundMask: apertureMask,
             source: "avdepthdata_preview"
         )
     }
