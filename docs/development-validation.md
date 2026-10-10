@@ -1,8 +1,12 @@
-# TFMAIN1010 — main commit/push·TestFlight 1.0.3(19) (2026-10-10, 진행 중)
+# TFMAIN1010 — main 반영·TestFlight 1.0.3(19) 내부 그룹 API 확인 (2026-10-10, 웹 노출 확인 대기)
 
-현재 소스/source534의 project build18→19 외SHA변화0을확인해IP11MD1010 host5PASS·양native2PASS·18 실제12버튼 전환PASS를재사용한다.11 실제버튼 수락은temp.md에남는다. 새 Release archive/export는owner-aware /tmp/.taption-build.lock과고정 /private/tmp/HZBLK92301-device-derived/jobs4를사용한다. main·원격SHA·clean→서명archive/IPA/dSYM→upload/VALID→BOKKI CAM Internal 그룹/API/웹 목록과테스터 화면을구분해확인한다. Chrome 로그인 만료는웹readback만대기이며API로계속한다.
+소스 커밋 `9acd4fe8127aace79c3ce95ea3c6e88be83ff0fe`를 main에 push하고 당시 원격 SHA·clean을 확인했다. 결과 문서 반영 후 최종 main·원격 SHA·clean은 `/private/tmp/SG2801-devlogs/TFMAIN1010/final-git.json`에 남긴다. project build18→19 외 source533 SHA 동일로 IP11MD1010 host5PASS·11/18 native 각2PASS·18 실제12버튼 전환1PASS를 재사용한다.11 실제 버튼 및 이전 실물 수락은 temp.md에 유지한다.
 
-명령·검증: /private/tmp/SG2801-devlogs/TFMAIN1010/commands.txt·api-commands.jsonl·verification.json·validation-reuse.json. 새archive/IPA/upload label을쓰고과거helper mutation을다시실행하지않는다. 키/인증은프로세스내부의기존환경/private_keys에서만읽고명령기록은마스킹한다. 현재실행은진행중이며완료시이항목을갱신한다. 기기/Photos/기존큐·심사재제출·새simulator/runtime 요청0.
+owner-aware `/tmp/.taption-build.lock`·고정 `/private/tmp/HZBLK92301-device-derived`·jobs4를 사용한 Release archive100.347초/export16.461초/upload65.943초 모두 exit0, source534 drift0다. 앱/확장3개 BOKKI CAM1.0.3(19)·strict signature·binary/dSYM UUID 일치 PASS, Watch archive 제외. IPA21,538,873bytes의 SHA256은 `c2390205a15efcc836f0742cbf115c5af026e899f32659616d56013f81fcf904`. receipt와 build ID `30428d18-427f-4594-92e1-ca5f7c66ad19` 일치·정확한 앱/version/build19/VALID를 조회했다.
+
+BOKKI CAM Internal 그룹(`6a07ae25-4122-4f8d-b215-16874a39683b`)에19를 연결한 뒤 독립 API 조회로 포함/IN_BETA_TESTING·135빌드/1테스터·기존134빌드/테스터ID/속성 보존·ko/en-US 테스트 설명을 확인했다. App Store 심사 WAITING_FOR_REVIEW·선택 build18·AFTER_APPROVAL도 동일하다. 웹 로그인 만료로 실제 그룹 Builds 목록의19 테스트 중 표시와 테스터 화면 노출은 대기이며 전체 TestFlight 완료로 보고하지 않는다. 로그인 요청은 이미 했으므로 인증을 우회하거나 같은 IPA를 다시 올리지 않는다.
+
+명령/검증: `/private/tmp/SG2801-devlogs/TFMAIN1010/commands.txt`·api-commands.jsonl·verification.json·validation-reuse.json·archive-verification.json·ipa-verification.json·upload-receipt.json·processing-readback.json·internal-readback.json·web-readback.json·store-preservation-readback.json. Archive: `/private/tmp/SG2801-devlogs/TFMAIN1010/BOKKI-CAM-1.0.3-19.xcarchive`; IPA: `/private/tmp/SG2801-devlogs/TFMAIN1010/export/BOKKI CAM.ipa`. 인증값은 명령/로그에서 마스킹하고 테스터 연락처를 tracked 문서에 넣지 않았다. 이번 기기 실행/설치·촬영·Photos/큐 변경·심사 재제출·새 simulator/runtime 작업0.
 
 # IP11MD1010 — 아이폰11 영상 전환 (2026-10-10)
 

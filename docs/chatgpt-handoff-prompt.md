@@ -1,8 +1,12 @@
-# 2026-10-10 최신 — main 커밋/푸시·TestFlight 1.0.3(19) 진행
+# 2026-10-10 최신 — main 반영·TestFlight 1.0.3(19) 내부 그룹 API 확인, 웹 노출 확인 대기
 
-TFMAIN1010: 대표님이 현재 변경의 main commit/push·clean과TestFlight 빌드업을 명시 요청했다. ASC 최신1.0.3(18) VALID/스토어WAITING_FOR_REVIEW이며1.0.3(19)중복없음을 확인하여 앱/확장/Watch8설정 build19로 올렸다. IP11MD1010 production/test와 기타 source는 동일하고project 번호만 바뀌어 기존 host/native/18 UI 검증을 재사용한다.11 실제 버튼/이전 실물 수락은 pending 유지다.
+TFMAIN1010: IP11MD1010 구현·테스트와 build19를 main `9acd4fe8127aace79c3ce95ea3c6e88be83ff0fe`에 커밋/push했고 원격 SHA 일치·clean을 확인했다. 결과 문서는 후속 main 커밋/push로 반영하며 최종 상태는 `/private/tmp/SG2801-devlogs/TFMAIN1010/final-git.json` 기준이다. 앱/확장/Watch8설정 build18→19 외 source 변화0이므로 기존 host5PASS·11/18 native 각2PASS·18 실제12버튼 전환1PASS를 재사용한다.11 실제 버튼/이전 실물 수락은 계속 pending이다.
 
-후속은 /private/tmp/SG2801-devlogs/TFMAIN1010/ 실제git/readback·archive/export/upload·BOKKI CAM Internal 그룹/테스터 화면 증거를 따른다. 현재는 배포 진행 중이므로 최초 계획을 완료로 오인하지 않는다. Chrome 웹 세션 만료로 대표님께 로그인을 요청했다. ASC API 인증은 사용 가능하며값/키를출력하지않는다. 앱 이름/1.0.3버전·bundle식별자·기존심사/스토어자료·원본/설정/큐를보존한다. 새 기기검사/설치·심사재제출·simulator/runtime 작업은 요청하지 않았다.
+Release archive100.347초·export16.461초·upload65.943초 exit0, 각 source534 drift0. 서명 앱/확장3개 모두 BOKKI CAM1.0.3(19), dSYM UUID 일치 PASS, Watch archive 제외. IPA는 `/private/tmp/SG2801-devlogs/TFMAIN1010/export/BOKKI CAM.ipa`이며 sha256 `c2390205a15efcc836f0742cbf115c5af026e899f32659616d56013f81fcf904`. 정확한 새 build ID `30428d18-427f-4594-92e1-ca5f7c66ad19`가 VALID이고 BOKKI CAM Internal 동일 그룹 ID `6a07ae25-4122-4f8d-b215-16874a39683b`에 포함/IN_BETA_TESTING이다. 그룹135빌드·1테스터이며 이전 빌드·테스터 ID·속성 보존, 새 빌드 ko/en-US 설명 readback PASS다.
+
+남은 단계는 Chrome 로그인 만료로 확인하지 못한 실제 그룹 Builds 목록의19 테스트 중 표시와 테스터 화면 노출이다. 대표님께 로그인·필요한2단계 인증 완료를 요청했고 답변 전이다. 인증을 우회하거나 업로드를 반복하지 않는다. 로그인 완료 후 정확한 BOKKI CAM Internal에서 두 화면을 readback해 web-readback.json·internal-readback.json·verification.json과 test.md를 갱신하고 완료된 TFMAIN1010만 temp.md에서 지운 뒤 결과 문서를 main에 커밋/push한다. API 확인을 웹/클라이언트 설치 완료로 대신하지 않는다.
+
+기존 심사1.0.3(18)는 WAITING_FOR_REVIEW·선택 build18·AFTER_APPROVAL을 다시 확인해 보존했다. 이번 기기 설치/실행·촬영·Photos/기존 큐 변경·심사 재제출·simulator/runtime 작업0이다. 명령·검증·Git·심사 보존 근거는 `/private/tmp/SG2801-devlogs/TFMAIN1010/commands.txt`·api-commands.jsonl·verification.json·final-git.json·store-preservation-readback.json 및test.md TFMAIN1010이다. 기존 사진·설정·큐·sealed artifact와 이전 수락 대기를 유지한다.
 
 # 2026-10-10 최신 — 아이폰11 영상 전환 수정·양 native/18 UI 통과, 11 버튼 확인 대기
 

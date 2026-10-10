@@ -1,9 +1,11 @@
-## TFMAIN1010 — main 커밋/푸시·TestFlight 1.0.3(19) 빌드업 (2026-10-10, 진행 중)
+## TFMAIN1010 — main 반영·TestFlight 1.0.3(19) 업로드/내부 그룹 API 확인, 웹 노출 확인 대기 (2026-10-10)
 
-- 요청/준비: 사용자 승인으로 현재 IP11MD1010 구현·테스트·문서를 보존하여 main에 반영하고 새 TestFlight 빌드를 올린다. ASC 최신1.0.3(18) VALID·스토어 WAITING_FOR_REVIEW를 실제 조회했고 현재1.0.3(19)가 없음을 확인했다. 앱/확장/Watch8설정의 build18→19만 올리며 브랜드·marketing version·bundle 식별자·기존 심사/스토어 자료를 보존한다.
-- 검증 재사용: IP11MD1010 source534 중 project build 번호 외533SHA 동일, production/test 코드 변화0. exact host5PASS,11/18 native 각2PASS,18 실제UI12전환1PASS를 재사용한다.11 실제 버튼 확인과 기존 PHAPQ01010/MP4FOC1009/HUD/Photos 대기는 그대로다.
-- 완료 기준/현재 범위: main·원격SHA·clean,서명Release archive/IPA/dSYM·upload/processing VALID·BOKKI CAM Internal 그룹/테스터 화면을 단계별 확인한다. 아직 upload/그룹 완료로 보고하지 않는다. 웹 로그인은 만료되어 대표님께 로그인을 요청했고 API 작업은 계속한다. 기기 설치/촬영/앨범·기존 큐 조작·심사 재제출·새 simulator/runtime 요청0이다.
-- 명령/산출물: /private/tmp/SG2801-devlogs/TFMAIN1010/commands.txt·api-commands.jsonl·release-plan.json·source-before-archive.json·validation-reuse.json·verification.json. 완료 결과는 이 항목을 갱신한다.
+- Git: 승인된 IP11MD1010 구현·테스트와 앱/확장/Watch 8설정의 build18→19 및 문서를 main `9acd4fe8127aace79c3ce95ea3c6e88be83ff0fe`에 커밋/push했다. 당시 원격 main SHA 일치·clean을 확인했다. 아래 결과 문서의 후속 커밋/push와 최종 SHA·clean은 `final-git.json`으로 확인한다. 사용자 변경·기존 산출물을 보존했다.
+- 검증 재사용: IP11MD1010 source534 중 project build 번호 외533 SHA 동일, production/test 코드 변화0. host5PASS,11/18 native 각2PASS,18 실제12버튼 전환1PASS를 재사용한다. Release archive/export/upload 후에도 source534 drift0이며,11 실제 버튼 확인과 기존 PHAPQ01010/MP4FOC1009/HUD/Photos 대기는 유지한다.
+- 빌드/업로드: owner-aware build lock·고정 DerivedData·jobs4로 Release archive100.347초, export16.461초, upload65.943초 모두 exit0. 앱·확장3개 모두 BOKKI CAM1.0.3(19), strict signature와 binary/dSYM UUID 일치 PASS. Watch는 archive에 포함되지 않았다. IPA21,538,873bytes/SHA256 `c2390205a15efcc836f0742cbf115c5af026e899f32659616d56013f81fcf904`. 업로드 receipt/build ID `30428d18-427f-4594-92e1-ca5f7c66ad19`가 일치하고 실제 앱·marketing version·build19·processing VALID를 조회했다.
+- 내부 그룹 API: BOKKI CAM Internal(`6a07ae25-4122-4f8d-b215-16874a39683b`)에 정확한 build19를 추가하고 독립 조회로 `IN_BETA_TESTING`을 확인했다. 그룹 빌드135개·기존 테스터1명, 이전134빌드·테스터 ID·그룹 속성 보존. 새 빌드의 한국어/영어 테스트 설명 readback PASS. 기존 심사1.0.3(18)는 `WAITING_FOR_REVIEW`·`AFTER_APPROVAL`·선택 build18 동일하며 review mutation0이다.
+- 남은 단계: Chrome App Store Connect 세션 만료/로그인 화면을 직접 확인했고 대표님께 로그인을 요청했다. 그룹 Builds 목록의1.0.3(19) 테스트 중 표시와 테스터 화면 노출은 미확인이다. TFINT82901에 따라 TestFlight 전체 완료로 처리하지 않으며 TFMAIN1010은 이 웹 readback만 temp.md에 남긴다. TestFlight-client 설치·새 기기 실행/촬영·Photos/큐 변경·심사 재제출·새 simulator/runtime 작업0이다.
+- 실행/산출물: [명령](/private/tmp/SG2801-devlogs/TFMAIN1010/commands.txt) · [검증](/private/tmp/SG2801-devlogs/TFMAIN1010/verification.json) · [내부 그룹](/private/tmp/SG2801-devlogs/TFMAIN1010/internal-readback.json) · [Git](/private/tmp/SG2801-devlogs/TFMAIN1010/final-git.json). ASC 요청은 api-commands.jsonl, 서명/dSYM은 archive-verification.json, 업로드/처리는 upload-receipt.json·processing-readback.json, 심사 보존은 store-preservation-readback.json, 웹 대기는 web-readback.json에 기록했다. Archive: `/private/tmp/SG2801-devlogs/TFMAIN1010/BOKKI-CAM-1.0.3-19.xcarchive`; IPA: `/private/tmp/SG2801-devlogs/TFMAIN1010/export/BOKKI CAM.ipa`. 인증값과 테스터 연락처는 tracked 문서에 포함하지 않았다.
 
 ## IP11MD1010 — 아이폰11 사진 계열에서 영상 전환 실패 (2026-10-10, 수정·양 native/18 UI 통과, 11 버튼 확인 대기)
 
