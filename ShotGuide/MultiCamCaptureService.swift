@@ -563,13 +563,17 @@ actor MultiCamCaptureService {
                 requestedStabilization = nextStabilization
                 applyStabilizationToConnections()
                 stabilizationApplied = true
+                let stabilizedReport = capabilityReport()
+                guard stabilizedReport.isSupported else {
+                    throw CaptureError.unsupported(stabilizedReport.reason ?? "멀티캠 비용 한도를 초과했습니다.")
+                }
                 CameraDiagnostics.shared.record("multicam_configuration_retained", fields: [
                     "processing_mode": configuration.processingMode.rawValue,
                     "startup_milliseconds": String(format: "%.3f",
                         (ProcessInfo.processInfo.systemUptime - startupBeganAt) * 1_000)
                 ])
                 stabilizationCommitted = true
-                return capabilityReport()
+                return stabilizedReport
             }
         }
         let resumesExistingPreview = session.isRunning
@@ -608,6 +612,7 @@ actor MultiCamCaptureService {
             try await checkpoint()
             requestedVideoConfiguration = configuration
             requestedStabilization = nextStabilization
+            stabilizationApplied = true
             var decision = resourceDecision()
             var constrained = constrainedConfiguration(configuration, decision: decision)
             var applied = try await applyVideoConfiguration(
@@ -652,14 +657,14 @@ actor MultiCamCaptureService {
             CameraDiagnostics.shared.record(error: error, event: "multicam_configuration_failed")
             throw error
         }
+        // IP11MD1010: include stabilization in the final hardware preflight.
+        applyStabilizationToConnections()
+        stabilizationApplied = true
         let report = capabilityReport()
         guard report.isSupported else {
             throw CaptureError.unsupported(report.reason ?? "멀티캠 비용 한도를 초과했습니다.")
         }
         try await checkpoint()
-        requestedStabilization = nextStabilization
-        applyStabilizationToConnections()
-        stabilizationApplied = true
         if !session.isRunning { session.startRunning() }
         try await checkpoint()
         guard session.isRunning else {
@@ -768,14 +773,48 @@ actor MultiCamCaptureService {
         ]
     }
 
-    private func applyStabilizationToConnections() {
+    private func applyStabilizationToConnections(recordReadback: Bool = true) {
         for output in [frontOutput, backOutput] {
             guard let connection = output.connection(with: .video) else { continue }
             VideoStabilizationConnectionRuntime.apply(requestedStabilization, to: connection)
         }
         for connection in session.connections where connection.videoPreviewLayer != nil {
-            applyNativePreviewStabilization(to: connection)
+            applyNativePreviewStabilization(to: connection, recordReadback: recordReadback)
         }
+        let captures: [(AVCaptureConnection, AVCaptureDevice.Format)] = [
+            (frontOutput.connection(with: .video), frontInput?.device.activeFormat),
+            (backOutput.connection(with: .video), backInput?.device.activeFormat)
+        ].compactMap { connection, format in
+            guard let connection, let format else { return nil }
+            return (connection, format)
+        }
+        if captures.count == 2 {
+            let resolved = MultiCameraAutomaticStabilizationPolicy.resolve(
+                requested: requestedStabilization,
+                maximumHardwareCost: MultiCameraResourceCostPolicy.maximumHardwareCost,
+                hardwareCost: { graph.resourceCostSnapshot().hardwareCost },
+                supports: { preference in
+                    guard let mode = VideoStabilizationConnectionRuntime.nativeMode(for: preference) else { return false }
+                    return captures.allSatisfy { connection, format in
+                        connection.isVideoStabilizationSupported && format.isVideoStabilizationModeSupported(mode)
+                    }
+                },
+                apply: { preference in
+                    for (connection, _) in captures {
+                        VideoStabilizationConnectionRuntime.apply(preference, to: connection)
+                    }
+                }
+            )
+            if recordReadback, resolved != requestedStabilization {
+                CameraDiagnostics.shared.record("multicam_automatic_stabilization_resolved", fields: [
+                    "requested": requestedStabilization.rawValue,
+                    "resolved": resolved.rawValue,
+                    "reason": "hardware_cost_exceeded",
+                    "hardware_cost": String(graph.resourceCostSnapshot().hardwareCost)
+                ])
+            }
+        }
+        guard recordReadback else { return }
         for (side, status) in stabilizationReadback() {
             CameraDiagnostics.shared.record("multicam_stabilization_applied", fields: [
                 "side": side, "requested": requestedStabilization.rawValue,
@@ -787,9 +826,10 @@ actor MultiCamCaptureService {
         }
     }
 
-    private func applyNativePreviewStabilization(to connection: AVCaptureConnection) {
+    private func applyNativePreviewStabilization(to connection: AVCaptureConnection, recordReadback: Bool = true) {
         let preference = VideoModeStabilizationPolicy.nativePreviewPreference(for: requestedStabilization)
         let result = VideoStabilizationConnectionRuntime.apply(preference, to: connection)
+        guard recordReadback else { return }
         CameraDiagnostics.shared.record("multicam_native_preview_stabilization", fields: [
             "capture_requested": requestedStabilization.rawValue,
             "preview_requested": preference.rawValue,
@@ -2848,6 +2888,7 @@ actor MultiCamCaptureService {
                     backDevice: back,
                     hdrEnabled: cached.hdrApplied
                 )
+                applyStabilizationToConnections(recordReadback: false)
                 try await checkpoint()
                 let resourceCosts = graph.resourceCostSnapshot()
                 if MultiCameraResourceCostPolicy.isWithinBudget(
@@ -2951,6 +2992,7 @@ actor MultiCamCaptureService {
                         backDevice: back,
                         hdrEnabled: candidate.hdrApplied
                     )
+                    applyStabilizationToConnections(recordReadback: false)
                     return true
                 } catch {
                     let event = phase == .candidate

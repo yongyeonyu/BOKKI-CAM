@@ -1,3 +1,31 @@
+# TFMAIN1010 — main commit/push·TestFlight 1.0.3(19) (2026-10-10, 진행 중)
+
+현재 소스/source534의 project build18→19 외SHA변화0을확인해IP11MD1010 host5PASS·양native2PASS·18 실제12버튼 전환PASS를재사용한다.11 실제버튼 수락은temp.md에남는다. 새 Release archive/export는owner-aware /tmp/.taption-build.lock과고정 /private/tmp/HZBLK92301-device-derived/jobs4를사용한다. main·원격SHA·clean→서명archive/IPA/dSYM→upload/VALID→BOKKI CAM Internal 그룹/API/웹 목록과테스터 화면을구분해확인한다. Chrome 로그인 만료는웹readback만대기이며API로계속한다.
+
+명령·검증: /private/tmp/SG2801-devlogs/TFMAIN1010/commands.txt·api-commands.jsonl·verification.json·validation-reuse.json. 새archive/IPA/upload label을쓰고과거helper mutation을다시실행하지않는다. 키/인증은프로세스내부의기존환경/private_keys에서만읽고명령기록은마스킹한다. 현재실행은진행중이며완료시이항목을갱신한다. 기기/Photos/기존큐·심사재제출·새simulator/runtime 요청0.
+
+# IP11MD1010 — 아이폰11 영상 전환 (2026-10-10)
+
+Auto 적용 후 실제 hardware cost 초과→Photo fallback을 수정했다. exact-source host5PASS, physical native11-r1/18-r2 각각2PASS,18-ui-r6 실제 버튼12회 전환1PASS다.11-ui-r1/r2는 automation mode 초기화 timeout으로 case 미시작이며 실제11 버튼 전환만 수락 대기로 유지한다. 동일 초기화 실패를 단순 반복하지 않는다.
+
+최종 owner-aware build35.301초·source534 drift0·strict codesignPASS. 고정 DerivedData/jobs4를 사용했고 다른 작업의 lock을 기다렸다. native 통과본과 production/test source가 같고 UI fixture만 최종 변경되어 native-final-reuse.json으로 기존 검증을 재사용했다. BOKKI CAM1.0.3(18)를 양 기기에 최종 설치/readback하고 test arguments 없는 normal launch exit0를 확인했다.11 Photo/single ready·busy=false를 읽었고18은 main process readback이다. 양 최종 prefs 의미/mode-settings bytes·기존 media/queue/tmp metadata 보존PASS,새 tmp는 coverage profraw뿐이다.
+
+정확한 실행 이력은 `/private/tmp/SG2801-devlogs/IP11MD1010/commands.txt`, 결과는 verification.json·preservation.json·test.md IP11MD1010이다. 최종 app/source는 installed-source.json·source-build.json, 초기 설치 기록은 initial-install-evidence/다. build.py·run-device.py·snapshot.py·install.py·normal-final-launch.py·preservation-stage.py·finalize-evidence.py가 source/idle/unlock/owner lock 및 결과를 기록한다. 완료 artifact를 덮어쓰지 않고 후속은 새 revision/stage를 사용한다.
+
+아래는 이미 실행한 대표 명령이며 현재 source가 같으면 반복하지 않는다. UI는 NoPreferencePersistence/ManualProcessingQueue/SkipPhotoSave로 실제 버튼→ready/idle을 확인하며 셔터/Photos/기존 큐 조작을 하지 않았다.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/IP11MD1010/host --jobs 4
+python3 /private/tmp/SG2801-devlogs/IP11MD1010/run-device.py 11 native r1
+python3 /private/tmp/SG2801-devlogs/IP11MD1010/run-device.py 18 native r2
+python3 /private/tmp/SG2801-devlogs/IP11MD1010/run-device.py 18 ui r6
+python3 /private/tmp/SG2801-devlogs/IP11MD1010/run-device.py 11 ui r2
+python3 /private/tmp/SG2801-devlogs/IP11MD1010/install.py 11 18
+python3 /private/tmp/SG2801-devlogs/IP11MD1010/normal-final-launch.py
+```
+
+18 normal 최신 로그2복사는 CoreDevice7000/socket closed로20,000,000bytes에서 잘려 invalid.json으로 제외했다. camera-ready tail 미확인과 앞선 native/실제12버튼 전환PASS를 구분한다. 최종 작은 snapshot은18-after-normal-final-r2로 완전하게 재검증했다.11-after-normal-final-r1은 완전하고 정상 카메라 준비 로그도 유효하다. 남은11 직접 전환 확인 답변 또는 정상 physical UI automation readback을 받아 temp.md 기준을 닫는다. 현재 normal 앱/사용자 설정을 과거 값으로 복원하거나 작업 중 여부를 확인하지 않고 재시작하지 않는다.
+
 # MAINIP1010 — main commit/push 및 양 아이폰 설치 (2026-10-10)
 
 main 코드 commit `bea3272b90aa33b65b4d5710a4762a743084569e`/원격 SHA 일치/clean 확인 후 양 기기에 BOKKI CAM1.0.3(18)을 설치했다. 현재 source532와 PHAPQ01010 서명 app hash가 동일하여 유효한 host/native 결과와 빌드를 재사용했다. installer는 source/codesign 및 owner-aware `/tmp/.taption-build.lock`을 확인하며 앱 제거 없이 업데이트한다.11/18 설치 결과와 name/version/build/bundle readback·normal launch exit0를 별도 저장했다.

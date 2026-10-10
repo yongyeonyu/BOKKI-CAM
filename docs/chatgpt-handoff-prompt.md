@@ -1,4 +1,24 @@
-# 2026-10-10 최신 — 메인 커밋·푸시 및 두 아이폰 설치 완료
+# 2026-10-10 최신 — main 커밋/푸시·TestFlight 1.0.3(19) 진행
+
+TFMAIN1010: 대표님이 현재 변경의 main commit/push·clean과TestFlight 빌드업을 명시 요청했다. ASC 최신1.0.3(18) VALID/스토어WAITING_FOR_REVIEW이며1.0.3(19)중복없음을 확인하여 앱/확장/Watch8설정 build19로 올렸다. IP11MD1010 production/test와 기타 source는 동일하고project 번호만 바뀌어 기존 host/native/18 UI 검증을 재사용한다.11 실제 버튼/이전 실물 수락은 pending 유지다.
+
+후속은 /private/tmp/SG2801-devlogs/TFMAIN1010/ 실제git/readback·archive/export/upload·BOKKI CAM Internal 그룹/테스터 화면 증거를 따른다. 현재는 배포 진행 중이므로 최초 계획을 완료로 오인하지 않는다. Chrome 웹 세션 만료로 대표님께 로그인을 요청했다. ASC API 인증은 사용 가능하며값/키를출력하지않는다. 앱 이름/1.0.3버전·bundle식별자·기존심사/스토어자료·원본/설정/큐를보존한다. 새 기기검사/설치·심사재제출·simulator/runtime 작업은 요청하지 않았다.
+
+# 2026-10-10 최신 — 아이폰11 영상 전환 수정·양 native/18 UI 통과, 11 버튼 확인 대기
+
+IP11MD1010: main8a525f6 위 미커밋 수정이다.11 Multi Camera/Creator4K30의 Auto 적용 뒤 hardware cost0.540812→1.1911111로 시작 실패/Photo fallback이 반복됐다. Auto만 실제 지원 알고리즘/한도1로 해결하고 scan/cache/retained/final 비용 검사에 포함했다. 명시 선택·선택 센서·해상도·FPS·HDR를 보존하며 미지원은 Off로 숨기지 않는다. production 변경은 MultiCamCaptureService와 VideoModes policy다.
+
+host5PASS, native11-r1/18-r2 각각2PASS. 실제4K30 Auto cold/warm·동일 센서/fallback=false:11 requested Auto·preferred/active2·cost1.0,18 native Auto(-1)·active3/5·cost0.5.18-ui-r6 실제12모드 버튼 전환·target ready/idle/양 native pane 접근1PASS. AX hittable=false는 실제 중심 터치가 성공한 오탐으로 분리했다.44pt/zIndex production 실험은 효과가 없어 모두 원복했고 최종 production source는 native 통과본과 동일하다. 유효 결과를 다시 실행하지 않는다.
+
+최종 signed build35.301초/source534 drift0/codesignPASS, binary `d2cda2d0396107857576abdc9b4902f38fa6b3dfd1305cf9e6fa690d4326910f`. BOKKI CAM1.0.3(18)/com.taption.shotguide를11/18 최종 설치/readback하고 test 인자 없는 normal launch exit0를 확인했다.11 일반 Photo/single ready·busy=false(00:38:15UTC),18 main process readback이다. 양 최종 prefs 의미/mode-settings bytes 동일·기존 사진/큐/원본/tmp metadata 변경·삭제0,media/queue 추가0. 새 tmp는 XCTest profraw/UUID 경로뿐이다. 최초 설치의 OS 보호 attribute 추가는 별도 증거로 보존한다. 앱 제거·Photos쓰기/삭제·촬영/녹화·큐/설정 복원0이다.
+
+남은 필수 수락은11 실제 사진→멀티카메라→Video→사진 버튼 전환이다.11 UI r1/r2는 iOS automation 초기화 timeout으로 case 미시작이며 버튼 기능 PASS로 보고하지 않는다. 현재 수정 앱을 일반 실행한 뒤 대표님께 직접 전환 확인을 요청했고 답변은 아직 없다. 답변/현재 로그로 확인하거나 automation 초기화 원인을 해결한 뒤 fresh idle/unlock을 확인해 필요한 범위만 검사한다. 미러링 잠금은 background camera 차단을 유발했으므로 실제 카메라 검사에 반복 사용하지 않는다. 일반 앱은 현재 실행 중이므로 작업 중인지 확인하지 않고 재시작하지 않는다.
+
+18 normal 최신 대용량 로그2복사는 CoreDevice7000/socket closed·20,000,000bytes/stale/incomplete로 invalid 처리했다. camera-ready tail은 미확인이다. 작은 최종 snapshot은18-after-normal-final-r2로 완전하게 재확인하여 보존PASS이며18 native/12회 UI 통과와 normal camera-ready 미확인을 구분한다. 실패/부분 복사와 sealed 결과를 덮어쓰지 않는다.
+
+근거: /private/tmp/SG2801-devlogs/IP11MD1010/commands.txt·verification.json·preservation.json·native-final-reuse.json·11-native-r1/18-native-r2/18-ui-r6.xcresult·각 native/UI readback·최종 install/normal launch result·initial-install-evidence/·test.md IP11MD1010. 고정 App: /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app. 이번 Git commit/push·Store/TestFlight·simulator/runtime 작업0. 기존 PHAPQ01010/MP4FOC1009/HUD/Photos 대기는 유지한다. 사용자 자료·원본·앨범·실패 큐·설정을 초기화/옛 상태 복원하지 않는다.
+
+# 2026-10-10 앞선 기록 — 메인 커밋·푸시 및 두 아이폰 설치 완료
 
 MAINIP1010: 누적177파일을 main `bea3272b90aa33b65b4d5710a4762a743084569e`에 커밋/push하고 원격 SHA와 clean을 확인했다. 코드532파일은 PHAPQ01010 signed artifact와 동일해 재빌드/반복 시험 없이 사용했다. BOKKI CAM1.0.3(18)/com.taption.shotguide를11 Pro와18 Pro Max에 설치하고 이름·버전·build readback과 normal launch exit0를 모두 확인했다. 설치 후 문서만 추가 commit/push하며 최종 main SHA/clean은 `/private/tmp/SG2801-devlogs/MAINIP1010/final-git.json` 기준으로 확인한다.
 

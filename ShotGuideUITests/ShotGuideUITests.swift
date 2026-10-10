@@ -612,6 +612,73 @@ final class ShotGuideUITests: XCTestCase {
         add(evidence)
     }
 
+    func testIP11MD1010PhysicalPhotoModesCanReachVideoModes() throws {
+        try XCTSkipIf(isSimulator, "Requires the physical capture graph")
+        app = XCUIApplication()
+        var arguments = allvalPhysicalArguments(mode: "photo")
+        for (key, value) in [("-camera.creator.singleSensor", "NO"),
+                             ("-camera.video.dual.front.resolution", "3840x2160"),
+                             ("-camera.video.dual.back.resolution", "3840x2160")] {
+            let index = try XCTUnwrap(arguments.firstIndex(of: key))
+            arguments[index + 1] = value
+        }
+        arguments += ["-ShotGuideUITestManualProcessingQueue", "-ShotGuideUITestSkipPhotoSave",
+                      "-camera.video.stabilizationChoice", "auto",
+                      "-camera.video.shakeStabilizationStrength", "off"]
+        app.launchArguments = arguments
+        launchAndAssertSurface()
+        assertAllvalMacroCaptureMode("photo")
+        let capture = app.buttons["shotguide.capture"]
+        func waitForIdleCapture() {
+            let idle = NSPredicate(format: "enabled == true AND value == %@", "idle")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: idle, object: capture)],
+                                         timeout: 10), .completed)
+        }
+        waitForIdleCapture()
+        var rows: [String] = []
+        // Adjacent real buttons cross every graph boundary without touching
+        // the shutter, existing processing queue, or saved preferences.
+        for mode in ["creator", "multiPhoto", "dualCapture", "video", "cinematic", "video",
+                     "dualCapture", "multiPhoto", "creator", "photo", "portrait", "photo"] {
+            let button = app.buttons["shotguide.camera.mode." + mode]
+            XCTAssertTrue(button.waitForExistence(timeout: 5), mode)
+            XCTAssertTrue(button.isEnabled, mode)
+            if button.isHittable {
+                button.tap()
+            } else {
+                // A native preview can occlude the AX hit-test result. Exercise
+                // the visible button itself and verify the actual graph change.
+                let frame = button.frame
+                let point = CGPoint(x: frame.midX, y: frame.midY)
+                XCTAssertTrue(app.frame.contains(frame), "Mode must be visible: " + mode)
+                XCTAssertFalse(capture.frame.insetBy(dx: -4, dy: -4).contains(point), "Never tap the shutter")
+                let hitTest = XCTAttachment(string: "mode=\(mode);AX_hittable=false;frame=\(frame);shutter=\(capture.frame)")
+                hitTest.name = "IP11MD1010-AX-hit-test-" + mode
+                hitTest.lifetime = .keepAlways
+                add(hitTest)
+                button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            assertAllvalMacroCaptureMode(mode)
+            waitForIdleCapture()
+            if mode == "dualCapture" {
+                for side in ["front", "back"] {
+                    let pane = app.otherElements["shotguide.multicam.preview." + side]
+                    XCTAssertTrue(pane.waitForExistence(timeout: 5), side)
+                    XCTAssertTrue(pane.isHittable, "The camera pane must remain reachable: " + side)
+                }
+            }
+            let readback = app.staticTexts["shotguide.camera.capabilityReadback"]
+            let value = readback.value as? String ?? "missing"
+            XCTAssertTrue(value.hasPrefix("state=ready;mode=\(mode);"), value)
+            rows.append(value)
+            keepScreenshot("IP11MD1010-" + mode + "-" + String(rows.count))
+        }
+        let attachment = XCTAttachment(string: rows.joined(separator: "\n"))
+        attachment.name = "IP11MD1010-physical-mode-transitions"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     private func allvalAutomaticMacroArguments(mode: String) -> [String] {
         var arguments = allvalPhysicalArguments(mode: mode)
         if let index = arguments.firstIndex(of: "-camera.autoMacro") {

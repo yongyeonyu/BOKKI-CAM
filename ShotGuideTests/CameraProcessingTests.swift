@@ -29,6 +29,61 @@ import XCTest
 @testable import ShotGuide
 
 final class CameraProcessingTests: XCTestCase {
+    // IP11MD1010: the iPhone11 failure happened after Auto added hardware cost
+    // to an otherwise accepted 4K30 pair. Exercise cold and retained graphs.
+    func testIP11MD1010AutoKeeps4K30AndStartsColdAndWarmMultiCamera() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_IP11MD_CAMERA_RUN"] == "1")
+        try XCTSkipUnless(AVCaptureMultiCamSession.isMultiCamSupported)
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
+        let service = MultiCamCaptureService()
+        var rows: [[String: String]] = []
+        do {
+            var sensorIDs: [String: String]?
+            for (index, preference) in [VideoConnectionStabilizationPreference.automatic, .off, .automatic].enumerated() {
+                let configuration = DualCaptureVideoConfiguration(
+                    resolution: CaptureVideoResolution(width: 3840, height: 2160), frameRate: 30,
+                    codec: .hevc, processingMode: .hardwareOnly,
+                    mainPane: index == 2 ? .front : .back)
+                _ = try await service.start(configuration: configuration, stabilization: preference)
+                try await Task.sleep(for: .milliseconds(150))
+                XCTAssertTrue(service.session.isRunning)
+                let report = await service.capabilityReport()
+                XCTAssertTrue(report.isSupported, report.reason ?? "Missing supported report")
+                let applied = try XCTUnwrap(report.appliedVideoConfiguration)
+                XCTAssertFalse(applied.didFallback)
+                XCTAssertEqual(applied.frontWidth, 3840)
+                XCTAssertEqual(applied.frontHeight, 2160)
+                XCTAssertEqual(applied.backWidth, 3840)
+                XCTAssertEqual(applied.backHeight, 2160)
+                XCTAssertEqual(try XCTUnwrap(applied.frontFrameRate), 30, accuracy: 0.1)
+                XCTAssertEqual(try XCTUnwrap(applied.backFrameRate), 30, accuracy: 0.1)
+                XCTAssertLessThanOrEqual(try XCTUnwrap(report.hardwareCost), 1)
+                let ids = await service.currentInputDeviceIDs()
+                if let sensorIDs { XCTAssertEqual(ids, sensorIDs) } else { sensorIDs = ids }
+                let states = await service.stabilizationReadback()
+                for side in ["front", "back"] {
+                    let state = try XCTUnwrap(states[side])
+                    XCTAssertEqual(state.requested, preference)
+                    XCTAssertTrue(state.isApplied, "\(side): requested=\(preference), active=\(String(describing: state.activeModeRawValue))")
+                    rows.append(["iteration": String(index), "side": side, "requested": preference.rawValue,
+                                 "preferred": state.preferredModeRawValue.map(String.init) ?? "nil",
+                                 "active": state.activeModeRawValue.map(String.init) ?? "nil",
+                                 "hardware_cost": report.hardwareCost.map { String($0) } ?? "nil",
+                                 "raster": "3840x2160", "fps": "30"])
+                }
+            }
+            try await service.reset()
+        } catch {
+            try? await service.reset()
+            throw error
+        }
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
+                                       uniformTypeIdentifier: "public.json")
+        attachment.name = "IP11MD1010-auto-4K30-cold-warm"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     // PHAPQ01010: one real Photo request on the lens that previously triggered automatic stacking.
     func testPHAPQ01010ActualPhotoUsesOneNativeShutterWithoutPhotosWrites() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_PHAPQ_CAMERA_RUN"] == "1")
