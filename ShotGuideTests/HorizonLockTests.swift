@@ -8,6 +8,55 @@ import SensorEngine
 @testable import ShotGuide
 
 final class HorizonLockTests: XCTestCase {
+    func testSTBAUT1011GyroHistoryUsesFrameTimeAndRejectsMotionGaps() throws {
+        let timeline = HorizonLockMotionTimeline()
+        timeline.append(HorizonLockMotionSample(hostTimestamp: 1, rollRadians: 0,
+                                                rotationRate: SIMD3(0, 0, 0)))
+        timeline.append(HorizonLockMotionSample(hostTimestamp: 1.1, rollRadians: 0,
+                                                rotationRate: SIMD3(2, 4, 6)))
+        let rate = try XCTUnwrap(timeline.rotationRate(at: 1.025))
+        XCTAssertEqual(rate.x, 0.5, accuracy: 0.000001)
+        XCTAssertEqual(rate.y, 1, accuracy: 0.000001)
+        XCTAssertEqual(rate.z, 1.5, accuracy: 0.000001)
+        XCTAssertNil(timeline.rotationRate(at: 1.5))
+        timeline.append(HorizonLockMotionSample(hostTimestamp: 2, rollRadians: 0,
+                                                rotationRate: SIMD3(10, 10, 10)))
+        XCTAssertNil(timeline.rotationRate(at: 1.5), "Do not integrate across a motion outage")
+        timeline.reset()
+        XCTAssertNil(timeline.rotationRate(at: 2))
+    }
+
+    func testSTBAUT1011GyroTranslationReachesCoreImageAndMetalWithoutExtraCrop() throws {
+        for metal in [false, true] {
+            let source = TestMotionSource()
+            let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source,
+                metalRendererEnabled: metal, translationEnabled: true)
+            processor.setStabilizationProjection(fieldOfView: 70, zoom: 1)
+            try processor.start()
+            defer { processor.stop() }
+            var frames: [HorizonLockFrame] = []
+            for n in 0..<3 {
+                let t = 1 + Double(n) / 30
+                source.emit(HorizonLockMotionSample(hostTimestamp: t, rollRadians: 0,
+                                                    rotationRate: SIMD3(0, 0.4, 0)))
+                frames.append(try XCTUnwrap(processor.process(try makePatternSample(width: 160, height: 120,
+                    timestamp: CMTime(seconds: t, preferredTimescale: 600)))))
+            }
+            let first = try XCTUnwrap(frames.first), last = try XCTUnwrap(frames.last)
+            XCTAssertEqual(first.transform.translationX, 0)
+            XCTAssertLessThan(last.transform.translationX, -1)
+            XCTAssertEqual(first.transform.outputDimensions, last.transform.outputDimensions)
+            func bytes(_ frame: HorizonLockFrame) throws -> Data {
+                let buffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(frame.sampleBuffer))
+                CVPixelBufferLockBaseAddress(buffer, .readOnly)
+                defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+                return Data(bytes: try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer)),
+                            count: CVPixelBufferGetBytesPerRow(buffer) * CVPixelBufferGetHeight(buffer))
+            }
+            XCTAssertNotEqual(try bytes(first), try bytes(last), "Level frames must render translation, including CI fallback")
+        }
+    }
+
     func testHZFAST2701RotationUsesFrameTimeInsteadOfFutureMotion() throws {
         let source = TestMotionSource()
         let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source,

@@ -4,9 +4,107 @@ import CoreMedia
 import CoreVideo
 import XCTest
 import UIKit
+import CameraQualityCore
 @testable import ShotGuide
 
 final class EnhancedMicrophoneRecorderTests: XCTestCase {
+    // OMNFR1010A: stopping callbacks after the delayed first video must still
+    // preserve the queued audio, including its tail, in the finished movie.
+    func testOMNFR1010AAudioBacklogBeforeVideoIsFullySavedAtFinish() async throws {
+        let directory = try makeTemporaryDirectory(prefix: "OMNFR1010A-backlog")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("backlog.mov")
+        let recorder = try makeRecorder(outputURL: url)
+        for block in 0..<160 {
+            recorder.appendAudio(try makeStereoAudioSample(
+                presentationTimeStamp: CMTime(value: Int64(block * 480), timescale: 48_000),
+                sampleRate: 48_000, frameCount: 480,
+                leftAmplitude: 0.3, rightAmplitude: 0.2
+            ), routeID: "omni")
+        }
+        let pixels = try makePixelBuffer(width: 160, height: 120)
+        let format = try makeVideoFormat(for: pixels)
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixels, format: format, presentationTimeStamp: .zero
+        ))
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixels, format: format,
+            presentationTimeStamp: CMTime(value: 8, timescale: 5)
+        ))
+        _ = try await recorder.finish()
+        let decoded = try await decodedStereoPCM(at: url)
+        let decodedSeconds = Double(decoded.count / 2) / 48_000
+        XCTAssertEqual(decodedSeconds, 1.6, accuracy: 0.03)
+        XCTAssertTrue(decoded.allSatisfy(\.isFinite))
+        let tail = Array(decoded.suffix(4_800 * 2))
+        let tailRMS = sqrt(tail.reduce(Float.zero) { $0 + $1 * $1 } / Float(tail.count))
+        XCTAssertGreaterThan(tailRMS, 0.02, "The end of the queued audio must remain audible")
+    }
+
+    func testOMNNS1010AStationaryNoiseIsReducedInEncodedStereoMovie() async throws {
+        let directory = try makeTemporaryDirectory(prefix: "OMNNS1010A-noise")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("noise.mov")
+        let recorder = try makeRecorder(outputURL: url)
+        let pixels = try makePixelBuffer(width: 160, height: 120)
+        let format = try makeVideoFormat(for: pixels)
+        recorder.appendVideo(try makeVideoSample(pixelBuffer: pixels, format: format, presentationTimeStamp: .zero))
+        var state: UInt64 = 0x4f4d4e4e53313010
+        var input: [Float] = []
+        for block in 0..<300 {
+            let samples = (0..<960).map { _ -> Float in
+                state = state &* 6_364_136_223_846_793_005 &+ 1
+                return (Float(state >> 40) / Float(1 << 24) * 2 - 1) * 0.12
+            }
+            input += samples
+            recorder.appendAudio(try makeStereoAudioSample(
+                presentationTimeStamp: CMTime(value: Int64(block * 480), timescale: 48_000),
+                sampleRate: 48_000, frameCount: 480, leftAmplitude: 0, rightAmplitude: 0,
+                overrideSamples: samples), routeID: "omni")
+        }
+        recorder.appendVideo(try makeVideoSample(pixelBuffer: pixels, format: format,
+            presentationTimeStamp: CMTime(value: 3, timescale: 1)))
+        _ = try await recorder.finish()
+        let decoded = try await decodedStereoPCM(at: url)
+        XCTAssertGreaterThan(decoded.count, 48_000 * 4)
+        let rms: ([Float]) -> Float = { samples in
+            sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(max(samples.count, 1)))
+        }
+        let ratio = rms(Array(decoded.suffix(48_000 * 2))) / rms(Array(input.suffix(48_000 * 2)))
+        XCTAssertLessThan(ratio, 0.5)
+        XCTAssertTrue(decoded.allSatisfy(\.isFinite))
+        XCTAssertTrue(decoded.allSatisfy { abs($0) < 0.98 })
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
+        let size = try await XCTUnwrap(tracks.first).load(.naturalSize)
+        XCTAssertEqual(size, CGSize(width: 160, height: 120))
+        print("OMNNS1010A encoded noise ratio=\(ratio); dB=\(20 * log10(ratio)); stereo samples=\(decoded.count)")
+        let attachment = XCTAttachment(data: try Data(contentsOf: url), uniformTypeIdentifier: "com.apple.quicktime-movie")
+        attachment.name = "OMNNS1010A-noise-movie"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    func testOMNNS1010ATenMillisecondProcessingFitsDeviceBudget() {
+        let engine = ClearSceneSelectiveFusionEngine()
+        var state: UInt64 = 0x4f4d4e4e53313010
+        var times: [Double] = []
+        for _ in 0..<300 {
+            let routes = ["front", "back", "omni"].map { routeID in
+                let samples = (0..<960).map { _ -> Float in
+                    state = state &* 6_364_136_223_846_793_005 &+ 1
+                    return (Float(state >> 40) / Float(1 << 24) * 2 - 1) * 0.12
+                }
+                return ClearSceneAudioRouteBlock(routeID: routeID, samples: samples)
+            }
+            let start = ProcessInfo.processInfo.systemUptime
+            let output = engine.process(routes)
+            times.append(ProcessInfo.processInfo.systemUptime - start)
+            XCTAssertEqual(output.samples.count, 960)
+        }
+        times.sort()
+        let p95 = times[times.count * 95 / 100]
+        XCTAssertLessThan(p95, 0.01, "Processing cannot keep up with the48kHz/10ms PCM producer")
+        print("OMNNS1010A processing median_ms=\(times[times.count / 2] * 1_000); p95_ms=\(p95 * 1_000)")
+    }
+
     func testOMNASP1009PhysicallyRotatedFramesKeepPortraitDimensionsAndCircleShape() async throws {
         let directory = try makeTemporaryDirectory(prefix: "OMNASP1009-raster")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -707,7 +805,8 @@ final class EnhancedMicrophoneRecorderTests: XCTestCase {
         sampleRate: Double,
         frameCount: Int,
         leftAmplitude: Float,
-        rightAmplitude: Float
+        rightAmplitude: Float,
+        overrideSamples: [Float]? = nil
     ) throws -> CMSampleBuffer {
         var asbd = AudioStreamBasicDescription(
             mSampleRate: sampleRate,
@@ -735,11 +834,14 @@ final class EnhancedMicrophoneRecorderTests: XCTestCase {
             throw NSError(domain: "EnhancedMicrophoneRecorderTests", code: Int(status))
         }
 
-        var samples = [Float](repeating: 0, count: frameCount * 2)
-        for frame in 0..<frameCount {
-            let phase = Float(2 * Double.pi * 440 * Double(frame) / sampleRate)
-            samples[frame * 2] = sin(phase) * leftAmplitude
-            samples[frame * 2 + 1] = sin(phase) * rightAmplitude
+        var samples = overrideSamples ?? [Float](repeating: 0, count: frameCount * 2)
+        XCTAssertEqual(samples.count, frameCount * 2)
+        if overrideSamples == nil {
+            for frame in 0..<frameCount {
+                let phase = Float(2 * Double.pi * 440 * Double(frame) / sampleRate)
+                samples[frame * 2] = sin(phase) * leftAmplitude
+                samples[frame * 2 + 1] = sin(phase) * rightAmplitude
+            }
         }
         let data = samples.withUnsafeBytes { Data($0) }
         var blockBuffer: CMBlockBuffer?

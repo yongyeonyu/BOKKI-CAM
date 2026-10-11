@@ -106,6 +106,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private var filter: HorizonLockAngleFilter
     /// Gyro-based translation stabilizer, composed with the roll correction.
     private var stabilizer = HorizonLockStabilizer()
+    private var stabilizationFieldOfView = 0.0
+    private var stabilizationZoom = 1.0
     /// Diagnostics: last stabilization offset (source px) and whether a gyro
     /// rate was available, surfaced in horizon_lock_frame_metrics.
     private var lastStabOffsetX = 0.0
@@ -165,7 +167,6 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // can force it off (roll-disabled, translation-only) while still using
         // a lock360 mode to obtain the crop margin the translation needs.
         self.rollEnabled = rollEnabled ?? mode.isEnabled
-        stabilizer.apply(responsiveness)
         // Use prefetched source if available, otherwise create a new one
         if let source = motionSource {
             self.motionSource = source
@@ -204,6 +205,17 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     var modeValue: HorizonLockMode { mode }
     var rollEnabledValue: Bool { rollEnabled }
     var translationEnabledValue: Bool { translationEnabled }
+    // STBAUT1011: supplied by the active sensor, never a guessed lens constant.
+    func setStabilizationProjection(fieldOfView: Double, zoom: Double) {
+        lock.withLock {
+            if stabilizationFieldOfView != fieldOfView || stabilizationZoom != zoom {
+                stabilizer.reset()
+            }
+            stabilizationFieldOfView = fieldOfView
+            stabilizationZoom = zoom
+        }
+    }
+
     var shakeCropScaleValue: Double { shakeCropScale }
     /// The pipeline must run whenever roll levelling OR translation
     /// stabilization is active. `mode != .off` alone is wrong: a shake-only
@@ -632,9 +644,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 sourceHeight: rawTransform.sourceHeight
             )
         }
-        // Uses the newest motion sample's rotation rate; the stabilizer
-        // high-passes it so panning is preserved and only shake is cancelled,
-        // clamped to the crop margin.
+        // STBAUT1011: sample the gyro at this frame's host-aligned capture
+        // time. The causal trajectory filter preserves pans and limits shake
+        // correction to the remaining crop margin after roll.
         let stabOffset = lock.withLock { () -> (x: Double, y: Double) in
             guard translationEnabled else {
                 lastRotationRateAvailable = false
@@ -642,16 +654,18 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 lastStabOffsetY = 0
                 return (0, 0)
             }
-            let rate = latestMotionSample?.rotationRate
-            let accel = latestMotionSample?.userAcceleration
+            let rate = timeline.rotationRate(at: frameHostTimestamp,
+                maximumExtrapolationSeconds: Self.maximumMotionExtrapolationSeconds)
             lastRotationRateAvailable = rate != nil
             let off = stabilizer.offset(
                 timestamp: frameHostTimestamp,
-                userAcceleration: accel,
                 rotationRate: rate,
                 sourceWidth: rawTransform.sourceWidth,
                 sourceHeight: rawTransform.sourceHeight,
-                cropScale: rawTransform.cropScale
+                cropScale: rawTransform.cropScale,
+                rotationDegrees: rawTransform.rotationDegrees,
+                fieldOfViewDegrees: stabilizationFieldOfView, zoomFactor: stabilizationZoom,
+                baseRotationDegrees: mapping.baseRotationDegrees, mirrored: mapping.isMirrored
             )
             lastStabOffsetX = off.x
             lastStabOffsetY = off.y
@@ -879,7 +893,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         let sourceImage = CIImage(cvPixelBuffer: source)
         let dimensions = transform.outputDimensions
         guard dimensions.isValid else { return sourceImage }
-        if abs(transform.rotationDegrees) < Self.levelRotationToleranceDegrees {
+        if abs(transform.rotationDegrees) < Self.levelRotationToleranceDegrees,
+           abs(transform.translationX) < 0.000_001, abs(transform.translationY) < 0.000_001 {
             let crop = CGRect(
                 x: (CGFloat(transform.sourceWidth) - CGFloat(dimensions.width)) / 2,
                 y: (CGFloat(transform.sourceHeight) - CGFloat(dimensions.height)) / 2,
@@ -902,7 +917,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             radians: radians
         )
         return sourceImage
-            .cropped(to: samplingRegion)
+            .cropped(to: samplingRegion.offsetBy(dx: transform.translationX, dy: transform.translationY)
+                .intersection(sourceImage.extent))
             .transformed(by: transform.affineTransform)
     }
 

@@ -13,7 +13,9 @@ public enum MultiCameraAutomaticStabilizationPolicy {
             return cost.isFinite && maximumHardwareCost.isFinite && cost <= maximumHardwareCost
         }
         guard requested == .automatic, !withinHardwareLimit() else { return requested }
-        for candidate in [VideoConnectionStabilizationPreference.cinematicExtended, .cinematic, .standard]
+        // STBAUT1011: the runtime already resolves Auto to causal hardware EIS.
+        // A resource fallback must not reintroduce cinematic lookahead.
+        for candidate in [VideoConnectionStabilizationPreference.lowLatency, .standard]
             where supports(candidate) {
             apply(candidate)
             if withinHardwareLimit() { return candidate }

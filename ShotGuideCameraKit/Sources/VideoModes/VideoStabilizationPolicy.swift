@@ -44,6 +44,10 @@ public enum VideoStabilizationChoice: String, Codable, CaseIterable, Hashable, S
     case medium
     case high
     case action
+
+    // STBAUT1011: keep persisted cases decodable, expose one enabled behavior.
+    public static let userChoices: [Self] = [.off, .auto]
+    public var unified: Self { self == .off ? .off : .auto }
 }
 
 public enum VideoConnectionStabilizationPreference: String, Sendable {
@@ -106,6 +110,15 @@ public enum ActionHorizonLockStatus: Equatable, Sendable {
 }
 
 public enum VideoModeStabilizationPolicy {
+    /// Resolve Auto from the unchanged active format. Never select a lookahead
+    /// algorithm, change cadence, or pretend an unsupported format is stabilized.
+    public static func automaticPreference(
+        supportsLowLatency: Bool, supportsStandard: Bool
+    ) -> VideoConnectionStabilizationPreference? {
+        if supportsLowLatency { return .lowLatency }
+        if supportsStandard { return .standard }
+        return nil
+    }
     /// These recording families share the explicit user selection. Creator
     /// uses either a single movie connection or two data connections.
     public static func supportsUserChoice(for mode: CameraMode) -> Bool {
@@ -138,7 +151,7 @@ public enum VideoModeStabilizationPolicy {
         switch capturePreference {
         case .off: .off
         // ACTLAT1006: preview connections must not inherit cinematic lookahead.
-        case .cinematicExtended, .cinematicExtendedEnhanced: .previewOptimized
+        case .automatic, .lowLatency, .cinematicExtended, .cinematicExtendedEnhanced: .previewOptimized
         default: .automatic
         }
     }

@@ -1,4 +1,93 @@
-# 2026-10-10 최신 — main 반영·TestFlight 1.0.3(19) 내부 그룹 API 확인, 웹 노출 확인 대기
+## 최신 배포 작업 — TFREL1012A (2026-10-12)
+- 사용자 승인: worktree clean·main commit/push·TestFlight 빌드업 및 심사 미완료 시 최신 빌드 교체. 현재1.0.3(18)는 WAITING_FOR_REVIEW이고 최신 TestFlight는20입니다. 배포21을 준비합니다.
+- 아래 STBAUT1011 소스551과 현재 코드는 번호 변경 전 전부 일치합니다. 기존 실기기/호스트 증거를 재사용하며 실제 손흔들림/11/장시간/LUT 제안 대기는 보존합니다. 앱/확장/Watch8설정의 build21만 올리고 원본·큐·이전 archive/IPA는 보존합니다.
+- 진행 결과는 `temp.md`/`test.md` TFREL1012A와 `/private/tmp/SG2801-devlogs/TFREL1012A` 기준입니다. App Store Connect 웹 로그인 요청이 대기 중이며 API 업로드·심사 진행과 웹 내부 그룹/테스터 증거를 구분합니다.
+
+## 최신 작업 — STBAUT1011 (2026-10-12)
+- 사용자 요청: 손떨림 Auto 지연 수정·제어 통합·오픈소스 적용. Off/On UI, native lowLatency→standard, Horizon gyro One Euro/시간 보간 구현. 아이폰18 실제 프레임 도착1.57초→65~69ms,4K30 저장3개 PASS.
+- 호스트43·18 native21고유/22실행 PASS. 최종 Release167.041초/551source drift0/서명 PASS, 아이폰18 설치·args=[] 일반 실행 PID48752·카메라 화면 확인 및 설정 의미/mode bytes/기존 파일 내용 metadata 변경삭제0입니다. MediaPipe Apache 고지는 Release bundle에 포함됐습니다.
+- **최신 설치본**: `/private/tmp/SG2801-devlogs/STBAUT1011/release-delivery/ShotGuide.app`,1.0.3(20), binary SHA `e3ddaef4def6eedef426eb8bfbcb9f4b7908a93749053f2ff74a6151a2a75f87`. 고정 DerivedData도 현재 STBAUT1011 소스입니다. 아래 이전 PERF 기준 앱을 최신 수정본으로 설치하지 않습니다.
+- 남은 것은 실제 손으로 흔든 장면/화면 전체 지연 수락입니다.11은 이번18 재개 범위 밖입니다. `temp.md`/`test.md` STBAUT1011 및 `/private/tmp/SG2801-devlogs/STBAUT1011/verification.json`·`commands.txt`가 기준입니다. 이전 PERF/LUT 제안·사용자 데이터·부분 장시간 원본은 보존했으며 새75분/Git/배포 작업은 없습니다. 대표님의 장면 재고정·앱 유지 답변을 받았고 현재 실내 피사체를 확인했습니다.
+
+# LUTFST1011 — 다음 저장 방식 변경안
+
+대표님이 LUT 적용 시 최종본만 저장하고 별도 원본 및 대기열을 줄이는 방향을 제안했습니다. 현재 사진의 기본 deferred 처리·시네마 originalAndProcessed 강제·원본우선 migration을 확인하고 temp.md에 변경안/수락 기준을 기록했습니다. 런타임 코드는 아직 변경하지 않았습니다. PERF1011A1 장면 재배치 답변은 받았으며 장시간 검사는 재시작하지 않았습니다. 다음 실행 시 저장 정책과 STBAUT1011 변경을 포함한 비교 조건을 대조하며 기존 사용자 자료/큐에는 새 정책을 소급 적용하지 않습니다.
+
+# 2026-10-11 23:19 KST 당시 기록 — 아이폰18 설정 복구·Release 설치, 장면 재배치 대기
+
+PERF1011A1은 아이폰18만 검증합니다. 대표님은22:20 앱 종료/재실행을 직접 했다고 확인했습니다. 첫75분 검사는49분7초에서 중단됐으며 통과가 아닙니다.8.31GB 원본/133MB 부분crop과 기존 사용자 원본·큐는 보존합니다. 장시간 종료 시 full crop이 durable stage보다 먼저 수행되어 background 만료 전에 큐에 들어가지 못한 점도 별도 미완료 제한입니다. 기존 recover helper로 해당 unjournaled tmp를 자동복구할 수 없으며 임의 삭제·가짜job 생성은 금지합니다.
+
+CameraLaunchJournal 격리 호스트5/40assertion 및18 native10 PASS. 별도 native 복구1 PASS로 기록된 현재값과 일치할 때만 preference4키와 원래mode file을 복구했습니다.75분 검사 시작 전 설정 의미/mode bytes와 일치하며 기존 파일 metadata 변경삭제0입니다. 일회 fixture는 exact SHA 대조 후 제거했고 현재547소스는 최신 봉인 Release와 일치합니다. Release99.068초/binary e6cf9cf0…를 설치했으며30초 `18-optimized-video-pilot-r4`는 원본+LUT2Photos/2880×2160·30fps·오디오 coverage99.9503%/전후 설정·기존 원본·큐 보존 PASS입니다.
+
+현재 문제는 촬영 장면입니다. 저장본12샘플 nonblack이지만 대표 원본/LUT 및 실제 미리보기는 피사체를 식별할 수 없는 흐린 표면입니다. 후면 카메라 앞을 비우고 선명한 장면으로 다시 고정·BOKKI CAM foreground 유지 요청에 답변을 기다립니다. 새75분 촬영은 시작하지 않았습니다. 충전80%/nominal/여유238.8GB는 사전 상태이며 장시간/화질/성능/전력 PASS가 아닙니다. 검사 인자 없는 일반 실행 PID48594 복귀 및 전후 설정/mode bytes/기존 파일 보존 PASS입니다. 최신 `final-readback-r2.json`과 `18-normal-after-journal-r1-transaction.json`을 사용하십시오.
+
+비교용539소스는 기존 exact baseline을 별도 디렉터리에 복사하고 검사 격리만 수정한 Release281.903초/서명·source drift0로 봉인했습니다. PCM·preview·앨범·HUD 성능 코드는 기준선 그대로이며 기기 설치0입니다. **고정 DerivedData Release 산출물은 기준 앱**입니다. 수정본 설치는 `launch-journal-preservation/optimized-release-journal/ShotGuide.app`와 같은 폴더의 seal manifest를 사용하십시오. 기준 앱은 `baseline-safety/baseline-safe-release/ShotGuide.app`/SHA fb7c6057…입니다. 기존 e17c7591… 기준 앱에는 검사 설정보호가 없으므로 재사용하지 않습니다.
+
+모든 증거·명령은 /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516에 있습니다. 시작 전 최신 상태·설정/큐·촬영 중 여부를 확인하고, 사용자 답변/선명한 화면으로 장면 조건을 충족한 뒤 짧은 A/B3회와75분 전후각1회/MultiCam10분/Cine10분을 이어갑니다. Video/Cine HUD는 지원되지 않으며 실제HUD는MultiCam만 검증합니다.11·Git/배포/Store·새simulator는 이번 대상이 아닙니다. source가 같은 유효 검증은 재사용합니다.
+
+# 2026-10-10 최신 — 시네마틱 앨범 준비 안내·LUT 처리본 선택 수정 및 양 기기 설치
+
+CINALB1006: 대표님의 “수정해” 및 “두 기기 모두 작업 없음” 확인으로 local-only progress를 preparing으로 유지하고, PhotoLibraryView에 camera.recentResult를 전달했다. 시네마틱 원본에서 처리본 Photos ID가 도착하면 자동 연결하며 사용자의 수동 페이지/시스템 선택은 보존한다. 촬영·원본·저장 품질과 기존 Omni 변경은 유지했다.
+
+호스트 14 PASS, 아이폰18 native 24 PASS, 아이폰11 공통 앨범 native 22 PASS, 모두 FAIL/SKIP 0이다. 11은 현재 Cine 메뉴가 없어 전용 두 검사를 대상에서 제외했다. 18 실제 SwiftUI 앨범에서 기존 신고 영상의 원본→LUT 처리본 선택 및 로컬 재생 ready 0.8577s를 확인했고 양 Photos 각 3개와 별도 native Cine 픽셀을 decode했다. 이 검사는 완료 ID 발행만 모사했으며 새 촬영부터 전체 앨범 UI 수락은 아직 남아 있다.
+
+최종 signed Debug BOKKI CAM 1.0.3(20), 소스 537개 drift 0, strict signature PASS, binary SHA `1e42354bfa9d2e4ce4e671e326b6e7bb17e5398425307a182bc6e4a2ea83fcba`. 양 기기에 설치·앱 정보 readback·테스트 인자 없는 일반 실행을 완료했다. 고정 DerivedData와 owner.pid가 있는 공용 잠금만 사용했다. 재빌드/이미 통과한 native/Photos를 반복하지 않는다.
+
+아이폰11 일반 실행 후 Video 수평 잠금 값만 360_lock→off로 바뀌었다. 이를 보존 실패로 기록하고 다른 설정·큐가 같음을 확인한 뒤 소유한 PID 22344를 종료, 원본 모드 프로필과 해당 preference 한 키만 복원했다. 복원 직후 및 후속 조회에서 설정 의미·모드 bytes·기존 support/tmp 내용 metadata 변경/삭제 0이다. 복원 뒤 새 PID 22361이 감지되어 마지막 app-closed guard는 exit 1이었으며 새 실행을 보존했다. 출처와 Horizon Lock 값 변경의 실제 원인은 미확인이다. 일반 실행 최신 로그 세 복사는 정확히 20,000,000bytes의 CoreDevice 7000/POSIX 60 실패라 진단 근거로 사용하지 않는다. 다음에 조사할 때 새 실행/현재 작업 상태와 유효한 로그부터 확인한다.
+
+남은 CINALB1006 수락은 새 짧은 Cine+LUT→앨범의 전체 화면 흐름, 실제 cloud-only UI, 11 수평 잠금 변경/새 실행 원인 확인이다. 기존 청감/HUD/11 버튼/TF 그룹 웹 로그인 대기는 유지한다. 이번 Git/배포/Store·심사·새 simulator/runtime 변경 0이며 TestFlight 20은 이번 앨범 수정과 직전 Recorder 프레임 수정을 포함하지 않는다.
+
+근거: `/private/tmp/SG2801-devlogs/CINALB1006/fix-20261010-213403/commands.txt`, final-readback.json, verification.json, 양 xcresult/실제 Photos 첨부·handoff·source manifest·pre/post snapshot/preservation·11 복원 readback 및 test.md CINALB1006. 기존 사용자 자료와 봉인된 배포 산출물을 보존한다.
+
+# 2026-10-10 최신 — 옴니 프레임 수정·양 실기기 자동검증/설치 완료
+
+OMNFR1010A는자동실기기완료근거를test.md에기록하고temp.md에서제거했다. 영상보다약1.6초앞선오디오를같은lock에서전부쓰던경로를 실시간최대4chunk flush로수정했고pause/finish는전량drain한다. 샘플/FIFO/채널/timestamp/선택해상도/codec/FPS/버퍼상한을유지하며새async queue/의존성을추가하지않았다. 임시측정코드는제거했고선행오디오끝부분회귀가양기기에서통과했다.
+
+signed Debug BOKKI CAM1.0.3(20),source536 drift0/strict signature PASS,binary SHA `44e443c92c3405cd46ceb2107d724a85ded0686e739ff9ece15ab6eedd2ce4fa`.11/18 native각14PASS/0FAIL/0SKIP·FHD/4K×Omni On/Off 각각4take PASS다. On의FHD/4K FPS는11 29.918700/30.276722,18 30.016138/30.190678이며Off는모두30.0이다. 세로4:3 1080×1440/2160×2880·On3route/AAC2ch·Off system/mono1ch·8clip 독립decode/AAC finite/끝부분·정렬PTS 최대11 41.667ms/18 33.334ms·50ms초과gap0를확인했다. 강제portrait capture API/saveToPhotos=false 검사다.
+
+통제잡음AAC -14.225058dB·3입력10ms Debug p95는11 3.588375ms/18 1.415083ms다. 같은noise core의host16/합성말소리 SNR+4.845dB 증거는재사용했다. 양개발앱설치/readback BOKKI CAM1.0.3(20) 및test 인자없는일반실행·검사직후PID11 22004/18 45541·전후설정/mode bytes/기존원본·큐·tmp 내용metadata 변경·삭제0를확인했다. 신규tmp와OS containermanagerd의검사파일보호attribute 변경은별도로기록했다. 전체Photos/원본bytes hash검증이나실제청감/Photos저장수락으로확대하지않는다.
+
+대표님의작업없음/“검사기다려” 답변으로공용Xcode를3220.416초기다렸으며외부owner/process를변경하지않았다.11 native14후18 CoreDevice4016으로중단한원report와11 mode-settings60초timeout 부분snapshot을보존했다.11 새r2 copy120초로설치/일반실행까지완료했다. 이후 “아이폰18 연결·잠금 해제 완료” 답변과fresh baseline으로18 미실행단계만재개해완료했으며이번에11 통과검사를반복하지않았다. 현재우리별도runner/공유잠금소유는없다.
+
+배포경계:현재TestFlight20과noise core는같고Recorder/해당검사2파일은새로달라 이번프레임수정은업로드20 IPA에없다. 새Git/배포/Store·심사변경/새simulator/runtime/설정복원/기기초기화/삭제0이다. 남은OMNNS1010A 실제주변소리·말소리청감/Photos,TF19/20 그룹웹로그인·HUD/11 실제버튼등기존pending을유지한다. 다음작업은live worktree/temp ID를확인하고완료된build/native/actualtake/설치를반복하지않는다.
+
+명령/근거: `/private/tmp/SG2801-devlogs/OMNFR1010A/commands.txt`·final-readback-r1.json·verification.json·final-regression-18-transaction-r1-result.json·final-install-11-transaction-r2-result.json·원인측정·source manifest·양xcresult/8clips/media-readback·각snapshot/preservation 및test.md OMNFR1010A. 이전실패/보호중단/부분snapshot·sealed archive/IPA·기존사용자자료를보존한다.
+
+# 2026-10-10 최신 — 옴니 양 native 통과·18 실제녹화/설치 완료, 11 초반FPS 재검 진행
+
+OMNNS1010A device-resume-r1:대표님이두기기모두작업없음이라고답해현재두연결/잠금·설정/기존원본/큐baseline을새로확보했다.고정DerivedData에서signed Debug BOKKI CAM1.0.3(20) build-for-testing5.631초/source536 drift0/codesign PASS다.536source가TFOMNI1010 sealed 배포manifest와모두일치해host16PASS/합성말소리결과는재사용한다.이번production/버전변경·Git commit/push·새TestFlight/Store/review·simulator0이다.
+
+양EnhancedMicrophoneRecorderTests 각각13PASS/0FAIL/0SKIP, 통제잡음AAC RMS비0.194423(-14.225dB)·stereo288,000samples 및기존ratio/입력누락/clock/실패회귀PASS다.3route10ms block의Debug p95는11 3.570ms/18 1.407ms다.18 실제FHD/4K×Omni On/Off4take portrait4:3 1080×1440/2160×2880·30±0.5fps·audio/decode PASS,On3route/stereo2ch와Off system/mono1ch를확인했다.API로portrait을지정했고Photos 쓰기0이며실물회전/실제말소리·야외청감수락으로보고하지않는다.
+
+18 최종개발앱1.0.3(20) 설치readback·인자없는normal launch exit0/main44963 및최종설정/기존큐/원본보존PASS다.양native/실제take후prefs 의미/mode-settings bytes 동일·기존사진/큐/원본/tmp 내용metadata 변경·삭제0, support media/queue 추가0이다.새tmp는우리검사clip/UUID/profraw뿐이다.18 설치의검사생성파일OS 보호attribute5개는별도기록했다.앨범쓰기/초기화/옛설정복원0이다.
+
+11 physical r1은On FHD28.371843/4K29.27614fps로30±0.5 검사2FAIL(Off30.0/30.015966)이다.4clip 비율/audio/decode는정상이며정렬PTS 누락은첫0.335초안에집중했다.비중단assert 이후첨부row의state=PASS를case성공으로인용하지않는다.원인은미확정이고다른공용Xcode와겹친환경을제거해재검한다.최초runner의owner.pid 누락을바로잡았고다른작업lock/process를건드리지않았다.최초cleanup owner.json 부재/실패xcresult와Debug build 뒤19/20 guard 불일치보완기록은보존한다.
+
+11 r2는새main PID21042로xctestrun/case 전에보호중단했고최신로그27.9MB 복사는30초timeout/0bytes로invalid다.대표님이직접열지않았고작업없음이라고추가답한뒤11-pre-physical-r3 설정/원본/큐동일을확인했다.공용Xcode 작업종료를기다리며확인된idle PID만graceful stop→새physical r3→fresh snapshot→11 최종개발앱설치/일반실행/보존을이어간다.다른작업/잠금종료·삭제나old idle복사·guard제거는금지한다.양native와18 유효검사를반복하지않는다.실제voice/noise 청감/Photos·기존11 모드버튼/HUD 및TestFlight19/20 웹인증대기는유지한다.
+
+명령/근거:`/private/tmp/SG2801-devlogs/OMNNS1010A/device-resume-r1/commands.txt`·verification.json·native-readback.json·18-physical-r1-readback.json·11-physical-r1-failure-audit.json·11-physical-r2-refusal.json·11-physical-retry-idle-confirmation-r1.json·pre/post snapshots/preservation·각native/physical xcresult/clip·source-reuse-readback.json·strict signature/Debug guard repair 및test.md OMNNS1010A.App:`/private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app`.부모phase/TF20 sealed archive/IPA·기존pending은유지한다.
+
+# 2026-10-10 앞선 기록 — TestFlight1.0.3(20) 업로드/내부 그룹 API 확인, 웹 최종 확인 대기
+
+TFOMNI1010: 대표님의 TestFlight 빌드업 요청으로 OMNNS1010A 옴니 주변 소음 개선을 BOKKI CAM1.0.3(20)에 포함했다. 현재 main기준5adc808 위 코드/테스트와 build20/문서는 미커밋이며 이번 Git commit/push0이다. 앱·확장·Watch8설정의 build19→20만 추가 변경했고 직전 검증 source536 중535동일, host16PASS·합성 말소리 SNR+4.845dB/noise-only -13.211dB를 재사용했다. 실제 AAC·A13 성능·물리 mic·청감·Photos는 여전히 대기다.
+
+Release archive135.233초/export15.620초/upload70.262초 exit0, source536/archive inputs563 drift0. 앱·확장3개 모두 BOKKI CAM1.0.3(20), strict signature/dSYM UUID와 제거된 HealthKit 계약 PASS, Watch archive 제외. UUID 일치 dSYM에 새 reducer30symbols가 있어 링크를 확인했다. IPA21,546,962bytes/sha256 `e7484d211f6ece587f85f35720795d6615d2d9843bb92da8d49b9971bd080260`. 정확한 새 build ID `bc11739b-496b-4072-8399-49fd7ae3ee6d`가 VALID이며 BOKKI CAM Internal 동일 ID6a07ae25-4122-4f8d-b215-16874a39683b에 포함/IN_BETA_TESTING이다. 그룹136빌드·1테스터, 이전135빌드/테스터 ID/그룹 속성 보존 및ko/en-US 설명 readback PASS다. 기존 심사1.0.3(18)는 WAITING_FOR_REVIEW·선택build18·AFTER_APPROVAL을 보존했다.
+
+실제 Chrome TestFlight페이지를 다시 열어도 로그인 화면으로 돌아가 그룹 Builds/테스터 화면은 미확인이다. 기존 로그인/2단계 인증 요청은 미답변이다. 로그인 완료 후 정확한 BOKKI CAM Internal에서20 테스트 중·테스터 노출을 readback하고, 같은 목록의19도 확인해 TFMAIN1010 대기를 함께 정리한다. API를 웹/클라이언트 설치 완료로 대신하거나 IPA를 재업로드하지 않는다. 이번 기기 종료/설치/실행·Photos/설정/앨범/기존 큐 쓰기·simulator/runtime·Store/review 변경0이다. 기존 OMNNS1010A fresh idle/AAC/CPU/청감과11 실제 버튼/Photos/HUD 등 대기를 유지한다.
+
+후속native는 현재 project build20과 기존 OMNNS1010A Debug19의 번호 차이를 먼저 source/버전으로 대조한다. 이전 runner의 source guard를 제거하지 않으며, 필요하면 고정 DerivedData에서 새 signed Debug20 artifact와 manifest/runner를 준비한다. TestFlight20 업로드를 실기기 설치로 보고하지 않는다.
+
+명령/근거: `/private/tmp/SG2801-devlogs/TFOMNI1010/commands.txt`·verification.json·internal-readback.json·store-preservation-readback.json·web-readback.json 및test.md TFOMNI1010. source-state.json·release-source.patch·new-source/에 배포 소스를 보존했다. Archive: `/private/tmp/SG2801-devlogs/TFOMNI1010/BOKKI-CAM-1.0.3-20.xcarchive`; IPA: `/private/tmp/SG2801-devlogs/TFOMNI1010/export/BOKKI CAM.ipa`. 다음 작업은 live worktree와 해당 ID의temp.md만 확인하고 source hash가 같은 유효 검증을 재사용한다.
+
+# 2026-10-10 앞선 기록 — 옴니 주변 소음 보완, 실기기 적용/청감 대기
+
+OMNNS1010A: 대표님이 옴니의 주변 소음이 너무 크다고 확인했다. 기존160Hz 저역 중심 감쇠와 최대28% 환경음 합성의 한계를 동일 광대역 PCM으로 재현했다. CameraQualityCore에 linked-stereo7대역 stationary noise reducer를 추가하고 감지한 주기성/급격한 시작·조용한 신호를 보호하며, 강한 음성 anchor의 다른 환경음 비중을5%로 제한했다. 샘플 수·스테레오·bypass·외부/최대3입력·영상 설정을 유지한다. production은 ClearSceneSelectiveFusionEngine.swift·새 ClearSceneStationaryNoiseReducer.swift다. core7새검사+기존9검사16PASS, 통제 잡음 -13.256dB/음성 대역 신호97.1%. 동일 합성 말소리+잡음 fixture는 SNR+4.845dB·speech projected gain90.65%·noise-only -13.211dB·finite/clipping0다. 이 수치를 실제 야외 소리/청감 수락으로 확대하지 않는다.
+
+signed Debug test build45.617초/source536 drift0/codesign PASS, BOKKI CAM1.0.3(19). Native class에 AAC 소음 감쇠/기존 스테레오·비율·실패 회귀와3입력10ms CPU 검사를 컴파일했다. 현재11 available/unlocked이나 기존 main PID20628이 실행 중이고 작업 유무 질문은 미답변,18은 unavailable다.11-readonly-r1 snapshot만 확보했으며 앱 종료/설치/실행·촬영·Photos/큐 쓰기0. fresh idle 확인과 새 pre-native snapshot 후 `/private/tmp/SG2801-devlogs/OMNNS1010A/run-device.py <11|18> native r1`를 순차 실행하고 설치·정상 실행·전후 설정/기존 원본/큐 보존·실제 소리 수락을 이어간다. 준비한 runner가 기존 활동 확인을 요구하므로 답변 없이 guard를 제거하거나 옛 확인을 복사하지 않는다. A13 실제 처리 시간과 AAC/물리 mic/청감은 아직 미확인이다.
+
+이 수정은 main5adc808 위 미커밋 로컬 변경이며 이번 Git/새 TestFlight 배포0이다. 서버1.0.3(19)는 TFMAIN1010의9acd4fe 소스이므로 새 소음 처리가 포함됐다고 보고하지 않는다. 기존 OMNASP1009·TFMAIN1010·다른 pending/사용자 데이터와 sealed artifact를 유지한다. 근거: `/private/tmp/SG2801-devlogs/OMNNS1010A/commands.txt`·verification.json·host-final1-result.json·speech-quality.json/reuse·built-app.json·source-build-r1.json·devices-before.json·11-readonly-r1/ 및test.md OMNNS1010A. 현재 Debug App은 고정 DerivedData의ShotGuide.app이다.
+
+# 2026-10-10 앞선 기록 — main 반영·TestFlight 1.0.3(19) 내부 그룹 API 확인, 웹 노출 확인 대기
 
 TFMAIN1010: IP11MD1010 구현·테스트와 build19를 main `9acd4fe8127aace79c3ce95ea3c6e88be83ff0fe`에 커밋/push했고 원격 SHA 일치·clean을 확인했다. 결과 문서는 후속 main 커밋/push로 반영하며 최종 상태는 `/private/tmp/SG2801-devlogs/TFMAIN1010/final-git.json` 기준이다. 앱/확장/Watch8설정 build18→19 외 source 변화0이므로 기존 host5PASS·11/18 native 각2PASS·18 실제12버튼 전환1PASS를 재사용한다.11 실제 버튼/이전 실물 수락은 계속 pending이다.
 

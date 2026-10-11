@@ -52,11 +52,14 @@ let package = Package(
                 "CameraCore.swift", "HorizonLeveling.swift", "HorizonLockContracts.swift", "MediaTimelineSelection.swift",
                 "RealtimeVideoPairingPolicy.swift", "ScreenPiPQualityPolicy.swift", "MediaWallClock.swift",
                 "HorizonLockGeometry.swift", "HorizonLockAlgorithm.swift",
+                "OneEuroFilter.swift", "HorizonGyroStabilizer.swift",
                 "RecordingPhotoLibraryPolicy.swift", "CaptureProcessingQueueOrder.swift", "CaptureProcessingWakeState.swift",
                 "BubbleLevelHapticPolicy.swift", "BubbleLevelProjection.swift", "RideHUDMapCameraPolicy.swift",
                 "RideHUDMapDirectionPolicy.swift", "RideHUDRecordingOutputPolicy.swift", "RideRecordingMetrics.swift", "PhotoLibraryLoadPhase.swift", "PhotoLibraryPaging.swift",
-                "PhotoQRCodePayload.swift"
-            ]
+                "PhotoQRCodePayload.swift", "CameraPerformanceStatistics.swift", "PhotoLibraryRefreshCoordinator.swift",
+                "RideHUDTimestampFormatter.swift", "CameraSessionLogExporter.swift"
+            ],
+            resources: [.copy("ThirdPartyNotices.txt")]
         ),
         .target(
             name: "CameraEngineKit",

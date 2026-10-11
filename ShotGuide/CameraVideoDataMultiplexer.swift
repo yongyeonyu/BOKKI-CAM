@@ -108,7 +108,14 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
         let horizonSink = self.horizonSink
         let horizonTransformObserver = self.horizonTransformObserver
         lock.unlock()
-        if CameraPerformanceProbe.enabled { CameraPerformanceProbe.shared.frame(sampleBuffer) }
+        let callbackStart = CameraPerformanceProbe.enabled ? ProcessInfo.processInfo.systemUptime : nil
+        defer {
+            if let callbackStart {
+                CameraPerformanceProbe.shared.recordLatency(.callbackWork,
+                    milliseconds: (ProcessInfo.processInfo.systemUptime - callbackStart) * 1_000)
+            }
+        }
+        if CameraPerformanceProbe.enabled { CameraPerformanceProbe.shared.frame(sampleBuffer, captureClock: clock) }
         sampleDeliveryLag(of: sampleBuffer)
         let deliveredSampleBuffer: CMSampleBuffer
         if let horizonProcessor {

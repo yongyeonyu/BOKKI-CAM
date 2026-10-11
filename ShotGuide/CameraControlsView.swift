@@ -627,7 +627,7 @@ struct CameraControlsView: View {
     private func stabilizationChoiceTitle(_ choice: VideoStabilizationChoice) -> String {
         switch choice {
         case .off: "Off"
-        case .auto: "Auto"
+        case .auto: "On"
         case .low: "Low"
         case .medium: "Medium"
         case .high: "High"
@@ -1228,21 +1228,6 @@ struct CameraControlsView: View {
                     // Exposure is controlled from the top-bar EV control; the
                     // duplicate settings-menu tile was removed.
                     videoFormatControls
-                    if settings.horizonPipelineEnabled {
-                        settingMenu(
-                            title: "Stabilization Response",
-                            value: settings.horizonLockResponsiveness.displayName
-                        ) {
-                            ForEach(HorizonLockResponsiveness.allCases, id: \.self) { level in
-                                Button(level.displayName) {
-                                    settings.horizonLockResponsiveness = level
-                                    notifySettingsChanged()
-                                }
-                            }
-                        }
-                        .accessibilityIdentifier("shotguide.camera.horizonResponsiveness")
-                        .disabled(isRecording)
-                    }
                     if mode == .cinematic {
                         cinematicControls
                     }

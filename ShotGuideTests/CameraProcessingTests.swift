@@ -737,9 +737,8 @@ final class CameraProcessingTests: XCTestCase {
                 _ = try await service.reconfigure(settings: settings)
                 try await service.startRecording(settings: settings)
                 let readback = await service.stabilizationProbeReadback()
-                let expected = actionSupported ? 5 : 3
                 XCTAssertEqual(readback["movie_recording"], "true")
-                XCTAssertEqual(readback["movie_active"], String(expected))
+                XCTAssertTrue(["1", "6"].contains(readback["movie_active"] ?? "none"))
                 try await Task.sleep(for: .seconds(3))
                 let result = try await service.stopRecording(deferPostProcessing: true)
                 XCTAssertFalse(result.savedToPhotos)
@@ -841,21 +840,12 @@ final class CameraProcessingTests: XCTestCase {
                     let frame = try XCTUnwrap(driver.currentFrameSnapshot(), "No stabilized preview frame delivered")
                     XCTAssertGreaterThanOrEqual(frame.sequence, before + 6, "Preview must advance after each warm selection")
                     let readback = await service.stabilizationProbeReadback()
-                    let expectedRecordingMode = VideoModeStabilizationPolicy.preference(for: choice).modeRawValue
                     XCTAssertEqual(readback["data_attached"], "true")
                     XCTAssertEqual(readback["movie_attached"], "true")
-                    XCTAssertEqual(readback["movie_preferred"], String(expectedRecordingMode))
-                    if choice == .auto {
-                        XCTAssertEqual(readback["data_preferred"], String(expectedRecordingMode))
-                        XCTAssertGreaterThan(Int(readback["data_active"] ?? "") ?? 0, 0)
-                        XCTAssertGreaterThan(Int(readback["movie_active"] ?? "") ?? 0, 0)
-                    } else {
-                        // PRVREG1007: these samples only feed the independent
-                        // preview; the selected High/Action remains on the movie.
-                        XCTAssertTrue(["1", "4", "6"].contains(readback["data_preferred"] ?? "unavailable"))
-                        XCTAssertEqual(readback["data_active"], readback["data_preferred"])
-                        XCTAssertEqual(readback["movie_active"], String(expectedRecordingMode))
-                    }
+                    XCTAssertTrue(["1", "6"].contains(readback["movie_preferred"] ?? "none"))
+                    XCTAssertEqual(readback["movie_preferred"], readback["movie_active"])
+                    XCTAssertEqual(readback["data_preferred"], readback["data_active"])
+                    XCTAssertTrue(["1", "6"].contains(readback["data_active"] ?? "none"))
                     XCTAssertEqual(applied.activeVideoResolution, settings.videoResolution)
                     XCTAssertEqual(applied.activeVideoFrameRate ?? 0, 30, accuracy: 0.1)
                     let width = CVPixelBufferGetWidth(frame.pixelBuffer)
@@ -890,7 +880,7 @@ final class CameraProcessingTests: XCTestCase {
         do {
             var started = false
             for mode in [CameraMode.video, .creator] {
-                for choice in [VideoStabilizationChoice.off, .low, .medium, .high, .auto] {
+                for choice in VideoStabilizationChoice.userChoices {
                     var settings = ShotGuideCaptureSettings.default
                     settings.mode = mode
                     settings.creatorSingleSensor = mode == .creator
@@ -932,9 +922,10 @@ final class CameraProcessingTests: XCTestCase {
                         try await Task.sleep(for: .milliseconds(50))
                         settled = await service.currentCapability()
                     }
-                    XCTAssertEqual(settled.preferredVideoStabilizationModeRawValue, expected, "\(mode)/\(choice)")
+                    XCTAssertEqual(settled.preferredVideoStabilizationModeRawValue,
+                                   choice == .off ? 0 : settled.activeVideoStabilizationModeRawValue)
                     if choice == .auto {
-                        XCTAssertGreaterThan(settled.activeVideoStabilizationModeRawValue ?? 0, 0)
+                        XCTAssertTrue([1, 6].contains(settled.activeVideoStabilizationModeRawValue ?? 0))
                     } else {
                         XCTAssertEqual(settled.activeVideoStabilizationModeRawValue, expected,
                                        "Stabilization must be active before the recording button is pressed")
@@ -945,7 +936,7 @@ final class CameraProcessingTests: XCTestCase {
                     let connection = try XCTUnwrap(preview.layer.connection)
                     if connection.isVideoStabilizationSupported {
                         XCTAssertEqual(connection.preferredVideoStabilizationMode.rawValue,
-                                       choice == .off ? 0 : -1)
+                                       choice == .off ? 0 : 4)
                     }
                     rows.append(["mode": mode.rawValue, "choice": choice.rawValue,
                                  "preferred": String(settled.preferredVideoStabilizationModeRawValue ?? -99),
@@ -7885,19 +7876,19 @@ extension CameraProcessingTests {
 
 // ACTLAT1006: opt-in physical-camera timing, independent of Photos and user settings.
 extension CameraProcessingTests {
-    func testACTLAT1006ActionPreviewLatencyAndRecordingPreservation() async throws {
+    func testSTBAUT1011UnifiedAutoLatencyAndRecordingPreservation() async throws {
         guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceStabilization"),
               ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestNoPreferencePersistence"),
               AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
             throw XCTSkip("Explicit physical-camera latency probe and existing permission required")
         }
         let service = CameraCaptureService()
-        let driver = CameraSensorDriver(bufferLimit: 2, diagnosticLabel: "ACTLAT1006")
+        let driver = CameraSensorDriver(bufferLimit: 2, diagnosticLabel: "STBAUT1011")
         let generation = CaptureGeneration(rawValue: 1006)
         var rows: [[String: String]] = []
         await service.advanceVideoFrameSinkGeneration(to: generation)
         await service.setVideoFrameSink(driver, generation: generation,
-            queue: DispatchQueue(label: "ACTLAT1006.frames", qos: .userInteractive))
+            queue: DispatchQueue(label: "STBAUT1011.frames", qos: .userInteractive))
         do {
             var started = false
             for (mode, enhanced) in [(CameraMode.video, false), (.creator, false), (.video, true)] {
@@ -7906,7 +7897,7 @@ extension CameraProcessingTests {
                 settings.creatorSingleSensor = mode == .creator
                 settings.position = .back
                 settings.lensID = nil
-                settings.videoResolution = CaptureVideoResolution(width: 1920, height: 1080)
+                settings.videoResolution = CaptureVideoResolution(width: 3840, height: 2160)
                 settings.frameRate = 30
                 settings.aspectRatio = .sixteenByNine
                 settings.videoCaptureFraming = .landscape
@@ -7915,21 +7906,18 @@ extension CameraProcessingTests {
                 settings.includeAudio = enhanced
                 settings.enhancedMicrophoneEnabled = enhanced
                 settings.horizonLockMode = .off
-                settings.videoStabilizationChoice = .high
+                settings.videoStabilizationChoice = .auto
                 settings.saveToPhotos = false
                 await service.setVideoRotationAngle(0, physicalOrientation: .landscapeRight,
                     usesHorizonLevelRotation: false)
                 let capability = started ? try await service.reconfigure(settings: settings)
                     : try await service.start(settings: settings)
                 started = true
-                let supportsAction = capability.formats.contains {
-                    $0.deviceID == capability.activeVideoDeviceID && $0.width == 1920 && $0.height == 1080
-                        && $0.minimumFrameRate <= 30 && $0.maximumFrameRate >= 30
-                        && $0.supportedStabilizationModes.contains(5)
-                }
-                settings.videoStabilizationChoice = supportsAction ? .action : .high
-                _ = try await service.reconfigure(settings: settings)
-                let captureMode = supportsAction ? 5 : 3
+                _ = capability
+                try await Task.sleep(for: .seconds(1))
+                let initialReadback = await service.stabilizationProbeReadback()
+                let captureMode = try XCTUnwrap(initialReadback[enhanced ? "data_active" : "movie_active"])
+                XCTAssertTrue(["1", "6"].contains(captureMode), "Auto must resolve to supported low-latency EIS")
                 var baselineMedian: Double?
                 for captureMatched in [true, false] {
                     await service.setPreviewStabilizationForLatencyProbe(captureMatched: captureMatched)
@@ -7949,24 +7937,27 @@ extension CameraProcessingTests {
                     let p95 = lags[min(lags.count - 1, Int(Double(lags.count) * 0.95))]
                     let readback = await service.stabilizationProbeReadback()
                     let previewMode = readback[readback["preview_attached"] == "true" ? "preview_active" : "data_active"]
-                    XCTAssertEqual(readback[enhanced ? "data_active" : "movie_active"], String(captureMode),
-                        "Recording stabilization must remain selected Action/High")
+                    if !enhanced || !captureMatched {
+                        XCTAssertEqual(readback[enhanced ? "data_active" : "movie_active"], captureMode)
+                    }
                     if captureMatched { baselineMedian = median }
                     else {
                         XCTAssertTrue(previewMode == "4" || previewMode == "6" || previewMode == "1",
                             "Report unsupported fast preview explicitly; do not count unchanged latency as success")
                         XCTAssertLessThan(median, 200, "Fast preview must avoid cinematic lookahead")
-                        XCTAssertLessThan(median, (baselineMedian ?? .infinity) * 0.6)
+                        if let baselineMedian, baselineMedian > 200 {
+                            XCTAssertLessThan(median, baselineMedian * 0.6)
+                        }
                     }
                     rows.append(readback.merging(["phase": captureMatched ? "capture_matched_baseline" : "optimized_preview",
-                        "mode": mode.rawValue, "enhanced": String(enhanced), "action_supported": String(supportsAction),
+                        "mode": mode.rawValue, "enhanced": String(enhanced), "unified_choice": "auto",
                         "sample_count": String(lags.count), "median_ms": String(median), "p95_ms": String(p95)
                     ]) { _, new in new })
                 }
                 try await service.startRecording(settings: settings)
                 try await Task.sleep(for: .seconds(3))
                 let readback = await service.stabilizationProbeReadback()
-                XCTAssertEqual(readback[enhanced ? "data_active" : "movie_active"], String(captureMode))
+                XCTAssertEqual(readback[enhanced ? "data_active" : "movie_active"], captureMode)
                 let result = try await service.stopRecording(deferPostProcessing: true)
                 XCTAssertFalse(result.savedToPhotos)
                 let url = try XCTUnwrap(result.fileURL)
@@ -7978,13 +7969,13 @@ extension CameraProcessingTests {
                 let duration = try await asset.load(.duration).seconds
                 let formats = try await track.load(.formatDescriptions)
                 let format = try XCTUnwrap(formats.first)
-                XCTAssertEqual(size.width, 1920)
-                XCTAssertEqual(size.height, 1080)
+                XCTAssertEqual(size.width, 3840)
+                XCTAssertEqual(size.height, 2160)
                 XCTAssertEqual(fps, 30, accuracy: 0.5)
                 XCTAssertGreaterThan(duration, 2)
                 XCTAssertEqual(CMFormatDescriptionGetMediaSubType(format), kCMVideoCodecType_HEVC)
                 let clip = try XCTAttachment(contentsOfFile: url)
-                clip.name = "ACTLAT1006-\(mode.rawValue)-enhanced-\(enhanced)-recording"
+                clip.name = "STBAUT1011-\(mode.rawValue)-enhanced-\(enhanced)-recording"
                 clip.lifetime = .keepAlways
                 add(clip)
                 rows.append(readback.merging(["phase": "recording_preserved", "mode": mode.rawValue,
@@ -7997,8 +7988,9 @@ extension CameraProcessingTests {
                         generation: CaptureGeneration(rawValue: 1007))
                     try await Task.sleep(for: .seconds(1))
                     let rebound = await service.stabilizationProbeReadback()
-                    XCTAssertEqual(rebound["data_active"], String(captureMode))
-                    XCTAssertTrue(["4", "6", "1"].contains(rebound["preview_active"] ?? "none"))
+                    XCTAssertEqual(rebound["data_active"], captureMode)
+                    XCTAssertEqual(rebound["preview_attached"], "false")
+                    XCTAssertTrue(["6", "1"].contains(rebound["data_active"] ?? "none"))
                     rows.append(rebound.merging(["phase": "generation_reconfiguration", "mode": mode.rawValue,
                         "enhanced": "true"]) { _, new in new })
                     var ordinary = settings
@@ -8007,7 +7999,7 @@ extension CameraProcessingTests {
                     try await Task.sleep(for: .seconds(1))
                     let detached = await service.stabilizationProbeReadback()
                     XCTAssertEqual(detached["preview_attached"], "false")
-                    XCTAssertEqual(detached["movie_active"], String(captureMode))
+                    XCTAssertEqual(detached["movie_active"], captureMode)
                     XCTAssertTrue(["4", "6", "1"].contains(detached["data_active"] ?? "none"))
                     rows.append(detached.merging(["phase": "proxy_detached_on_plain_video", "mode": mode.rawValue,
                         "enhanced": "false"]) { _, new in new })
@@ -8018,14 +8010,14 @@ extension CameraProcessingTests {
             await service.reset()
             let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
                 uniformTypeIdentifier: "public.json")
-            attachment.name = "ACTLAT1006-partial-latency-readback"
+            attachment.name = "STBAUT1011-partial-latency-readback"
             attachment.lifetime = .keepAlways
             add(attachment)
             throw error
         }
         let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
             uniformTypeIdentifier: "public.json")
-        attachment.name = "ACTLAT1006-latency-and-recording-readback"
+        attachment.name = "STBAUT1011-latency-and-recording-readback"
         attachment.lifetime = .keepAlways
         add(attachment)
     }

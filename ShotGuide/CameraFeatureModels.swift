@@ -430,9 +430,9 @@ enum VideoCombinationFormatPolicy {
             || previous.position != updated.position || previous.lensID != updated.lensID
             || previous.horizonLockMode != updated.horizonLockMode
             || previous.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled
-            || previous.videoStabilizationChoice != updated.videoStabilizationChoice
-            || previous.shakeStabilizationStrength != updated.shakeStabilizationStrength
-            || previous.stabilization != updated.stabilization || previous.hdrEnabled != updated.hdrEnabled)
+            // STBAUT1011: toggling unified EIS resolves against the selected
+            // format; it must not reset the user's resolution or frame rate.
+            || previous.hdrEnabled != updated.hdrEnabled)
     }
 
     static func options(settings: ShotGuideCaptureSettings, capability: CaptureCapability) -> [DualCaptureVideoOption] {
@@ -1914,19 +1914,10 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     /// Canonical user choice. `nil` means decode the pre-choice settings below.
     var videoStabilizationChoice: VideoStabilizationChoice? = nil
     var effectiveVideoStabilizationChoice: VideoStabilizationChoice {
-        if let videoStabilizationChoice { return videoStabilizationChoice }
-        switch shakeStabilizationStrength {
-        case .off: break
-        case .low: return .low
-        case .medium: return .medium
-        case .high: return .high
-        }
-        switch stabilization {
-        case .off: return .off
-        case .standard: return .low
-        case .cinematic: return .medium
-        case .auto: return .auto
-        }
+        // STBAUT1011: old strength documents stay byte-compatible. At runtime,
+        // every enabled preset uses the same low-latency stabilization policy.
+        if let videoStabilizationChoice { return videoStabilizationChoice.unified }
+        return shakeStabilizationStrength.isEnabled || stabilization != .off ? .auto : .off
     }
     /// Compatibility accessor for persisted settings and existing controls.
     var shakeStabilizationEnabled: Bool {

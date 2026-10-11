@@ -273,7 +273,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
             }
             .fullScreenCover(isPresented: $showingRecentCapture, onDismiss: camera.resumePreview) {
-                PhotoLibraryView()
+                PhotoLibraryView(recentCapture: camera.recentResult)
             }
             .fullScreenCover(isPresented: sensorRAWReviewPresented, onDismiss: camera.resumePreview) {
                 if let review = camera.sensorRAWReview {

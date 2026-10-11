@@ -14,7 +14,8 @@ public struct ClearSceneAudioRouteBlock: Equatable, Sendable {
 
 public struct ClearSceneFusionControls: Equatable, Sendable {
     /// 0 keeps stationary nuisance at its measured level; 1 applies the
-    /// maximum conservative reduction without changing clean routes.
+    /// maximum conservative reduction of measured stationary background,
+    /// preserving clean speech and stereo detail.
     public let noiseReduction: Float
     public let bypass: Bool
 
@@ -113,6 +114,8 @@ public final class ClearSceneSelectiveFusionEngine {
     private var previousNoiseEstimate = SIMD2<Float>(repeating: 0)
     private var noiseReductionGain: Float = 0
     private var limiterGain: Float = 1
+    private let stationaryNoiseReducer = ClearSceneStationaryNoiseReducer()
+    private var previousNoiseRouteIDs: Set<String> = []
 
     public init() {}
 
@@ -199,7 +202,8 @@ public final class ClearSceneSelectiveFusionEngine {
 
         let targetWeights = targetWeights(
             activeRoutes: selectedRoutes,
-            metrics: metrics
+            metrics: metrics,
+            noiseReduction: controls.noiseReduction
         )
         let previousWeights = currentWeights
         smoothWeights(toward: targetWeights, frameCount: frameCount)
@@ -218,6 +222,15 @@ public final class ClearSceneSelectiveFusionEngine {
             noiseReduction: controls.noiseReduction,
             suppressStationaryNoise: shouldAttenuateNoise
         )
+        // OMNNS1010A: Do not reuse one microphone's background profile after
+        // switching to a different public input, including an external route.
+        if previousNoiseRouteIDs != selectedRouteIDs {
+            stationaryNoiseReducer.resetNoiseProfile()
+            previousNoiseRouteIDs = selectedRouteIDs
+        }
+        let broadbandNoiseAttenuated = stationaryNoiseReducer.process(
+            &mixed, amount: controls.noiseReduction
+        )
         applyLimiter(to: &mixed)
         let usedSingleReference = currentWeights.values.filter { $0 > 0.01 }.count <= 1
         return ClearSceneFusionOutput(
@@ -230,7 +243,7 @@ public final class ClearSceneSelectiveFusionEngine {
                 duplicateRouteIDs: duplicateRouteIDs.sorted(),
                 droppedRouteIDs: droppedRouteIDs.sorted(),
                 routeWeights: currentWeights,
-                highConfidenceNoiseAttenuation: shouldAttenuateNoise,
+                highConfidenceNoiseAttenuation: shouldAttenuateNoise || broadbandNoiseAttenuated,
                 usedSingleReferenceFallback: usedSingleReference,
                 fallbackReason: fallbackReason,
                 bypassed: false
@@ -468,7 +481,8 @@ public final class ClearSceneSelectiveFusionEngine {
 
     private func targetWeights(
         activeRoutes: [ClearSceneAudioRouteBlock],
-        metrics: [String: RouteMetrics]
+        metrics: [String: RouteMetrics],
+        noiseReduction: Float
     ) -> [String: Float] {
         guard let first = activeRoutes.first else { return [:] }
         let voiceRouteID = currentVoiceRouteID ?? first.routeID
@@ -484,6 +498,11 @@ public final class ClearSceneSelectiveFusionEngine {
             guard let alternateRoute,
                   abs(correlation(voiceRoute, alternateRoute)) < 0.92 else {
                 return [voiceRouteID: 1]
+            }
+            if noiseReduction > 0,
+               (metrics[voiceRouteID]?.voice ?? 0) >= 0.6,
+               (metrics[alternateRoute.routeID]?.voice ?? 0) < (metrics[voiceRouteID]?.voice ?? 0) - 0.25 {
+                return [voiceRouteID: 0.95, alternateRoute.routeID: 0.05]
             }
             return [voiceRouteID: 0.85, alternateRoute.routeID: 0.15]
         }
@@ -502,6 +521,13 @@ public final class ClearSceneSelectiveFusionEngine {
         }
         if ambienceScore < 0.2 {
             return [voiceRouteID: 0.85, ambientRouteID: 0.15]
+        }
+        // OMNNS1010A: A confident voice anchor should not receive a fixed 28%
+        // background feed from a route with substantially less speech.
+        if noiseReduction > 0,
+           voiceScore >= 0.6,
+           (metrics[ambientRouteID]?.voice ?? 0) < voiceScore - 0.25 {
+            return [voiceRouteID: 0.95, ambientRouteID: 0.05]
         }
         return [voiceRouteID: 0.72, ambientRouteID: 0.28]
     }

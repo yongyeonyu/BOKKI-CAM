@@ -23,6 +23,12 @@ public enum PhotoLibraryLoadPhase: Equatable, Sendable {
     public static func downloadProgress(_ value: Double) -> Self {
         .downloading(progress: value.isFinite ? min(1, max(0, value)) : nil)
     }
+
+    // CINALB1006: local Cinematic preparation can report progress too. A
+    // request that cannot download must never be presented as an iCloud transfer.
+    public static func requestProgress(_ value: Double, networkAllowed: Bool) -> Self {
+        networkAllowed ? downloadProgress(value) : .preparing
+    }
 }
 
 /// RVWFIX1006: only forward, finite download progress extends request activity.

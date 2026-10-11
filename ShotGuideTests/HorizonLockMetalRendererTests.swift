@@ -14,6 +14,26 @@ final class HorizonLockMetalRendererTests: XCTestCase {
     private let width = 128
     private let height = 96
 
+    func testSTBAUT1011TranslationMatchesSourceSamplingAtLevelAndRotatedAngles() throws {
+        let renderer = try makeRenderer()
+        let block = CGRect(x: 48, y: 36, width: 12, height: 12)
+        for degrees in [0.0, 30, -30, 90] {
+            let source = try makePixelBuffer()
+            paint(source, block: block)
+            let destination = try makePixelBuffer()
+            let transform = HorizonLockTransform(presentationTimestamp: 0, hostTimestamp: 0,
+                rotationDegrees: degrees, translationX: 9, translationY: -7,
+                cropScale: 1, sourceWidth: width, sourceHeight: height)
+            XCTAssertTrue(renderer.render(source: source, destination: destination,
+                rotationDegrees: degrees, translationX: 9, translationY: -7))
+            let centroid = try XCTUnwrap(brightCentroid(destination))
+            let mapped = CGPoint(x: block.midX, y: Double(height) - block.midY)
+                .applying(transform.affineTransform)
+            XCTAssertEqual(centroid.x, mapped.x, accuracy: 1.5)
+            XCTAssertEqual(centroid.y, Double(height) - mapped.y, accuracy: 1.5)
+        }
+    }
+
     func testHZBLACK001YUVLandscapeAndPortraitKeepLuma() throws {
         let renderer = try makeRenderer()
         for (width, height) in [(384, 216), (216, 384)] {

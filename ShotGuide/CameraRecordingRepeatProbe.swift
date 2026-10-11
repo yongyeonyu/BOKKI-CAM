@@ -31,10 +31,12 @@ final class CameraRecordingRepeatProbe {
     // SOAK301005: explicit long-run opt-in; ordinary repeat acceptance keeps
     // its short recording and full-export regression checks.
     private var isLongRun: Bool { arguments.contains("-ShotGuideUITestRecordingLongRun") }
+    private var isPerformanceSoak: Bool { arguments.contains("-ShotGuideUITestPerformanceSoak") }
     private var isSingleVideoSaveBenchmark: Bool {
         arguments.contains("-ShotGuideUITestSingleVideoSave")
     }
     private var requestID: String {
+        if isPerformanceSoak { return "PERF1011A1" }
         if arguments.contains("-ShotGuideUITestRecordingRealtimePiP") { return "RTPIPH1006" }
         if arguments.contains("-ShotGuideUITestRecordingPreviewCadence") { return "MCPREV1006" }
         if isSingleVideoSaveBenchmark { return "CRTSAV1005" }
@@ -116,6 +118,7 @@ final class CameraRecordingRepeatProbe {
             "back_sensor_rotation": camera.dualBackSensorDriver.previewOrientationTargetSnapshot?.captureRotationDegrees ?? -1,
             "available_modes": availableModes,
             "environment": CameraPerformanceProbe.environment(),
+            "performance": probe.timingReadback(),
             "measurements": rows, "processing_job_ids": jobIDs.sorted(),
             "processing_queue": ownQueue,
             "photo_library_identifiers": assetIDs.sorted(),
@@ -211,7 +214,8 @@ final class CameraRecordingRepeatProbe {
             }
             mode = requestedMode
             cycles = min(10, max(1, argument("-ShotGuideUITestRecordingCycles").flatMap(Int.init) ?? 5))
-            duration = min(isLongRun ? 1800 : 10, max(1, argument("-ShotGuideUITestRecordingSeconds").flatMap(Double.init) ?? 3))
+            duration = min(isLongRun ? (isPerformanceSoak ? 4_500 : 1_800) : 10,
+                max(1, argument("-ShotGuideUITestRecordingSeconds").flatMap(Double.init) ?? 3))
             creatorSingle = arguments.contains("-ShotGuideUITestRecordingCreatorSingle")
             await save("running")
             try await wait("initial_camera_ready", timeout: 60) { self.ready && !self.camera.availableModes.isEmpty }
@@ -273,7 +277,8 @@ final class CameraRecordingRepeatProbe {
                 settings.multiCamProcessingMode = .softwareAndHardware
             }
             settings.includeAudio = mode.resolvedAudioInclusion(requested: true)
-            settings.enhancedMicrophoneEnabled = false
+            settings.enhancedMicrophoneEnabled = isPerformanceSoak
+                && arguments.contains("-ShotGuideUITestRecordingOmni")
             settings.timerDuration = 0
             settings.saveToPhotos = true
             settings.outputStoragePolicy = .originalAndProcessed
@@ -333,7 +338,7 @@ final class CameraRecordingRepeatProbe {
                     }
                 }
             }
-            if isSingleVideoSaveBenchmark {
+            if isSingleVideoSaveBenchmark || isPerformanceSoak {
                 camera.setLUTEditingTarget(.all)
                 if arguments.contains("-ShotGuideUITestRecordingColorEffect") {
                     guard let lut = camera.availableLUTs.first(where: {
@@ -640,6 +645,20 @@ final class CameraRecordingRepeatProbe {
     private func record(_ cycle: Int) async throws {
         let assetsBeforeCycle = assetIDs
         try await wait("cycle_\(cycle)_ready") { self.ready && self.camera.settings.mode == self.mode }
+        if isPerformanceSoak {
+            // The operator derives this budget from the same-quality pilot's
+            // original/derivative sizes, with temporary copies and free margin.
+            // Missing space never triggers quality reduction or user cleanup.
+            guard let required = argument("-ShotGuideUITestMinimumFreeBytes").flatMap(Int64.init), required > 0 else {
+                throw error("Performance capture requires an explicit storage budget from its pilot plan")
+            }
+            let free = await Task.detached(priority: .utility) {
+                (try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())[.systemFreeSize] as? NSNumber)?.int64Value ?? -1
+            }.value
+            guard free >= required else { throw error("Insufficient free storage: \(free) bytes, requires \(required)") }
+            await add("recording_storage_preflight", cycle: cycle, start: ProcessInfo.processInfo.systemUptime,
+                fields: ["free_bytes": String(free), "required_bytes": String(required)])
+        }
         if ProcessInfo.processInfo.thermalState == .critical
             || (!isLongRun && ProcessInfo.processInfo.thermalState == .serious) {
             try await coolCamera(cycle: cycle)
@@ -650,6 +669,7 @@ final class CameraRecordingRepeatProbe {
         let expectsPIP = (mode == .dualCapture || mode == .creator) && !creatorSingle
         let wallStart = Date()
         let start = ProcessInfo.processInfo.systemUptime
+        if isPerformanceSoak { probe.beginFrames(expectedFPS: camera.capability.activeVideoFrameRate) }
         camera.capture()
         try await wait("cycle_\(cycle)_recording_started", timeout: 45) {
             self.camera.isRecording && self.camera.settings.mode == self.mode
@@ -677,7 +697,8 @@ final class CameraRecordingRepeatProbe {
                     throw error("Recording stopped before its requested wall duration")
                 }
                 await add("recording_heartbeat", cycle: cycle, start: start,
-                    fields: ["elapsed_seconds": String(ProcessInfo.processInfo.systemUptime - start)])
+                    fields: CameraPerformanceProbe.environment().merging(probe.timingReadback()) { _, new in new }
+                        .merging(["elapsed_seconds": String(ProcessInfo.processInfo.systemUptime - start)]) { _, new in new })
             }
         } else {
             try await Task.sleep(for: .seconds(duration))
@@ -694,6 +715,10 @@ final class CameraRecordingRepeatProbe {
         try await wait("cycle_\(cycle)_stop_to_idle", timeout: isLongRun ? 10_800 : 120) { self.ready }
         ownedRecordingEpoch = nil
         await add("record_stop_to_idle", cycle: cycle, start: stop)
+        if isPerformanceSoak {
+            await add("recording_frame_summary", cycle: cycle, start: start,
+                fields: probe.endFrames(expectedFPS: camera.capability.activeVideoFrameRate))
+        }
         try await wait("cycle_\(cycle)_new_job", timeout: 20) {
             guard let result = self.camera.recentResult,
                   let id = result.metadata["processingJobID"] else { return false }

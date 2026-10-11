@@ -4,6 +4,9 @@ import Photos
 import UIKit
 import CoreImage
 import ImageIO
+import CameraCore
+import Metal
+import QuartzCore
 
 /// IP11OPT001: inert unless explicitly launched by the real-device test plan.
 final class CameraPerformanceProbe: @unchecked Sendable {
@@ -32,7 +35,16 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     private var originalSavedUptimeByJob: [String: Double] = [:]
     private var completedIdleVideoJobs: Set<String> = []
     private let runStartedAt = Date()
-    private var frameTimes: [Double] = []
+    private var frameStatistics = CameraFrameTimingStatistics()
+    enum LatencyStage: String, CaseIterable {
+        case captureToCallback, callbackWork, previewQueueWait, previewEncode
+        case previewGPU, previewInputToGPUCompletion, previewInputToPresentation
+        case dualPreviewGPU, dualPreviewRenderToPresentation
+        case albumFetch, albumChangeDetails
+        case omniVideoLockWait, omniAudioLockWait, omniVideoWork, omniAudioWork
+        case omniPCMAssembly, omniDSP
+    }
+    private var latencies: [LatencyStage: CameraLatencyDistribution] = [:]
     private var collecting = false
     private var previewing = false
     private var previewingByRoute: [String: Bool] = [:]
@@ -138,33 +150,79 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     func hasCompletedIdleVideoJob(_ jobID: String) -> Bool {
         lock.withLock { completedIdleVideoJobs.contains(jobID) }
     }
-    func frame(_ buffer: CMSampleBuffer) {
+    func frame(_ buffer: CMSampleBuffer, captureClock: CMClock?) {
         guard Self.enabled else { return }
         let seconds = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
         guard seconds.isFinite else { return }
-        lock.withLock { if collecting && frameTimes.count < 36_000 { frameTimes.append(seconds) } }
+        lock.withLock { if collecting { frameStatistics.record(presentationSeconds: seconds) } }
+        // PERF1011A1: never subtract an unknown capture clock from host uptime.
+        if let captureClock {
+            let hostPTS = CMSyncConvertTime(CMSampleBufferGetPresentationTimeStamp(buffer),
+                from: captureClock, to: CMClockGetHostTimeClock()).seconds
+            recordLatency(.captureToCallback,
+                milliseconds: (CMClockGetTime(CMClockGetHostTimeClock()).seconds - hostPTS) * 1_000)
+        }
     }
-    func beginFrames() {
-        lock.withLock { frameTimes = []; collecting = true }
+    func beginFrames(expectedFPS: Double? = nil) {
+        lock.withLock {
+            frameStatistics = .init(expectedFPS: expectedFPS)
+            latencies.removeAll(keepingCapacity: true)
+            collecting = true
+        }
     }
     func endFrames(expectedFPS: Double?) -> [String: String] {
-        let times = lock.withLock { () -> [Double] in collecting = false; return frameTimes }
-        let gaps = zip(times.dropFirst(), times).map { ($0 - $1) * 1_000 }
-        let sorted = gaps.sorted()
-        var result = ["delivered_frames": String(times.count),
-                "frame_gap_p95_ms": sorted.isEmpty ? "unavailable" : String(sorted[min(sorted.count - 1, Int(ceil(Double(sorted.count) * 0.95)) - 1)]),
-                "frame_gap_max_ms": sorted.last.map { String($0) } ?? "unavailable",
-                "pts_regressions": String(gaps.filter { $0 <= 0 }.count),
-                "sampling_path": "single_video_data_output"]
-        if let expectedFPS, expectedFPS.isFinite, expectedFPS > 0, !gaps.isEmpty {
-            result["expected_fps"] = String(expectedFPS)
-            result["estimated_missing_frames_from_pts"] = String(gaps.reduce(0) {
-                $0 + max(0, Int(($1 * expectedFPS / 1_000).rounded()) - 1)
-            })
-        } else {
-            result["estimated_missing_frames_from_pts"] = "unavailable"
+        let fpsChanged = lock.withLock {
+            collecting = false
+            return expectedFPS != frameStatistics.expectedFPS
+        }
+        var result = timingReadback()
+        if fpsChanged {
+            result["estimated_missing_frames_from_pts"] = "unavailable_fps_changed"
         }
         return result
+    }
+
+    func recordLatency(_ stage: LatencyStage, milliseconds: Double) {
+        guard Self.enabled, milliseconds.isFinite, milliseconds >= 0 else { return }
+        lock.withLock { latencies[stage, default: .init()].record(milliseconds: milliseconds) }
+    }
+
+    func observePresentation(of drawable: MTLDrawable, inputUptime: Double,
+                             stage: LatencyStage = .previewInputToPresentation) {
+        guard Self.enabled else { return }
+        // MTLDrawable uses Core Animation's host clock. Convert our uptime
+        // origin once; completion of a command buffer is a separate metric.
+        let inputHostTime = CACurrentMediaTime() - (ProcessInfo.processInfo.systemUptime - inputUptime)
+        drawable.addPresentedHandler { [weak self] displayed in
+            guard displayed.presentedTime > 0 else { return }
+            self?.recordLatency(stage, milliseconds: (displayed.presentedTime - inputHostTime) * 1_000)
+        }
+    }
+
+    func timingReadback() -> [String: String] {
+        lock.withLock {
+            var result = [
+                "delivered_frames": String(frameStatistics.deliveredFrames),
+                "frame_gap_p95_ms": frameStatistics.gaps.percentile(0.95).map { String($0) } ?? "unavailable",
+                "frame_gap_max_ms": String(frameStatistics.gaps.maximumMilliseconds),
+                "pts_regressions": String(frameStatistics.ptsRegressions),
+                "expected_fps": frameStatistics.expectedFPS.map { String($0) } ?? "unavailable",
+                "estimated_missing_frames_from_pts": frameStatistics.expectedFPS == nil ? "unavailable"
+                    : String(frameStatistics.estimatedMissingFrames),
+                "sampling_path": "single_video_data_output",
+                "percentile_resolution_ms": String(CameraLatencyDistribution.resolutionMilliseconds),
+                "native_preview_presentation": "not_measured_by_video_data_callback"
+            ]
+            for (stage, distribution) in latencies {
+                let key = stage.rawValue
+                result[key + "_samples"] = String(distribution.count)
+                result[key + "_p95_ms"] = distribution.percentile(0.95).map { String($0) } ?? "unavailable"
+                result[key + "_max_ms"] = String(distribution.maximumMilliseconds)
+                result[key + "_total_ms"] = String(distribution.totalMilliseconds)
+                result[key + "_overflow_samples"] = String(distribution.overflowCount)
+            }
+            return result
+        }
     }
     static func environment() -> [String: String] {
         var usage = rusage()
@@ -172,12 +230,20 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         func seconds(_ value: timeval) -> Double { Double(value.tv_sec) + Double(value.tv_usec) / 1_000_000 }
         var system = utsname()
         uname(&system)
+        var vmInfo = task_vm_info_data_t()
+        var vmCount = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let vmStatus = withUnsafeMutablePointer(to: &vmInfo) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(vmCount)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &vmCount)
+            }
+        }
         let model = withUnsafePointer(to: &system.machine) {
             $0.withMemoryRebound(to: CChar.self, capacity: 256) { String(cString: $0) }
         }
         return ["device_model": model, "uptime": String(ProcessInfo.processInfo.systemUptime),
                 "cpu_seconds": String(seconds(usage.ru_utime) + seconds(usage.ru_stime)),
                 "peak_rss_bytes": String(usage.ru_maxrss),
+                "physical_footprint_bytes": vmStatus == KERN_SUCCESS ? String(vmInfo.phys_footprint) : "unavailable",
                 "thermal": String(ProcessInfo.processInfo.thermalState.rawValue),
                 "low_power": String(ProcessInfo.processInfo.isLowPowerModeEnabled),
                 "os": ProcessInfo.processInfo.operatingSystemVersionString]
@@ -468,17 +534,10 @@ final class CameraPerformanceProbe: @unchecked Sendable {
             // runs after capture timing and never changes normal app exports.
             let diagnostics = CameraDiagnostics.shared
             diagnostics.flush()
-            let log = try String(contentsOf: diagnostics.logURL, encoding: .utf8)
-            let sessionLines = log.split(separator: "\n").filter { line in
-                guard line.contains(diagnostics.sessionIdentifier),
-                      let data = line.data(using: .utf8),
-                      let row = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-                else { return false }
-                return row["sessionID"] as? String == diagnostics.sessionIdentifier
-            }
-            try sessionLines.joined(separator: "\n").write(
-                to: directory.appendingPathComponent("diagnostics.jsonl"),
-                atomically: true, encoding: .utf8)
+            try CameraSessionLogExporter.export(source: diagnostics.logURL, directory: directory,
+                sessionID: diagnostics.sessionIdentifier,
+                maximumSegmentBytes: ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceSoak")
+                    ? 4 * 1_024 * 1_024 : Int.max)
         }
     }
 

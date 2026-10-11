@@ -58,13 +58,11 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
     }
 
     private struct RouteBuffer {
-        var startFrame: Int64
-        var samples: [Float] = []
+        let pcm: AudioRoutePCMBuffer
         var previousFrame: (left: Float, right: Float)?
 
-        var endFrame: Int64 {
-            startFrame + Int64(samples.count / 2)
-        }
+        var startFrame: Int64 { pcm.startFrame }
+        var endFrame: Int64 { pcm.endFrame }
     }
 
     private struct MixedAudioChunk {
@@ -85,6 +83,10 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
     private static let maximumPendingAudioFrames = 96_000
     private static let maximumPreVideoAudioFrames = 96_000
     private static let maximumPendingVideoCount = 2
+    // OMNFR1010A: audio arrives ahead of the stabilized video pipeline. Drain
+    // that backlog in small batches so the first video callback does not spend
+    // several frame intervals writing AAC. Pause and finish drain it fully.
+    private static let maximumRealtimeAudioWriteChunks = 4
     /// How long after arming the pre-roll gate may keep dropping frames before
     /// it gives up and anchors on the first delivered frame instead.
     ///
@@ -249,8 +251,18 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
     }
 
     func appendVideo(_ sampleBuffer: CMSampleBuffer) {
+        let waitStart = CameraPerformanceProbe.enabled ? ProcessInfo.processInfo.systemUptime : nil
         lock.lock()
-        defer { lock.unlock() }
+        let acquired = waitStart.map { _ in ProcessInfo.processInfo.systemUptime }
+        defer {
+            lock.unlock()
+            if let waitStart, let acquired {
+                let probe = CameraPerformanceProbe.shared
+                probe.recordLatency(.omniVideoLockWait, milliseconds: (acquired - waitStart) * 1_000)
+                probe.recordLatency(.omniVideoWork,
+                    milliseconds: (ProcessInfo.processInfo.systemUptime - acquired) * 1_000)
+            }
+        }
 
         guard !didFinish, !paused, failure == nil else { return }
         receivedVideoCount += 1
@@ -354,8 +366,18 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
     }
 
     func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String) {
+        let waitStart = CameraPerformanceProbe.enabled ? ProcessInfo.processInfo.systemUptime : nil
         lock.lock()
-        defer { lock.unlock() }
+        let acquired = waitStart.map { _ in ProcessInfo.processInfo.systemUptime }
+        defer {
+            lock.unlock()
+            if let waitStart, let acquired {
+                let probe = CameraPerformanceProbe.shared
+                probe.recordLatency(.omniAudioLockWait, milliseconds: (acquired - waitStart) * 1_000)
+                probe.recordLatency(.omniAudioWork,
+                    milliseconds: (ProcessInfo.processInfo.systemUptime - acquired) * 1_000)
+            }
+        }
         guard !didFinish, !paused, failure == nil else { return }
 
         let normalized: NormalizedAudio
@@ -492,7 +514,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         self.paused = paused
         if paused {
             drainMix(final: true)
-            flushPendingAudio()
+            flushPendingAudio(maximumChunks: .max)
             for state in routeConverters.values { state.converter.reset() }
             videoPauseAnchorSourceSeconds = lastAcceptedVideoSourceEndSeconds
             audioPauseAnchorSourceSeconds = lastAcceptedAudioSourceEndSeconds
@@ -555,7 +577,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             didFinish = true
             drainMix(final: true)
             flushPendingVideo()
-            flushPendingAudio()
+            flushPendingAudio(maximumChunks: .max)
             return (failure, self.writer, videoInput, audioInput)
         }
 
@@ -573,7 +595,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
                 let (currentFailure, pending) = lock.withLock {
                     drainMix(final: true)
                     flushPendingVideo()
-                    flushPendingAudio()
+                    flushPendingAudio(maximumChunks: .max)
                     return (failure, pendingVideo.isEmpty && pendingAudio.isEmpty)
                 }
 
@@ -1021,62 +1043,20 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
 
     private func insert(samples: [Float], at startFrame: Int64, routeID: String) {
         guard !samples.isEmpty else { return }
-        var route = routeBuffers[routeID] ?? RouteBuffer(startFrame: startFrame)
-        var adjustedStartFrame = startFrame
-        var adjustedSamples = samples
-
-        if route.samples.isEmpty {
-            if routeBuffers[routeID] != nil, startFrame < route.startFrame {
-                return
-            }
-            route.startFrame = startFrame
+        // PERF1011A1: PCM has one owner under the recorder lock. Dictionary
+        // snapshots retain a reference instead of copying each route's backlog.
+        if routeBuffers[routeID] == nil {
+            routeBuffers[routeID] = RouteBuffer(pcm: AudioRoutePCMBuffer(
+                startFrame: startFrame,
+                maximumFrames: Self.maximumRouteBufferedFrames
+            ))
         }
-        if adjustedStartFrame < route.startFrame {
-            let dropFrames = min(
-                adjustedSamples.count / 2,
-                Int(route.startFrame - adjustedStartFrame)
-            )
-            if dropFrames >= adjustedSamples.count / 2 { return }
-            adjustedSamples = Array(adjustedSamples.dropFirst(dropFrames * 2))
-            adjustedStartFrame += Int64(dropFrames)
-        }
-
-        if adjustedStartFrame > route.endFrame {
-            let gapFrames = adjustedStartFrame - route.endFrame
-            if gapFrames > Int64(Self.maximumRouteBufferedFrames) {
-                route.startFrame = adjustedStartFrame
-                route.samples = adjustedSamples
-            } else {
-                route.samples.append(contentsOf: repeatElement(
-                    Float.zero,
-                    count: Int(gapFrames) * Self.channelCount
-                ))
-                route.samples.append(contentsOf: adjustedSamples)
-            }
-        } else {
-            let overlapFrames = max(0, route.endFrame - adjustedStartFrame)
-            let incomingFrames = adjustedSamples.count / Self.channelCount
-            if overlapFrames >= Int64(incomingFrames) { return }
-            if overlapFrames > 0 {
-                adjustedSamples = Array(
-                    adjustedSamples.dropFirst(Int(overlapFrames) * Self.channelCount)
-                )
-            }
-            route.samples.append(contentsOf: adjustedSamples)
-        }
-
-        let frameCount = route.samples.count / Self.channelCount
-        if frameCount > Self.maximumRouteBufferedFrames {
-            let dropFrames = frameCount - Self.maximumRouteBufferedFrames
-            route.samples.removeFirst(dropFrames * Self.channelCount)
-            route.startFrame += Int64(dropFrames)
-        }
-        routeBuffers[routeID] = route
+        routeBuffers[routeID]?.pcm.insert(samples: samples, at: startFrame)
     }
 
     private func drainMix(final: Bool) {
         while failure == nil {
-            let availableRoutes = routeBuffers.values.filter { !$0.samples.isEmpty }
+            let availableRoutes = routeBuffers.values.filter { $0.pcm.frameCount > 0 }
             guard !availableRoutes.isEmpty else { return }
             if mixCursorFrame == nil {
                 mixCursorFrame = availableRoutes.map(\.startFrame).min()
@@ -1135,6 +1115,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             )
             guard frameCount > 0 else { return }
 
+            let assemblyStart = CameraPerformanceProbe.enabled ? ProcessInfo.processInfo.systemUptime : nil
             let blocks = overlappingRoutes.keys.sorted().compactMap { routeID -> ClearSceneAudioRouteBlock? in
                 guard let route = overlappingRoutes[routeID] else { return nil }
                 return ClearSceneAudioRouteBlock(
@@ -1146,13 +1127,21 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
                     )
                 )
             }
+            let dspStart = assemblyStart.map { _ in ProcessInfo.processInfo.systemUptime }
             let fused = fusionEngine.process(blocks)
+            if let assemblyStart, let dspStart {
+                let probe = CameraPerformanceProbe.shared
+                probe.recordLatency(.omniPCMAssembly, milliseconds: (dspStart - assemblyStart) * 1_000)
+                probe.recordLatency(.omniDSP,
+                    milliseconds: (ProcessInfo.processInfo.systemUptime - dspStart) * 1_000)
+            }
             guard fused.samples.count >= frameCount * Self.channelCount else {
                 recordFailure(RecorderError.invalidSample("Enhanced microphone fusion 결과가 비어 있습니다."))
                 return
             }
             enqueueMixedAudio(
-                samples: Array(fused.samples.prefix(frameCount * Self.channelCount)),
+                samples: fused.samples.count == frameCount * Self.channelCount
+                    ? fused.samples : Array(fused.samples.prefix(frameCount * Self.channelCount)),
                 startFrame: cursor
             )
             guard failure == nil else { return }
@@ -1166,33 +1155,12 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         startFrame: Int64,
         frameCount: Int
     ) -> [Float] {
-        var output = [Float](repeating: 0, count: frameCount * Self.channelCount)
-        let overlapStart = max(startFrame, route.startFrame)
-        let overlapEnd = min(startFrame + Int64(frameCount), route.endFrame)
-        guard overlapEnd > overlapStart else { return output }
-
-        let sourceOffset = Int(overlapStart - route.startFrame) * Self.channelCount
-        let destinationOffset = Int(overlapStart - startFrame) * Self.channelCount
-        let copyCount = Int(overlapEnd - overlapStart) * Self.channelCount
-        output.replaceSubrange(
-            destinationOffset..<(destinationOffset + copyCount),
-            with: route.samples[sourceOffset..<(sourceOffset + copyCount)]
-        )
-        return output
+        route.pcm.samples(startFrame: startFrame, frameCount: frameCount)
     }
 
     private func trimRouteBuffers(before frame: Int64) {
-        for routeID in routeBuffers.keys {
-            guard var route = routeBuffers[routeID], !route.samples.isEmpty else { continue }
-            let dropFrames = min(
-                route.samples.count / Self.channelCount,
-                max(0, Int(frame - route.startFrame))
-            )
-            if dropFrames > 0 {
-                route.samples.removeFirst(dropFrames * Self.channelCount)
-                route.startFrame += Int64(dropFrames)
-            }
-            routeBuffers[routeID] = route
+        for route in routeBuffers.values {
+            route.pcm.discard(before: frame)
         }
     }
 
@@ -1245,9 +1213,10 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         }
     }
 
-    private func flushPendingAudio() {
+    private func flushPendingAudio(maximumChunks: Int = maximumRealtimeAudioWriteChunks) {
         guard let audioInput else { return }
-        while !pendingAudio.isEmpty {
+        var writtenChunks = 0
+        while !pendingAudio.isEmpty, writtenChunks < maximumChunks {
             guard audioInput.isReadyForMoreMediaData else { return }
             let chunk = pendingAudio[0]
             let sample: CMSampleBuffer
@@ -1266,6 +1235,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             pendingAudio.removeFirst()
             pendingAudioFrames -= chunk.frameCount
             writtenAudioFrameCount += Int64(chunk.frameCount)
+            writtenChunks += 1
         }
     }
 

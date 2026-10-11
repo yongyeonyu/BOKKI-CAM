@@ -1,12 +1,153 @@
 import AVFoundation
 import CameraCore
 import Photos
+import SwiftUI
 import UIKit
 import XCTest
 @testable import ShotGuide
 
 @MainActor
 final class PhotoLibraryPlaybackTests: XCTestCase {
+    func testPERF1011A1PhysicalAlbumCoalescesRefreshBurst() async throws {
+        try XCTSkipUnless(CameraPerformanceProbe.enabled, "Explicit read-only physical album benchmark")
+        let access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(access == .authorized || access == .limited, "Existing Photos access required")
+        let store = PhotoLibraryMediaStore()
+        let before = Int(CameraPerformanceProbe.shared.timingReadback()["albumFetch_samples"] ?? "0") ?? 0
+        for _ in 0..<100 { store.refresh() }
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        while store.isRefreshing, ProcessInfo.processInfo.systemUptime < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(store.isRefreshing)
+        XCTAssertTrue(store.hasLoadedAssets)
+        let after = Int(CameraPerformanceProbe.shared.timingReadback()["albumFetch_samples"] ?? "0") ?? 0
+        XCTAssertEqual(after - before, 2, "One active fetch plus one trailing fetch for the newest request")
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: [
+            "requests": 100, "fetch_calls": after - before, "assets": store.assets.count,
+            "revision": store.revision
+        ], options: [.sortedKeys]), uniformTypeIdentifier: "public.json")
+        attachment.name = "PERF1011A1-physical-album-refresh"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testCINALB1006LocalVideoProgressRemainsPreparationUntilReady() async {
+        let requests = ControlledPhotoManager()
+        let loader = PhotoLibraryVideoLoader(playbackCoordinator: .init(), imageManager: requests)
+        loader.load(AlbumTestAsset(identifier: "local-cinematic-progress"))
+        let request = requests.videoRequests[0]
+        var stop: ObjCBool = false
+        request.options.progressHandler?(0.5, nil, &stop, nil)
+        await drainCallbacks()
+        XCTAssertFalse(request.options.isNetworkAccessAllowed)
+        XCTAssertEqual(loader.state, .preparing)
+        let item = ControlledAlbumPlayerItem(asset: AVMutableComposition())
+        request.completion(item, nil)
+        await drainCallbacks()
+        item.setStatus(.readyToPlay)
+        await drainCallbacks()
+        XCTAssertEqual(loader.state, .loaded)
+        loader.stop()
+    }
+
+    func testCINALB1006LocalPhotoProgressRemainsPreparationUntilLoaded() async {
+        let requests = ControlledPhotoManager()
+        let loader = PhotoLibraryImageLoader(imageManager: requests)
+        loader.load(AlbumTestAsset(identifier: "local-photo-progress"),
+                    targetSize: CGSize(width: 100, height: 100))
+        let request = requests.imageRequests[0]
+        var stop: ObjCBool = false
+        request.options.progressHandler?(0.5, nil, &stop, nil)
+        await drainCallbacks()
+        XCTAssertFalse(request.options.isNetworkAccessAllowed)
+        XCTAssertEqual(loader.state, .preparing)
+        request.completion(UIImage(), [PHImageResultIsDegradedKey: false])
+        await drainCallbacks()
+        XCTAssertEqual(loader.state, .loaded)
+        loader.cancel()
+    }
+
+    // CINALB1006: mount the real album on a physical device with an existing
+    // original/graded Photos pair. Simulate only the result-ID publication;
+    // never capture, import, delete or download user media here.
+    func testCINALB1006PhysicalAlbumFollowsCompletedCinematicOutput() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(environment["SHOTGUIDE_TEST_ALBUM_HANDOFF"] == "1")
+        let suffix = try XCTUnwrap(environment["SHOTGUIDE_ALBUM_ORIGINAL_SUFFIX"])
+        let access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(access == .authorized || access == .limited)
+        let pair = try await Task.detached { () throws -> (PHAsset, PHAsset) in
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            options.fetchLimit = 64
+            let fetched = PHAsset.fetchAssets(with: .video, options: options)
+            let assets = (0..<fetched.count).map { fetched.object(at: $0) }
+            let original = try XCTUnwrap(assets.first { asset in
+                PHAssetResource.assetResources(for: asset).contains { $0.originalFilename.hasSuffix(suffix) }
+            }, "The exact existing Cinematic original is required")
+            let date = try XCTUnwrap(original.creationDate)
+            let processed = try XCTUnwrap(assets.first { asset in
+                guard let created = asset.creationDate, abs(created.timeIntervalSince(date)) < 0.1 else { return false }
+                return PHAssetResource.assetResources(for: asset).contains {
+                    $0.originalFilename.hasSuffix("-video-0-lut.mov")
+                }
+            }, "The existing LUT derivative for the same take is required")
+            return (original, processed)
+        }.value
+        let logURL = CameraDiagnostics.shared.logURL
+        let offset = try await Task.detached {
+            let file = try FileHandle(forReadingFrom: logURL)
+            defer { try? file.close() }
+            return try file.seekToEnd()
+        }.value
+        func waitForEvent(_ event: String, assetID: String) async throws -> CameraDiagnosticEntry {
+            let started = ProcessInfo.processInfo.systemUptime
+            while ProcessInfo.processInfo.systemUptime - started < 20 {
+                let entries = try await Task.detached {
+                    let file = try FileHandle(forReadingFrom: logURL)
+                    defer { try? file.close() }
+                    try file.seek(toOffset: offset)
+                    let data = try file.readToEnd() ?? Data()
+                    return data.split(separator: 10).compactMap {
+                        try? JSONDecoder().decode(CameraDiagnosticEntry.self, from: Data($0))
+                    }
+                }.value
+                if let match = entries.last(where: {
+                    $0.event == event && $0.fields["asset_identifier"] == assetID
+                }) { return match }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            throw NSError(domain: "CINALB1006", code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Album did not publish \(event) for the expected asset"])
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let originalResult = CaptureResult(kind: .video, mode: .cinematic,
+            metadata: ["originalPhotoLibraryIdentifiers": pair.0.localIdentifier], savedToPhotos: true)
+        let host = UIHostingController(rootView: PhotoLibraryView(recentCapture: originalResult))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKeyAndVisible() }
+        let originalSelection = try await waitForEvent("photo_library_selection_changed", assetID: pair.0.localIdentifier)
+        XCTAssertEqual(originalSelection.fields["preferred_asset_selected"], "true")
+        let processedResult = CaptureResult(kind: .video, mode: .cinematic,
+            metadata: ["originalPhotoLibraryIdentifiers": pair.0.localIdentifier,
+                       "photoLibraryVideoIdentifiers": pair.1.localIdentifier], savedToPhotos: true)
+        host.rootView = PhotoLibraryView(recentCapture: processedResult)
+        let processedSelection = try await waitForEvent("photo_library_selection_changed", assetID: pair.1.localIdentifier)
+        XCTAssertEqual(processedSelection.fields["reason"], "capture_output_ready")
+        XCTAssertEqual(processedSelection.fields["preferred_asset_selected"], "true")
+        let ready = try await waitForEvent("photo_library_video_ready", assetID: pair.1.localIdentifier)
+        XCTAssertEqual(ready.fields["network_allowed"], "false")
+        let attachment = XCTAttachment(data: try JSONEncoder().encode([originalSelection, processedSelection, ready]),
+                                       uniformTypeIdentifier: "public.json")
+        attachment.name = "CINALB1006-physical-album-handoff"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testRepeatedLocalLoadDoesNotRestartPreparation() {
         let requests = ControlledPhotoManager()
         let loader = PhotoLibraryVideoLoader(playbackCoordinator: .init(), imageManager: requests)

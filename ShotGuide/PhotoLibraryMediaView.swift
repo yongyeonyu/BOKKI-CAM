@@ -1,4 +1,5 @@
 import AVKit
+import CameraContracts
 import CameraCore
 import Photos
 import PhotosUI
@@ -6,6 +7,7 @@ import SwiftUI
 import UIKit
 
 struct PhotoLibraryView: View {
+    let recentCapture: CaptureResult?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
@@ -13,12 +15,25 @@ struct PhotoLibraryView: View {
     @StateObject private var playbackCoordinator = PhotoLibraryPlaybackCoordinator()
     @State private var selection = 0
     @State private var selectedAssetID: String?
+    @State private var followsRecentCapture = true
     @State private var gestureAxis: AlbumGestureAxis?
     @State private var horizontalDrag: CGFloat = 0
     @State private var dismissTranslation: CGFloat = 0
     @State private var isDismissing = false
     @State private var systemPickerItem: PhotosPickerItem?
     @StateObject private var systemPickerSelection = PhotoLibraryPickerSelection()
+
+    init(recentCapture: CaptureResult? = nil) {
+        self.recentCapture = recentCapture
+    }
+
+    private var preferredAssetID: String? {
+        guard let recentCapture, recentCapture.mode == .cinematic else { return nil }
+        return PhotoLibraryPaging.preferredCaptureAssetID(
+            processedIdentifiers: recentCapture.metadata["photoLibraryVideoIdentifiers"],
+            originalIdentifiers: recentCapture.metadata["originalPhotoLibraryIdentifiers"]
+        )
+    }
 
     var body: some View {
         ZStack {
@@ -27,15 +42,15 @@ struct PhotoLibraryView: View {
         }
         .task { await store.start() }
         .onChange(of: store.revision) { _, _ in
-            if let selectedAssetID,
-               let preservedSelection = store.assets.firstIndex(where: { $0.id == selectedAssetID }) {
-                selection = preservedSelection
-            } else {
-                selection = min(selection, max(store.assets.count - 1, 0))
-            }
-            selectedAssetID = store.assets[safe: selection]?.id
+            reconcileSelection(reason: "library_refresh")
+        }
+        .onChange(of: preferredAssetID) { _, _ in
+            guard followsRecentCapture else { return }
+            reconcileSelection(reason: "capture_output_ready")
+            store.refresh()
         }
         .onChange(of: systemPickerItem) { _, item in
+            if item != nil { followsRecentCapture = false }
             systemPickerSelection.load(item)
         }
         .onChange(of: scenePhase) { _, phase in
@@ -47,6 +62,29 @@ struct PhotoLibraryView: View {
             systemPickerSelection.clear()
         }
         .preferredColorScheme(.dark)
+    }
+
+    private func reconcileSelection(reason: String) {
+        let preferredIndex = followsRecentCapture ? preferredAssetID.flatMap { id in
+            store.assets.firstIndex(where: { $0.id == id })
+        } : nil
+        let preservedIndex = selectedAssetID.flatMap { id in
+            store.assets.firstIndex(where: { $0.id == id })
+        }
+        selection = PhotoLibraryPaging.selection(
+            preferredIndex: preferredIndex, preservedIndex: preservedIndex,
+            currentIndex: selection, count: store.assets.count,
+            followsRecentCapture: followsRecentCapture
+        )
+        let nextAssetID = store.assets[safe: selection]?.id
+        if nextAssetID != selectedAssetID, let nextAssetID {
+            CameraDiagnostics.shared.record("photo_library_selection_changed", fields: [
+                "asset_identifier": nextAssetID, "reason": reason,
+                "preferred_asset_selected": String(preferredIndex == selection),
+                "follows_recent_capture": String(followsRecentCapture)
+            ])
+        }
+        selectedAssetID = nextAssetID
     }
 
     @ViewBuilder
@@ -205,6 +243,9 @@ struct PhotoLibraryView: View {
 
                 switch gestureAxis {
                 case .horizontal:
+                    // CINALB1006: respect browsing even if the graded movie
+                    // becomes available in the middle of a swipe.
+                    followsRecentCapture = false
                     let isAtLeadingEdge = selection == 0 && value.translation.width > 0
                     let isAtTrailingEdge = selection == store.assets.count - 1 && value.translation.width < 0
                     horizontalDrag = (isAtLeadingEdge || isAtTrailingEdge)

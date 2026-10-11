@@ -3794,6 +3794,8 @@ actor CameraCaptureService {
         try device.lockForConfiguration()
         let applied = clampedHardwareZoomFactor(forDisplayFactor: zoomFactor, device: device)
         device.videoZoomFactor = applied
+        horizonLockProcessor?.setStabilizationProjection(
+            fieldOfView: Double(device.activeFormat.videoFieldOfView), zoom: Double(applied))
         device.unlockForConfiguration()
         let readback = await settledZoomReadback(
             for: device,
@@ -6480,7 +6482,8 @@ actor CameraCaptureService {
             CameraDiagnostics.shared.record("shake_stabilization_applied", fields: [
                 "strength": settings.shakeStabilizationStrength.rawValue,
                 "choice": settings.effectiveVideoStabilizationChoice.rawValue,
-                "supported": "true",
+                "supported": String(settings.effectiveVideoStabilizationChoice == .off
+                    || readback.preferredModeRawValue != 0),
                 "preferred_mode": String(readback.preferredModeRawValue),
                 "active_mode": String(readback.activeModeRawValue),
                 "path": "movieOutput"
@@ -6538,10 +6541,16 @@ actor CameraCaptureService {
         if captureMatched {
             let output = actionPreviewOutput.isAttached(to: session) ? actionPreviewOutput.output : videoDataOutput
             guard let connection = output.connection(with: .video) else { return }
-            _ = VideoStabilizationConnectionRuntime.apply(VideoModeStabilizationPolicy.movieOutputPreference(
-                for: currentSettings.singleCameraMode, horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
-                shakeStrength: currentSettings.shakeStabilizationStrength, fallback: currentSettings.stabilization,
-                choice: currentSettings.effectiveVideoStabilizationChoice), to: connection)
+            // STBAUT1011: test-only comparison against the former system Auto.
+            // Normal capture always resolves Auto through the low-latency policy.
+            if currentSettings.effectiveVideoStabilizationChoice == .auto {
+                connection.preferredVideoStabilizationMode = .auto
+            } else {
+                _ = VideoStabilizationConnectionRuntime.apply(VideoModeStabilizationPolicy.movieOutputPreference(
+                    for: currentSettings.singleCameraMode, horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
+                    shakeStrength: currentSettings.shakeStabilizationStrength, fallback: currentSettings.stabilization,
+                    choice: currentSettings.effectiveVideoStabilizationChoice), to: connection)
+            }
         } else {
             configureVideoConnections(mirrorFrontCamera: currentSettings.position == .front
                 && currentSettings.mirrorFrontCamera, stabilization: currentSettings.stabilization)
@@ -6657,7 +6666,8 @@ actor CameraCaptureService {
                 CameraDiagnostics.shared.record("shake_stabilization_applied", fields: [
                     "strength": currentSettings.shakeStabilizationStrength.rawValue,
                     "choice": currentSettings.effectiveVideoStabilizationChoice.rawValue,
-                    "supported": "true",
+                    "supported": String(currentSettings.effectiveVideoStabilizationChoice == .off
+                        || readback.preferredModeRawValue != 0),
                     "preferred_mode": String(readback.preferredModeRawValue),
                     "active_mode": String(readback.activeModeRawValue),
                     "recording_preference": recordingPreference?.rawValue ?? "unchanged",
@@ -6817,15 +6827,10 @@ actor CameraCaptureService {
     private func configureHorizonLockProcessor(
         for settings: ShotGuideCaptureSettings
     ) throws {
-        // Horizon Lock roll uses the per-frame renderer. Shake stabilization is
-        // delegated to AVFoundation on the capture connections, outside this path.
+        // STBAUT1011: hardware EIS owns the normal path. Horizon's renderer
+        // combines roll with causal gyro stabilization without double EIS.
         let rollOn = (settings.singleCameraMode == .video || settings.mode == .cinematic) && settings.horizonLockMode.isEnabled
-        // Shake stabilization is now handled by iOS HARDWARE video
-        // stabilization on the capture connection (see configureVideoConnections),
-        // NOT the custom crop/shift pipeline. So the custom processor runs for
-        // ROLL levelling only. When only shake is on, the pipeline stays off and
-        // the plain (hardware-stabilized) preview/record path is used.
-        let shakeOn = false
+        let shakeOn = rollOn && settings.effectiveVideoStabilizationChoice != .off
         let pipelineOn = rollOn
         // Roll supplies its own crop via its lock mode.
         let mode: HorizonLockMode = rollOn ? settings.horizonLockMode : .off
@@ -6870,6 +6875,10 @@ actor CameraCaptureService {
             try created.start()
             horizonLockProcessor = created
             processor = created
+        }
+        if let device = currentVideoInput?.device {
+            processor.setStabilizationProjection(fieldOfView: Double(device.activeFormat.videoFieldOfView),
+                                                 zoom: Double(device.videoZoomFactor))
         }
         // HZREG27001: leveling is the requested capture behavior, not optional
         // decoration. A resource tier must never leave the switch on while

@@ -8,6 +8,7 @@ public final class HorizonLockMotionTimeline: @unchecked Sendable {
         let timestamp: Double
         let rawRoll: Double
         let unwrappedRoll: Double
+        let rotationRate: SIMD3<Double>?
     }
 
     private let lock = NSLock()
@@ -57,10 +58,41 @@ public final class HorizonLockMotionTimeline: @unchecked Sendable {
         entries.append(Entry(
             timestamp: sample.hostTimestamp,
             rawRoll: sample.rollRadians,
-            unwrappedRoll: unwrapped
+            unwrappedRoll: unwrapped,
+            rotationRate: sample.rotationRate.flatMap {
+                $0.x.isFinite && $0.y.isFinite && $0.z.isFinite ? $0 : nil
+            }
         ))
         if entries.count > 256 {
             entries.removeFirst(entries.count - 256)
+        }
+    }
+
+    /// STBAUT1011: gyro correction must use the captured frame's time, not
+    /// the newest delivered motion sample (which may already be in the future
+    /// relative to that frame). Shares the existing bounded motion history.
+    public func rotationRate(at timestamp: Double, maximumExtrapolationSeconds: Double = 0.25)
+        -> SIMD3<Double>? {
+        guard timestamp.isFinite, maximumExtrapolationSeconds >= 0 else { return nil }
+        return lock.withLock {
+            guard let first = entries.first, let last = entries.last else { return nil }
+            if timestamp <= first.timestamp {
+                return first.timestamp - timestamp <= maximumExtrapolationSeconds ? first.rotationRate : nil
+            }
+            if timestamp >= last.timestamp {
+                return timestamp - last.timestamp <= maximumExtrapolationSeconds ? last.rotationRate : nil
+            }
+            var low = 1, high = entries.count - 1
+            while low < high {
+                let mid = (low + high) / 2
+                if entries[mid].timestamp < timestamp { low = mid + 1 } else { high = mid }
+            }
+            let upper = entries[low], lower = entries[low - 1]
+            if timestamp == upper.timestamp { return upper.rotationRate }
+            guard upper.timestamp - lower.timestamp <= maximumExtrapolationSeconds,
+                  let a = lower.rotationRate, let b = upper.rotationRate else { return nil }
+            let fraction = (timestamp - lower.timestamp) / (upper.timestamp - lower.timestamp)
+            return a + (b - a) * fraction
         }
     }
 

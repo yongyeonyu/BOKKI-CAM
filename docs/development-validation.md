@@ -1,3 +1,195 @@
+## TFREL1012A main·TestFlight21·심사 교체 (2026-10-12)
+
+- 명령/결과는 `/private/tmp/SG2801-devlogs/TFREL1012A/commands.txt`·`api-commands.jsonl`·`test.md` TFREL1012A에 기록합니다. 기존 STBAUT1011의551 source SHA를 비교하고 build 번호 외 변경이 없는 검증은 재사용합니다.
+- main 푸시 후 고정 DerivedData/owner.pid+owner.json 공용 lock/jobs2로 archive·export·upload를 순차 실행합니다. 키/토큰은 로그에 남기지 않습니다.
+- Apple VALID와 BOKKI CAM Internal의 정확한1.0.3(21)·그룹/테스터 목록을 확인합니다. 심사가 미완료인 상태를 다시 확인한 뒤 제출 취소→21선택→재제출하며10locale/20사진·contact/demo·releaseType을 보존합니다. 실제 완료 단계는 API/web readback으로 판정합니다.
+
+## STBAUT1011 손떨림 방지 통합 검증 (2026-10-12)
+
+- 실행/소스/기기 증거: `/private/tmp/SG2801-devlogs/STBAUT1011/commands.txt`, `assessment.json`, `18-latency-recording-readback.json`, `test.md` STBAUT1011.
+- 호스트: `swift test --package-path /private/tmp/SG2801-devlogs/STBAUT1011/HostStabilization --jobs 2 --disable-sandbox` (복사한 source SHA는 `host-source.json`과 대조).
+- native: `CameraProcessingTests/testSTBAUT1011UnifiedAutoLatencyAndRecordingPreservation`, `VideoCombinationFormatPolicyTests`, `HorizonLockMetalRendererTests`, `HorizonLockTests/testSTBAUT1011GyroTranslationReachesCoreImageAndMetalWithoutExtraCrop`, `HorizonLockTests/testSTBAUT1011GyroHistoryUsesFrameTimeAndRejectsMotionGaps`.
+- 물리 카메라 검사는 NoPreferencePersistence / ManualProcessingQueue / SkipPhotoSave / PerformanceStabilization flags와 현재 idle·설정/파일 전후 보존 근거가 필요합니다. 기존 Auto는 opt-in probe에서만 복원하고 시험 후 저지연 설정으로 복귀합니다. native expected modes는 활성1/6이며 legacy High/Action도 통합 On으로 해석합니다.
+- 공유 owner lock과 고정 DerivedData를 사용합니다. 프레임 전달 시각은 실제 디스플레이 지연과 구분하고, 합성 gyro 수치로 손으로 흔든 결과를 통과 처리하지 않습니다.
+- 최종 결과: host43·18 native21고유/22실행 PASS,3개의4K30 HEVC/AAC 저장본 전체 decode PASS. `18-native-motion-summary.json`, `verification.json`, `delivery-result.json`, `18-initial-to-after-release-normal-preservation.json` 참조.
+- 최종 단계 실행: `python3 /private/tmp/SG2801-devlogs/STBAUT1011/final-delivery.py`로 native motion3→보존 확인→Release→봉인/설치→일반 실행을 순차 수행했습니다. 이 helper는 기존 산출물 덮어쓰기를 막으므로 재실행 시 새 label과 새 idle/설정 기준을 준비해야 합니다. 설치 앱은 `/private/tmp/SG2801-devlogs/STBAUT1011/release-delivery/ShotGuide.app`입니다.
+
+# PERF1011A1 — 아이폰18 Release pilot·설정 보존 추가검증 (2026-10-11)
+
+충전/피사체 고정 사용자 답변 후 최신 Release 설치와10초 Video/MultiCam/Cine 파일 검증을 진행했습니다. Cine 검사에서 regional LUT 한키 저장 누락을 발견해 controller의 임시 모드별 상태로 수정했고 native6PASS·원래 설정 bytes 복구를 확인했습니다. 이때만 사용한 복구 test extension은 정확한SHA로 제거했으며 원문은 artifact에 보존했습니다. 이후 서명 Release110.292s·547source drift0·새 binary43b6c9f4bd97b5e42fcde11af11d84fbe1bb2a76365a5ccbc4625adac191fcfe를 봉인·설치했습니다. 옛 source-identical 앱과 구분합니다. 시각/장시간 결과는 test.md와 각 report를 확인합니다. 아래는 수행 이력이며 완료 label을 다시 실행하지 않습니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/prepare-release-preflight-r4.py
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/start-recording-run.py /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/18-optimized-multicam-pilot-r2-config.json
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/start-recording-run.py /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/18-optimized-cine-pilot-r1-config.json
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/native-lut-guard-transaction.py
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/regional-lut-preservation/build-seal-release.py
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/start-recording-run.py /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/18-optimized-video-pilot-r3-config.json
+```
+
+정확한 devicectl/XCTest/codesign/복구 readback 명령은 위 root 및 regional-lut-preservation/commands.txt에 보존했습니다. `xcrun devicectl device capture screenshot --device <UDID> --destination <new.png>`는 미러링 연결 없이 촬영 화면을 읽을 수 있습니다. 완료 report가 생기면 read-recording-run.py의 같은 label을 다시 쓰지 말고, 새 stage/label로 상태와 설정/파일 목록을 비교하십시오. 기존 큐/원본·실패 artifact를 삭제하지 않습니다.
+
+# PERF1011A1 — 아이폰18 실기기 재개 (2026-10-11)
+
+“아이폰18 검증 ㄱㄱ”로18에 한해 실기기 제외를 해제했습니다.11은 이번 대상이 아닙니다. 아래는 실행한 기록이며 같은 source hash의 통과 검사를 반복하지 않습니다. 실패/중단 label과 xcresult를 보존하고 새 시도는 새 label을 사용합니다.
+
+```sh
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/native-transaction.py
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/physical-transaction.py
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/partial-media-readback.py 18
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/physical-transaction-r2.py
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516/prepare-release-preflight.py
+```
+
+실제 하위 devicectl/XCTest/xcresulttool/ffmpeg 명령은 위 artifact의 `commands.txt`에 있습니다. 동일547소스/signed Debug를 재사용했고15native 및4actual take(r2)가 통과했습니다. r1의 마지막 take는 사용자 직접 화면 전환에 따른 실패로 확인해 그대로 보존합니다. 실제 영상4개는30fps·세로4:3·On AAC2ch/Off1ch이며 decode·PTS·오디오 끝부분을 확인했습니다. 이 단계는 Photos 저장을 끈 임시 파일 검사이고75분/청감/전력 수락은 포함하지 않습니다.
+
+# PERF1011A1 — 실기기 제외 PCM 후속 검증 이력 (2026-10-11)
+
+아래는 직전 host-only 단계의 실행 기록입니다. 당시에는 실기기 제외 지시였고 이후18만 재개했습니다. label별 빌드·benchmark 산출물을 덮어쓰지 말고 source-identical 성공 결과를 재사용하십시오.
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/PERF1011A1/host-pcm-20261011-192546/HostAudio --jobs 2 --disable-sandbox
+/private/tmp/SG2801-devlogs/PERF1011A1/host-pcm-20261011-192546/pcm-differential
+/private/tmp/SG2801-devlogs/PERF1011A1/host-pcm-20261011-192546/mix-equivalence-r3
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/host-pcm-20261011-192546/benchmark-ab.py
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/host-pcm-20261011-192546/build.py pcm-debug Debug
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/host-pcm-20261011-192546/build.py pcm-release Release
+```
+
+24개 호스트 회귀·8,000회 PCM 비교·5개 합성 시나리오·Debug/Release PASS의 원문/명령은 해당 artifact의 commands.txt와 test.md에 있습니다. 기존 DSP가 동일 입력에서 Float 합산의 미세한 차이를 보이므로 PCM 입력 SHA/시간축은 완전 일치, DSP 출력은 기존 코드 대조군 오차를 별도 기록했습니다. host PCM fixture 개선을 실제 촬영·전력 개선으로 확대하지 않습니다. 아래 최초 구현 단계의 잠금/실기기 설명은 당시 실행 이력이며 최신18 재개 결과는 위 항목을 기준으로 합니다.
+
+# PERF1011A1 — 성능 최적화 계측·호스트 검증 (2026-10-11)
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/PERF1011A1/implementation-20261011-171355/HostPerformance --jobs 2 --disable-sandbox
+swift run --package-path /private/tmp/SG2801-devlogs/PERF1011A1/implementation-20261011-171355/AlbumStoreRegression --configuration release --jobs 2 --disable-sandbox
+python3 -m unittest discover -s scripts/tests -p test_performance_comparison.py
+zsh /private/tmp/SG2801-devlogs/PERF1011A1/implementation-20261011-171355/audit-source-boundaries.sh
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/implementation-20261011-171355/build.py optimized Release
+python3 /private/tmp/SG2801-devlogs/PERF1011A1/implementation-20261011-171355/build.py final Debug
+git diff --check
+```
+
+수행 기록입니다. sealed source/build/result를 덮어쓰지 말고 source-identical 결과를 재사용합니다. baseline/optimized Release는 모두 `-D SHOTGUIDE_RECORDING_ACCEPTANCE`의 같은 최적화 설정으로 봉인했습니다. 일반 Debug와 Release 성능을 직접 비교하지 않습니다. 공용 lock의 다른 owner는 변경하지 않습니다.
+
+75분 검사에는 `-ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun -ShotGuideUITestPerformanceSoak -ShotGuideUITestNoPreferencePersistence`, 명시적 mode/cycles/seconds/resolution과 `-ShotGuideUITestRecordingOmni -ShotGuideUITestRecordingColorEffect`를 사용합니다. HUD 기본 켜짐을 유지하고 `-ShotGuideUITestRecordingWithoutHUD`를 주지 않습니다. 실행 전에 같은 품질 pilot의 실제 원본/파생본 크기에 복사·임시 여유를 더한 `-ShotGuideUITestMinimumFreeBytes <bytes>`를 계산하고 fresh free bytes를 비교합니다. 부족하면 녹화를 시작하지 않으며 사용자 원본 삭제나 화질 축소로 대신하지 않습니다. 실행 중 JSON의 요청/적용값·열/충전·현재 footprint를 확인합니다. 새 report의 `diagnostics-manifest.json`에 나열한 모든 segment를 수집합니다.
+
+양 기기 잠금으로 physical 실행은0이며18 설치전 guard도locked로중단했습니다. 잠금 해제 후 새 상태/설정/큐 snapshot, 짧은 pilot,75분 A/B 순서로 진행합니다.11은 Cinematic 미지원, Horizon Lock 설정 drift는 원인 확인 전입니다. 자동 native·저장본과 실제 화면/청감·USB 분리 전력 검증을 구분합니다. 상세 수치와 정확한 명령은 test.md PERF1011A1 및 `/private/tmp/SG2801-devlogs/PERF1011A1/implementation-20261011-171355/commands.txt`에 있습니다.
+
+# CINALB1006 — 시네마틱 앨범 안내·LUT 처리본 선택 수정 (2026-10-10)
+
+```sh
+swift test --package-path /private/tmp/SG2801-devlogs/CINALB1006/fix-20261010-213403/HostAlbum --jobs 2 --disable-sandbox
+python3 /private/tmp/SG2801-devlogs/CINALB1006/fix-20261010-213403/build.py final1
+python3 /private/tmp/SG2801-devlogs/CINALB1006/fix-20261010-213403/operation.py 18 album-r2
+python3 /private/tmp/SG2801-devlogs/CINALB1006/fix-20261010-213403/operation.py 11 album-r2
+python3 /private/tmp/SG2801-devlogs/CINALB1006/fix-20261010-213403/install-operation.py 18 r1
+python3 /private/tmp/SG2801-devlogs/CINALB1006/fix-20261010-213403/install-operation-r2.py 11 r2
+python3 /private/tmp/SG2801-devlogs/CINALB1006/fix-20261010-213403/restore-own-launch-side-effect.py
+git diff --check
+```
+
+실행 당시 명령이며 기존 출력이 있으면 helper가 재실행을 차단한다. source-identical 결과를 재사용하고 필요할 때만 새 artifact/tag로 검사한다. 각 Xcode·설치/복원 transaction은 공용 owner.pid/owner.json을 지키며 다른 owner를 변경하지 않는다. 정확한 child argv는 같은 경로의 commands.txt에 있다.
+
+호스트 14, 18 native 24, 11 native 22 PASS. 아이폰11은 Cine 전용 두 검사를 대상에서 제외한다. 18 실제 PhotoLibraryView/기존 Photos 원본·LUT 처리본 handoff는 완료 결과 ID 발행만 모사하고 새 촬영·Photos 쓰기/삭제·cloud 다운로드를 하지 않는다. source 537 drift 0/signed Debug BOKKI CAM 1.0.3(20)을 양 기기에 설치했다. 실제 새 촬영→앨범 UI 수락은 별도 대기다.
+
+11 일반 실행에서 Video horizonLockMode 한 항목이 바뀌어 원본 모드 파일과 해당 preference 키만 복원했다. 복원 스크립트의 마지막 app-closed guard는 새 PID 22361 때문에 실패했다. 쓰기 결과와 후속 두 보존 조회는 통과했으며 새 실행은 종료하지 않았다. 이 출처와 Horizon Lock 원인은 미확인이다. 정확히 20,000,000bytes인 일반 실행 로그 세 건은 invalid이며 원인 분석에 재사용하지 않는다. 최종 판단은 final-readback.json, verification.json, 11-preservation-repair-r1-readback.json 및 test.md를 따른다. 전체 Photos/원본 byte hash나 새 촬영 UI 성공으로 확대하지 않는다.
+
+# OMNFR1010A — 옴니 초기 영상 콜백 지연 수정 (2026-10-10, 양 실기기 자동검증·설치 완료)
+
+```sh
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/device-resume-r1/run-11-retry-transaction.py
+python3 /private/tmp/SG2801-devlogs/OMNFR1010A/diagnostic-transaction.py diagnostic1
+python3 /private/tmp/SG2801-devlogs/OMNFR1010A/diagnostic-transaction.py diagnostic2
+python3 /private/tmp/SG2801-devlogs/OMNFR1010A/diagnostic-transaction.py diagnostic3
+python3 /private/tmp/SG2801-devlogs/OMNFR1010A/diagnostic-transaction.py diagnostic4
+python3 /private/tmp/SG2801-devlogs/OMNFR1010A/diagnostic-transaction.py fix1
+python3 /private/tmp/SG2801-devlogs/OMNFR1010A/diagnostic-transaction.py fix2
+python3 /private/tmp/SG2801-devlogs/OMNFR1010A/diagnostic-transaction.py final1
+python3 /private/tmp/SG2801-devlogs/OMNFR1010A/media-readback.py 11
+SHOTGUIDE_OMNFR_QUEUE_WAIT_SECONDS=7200 python3 /private/tmp/SG2801-devlogs/OMNFR1010A/final-regression-transaction.py
+python3 /private/tmp/SG2801-devlogs/OMNFR1010A/final-install-11-transaction-r1.py
+python3 /private/tmp/SG2801-devlogs/OMNFR1010A/final-install-11-transaction-r2.py
+git diff --check
+```
+
+위는 수행/대기 이력이며 같은label·결과를 재실행하거나 덮어쓰지 않는다. diagnostic1/3은 새 main을 발견해 기기 쓰기 전에 보호 중단했고, diagnostic2는 camera case PASS지만 DEBUG 조건 부재로 시간 측정 invalid다. 조건을 바로잡은diagnostic4는4K29.37063fps FAIL/콜백98.052ms로 원인을 측정했다. fix1은 signed build PASS/다른Xcode 발견으로 실제case NOT_RUN이다. 동일artifact를 재사용한fix2는4take PASS·4K callback16.787ms다. 임시 측정을 제거하고 빌드한final1은source536 drift0/codesign PASS,11 FHD29.919/4K30.277fps·4take portrait4:3/audio/decode PASS 및독립decode/정렬PTS 최대41.667ms다. 이번 소스는 업로드20과 noise core가 같고 Recorder·회귀검사2파일만 다르며 추가배포0이다.
+
+대표님의 “검사기다려” 답변에따라공용Xcode를3220.416초기다렸고외부작업/owner를변경하지않았다.11 native14후18 CoreDevice4016으로원transaction이중단됐고11 최종설치를독립완료했다.11 설치전mode-settings60초timeout 부분snapshot은invalid로보존하며새r2 copy120초에서12.928초만에전체상태확보·설치/일반실행/보존까지PASS다. 이후대표님의 “아이폰18 연결·잠금 해제 완료” 답변과fresh baseline으로18 미실행단계만재개했다.11 완료검사를이번에반복하지않았다.
+
+양 native각14PASS/0FAIL/0SKIP·실제FHD/4K×Omni On/Off8take·독립8clip decode/AAC finite/끝부분·최종개발앱설치/readback1.0.3(20)·test 인자없는일반실행·설정/기존원본·큐 metadata 보존PASS다. 실제On FHD/4K FPS는11 29.918700/30.276722,18 30.016138/30.190678이고Off는모두30.0이다. 세로4:3·정렬PTS 최대11 41.667ms/18 33.334ms·50ms초과gap0이며saveToPhotos=false다. 통제잡음 AAC -14.225058dB·3입력10ms Debug p95는11 3.588375ms/18 1.415083ms다. source536/binary SHA최종대조도drift0이다. 실제청감/Photos·기존웹/HUD/버튼대기는유지하고새Git/배포/Store·심사변경/새simulator/runtime/설정복원/초기화/삭제0이다.
+
+완료한18 명령(같은label/result를다시실행하지않는다):
+
+```sh
+SHOTGUIDE_OMNFR_QUEUE_WAIT_SECONDS=7200 python3 /private/tmp/SG2801-devlogs/OMNFR1010A/final-regression-18-transaction-r1.py
+```
+
+근거: `/private/tmp/SG2801-devlogs/OMNFR1010A/commands.txt`·final-readback-r1.json·verification.json·양native/physical xcresult·8clips/media-readback·final-regression-18-transaction-r1-result.json·final-install-11-transaction-r2-result.json·각snapshot/preservation 및test.md OMNFR1010A. 이전failed transaction/부분snapshot/invalid측정·기존sealed archive/IPA를보존한다. OMNFR1010A는완료근거를test.md에남기고temp.md에서제거했으며다른pending은보존했다.
+
+# OMNNS1010A — Debug20 실기기 검증 재개 (2026-10-10, 11 FPS 재검 진행)
+
+```sh
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/device-resume-r1/build.py r1
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/device-resume-r1/run-device.py 11 native r1
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/device-resume-r1/run-device.py 18 native r1
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/device-resume-r1/run-physical.py 11 physical r1
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/device-resume-r1/run-physical.py 18 physical r1
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/device-resume-r1/run-physical.py 11 physical r2
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/device-resume-r1/install-final.py 18
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/device-resume-r1/normal-final-launch.py 18
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/device-resume-r1/snapshot.py 11 pre-physical-r3
+git diff --check
+```
+
+위는완료/실패/보호중단을포함한수행이력이며같은label/결과를재실행하거나덮어쓰지않는다.고정DerivedData의signed Debug20/source536이TF20 배포와모두동일하다.양native13PASS·AAC 통제잡음 -14.225dB·3route10ms p95 11 3.570ms/18 1.407ms다.18 실제4take portrait4:3/30fps/audio/decode 및최종설치/일반실행/보존PASS다.11 On FHD28.372/4K29.276fps로case FAIL이며첫0.335초안에누락했다.실제말소리/청감·Photos 수락과별개다.
+
+Debug 빌드성공후복사한post-build guard의19/20 불일치는기존artifact direct Info/codesign/source/hash 검증으로보완했고재빌드하지않았다.11 physical r1 cleanup은owner.json 부재였으며공용owner.pid 형식누락을runner에서수정했다.이후11 r2는새main PID21042로case전에중단했다.대표님이직접열지않았고작업없음을새로확인했고11 pre-physical-r3 보존을readback했다.공용Xcode 종료뒤prepare-11-retry.py→새physical r3(새confirmation 명시)→fresh post snapshot→최종설치/일반실행/보존을진행한다.다른작업프로세스/lock을종료·삭제하거나guard를제거하지않는다.
+
+명령/근거:`/private/tmp/SG2801-devlogs/OMNNS1010A/device-resume-r1/commands.txt`·verification.json·native-readback.json·source-reuse-readback.json·built-app.json·source-build-r1.json·build-r1-verification-repair.json·각xcresult/attachments·11 physical failure/refusal·fresh idle확인·pre/post snapshot/preservation 및test.md OMNNS1010A.최초부모phase와TF20 archive/IPA는보존한다.
+
+# TFOMNI1010 — 옴니 소음 개선 포함 TestFlight1.0.3(20) (2026-10-10, 웹 최종 확인 대기)
+
+```sh
+python3 /private/tmp/SG2801-devlogs/TFOMNI1010/asc.py
+python3 /private/tmp/SG2801-devlogs/TFOMNI1010/preflight.py
+python3 /private/tmp/SG2801-devlogs/TFOMNI1010/preflight-r2.py
+python3 /private/tmp/SG2801-devlogs/TFOMNI1010/release.py archive
+python3 /private/tmp/SG2801-devlogs/TFOMNI1010/release.py export
+python3 /private/tmp/SG2801-devlogs/TFOMNI1010/release.py upload
+python3 /private/tmp/SG2801-devlogs/TFOMNI1010/poll-build.py
+python3 /private/tmp/SG2801-devlogs/TFOMNI1010/finish-internal.py
+python3 /private/tmp/SG2801-devlogs/TFOMNI1010/store-preservation.py
+python3 /private/tmp/SG2801-devlogs/TFOMNI1010/finalize.py
+git diff --check
+```
+
+위는 수행 이력이다. 최초preflight는 과거1.0.0(20)와의 잘못된 중복 판정으로 변경 전에 중단됐고, app/marketing1.0.3/build20 조건의r2가 통과했다. 완료된archive/export/upload 및서버 결과를 덮어쓰거나 재실행하지 않는다. 번호 외535/536SHA 동일로 기존 core16PASS와합성 말소리 결과를 재사용했다. 새 Release archive135.233초/export15.620초/upload70.262초 exit0, source536/archive inputs563 drift0. 서명/버전/dSYM/HealthKit 제거와 새 reducer링크 PASS다. Apple VALID/정확한app1.0.3(20), BOKKI CAM Internal136빌드·1테스터·IN_BETA_TESTING, 기존 빌드/테스터/그룹과심사build18 보존을 독립 API로 확인했다.
+
+Chrome 로그인 화면을 직접 재확인해 그룹 Builds/테스터 웹 화면은 미확인이다. 기존 로그인 질문은 미답변으로 유지하며 로그인 후20과19 목록·테스터를 함께 readback한다. TestFlight-client 설치와11/18 AAC·CPU·실제청감/Photos는 별개로 미실행이다. 이번 Git commit/push·기기 설치/종료/실행·Photos/설정/앨범/큐 쓰기·새simulator/runtime·심사 재제출0이다. 배포 소스는 main5adc808 기반 미커밋 수정과 build20이며 private source-state/patch/new-source에 보존했다.
+
+후속native는 현재 project build20과 기존 OMNNS1010A Debug19의 번호 차이를 먼저 source/버전으로 대조한다. 이전 runner의 source guard를 제거하지 않으며, 필요하면 고정 DerivedData에서 새 signed Debug20 artifact와 manifest/runner를 준비한다. TestFlight20 업로드를 실기기 설치로 보고하지 않는다.
+
+근거: `/private/tmp/SG2801-devlogs/TFOMNI1010/commands.txt`·verification.json·source-before-archive.json·archive-inputs.json·validation-reuse.json·omni-linkage-verification.json·archive/export/upload log/result·archive-verification.json·ipa-verification.json·upload-receipt.json·processing-readback.json·internal-readback.json·store-preservation-readback.json·web-readback.json 및test.md TFOMNI1010. Archive: `/private/tmp/SG2801-devlogs/TFOMNI1010/BOKKI-CAM-1.0.3-20.xcarchive`; IPA: `/private/tmp/SG2801-devlogs/TFOMNI1010/export/BOKKI CAM.ipa`.
+
+# OMNNS1010A — 옴니 stationary noise 처리 (2026-10-10, 실기기 적용/청감 대기)
+
+```sh
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/run-host.py before
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/run-host.py after1
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/voice-analysis.py
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/run-host.py final1
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/snapshot.py 11 readonly-r1
+python3 /private/tmp/SG2801-devlogs/OMNNS1010A/build.py r1
+git diff --check
+```
+
+위는 수행 이력이며 같은 label/result를 덮어쓰지 않는다. 기존 코드의 광대역 잡음 RMS비1.0013/새 요구2FAIL을 보존했고 최종 core16PASS·잡음 -13.256dB/음성 대역 시험신호97.1%를 확인했다. 같은 합성 말소리/잡음 PCM에서는 speech SNR+4.845dB·projected gain90.65%·noise-only -13.211dB·clipping0다. 주석 공백1개 변경만 역SHA 비교해 말소리 결과를 재사용했다. signed Debug build45.617초/source536 drift0/codesign PASS, BOKKI CAM1.0.3(19)이며 release/TestFlight의19 source와 구분한다.
+
+11은 unlocked/available·기존 main PID20628 실행 중으로 현재 작업 유무 질문 응답을 기다리며18은 unavailable다. read-only snapshot만 수행했고 앱 종료/실행/설치·Photos/큐 쓰기0이다. 준비한 native runner는 fresh idle-confirmation과 새 `<device>-pre-native-<revision>` snapshot을 요구한다. 확인 후 실제 AAC 저장과 기존 EnhancedMicrophoneRecorderTests 회귀/A13의3route10ms CPU 검사를 두 기기에 순차 실행하고 설정·기존 원본/큐 보존·설치/normal launch 및 실제 주변소리 청감을 따로 readback한다. 새 simulator/runtime·Git/추가 TestFlight 작업0이다.
+
+명령/산출물: `/private/tmp/SG2801-devlogs/OMNNS1010A/commands.txt`·verification.json·host-final1-result.json·speech-quality.json·speech-quality-reuse.json·build-r1-result.json·built-app.json·source-build-r1.json·signature.log·devices-before.json·11-readonly-r1/. App: `/private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app`. test.md OMNNS1010A와temp.md의 미완료 기준을 유지한다.
+
 # TFMAIN1010 — main 반영·TestFlight 1.0.3(19) 내부 그룹 API 확인 (2026-10-10, 웹 노출 확인 대기)
 
 소스 커밋 `9acd4fe8127aace79c3ce95ea3c6e88be83ff0fe`를 main에 push하고 당시 원격 SHA·clean을 확인했다. 결과 문서 반영 후 최종 main·원격 SHA·clean은 `/private/tmp/SG2801-devlogs/TFMAIN1010/final-git.json`에 남긴다. project build18→19 외 source533 SHA 동일로 IP11MD1010 host5PASS·11/18 native 각2PASS·18 실제12버튼 전환1PASS를 재사용한다.11 실제 버튼 및 이전 실물 수락은 temp.md에 유지한다.
@@ -1485,3 +1677,23 @@ python3 /private/tmp/SG2801-devlogs/MP4FOC1009/run-device.py 18 native r1
 ```
 
 run-device.py는18-idle-confirmation.json의activity=idle·evidence_kind=user_reply또는visible_ui_and_terminal_log·snapshot_stage=18-pre-native-r1과현재unlock/source를요구합니다.확인되지않은기기에confirmation을만들지않습니다.11도동일규칙으로새label/snapshot을사용합니다.대상은MultiPhotoCaptureTimingTests/testMP4FOC1009TelephotoFirstAndSettledOriginals및기존MultiPhotoCaptureOwnershipTests입니다.기존prefs/큐는NoPreferencePersistence·ManualProcessingQueue·CameraRestricted/manual-start로격리하고물리촬영test만SHOTGUIDE_MULTIPHOTO_PRIORITY_RUN=1로opt-in합니다.Photos저장/삭제없이ownDocuments원본과report를보존하고최초baseline→현재값을대조합니다.실제UI선택전달·설치/readback·근원거리/손떨림·Photos수락은별도이며native기계적settling을광학선명도성공으로보고하지않습니다.상세실행·미완료는test.md/temp.md와MP4FOC1009/verification.json·commands.txt를참조합니다.
+
+
+## PERF1011A1 — 검사 중단 후 설정 복구·장면 확인 (2026-10-11)
+
+작업 경로: `/private/tmp/SG2801-devlogs/PERF1011A1/device18-20261011-200516`. 아래는 실행 증거용 명령이며, 복구 fixture는 제거했으므로 재실행하지 않습니다. ID별 결과와 SHA가 같은 유효 검증을 재사용합니다.
+
+```sh
+python3 native-owned-journal-repair-transaction.py
+python3 prepare-release-journal-preflight-r3.py
+python3 start-recording-run.py 18-optimized-video-pilot-r4-config.json
+python3 monitor-recording-run.py 18-optimized-video-pilot-r4
+python3 collect-recording-run.py 18-optimized-video-pilot-r4
+python3 snapshot.py 18 after-18-optimized-video-pilot-r4
+python3 preservation.py 18 pre-18-optimized-video-pilot-r4 after-18-optimized-video-pilot-r4
+python3 prepare-safe-baseline.py
+python3 baseline-safety/build.py baseline-safe-release Release
+python3 baseline-safety/seal.py
+```
+
+복구는 실제 현재값이 기록된 검사 변경값/원래 값과 일치할 때만 preference4키와 mode file을 쓰고 다른 설정·기존 원본/큐를 보존합니다. 최신 Release와 비교용 기준 앱은 동일한 검사 격리를 사용하되 성능 대상 코드는 분리합니다. 30초 pilot 저장2건은 검증됐지만 피사체가 흐려 장시간 비교는 장면 재배치 확인 대기입니다. 다음 시작 시 현재 실행·작업·설정/큐·저장 공간을 새로 확인하고 완료된 회귀를 반복하지 않습니다.

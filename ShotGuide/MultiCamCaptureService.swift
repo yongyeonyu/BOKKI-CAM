@@ -162,15 +162,21 @@ actor MultiCamCaptureService {
         let front = HorizonLockFrameProcessor(
             mode: settings.horizonLockMode,
             responsiveness: settings.horizonLockResponsiveness,
-            translationEnabled: false,
+            translationEnabled: settings.effectiveVideoStabilizationChoice != .off,
             rollEnabled: true
         )
         let back = HorizonLockFrameProcessor(
             mode: settings.horizonLockMode,
             responsiveness: settings.horizonLockResponsiveness,
-            translationEnabled: false,
+            translationEnabled: settings.effectiveVideoStabilizationChoice != .off,
             rollEnabled: true
         )
+        for (processor, device) in [(front, frontInput?.device), (back, backInput?.device)] {
+            if let device {
+                processor.setStabilizationProjection(fieldOfView: Double(device.activeFormat.videoFieldOfView),
+                                                     zoom: Double(device.videoZoomFactor))
+            }
+        }
         do {
             // lock360 latches its reference at start. Seed both sensor bases
             // first; a later setOrientation intentionally cannot rebase it.
@@ -961,6 +967,8 @@ actor MultiCamCaptureService {
         try device.lockForConfiguration()
         device.videoZoomFactor = appliedHardwareFactor
         device.unlockForConfiguration()
+        horizonProcessors[side]?.setStabilizationProjection(
+            fieldOfView: Double(device.activeFormat.videoFieldOfView), zoom: Double(appliedHardwareFactor))
         CameraDiagnostics.shared.record("multicam_zoom_applied", fields: [
             "side": side.rawValue,
             "device": device.uniqueID,

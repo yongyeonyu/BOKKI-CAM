@@ -1,4 +1,5 @@
 import Combine
+import CameraCore
 import Foundation
 import Photos
 
@@ -32,7 +33,7 @@ struct PhotoLibraryAsset: Identifiable, Hashable {
 struct PhotoLibraryAssetCollection: RandomAccessCollection {
     typealias Index = Int
 
-    private let fetchResult: PHFetchResult<PHAsset>?
+    fileprivate let fetchResult: PHFetchResult<PHAsset>?
 
     static let empty = PhotoLibraryAssetCollection(fetchResult: nil)
 
@@ -61,6 +62,13 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
     @Published private(set) var revision = 0
     @Published private(set) var hasLoadedAssets = false
     private var refreshTask: Task<Void, Never>?
+    private var refreshCoordinator = PhotoLibraryRefreshCoordinator()
+    var isRefreshing: Bool { refreshCoordinator.isRunning }
+
+    private enum RefreshWork: @unchecked Sendable {
+        case full
+        case changes(PHChange, PHFetchResult<PHAsset>)
+    }
 
     private var hasStarted = false
 
@@ -93,18 +101,28 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
     }
 
     func refresh() {
-        refreshTask?.cancel()
-        accessState = Self.accessState(for: PHPhotoLibrary.authorizationStatus(for: .readWrite))
-        guard accessState == .authorized || accessState == .limited else {
-            assets = .empty
-            revision &+= 1
-            return
-        }
+        guard updateAccess(), let ticket = refreshCoordinator.request() else { return }
+        fetch(ticket, work: .full)
+    }
 
-        // CINALB1006: warming the Photos database must not block the first
-        // album frame or the camera UI. Publish only the finished fetch result.
+    private func fetch(_ ticket: PhotoLibraryRefreshCoordinator.Ticket, work: RefreshWork) {
+        // PERF1011A1: cancelling an outer Task cannot stop a synchronous Photos
+        // query. Keep it single-flight and perform one fresh trailing fetch.
         refreshTask = Task { @MainActor [weak self] in
             let fetched = await Task.detached(priority: .userInitiated) {
+                let start = ProcessInfo.processInfo.systemUptime
+                defer {
+                    let stage: CameraPerformanceProbe.LatencyStage
+                    switch work { case .full: stage = .albumFetch; case .changes: stage = .albumChangeDetails }
+                    CameraPerformanceProbe.shared.recordLatency(stage,
+                        milliseconds: (ProcessInfo.processInfo.systemUptime - start) * 1_000)
+                }
+                if case let .changes(change, previous) = work {
+                    // nil means the observed result was unaffected, including
+                    // unrelated albums. Photos supplies a full result even for
+                    // nonincremental changes; no additional fetch is needed.
+                    return change.changeDetails(for: previous)?.fetchResultAfterChanges
+                }
                 let options = PHFetchOptions()
                 options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
                 options.predicate = NSPredicate(
@@ -114,20 +132,50 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
                 return PHAsset.fetchAssets(with: options)
             }.value
             guard !Task.isCancelled, let self else { return }
-            self.assets = PhotoLibraryAssetCollection(fetchResult: fetched)
-            self.hasLoadedAssets = true
-            self.revision &+= 1
-            CameraDiagnostics.shared.record("photo_library_refresh", fields: [
-                "asset_count": String(fetched.count),
-                "access": self.accessState == .limited ? "limited" : "authorized"
-            ])
+            let previousAccess = self.accessState
+            let canRead = self.updateAccess()
+            if canRead, previousAccess != self.accessState { _ = self.refreshCoordinator.request() }
+            let completion = self.refreshCoordinator.complete(ticket)
+            self.refreshTask = nil
+            if completion.publish, canRead, let fetched {
+                self.assets = PhotoLibraryAssetCollection(fetchResult: fetched)
+                self.hasLoadedAssets = true
+                self.revision &+= 1
+                CameraDiagnostics.shared.record("photo_library_refresh", fields: [
+                    "asset_count": String(fetched.count),
+                    "access": self.accessState == .limited ? "limited" : "authorized"
+                ])
+            }
+            if let next = completion.next { self.fetch(next, work: .full) }
         }
     }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
         Task { @MainActor [weak self] in
-            self?.refresh()
+            guard let self else { return }
+            let previousAccess = self.accessState
+            guard self.updateAccess(), let ticket = self.refreshCoordinator.request() else { return }
+            if previousAccess == self.accessState, let previous = self.assets.fetchResult {
+                self.fetch(ticket, work: .changes(changeInstance, previous))
+            } else {
+                self.fetch(ticket, work: .full)
+            }
         }
+    }
+
+    private func updateAccess() -> Bool {
+        let current = Self.accessState(for: PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        if current != accessState {
+            refreshCoordinator.invalidate()
+            accessState = current
+        }
+        let canRead = current == .authorized || current == .limited
+        if !canRead, hasLoadedAssets || !assets.isEmpty {
+            assets = .empty
+            hasLoadedAssets = false
+            revision &+= 1
+        }
+        return canRead
     }
 
     private static func accessState(for status: PHAuthorizationStatus) -> PhotoLibraryAccessState {

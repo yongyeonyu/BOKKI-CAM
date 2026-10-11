@@ -18,8 +18,12 @@ public enum VideoStabilizationConnectionRuntime {
         to connection: AVCaptureConnection
     ) -> VideoStabilizationConnectionReadback? {
 #if os(iOS) || os(tvOS) || targetEnvironment(macCatalyst)
-        guard connection.isVideoStabilizationSupported,
-              let mode = nativeMode(for: preference) else { return nil }
+        guard connection.isVideoStabilizationSupported else { return nil }
+        // STBAUT1011: .auto can choose >1 s of cinematic lookahead. Resolve
+        // once for the actual input format, including movie and Omni writers.
+        let resolved = preference == .automatic
+            ? automaticPreference(connection: connection) ?? .off : preference
+        guard let mode = nativeMode(for: resolved) else { return nil }
         if connection.preferredVideoStabilizationMode != mode {
             connection.preferredVideoStabilizationMode = mode
         }
@@ -33,6 +37,20 @@ public enum VideoStabilizationConnectionRuntime {
     }
 
 #if os(iOS) || os(tvOS) || targetEnvironment(macCatalyst)
+    private static func automaticPreference(connection: AVCaptureConnection)
+        -> VideoConnectionStabilizationPreference? {
+        let formats = connection.inputPorts.compactMap {
+            ($0.input as? AVCaptureDeviceInput)?.device.activeFormat
+        }
+        guard !formats.isEmpty else { return nil }
+        func supports(_ preference: VideoConnectionStabilizationPreference) -> Bool {
+            guard let mode = nativeMode(for: preference) else { return false }
+            return formats.allSatisfy { $0.isVideoStabilizationModeSupported(mode) }
+        }
+        return VideoModeStabilizationPolicy.automaticPreference(
+            supportsLowLatency: supports(.lowLatency), supportsStandard: supports(.standard))
+    }
+
     /// ACTPER1005: callers provide formats already matching their sensor,
     /// raster and cadence. Stabilization must not relax those constraints.
     public static func compatibleFormats(
@@ -79,7 +97,7 @@ public enum VideoStabilizationConnectionRuntime {
         // .auto asks AVFoundation to choose a supported mode; it is not a
         // concrete format capability to pass to isVideoStabilizationModeSupported.
         let formatSupported = preference == .off || (preference == .automatic
-            ? format != nil && connection?.isVideoStabilizationSupported == true
+            ? connection.map { automaticPreference(connection: $0) != nil } == true
             : mode.map { format?.isVideoStabilizationModeSupported($0) == true } == true)
         return VideoStabilizationStatus(
             requested: preference,

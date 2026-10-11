@@ -114,7 +114,7 @@ final class PhotoLibraryImageLoader: ObservableObject {
                 let now = Date()
                 guard now.timeIntervalSince(self.lastProgressUpdate) >= 0.1 || progress >= 1 else { return }
                 self.lastProgressUpdate = now
-                self.state = .downloadProgress(progress)
+                self.state = .requestProgress(progress, networkAllowed: allowNetwork)
             }
         }
         requestID = imageManager.requestImage(

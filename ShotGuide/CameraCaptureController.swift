@@ -179,8 +179,18 @@ struct CameraLaunchJournal {
 
     static func recoveryState(
         loadedSettings: ShotGuideCaptureSettings,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        arguments: [String] = ProcessInfo.processInfo.arguments
     ) -> CameraLaunchRecoveryState {
+        // PERF1011A1: diagnostic launches must neither consume nor create the
+        // user's recovery journal, including interrupted background startups.
+        guard CameraCaptureController.shouldPersistCapturePreferences(arguments: arguments) else {
+            return CameraLaunchRecoveryState(
+                settings: loadedSettings,
+                pendingSettings: nil,
+                recoveredFromUncleanLaunch: false
+            )
+        }
         let wasUnclean = defaults.bool(forKey: activeKey)
         let pendingMode = defaults.string(forKey: recoveryModeKey).flatMap(CameraMode.init(rawValue:))
         var pendingSettings: ShotGuideCaptureSettings?
@@ -220,15 +230,27 @@ struct CameraLaunchJournal {
         )
     }
 
-    static func markActive(defaults: UserDefaults = .standard) {
+    static func markActive(
+        defaults: UserDefaults = .standard,
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) {
+        guard CameraCaptureController.shouldPersistCapturePreferences(arguments: arguments) else { return }
         defaults.set(true, forKey: activeKey)
     }
 
-    static func markClean(defaults: UserDefaults = .standard) {
+    static func markClean(
+        defaults: UserDefaults = .standard,
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) {
+        guard CameraCaptureController.shouldPersistCapturePreferences(arguments: arguments) else { return }
         defaults.set(false, forKey: activeKey)
     }
 
-    static func clearRecovery(defaults: UserDefaults = .standard) {
+    static func clearRecovery(
+        defaults: UserDefaults = .standard,
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) {
+        guard CameraCaptureController.shouldPersistCapturePreferences(arguments: arguments) else { return }
         defaults.removeObject(forKey: recoveryModeKey)
         defaults.removeObject(forKey: recoveryPositionKey)
         defaults.removeObject(forKey: recoveryLensKey)
@@ -791,6 +813,8 @@ final class CameraCaptureController {
     private var selectedLUTRegion: LUTEditingTarget = .background
     private var regionalLUTRevision = 0
     private var recordingRegionalLUTSnapshot: RegionLUTSnapshot?
+    // PERF1011A1: acceptance LUT changes stay local to this controller and mode.
+    private var transientRegionalLUTPreferences: [CameraMode: RegionalLUTPreference] = [:]
 
     var supportsRegionalLUT: Bool {
         settings.mode == .photo || settings.mode == .portrait || settings.mode == .cinematic
@@ -803,6 +827,9 @@ final class CameraCaptureController {
 
     private var regionalLUTPreference: RegionalLUTPreference {
         get {
+            if let value = transientRegionalLUTPreferences[settings.mode] {
+                return value
+            }
             if let data = UserDefaults.standard.data(forKey: "camera.lut.regions.\(settings.mode.rawValue)"),
                let value = try? JSONDecoder().decode(RegionalLUTPreference.self, from: data) {
                 return value
@@ -815,8 +842,12 @@ final class CameraCaptureController {
             return value
         }
         set {
-            guard let data = try? JSONEncoder().encode(newValue) else { return }
-            UserDefaults.standard.set(data, forKey: "camera.lut.regions.\(settings.mode.rawValue)")
+            if Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) {
+                guard let data = try? JSONEncoder().encode(newValue) else { return }
+                UserDefaults.standard.set(data, forKey: "camera.lut.regions.\(settings.mode.rawValue)")
+            } else {
+                transientRegionalLUTPreferences[settings.mode] = newValue
+            }
             regionalLUTRevision &+= 1
             refreshPreviewFrameDeliveryAfterControlChange()
         }
@@ -14808,15 +14839,13 @@ extension CameraCaptureController {
                             fields["requested_choice"] = selectedChoice?.rawValue ?? "legacy"
                             fields["physical_comparison"] = String(physicalShake)
                             if physicalShake || selectedChoice != nil {
-                                let expectedActive: String
-                                switch selectedChoice {
-                                case .off: expectedActive = "0"
-                                case .low: expectedActive = "1"
-                                case .medium: expectedActive = "2"
-                                case .high: expectedActive = "3"
-                                case .action: expectedActive = "5"
-                                case .auto: expectedActive = fields["movie_active"] ?? "unavailable"
-                                case nil: expectedActive = strength == .off ? "0" : "3"
+                                // STBAUT1011: legacy strength probes now exercise the
+                                // same unified Off/On behavior as the visible control.
+                                let enabled = selectedChoice.map { $0.unified != .off } ?? strength.isEnabled
+                                let expectedActive = enabled ? (fields["movie_active"] ?? "unavailable") : "0"
+                                if enabled, !["1", "6"].contains(expectedActive) {
+                                    capture()
+                                    throw NSError(domain: "STBAUT1011.unexpectedAutoMode", code: 1)
                                 }
                                 guard fields["movie_recording"] == "true", fields["movie_active"] == expectedActive else {
                                     capture()
@@ -15004,7 +15033,7 @@ extension CameraCaptureController {
                         try await wait("horizon") { ready() && self.settings.horizonLockMode.isEnabled == horizon }
                         let before = CameraPerformanceProbe.environment()
                         let start = ProcessInfo.processInfo.systemUptime
-                        probe.beginFrames()
+                        probe.beginFrames(expectedFPS: self.capability.activeVideoFrameRate)
                         try await Task.sleep(for: .seconds(60))
                         var fields = probe.endFrames(expectedFPS: self.capability.activeVideoFrameRate)
                         let after = CameraPerformanceProbe.environment()

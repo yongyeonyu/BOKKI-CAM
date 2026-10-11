@@ -42,6 +42,7 @@ final class PhotoLibraryVideoLoader: ObservableObject {
         lastActivity = requestStarted
         lastProgressUpdate = 0
         CameraDiagnostics.shared.record("photo_library_video_requested", fields: [
+            "asset_identifier": asset.localIdentifier,
             "request_kind": "player_item", "version": "current", "quality": "high",
             "network_allowed": String(allowNetwork)
         ])
@@ -92,10 +93,15 @@ final class PhotoLibraryVideoLoader: ObservableObject {
                 if case .downloading(let previous) = self.state,
                    let previous, progress <= previous { return }
                 guard now - self.lastProgressUpdate >= 0.1 || progress >= 1 else { return }
+                if self.lastProgressUpdate == 0 {
+                    CameraDiagnostics.shared.record("photo_library_video_progress", fields: [
+                        "network_allowed": String(allowNetwork),
+                        "preparation_kind": allowNetwork ? "cloud_download" : "local",
+                        "progress": String(progress)
+                    ])
+                }
                 self.lastProgressUpdate = now
-                // Photos calls this only when retrieving unavailable local data
-                // from iCloud (PHImageManager.h), not for local video decoding.
-                self.state = .downloadProgress(progress)
+                self.state = .requestProgress(progress, networkAllowed: allowNetwork)
             }
         }
         // CINALB1006: Photos supplies its playback item with current edits and
@@ -145,6 +151,7 @@ final class PhotoLibraryVideoLoader: ObservableObject {
                             self.state = .loaded
                             player.play()
                             CameraDiagnostics.shared.record("photo_library_video_ready", fields: [
+                                "asset_identifier": asset.localIdentifier,
                                 "request_seconds": String(format: "%.4f", requestSeconds),
                                 "ready_seconds": String(format: "%.4f", ProcessInfo.processInfo.systemUptime - self.requestStarted),
                                 "network_allowed": String(allowNetwork), "request_kind": "player_item"

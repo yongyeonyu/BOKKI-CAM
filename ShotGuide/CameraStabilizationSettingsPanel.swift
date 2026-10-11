@@ -29,10 +29,9 @@ struct CameraStabilizationSettingsPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(VideoStabilizationChoice.allCases, id: \.self) { choice in
+            ForEach(VideoStabilizationChoice.userChoices, id: \.self) { choice in
                 Button {
-                    guard !isRecording,
-                          choice != .action || !settings.horizonLockMode.isEnabled else { return }
+                    guard !isRecording else { return }
                     isStabilizationPopoverPresented = false
                     settings.videoStabilizationChoice = choice
                     notifySettingsChanged()
@@ -43,15 +42,17 @@ struct CameraStabilizationSettingsPanel: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(isRecording || (choice == .action && settings.horizonLockMode.isEnabled))
-                .opacity(choice == .action && settings.horizonLockMode.isEnabled ? 0.45 : 1)
+                .disabled(isRecording)
                 .accessibilityIdentifier("shotguide.camera.stabilizationChoice.\(choice.rawValue)")
             }
             Divider().overlay(.white.opacity(0.2)).padding(.vertical, 8)
             VStack(alignment: .leading, spacing: 6) {
                 Text("Capture output").font(.caption.weight(.semibold))
                 Text("Selected · \(stabilizationChoiceTitle(settings.effectiveVideoStabilizationChoice))")
-                if settings.usesMultiCamSession {
+                if settings.horizonLockMode.isEnabled {
+                    Text(settings.effectiveVideoStabilizationChoice == .off
+                        ? "Horizon Lock · Roll correction" : "Horizon Lock · Gyro stabilization")
+                } else if settings.usesMultiCamSession {
                     ForEach(["front", "back"], id: \.self) { side in
                         Text("\(side == "front" ? "Front" : "Rear") · \(stabilizationStatusText(capability.multiCameraStabilization[side]))")
                     }
@@ -60,9 +61,10 @@ struct CameraStabilizationSettingsPanel: View {
                     }
                 } else {
                     Text("Applied · \(capability.activeVideoStabilizationModeRawValue.map(stabilizationModeTitle) ?? "Pending")")
-                }
-                if settings.horizonLockMode.isEnabled {
-                    Text("Horizon Lock · Roll correction; hardware shake stabilization is off")
+                    if settings.effectiveVideoStabilizationChoice != .off,
+                       capability.activeVideoStabilizationModeRawValue == 0 {
+                        Text("Stabilization is not active")
+                    }
                 }
             }
             .font(.caption)

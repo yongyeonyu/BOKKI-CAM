@@ -7,12 +7,13 @@ final class MultiCameraAutomaticStabilizationPolicyTests: XCTestCase {
         var applied: [VideoConnectionStabilizationPreference] = []
         let resolved = MultiCameraAutomaticStabilizationPolicy.resolve(
             requested: .automatic, maximumHardwareCost: 1,
-            hardwareCost: { current == .cinematic ? 0.94 : 1.191 },
-            supports: { $0 != .standard },
+            hardwareCost: { current == .standard ? 0.94 : 1.191 },
+            supports: { _ in true },
             apply: { current = $0; applied.append($0) })
-        XCTAssertEqual(resolved, .cinematic)
-        XCTAssertEqual(current, .cinematic)
+        XCTAssertEqual(resolved, .standard)
+        XCTAssertEqual(current, .standard)
         XCTAssertFalse(applied.contains(.off))
+        XCTAssertFalse(applied.contains(.cinematic))
     }
 
     func testSupportedAutoIsKeptWithoutApplyingAReplacement() {

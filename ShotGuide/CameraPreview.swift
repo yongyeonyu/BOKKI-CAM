@@ -2205,6 +2205,7 @@ final class DualAspectPreviewView: UIView {
             in view: MTKView,
             onCompleted: @escaping () -> Void
         ) -> Bool {
+            let renderStart = CameraPerformanceProbe.enabled ? ProcessInfo.processInfo.systemUptime : nil
             let isHDR = colorPlan.usesExtendedDynamicRangeContent
             let outputSpace = CameraPreviewDisplayColorPlan.renderColorSpace(
                 for: colorPlan, displayColorSpace: colorSpace,
@@ -2222,6 +2223,15 @@ final class DualAspectPreviewView: UIView {
                   let drawable = view.currentDrawable,
                   view.drawableSize.width > 0,
                   view.drawableSize.height > 0 else { return false }
+            if let renderStart {
+                CameraPerformanceProbe.shared.observePresentation(of: drawable, inputUptime: renderStart,
+                    stage: .dualPreviewRenderToPresentation)
+                commandBuffer.addCompletedHandler { completed in
+                    guard completed.status == .completed, completed.gpuEndTime > completed.gpuStartTime else { return }
+                    CameraPerformanceProbe.shared.recordLatency(.dualPreviewGPU,
+                        milliseconds: (completed.gpuEndTime - completed.gpuStartTime) * 1_000)
+                }
+            }
             let destination = CGRect(origin: .zero, size: view.drawableSize)
             let filtered: CIImage
             if let lutItem {

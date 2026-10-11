@@ -2,6 +2,14 @@ import CameraCore
 import XCTest
 
 final class PhotoLibraryLoadPhaseTests: XCTestCase {
+    func testLocalPreparationProgressCannotAnnounceAnICloudDownload() {
+        for progress in [0, 0.25, 1, Double.nan] {
+            XCTAssertEqual(PhotoLibraryLoadPhase.requestProgress(progress, networkAllowed: false), .preparing)
+        }
+        XCTAssertEqual(PhotoLibraryLoadPhase.requestProgress(0.25, networkAllowed: true),
+                       .downloading(progress: 0.25))
+    }
+
     func testPreparingAndCloudOnlyAreNotDownloads() {
         XCTAssertTrue(PhotoLibraryLoadPhase.preparing.isLoading)
         XCTAssertFalse(PhotoLibraryLoadPhase.requiresDownload.isLoading)

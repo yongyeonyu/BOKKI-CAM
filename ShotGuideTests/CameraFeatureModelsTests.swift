@@ -2951,9 +2951,9 @@ final class CameraFeatureModelsTests: XCTestCase {
         for mode in [CameraMode.video, .multiPhoto, .dualCapture, .photo] {
             var requested = ShotGuideCaptureSettings.default
             requested.mode = mode
-            CameraLaunchJournal.markActive(defaults: defaults)
-            CameraLaunchJournal.markClean(defaults: defaults)
-            let restored = CameraLaunchJournal.recoveryState(loadedSettings: requested, defaults: defaults)
+            CameraLaunchJournal.markActive(defaults: defaults, arguments: [])
+            CameraLaunchJournal.markClean(defaults: defaults, arguments: [])
+            let restored = CameraLaunchJournal.recoveryState(loadedSettings: requested, defaults: defaults, arguments: [])
             XCTAssertEqual(restored.settings, requested)
             XCTAssertNil(restored.pendingSettings)
             XCTAssertFalse(restored.recoveredFromUncleanLaunch)
@@ -2967,7 +2967,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         defaults.set(true, forKey: "camera.launch.active")
         var requested = ShotGuideCaptureSettings.default
         requested.mode = .multiPhoto
-        let restored = CameraLaunchJournal.recoveryState(loadedSettings: requested, defaults: defaults)
+        let restored = CameraLaunchJournal.recoveryState(loadedSettings: requested, defaults: defaults, arguments: [])
         XCTAssertEqual(restored.settings.mode, .multiPhoto)
         XCTAssertNil(restored.pendingSettings)
     }
@@ -2982,11 +2982,12 @@ final class CameraFeatureModelsTests: XCTestCase {
         requested.position = .front
         requested.lensID = "front-camera"
         requested.livePhotoEnabled = true
-        CameraLaunchJournal.markActive(defaults: defaults)
+        CameraLaunchJournal.markActive(defaults: defaults, arguments: [])
 
         let recovery = CameraLaunchJournal.recoveryState(
             loadedSettings: requested,
-            defaults: defaults
+            defaults: defaults,
+            arguments: []
         )
 
         XCTAssertTrue(recovery.recoveredFromUncleanLaunch)
@@ -3004,24 +3005,63 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         var requested = ShotGuideCaptureSettings.default
         requested.mode = .dualAspect
-        CameraLaunchJournal.markActive(defaults: defaults)
-        _ = CameraLaunchJournal.recoveryState(loadedSettings: requested, defaults: defaults)
-        CameraLaunchJournal.markClean(defaults: defaults)
+        CameraLaunchJournal.markActive(defaults: defaults, arguments: [])
+        _ = CameraLaunchJournal.recoveryState(loadedSettings: requested, defaults: defaults, arguments: [])
+        CameraLaunchJournal.markClean(defaults: defaults, arguments: [])
 
         let safeLaunch = CameraLaunchJournal.recoveryState(
             loadedSettings: .default,
-            defaults: defaults
+            defaults: defaults,
+            arguments: []
         )
         XCTAssertFalse(safeLaunch.recoveredFromUncleanLaunch)
         XCTAssertEqual(safeLaunch.pendingSettings?.mode, .dualAspect)
 
-        CameraLaunchJournal.clearRecovery(defaults: defaults)
+        CameraLaunchJournal.clearRecovery(defaults: defaults, arguments: [])
         let cleared = CameraLaunchJournal.recoveryState(
             loadedSettings: .default,
-            defaults: defaults
+            defaults: defaults,
+            arguments: []
         )
         XCTAssertNil(cleared.pendingSettings)
         XCTAssertEqual(cleared.settings, .default)
+    }
+
+    func testPERF1011A1DiagnosticLaunchesPreserveRecoveryJournal() {
+        let suiteName = "CameraFeatureModelsTests.diagnosticJournal.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        var requested = ShotGuideCaptureSettings.default
+        requested.mode = .dualCapture
+        for arguments in [
+            ["app", "-ShotGuideUITestNoPreferencePersistence"],
+            ["app", "-ShotGuideUITestSoak", "-ShotGuideUITestSoakProfile", "4k30"]
+        ] {
+            for hasPendingRecovery in [false, true] {
+                defaults.removePersistentDomain(forName: suiteName)
+                defaults.set("keep", forKey: "unrelated.preference")
+                if hasPendingRecovery {
+                    CameraLaunchJournal.markActive(defaults: defaults, arguments: [])
+                    _ = CameraLaunchJournal.recoveryState(
+                        loadedSettings: requested, defaults: defaults, arguments: []
+                    )
+                }
+                let before = defaults.persistentDomain(forName: suiteName) ?? [:]
+                CameraLaunchJournal.markActive(defaults: defaults, arguments: arguments)
+                CameraLaunchJournal.markClean(defaults: defaults, arguments: arguments)
+                CameraLaunchJournal.clearRecovery(defaults: defaults, arguments: arguments)
+                let recovery = CameraLaunchJournal.recoveryState(
+                    loadedSettings: requested, defaults: defaults, arguments: arguments
+                )
+                XCTAssertEqual(recovery.settings, requested)
+                XCTAssertNil(recovery.pendingSettings)
+                XCTAssertFalse(recovery.recoveredFromUncleanLaunch)
+                XCTAssertEqual(
+                    NSDictionary(dictionary: defaults.persistentDomain(forName: suiteName) ?? [:]),
+                    NSDictionary(dictionary: before)
+                )
+            }
+        }
     }
 
     func testMultiPhotoStagingJournalRoundTripsResumeAndSaveCheckpoint() throws {
@@ -4539,6 +4579,46 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     @MainActor
+    func testPERF1011A1RegionalLUTAcceptancePreservesPreferencesAcrossModes() throws {
+        guard !CameraCaptureController.shouldPersistCapturePreferences(
+            arguments: ProcessInfo.processInfo.arguments
+        ) else {
+            throw XCTSkip("Run with -ShotGuideUITestNoPreferencePersistence")
+        }
+        let modes: [CameraMode] = [.photo, .portrait, .cinematic]
+        let defaults = UserDefaults.standard
+        let before = modes.map { defaults.data(forKey: "camera.lut.regions.\($0.rawValue)") }
+        let camera = CameraCaptureController()
+
+        for (index, mode) in modes.enumerated() {
+            camera.settings.mode = mode
+            camera.setLUTEditingTarget(.all)
+            camera.setEditingLUTIntensity(Double(index + 1) / 10)
+            XCTAssertEqual(camera.lutEditingTarget, .all)
+            XCTAssertEqual(camera.editingLUTIntensity, Double(index + 1) / 10)
+        }
+        for (index, mode) in modes.enumerated() {
+            camera.settings.mode = mode
+            XCTAssertEqual(camera.editingLUTIntensity, Double(index + 1) / 10)
+            camera.setLUTEditingTarget(.person)
+            camera.setEditingLUTIntensity(0.75)
+            XCTAssertEqual(camera.lutEditingTarget, .person)
+            XCTAssertEqual(camera.editingLUTIntensity, 0.75)
+            camera.setLUTEditingTarget(.all)
+            XCTAssertEqual(camera.editingLUTIntensity, Double(index + 1) / 10)
+            XCTAssertEqual(defaults.data(forKey: "camera.lut.regions.\(mode.rawValue)"), before[index])
+        }
+        let nextController = CameraCaptureController()
+        for (index, mode) in modes.enumerated() {
+            nextController.settings.mode = mode
+            let saved = before[index].flatMap { try? JSONDecoder().decode(RegionalLUTPreference.self, from: $0) }
+            nextController.setLUTEditingTarget(.all)
+            XCTAssertEqual(nextController.editingLUTIntensity, saved?.allIntensity ?? 1)
+            XCTAssertEqual(defaults.data(forKey: "camera.lut.regions.\(mode.rawValue)"), before[index])
+        }
+    }
+
+    @MainActor
     func testEnhancedMicrophonePreferenceDefaultsOffAndRoundTrips() throws {
         let name = "MICEN913A1.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
@@ -5827,11 +5907,11 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         capability.formats = [format("full", 4032, 3024, 30, multiCam: false),
             format("4k", 3840, 2160, 30), format("fast", 1920, 1080, 240),
             format("other", 4096, 3072, 60, lens: "tele"),
-            format("no-stab", 4096, 2160, 60, modes: [1])]
+            format("standard-only", 4096, 2160, 60, modes: [1])]
         let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
-        XCTAssertEqual(options.first?.resolution, .uhd4K)
-        XCTAssertEqual(options.first?.frameRate, 30)
-        XCTAssertEqual(Set(options.map(\.resolution)), Set([.uhd4K, .hd1080]))
+        XCTAssertEqual(options.first?.resolution, CaptureVideoResolution(width: 4096, height: 2160))
+        XCTAssertEqual(options.first?.frameRate, 60)
+        XCTAssertEqual(Set(options.map(\.resolution)), Set([.uhd4K, .hd1080, CaptureVideoResolution(width: 4096, height: 2160)]))
     }
 
     func testHorizonKeepsNativeFourByThreeAndRejectsOverBudgetFPS() {
@@ -5862,13 +5942,15 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         XCTAssertTrue(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
         updated = previous
         updated.shakeStabilizationStrength = .high
-        XCTAssertTrue(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
+        XCTAssertFalse(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
+        updated.videoStabilizationChoice = .auto
+        XCTAssertFalse(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
         updated = previous
         updated.horizonLockMode = .lock360
         XCTAssertTrue(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
     }
 
-    func testActionUsesOnlyActuallySupportingFormatsAndPreservesResolutionFirstOrdering() {
+    func testLegacyActionUsesUnifiedAutoWithoutDroppingResolution() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
         settings.lensID = "wide"
@@ -5880,25 +5962,25 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
             format("small-fast-action", 1920, 1080, 120, modes: [1, 5])
         ]
         let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
-        XCTAssertEqual(options.first?.width, 4032)
-        XCTAssertEqual(options.first?.height, 3024)
-        XCTAssertEqual(options.first?.frameRate, 30)
-        XCTAssertFalse(options.contains { $0.width == 4096 })
+        XCTAssertEqual(options.first?.width, 4096)
+        XCTAssertEqual(options.first?.height, 3072)
+        XCTAssertEqual(options.first?.frameRate, 60)
+        XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .auto)
         XCTAssertTrue(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: .default, updated: settings))
     }
 
-    func testActionAndHorizonLockProducesUnsupportedStatusAndNoCombinations() {
+    func testLegacyActionAndHorizonUseUnifiedGyroPolicy() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
         settings.lensID = "wide"
         settings.videoStabilizationChoice = .action
         settings.horizonLockMode = .lock360
         XCTAssertEqual(VideoCombinationFormatPolicy.actionHorizonLockStatus(for: settings),
-                       VideoModeStabilizationPolicy.actionHorizonLockStatus(horizonLockEnabled: true))
+                       ActionHorizonLockStatus.available)
         XCTAssertTrue(VideoCombinationFormatPolicy.options(settings: settings, capability: CaptureCapability()).isEmpty)
     }
 
-    func testActionDoesNotInventResolutionOrFPSLimitsBeyondHardwareSupport() {
+    func testUnifiedChoiceKeepsGeneralVideoRateLimitForLegacyStrengths() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
         settings.lensID = "wide"
@@ -5907,9 +5989,9 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         capability.formats = [format("hardware-action", 1280, 720, 480, modes: [5])]
         let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
         XCTAssertEqual(options.first?.resolution, .hd720)
-        XCTAssertEqual(options.first?.frameRate, 480)
+        XCTAssertEqual(options.first?.frameRate, 240)
         settings.videoStabilizationChoice = .high
-        XCTAssertTrue(VideoCombinationFormatPolicy.options(settings: settings, capability: capability).isEmpty)
+        XCTAssertEqual(VideoCombinationFormatPolicy.options(settings: settings, capability: capability), options)
     }
 
     func testLegacyChoiceMigrationUsesTheStoredFallbackExactly() {
@@ -5920,11 +6002,11 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
             (.off, .off), (.standard, .low), (.cinematic, .medium), (.auto, .auto)
         ] {
             settings.stabilization = fallback
-            XCTAssertEqual(settings.effectiveVideoStabilizationChoice, choice)
+            XCTAssertEqual(settings.effectiveVideoStabilizationChoice, choice.unified)
         }
         settings.stabilization = .off
         settings.shakeStabilizationStrength = .high
-        XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .high)
+        XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .auto)
     }
 
     func testAutomaticDeviceDoesNotBorrowOtherLensFormatsAndUsesObservedSensorLabel() {

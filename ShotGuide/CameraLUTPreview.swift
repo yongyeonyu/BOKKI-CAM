@@ -757,6 +757,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let apertureBackgroundMask = segmentationSample?.apertureBackgroundMask
         let previousValidDisplayImage = latestValidDisplayImage
         let sourceInputUptime = segmentationSample?.frame.inputUptime ?? latestImageUptime
+        let renderStartedUptime = ProcessInfo.processInfo.systemUptime
         let colorPlan = segmentationSample?.frame.colorPlan ?? latestDisplayColorPlan
         let colorContract = colorPlan.colorContract
         inFlightInputUptime = sourceInputUptime
@@ -956,6 +957,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             colorSpace: renderColorSpace
         )
         let encodeDurationMs = (ProcessInfo.processInfo.systemUptime - encodeStartUptime) * 1_000
+        if CameraPerformanceProbe.enabled {
+            let probe = CameraPerformanceProbe.shared
+            probe.recordLatency(.previewQueueWait, milliseconds: (renderStartedUptime - sourceInputUptime) * 1_000)
+            probe.recordLatency(.previewEncode, milliseconds: encodeDurationMs)
+            probe.observePresentation(of: drawable, inputUptime: sourceInputUptime)
+        }
         renderLock.lock()
         inFlightEncodeDurationMs = encodeDurationMs
         renderLock.unlock()
@@ -1171,6 +1178,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private func finishRender(commandBuffer: MTLCommandBuffer?) {
         renderLock.lock()
         let completionUptime = ProcessInfo.processInfo.systemUptime
+        let completedInputUptime = inFlightInputUptime
         renderInFlight = false
         if let commandBuffer, commandBuffer.status == .completed {
             completedFrameCount += 1
@@ -1210,7 +1218,16 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             : nil
         renderLock.unlock()
         if commandBuffer?.status == .completed, CameraPerformanceProbe.enabled {
-            CameraPerformanceProbe.shared.processedPreviewCompleted()
+            let probe = CameraPerformanceProbe.shared
+            probe.processedPreviewCompleted()
+            if let completedInputUptime {
+                probe.recordLatency(.previewInputToGPUCompletion,
+                    milliseconds: (completionUptime - completedInputUptime) * 1_000)
+            }
+            if let commandBuffer, commandBuffer.gpuEndTime > commandBuffer.gpuStartTime {
+                probe.recordLatency(.previewGPU,
+                    milliseconds: (commandBuffer.gpuEndTime - commandBuffer.gpuStartTime) * 1_000)
+            }
         }
         if let firstFrameFields {
             CameraDiagnostics.shared.record("lut_preview_first_frame", fields: firstFrameFields)

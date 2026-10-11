@@ -8,3 +8,7 @@ temp.md
 
 # Independently managed support-site repository; preserve its own Git history.
 /yyy-cam-support/
+
+# Regenerable Python bytecode from validation scripts.
+__pycache__/
+*.py[cod]

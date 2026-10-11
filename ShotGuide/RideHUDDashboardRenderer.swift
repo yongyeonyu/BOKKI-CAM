@@ -1,4 +1,5 @@
 import CameraUI
+import CameraCore
 import CoreGraphics
 import Foundation
 import UIKit
@@ -154,6 +155,7 @@ enum RideHUDDashboardLayoutMetrics {
 /// Core Graphics counterpart of the live Dashboard HUD. The optional map image
 /// lets the processing owner provide the same map snapshot used by export.
 enum RideHUDDashboardRenderer {
+    private static let timestampFormatter = RideHUDTimestampFormatter()
     static func draw(
         in context: CGContext,
         canvasSize: CGSize,
@@ -189,13 +191,8 @@ enum RideHUDDashboardRenderer {
             }
             context.restoreGState()
         }
-        let dateFormatter = DateFormatter()
-        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-        dateFormatter.timeZone = .autoupdatingCurrent
-        dateFormatter.dateFormat = "yyyy/MM/dd\nHH:mm:ss"
-
         drawText(
-            dateFormatter.string(from: timestamp),
+            timestampFormatter.string(from: timestamp),
             in: RideHUDDashboardLayoutMetrics.placedFrame(for: .date, layout: layout, in: canvasSize),
             fontSize: RideHUDDashboardLayoutMetrics.fontSize(
                 for: .date,
