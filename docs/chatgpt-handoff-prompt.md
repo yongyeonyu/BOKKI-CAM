@@ -1,7 +1,9 @@
-## 최신 배포 작업 — TFREL1012A (2026-10-12)
-- 사용자 승인: worktree clean·main commit/push·TestFlight 빌드업 및 심사 미완료 시 최신 빌드 교체. 현재1.0.3(18)는 WAITING_FOR_REVIEW이고 최신 TestFlight는20입니다. 배포21을 준비합니다.
-- 아래 STBAUT1011 소스551과 현재 코드는 번호 변경 전 전부 일치합니다. 기존 실기기/호스트 증거를 재사용하며 실제 손흔들림/11/장시간/LUT 제안 대기는 보존합니다. 앱/확장/Watch8설정의 build21만 올리고 원본·큐·이전 archive/IPA는 보존합니다.
-- 진행 결과는 `temp.md`/`test.md` TFREL1012A와 `/private/tmp/SG2801-devlogs/TFREL1012A` 기준입니다. App Store Connect 웹 로그인 요청이 대기 중이며 API 업로드·심사 진행과 웹 내부 그룹/테스터 증거를 구분합니다.
+## 최신 배포 — TFREL1012A (2026-10-12)
+- 소스 main `70edc300237dc121a136de98cf7cc8ccc85b5918` 커밋·푸시 후 BOKKI CAM1.0.3(21) 서명 archive/export/upload 및 Apple VALID를 확인했습니다. 최종 문서 커밋/원격 SHA·clean은 `/private/tmp/SG2801-devlogs/TFREL1012A/final-git.json` 기준입니다.
+- TestFlight: BOKKI CAM Internal 동일group ID의137빌드·1테스터,21 IN_BETA_TESTING. 실제 웹의21 “테스트 중” 및 테스터 노출 PASS. 이전19/20 웹 대기도 해소했습니다.21 클라이언트 설치는 별도 미실행이며 직전 개발 설치는 STBAUT1011의20입니다.
+- App Store: 미승인/심사 대기18을21로 교체·재제출했습니다. 새submission `3936fbf6-7754-4e2c-b751-a26dcb58d9c1`, 제출 2026-10-12 01:08:45 KST, 선택build `7f9eda58-d46c-4453-ae60-96305d0aad37`. API/web 모두 WAITING_FOR_REVIEW, AFTER_APPROVAL 유지. 아직 승인·공개가 아닙니다.10locale/20사진·연락처/demo·식별자를 보존했고 notes의 새21 안내 및 HealthKit 삭제 메모를 확인했습니다.
+- source551 중build번호 외550동일로 기존 호스트43/18 native21고유/22실행/4K30저장3건을 재사용했습니다. 실제 손흔들림·전체 화면 지연·11/장시간/LUT 정책 미완료는 temp.md에 유지합니다. 이번 기기/Photos/큐 작업0이며21 TestFlight 업로드를 기기 설치로 보고하지 않습니다.
+- 결과/명령: `test.md` TFREL1012A·`docs/app-store/TFREL1012A/verification.json` 및 `/private/tmp/SG2801-devlogs/TFREL1012A/commands.txt`. Archive `BOKKI-CAM-1.0.3-21.xcarchive`, IPA `export/BOKKI CAM.ipa`를 보존합니다. 완료한 upload/cancel/submit helper를 다시 실행하거나 같은 IPA를 재업로드하지 않습니다. 아래 이전 기록은 당시 상태입니다.
 
 ## 최신 작업 — STBAUT1011 (2026-10-12)
 - 사용자 요청: 손떨림 Auto 지연 수정·제어 통합·오픈소스 적용. Off/On UI, native lowLatency→standard, Horizon gyro One Euro/시간 보간 구현. 아이폰18 실제 프레임 도착1.57초→65~69ms,4K30 저장3개 PASS.

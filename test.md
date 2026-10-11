@@ -1,8 +1,14 @@
-## TFREL1012A — 2026-10-12 main 반영·TestFlight21·심사 교체
-- 요청/준비: 현재 옴니 소음·PCM/성능·시네마 앨범·손떨림 변경을 보존해 main에 반영하고 TestFlight1.0.3(21)을 배포합니다. App Store 현재1.0.3(18)는 WAITING_FOR_REVIEW이며10locale/20사진을 유지한 채 새 빌드 준비 후 조건을 다시 확인해 교체·재제출합니다.
-- 검증 재사용: STBAUT1011 최종 Release의551 source가 번호 변경 전 전부 일치했습니다. 호스트43·18 native21고유/22실행·4K30 영상3개·일반 실행/기존 설정·큐·파일 보존 근거를 재사용합니다. 손흔들림/화면 전체 지연과11 미검증, PERF 장시간 및 LUT 저장 정책 제안은 별도 대기를 유지합니다.
-- 변경: 앱/확장/Watch8설정 build20→21, marketing1.0.3 유지. 재생성 가능한 Python bytecode2개는 .gitignore로 제외하고 파일 자체는 보존합니다. 다른 소스/사용자 자료를 삭제·초기화하지 않습니다.
-- 진행 근거: `/private/tmp/SG2801-devlogs/TFREL1012A/commands.txt`·`release-plan.json`·`validation-reuse-before.json`·`store-snapshot-before.json`. 실제 커밋/서명 archive/업로드/내부 그룹/심사 결과는 후속 readback으로 기록하며 아직 성공으로 처리하지 않습니다.
+## TFREL1012A — 2026-10-12 main 반영·TestFlight21·심사 교체 완료
+- 결과: 소스 main 커밋 `70edc300237dc121a136de98cf7cc8ccc85b5918` push/원격 SHA 일치·clean 확인 후 BOKKI CAM1.0.3(21)을 업로드했습니다. Apple VALID, BOKKI CAM Internal137빌드·1테스터·IN_BETA_TESTING 및 실제 웹 빌드21 “테스트 중”/테스터 노출 PASS. 최종 결과 문서 커밋/푸시·clean은 artifact `final-git.json` 기준입니다.
+- 심사: 직전1.0.3(18)는 WAITING_FOR_REVIEW였고 교체 직전에도 확인했습니다. 새21의 VALID/Internal 반영 이후 기존 제출을 취소해21을 선택하고 재제출했습니다. 새 submission `3936fbf6-7754-4e2c-b751-a26dcb58d9c1`, 제출 2026-10-12 01:08:45 KST, API·실제 배포 화면 모두1.0.3(21)/WAITING_FOR_REVIEW입니다. AFTER_APPROVAL 자동 출시를 유지했으며 아직 App Store 승인·공개 완료는 아닙니다.
+- 변경/보존: 기존 옴니 소음·PCM/성능·시네마 앨범·손떨림 개선을 커밋했습니다. STBAUT1011의551 source 중550동일, 나머지 project 파일은 앱/확장/Watch8설정 build20→21만 변경했음을 정규화 SHA로 확인했습니다. marketing1.0.3 유지. Python bytecode2개는 .gitignore로 제외하고 디스크 파일은 보존했습니다.
+- 검증 재사용: 같은 소스의 호스트43·18 native21고유/22실행·4K30 저장본3개·Release 일반 실행/설정·기존 큐·파일 보존 근거를 재사용했습니다. 실제 손흔들림·화면 전체 지연,11 추가검증,PERF 장시간/LUT 저장 정책 제안은 별도 대기입니다. 이번 기기 조회/설치/실행/촬영·Photos/설정/큐 쓰기·simulator/runtime 작업0이며21 TestFlight 클라이언트 설치는 하지 않았습니다.
+- 배포 검증: owner.pid+owner.json 공용 lock·고정 DerivedData·jobs2로 archive173.478초/export16.890초/upload70.296초 모두 exit0.551source/580archive inputs drift0, 앱·확장3개1.0.3(21)·strict signature·dSYM UUID/HealthKit 부재·GPU entitlement·iPhone-only/Watch 제외 PASS. MediaPipe Apache-2.0 고지의 실제 archive bundle 포함 PASS.
+- IPA:21,613,458bytes, SHA256 `1051aadd7eff23193f54b031807f9a840a93a78530ea3c31ef546644780d4960`. Delivery UUID와 processed build ID `7f9eda58-d46c-4453-ae60-96305d0aad37` 일치·정확한app1.0.3(21)/업로드 시각 대조 PASS. 업로드1회, 중복 업로드0.
+- 스토어 보존:10locale 텍스트/제목·20스크린샷 ID/파일명/크기/checksum/이미지·앱 식별자·출시 설정은 교체 전/직전/후 동일합니다. 심사 notes의 Build21 및 변경 내용만 갱신했고 HealthKit/CareKit 삭제 안내·contact/demo 설정은 보존했습니다. TestFlight ko/en-US 설명만 새21에 반영하며 기존 빌드/테스터 ID/그룹 속성은 보존했습니다.
+- 웹 후속 완료: 대표님의 로그인 완료 후 빌드19·20도 같은 그룹에서 “테스트 중”과 테스터1명 노출을 확인했습니다. TFMAIN1010/TFOMNI1010의 남은 웹 gate와 본 요청만 temp.md에서 제거하고 다른 기능 수락은 유지했습니다. 웹에 표시된 테스터의 마지막 설치는20이며21 클라이언트 설치/실행 증거로 사용하지 않습니다.
+- 감사 기록: 최종 mutation audit가 Apple이 미리 만든 beta localization의 PATCH를 처음에 허용하지 않아 기록 단계에서 중단됐습니다. 새21에서 읽은 정확한 localization ID와 예정된 ko/en-US 내용만 허용하도록 보완 후 PASS. 이 보완으로 추가 서버 mutation은 없으며 `finalize-audit-initial.json`에 보존했습니다.
+- 명령/산출물: `/private/tmp/SG2801-devlogs/TFREL1012A/commands.txt`·`api-commands.jsonl`·`verification.json`·`processing-readback.json`·`internal-readback.json`·`internal-web-readback.json`·`review-result.json`·`store-web-readback.json`·`store-metadata-preservation-after.json` 및 `docs/app-store/TFREL1012A/verification.json`. Archive: `/private/tmp/SG2801-devlogs/TFREL1012A/BOKKI-CAM-1.0.3-21.xcarchive`; IPA: `/private/tmp/SG2801-devlogs/TFREL1012A/export/BOKKI CAM.ipa`. 웹 screenshot/연락처 포함 원문은 artifact에만 보관하고 Git에는 넣지 않았습니다.
 
 ## STBAUT1011 — 2026-10-11~12 손떨림 방지 통합·Auto 지연
 - 상태: 구현·호스트43개·아이폰18 native21개 고유 검사(22실행) PASS. 최종 Release 설치·일반 실행·화면 및 설정/기존 데이터 보존 PASS. 실제 손흔들림·화면 전체 지연 수락은 남았습니다.

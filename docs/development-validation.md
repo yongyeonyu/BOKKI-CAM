@@ -1,8 +1,9 @@
-## TFREL1012A main·TestFlight21·심사 교체 (2026-10-12)
+## TFREL1012A main·TestFlight21·심사 교체 완료 (2026-10-12)
 
-- 명령/결과는 `/private/tmp/SG2801-devlogs/TFREL1012A/commands.txt`·`api-commands.jsonl`·`test.md` TFREL1012A에 기록합니다. 기존 STBAUT1011의551 source SHA를 비교하고 build 번호 외 변경이 없는 검증은 재사용합니다.
-- main 푸시 후 고정 DerivedData/owner.pid+owner.json 공용 lock/jobs2로 archive·export·upload를 순차 실행합니다. 키/토큰은 로그에 남기지 않습니다.
-- Apple VALID와 BOKKI CAM Internal의 정확한1.0.3(21)·그룹/테스터 목록을 확인합니다. 심사가 미완료인 상태를 다시 확인한 뒤 제출 취소→21선택→재제출하며10locale/20사진·contact/demo·releaseType을 보존합니다. 실제 완료 단계는 API/web readback으로 판정합니다.
+- 실제 명령은 `/private/tmp/SG2801-devlogs/TFREL1012A/commands.txt`·`api-commands.jsonl`, 결과는 `test.md` TFREL1012A 및 `docs/app-store/TFREL1012A/verification.json`에 있습니다. 완료된 mutation helper는 재실행하지 않습니다.
+- 실행 순서: `asc.py`/`store-snapshot.py before`→source SHA·build21 변경→main commit/push→`release-pipeline.py`의 archive/export/upload→`poll-build.py`→`finish-internal.py`→실제 내부 그룹/테스터 화면 확인→`update-review.py`→실제1.0.3(21) 심사 대기 화면→`finalize.py`→문서 commit/push·final-git readback.
+- 빌드는 고정 DerivedData/owner.pid+owner.json 공용 lock/jobs2를 사용했고551source/580archive inputs drift0·서명/버전/dSYM PASS입니다. 키·토큰은 로그에 남기지 않았습니다. API/웹에21 VALID/IN_BETA_TESTING·137빌드/1테스터·새 WAITING_FOR_REVIEW를 확인했습니다.10locale/20사진과contact/demo/AFTER_APPROVAL 보존을 별도로 비교했습니다.
+- 파일: `BOKKI-CAM-1.0.3-21.xcarchive`, `export/BOKKI CAM.ipa`, `internal-builds-final.jpg`, `internal-testers-final.jpg`, `store-review-final.jpg`, `store-metadata-preservation-after.json`, `final-git.json`. 연락처가 보이는 웹 원문은 artifact에만 두며 Git에는 넣지 않습니다.21 TestFlight-client 설치·기기/Photos/큐 작업은 미실행입니다.
 
 ## STBAUT1011 손떨림 방지 통합 검증 (2026-10-12)
 
