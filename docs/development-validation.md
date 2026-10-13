@@ -1,8 +1,12 @@
-## TFMAIN1014 — main 반영·양 아이폰 설치·TestFlight 1.0.3(23) (2026-10-14, 진행 중)
-- 승인된 RFTOP1013A/IP11V1013A/OISAU1014A 코드와 build23을 main에 반영합니다. ASC fresh 조회에서1.0.3 최신22 VALID 확인, 앱·확장·Watch 설정8곳23으로 갱신했습니다.
-- 변경 전 normal r15b source587 SHA 동일, native23PASS·저장본9decode·126모드/lens 일치·54fresh preview 근거 재사용. 전체UI/ordinary startup/latency 목표 미완료는 유지합니다.
-- signed Release archive/export/upload, 양기기 업데이트 및 기존 설정/큐 보존, 내부 그룹 API/web readback을 별도 수락합니다. App Store 심사 선택은 변경하지 않습니다.
-- 실행 명령/근거: /private/tmp/SG2801-devlogs/TFMAIN1014/commands.txt 및 같은 root JSON/log/archive/IPA. 설치와 기능 검사는 구분합니다.
+## TFMAIN1014 — main 반영·TestFlight23 API 배포 완료 / 양 기기 설치·웹 확인 대기 (2026-10-14)
+- main 소스 commit `5ec1fd716bae0fa7e3b4172303fdb749a6f81e37` push·원격SHA 일치·clean을 확인했습니다. 이후 이 증거 문서만 추가 반영합니다. 앱/확장/Watch build8설정은1.0.3(23)입니다.
+- r15b source587 SHA 일치 후 build번호만 갱신, native23PASS/로컬7+Photos2영상decode/126mode-lens 일치/54fresh preview 근거를 재사용했습니다. 전체UI·ordinary startup·latency 목표 미완료는 temp에 유지합니다.
+- Release archive137.424초/export32.013초/upload75.643초 성공, 배포입력537 drift0·메인+Controls+Capture 확장 서명/dSYM/버전·HealthKit 없음/Notice PASS. 최초검증 helper가 Capture의Extensions경로를 누락해 중단됐고 성공 archive를 재빌드 없이 수정된검증으로 재사용했습니다. normal acceptance macro off/XCTest bundle0.
+- Apple1.0.3(23) VALID, upload접수와build ID `c9143d44-b250-46e3-b73a-b57f4d77d950` 일치. BOKKI CAM Internal139빌드/1테스터·IN_BETA_TESTING API readback PASS, ko/en-US 안내 등록. 기존138빌드/테스터ID/그룹속성/심사선택21 동일, 심사변경0입니다.
+- 웹: 기존22목록의로그인상태는 보였으나23갱신을 위한reload에서세션만료/login authResult FAILED. 사용자로그인질문을 제출했고23빌드/테스터웹 수락은미완료입니다.
+- 기기:11/18 fresh조회 연결·passcodeRequired false·현재1.0.3(22)앱실행 확인. 로그는현작업을확정하기에오래되어 current idle질문을 제출했고 답변전종료/설치/일반실행/설정/큐/앨범 변경0입니다. install앱은이번archive의developer서명normal23이며새baseline/stability/설정·기존파일보존검사 후같은앱을한기기씩설치합니다. 설치성공은기능검사와별도입니다.
+- 명령/근거: `/private/tmp/SG2801-devlogs/TFMAIN1014/commands.txt`·api-commands.jsonl·verification.json·source-commit.json·archive-verification.json·internal-readback.json. 요약정본 `docs/app-store/TFMAIN1014/verification.json`.
+- 산출물: 같은root의 `BOKKI-CAM-1.0.3-23.xcarchive`, `export/BOKKI CAM.ipa`. 완료 upload/group helper재실행 금지. 양기기설치와웹readback이남아temp ID를지우지않습니다.
 
 ## OISAU1014A 아이폰11 자동 검증 재개 (2026-10-14)
 

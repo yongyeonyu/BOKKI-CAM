@@ -1,0 +1,133 @@
+{
+  "requestID": "TFMAIN1014",
+  "status": "Awaiting device idle confirmation and ASC web login",
+  "appName": "BOKKI CAM",
+  "version": "1.0.3",
+  "build": "23",
+  "sourceCommit": {
+    "head": "5ec1fd716bae0fa7e3b4172303fdb749a6f81e37",
+    "status": "",
+    "remote": "5ec1fd716bae0fa7e3b4172303fdb749a6f81e37"
+  },
+  "validationReuse": {
+    "sourceCount": 587,
+    "sourceDriftBeforeBump": 0,
+    "nativeTests": 23,
+    "savedVideosDecode": 9,
+    "modeLensMatches": 126,
+    "freshPreviewWindows": 54,
+    "fullUIPending": true,
+    "startupLatencyPending": true
+  },
+  "archiveInputCount": 537,
+  "sourceDrift": [],
+  "archive": {
+    "archive": "/private/tmp/SG2801-devlogs/TFMAIN1014/BOKKI-CAM-1.0.3-23.xcarchive",
+    "bundles": [
+      {
+        "bundle": "com.taption.shotguide",
+        "displayName": "BOKKI CAM",
+        "version": "1.0.3",
+        "build": "23",
+        "binarySHA256": "e2dcf01068eefa3edc59b10193b2c3310ce78ee0b566f17be66166c1a98e5142",
+        "signature": true,
+        "dSYMMatches": true,
+        "uuids": [
+          [
+            "82DA021B-A94C-3DEA-9F94-4C4B9C2C2437",
+            "arm64"
+          ]
+        ]
+      },
+      {
+        "bundle": "com.taption.shotguide.controls",
+        "displayName": "BOKKI CAM Controls",
+        "version": "1.0.3",
+        "build": "23",
+        "binarySHA256": "ab1aae0bb985eccd034c7f9f1521c3f2f1de0ad152aba99a35b6f7fc9929b94a",
+        "signature": true,
+        "dSYMMatches": true,
+        "uuids": [
+          [
+            "1981AE16-4289-3DB0-AC66-B05E24EA6604",
+            "arm64"
+          ]
+        ]
+      },
+      {
+        "bundle": "com.taption.shotguide.capture",
+        "displayName": "BOKKI CAM Camera",
+        "version": "1.0.3",
+        "build": "23",
+        "binarySHA256": "115706dda58236cf2402d362f956dcd3d0a8421199e474ee32634955e09d2554",
+        "signature": true,
+        "dSYMMatches": true,
+        "uuids": [
+          [
+            "7659994B-8F01-39DB-B6A5-6D3EDE2BD9DD",
+            "arm64"
+          ]
+        ]
+      }
+    ],
+    "iphoneOnly": true,
+    "watchExcluded": true,
+    "mediaPipeNoticePresent": true
+  },
+  "pipeline": {
+    "archive": "/private/tmp/SG2801-devlogs/TFMAIN1014/BOKKI-CAM-1.0.3-23.xcarchive",
+    "ipa": "/private/tmp/SG2801-devlogs/TFMAIN1014/export/BOKKI CAM.ipa",
+    "sourceCount": 537,
+    "sourceDrift": [],
+    "uploadExitCode": 0,
+    "uploadedAtUTC": "2026-10-13T20:35:04Z",
+    "archiveReusedAfterVerificationPathCorrection": true
+  },
+  "receiptIdentity": {
+    "deliveryUUID": "c9143d44-b250-46e3-b73a-b57f4d77d950",
+    "buildID": "c9143d44-b250-46e3-b73a-b57f4d77d950",
+    "matches": true
+  },
+  "testFlight": {
+    "appID": "6804921457",
+    "buildID": "c9143d44-b250-46e3-b73a-b57f4d77d950",
+    "version": "1.0.3",
+    "build": "23",
+    "groupID": "6a07ae25-4122-4f8d-b215-16874a39683b",
+    "groupName": "BOKKI CAM Internal",
+    "buildCount": 139,
+    "testerCount": 1,
+    "internalState": "IN_BETA_TESTING",
+    "priorBuildsPreserved": true,
+    "testerIDsPreserved": true,
+    "groupAttributesPreserved": true,
+    "reviewBuildPreserved": true,
+    "notesLocales": [
+      "en-US",
+      "ko"
+    ],
+    "webReadback": "pending"
+  },
+  "devices": {
+    "11": {
+      "connected": true,
+      "unlockedAtPreflight": true,
+      "existingBuild": "22",
+      "appRunning": true,
+      "installPerformed": false
+    },
+    "18": {
+      "connected": true,
+      "unlockedAtPreflight": true,
+      "existingBuild": "22",
+      "appRunning": true,
+      "installPerformed": false
+    }
+  },
+  "webReadback": "Session expired after reload; login required",
+  "reviewMutationPerformed": false,
+  "deviceMutationPerformed": false,
+  "previousIncompleteAcceptancePreserved": true,
+  "artifactRoot": "/private/tmp/SG2801-devlogs/TFMAIN1014",
+  "commands": "/private/tmp/SG2801-devlogs/TFMAIN1014/commands.txt"
+}
