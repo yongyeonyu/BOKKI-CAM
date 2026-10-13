@@ -1,12 +1,12 @@
-## TFMAIN1014 — main 반영·TestFlight23 API 배포 완료 / 양 기기 설치·웹 확인 대기 (2026-10-14)
-- main 소스 commit `5ec1fd716bae0fa7e3b4172303fdb749a6f81e37` push·원격SHA 일치·clean을 확인했습니다. 이후 이 증거 문서만 추가 반영합니다. 앱/확장/Watch build8설정은1.0.3(23)입니다.
-- r15b source587 SHA 일치 후 build번호만 갱신, native23PASS/로컬7+Photos2영상decode/126mode-lens 일치/54fresh preview 근거를 재사용했습니다. 전체UI·ordinary startup·latency 목표 미완료는 temp에 유지합니다.
-- Release archive137.424초/export32.013초/upload75.643초 성공, 배포입력537 drift0·메인+Controls+Capture 확장 서명/dSYM/버전·HealthKit 없음/Notice PASS. 최초검증 helper가 Capture의Extensions경로를 누락해 중단됐고 성공 archive를 재빌드 없이 수정된검증으로 재사용했습니다. normal acceptance macro off/XCTest bundle0.
-- Apple1.0.3(23) VALID, upload접수와build ID `c9143d44-b250-46e3-b73a-b57f4d77d950` 일치. BOKKI CAM Internal139빌드/1테스터·IN_BETA_TESTING API readback PASS, ko/en-US 안내 등록. 기존138빌드/테스터ID/그룹속성/심사선택21 동일, 심사변경0입니다.
-- 웹: 기존22목록의로그인상태는 보였으나23갱신을 위한reload에서세션만료/login authResult FAILED. 사용자로그인질문을 제출했고23빌드/테스터웹 수락은미완료입니다.
-- 기기:11/18 fresh조회 연결·passcodeRequired false·현재1.0.3(22)앱실행 확인. 로그는현작업을확정하기에오래되어 current idle질문을 제출했고 답변전종료/설치/일반실행/설정/큐/앨범 변경0입니다. install앱은이번archive의developer서명normal23이며새baseline/stability/설정·기존파일보존검사 후같은앱을한기기씩설치합니다. 설치성공은기능검사와별도입니다.
-- 명령/근거: `/private/tmp/SG2801-devlogs/TFMAIN1014/commands.txt`·api-commands.jsonl·verification.json·source-commit.json·archive-verification.json·internal-readback.json. 요약정본 `docs/app-store/TFMAIN1014/verification.json`.
-- 산출물: 같은root의 `BOKKI-CAM-1.0.3-23.xcarchive`, `export/BOKKI CAM.ipa`. 완료 upload/group helper재실행 금지. 양기기설치와웹readback이남아temp ID를지우지않습니다.
+## TFMAIN1014 — main 반영·양 아이폰 설치·TestFlight1.0.3(23) 완료 (2026-10-14)
+- 승인된 녹화/처리 개선·리팩토링과 build23을 main 소스commit `5ec1fd716bae0fa7e3b4172303fdb749a6f81e37`으로push했습니다. 대기기록0215957 이후 이번완료증거만 추가push하며 최종main/remoteSHA·clean은artifact final-git-complete.json을 기준으로 합니다.
+- 사용자 두기기 작업없음/ASC로그인완료 확인 후 fresh lock·설정/기존파일baseline·설치직전stability 비교·archive source/signature/profile 확인을 수행했습니다.11 설치4.603초/18 설치1.953초 exit0, 양기기 BOKKI CAM1.0.3(23) readback PASS입니다.
+- 양기기 prefs/mode-settings 원문SHA 동일.11 support1219/tmp440,18 support1206/tmp619 기존파일 size/mtime 동일·추가변경삭제0. 앱제거/초기화/큐삭제/촬영0. 설치후실행중main app각0이며기존큐자동재개보호로ordinary launch를하지않았습니다. 설치수락을기능검사통과로확대하지않습니다.
+- r15b source587 SHA일치 확인후build번호만 변경, native23PASS/7local+2Photos영상decode/126mode-lens/54fresh preview 근거재사용. Release archive137.424초/export32.013초/upload75.643초 성공·배포입력537 drift0·메인/두확장 서명/버전/dSYM·HealthKit없음/Notice PASS. 최초helper의Capture Extensions경로누락을수정한검증으로성공archive를재사용,업로드1회. normal acceptance macro off/XCTest0.
+- AppleVALID·upload접수/buildID `c9143d44-b250-46e3-b73a-b57f4d77d950` 일치. BOKKI CAM Internal139빌드/1테스터 IN_BETA_TESTING, ko/en-US 안내등록·기존138빌드/테스터ID/그룹속성/심사선택21 보존.
+- 웹로그인복구 후실제그룹23 “테스트 중”·139빌드/1테스터·테스터화면의23설치표시를확인했습니다. 테스터설치표시는기능검사를대신하지않습니다. 기본viewport폭0으로첫캡처실패/좁은fullpage가있어임시1200×900에서readable증거를저장하고viewport를reset했습니다. 테스터연락처원문은artifact에만보존합니다.
+- 명령/근거: `/private/tmp/SG2801-devlogs/TFMAIN1014/commands.txt`·api-commands.jsonl·verification.json·web-readback.json·11/18-delivery-result.json·final-git-complete.json. 요약정본 `docs/app-store/TFMAIN1014/verification.json`.
+- 산출물: 같은root `BOKKI-CAM-1.0.3-23.xcarchive`, `export/BOKKI CAM.ipa`, `internal-builds-readable.jpg`, `internal-testers-readable.jpg`. 완료upload/group/install helper재실행금지. 별도 OISAU/IP11/RFTOP/ordinary startup·전체UI·latency 미완료는유지하고TFMAIN1014만temp에서제거합니다.
 
 ## OISAU1014A 아이폰11 자동 검증 재개 (2026-10-14)
 

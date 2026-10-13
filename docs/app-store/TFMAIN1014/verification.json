@@ -1,6 +1,6 @@
 {
   "requestID": "TFMAIN1014",
-  "status": "Awaiting device idle confirmation and ASC web login",
+  "status": "Completed main push, both device updates, and TestFlight internal delivery",
   "appName": "BOKKI CAM",
   "version": "1.0.3",
   "build": "23",
@@ -106,28 +106,56 @@
       "en-US",
       "ko"
     ],
-    "webReadback": "pending"
+    "webReadback": "PASS"
   },
   "devices": {
     "11": {
-      "connected": true,
-      "unlockedAtPreflight": true,
-      "existingBuild": "22",
-      "appRunning": true,
-      "installPerformed": false
+      "installed": true,
+      "appName": "BOKKI CAM",
+      "version": "1.0.3",
+      "build": "23",
+      "installSeconds": 4.602675290996558,
+      "preferencesBytesMatch": true,
+      "modeSettingsBytesMatch": true,
+      "supportFilesMetadataPreserved": 1219,
+      "tmpFilesMetadataPreserved": 440,
+      "addedChangedDeletedFiles": 0,
+      "ordinaryLaunchPerformed": false,
+      "runningMainAppCountAfterInstall": 0,
+      "functionalTestsThisRequest": 0
     },
     "18": {
-      "connected": true,
-      "unlockedAtPreflight": true,
-      "existingBuild": "22",
-      "appRunning": true,
-      "installPerformed": false
+      "installed": true,
+      "appName": "BOKKI CAM",
+      "version": "1.0.3",
+      "build": "23",
+      "installSeconds": 1.9526607500010869,
+      "preferencesBytesMatch": true,
+      "modeSettingsBytesMatch": true,
+      "supportFilesMetadataPreserved": 1206,
+      "tmpFilesMetadataPreserved": 619,
+      "addedChangedDeletedFiles": 0,
+      "ordinaryLaunchPerformed": false,
+      "runningMainAppCountAfterInstall": 0,
+      "functionalTestsThisRequest": 0
     }
   },
-  "webReadback": "Session expired after reload; login required",
+  "webReadback": {
+    "build": "1.0.3(23)",
+    "buildState": "테스트 중",
+    "buildCount": 139,
+    "testerCount": 1,
+    "testerScreenVisible": true,
+    "testerInstalledLabel": "1.0.3(23)",
+    "testerLabelIsNotDeviceFunctionalValidation": true,
+    "screenshot": "/private/tmp/SG2801-devlogs/TFMAIN1014/internal-builds-readable.jpg",
+    "testerScreenshot": "/private/tmp/SG2801-devlogs/TFMAIN1014/internal-testers-readable.jpg",
+    "initialScreenshotDefaultWidthZeroResolvedByTemporaryViewport": true
+  },
   "reviewMutationPerformed": false,
-  "deviceMutationPerformed": false,
+  "deviceMutationPerformed": "Update installs only; no uninstall, launch, media/queue reset",
   "previousIncompleteAcceptancePreserved": true,
   "artifactRoot": "/private/tmp/SG2801-devlogs/TFMAIN1014",
-  "commands": "/private/tmp/SG2801-devlogs/TFMAIN1014/commands.txt"
+  "commands": "/private/tmp/SG2801-devlogs/TFMAIN1014/commands.txt",
+  "completedAtUTC": "2026-10-13T22:45:54.283571+00:00"
 }
