@@ -3,6 +3,7 @@ import AudioToolbox
 import CoreMedia
 import CoreGraphics
 import CameraQualityCore
+import CameraCore
 import Foundation
 
 final class EnhancedMicrophoneRecorder: @unchecked Sendable {
@@ -157,30 +158,8 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
     private var lastAcceptedAudioSourceEndSeconds: Double?
     private var failure: Error?
 
-    /// Per-frame arrival cadence, measured twice: once on the host clock (when
-    /// the frame actually reached this recorder) and once in the frame's own PTS
-    /// domain (when the camera says it was captured).
-    ///
-    /// A video track is `lastPTS - firstPTS` long, so the track duration only
-    /// matches wall time when the two cadences agree. Comparing them per frame
-    /// splits the single "the track is too long" symptom into three causes that
-    /// need different fixes:
-    ///   * host steps even, PTS steps evenly larger  -> timestamp rate error
-    ///   * host steps bursty (near zero, then large) -> a queue is draining
-    ///   * PTS steps mostly even with a few big jumps -> frames really dropped
-    private var previousAcceptedVideoHostSeconds: Double?
-    private var videoHostStepCount = 0
-    private var videoHostStepTotalSeconds = 0.0
-    private var videoHostStepMinimumSeconds: Double?
-    private var videoHostStepMaximumSeconds: Double?
-    private var videoSourceStepCount = 0
-    private var videoSourceStepTotalSeconds = 0.0
-    private var videoSourceStepMinimumSeconds: Double?
-    private var videoSourceStepMaximumSeconds: Double?
-    private var videoSourceStepSlowCount = 0
-    private var videoSourceStepFastCount = 0
-    private var videoCadenceSamples: [String] = []
-    private var lastWrittenVideoSourceStepAnchor: Double?
+    // RFTOP1013A: the existing recorder lock owns the package cadence value.
+    private var videoCadence = VideoArrivalCadence()
     /// Host-clock instant the recording starts at. Frames captured before it are
     /// pre-roll and are dropped rather than written as the opening of the take.
     private var epochSourceSeconds = 0.0
@@ -674,17 +653,17 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
                 maxVideoGapAtSeconds: maximumVideoSourceGapAtSeconds,
                 videoGapCount: videoSourceGapCount,
                 videoGapTotalSeconds: videoSourceGapTotalSeconds,
-                hostStepCount: videoHostStepCount,
-                hostStepAverage: Self.averageStep(total: videoHostStepTotalSeconds, count: videoHostStepCount),
-                hostStepMinimum: videoHostStepMinimumSeconds,
-                hostStepMaximum: videoHostStepMaximumSeconds,
-                sourceStepCount: videoSourceStepCount,
-                sourceStepAverage: Self.averageStep(total: videoSourceStepTotalSeconds, count: videoSourceStepCount),
-                sourceStepMinimum: videoSourceStepMinimumSeconds,
-                sourceStepMaximum: videoSourceStepMaximumSeconds,
-                sourceStepSlowCount: videoSourceStepSlowCount,
-                sourceStepFastCount: videoSourceStepFastCount,
-                cadenceSamples: videoCadenceSamples.joined(separator: ","),
+                hostStepCount: videoCadence.host.count,
+                hostStepAverage: videoCadence.host.averageSeconds,
+                hostStepMinimum: videoCadence.host.minimumSeconds,
+                hostStepMaximum: videoCadence.host.maximumSeconds,
+                sourceStepCount: videoCadence.source.count,
+                sourceStepAverage: videoCadence.source.averageSeconds,
+                sourceStepMinimum: videoCadence.source.minimumSeconds,
+                sourceStepMaximum: videoCadence.source.maximumSeconds,
+                sourceStepSlowCount: videoCadence.sourceSlowCount,
+                sourceStepFastCount: videoCadence.sourceFastCount,
+                cadenceSamples: videoCadence.samples.map { String(format: "%.4f/%.4f", $0.hostSeconds, $0.sourceSeconds) }.joined(separator: ","),
                 epochFellBack: epochFellBack
             )
         }
@@ -1437,42 +1416,8 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         return end - start
     }
 
-    /// Accumulates the per-frame arrival cadence described at the field
-    /// declarations. Called from `appendVideo`, which already holds the lock.
     private func recordVideoCadence(sourceSeconds: Double) {
-        let host = Self.hostSeconds()
-        defer { previousAcceptedVideoHostSeconds = host }
-
-        var hostStep: Double?
-        if let previousHost = previousAcceptedVideoHostSeconds {
-            let step = host - previousHost
-            guard step >= 0 else { return }
-            hostStep = step
-            videoHostStepCount += 1
-            videoHostStepTotalSeconds += step
-            videoHostStepMinimumSeconds = min(videoHostStepMinimumSeconds ?? step, step)
-            videoHostStepMaximumSeconds = max(videoHostStepMaximumSeconds ?? step, step)
-        }
-        var sourceStep: Double?
-        if let previousSource = lastWrittenVideoSourceStepAnchor {
-            let step = sourceSeconds - previousSource
-            guard step >= 0 else { return }
-            sourceStep = step
-            videoSourceStepCount += 1
-            videoSourceStepTotalSeconds += step
-            videoSourceStepMinimumSeconds = min(videoSourceStepMinimumSeconds ?? step, step)
-            videoSourceStepMaximumSeconds = max(videoSourceStepMaximumSeconds ?? step, step)
-            // 20 ms is 50 fps, 15 ms is 66 fps: at a nominal 60 fps a healthy
-            // step is 16.7 ms and sits between the two.
-            if step > 0.020 { videoSourceStepSlowCount += 1 }
-            if step < 0.015 { videoSourceStepFastCount += 1 }
-        }
-        lastWrittenVideoSourceStepAnchor = sourceSeconds
-        if videoCadenceSamples.count < 10, let hostStep, let sourceStep {
-            videoCadenceSamples.append(
-                String(format: "%.4f/%.4f", hostStep, sourceStep)
-            )
-        }
+        videoCadence.record(sourceSeconds: sourceSeconds, hostSeconds: Self.hostSeconds())
     }
 
     /// Host-clock "now", sampled at the moment a sample is handed to the recorder.
@@ -1483,10 +1428,6 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
     /// timestamp-domain offset between the audio and video taps.
     private static func hostSeconds() -> Double {
         CMClockGetTime(CMClockGetHostTimeClock()).seconds
-    }
-
-    private nonisolated static func averageStep(total: Double, count: Int) -> Double? {
-        count > 0 ? total / Double(count) : nil
     }
 
     private nonisolated static func milliseconds(_ seconds: Double?) -> String {

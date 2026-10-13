@@ -495,7 +495,12 @@ final class DeferredPhotoProcessingTests: XCTestCase {
     }
 
     func testFutureManifestVersionIsVisibleReadOnlyAndCannotBeRetried() async throws {
-        let processing = DeferredPhotoProcessing()
+        // IP11V1013A: broad pending passes must see only this synthetic fixture.
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("IP11V1013A-future-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let store = DeferredPhotoJobStore(applicationSupportDirectory: support)
+        let processing = DeferredPhotoProcessing(jobStore: store)
         let takeID = try await processing.enqueueSinglePhoto(
             nativeResult: CaptureResult(
                 kind: .photo,
@@ -509,9 +514,8 @@ final class DeferredPhotoProcessingTests: XCTestCase {
             metadataSnapshot: nil,
             saveToPhotos: false
         )
-        defer { removeJobDirectory(takeID) }
-
-        let manifestURL = try jobDirectory(takeID).appendingPathComponent("manifest.json")
+        let manifestURL = try store.jobDirectory(for: takeID, create: false)
+            .appendingPathComponent("manifest.json")
         var manifest = try XCTUnwrap(JSONSerialization.jsonObject(
             with: Data(contentsOf: manifestURL)
         ) as? [String: Any])

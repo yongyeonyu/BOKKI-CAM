@@ -56,6 +56,9 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
         photoData = data
+        // OISAU1014A: maxPhotoDimensions is an upper bound, not the delivered size.
+        metadata["photoResolvedWidth"] = String(photo.resolvedSettings.photoDimensions.width)
+        metadata["photoResolvedHeight"] = String(photo.resolvedSettings.photoDimensions.height)
         if photo.isRawPhoto, let pixelBuffer = photo.pixelBuffer {
             let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
             metadata["bayerRAW"] = String(AVCapturePhotoOutput.isBayerRAWPixelFormat(pixelFormat))

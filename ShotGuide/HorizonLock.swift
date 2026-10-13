@@ -64,8 +64,11 @@ protocol HorizonLockMediaSink: AnyObject, Sendable {
     /// True only when the writer emitted the requested final framing crop.
     /// Other sinks keep the legacy post-recording crop path.
     var didApplyFinalAspectCrop: Bool { get }
+    /// OISAU1014A: source-clock zero must survive buffering for external audio alignment.
+    var videoTimelineOriginSeconds: Double? { get }
 }
 
 extension HorizonLockMediaSink {
     var didApplyFinalAspectCrop: Bool { false }
+    var videoTimelineOriginSeconds: Double? { nil }
 }

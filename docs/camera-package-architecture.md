@@ -1,5 +1,12 @@
 # ShotGuide camera package architecture
 
+## RFTOP1013A — processing 경계 보강 (2026-10-13)
+
+- CameraCore는 `CaptureProcessingRetryState`, `CaptureCompletionCache`, `VideoArrivalCadence`의 platform-neutral 상태를 소유합니다. 사진/영상 actor·recorder가 각 인스턴스의 동시 접근과 IO를 계속 소유하며 actor/lock 경계를 이동하지 않습니다.
+- 앱 adapter는 `DualAspectVideoProcessor`, `CameraPhotoLUTRenderer`, `CameraVideoColorProfile`, `RideHUDVideoProcessor`, `PhotoDepthMapNormalizer`, `CinematicBackgroundLUTRenderer`, `CameraLUTVideoProcessor`로 분리했습니다. 기존 pixel/export 본문·Codable 계약은 유지했습니다.
+- `CameraProcessing.swift`에는 frame processing/quality 계약 및 공용 quality bridge를 남겼습니다. Photo LUT와 frame processor가 공유하는 두 bridge 타입만 module internal이며 외부 API로 노출하지 않았습니다. 새 외부 라이브러리·타깃·의존 계층은 없습니다.
+- 호스트 17건·실제 iOS 컴파일 PASS. 양 실기기 acceptance는 아직 대기이며 속도/화질 개선을 측정한 변경이 아닙니다. test.md RFTOP1013A를 참고합니다.
+
 ## Current boundaries — 2026-10-06 (RELAPP1006)
 
 | Owner | Responsibility |

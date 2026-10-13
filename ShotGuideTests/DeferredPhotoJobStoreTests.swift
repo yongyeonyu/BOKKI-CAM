@@ -82,6 +82,31 @@ final class DeferredPhotoJobStoreTests: XCTestCase {
         }
     }
 
+    func testIP11V1013AUnchangedCheckpointPreservesBytesAndModificationDate() throws {
+        let directory = try store.jobDirectory(for: "unchanged", create: true)
+        let job = makeJob(takeID: "unchanged", stage: .completed)
+        try DeferredPhotoJobStore.persist(job, at: directory)
+        let url = directory.appendingPathComponent("manifest.json")
+        let bytes = try Data(contentsOf: url)
+        let date = Date(timeIntervalSince1970: 1_600_000_000)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        for _ in 0..<3 { try DeferredPhotoJobStore.persist(job, at: directory) }
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date, date)
+    }
+
+    func testIP11V1013AChangedCheckpointStillPersistsAtomically() throws {
+        let directory = try store.jobDirectory(for: "changed", create: true)
+        var job = makeJob(takeID: "changed", stage: .originalsPersisted)
+        try DeferredPhotoJobStore.persist(job, at: directory)
+        let url = directory.appendingPathComponent("manifest.json")
+        let oldBytes = try Data(contentsOf: url)
+        job.stage = .completed
+        try DeferredPhotoJobStore.persist(job, at: directory)
+        XCTAssertNotEqual(try Data(contentsOf: url), oldBytes)
+        XCTAssertEqual(try DeferredPhotoJobStore.loadJob(at: directory).stage, .completed)
+    }
+
     func testFutureSchemaAndCorruptManifestRemainUnchangedAfterReadFailure() throws {
         let directory = try store.jobDirectory(for: "future", create: true)
         try DeferredPhotoJobStore.persist(makeJob(takeID: "future"), at: directory)

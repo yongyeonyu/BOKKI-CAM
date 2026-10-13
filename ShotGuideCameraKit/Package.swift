@@ -57,7 +57,9 @@ let package = Package(
                 "BubbleLevelHapticPolicy.swift", "BubbleLevelProjection.swift", "RideHUDMapCameraPolicy.swift",
                 "RideHUDMapDirectionPolicy.swift", "RideHUDRecordingOutputPolicy.swift", "RideRecordingMetrics.swift", "PhotoLibraryLoadPhase.swift", "PhotoLibraryPaging.swift",
                 "PhotoQRCodePayload.swift", "CameraPerformanceStatistics.swift", "PhotoLibraryRefreshCoordinator.swift",
-                "RideHUDTimestampFormatter.swift", "CameraSessionLogExporter.swift"
+                "RideHUDTimestampFormatter.swift", "CameraSessionLogExporter.swift",
+                "CaptureProcessingRetryState.swift", "CaptureCompletionCache.swift", "VideoArrivalCadence.swift",
+                "RegularVideoFramePacing.swift"
             ],
             resources: [.copy("ThirdPartyNotices.txt")]
         ),

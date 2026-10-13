@@ -129,7 +129,7 @@ enum CaptureLifecycle: String, Sendable {
 typealias CaptureGraphDescriptor = CameraModesKit.SingleCameraGraphDescriptor
 
 extension SingleCameraGraphDescriptor {
-    static func forSettings(_ settings: ShotGuideCaptureSettings) -> CaptureGraphDescriptor {
+    static func forSettings(_ settings: ShotGuideCaptureSettings, sharesMovieData: Bool = false) -> CaptureGraphDescriptor {
         let normalized = settings.enforcingAudioPolicy()
         var contract = normalized.contractSettings
         contract.mode = normalized.singleCameraMode
@@ -137,7 +137,8 @@ extension SingleCameraGraphDescriptor {
             for: contract,
             livePhotoEnabled: normalized.livePhotoEnabled,
             enhancedMicrophoneEnabled: normalized.enhancedMicrophoneEnabled,
-            horizonLockEnabled: normalized.horizonLockMode.isEnabled
+            horizonLockEnabled: normalized.horizonLockMode.isEnabled,
+            sharesMovieData: sharesMovieData
         )
     }
 }

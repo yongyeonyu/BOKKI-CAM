@@ -56,4 +56,23 @@ final class MultiPhotoCaptureSettlingPolicyTests: XCTestCase {
         XCTAssertEqual(gate.observe([sample()], elapsedSeconds: 0.2), .waiting)
         XCTAssertEqual(gate.observe([sample()], elapsedSeconds: 0.4), .ready)
     }
+    func testIP11V1013AColdGraphCanSettleAfterWarmDeadline() {
+        var cold = MultiPhotoCaptureSettlingPolicy(isPreparedGraph: false)
+        XCTAssertEqual(cold.observe([sample(focus: true)], elapsedSeconds: 2), .waiting)
+        XCTAssertEqual(cold.observe([sample()], elapsedSeconds: 2.2), .waiting)
+        XCTAssertEqual(cold.observe([sample()], elapsedSeconds: 2.4), .ready)
+        var warm = MultiPhotoCaptureSettlingPolicy(isPreparedGraph: true)
+        XCTAssertEqual(warm.observe([sample(focus: true)], elapsedSeconds: 2), .timedOut)
+    }
+
+    func testIP11V1013AColdDeadlineStillRejectsUnsettledFocus() {
+        var cold = MultiPhotoCaptureSettlingPolicy(isPreparedGraph: false)
+        XCTAssertEqual(cold.observe([sample(focus: true)], elapsedSeconds: 4.9), .waiting)
+        XCTAssertEqual(cold.observe([sample(focus: true)], elapsedSeconds: 5), .timedOut)
+        XCTAssertEqual(cold.unsettledRoles, [.backTelephoto])
+        var fast = MultiPhotoCaptureSettlingPolicy(isPreparedGraph: false)
+        XCTAssertEqual(fast.observe([sample()], elapsedSeconds: 0), .waiting)
+        XCTAssertEqual(fast.observe([sample()], elapsedSeconds: 0.2), .ready)
+    }
+
 }

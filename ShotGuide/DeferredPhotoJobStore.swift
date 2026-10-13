@@ -388,7 +388,14 @@ struct DeferredPhotoJobStore {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(job)
-        try write(data, to: directory.appendingPathComponent("manifest.json"))
+        let manifest = directory.appendingPathComponent("manifest.json")
+        // IP11V1013A: an unchanged checkpoint must not rewrite completed takes.
+        // Keep protection updates while avoiding atomic IO and timestamp churn.
+        if (try? Data(contentsOf: manifest, options: .mappedIfSafe)) != data {
+            try write(data, to: manifest)
+        } else {
+            try protect(manifest)
+        }
         try protect(directory)
     }
 

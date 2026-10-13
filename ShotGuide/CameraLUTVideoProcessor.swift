@@ -1,0 +1,406 @@
+@preconcurrency import AVFoundation
+import CameraMediaProcessing
+#if canImport(Cinematic)
+import Cinematic
+#endif
+import CoreImage
+import Foundation
+import LUTKit
+import Vision
+
+// RFTOP1013A: rendering responsibility extracted without changing the pipeline.
+struct CameraLUTVideoResult: Sendable {
+    let sourceURL: URL
+    let derivativeURL: URL
+    let lutIdentifier: String
+    let intensity: Double
+    let backgroundMaskSource: String
+}
+
+private final class CinematicBackgroundMaskReadback: @unchecked Sendable {
+    private let lock = NSLock()
+    private var depthFrames = 0
+    private var visionFrames = 0
+    private var unavailableFrames = 0
+
+    func record(_ source: String) {
+        lock.lock()
+        switch source {
+        case "cinematic_disparity": depthFrames += 1
+        case "vision_person_segmentation": visionFrames += 1
+        default: unavailableFrames += 1
+        }
+        lock.unlock()
+    }
+
+    var hasUnavailable: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return unavailableFrames > 0
+    }
+
+    var summary: String {
+        lock.lock()
+        defer { lock.unlock() }
+        let sources = [
+            depthFrames > 0 ? "cinematic_disparity" : nil,
+            visionFrames > 0 ? "vision_person_segmentation" : nil,
+            unavailableFrames > 0 ? "unavailable" : nil
+        ].compactMap { $0 }
+        if sources.count > 1 { return "mixed:" + sources.joined(separator: "+") }
+        if let source = sources.first { return source }
+        return "unavailable"
+    }
+}
+
+private protocol CinematicDisparityMaskProviding: Sendable {
+    func backgroundMask(at time: CMTime, extent: CGRect) -> CIImage?
+}
+
+#if canImport(Cinematic)
+private final class CinematicDisparityMaskProvider: CinematicDisparityMaskProviding, @unchecked Sendable {
+    private let lock = NSLock()
+    private let reader: AVAssetReader
+    private let output: AVAssetReaderTrackOutput
+    private let script: CNScript
+    private let preferredTransform: CGAffineTransform
+    private var sample: CMSampleBuffer?
+
+    init(asset: AVAsset) async throws {
+        let info = try await CNAssetInfo(asset: asset)
+        script = try await CNScript(asset: asset)
+        preferredTransform = info.preferredTransform
+        reader = try AVAssetReader(asset: asset)
+        output = AVAssetReaderTrackOutput(
+            track: info.cinematicDisparityTrack,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_DisparityFloat16
+            ]
+        )
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else {
+            throw CaptureError.captureFailed("시네마틱 disparity reader를 구성할 수 없습니다.")
+        }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw reader.error ?? CaptureError.captureFailed("시네마틱 disparity를 읽을 수 없습니다.")
+        }
+    }
+
+    func backgroundMask(at time: CMTime, extent: CGRect) -> CIImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        let tolerance = CMTime(value: 1, timescale: 15)
+        while sample == nil
+            || CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample!), time - tolerance) < 0 {
+            guard let next = output.copyNextSampleBuffer() else { break }
+            sample = next
+        }
+        guard let sample,
+              let buffer = CMSampleBufferGetImageBuffer(sample),
+              abs(CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample) - time)) <= 0.12,
+              let frame = script.frame(at: time, tolerance: tolerance) else { return nil }
+        var disparity = CIImage(cvPixelBuffer: buffer)
+        if !preferredTransform.isIdentity {
+            disparity = disparity.transformed(by: preferredTransform)
+        }
+        return CameraMaskCompositor.depthBackgroundMask(
+            disparity,
+            threshold: frame.focusDisparity,
+            isDisparity: true,
+            to: extent
+        )
+    }
+}
+#endif
+
+actor CameraLUTVideoProcessor {
+    private let context: CIContext
+    private let usesSoftwareRenderer: Bool
+
+    init(usesSoftwareRenderer: Bool = false) {
+        self.usesSoftwareRenderer = usesSoftwareRenderer
+        context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer])
+    }
+
+    func process(
+        sourceURL: URL,
+        item: CameraLUTItem,
+        intensity: Double,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        backgroundOnly: Bool = false,
+        regionalLUT: RegionLUTSnapshot? = nil,
+        softwareApertureFNumber: Double? = nil
+    ) async throws -> CameraLUTVideoResult {
+        let hasRegionalEffect = regionalLUT?.hasEffect == true
+        // APRALL2801: outside Cinematic the recorded file gets the same masked
+        // background blur the preview shows, baked in this LUT export pass so
+        // the saved video matches the preview.
+        let apertureFNumber = softwareApertureFNumber
+        let wantsSoftwareAperture = apertureFNumber
+            .map { SoftwareApertureRenderer.hasEffect(fNumber: $0) } ?? false
+        let hasLUTEffect = regionalLUT != nil ? hasRegionalEffect : !item.isIdentity
+        guard hasLUTEffect || wantsSoftwareAperture else {
+            return CameraLUTVideoResult(
+                sourceURL: sourceURL,
+                derivativeURL: sourceURL,
+                lutIdentifier: regionalLUT?.metadataIdentifier ?? item.id,
+                intensity: 0,
+                backgroundMaskSource: backgroundOnly ? "identity" : "full_frame"
+            )
+        }
+        let asset = AVURLAsset(url: sourceURL)
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw CaptureError.captureFailed("LUT 영상 트랙을 찾을 수 없습니다.")
+        }
+        let colorProfile = CameraVideoColorProfile.read(
+            from: try await videoTrack.load(.formatDescriptions).first
+        )
+        _ = try await asset.load(.duration)
+        let amount = min(max(intensity, 0), 1)
+        let renderContext = context
+        let usesSoftwareRenderer = usesSoftwareRenderer
+        // Prepare the LUT cube(s) ONCE, outside the per-frame closure. Passing
+        // preparedCubeData into filteredImage avoids re-fingerprinting the full
+        // 64^3 cube (786k floats) on every frame of the export.
+        let preparedFullCube = CameraLUTRenderer.prepareCubeData(for: item)
+        let preparedPersonCube = regionalLUT?.person.flatMap {
+            CameraLUTRenderer.prepareCubeData(for: CameraLUTItem(cube: $0))
+        }
+        let preparedBackgroundCube = regionalLUT?.background.flatMap {
+            CameraLUTRenderer.prepareCubeData(for: CameraLUTItem(cube: $0))
+        }
+        // Cap the person-segmentation analysis resolution so Vision does not run
+        // full-res inference per frame (the dominant cinematic-bake cost).
+        let segmentationMaxDimension: CGFloat = 720
+        let disparityProvider: (any CinematicDisparityMaskProviding)?
+#if canImport(Cinematic)
+        let isCinematicAsset = (backgroundOnly || hasRegionalEffect || wantsSoftwareAperture)
+            ? await CNAssetInfo.isCinematic(asset: asset)
+            : false
+        disparityProvider = isCinematicAsset
+            ? try? await CinematicDisparityMaskProvider(asset: asset)
+            : nil
+#else
+        disparityProvider = nil
+#endif
+        let maskReadback = CinematicBackgroundMaskReadback()
+        let blurFNumber = wantsSoftwareAperture ? apertureFNumber : nil
+        let videoComposition = try await AVMutableVideoComposition(
+            applyingFiltersTo: asset
+        ) { request in
+            let source = request.sourceImage.clampedToExtent()
+            // APRALL2801: blur the background of `image` with `mask` (white =
+            // background) when a software aperture is active. No-op otherwise.
+            func applyingSoftwareAperture(_ image: CIImage, backgroundMask: CIImage) -> CIImage {
+                guard let fNumber = blurFNumber,
+                      let blurred = SoftwareApertureRenderer.blurredBackground(
+                        source: image,
+                        backgroundMask: backgroundMask,
+                        fNumber: fNumber
+                      ) else { return image }
+                return blurred
+            }
+            if let regionalLUT {
+                let depthMask = disparityProvider?.backgroundMask(
+                    at: request.compositionTime,
+                    extent: request.sourceImage.extent
+                )
+                guard let resolvedMask = CameraMaskCompositor.selectBackgroundMask(
+                    depthMask: depthMask,
+                    portraitEffectsMatteMask: nil,
+                    visionMask: CinematicBackgroundLUTRenderer.visionBackgroundMask(
+                        for: request.sourceImage,
+                        quality: CameraPersonMaskQualityPolicy.quality(for: .videoFrame),
+                        usesCPUOnly: usesSoftwareRenderer,
+                        maximumDimension: segmentationMaxDimension
+                    )
+                ) else {
+                    maskReadback.record("unavailable")
+                    return AVCIImageFilteringResult(
+                        resultImage: request.sourceImage,
+                        ciContext: renderContext
+                    )
+                }
+                let personMask = CameraMaskCompositor.normalizedMask(
+                    resolvedMask.mask,
+                    to: request.sourceImage.extent
+                ).applyingFilter("CIColorInvert")
+                guard let blended = CameraRegionalLUTRenderer.render(
+                    source: request.sourceImage,
+                    snapshot: regionalLUT,
+                    personMask: personMask,
+                    colorContract: colorProfile.colorContract,
+                    preparedPersonCubeData: preparedPersonCube,
+                    preparedBackgroundCubeData: preparedBackgroundCube
+                ) else {
+                    maskReadback.record("unavailable")
+                    return AVCIImageFilteringResult(
+                        resultImage: request.sourceImage,
+                        ciContext: renderContext
+                    )
+                }
+                maskReadback.record(resolvedMask.source)
+                let normalizedBackground = CameraMaskCompositor.normalizedMask(
+                    resolvedMask.mask,
+                    to: request.sourceImage.extent
+                )
+                let output = applyingSoftwareAperture(blended, backgroundMask: normalizedBackground)
+                return AVCIImageFilteringResult(resultImage: output, ciContext: renderContext)
+            }
+            guard let filtered = CameraLUTRenderer.filteredImage(
+                source,
+                item: item,
+                intensity: amount,
+                colorContract: colorProfile.colorContract,
+                preparedCubeData: preparedFullCube
+            ) else {
+                maskReadback.record("unavailable")
+                return AVCIImageFilteringResult(
+                    resultImage: source.cropped(to: request.sourceImage.extent),
+                    ciContext: renderContext
+                )
+            }
+            guard backgroundOnly else {
+                let cropped = filtered.cropped(to: request.sourceImage.extent)
+                guard blurFNumber != nil else {
+                    return AVCIImageFilteringResult(
+                        resultImage: cropped,
+                        ciContext: renderContext
+                    )
+                }
+                // Blur-only (no background LUT): resolve the same background mask
+                // the LUT paths use, then blur the full-frame-graded image.
+                let depthMask = disparityProvider?.backgroundMask(
+                    at: request.compositionTime,
+                    extent: request.sourceImage.extent
+                )
+                guard let resolvedMask = CameraMaskCompositor.selectBackgroundMask(
+                    depthMask: depthMask,
+                    portraitEffectsMatteMask: nil,
+                    visionMask: CinematicBackgroundLUTRenderer.visionBackgroundMask(
+                        for: request.sourceImage,
+                        quality: CameraPersonMaskQualityPolicy.quality(for: .videoFrame),
+                        usesCPUOnly: usesSoftwareRenderer,
+                        maximumDimension: segmentationMaxDimension
+                    )
+                ) else {
+                    maskReadback.record("unavailable")
+                    return AVCIImageFilteringResult(
+                        resultImage: request.sourceImage,
+                        ciContext: renderContext
+                    )
+                }
+                maskReadback.record(resolvedMask.source)
+                let normalizedBackground = CameraMaskCompositor.normalizedMask(
+                    resolvedMask.mask,
+                    to: request.sourceImage.extent
+                )
+                let output = applyingSoftwareAperture(cropped, backgroundMask: normalizedBackground)
+                return AVCIImageFilteringResult(resultImage: output, ciContext: renderContext)
+            }
+            let depthMask = disparityProvider?.backgroundMask(
+                at: request.compositionTime,
+                extent: request.sourceImage.extent
+            )
+            guard let resolvedMask = CameraMaskCompositor.selectBackgroundMask(
+                depthMask: depthMask,
+                portraitEffectsMatteMask: nil,
+                visionMask: CinematicBackgroundLUTRenderer.visionBackgroundMask(
+                    for: request.sourceImage,
+                    quality: CameraPersonMaskQualityPolicy.quality(for: .videoFrame),
+                    usesCPUOnly: usesSoftwareRenderer,
+                    maximumDimension: segmentationMaxDimension
+                )
+            ),
+                  let blended = CameraMaskCompositor.blendedImage(
+                    source: request.sourceImage,
+                    filtered: filtered,
+                    backgroundMask: resolvedMask.mask
+                  ) else {
+                maskReadback.record("unavailable")
+                return AVCIImageFilteringResult(
+                    resultImage: request.sourceImage,
+                    ciContext: renderContext
+                )
+            }
+            maskReadback.record(resolvedMask.source)
+            let normalizedBackground = CameraMaskCompositor.normalizedMask(
+                resolvedMask.mask,
+                to: request.sourceImage.extent
+            )
+            let output = applyingSoftwareAperture(blended, backgroundMask: normalizedBackground)
+            return AVCIImageFilteringResult(resultImage: output, ciContext: renderContext)
+        }
+        videoComposition.colorPrimaries = colorProfile.colorPrimaries
+        videoComposition.colorTransferFunction = colorProfile.transferFunction
+        videoComposition.colorYCbCrMatrix = colorProfile.yCbCrMatrix
+        let directory = try outputDirectory()
+        let outputIdentifier = regionalLUT?.metadataIdentifier ?? item.id
+        let outputURL = directory.appendingPathComponent(
+            ["LUT", outputIdentifier, UUID().uuidString].joined(separator: "-") + ".mov"
+        )
+        guard let exporter = AVAssetExportSession(
+            asset: asset,
+            presetName: AVAssetExportPresetHEVCHighestQuality
+        ) else { throw CaptureError.captureFailed("LUT 영상 인코더를 만들 수 없습니다.") }
+        exporter.videoComposition = videoComposition
+        exporter.metadata = metadataSnapshot?.addingMediaFields([
+            "lutIdentifier": regionalLUT?.metadataIdentifier ?? item.id,
+            "lutIntensity": String(regionalLUT?.maximumIntensity ?? amount),
+            "lutScope": regionalLUT != nil
+                ? "regions"
+                : backgroundOnly ? "depth_background" : "full_frame",
+            "personLUTIdentifier": regionalLUT?.person?.descriptor.identifier ?? "identity",
+            "personLUTIntensity": String(regionalLUT?.personIntensity ?? 0),
+            "backgroundLUTIdentifier": regionalLUT?.background?.descriptor.identifier ?? "identity",
+            "backgroundLUTIntensity": String(regionalLUT?.backgroundIntensity ?? 0),
+            "softwareAperture": blurFNumber.map { String(format: "f/%.1f", $0) } ?? "off"
+        ]).quickTimeMetadataItems ?? []
+        do {
+            try Task.checkCancellation()
+            try await withTaskCancellationHandler {
+                try await exporter.export(to: outputURL, as: .mov)
+            } onCancel: {
+                exporter.cancelExport()
+            }
+            try Task.checkCancellation()
+        } catch {
+            exporter.cancelExport()
+            try? FileManager.default.removeItem(at: outputURL)
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            throw error
+        }
+        if maskReadback.hasUnavailable {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw CaptureError.captureFailed("LUT 영상 렌더링 또는 마스크를 확보하지 못해 영상을 저장하지 못했습니다.")
+        }
+        return CameraLUTVideoResult(
+            sourceURL: sourceURL,
+            derivativeURL: outputURL,
+            lutIdentifier: regionalLUT?.metadataIdentifier ?? item.id,
+            intensity: regionalLUT?.maximumIntensity ?? amount,
+            backgroundMaskSource: regionalLUT != nil
+                ? "regions:" + maskReadback.summary
+                : backgroundOnly ? maskReadback.summary
+                : wantsSoftwareAperture ? "software_aperture:" + maskReadback.summary
+                : "full_frame"
+        )
+    }
+
+    private func outputDirectory() throws -> URL {
+        let directory = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        ).appendingPathComponent("ShotGuide/LUTVideos", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+}
+
+/// A processing preset owned by ShotGuide. These names do not claim parity with
+/// Apple's private camera algorithms.

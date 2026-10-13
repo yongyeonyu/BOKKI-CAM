@@ -223,7 +223,11 @@ final class RideHUDMapExtentDiagnosticsTests: XCTestCase {
                 XCTAssertEqual(measuredCardSize.width, cardSize.width, accuracy: 0.001,
                                "The actual surface must respect the requested card width")
                 XCTAssertEqual(measuredCardSize.height, cardSize.height, accuracy: 0.001)
-                XCTAssertEqual(map.bounds.size, HUDMapFadeLayout.featureRenderSize(for: measuredCardSize))
+                // IP11V1013A: UIKit/MapLibre geometry is quantized at native pixels.
+                let pixelTolerance = 1 / UIScreen.main.scale + 0.001
+                let requestedRenderSize = HUDMapFadeLayout.featureRenderSize(for: measuredCardSize)
+                XCTAssertEqual(map.bounds.width, requestedRenderSize.width, accuracy: pixelTolerance)
+                XCTAssertEqual(map.bounds.height, requestedRenderSize.height, accuracy: pixelTolerance)
                 XCTAssertEqual(map.minimumZoomLevel,
                     RideHUDMapCameraPolicy.rendererZoomLevel(logicalZoomLevel:
                         RideHUDMapCameraPolicy.minimumZoomLevel, viewportSize: map.bounds.size), accuracy: 0.0001)
@@ -237,7 +241,10 @@ final class RideHUDMapExtentDiagnosticsTests: XCTestCase {
                     gradePercent: 0, elapsedSeconds: 0)
                 let options = RideHUDMapSnapshotProvider.snapshotOptions(state: state,
                     size: measuredCardSize, styleURL: styleURL)
-                XCTAssertEqual(options.size, map.bounds.size)
+                // IP11V1013A: MLNMapView rounds to the device's pixel grid;
+                // snapshot options have logical points and a separate raster scale.
+                XCTAssertEqual(options.size.width, map.bounds.width, accuracy: pixelTolerance)
+                XCTAssertEqual(options.size.height, map.bounds.height, accuracy: pixelTolerance)
                 XCTAssertEqual(options.scale, 1)
                 XCTAssertEqual(map.zoomLevel, options.zoomLevel, accuracy: 0.0001)
                 XCTAssertEqual(map.direction, 0, accuracy: 0.0001)
@@ -247,10 +254,15 @@ final class RideHUDMapExtentDiagnosticsTests: XCTestCase {
                 let span = projectedSpan(of: liveCorners)
                 let snapshot = try await snapshotCorners(options: options)
                 let cornerDelta = maximumProjectedCornerDelta(liveCorners, snapshot)
-                XCTAssertLessThan(cornerDelta, 0.1)
+                // IP11V1013A: express native pixel quantization in map meters;
+                // a fixed 10cm limit becomes subpixel at higher map speeds.
+                let metersPerPoint = max(span.widthMeters / map.bounds.width,
+                                         span.heightMeters / map.bounds.height)
+                let projectedPixelTolerance = max(0.1, pixelTolerance * metersPerPoint + 0.001)
+                XCTAssertLessThan(cornerDelta, projectedPixelTolerance)
                 if let referenceSpan {
-                    XCTAssertEqual(span.widthMeters, referenceSpan.widthMeters, accuracy: 0.1)
-                    XCTAssertEqual(span.heightMeters, referenceSpan.heightMeters, accuracy: 0.1)
+                    XCTAssertEqual(span.widthMeters, referenceSpan.widthMeters, accuracy: projectedPixelTolerance)
+                    XCTAssertEqual(span.heightMeters, referenceSpan.heightMeters, accuracy: projectedPixelTolerance)
                 } else { referenceSpan = span }
 
                 let probe = CLLocationCoordinate2D(latitude: center.latitude + 0.00002,
@@ -264,7 +276,7 @@ final class RideHUDMapExtentDiagnosticsTests: XCTestCase {
                     zoomLevel: logicalZoom, viewportSize: map.bounds.size))
                 let radarDelta = hypot(point.x - map.bounds.midX - radar.x,
                                        point.y - map.bounds.midY - radar.y)
-                XCTAssertLessThan(radarDelta, 0.05)
+                XCTAssertLessThan(radarDelta, pixelTolerance)
                 report.append(String(format: "%.0f | %.0fx%.0f | %.4f | %.3fx%.3f | %.6f | %.6f",
                     kmh, map.bounds.width, map.bounds.height, map.zoomLevel,
                     span.widthMeters, span.heightMeters, cornerDelta, radarDelta))

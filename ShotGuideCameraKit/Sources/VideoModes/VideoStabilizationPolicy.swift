@@ -125,6 +125,25 @@ public enum VideoModeStabilizationPolicy {
         mode == .video || mode == .creator || mode == .dualCapture
     }
 
+    // IP11V1013A: reserve one high-rate source even before a preview consumer
+    // attaches, so late LUT loading or removing the consumer cannot break the
+    // recording graph or attach a second full-size stream.
+    // Audio enhancement, Horizon and time-lapse retain their existing writers.
+    public static func requiresSharedHighRateMovieData(
+        mode: CameraMode, enhancedMicrophoneEnabled: Bool,
+        horizonLockEnabled: Bool, timeLapseIntervalSeconds: Double, requestedFPS: Double,
+        requestedWidth: Int = 0, requestedHeight: Int = 0
+    ) -> Bool {
+        mode == .video && !enhancedMicrophoneEnabled
+            && !horizonLockEnabled && timeLapseIntervalSeconds == 0
+            && requestedFPS.isFinite && requestedFPS >= 0
+            && (requestedFPS == 0 || requestedFPS >= 60
+                // OISAU1014A: a full-sensor 12MP/30 stream also loses cadence
+                // when MovieFileOutput and the preview tap encode separate inputs.
+                || (requestedWidth > 0 && requestedHeight > 0
+                    && Double(requestedWidth) * Double(requestedHeight) > 3840 * 2160))
+    }
+
     /// ACTPER1005: native preview connections may accept a stabilization
     /// request but remain Off. Display the stabilized data-output frames for
     /// single Video (including a Creator single sensor normalized to Video).

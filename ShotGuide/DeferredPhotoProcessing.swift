@@ -110,7 +110,7 @@ actor DeferredPhotoProcessing {
     private let lutVideoProcessor: CameraLUTVideoProcessor
     private let backgroundLUTVideoProcessor: CameraLUTVideoProcessor
     private var activeTakeIDs: Set<String> = []
-    private var autoRetryAttempts: [String: Int] = [:]
+    private var autoRetryAttempts = CaptureProcessingRetryState<String>()
     private var waitingTakeIDs: [String: [CheckedContinuation<Void, Never>]] = [:]
 
     private typealias DeferredPhotoJob = DeferredPhotoJobManifest
@@ -1364,7 +1364,7 @@ actor DeferredPhotoProcessing {
         let savingOriginals = !saved && job.saveToPhotos && job.storagePolicy == .originalAndProcessed
         let stage = job.stage == .completed ? "Completed" : active ? (savingOriginals ? "Saving Original" : "Processing Photo")
             : job.stage == .blocked || reason != nil
-                ? DeferredCaptureProcessing.failureStage(autoRetryAttempts[job.takeID, default: 0]) : "Queued"
+                ? CaptureProcessingRetryState<String>.failureStage(after: autoRetryAttempts.count(for: job.takeID)) : "Queued"
         return CaptureProcessingQueueItem(id: "photo:" + job.takeID, kind: "Photo", capturedAt: job.createdAt,
             originalsSaved: saved, stage: stage, reason: reason,
             canRetry: !active && !needsNewCapture && job.stage != .completed && (job.stage == .blocked || reason != nil), completed: job.stage == .completed,
@@ -1417,9 +1417,8 @@ actor DeferredPhotoProcessing {
         guard !job.requiresNewCapture else { return false }
         if mode == .automaticRetry {
             guard queueItem(for: job).canRetry,
-                  autoRetryAttempts[id, default: 0] < DeferredCaptureProcessing.maximumAutoRetryAttempts else { return false }
-            autoRetryAttempts[id, default: 0] += 1
-            try await Task.sleep(for: .seconds(2 * autoRetryAttempts[id, default: 1]))
+                  let attempt = autoRetryAttempts.reserveAttempt(for: id) else { return false }
+            try await Task.sleep(for: .seconds(attempt.delaySeconds))
             try Task.checkCancellation()
         }
         // PHAPQ01010: foreground instance masks may use the hardware; background remains CPU-only.
@@ -1496,7 +1495,7 @@ actor DeferredPhotoProcessing {
             throw DeferredPhotoProcessingError.invalidJob("unowned SOAK301005 failure archive")
         }
         if !alreadyArchived { try FileManager.default.moveItem(at: source, to: archive) }
-        autoRetryAttempts[id] = nil
+        autoRetryAttempts.reset(id)
         return archive.lastPathComponent
     }
 
@@ -1542,13 +1541,12 @@ actor DeferredPhotoProcessing {
         for directory in jobDirectories() ?? [] {
             let takeID = directory.lastPathComponent
             while !Task.isCancelled,
-                  autoRetryAttempts[takeID, default: 0] < DeferredCaptureProcessing.maximumAutoRetryAttempts,
+                  autoRetryAttempts.canRetry(takeID),
                   let job = try? Self.loadJob(at: directory), queueItem(for: job).canRetry {
-                let attempt = autoRetryAttempts[takeID, default: 0] + 1
-                autoRetryAttempts[takeID] = attempt
-                try? await Task.sleep(for: .seconds(2 * attempt))
+                guard let attempt = autoRetryAttempts.reserveAttempt(for: takeID) else { break }
+                try? await Task.sleep(for: .seconds(attempt.delaySeconds))
                 CameraDiagnostics.shared.record("processing_queue_auto_retry", fields: [
-                    "kind": "photo", "job": takeID, "attempt": String(attempt)
+                    "kind": "photo", "job": takeID, "attempt": String(attempt.number)
                 ])
                 try? await retryQueueJob(takeID)
             }
@@ -1569,7 +1567,7 @@ actor DeferredPhotoProcessing {
             CameraDiagnostics.shared.record(error: error, event: "processing_queue_delete_failed")
             return false
         }
-        autoRetryAttempts[id] = nil
+        autoRetryAttempts.reset(id)
         CameraDiagnostics.shared.record("processing_queue_job_deleted", fields: [
             "kind": "photo", "job": id, "originals_saved": String(saved)
         ])

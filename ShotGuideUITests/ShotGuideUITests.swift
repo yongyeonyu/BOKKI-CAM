@@ -478,6 +478,17 @@ final class ShotGuideUITests: XCTestCase {
 
         let request = narrow ? "HUDDIM1009" : "HUDVPT1009"
         var evidence: [String] = ["nativePane=\(pane);expectedVideo=\(expected);HUDVideo=\(region.frame)"]
+        func visibleResizeOrigin(_ handle: XCUIElement) throws -> XCUICoordinate {
+            // IP11V1013A: native camera AX can report an edge handle as
+            // unhittable. Use only its visible area inside the video/editor.
+            let visible = handle.frame.intersection(region.frame).intersection(app.frame)
+            guard !visible.isNull, visible.width >= 8, visible.height >= 8 else {
+                XCTFail("Resize handle is outside the video: \(handle.frame)")
+                throw NSError(domain: "IP11V1013A.invisibleHUDHandle", code: 1)
+            }
+            return app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: visible.midX, dy: visible.midY))
+        }
         func assertDock(top: Bool, stage: String) {
             let check = NSPredicate { _, _ in
                 let card = map.frame, video = region.frame
@@ -497,8 +508,7 @@ final class ShotGuideUITests: XCTestCase {
             let handle = app.descendants(matching: .any)["shotguide.ride.hud.widget.map.resizeHandle"].firstMatch
             XCTAssertTrue(handle.waitForExistence(timeout: 5))
             // HUDTAL1009: target the handle, but freeze its moving destination in app coordinates.
-            XCTAssertTrue(handle.isHittable)
-            let origin = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let origin = try visibleResizeOrigin(handle)
             let shrink = map.frame.width * 0.46
             let destination = app.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: handle.frame.midX - shrink, dy: handle.frame.midY + shrink))
@@ -519,8 +529,7 @@ final class ShotGuideUITests: XCTestCase {
             assertDock(top: top, stage: top ? "drag-top" : "drag-bottom")
             let handle = app.descendants(matching: .any)["shotguide.ride.hud.widget.map.resizeHandle"].firstMatch
             XCTAssertTrue(handle.waitForExistence(timeout: 5))
-            XCTAssertTrue(handle.isHittable)
-            let origin = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let origin = try visibleResizeOrigin(handle)
             let destination = app.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: handle.frame.midX - 65, dy: handle.frame.midY + 25))
             origin.press(forDuration: 0.25, thenDragTo: destination,
@@ -545,6 +554,9 @@ final class ShotGuideUITests: XCTestCase {
             app.launch()
             XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 20))
             XCTAssertEqual(app.staticTexts["shotguide.camera.capture.modeLabel"].value as? String, mode)
+            // IP11V1013A: controls exist before discovery/reconfiguration is ready.
+            assertAllvalMacroCaptureMode(mode)
+            XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 30))
             let trigger = app.buttons.matching(NSPredicate(format: "label == %@", "Sensor settings")).firstMatch
             XCTAssertTrue(trigger.waitForExistence(timeout: 20))
             XCTAssertTrue(trigger.isHittable)
@@ -554,6 +566,8 @@ final class ShotGuideUITests: XCTestCase {
             let fourK = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", prefix + ".resolution.", "3840")).firstMatch
             XCTAssertTrue(fourK.waitForExistence(timeout: 5))
             fourK.tap()
+            assertAllvalMacroCaptureMode(mode)
+            XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 30))
             XCTAssertTrue(trigger.waitForExistence(timeout: 20))
             trigger.tap()
             app.buttons[prefix + ".fps"].tap()
@@ -638,8 +652,17 @@ final class ShotGuideUITests: XCTestCase {
         var rows: [String] = []
         // Adjacent real buttons cross every graph boundary without touching
         // the shutter, existing processing queue, or saved preferences.
-        for mode in ["creator", "multiPhoto", "dualCapture", "video", "cinematic", "video",
-                     "dualCapture", "multiPhoto", "creator", "photo", "portrait", "photo"] {
+        // IP11V1013A: physical capability inventory excludes Cine on iPhone11.
+        let availableModes = Set(app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "shotguide.camera.mode."
+        )).allElementsBoundByIndex.map { String($0.identifier.dropFirst("shotguide.camera.mode.".count)) })
+        XCTAssertTrue(availableModes.contains("video") && availableModes.contains("photo"))
+        let transitions = ["creator", "multiPhoto", "dualCapture", "video", "cinematic", "video",
+                           "dualCapture", "multiPhoto", "creator", "photo", "portrait", "photo"]
+        print("IP11V1013A mode transition unsupported: \(Set(transitions).subtracting(availableModes).sorted())")
+        let supportedTransitions = transitions.filter { availableModes.contains($0) }
+            .reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }
+        for mode in supportedTransitions {
             let button = app.buttons["shotguide.camera.mode." + mode]
             XCTAssertTrue(button.waitForExistence(timeout: 5), mode)
             XCTAssertTrue(button.isEnabled, mode)
@@ -1401,7 +1424,8 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testSETCLS1003OutsideSettingsClosesWithoutTriggeringCameraControls() throws {
-        try XCTSkipUnless(isSimulator, "Checks UI touch routing without physical recording")
+        // OISAU1014A: the in-memory demo fixture also exercises real iPhone touch routing.
+        try XCTSkipUnless(isSimulator || ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
         launchSettingsDismissFixture(mode: "video")
         let panel = app.scrollViews["shotguide.camera.expandedPanel"]
         let capture = app.buttons["shotguide.capture"]
@@ -1447,7 +1471,7 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testSETCLS1003InsideSettingsKeepsDropdownsTogglesAndScrollingWorking() throws {
-        try XCTSkipUnless(isSimulator, "Checks settings controls without changing device preferences")
+        try XCTSkipUnless(isSimulator || ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
         launchSettingsDismissFixture(mode: "video")
         app.buttons["shotguide.camera.settings"].tap()
         let panel = app.scrollViews["shotguide.camera.expandedPanel"]
@@ -1490,7 +1514,7 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testSETCLS1003RestrictedModesDismissOverHUDPreviewAndCreator() throws {
-        try XCTSkipUnless(isSimulator, "Uses restricted camera fixtures for overlay touch routing")
+        try XCTSkipUnless(isSimulator || ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
         for (mode, orientation) in [("photo", "portrait"), ("multiPhoto", "portrait"),
                                     ("dualCapture", "portrait"), ("creator", "portrait"),
                                     ("creator", "landscapeLeft"), ("creator", "landscapeRight")] {
@@ -5885,14 +5909,18 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         XCTAssertGreaterThanOrEqual(menu.frame.width, 30)
         XCTAssertGreaterThanOrEqual(menu.frame.height, 36)
-        for choice in ["Auto", "Low", "Medium", "High", "Action", "Off"] {
+        // OISAU1014A: the production menu has one automatic policy plus Off.
+        for choice in ["Auto", "Off"] {
             // Exercise the padded top-left corner rather than the hand glyph.
             menu.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.12)).tap()
             let row = app.buttons["shotguide.camera.stabilizationChoice." + choice.lowercased()]
             XCTAssertTrue(row.waitForExistence(timeout: 5), choice)
             XCTAssertTrue(row.isEnabled && row.isHittable, choice)
             XCTAssertGreaterThanOrEqual(row.frame.height, 44)
-            if choice == "Action" {
+            for legacy in ["low", "medium", "high", "action"] {
+                XCTAssertFalse(app.buttons["shotguide.camera.stabilizationChoice." + legacy].exists)
+            }
+            if choice == "Auto" {
                 let status = app.descendants(matching: .any)
                     .matching(identifier: "shotguide.camera.stabilizationStatus").firstMatch
                 XCTAssertTrue(status.exists)
@@ -7467,15 +7495,35 @@ final class ShotGuideUITests: XCTestCase {
     func testLUTSET0908FiveLooksCanBeSelectedOnRealDevice() throws {
         try XCTSkipIf(isSimulator, "Physical Multi Camera frames required")
         XCUIDevice.shared.orientation = .portrait
-        app.launchArguments = ["-ShotGuideInitialMode", "dualCapture", "-ShotGuideUITestSkipPhotoSave"]
+        app.launchArguments = allvalPhysicalArguments(mode: "dualCapture")
+            + ["-ShotGuideUITestSkipPhotoSave", "-camera.rideHUD.enabled", "NO"]
         launchAndAssertSurface()
+        assertAllvalMacroCaptureMode("dualCapture")
         for identifier in ["shotguide-teal_punch", "shotguide-golden_years_film", "shotguide-faded_memories", "shotguide-night_glow", "shotguide-emerald_film", "identity"] {
             app.buttons["shotguide.camera.lut"].tap()
             let option = app.buttons["shotguide.lut.option.\(identifier)"]
             XCTAssertTrue(app.buttons["shotguide.lut.done"].waitForExistence(timeout: 15))
-            for _ in 0..<4 where !option.isHittable { app.scrollViews.firstMatch.swipeUp() }
-            XCTAssertTrue(option.isHittable)
-            option.tap()
+            // IP11V1013A: scope scrolling and constrain real coordinate input.
+            let list = app.scrollViews["shotguide.lut.options"]
+            XCTAssertTrue(list.waitForExistence(timeout: 5))
+            func visibleRow() -> CGRect {
+                option.exists ? option.frame.intersection(list.frame).intersection(app.frame) : .null
+            }
+            for attempt in 0..<8 {
+                let visible = visibleRow()
+                print("IP11V1013A LUT option geometry: id=\(identifier);attempt=\(attempt);exists=\(option.exists);visible=\(visible);list=\(list.frame)")
+                if !visible.isNull && visible.width > 44 && visible.height >= 44 { break }
+                if identifier == "identity" || (option.exists && option.frame.maxY < list.frame.minY) { list.swipeDown() }
+                else { list.swipeUp() }
+            }
+            let visible = visibleRow()
+            XCTAssertTrue(!visible.isNull && visible.width > 44 && visible.height >= 44,
+                          "id=\(identifier);visible=\(visible);list=\(list.frame)")
+            if option.isHittable { option.tap() }
+            else {
+                app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: visible.midX, dy: visible.midY)).tap()
+            }
             XCTAssertFalse((option.value as? String ?? "").isEmpty)
             keepScreenshot("LUTSET0908-picker-\(identifier)")
             app.buttons["shotguide.lut.done"].tap()
@@ -8787,7 +8835,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
         verifyMaximum("enhanced-unlocked")
         let shake = app.buttons["shotguide.camera.shakeStabilization"]
-        for strength in ["Low", "Medium", "High", "Off", "Auto"] {
+        for strength in ["Off", "Auto"] {
             shake.tap()
             let choice = app.buttons["shotguide.camera.stabilizationChoice." + strength.lowercased()]
             XCTAssertTrue(choice.waitForExistence(timeout: 5))
@@ -8805,7 +8853,7 @@ final class ShotGuideUITests: XCTestCase {
                 predicate: NSPredicate(format: "value == %@", strength), object: shake)], timeout: 15), .completed)
             XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
             verifyMaximum("enhanced-shake-" + strength)
-            if strength == "High" {
+            if strength == "Auto" {
                 horizon.tap()
                 XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'on'"), object: horizon)], timeout: 30), .completed)
                 XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
@@ -11693,6 +11741,11 @@ final class ShotGuideUITests: XCTestCase {
             app = XCUIApplication()
             app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestPerformance",
                 "-ShotGuideUITestNoPreferencePersistence", "-ShotGuideUITestCaptureReliability"]
+            if !launchOnly {
+                // IP11V1013A: this probe measures original-save latency;
+                // choose that test policy explicitly without changing user defaults.
+                app.launchArguments += ["-camera.output.storagePolicy", "originalAndProcessed"]
+            }
             if launchOnly { app.launchArguments.append("-ShotGuideUITestPerformanceLaunchOnly") }
             let start = ProcessInfo.processInfo.systemUptime
             if iteration == 0 {
@@ -11758,7 +11811,7 @@ final class ShotGuideUITests: XCTestCase {
     private func launchAndAssertSurface() {
         if ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1" {
             if !app.launchArguments.contains("-ShotGuideUITestNoPreferencePersistence") { app.launchArguments.append("-ShotGuideUITestNoPreferencePersistence") }
-            if !app.launchArguments.contains("-ShotGuideUITestRecordingRepeat") { app.launchArguments.append("-ShotGuideUITestRecordingRepeat") }
+            if !app.launchArguments.contains("-ShotGuideUITestIsolatePendingWork") { app.launchArguments.append("-ShotGuideUITestIsolatePendingWork") }
         }
         if physicalCaptureOrientation != nil {
             app.launchArguments.append("-ShotGuideUITestOrientation")

@@ -3346,7 +3346,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             EmptyView()
         case .unavailable:
             cameraStatusView(
-                symbol: "camera.fill.badge.xmark",
+                symbol: "camera.fill",
                 title: cameraUIString("camera.access.state.unavailable"),
                 detail: cameraUIString("camera.access.detail.unavailable"),
                 onReturnToPhoto: camera.returnToPhotoMode,

@@ -1,4 +1,40 @@
-## 최신 배포 — TFREL1012A (2026-10-12)
+## TFMAIN1014 — main 반영·양 아이폰 설치·TestFlight 1.0.3(23) (2026-10-14, 진행 중)
+- 승인된 RFTOP1013A/IP11V1013A/OISAU1014A 코드와 build23을 main에 반영합니다. ASC fresh 조회에서1.0.3 최신22 VALID 확인, 앱·확장·Watch 설정8곳23으로 갱신했습니다.
+- 변경 전 normal r15b source587 SHA 동일, native23PASS·저장본9decode·126모드/lens 일치·54fresh preview 근거 재사용. 전체UI/ordinary startup/latency 목표 미완료는 유지합니다.
+- signed Release archive/export/upload, 양기기 업데이트 및 기존 설정/큐 보존, 내부 그룹 API/web readback을 별도 수락합니다. App Store 심사 선택은 변경하지 않습니다.
+- 실행 명령/근거: /private/tmp/SG2801-devlogs/TFMAIN1014/commands.txt 및 같은 root JSON/log/archive/IPA. 설치와 기능 검사는 구분합니다.
+
+## 최신 후속 상태 — OISAU1014A / IP11V1013A (2026-10-14)
+
+현재 아이폰11 설치본은 일반 developer Release **1.0.3(22) r15b**입니다. 587source는acceptance14와동일,acceptance macro/testability off,stale XCTest bundle제거/기존Authority·Team서명strict PASS. 최종설치11.825초·version readback·설정/mode/기존파일보존PASS,실행중ShotGuide0. 기본실행이기존사용자큐를자동재개할수있어ordinary launch는미수행했습니다. 예약된late install/mutation scripts 없습니다.
+
+핵심수정: shared high-rate/full-sensor writer의일반오디오/Auto실제FPS/이중회전/encoder초기제출분리,외부오디오source-clock 전달,Horizon bounded pool 및B-frame 재정렬오판. native23PASS,실촬영5구성60/60/30/30/30FPS,로컬7영상전체decodePASS. 사진동시촬영의공백은held/unique로분리기록하며고유센서FPS로확대하지않습니다. Full 포맷일반Auto HWactive0,4Kactive1이므로모든포맷HW효과통과주장금지.
+
+실제Photos: corrected 일반3024×4032/Horizon1972×2628 각10초영상1개·30FPS·PTS역행0/audio1·최대간격33.33ms. 기기full decode와host ffmpeg두사본PASS. device RPC timeout으로monitor만중단했던standard검사는읽기전용조회복구후completed 결과회수,timeout을저장실패로오인하지않음. 이후126모드전환/lens불일치0·fresh54/54·latest request burst9/9 PASS. 이전DualAspect0프레임이번미재현,근본원인해결확정아님. graph median1851.854ms는목표미달이며다른fixture와비교금지.
+
+**남은작업은전체UI검사와ordinary startup·latency목표입니다.** r10d/core·r11/smoke는automation mode60초timeout/0실행,기기화면에XCTest용암호안내확인. 사용자가기기에서직접입력해야하며암호수집/보안우회금지. 연결/idle/설정·파일기준을새로확인후acceptance14를임시설치하고 OISAU1014A/ui-r14.xctestrun·run-ui-r14.py를새label로사용. runner12의UI source는14와동일,normal15b에는fixture가없어대체불가. 먼저smoke1건으로인증복구를확인한뒤FPS/LUT5/HUD/지원설정전체행렬을수행하고normal15b로돌려놓습니다. 공용owner lock·고정DD/jobs2 유지,타작업잠금해제금지.
+
+OIS: 일반사진/영상에독립On/Off 공개API없음. explicit lensStabilizationEnabled는bracket photo전용이며현재앱에bracket촬영이없어기존메뉴추가0. 11현재Photo포맷Wide/Tele bracket지원,UltraWide/전면Wide/TrueDepth미지원. 조회를actuator검증으로확대하지마십시오.
+
+캐시10곳·구형product9곳정리/free약5.995GB,delivery사본stale XCTest1개제거. source/리소스/검증media/백업/archive보존. 초기r1 manifest35개mtime변경은별도기록했고원문baseline이없어초기내용동등성확정불가. fixture격리/동일bytes재기록방지를적용,after-normal-final-r15b까지추가설정/mode/기존파일변경0입니다. 사용자는자동검사·11만지정했고장면이어두워실물흔들림/초점/화질/육성비교통과로사용하지않습니다. 전체완료로temp IDs를지우지마십시오.
+
+근거 OISAU1014A/progress.json·coverage-status.json·commands.txt·native-r14-summary.json·native-r14-movie-decode.json·photos-r14-movie-decode.json·mode-pair-r14-summary.json·normal-final-r15b-delivery-result.json, IP11V1013A/commands.txt·after-normal-final-r15b-preservation.json 및test.md. 일반앱 /private/tmp/SG2801-devlogs/IP11V1013A/release-delivery-r15b-sealed/ShotGuide.app, UI용app release-acceptance-r14-sealed/ShotGuide.app.
+
+## 최신 TestFlight — TFBLD1013A (2026-10-13)
+- BOKKI CAM **1.0.3(22)** 업로드/Apple VALID/내부 배포 완료. build ID `e3ad1424-0c5d-4bfa-95cc-2d53dd96ddf3`는 업로드 접수 UUID와 일치합니다.
+- BOKKI CAM Internal 같은 그룹의138빌드·1테스터,22 IN_BETA_TESTING. 실제 웹 빌드 목록의 “테스트 중” 및 테스터 화면을 확인했습니다. 테스트 안내 ko/en-US를22에 등록했고 기존 그룹/테스터/137빌드는 보존했습니다.
+- 소스는 main `4b5f8b6` 위 RFTOP1013A 미커밋 리팩토링과 build22 번호입니다. commit/push0이며 App Store 심사 선택은21 그대로 확인했습니다. 아래 TFREL1012A는 이전 배포/심사 이력입니다.
+- 호스트17/Debug 컴파일을 소스 동등성으로 재사용, Release archive174.825초/export32.379초/upload71.851초/536입력 drift0·서명/dSYM PASS. capture 확장 검증 경로만 바로잡아 성공 archive를 재사용했고 업로드1회입니다.
+- 기기 설치/실행/기능검사는 이번에 하지 않았습니다. 테스터 웹의22 설치 표시는 물리 기능검사를 대신하지 않습니다. RFTOP 및 기존 실기기/저장본 수락 대기는 temp.md에 남아 있습니다.
+- 명령/근거: `/private/tmp/SG2801-devlogs/TFBLD1013A/commands.txt`·`verification.json`, `docs/app-store/TFBLD1013A/verification.json`, test.md TFBLD1013A. archive/IPA/스크린샷은 같은 artifact root에 보존합니다. 성공 upload/group helper 재실행 금지.
+
+## 최신 로컬 개발 — RFTOP1013A (2026-10-13)
+- 사용자 요청한 상위 10개 리팩토링 구현 완료: queue retry/cache·Omni cadence 3개 상태를 CameraCore로 추출하고 CameraProcessing의 7개 렌더링 책임을 별도 파일로 분리했습니다. 작업트리에 있으며 기준 main은 `4b5f8b6`입니다.
+- 실제 호스트 테스트17 PASS, iOS Debug build-for-testing r3/strict codesign PASS. render 본문7개/타입54개/Omni field58개 보존. 최초 두 import 오류와 원인 확인·수정 후 최종 성공 근거를 보존했습니다.
+- 실기기 실행·설치는 아직 없음: 11 잠금(`passcodeRequired=true`), 18 미연결. stale 11 로그로 현재 idle를 추정하지 않았습니다. 기존 설정/큐/미디어 보존, native renderer·저장본 수락은 temp.md RFTOP1013A에 남아 있습니다.
+- 명령·산출물: `/private/tmp/SG2801-devlogs/RFTOP1013A/commands.txt`, `verification.json`, `build-r3-sources.json`, `build-product.json`. RFTOP의 로컬 Debug 앱은21이며, 후속 TFBLD1013A에서 같은 리팩토링을 Release22로 배포했습니다. App Store 심사 선택은21입니다. 다음 실행은 새 label과 fresh source/device 확인을 사용합니다.
+
+## 이전 배포·현재 심사 선택 이력 — TFREL1012A (2026-10-12)
 - 소스 main `70edc300237dc121a136de98cf7cc8ccc85b5918` 커밋·푸시 후 BOKKI CAM1.0.3(21) 서명 archive/export/upload 및 Apple VALID를 확인했습니다. 최종 문서 커밋/원격 SHA·clean은 `/private/tmp/SG2801-devlogs/TFREL1012A/final-git.json` 기준입니다.
 - TestFlight: BOKKI CAM Internal 동일group ID의137빌드·1테스터,21 IN_BETA_TESTING. 실제 웹의21 “테스트 중” 및 테스터 노출 PASS. 이전19/20 웹 대기도 해소했습니다.21 클라이언트 설치는 별도 미실행이며 직전 개발 설치는 STBAUT1011의20입니다.
 - App Store: 미승인/심사 대기18을21로 교체·재제출했습니다. 새submission `3936fbf6-7754-4e2c-b751-a26dcb58d9c1`, 제출 2026-10-12 01:08:45 KST, 선택build `7f9eda58-d46c-4453-ae60-96305d0aad37`. API/web 모두 WAITING_FOR_REVIEW, AFTER_APPROVAL 유지. 아직 승인·공개가 아닙니다.10locale/20사진·연락처/demo·식별자를 보존했고 notes의 새21 안내 및 HealthKit 삭제 메모를 확인했습니다.

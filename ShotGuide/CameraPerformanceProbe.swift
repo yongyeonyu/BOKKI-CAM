@@ -14,9 +14,15 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     // REC11T1004: keep restored user jobs out of explicitly isolated device
     // benchmarks; new takes still use the normal per-job processing APIs.
     static var isolatesPendingWork: Bool {
+        isolatesPendingWork(arguments: ProcessInfo.processInfo.arguments)
+    }
+
+    static func isolatesPendingWork(arguments: [String]) -> Bool {
         #if SHOTGUIDE_RECORDING_ACCEPTANCE
-        let arguments = ProcessInfo.processInfo.arguments
-        return arguments.contains("-ShotGuideUITestRecordingRepeat")
+        // IP11V1013A: queue isolation must not select a different capture probe.
+        return (arguments.contains("-ShotGuideUITestIsolatePendingWork")
+                && arguments.contains("-ShotGuideUITestNoPreferencePersistence"))
+            || arguments.contains("-ShotGuideUITestRecordingRepeat")
             || (arguments.contains("-ShotGuideUITestCameraRestricted")
                 && arguments.contains("-ShotGuideUITestPerformanceManualStart"))
         #else

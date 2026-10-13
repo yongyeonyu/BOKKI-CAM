@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreMedia
+import CoreVideo
 import Foundation
 import CameraCore
 
@@ -50,6 +51,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     private let requestedVideoSettings: [String: Any]
     private let metadata: [AVMetadataItem]
     private let includeAudio: Bool
+    private let requestedAudioSettings: [String: Any]?
     /// Track transform (rotation) baked into the recorded file so a portrait
     /// take is stored upright. Fixed at start from the capture orientation, so
     /// the video stays locked to the orientation recording began in.
@@ -86,6 +88,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         videoSettings: [String: Any],
         metadata: [AVMetadataItem],
         includeAudio: Bool = true,
+        audioSettings: [String: Any]? = nil,
         trackTransform: CGAffineTransform = .identity,
         finalDisplayAspectRatio: CGFloat? = nil,
         forceLandscape: Bool = false,
@@ -98,6 +101,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         requestedVideoSettings = videoSettings
         self.metadata = metadata
         self.includeAudio = includeAudio
+        requestedAudioSettings = audioSettings
         self.trackTransform = trackTransform
         self.finalDisplayAspectRatio = finalDisplayAspectRatio
         self.forceLandscape = forceLandscape
@@ -323,20 +327,39 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         lock.withLock { writerAppliedFinalAspectCrop }
     }
 
+    var videoTimelineOriginSeconds: Double? {
+        lock.withLock { originSourceSeconds }
+    }
+
+    // OISAU1014A: construct encoder inputs before attaching to live callbacks.
+    // Existing roll/timeline callers retain their lazy first-sample behavior.
+    func prepareVideo(format: CMFormatDescription, width: Int, height: Int) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard writer == nil, !didFinish, receivedVideoFrames == 0, failure == nil else {
+            throw HorizonLockRecorderError.invalidSample
+        }
+        try startWriter(format: format, width: width, height: height)
+        if let origin = sourceTimelineOriginProvider?(), origin.isFinite {
+            originSourceSeconds = origin
+        }
+    }
+
     private func startWriter(format: CMFormatDescription, sampleBuffer: CMSampleBuffer) throws {
-        try? FileManager.default.removeItem(at: outputURL)
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-        writer.metadata = metadata
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
             throw HorizonLockRecorderError.invalidSample
         }
-        let outputDimensions = HorizonLockOutputDimensions(
-            width: CVPixelBufferGetWidth(pixelBuffer),
-            height: CVPixelBufferGetHeight(pixelBuffer)
-        )
+        try startWriter(format: format, width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+    }
+
+    private func startWriter(format: CMFormatDescription, width: Int, height: Int) throws {
+        let outputDimensions = HorizonLockOutputDimensions(width: width, height: height)
         guard outputDimensions.isValid else {
             throw HorizonLockRecorderError.invalidSample
         }
+        try? FileManager.default.removeItem(at: outputURL)
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        writer.metadata = metadata
         var settings = requestedVideoSettings
         var writerDimensions = CGSize(
             width: CGFloat(outputDimensions.width),
@@ -363,6 +386,11 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         settings[AVVideoWidthKey] = Int(writerDimensions.width)
         settings[AVVideoHeightKey] = Int(writerDimensions.height)
         if settings[AVVideoCodecKey] == nil { settings[AVVideoCodecKey] = AVVideoCodecType.h264 }
+        // OISAU1014A: real-time writers use presentation order. Native HEVC
+        // B-frame reorder at 12MP exceeded the recording readback's PTS bound.
+        var compression = settings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
+        compression[AVVideoAllowFrameReorderingKey] = false
+        settings[AVVideoCompressionPropertiesKey] = compression
         let videoInput = AVAssetWriterInput(
             mediaType: .video,
             outputSettings: settings,
@@ -378,7 +406,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         if includeAudio {
             let input = AVAssetWriterInput(
                 mediaType: .audio,
-                outputSettings: [
+                outputSettings: requestedAudioSettings ?? [
                     AVFormatIDKey: kAudioFormatMPEG4AAC,
                     AVSampleRateKey: 48_000,
                     AVNumberOfChannelsKey: 2,
@@ -664,5 +692,220 @@ final class HorizonLockAudioSampleBufferDelegate: NSObject, AVCaptureAudioDataOu
             generation: meterGeneration
         )
         lock.withLock { sink }?.appendAudio(sampleBuffer, routeID: routeID)
+    }
+}
+
+
+// OISAU1014A: slow first encoder submission must not hold the sensor callback.
+// Copy into a bounded private pool so queued samples do not exhaust AVFoundation's
+// own camera buffers. Overflow fails the take instead of claiming a lower FPS.
+final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
+    private let recorder: HorizonLockMediaSink
+    private let queue = DispatchQueue(label: "ShotGuide.shared-movie.encoder", qos: .userInitiated)
+    private let lock = NSLock()
+    private var pool: CVPixelBufferPool?
+    private let maximumVideoBuffers: Int
+    private var pendingVideo = 0
+    private var pendingAudio = 0
+    private var peakVideo = 0
+    private var cancelled = false
+    private var failure: Error?
+    private var pacing: RegularVideoFramePacing?
+    private let minimumSourceSeconds: Double?
+    private var lastVideo: CMSampleBuffer?
+    private var paused = false
+    private var repeatedVideoFrames = 0
+    private var uniqueVideoFrames = 0
+
+    init(recorder: HorizonLockMediaSink, format: CMFormatDescription? = nil,
+         width: Int = 0, height: Int = 0, maximumVideoBuffers: Int = 12,
+         frameRate: Double? = nil, minimumSourceSeconds: Double? = nil) throws {
+        self.recorder = recorder
+        self.maximumVideoBuffers = maximumVideoBuffers
+        pacing = frameRate.flatMap { RegularVideoFramePacing(frameRate: $0) }
+        self.minimumSourceSeconds = minimumSourceSeconds
+        guard maximumVideoBuffers > 0 else {
+            throw HorizonLockRecorderError.invalidSample
+        }
+        if let format {
+            pool = try Self.makePool(format: format, width: width, height: height)
+        }
+    }
+
+    private static func makePool(format: CMFormatDescription, width: Int, height: Int) throws -> CVPixelBufferPool {
+        guard width > 0, height > 0 else { throw HorizonLockRecorderError.invalidSample }
+        var created: CVPixelBufferPool?
+        let status = CVPixelBufferPoolCreate(kCFAllocatorDefault,
+            [kCVPixelBufferPoolMinimumBufferCountKey: 2] as CFDictionary,
+            [kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height,
+             kCVPixelBufferPixelFormatTypeKey: CMFormatDescriptionGetMediaSubType(format),
+             kCVPixelBufferIOSurfacePropertiesKey: [:], kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary,
+            &created)
+        guard status == kCVReturnSuccess, let created else {
+            throw HorizonLockRecorderError.writer("Shared movie buffer pool could not be prepared: \(status)")
+        }
+        return created
+    }
+
+    private func reserve(video: Bool) -> Bool {
+        lock.withLock {
+            guard !cancelled, failure == nil else { return false }
+            guard video ? pendingVideo < maximumVideoBuffers : pendingAudio < 96 else {
+                failure = HorizonLockRecorderError.writer("Shared movie encoder backlog exceeded its bounded buffers.")
+                return false
+            }
+            if video { pendingVideo += 1; peakVideo = max(peakVideo, pendingVideo) }
+            else { pendingAudio += 1 }
+            return true
+        }
+    }
+
+    private func release(video: Bool) {
+        lock.withLock { if video { pendingVideo -= 1 } else { pendingAudio -= 1 } }
+    }
+
+    func appendVideo(_ sampleBuffer: CMSampleBuffer) {
+        guard reserve(video: true) else { return }
+        guard let copied = copyVideo(sampleBuffer) else {
+            release(video: true)
+            lock.withLock { failure = HorizonLockRecorderError.writer("Shared movie frame could not be copied at native dimensions.") }
+            return
+        }
+        queue.async { [self] in
+            defer { release(video: true) }
+            guard lock.withLock({ !cancelled && failure == nil }) else { return }
+            appendPacedVideo(copied)
+        }
+    }
+
+    func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String) {
+        guard reserve(video: false) else { return }
+        queue.async { [self] in
+            defer { release(video: false) }
+            guard lock.withLock({ !cancelled && failure == nil }) else { return }
+            recorder.appendAudio(sampleBuffer, routeID: routeID)
+        }
+    }
+
+    func setPaused(_ paused: Bool) {
+        queue.async { [self] in
+            self.paused = paused
+            pacing?.reset()
+            lastVideo = nil
+            recorder.setPaused(paused)
+        }
+    }
+
+    func finish() async throws -> URL {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { continuation.resume() }
+        }
+        let state = lock.withLock { (failure, cancelled, peakVideo) }
+        CameraDiagnostics.shared.record("shared_movie_encoder_queue_drained", fields: [
+            "peak_video_buffers": String(state.2), "buffer_limit": String(maximumVideoBuffers),
+            "failed": String(state.0 != nil),
+            "unique_source_video_frames": String(uniqueVideoFrames),
+            "held_video_frames": String(repeatedVideoFrames)])
+        if let error = state.0 { recorder.cancel(); throw error }
+        guard !state.1 else { throw HorizonLockRecorderError.alreadyFinished }
+        return try await recorder.finish()
+    }
+
+    func cancel() {
+        lock.withLock { cancelled = true }
+        recorder.cancel()
+    }
+
+    var didApplyFinalAspectCrop: Bool { recorder.didApplyFinalAspectCrop }
+    var videoTimelineOriginSeconds: Double? { recorder.videoTimelineOriginSeconds }
+
+    var completedPacingMetadata: [String: String] {
+        ["uniqueSourceVideoFrames": String(uniqueVideoFrames),
+         "heldVideoFrames": String(repeatedVideoFrames)]
+    }
+
+    private func appendPacedVideo(_ sample: CMSampleBuffer) {
+        let sourceSeconds = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        guard !paused, minimumSourceSeconds.map({ sourceSeconds >= $0 }) ?? true,
+              var pacing else {
+            recorder.appendVideo(sample)
+            return
+        }
+        let plan = pacing.plan(sourceSeconds: sourceSeconds)
+        self.pacing = pacing
+        switch plan {
+        case .invalid:
+            lock.withLock { failure = HorizonLockRecorderError.writer("Shared movie source gap exceeds its pacing limit.") }
+        case .skip:
+            break
+        case .emit(let repeatedStart, let count, let current):
+            if count > 0, let lastVideo {
+                for index in 0..<count {
+                    guard let held = pacedCopy(lastVideo, at: repeatedStart + Double(index) * pacing.frameDuration,
+                                               duration: pacing.frameDuration) else { return }
+                    recorder.appendVideo(held)
+                    repeatedVideoFrames += 1
+                }
+            }
+            guard let currentSample = pacedCopy(sample, at: current, duration: pacing.frameDuration) else { return }
+            recorder.appendVideo(currentSample)
+            uniqueVideoFrames += 1
+            lastVideo = sample
+        }
+    }
+
+    private func pacedCopy(_ sample: CMSampleBuffer, at seconds: Double, duration: Double) -> CMSampleBuffer? {
+        var timing = CMSampleTimingInfo(duration: CMTime(seconds: duration, preferredTimescale: 1_000_000_000),
+            presentationTimeStamp: CMTime(seconds: seconds, preferredTimescale: 1_000_000_000), decodeTimeStamp: .invalid)
+        var copy: CMSampleBuffer?
+        guard CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: sample,
+            sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleBufferOut: &copy) == noErr else {
+            lock.withLock { failure = HorizonLockRecorderError.invalidSample }
+            return nil
+        }
+        return copy
+    }
+
+    private func copyVideo(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+        guard let source = CMSampleBufferGetImageBuffer(sample),
+              let format = CMSampleBufferGetFormatDescription(sample) else { return nil }
+        // A Horizon frame may be smaller than the source sensor. Create its
+        // private pool from the actual first processed frame, never upscale it.
+        guard let pool = lock.withLock({
+            if let pool { return pool }
+            let created = try? Self.makePool(format: format, width: CVPixelBufferGetWidth(source),
+                height: CVPixelBufferGetHeight(source))
+            self.pool = created
+            return created
+        }) else { return nil }
+        var allocated: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pool,
+            [kCVPixelBufferPoolAllocationThresholdKey: maximumVideoBuffers] as CFDictionary, &allocated) == kCVReturnSuccess,
+            let destination = allocated,
+            CVPixelBufferGetWidth(source) == CVPixelBufferGetWidth(destination),
+            CVPixelBufferGetHeight(source) == CVPixelBufferGetHeight(destination),
+            CVPixelBufferLockBaseAddress(source, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
+        guard CVPixelBufferLockBaseAddress(destination, []) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(destination, []) }
+        let planes = CVPixelBufferGetPlaneCount(source)
+        guard planes == CVPixelBufferGetPlaneCount(destination) else { return nil }
+        for plane in 0..<max(1, planes) {
+            let src = planes > 0 ? CVPixelBufferGetBaseAddressOfPlane(source, plane) : CVPixelBufferGetBaseAddress(source)
+            let dst = planes > 0 ? CVPixelBufferGetBaseAddressOfPlane(destination, plane) : CVPixelBufferGetBaseAddress(destination)
+            guard let src, let dst else { return nil }
+            let srcStride = planes > 0 ? CVPixelBufferGetBytesPerRowOfPlane(source, plane) : CVPixelBufferGetBytesPerRow(source)
+            let dstStride = planes > 0 ? CVPixelBufferGetBytesPerRowOfPlane(destination, plane) : CVPixelBufferGetBytesPerRow(destination)
+            let rows = planes > 0 ? CVPixelBufferGetHeightOfPlane(source, plane) : CVPixelBufferGetHeight(source)
+            for row in 0..<rows { memcpy(dst.advanced(by: row * dstStride), src.advanced(by: row * srcStride), min(srcStride, dstStride)) }
+        }
+        CVBufferPropagateAttachments(source, destination)
+        var timing = CMSampleTimingInfo()
+        guard CMSampleBufferGetSampleTimingInfo(sample, at: 0, timingInfoOut: &timing) == noErr else { return nil }
+        var result: CMSampleBuffer?
+        guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: destination,
+            formatDescription: format, sampleTiming: &timing, sampleBufferOut: &result) == noErr else { return nil }
+        if let result { CMPropagateAttachments(sample, destination: result) }
+        return result
     }
 }

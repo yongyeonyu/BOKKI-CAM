@@ -2,6 +2,19 @@ import XCTest
 @testable import ShotGuide
 
 final class SoakPreferenceIsolationTests: XCTestCase {
+    func testIP11V1013AQueueIsolationDoesNotRequireRecordingRepeatProbe() {
+        let arguments = ["-ShotGuideUITestIsolatePendingWork", "-ShotGuideUITestNoPreferencePersistence",
+                         "-ShotGuideUITestPerformance", "-ShotGuideUITestModeBenchmark"]
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        XCTAssertTrue(CameraPerformanceProbe.isolatesPendingWork(arguments: arguments))
+        #else
+        XCTAssertFalse(CameraPerformanceProbe.isolatesPendingWork(arguments: arguments))
+        #endif
+        XCTAssertFalse(arguments.contains("-ShotGuideUITestRecordingRepeat"))
+        XCTAssertFalse(CameraPerformanceProbe.isolatesPendingWork(arguments: ["-ShotGuideUITestIsolatePendingWork"]))
+        XCTAssertFalse(CameraPerformanceProbe.isolatesPendingWork(arguments: []))
+    }
+
     func testShouldPersistCapturePreferencesForNormalLaunch() {
         XCTAssertTrue(
             CameraCaptureController.shouldPersistCapturePreferences(arguments: [])

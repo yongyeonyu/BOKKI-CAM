@@ -2643,6 +2643,81 @@ actor CameraCaptureService {
 
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuide-\(UUID().uuidString).mov")
+        if usesSharedHighRateMovieData(for: requested) {
+            // IP11V1013A: MovieFileOutput plus a separate 4K60 data tap costs
+            // two sensor streams on A13. Reuse the direct writer and one full-size
+            // sample source; standard audio bypasses the Omni mixer.
+            try prepareTimeLapseVideoDataOutput()
+            let nativeDimensions = currentVideoInput.map {
+                CMVideoFormatDescriptionGetDimensions($0.device.activeFormat.formatDescription)
+            }
+            let recommended = videoDataOutput.recommendedVideoSettings(
+                forVideoCodecType: requested.videoCodec.avCodec, assetWriterOutputFileType: .mov
+            ) ?? [AVVideoCodecKey: requested.videoCodec.avCodec.rawValue,
+                  AVVideoWidthKey: Int(nativeDimensions?.width ?? 0),
+                  AVVideoHeightKey: Int(nativeDimensions?.height ?? 0)]
+            // OISAU1014A: this helper already removes the data connection's
+            // applied rotation. Subtracting again rotates portrait samples twice.
+            let remainingAngle = effectiveCaptureRotationAngle()
+            let sourceClock = session.synchronizationClock ?? CMClockGetHostTimeClock()
+            var writerSettings = requested
+            if writerSettings.frameRate == 0 {
+                let activeRate = currentVideoInput.map { 1 / $0.device.activeVideoMinFrameDuration.seconds } ?? 0
+                writerSettings.frameRate = configuredCaptureFrameRate > 0 ? configuredCaptureFrameRate : activeRate
+                guard writerSettings.frameRate.isFinite, writerSettings.frameRate > 0 else {
+                    throw CaptureError.captureFailed("현재 카메라 프레임 속도를 확인할 수 없습니다.")
+                }
+            }
+            var encodingSettings = qualityAdjustedVideoSettings(recommended, codec: requested.videoCodec, settings: writerSettings)
+            var compression = encodingSettings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
+            compression[AVVideoAllowFrameReorderingKey] = false
+            encodingSettings[AVVideoCompressionPropertiesKey] = compression
+            let recorder = try HorizonLockRecorder(
+                outputURL: url,
+                videoSettings: encodingSettings,
+                metadata: metadataSnapshot.quickTimeMetadataItems, includeAudio: requested.includeAudio,
+                // OISAU1014A: ordinary recording keeps the selected input's
+                // channel layout; the roll writer's legacy stereo default stays intact.
+                audioSettings: audioDataOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov)
+                    ?? [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
+                        AVNumberOfChannelsKey: max(1, AVAudioSession.sharedInstance().inputNumberOfChannels),
+                        AVEncoderBitRateKey: 96_000 * max(1, AVAudioSession.sharedInstance().inputNumberOfChannels)],
+                trackTransform: CGAffineTransform(rotationAngle: remainingAngle * .pi / 180),
+                finalDisplayAspectRatio: requested.forcesLandscapeVideoOutput
+                    ? VideoFramingGeometry.landscapeRatio(requested.aspectRatio)
+                    : Self.aspectCropRatio(for: requested.aspectRatio),
+                forceLandscape: requested.forcesLandscapeVideoOutput,
+                sourceTimelineOriginProvider: { CMClockGetTime(sourceClock).seconds })
+            // OISAU1014A: prepare the writer off the sensor callback queue;
+            // cold encoder setup otherwise discards the first ~7 camera frames.
+            let formatDeadline = ContinuousClock.now.advanced(by: .seconds(1))
+            while videoDataMultiplexer.latestVideoFormat == nil, ContinuousClock.now < formatDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            guard let format = videoDataMultiplexer.latestVideoFormat else { throw CaptureError.cameraUnavailable }
+            let bufferedSink: BufferedMovieMediaSink
+            do {
+                try recorder.prepareVideo(format: format.description, width: format.width, height: format.height)
+                bufferedSink = try BufferedMovieMediaSink(recorder: recorder, format: format.description,
+                    width: format.width, height: format.height, frameRate: writerSettings.frameRate,
+                    minimumSourceSeconds: recorder.readback.videoTimelineOriginSeconds)
+            } catch {
+                recorder.cancel()
+                throw error
+            }
+            horizonLockRecorder = bufferedSink
+            videoDataMultiplexer.setHorizonLock(processor: nil, sink: bufferedSink, transformObserver: nil)
+            configureAudioWaveformDelegate()
+            recordingLifecycleGeneration &+= 1
+            recordingSettings = requested
+            recordingURL = url
+            lifecycle = .recording
+            CameraDiagnostics.shared.record("shared_video_data_movie_started", fields: [
+                "resolution": requested.videoResolution.rawValue, "frame_rate": String(requested.frameRate),
+                "codec": requested.videoCodec.rawValue, "enhanced_audio": "false",
+                "horizon": "false", "hardware_cost": String(session.hardwareCost)])
+            return
+        }
         // Enter the custom Horizon Lock recording path only for ROLL levelling.
         // Shake stabilization now runs on the iOS HARDWARE video-stabilization
         // connection (see configureVideoConnections / configureMovieOutput), so
@@ -2742,8 +2817,18 @@ actor CameraCaptureService {
                     finalDisplayAspectRatio: finalAspectCrop,
                     forceLandscape: forceLandscapeAspect
                 )
-                recorder = direct
-                horizonLockRecorder = direct
+                if requested.mode != .cinematic {
+                    // OISAU1014A: the processor determines the cropped raster
+                    // on its first frame. Buffer that raster without blocking
+                    // camera delivery on the encoder's first submission.
+                    let buffered = try BufferedMovieMediaSink(recorder: direct,
+                        frameRate: horizonSupport.frameRate)
+                    recorder = buffered
+                    horizonLockRecorder = buffered
+                } else {
+                    recorder = direct
+                    horizonLockRecorder = direct
+                }
                 if requested.mode == .cinematic {
                     // Native capture is not recording until its didStart callback.
                     // Keep preparation frames out of the corrected take.
@@ -2962,6 +3047,19 @@ actor CameraCaptureService {
             let processor = horizonLockProcessor
             let recorderGeneration = stopGeneration
             lifecycle = .processing
+            if !settings.horizonLockMode.isEnabled {
+                // IP11V1013A: standard EIS has a delayed source. Keep its writer
+                // attached until frames through stop reach the tap, bounded at 1s.
+                let stopHost = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+                let drainDeadline = ContinuousClock.now.advanced(by: .seconds(1))
+                while ContinuousClock.now < drainDeadline,
+                      (videoDataMultiplexer.latestVideoHostPTSSeconds ?? -Double.infinity) < stopHost {
+                    try Task.checkCancellation()
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                CameraDiagnostics.shared.record("shared_video_data_movie_stop_drain", fields: [
+                    "capture_stop_reached": String((videoDataMultiplexer.latestVideoHostPTSSeconds ?? -Double.infinity) >= stopHost)])
+            }
             let videoCallbackQueue = videoFrameQueue ?? frameQueue
             videoDataMultiplexer.setHorizonLock(
                 processor: nil,
@@ -3006,7 +3104,7 @@ actor CameraCaptureService {
             do {
                 let rawURL = try await recorder.finish()
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
-                airPodsVideoOrigin = (recorder as? HorizonLockRecorder)?.readback.videoTimelineOriginSeconds.flatMap(audioHostSeconds)
+                airPodsVideoOrigin = recorder.videoTimelineOriginSeconds.flatMap(audioHostSeconds)
                 let url = recorder.didApplyFinalAspectCrop
                     ? rawURL
                     : try await Self.applyVideoAspectCropIfNeeded(
@@ -3021,11 +3119,15 @@ actor CameraCaptureService {
                 )
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 metadata["horizonLockMode"] = settings.horizonLockMode.rawValue
-                metadata["horizonLockPerFrame"] = "true"
+                metadata["horizonLockPerFrame"] = String(settings.horizonLockMode.isEnabled)
+                if !settings.horizonLockMode.isEnabled { metadata["videoCaptureTransport"] = "shared_video_data" }
+                if let buffered = recorder as? BufferedMovieMediaSink {
+                    metadata.merge(buffered.completedPacingMetadata) { _, value in value }
+                }
                 var result = CaptureResult(
                     kind: .video,
                     fileURL: url,
-                    mode: .video,
+                    mode: settings.horizonLockMode.isEnabled ? .video : settings.mode,
                     capturedAt: snapshot?.capturedAt ?? Date(),
                     metadata: metadata
                 )
@@ -4432,10 +4534,11 @@ actor CameraCaptureService {
             videoRotationAngle = CGFloat(locked.videoRotationAngle)
             usesHorizonLevelRotation = false
         }
-        let graph = CaptureGraphDescriptor.forSettings(settings)
+        let sharedMovieData = usesSharedHighRateMovieData(for: settings)
+        let graph = CaptureGraphDescriptor.forSettings(settings, sharesMovieData: sharedMovieData)
         let enhanced = settings.singleCameraMode == .video && settings.enhancedMicrophoneEnabled
         let horizon = settings.singleCameraMode == .video && settings.horizonLockMode.isEnabled
-        let hasVideoDataConsumer = videoFrameSink != nil || timeLapseRecorder != nil || enhanced || horizon
+        let hasVideoDataConsumer = videoFrameSink != nil || timeLapseRecorder != nil || enhanced || horizon || sharedMovieData
         lifecycle = .configuring
 
         session.beginConfiguration()
@@ -4481,7 +4584,7 @@ actor CameraCaptureService {
             }
         }
         let fastPreviewProxy = wantsFastIndependentVideoPreview(for: settings)
-        let manualDimensions = enhanced || horizon || fastPreviewProxy
+        let manualDimensions = enhanced || horizon || fastPreviewProxy || sharedMovieData
         if manualDimensions || (videoDataOutput.deliversPreviewSizedOutputBuffers && !fastPreviewProxy) {
             // Set the native-size policy while detached; never encode a preview proxy as 4K.
             if session.outputs.contains(where: { $0 === videoDataOutput }) { session.removeOutput(videoDataOutput) }
@@ -4637,11 +4740,12 @@ actor CameraCaptureService {
             if let dimensions = selectedPhotoDimensions(for: settings, device: device) {
                 photoOutput.maxPhotoDimensions = dimensions
             }
-            if !graph.movieOutput && !enhanced {
+            if !graph.movieOutput && !enhanced && !sharedMovieData {
                 hardwareSupportsLivePhoto = photoOutput.isLivePhotoCaptureSupported
             }
             photoOutput.isLivePhotoCaptureEnabled = settings.livePhotoEnabled
                 && !graph.movieOutput
+                && !sharedMovieData
                 && !enhanced
                 && settings.photoCodec != .raw
                 && (hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported)
@@ -4666,7 +4770,7 @@ actor CameraCaptureService {
         configureVideoDataOutputBufferPolicy(
             for: device,
             previewSized: hasVideoDataConsumer && videoFrameSink != nil
-                && timeLapseRecorder == nil && !enhanced && !horizon,
+                && timeLapseRecorder == nil && !enhanced && !horizon && !sharedMovieData,
             horizonLocked: horizon
         )
         configureActionPreviewOutput()
@@ -4786,6 +4890,7 @@ actor CameraCaptureService {
             configureVideoDataOutputBufferPolicy(
                 for: device,
                 previewSized: hasVideoDataConsumer && videoFrameSink != nil && timeLapseRecorder == nil
+                    && !usesSharedHighRateMovieData(for: currentSettings)
                     && !(currentSettings.singleCameraMode == .video && currentSettings.enhancedMicrophoneEnabled)
                     && !((currentSettings.singleCameraMode == .video || currentSettings.mode == .cinematic) && currentSettings.horizonLockMode.isEnabled),
                 horizonLocked: (currentSettings.singleCameraMode == .video || currentSettings.mode == .cinematic)
@@ -4808,7 +4913,7 @@ actor CameraCaptureService {
     }
 
     private func requiresVideoDataOutput(for settings: ShotGuideCaptureSettings) -> Bool {
-        videoFrameSink != nil || timeLapseRecorder != nil
+        videoFrameSink != nil || timeLapseRecorder != nil || usesSharedHighRateMovieData(for: settings)
             || (settings.singleCameraMode == .video && settings.enhancedMicrophoneEnabled)
             || ((settings.singleCameraMode == .video || settings.mode == .cinematic) && settings.horizonLockMode.isEnabled)
             || (settings.mode.isPhotoMode && settings.horizonLockMode.isEnabled)
@@ -4822,12 +4927,21 @@ actor CameraCaptureService {
             && (choice == .action || choice == .high)
     }
 
+    private func usesSharedHighRateMovieData(for settings: ShotGuideCaptureSettings) -> Bool {
+        VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
+            mode: settings.singleCameraMode,
+            enhancedMicrophoneEnabled: settings.enhancedMicrophoneEnabled,
+            horizonLockEnabled: settings.horizonLockMode.isEnabled,
+            timeLapseIntervalSeconds: settings.timeLapseIntervalSeconds, requestedFPS: settings.frameRate,
+            requestedWidth: settings.videoResolution.width, requestedHeight: settings.videoResolution.height)
+    }
+
     private func wantsFastIndependentVideoPreview(for settings: ShotGuideCaptureSettings) -> Bool {
         let choice = settings.effectiveVideoStabilizationChoice
-        return videoFrameSink != nil && settings.singleCameraMode == .video
-            && !settings.enhancedMicrophoneEnabled && !settings.horizonLockMode.isEnabled
-            && settings.timeLapseIntervalSeconds == 0 && timeLapseRecorder == nil
-            && (choice == .action || choice == .high)
+        return !usesSharedHighRateMovieData(for: settings) && videoFrameSink != nil
+            && settings.singleCameraMode == .video && !settings.enhancedMicrophoneEnabled
+            && !settings.horizonLockMode.isEnabled && settings.timeLapseIntervalSeconds == 0
+            && timeLapseRecorder == nil && (choice == .action || choice == .high)
     }
 
     // ACTLAT1006: invoked inside the existing graph transaction. Unsupported
@@ -6592,7 +6706,7 @@ actor CameraCaptureService {
             horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
             enhancedMicrophoneEnabled: currentSettings.enhancedMicrophoneEnabled,
             timeLapseIntervalSeconds: currentSettings.timeLapseIntervalSeconds
-        )
+        ) || usesSharedHighRateMovieData(for: currentSettings)
         for output in session.outputs {
             guard let connection = output.connection(with: .video) else { continue }
             let isDedicatedPreview = output === actionPreviewOutput.output
@@ -7457,8 +7571,9 @@ actor CameraCaptureService {
             ])
         }
         if (currentSettings.singleCameraMode == .video || currentSettings.mode == .cinematic),
-           currentSettings.horizonLockMode.isEnabled,
            let horizonLockRecorder {
+            // IP11V1013A: the shared high-rate writer also owns standard audio,
+            // including when no waveform meter or roll processor is active.
             let delegate = HorizonLockAudioSampleBufferDelegate(
                 meter: audioWaveformMeter,
                 routeID: route.id,

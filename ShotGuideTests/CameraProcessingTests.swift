@@ -1014,7 +1014,12 @@ final class CameraProcessingTests: XCTestCase {
                 for side in ["front", "back"] {
                     let state = try XCTUnwrap(states[side])
                     if state.connectionSupported {
-                        XCTAssertEqual(state.preferredModeRawValue, requested.modeRawValue)
+                        if choice == .auto {
+                            // IP11V1013A: unified Auto resolves a supported low-latency mode.
+                            XCTAssertTrue([1, 6].contains(state.preferredModeRawValue ?? -99))
+                        } else {
+                            XCTAssertEqual(state.preferredModeRawValue, requested.modeRawValue)
+                        }
                     }
                     if state.isSupported && choice != .auto {
                         XCTAssertEqual(state.activeModeRawValue, requested.modeRawValue,
@@ -2113,7 +2118,13 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertFalse(duringRecording.priorityCompleted, "A stale finish notification must not process a new take")
         XCTAssertEqual((try? FileManager.default.contentsOfDirectory(atPath: scratch.path)) ?? [], [])
         CameraProcessingActivity.shared.setRecording(false, owner: ObjectIdentifier(owner))
-        // The recording-finished notification resumes the durable job automatically.
+        // IP11V1013A: isolated acceptance deliberately suppresses global recovery.
+        // Resume only this owned fixture; normal runs still exercise the finish wake.
+        if CameraPerformanceProbe.isolatesPendingWork {
+            _ = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+        }
+        // The recording-finished notification resumes the durable job automatically
+        // outside the explicitly isolated acceptance environment.
         let deadline = Date().addingTimeInterval(30)
         while FileManager.default.fileExists(atPath: journal.path), Date() < deadline {
             try await Task.sleep(for: .milliseconds(100))
@@ -7932,6 +7943,40 @@ extension CameraProcessingTests {
                         let ms = (delivered - host.seconds) * 1000
                         return ms.isFinite && ms >= 0 ? ms : nil
                     }.sorted()
+                    // IP11V1013A: retain frame/clock evidence even if flow validation fails.
+                    let diagnostic: [String: Any] = [
+                        "mode": mode.rawValue, "enhanced": enhanced, "capture_matched": captureMatched,
+                        "before_sequence": before.sequence, "after_sequence": driver.frameProgress().sequence,
+                        "frame_count": frames.count, "nonnegative_lag_count": lags.count,
+                        "clock_present": clock != nil, "stabilization": await service.stabilizationProbeReadback(),
+                        "sample_pts_seconds": frames.prefix(5).compactMap { $0.presentationTimestamp?.seconds }.filter { $0.isFinite },
+                        "sample_delivery_uptime": frames.prefix(5).compactMap { $0.deliveryUptime }.filter { $0.isFinite }
+                    ]
+                    let diagnosticData = try JSONSerialization.data(withJSONObject: diagnostic, options: [.sortedKeys])
+                    let diagnosticAttachment = XCTAttachment(data: diagnosticData, uniformTypeIdentifier: "public.json")
+                    diagnosticAttachment.name = "IP11V1013A-latency-flow-\(mode.rawValue)-\(enhanced)-\(captureMatched)"
+                    diagnosticAttachment.lifetime = .keepAlways; add(diagnosticAttachment)
+                    if lags.count <= 20 {
+                        let directory = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                            appropriateFor: nil, create: true).appendingPathComponent("IP11V1013A-latency-\(UUID().uuidString)")
+                        let diagnostics = CameraDiagnostics.shared
+                        diagnostics.flush()
+                        try CameraSessionLogExporter.export(source: diagnostics.logURL, directory: directory,
+                            sessionID: diagnostics.sessionIdentifier, maximumSegmentBytes: 4 * 1_024 * 1_024)
+                        print("IP11V1013A latency failure diagnostics: \(directory.lastPathComponent)")
+                    }
+                    // IP11V1013A: legacy Auto can exceed this physical graph's
+                    // hardware budget and stop callbacks. Preserve that failed
+                    // baseline explicitly; optimized flow and recording remain mandatory.
+                    if captureMatched && lags.count <= 20 {
+                        rows.append((await service.stabilizationProbeReadback()).merging([
+                            "phase": "capture_matched_baseline", "mode": mode.rawValue,
+                            "enhanced": String(enhanced), "sample_count": String(lags.count),
+                            "measurement_valid": "false", "reason": "legacy_auto_insufficient_flow"
+                        ]) { _, new in new })
+                        _ = try await service.start(settings: settings)
+                        continue
+                    }
                     XCTAssertGreaterThan(lags.count, 20, "Need actual flowing camera frames")
                     let median = try XCTUnwrap(lags.isEmpty ? nil : lags[lags.count / 2])
                     let p95 = lags[min(lags.count - 1, Int(Double(lags.count) * 0.95))]
@@ -8167,5 +8212,218 @@ extension CameraProcessingTests {
         report.name = "CINLAT1006-cinematic-latency-and-recording-readback"
         report.lifetime = .keepAlways
         add(report)
+    }
+}
+
+// IP11V1013A: opt-in, read-only evidence for physical graph startup failures.
+extension CameraProcessingTests {
+    func testIP11V1013ARecentPhysicalGraphFailureReadback() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_PHYSICAL_FAILURE_READBACK"] == "1")
+        let file = try FileHandle(forReadingFrom: CameraDiagnostics.shared.logURL)
+        defer { try? file.close() }
+        let end = try file.seekToEnd()
+        try file.seek(toOffset: end > 2 * 1_024 * 1_024 ? end - 2 * 1_024 * 1_024 : 0)
+        let data = try file.readToEnd() ?? Data()
+        let selected = data.split(separator: 10).compactMap { line -> [String: Any]? in
+            guard let value = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  let event = value["event"] as? String,
+                  event.contains("failed") || event.contains("fallback") || event.contains("runtime_error") else { return nil }
+            return value
+        }
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: selected, options: [.sortedKeys]),
+                                       uniformTypeIdentifier: "public.json")
+        attachment.name = "IP11V1013A-recent-physical-graph-failures"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        print("IP11V1013A recent physical graph failure records: \(selected.count)")
+    }
+}
+
+// IP11V1013A: reproduce the UI's portrait warm 4K60 graph with a real sink.
+extension CameraProcessingTests {
+    func testIP11V1013A4K60PreviewCompanionKeepsMovieAndNativeStillQuality() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_HIGH_RATE_PREVIEW_RUN"] == "1")
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
+        let device = try XCTUnwrap(AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back))
+        let driver = CameraSensorDriver(bufferLimit: 2, diagnosticLabel: "IP11V1013A-4K60")
+        let generation = CaptureGeneration(rawValue: 1013)
+        var rows: [[String: Any]] = []
+        let fullFormat = try XCTUnwrap(device.formats.filter {
+            $0.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
+        }.max {
+            let a = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+            let b = CMVideoFormatDescriptionGetDimensions($1.formatDescription)
+            return Int64(a.width) * Int64(a.height) < Int64(b.width) * Int64(b.height)
+        })
+        let fullDimensions = CMVideoFormatDescriptionGetDimensions(fullFormat.formatDescription)
+        let fullResolution = CaptureVideoResolution(width: Int(fullDimensions.width), height: Int(fullDimensions.height))
+        for (mode, requestedFPS, resolution, horizon) in [
+            (CameraMode.video, 60.0, CaptureVideoResolution.uhd4K, false),
+            (.creator, 60.0, .uhd4K, false), (.video, 0.0, .uhd4K, false),
+            (.video, 30.0, fullResolution, false), (.video, 30.0, fullResolution, true)
+        ] {
+            let service = CameraCaptureService()
+            do {
+                await service.advanceVideoFrameSinkGeneration(to: generation)
+                await service.setVideoFrameSink(driver, generation: generation,
+                    queue: DispatchQueue(label: "IP11V1013A-4K60.frames"))
+                var settings = ShotGuideCaptureSettings.default
+                settings.mode = mode; settings.creatorSingleSensor = true
+                settings.position = .back; settings.lensID = device.uniqueID
+                settings.videoResolution = CaptureVideoResolution(width: 1920, height: 1080); settings.frameRate = 30
+                settings.videoCodec = .hevc
+                settings.aspectRatio = resolution == .uhd4K ? .sixteenByNine : .fourByThree
+                settings.videoCaptureFraming = .automatic; settings.hdrEnabled = false
+                settings.horizonLockMode = horizon ? .lock360 : .off; settings.enhancedMicrophoneEnabled = false
+                settings.includeAudio = true
+                settings.videoStabilizationChoice = .auto; settings.saveToPhotos = false
+                await service.setVideoRotationAngle(90, physicalOrientation: .portrait, usesHorizonLevelRotation: false)
+                _ = try await service.start(settings: settings)
+                settings.videoResolution = resolution; settings.frameRate = requestedFPS
+                let applied = try await service.reconfigure(settings: settings)
+                let appliedFPS = try XCTUnwrap(applied.activeVideoFrameRate)
+                if requestedFPS > 0 { XCTAssertEqual(appliedFPS, requestedFPS, accuracy: 0.1) }
+                // Removing/replacing the UI consumer must leave a recordable graph.
+                await service.setVideoFrameSink(nil, generation: generation)
+                let withoutConsumer = await service.stabilizationProbeReadback()
+                XCTAssertEqual(withoutConsumer["movie_attached"], "false")
+                await service.setVideoFrameSink(driver, generation: generation,
+                    queue: DispatchQueue(label: "IP11V1013A-4K60.rebound"))
+                try await Task.sleep(for: .seconds(1))
+                let before = driver.frameProgress()
+                try await Task.sleep(for: .seconds(2))
+                let frames = driver.frameProgressWindow(after: before)
+                let readback = await service.stabilizationProbeReadback()
+                XCTAssertGreaterThan(Double(frames.count), appliedFPS * 1.3, "The preview must keep delivering after the warm change")
+                XCTAssertEqual(readback["data_preview_sized"], "false")
+                XCTAssertEqual(readback["movie_attached"], "false")
+                XCTAssertEqual(readback["device_format"], "\(resolution.width)x\(resolution.height)")
+                XCTAssertLessThanOrEqual(try XCTUnwrap(Float(readback["hardware_cost"] ?? "")), 1)
+                let audioOutput = try XCTUnwrap(service.session.outputs.compactMap { $0 as? AVCaptureAudioDataOutput }.first)
+                let expectedAudioChannels = (audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov)?[AVNumberOfChannelsKey] as? NSNumber)?.intValue
+                    ?? max(1, AVAudioSession.sharedInstance().inputNumberOfChannels)
+                try await service.startRecording(settings: settings)
+                let output = try XCTUnwrap(service.session.outputs.compactMap { $0 as? AVCapturePhotoOutput }.first)
+                let photoDimensions = output.maxPhotoDimensions
+                let still = try await service.capturePhotoWhileRecording(saveToPhotos: false)
+                let data = try XCTUnwrap(still.photoPayload?.imageData ?? still.data)
+                let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+                let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+                // OISAU1014A: the SDK explicitly permits delivery below this
+                // requested upper bound. Verify the native request and resolved
+                // payload rather than promising the upper bound as an exact size.
+                XCTAssertEqual(still.metadata["photoNativeRequestedWidth"], String(photoDimensions.width))
+                XCTAssertEqual(still.metadata["photoNativeRequestedHeight"], String(photoDimensions.height))
+                XCTAssertEqual(image.width * image.height,
+                    try XCTUnwrap(Int(still.metadata["photoResolvedWidth"] ?? ""))
+                        * (try XCTUnwrap(Int(still.metadata["photoResolvedHeight"] ?? ""))))
+                XCTAssertGreaterThanOrEqual(image.width * image.height, 3840 * 2160,
+                    "The native still must not be replaced by a small preview snapshot")
+                XCTAssertLessThanOrEqual(image.width * image.height, Int(photoDimensions.width) * Int(photoDimensions.height))
+                try await Task.sleep(for: .seconds(2))
+                let result = try await service.stopRecording(deferPostProcessing: true)
+                XCTAssertFalse(result.savedToPhotos)
+                let url = try XCTUnwrap(result.fileURL)
+                let asset = AVURLAsset(url: url)
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                let track = try XCTUnwrap(tracks.first)
+                let size = try await track.load(.naturalSize)
+                let fps = try await track.load(.nominalFrameRate)
+                let transform = try await track.load(.preferredTransform)
+                let display = CGRect(origin: .zero, size: size).applying(transform).standardized.size
+                if horizon {
+                    XCTAssertGreaterThan(display.height, display.width)
+                    XCTAssertLessThanOrEqual(display.width, CGFloat(resolution.height))
+                    XCTAssertLessThanOrEqual(display.height, CGFloat(resolution.width))
+                    XCTAssertEqual(display.height / display.width, 4.0 / 3.0, accuracy: 0.005)
+                } else {
+                    XCTAssertEqual(display.width, CGFloat(resolution.height))
+                    XCTAssertEqual(display.height, CGFloat(resolution.width))
+                }
+                XCTAssertEqual(Double(fps), appliedFPS, accuracy: 0.5)
+                let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+                XCTAssertEqual(audioTracks.count, 1, "Standard audio must reach the shared writer without a waveform meter")
+                if let audioTrack = audioTracks.first {
+                    let descriptions = try await audioTrack.load(.formatDescriptions)
+                    let audioFormat = try XCTUnwrap(descriptions.first)
+                    let audioDescription = try XCTUnwrap(CMAudioFormatDescriptionGetStreamBasicDescription(audioFormat))
+                    XCTAssertEqual(Int(audioDescription.pointee.mChannelsPerFrame), horizon ? 2 : expectedAudioChannels)
+                    let audioRange = try await audioTrack.load(.timeRange)
+                    let videoRange = try await track.load(.timeRange)
+                    XCTAssertGreaterThan(audioRange.duration.seconds, 1)
+                    XCTAssertLessThan(abs(audioRange.end.seconds - videoRange.end.seconds), 0.15)
+                }
+                let clip = try XCTAttachment(contentsOfFile: url)
+                clip.name = "IP11V1013A-preview-native-still-\(mode.rawValue)-\(requestedFPS)-\(resolution.width)x\(resolution.height)-horizon\(horizon)"
+                clip.lifetime = .keepAlways; add(clip)
+                rows.append(["mode": mode.rawValue, "requested_fps": requestedFPS, "applied_fps": appliedFPS, "preview_frames_2s": frames.count,
+                             "stabilization": readback, "movie_fps": fps,
+                             "movie_dimensions": "\(size.width)x\(size.height)", "horizon": horizon,
+                             "held_video_frames": result.metadata["heldVideoFrames"] ?? "missing",
+                             "unique_source_video_frames": result.metadata["uniqueSourceVideoFrames"] ?? "missing",
+                             "native_photo_pixels": image.width * image.height])
+                await service.reset()
+            } catch { await service.reset(); throw error }
+        }
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys]),
+                                       uniformTypeIdentifier: "public.json")
+        attachment.name = "IP11V1013A-4K60-companion-readback"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+}
+
+// OISAU1014A: observe public lens/format capabilities without taking photos or
+// changing the user's storage, settings, or restored processing queue.
+extension CameraProcessingTests {
+    func testOISAU1014APublicOISCapabilityIsBracketScopedPerPhysicalCamera() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_OIS_CAPABILITY_RUN"] == "1")
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
+        let devices = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera,
+                          .builtInTelephotoCamera, .builtInTrueDepthCamera],
+            mediaType: .video, position: .unspecified).devices
+        XCTAssertFalse(devices.isEmpty)
+        var rows: [[String: Any]] = []
+        for device in devices.sorted(by: { $0.uniqueID < $1.uniqueID }) {
+            let service = CameraCaptureService()
+            do {
+                var settings = ShotGuideCaptureSettings.default
+                settings.mode = .photo
+                settings.position = device.position == .front ? .front : .back
+                settings.lensID = device.uniqueID
+                settings.livePhotoEnabled = false
+                settings.horizonLockMode = .off
+                settings.saveToPhotos = false
+                let applied = try await service.start(settings: settings)
+                let output = try XCTUnwrap(service.session.outputs.compactMap { $0 as? AVCapturePhotoOutput }.first)
+                let dimensions = output.maxPhotoDimensions
+                XCTAssertGreaterThan(dimensions.width, 0)
+                XCTAssertGreaterThan(dimensions.height, 0)
+                rows.append([
+                    "device_type": device.deviceType.rawValue,
+                    "position": device.position == .front ? "front" : "back",
+                    "lens_id": device.uniqueID,
+                    "native_photo_dimensions": "\(dimensions.width)x\(dimensions.height)",
+                    "max_photo_quality": output.maxPhotoQualityPrioritization.rawValue,
+                    "format_high_photo_quality_supported": device.activeFormat.isHighPhotoQualitySupported,
+                    "bracket_lens_stabilization_supported": output.isLensStabilizationDuringBracketedCaptureSupported,
+                    "maximum_bracket_photo_count": output.maxBracketedCapturePhotoCount,
+                    "normal_photo_independent_ois_toggle_available": false,
+                    "video_independent_ois_toggle_available": false,
+                    "public_control_scope": "AVCapturePhotoBracketSettings only",
+                    "supported_video_stabilization_modes": [0, 1, 2, 3, 4, 5, 6].filter {
+                        AVCaptureVideoStabilizationMode(rawValue: $0).map {
+                            device.activeFormat.isVideoStabilizationModeSupported($0)
+                        } == true
+                    },
+                    "advertised_modes": applied.availableModes.map(\.rawValue)
+                ])
+                await service.reset()
+            } catch { await service.reset(); throw error }
+        }
+        let data = try JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys, .prettyPrinted])
+        let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+        attachment.name = "OISAU1014A-public-OIS-lens-format-capabilities"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

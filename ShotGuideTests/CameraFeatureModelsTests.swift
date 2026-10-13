@@ -45,6 +45,7 @@ import enum ImagePipeline.MultiPhotoOutputFormat
 import UniformTypeIdentifiers
 import VideoModes
 import XCTest
+import struct CameraCore.RegularVideoFramePacing
 import SwiftUI
 @testable import DualCameraEngine
 @testable import MultiCameraModes
@@ -198,7 +199,10 @@ final class CameraFeatureModelsTests: XCTestCase {
             XCTAssertEqual(decision.tier, .survival)
         }
         for thermal in [ProcessInfo.ThermalState.nominal, .fair, .serious] {
-            XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: true, thermalState: thermal).frameCount, 3)
+            // IP11V1013A: ordinary Photo is one native shutter; stacking is explicit.
+            XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: true, thermalState: thermal).frameCount, 1)
+            XCTAssertEqual(AdaptiveFocusStackPlanner.plan(nearSubject: true, stackingRequested: true,
+                thermalState: thermal).frameCount, 3)
         }
         XCTAssertTrue(AdaptiveFocusStackPlanner.plan(nearSubject: true, thermalState: .critical).usesNativeSingleFrame)
     }
@@ -6718,5 +6722,80 @@ extension CameraFeatureModelsTests {
         await gate.release()
         view.disconnect()
         try await waitForPRVCRS1003 { layer.session == nil }
+    }
+}
+
+// IP11V1013A: recording routes that already own samples stay unchanged.
+extension CameraFeatureModelsTests {
+    func testIP11V1013ASharedHighRateMovieDataPreservesOtherRecordingRoutes() {
+        func shared(mode: CameraMode = .video,
+                    enhanced: Bool = false, horizon: Bool = false, interval: Double = 0,
+                    fps: Double = 60) -> Bool {
+            VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
+                mode: mode, enhancedMicrophoneEnabled: enhanced,
+                horizonLockEnabled: horizon, timeLapseIntervalSeconds: interval, requestedFPS: fps)
+        }
+        XCTAssertTrue(shared()); XCTAssertTrue(shared(fps: 240))
+        XCTAssertTrue(shared(fps: 0)); XCTAssertFalse(shared(fps: -1))
+        XCTAssertFalse(shared(fps: 30)); XCTAssertFalse(shared(enhanced: true))
+        XCTAssertFalse(shared(horizon: true)); XCTAssertFalse(shared(interval: 1))
+        XCTAssertFalse(shared(mode: .cinematic))
+        XCTAssertFalse(shared(fps: .nan))
+        XCTAssertTrue(VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(mode: .video,
+            enhancedMicrophoneEnabled: false, horizonLockEnabled: false, timeLapseIntervalSeconds: 0,
+            requestedFPS: 30, requestedWidth: 4032, requestedHeight: 3024))
+        XCTAssertFalse(VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(mode: .video,
+            enhancedMicrophoneEnabled: false, horizonLockEnabled: false, timeLapseIntervalSeconds: 0,
+            requestedFPS: 30, requestedWidth: 3840, requestedHeight: 2160))
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video; settings.includeAudio = true
+        let original = CaptureGraphDescriptor.forSettings(settings)
+        let sharedGraph = CaptureGraphDescriptor.forSettings(settings, sharesMovieData: true)
+        XCTAssertFalse(sharedGraph.movieOutput); XCTAssertTrue(sharedGraph.videoDataOutput)
+        XCTAssertEqual(sharedGraph.photoOutput, original.photoOutput)
+        XCTAssertEqual(sharedGraph.audioInput, original.audioInput)
+        XCTAssertEqual(sharedGraph.mode, original.mode)
+
+    }
+}
+
+// OISAU1014A: source gaps add held frames on the same real-time axis.
+extension CameraFeatureModelsTests {
+    func testOISAU1014ARegularPacingHandlesCadenceJitterStillGapAndReset() throws {
+        for rate in [30.0, 60.0] {
+            var pacing = try XCTUnwrap(RegularVideoFramePacing(frameRate: rate))
+            for index in 0..<20 {
+                let seconds = Double(index) / rate
+                guard case .emit(_, let held, let current) = pacing.plan(sourceSeconds: seconds + (index.isMultiple(of: 2) ? 0 : 0.0001)) else {
+                    XCTFail("Valid source cadence was rejected"); return
+                }
+                XCTAssertEqual(held, 0)
+                XCTAssertEqual(current, seconds, accuracy: 0.00001)
+            }
+            let afterGap = 26.0 / rate
+            guard case .emit(let start, let held, let current) = pacing.plan(sourceSeconds: afterGap) else {
+                XCTFail("A short still-capture gap must keep the real timeline"); return
+            }
+            XCTAssertEqual(start, 20 / rate, accuracy: 0.00001)
+            XCTAssertEqual(held, 6)
+            XCTAssertEqual(current, afterGap, accuracy: 0.00001)
+            pacing.reset()
+            guard case .emit(_, let afterResetHolds, let resumed) = pacing.plan(sourceSeconds: 100) else { return XCTFail("Reset failed") }
+            XCTAssertEqual(afterResetHolds, 0)
+            XCTAssertEqual(resumed, 100)
+        }
+    }
+
+    func testOISAU1014ARegularPacingRejectsInvalidAndLongSourceGaps() throws {
+        XCTAssertNil(RegularVideoFramePacing(frameRate: 0))
+        XCTAssertNil(RegularVideoFramePacing(frameRate: .nan))
+        var pacing = try XCTUnwrap(RegularVideoFramePacing(frameRate: 60))
+        XCTAssertEqual(pacing.plan(sourceSeconds: .nan), .invalid)
+        _ = pacing.plan(sourceSeconds: 10)
+        XCTAssertEqual(pacing.plan(sourceSeconds: 10), .skip)
+        XCTAssertEqual(pacing.plan(sourceSeconds: 20), .invalid)
+        var extreme = try XCTUnwrap(RegularVideoFramePacing(frameRate: Double.greatestFiniteMagnitude))
+        _ = extreme.plan(sourceSeconds: 0)
+        XCTAssertEqual(extreme.plan(sourceSeconds: 1), .invalid)
     }
 }

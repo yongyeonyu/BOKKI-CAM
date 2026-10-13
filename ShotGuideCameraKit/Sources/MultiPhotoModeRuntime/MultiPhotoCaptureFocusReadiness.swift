@@ -27,11 +27,12 @@ enum MultiPhotoCaptureFocusReadiness {
     static func waitUntilSettled(
         on queue: DispatchQueue,
         operationID: UUID,
+        isPreparedGraph: Bool,
         outputs: @escaping @Sendable () throws -> [MultiPhotoConfiguredPhotoOutput],
         record: @escaping @Sendable (String, [String: String]) -> Void
     ) async throws {
         let started = DispatchTime.now().uptimeNanoseconds
-        var policy = MultiPhotoCaptureSettlingPolicy()
+        var policy = MultiPhotoCaptureSettlingPolicy(isPreparedGraph: isPreparedGraph)
         while true {
             try Task.checkCancellation()
             let readings = try await withCheckedThrowingContinuation {
@@ -62,7 +63,8 @@ enum MultiPhotoCaptureFocusReadiness {
                     "operation_id": operationID.uuidString,
                     "roles": readings.map { $0.role.rawValue }.joined(separator: ","),
                     "elapsed_ms": String(elapsed * 1_000),
-                    "stable_window_ms": "150"
+                    "stable_window_ms": "150",
+                    "timeout_seconds": String(policy.timeoutSeconds)
                 ])
                 return
             case .waiting:
@@ -85,7 +87,8 @@ enum MultiPhotoCaptureFocusReadiness {
                 for fields in details {
                     record("capture_focus_timeout", fields.merging([
                         "operation_id": operationID.uuidString,
-                        "elapsed_ms": String(elapsed * 1_000)
+                        "elapsed_ms": String(elapsed * 1_000),
+                        "timeout_seconds": String(policy.timeoutSeconds)
                     ]) { _, value in value })
                 }
                 throw MultiPhotoCaptureError.captureFocusNotReady(

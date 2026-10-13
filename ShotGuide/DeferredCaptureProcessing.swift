@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CameraContracts
+import CameraCore
 import CameraMediaProcessing
 import DeviceHealthKit
 import Darwin
@@ -83,13 +84,12 @@ actor DeferredCaptureProcessing {
         let photoIdentifiers: [String]
         let originalIdentifiers: [String]
     }
-    private var completedReadbacks: [UUID: CompletedReadback] = [:]
-    private var completedReadbackOrder: [UUID] = []
+    private var completedReadbacks = CaptureCompletionCache<UUID, CompletedReadback>(capacity: 32)
     private var isBusy = false
     private var originalSaveTasks: [UUID: Task<[String], Error>] = [:]
     private var priorityQueueJobs: Set<UUID> = []
     private var activeQueueJob: UUID?
-    private var autoRetryAttempts: [UUID: Int] = [:]
+    private var autoRetryAttempts = CaptureProcessingRetryState<UUID>()
     private var activeQueueStage = "Waiting"
     private var compositionProgress: [UUID: Double] = [:]
     private var compositionProgressCallbacks: [UUID: @Sendable (Double) -> Void] = [:]
@@ -1189,7 +1189,6 @@ actor DeferredCaptureProcessing {
               completed.urls.allSatisfy({ fileManager.fileExists(atPath: $0.path) }),
               completed.photoIdentifiers.allSatisfy(photoAssetExists) else {
             completedReadbacks[id] = nil
-            completedReadbackOrder.removeAll { $0 == id }
             return nil
         }
         return completed
@@ -1206,13 +1205,9 @@ actor DeferredCaptureProcessing {
     private func retireCompletedJob(_ job: DeferredCaptureJob, targets: [VideoTarget]) throws {
         guard job.idleCompleted else { return }
         scheduledCompositionJobs.remove(job.id)
-        if completedReadbacks[job.id] == nil { completedReadbackOrder.append(job.id) }
         completedReadbacks[job.id] = CompletedReadback(urls: targets.map(\.url),
             photoIdentifiers: targets.compactMap { job.photoIdentifiers[$0.url.path] },
             originalIdentifiers: job.originalVideoURLs.compactMap { job.photoIdentifiers[$0.path] })
-        while completedReadbackOrder.count > 32 {
-            completedReadbacks.removeValue(forKey: completedReadbackOrder.removeFirst())
-        }
         let legacyURL = job.directory.appendingPathComponent("photo-library-pending.json")
         if fileManager.fileExists(atPath: legacyURL.path) {
             try retireLegacyJournal(at: legacyURL)
@@ -2695,7 +2690,7 @@ actor DeferredCaptureProcessing {
             : activeQueueJob == job.id ? activeQueueStage
             : mapPreparationTasks[job.id] != nil ? "Preparing Map"
             : scheduledCompositionJobs.contains(job.id) ? "Waiting for Background Processing"
-            : reason != nil ? (waiting ? "Waiting" : Self.failureStage(autoRetryAttempts[job.id, default: 0])) : "Queued"
+            : reason != nil ? (waiting ? "Waiting" : Self.failureStage(autoRetryAttempts.count(for: job.id))) : "Queued"
         return CaptureProcessingQueueItem(id: "video:" + job.id.uuidString, kind: "Video",
             capturedAt: job.metadataSnapshot?.capturedAt ?? job.originalVideoURLs.first.flatMap(fileDate) ?? .distantPast,
             originalsSaved: originalsSaved, stage: stage, reason: reason,
@@ -2731,9 +2726,8 @@ actor DeferredCaptureProcessing {
         guard queueItem(for: initial).canStart else { return false }
         if mode == .automaticRetry {
             guard queueItem(for: initial).canRetry,
-                  autoRetryAttempts[id, default: 0] < Self.maximumAutoRetryAttempts else { return false }
-            autoRetryAttempts[id, default: 0] += 1
-            try await Task.sleep(for: .seconds(2 * autoRetryAttempts[id, default: 1]))
+                  let attempt = autoRetryAttempts.reserveAttempt(for: id) else { return false }
+            try await Task.sleep(for: .seconds(attempt.delaySeconds))
             try Task.checkCancellation()
         }
         if mode == .manual, initial.pipConfiguration != nil {
@@ -2765,10 +2759,10 @@ actor DeferredCaptureProcessing {
 
     /// QRETRY2801: a failed job is retried automatically up to this many times
     /// before it is shown as Failed. Counts are per app process.
-    nonisolated static let maximumAutoRetryAttempts = 3
+    nonisolated static var maximumAutoRetryAttempts: Int { CaptureProcessingRetryState<UUID>.maximumAttempts }
 
     nonisolated static func failureStage(_ attempts: Int) -> String {
-        attempts < maximumAutoRetryAttempts ? "Retrying (\(attempts)/\(maximumAutoRetryAttempts))" : "Failed"
+        CaptureProcessingRetryState<UUID>.failureStage(after: attempts)
     }
 
     func autoRetryFailedJobs() async {
@@ -2778,13 +2772,12 @@ actor DeferredCaptureProcessing {
             let foreground = await MainActor.run { UIApplication.shared.applicationState == .active }
             if !foreground && !job.backgroundCompositionEnabled { continue }
             while !Task.isCancelled,
-                  autoRetryAttempts[job.id, default: 0] < Self.maximumAutoRetryAttempts,
+                  autoRetryAttempts.canRetry(job.id),
                   let current = loadNewJob(withID: job.id), queueItem(for: current).canRetry {
-                let attempt = autoRetryAttempts[job.id, default: 0] + 1
-                autoRetryAttempts[job.id] = attempt
-                try? await Task.sleep(for: .seconds(2 * attempt))
+                guard let attempt = autoRetryAttempts.reserveAttempt(for: job.id) else { break }
+                try? await Task.sleep(for: .seconds(attempt.delaySeconds))
                 CameraDiagnostics.shared.record("processing_queue_auto_retry", fields: [
-                    "kind": "video", "job": job.id.uuidString, "attempt": String(attempt)
+                    "kind": "video", "job": job.id.uuidString, "attempt": String(attempt.number)
                 ])
                 try? await retryQueueJob(job.id, isUserInitiated: false)
             }
@@ -2804,7 +2797,7 @@ actor DeferredCaptureProcessing {
             CameraDiagnostics.shared.record(error: error, event: "processing_queue_delete_failed")
             return false
         }
-        autoRetryAttempts[id] = nil
+        autoRetryAttempts.reset(id)
         CameraDiagnostics.shared.record("processing_queue_job_deleted", fields: [
             "kind": "video", "job": id.uuidString,
             "originals_saved": String(job.originalVideoURLs.allSatisfy { job.photoIdentifiers[$0.path] != nil })

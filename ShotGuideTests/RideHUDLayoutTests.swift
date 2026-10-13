@@ -650,7 +650,9 @@ final class RideHUDLayoutTests: XCTestCase {
             let map = try XCTUnwrap(currentMap)
             if let firstMap { XCTAssertTrue(firstMap === map, "Resize must preserve map and loaded tile identity") }
             else { firstMap = map }
-            XCTAssertEqual(map.bounds.width, size.width, accuracy: 1)
+            // IP11V1013A: the clipped card retains its width; the feature renderer
+            // includes the deliberate fade overscan introduced by HUDDIM1009.
+            XCTAssertEqual(map.bounds.width, HUDMapFadeLayout.featureRenderSize(for: size).width, accuracy: 1)
             XCTAssertEqual(map.zoomLevel, RacingHUDMapStyle.zoomLevel(speedMetersPerSecond: 0,
                 viewportSize: map.bounds.size), accuracy: 0.001)
             XCTAssertEqual(map.direction, 0, accuracy: 0.001)

@@ -32,7 +32,13 @@ public struct MultiPhotoCaptureSettlingPolicy: Sendable {
     private var lastSamples: [MultiPhotoCaptureSettlingSample] = []
     public private(set) var unsettledRoles: [MultiCameraRole] = []
 
-    public init() {}
+    // IP11V1013A: a rebuilt still graph needs time for native AF/AE startup.
+    // Reused preview graphs retain the shorter deadline and the same 150ms gate.
+    public let timeoutSeconds: Double
+
+    public init(isPreparedGraph: Bool = true) {
+        timeoutSeconds = isPreparedGraph ? 2 : 5
+    }
 
     public mutating func observe(
         _ samples: [MultiPhotoCaptureSettlingSample],
@@ -60,6 +66,6 @@ public struct MultiPhotoCaptureSettlingPolicy: Sendable {
             if stableSince == nil { stableSince = elapsedSeconds }
             if elapsedSeconds - (stableSince ?? elapsedSeconds) >= 0.15 { return .ready }
         }
-        return elapsedSeconds >= 2 ? .timedOut : .waiting
+        return elapsedSeconds >= timeoutSeconds ? .timedOut : .waiting
     }
 }

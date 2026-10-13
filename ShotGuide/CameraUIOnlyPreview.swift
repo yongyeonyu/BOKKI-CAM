@@ -112,7 +112,8 @@ struct CameraUIOnlyPreviewView: View {
         ZStack {
             Color.black
             VStack(spacing: 10) {
-                Image(systemName: "camera.fill.badge.xmark")
+                // OISAU1014A: the former compound name is absent from SF Symbols.
+                Image(systemName: "camera.fill")
                     .font(.title)
                 Text(cameraUIString(accessState == .restricted
                     ? "camera.access.state.restricted" : "camera.access.state.denied"))

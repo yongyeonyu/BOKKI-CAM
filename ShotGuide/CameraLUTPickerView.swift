@@ -121,7 +121,9 @@ struct CameraLUTPickerView: View {
                     }
                     .padding(.horizontal, 18)
                 }
+                .accessibilityIdentifier("shotguide.lut.options")
 
+                // IP11V1013A: scope UI scrolling to the LUT list, not the mode rail.
                 VStack(spacing: 8) {
                     HStack {
                         Text(cameraUIString("camera.lut.intensity"))

@@ -1,3 +1,33 @@
+## TFMAIN1014 — main 반영·양 아이폰 설치·TestFlight 1.0.3(23) (2026-10-14, 진행 중)
+- 승인된 RFTOP1013A/IP11V1013A/OISAU1014A 코드와 build23을 main에 반영합니다. ASC fresh 조회에서1.0.3 최신22 VALID 확인, 앱·확장·Watch 설정8곳23으로 갱신했습니다.
+- 변경 전 normal r15b source587 SHA 동일, native23PASS·저장본9decode·126모드/lens 일치·54fresh preview 근거 재사용. 전체UI/ordinary startup/latency 목표 미완료는 유지합니다.
+- signed Release archive/export/upload, 양기기 업데이트 및 기존 설정/큐 보존, 내부 그룹 API/web readback을 별도 수락합니다. App Store 심사 선택은 변경하지 않습니다.
+- 실행 명령/근거: /private/tmp/SG2801-devlogs/TFMAIN1014/commands.txt 및 같은 root JSON/log/archive/IPA. 설치와 기능 검사는 구분합니다.
+
+## OISAU1014A 아이폰11 자동 검증 재개 (2026-10-14)
+
+- 일반r15b Release 최종설치/strict signature/version1.0.3(22)/기존prefs·mode·파일보존/실행중app0 PASS. acceptance14 native23/로컬7영상을검사했고actual Photos10초일반·Horizon2사본30FPS/PTS0/audio1/full decode PASS. mode126/fresh54/burst9 PASS,median1851.854ms 목표미달. ordinary startup은기존큐자동재개보호로미수행.
+- 새UI는사용자가XCTest/Enable UI Automation 안내에기기암호를직접완료해야재개가능. r10d/core·r11/smoke0실행. fresh 현재작업/설정·파일기준을확인하고acceptance14 임시설치후 `python3 /private/tmp/SG2801-devlogs/OISAU1014A/run-ui-r14.py <새label> <testMethod...>` 사용. runner12 UI source동일;normal15b는fixture가없어대체사용금지.
+- 먼저smoke1건으로환경복구를확인한뒤FPS/LUT5/HUD/지원메뉴행렬순차검사. NoPreferencePersistence/IsolatePendingWork 필수,queue삭제/기존queue순서변경fixture금지. demo touch routing/restricted capture-disabled UX는실제카메라동작과분리.
+- 끝나면일반복귀앱 /private/tmp/SG2801-devlogs/IP11V1013A/release-delivery-r15b-sealed/ShotGuide.app의current SHA·idle·보존을확인후재설치. 완료한restore-normal-final-r15b.py를그대로재실행하지말고새label/새baseline을준비합니다. build/install만으로ordinary startup/기능통과처리금지.
+- 실기기RPC가timeout되면앱을재시작하지않고읽기전용결과부터회수. 이번standard는재귀목록3회실패후monitor만취소했고나중에no-recurse+baseline차분으로새run을식별해completed 결과회수했습니다. 기본complete label/로그·mutation helper를덮어쓰거나재실행하지않습니다.
+- 정본명령 OISAU1014A/commands.txt·IP11V1013A/commands.txt,진행/범위progress.json·coverage-status.json/test.md. 대상11만,수동조작/18/simulator/Git/외부배포제외. 공용owner-aware lock/고정DD/jobs2 유지.
+
+## TFBLD1013A TestFlight22 내부 배포 완료 (2026-10-13)
+
+- 실행·결과: `/private/tmp/SG2801-devlogs/TFBLD1013A/commands.txt`, `api-commands.jsonl`, `verification.json`, `test.md` TFBLD1013A 및 `docs/app-store/TFBLD1013A/verification.json`을 기준으로 합니다. 완료 helper는 재실행하지 않습니다.
+- 공유 owner lock/고정 DerivedData/jobs2, Release archive174.825초/export32.379초/upload71.851초, 배포 입력536 drift0·메인/두 확장 서명/버전/dSYM PASS. capture 확장 경로는 `Extensions/`, Controls는 `PlugIns/`이며 둘 다 검사합니다. 최초 helper 경로 오류 후 성공 archive를 재사용했습니다.
+- 1.0.3(22) `VALID`/`IN_BETA_TESTING`, 동일 내부 그룹138빌드/1테스터와 실제 웹의22 “테스트 중”·테스터 화면 PASS. 한국어/영어 테스트 안내 등록, 기존 빌드/테스터/그룹 속성·심사21 보존. 실제 기기 설치/기능검사는 수행하지 않았습니다.
+- 산출물: `BOKKI-CAM-1.0.3-22.xcarchive`, `export/BOKKI CAM.ipa`, `internal-builds-final.jpg`, `internal-testers-final.jpg`. 비밀값과 테스터 연락처 원문은 Git 문서에 넣지 않습니다. RFTOP의 실기기 대기는 계속 유지합니다.
+
+## RFTOP1013A 코드 리팩토링 상위 10개 검증 (2026-10-13)
+
+- 결과: 호스트 정책 17 PASS, iOS Debug build-for-testing r3 PASS, strict codesign PASS. render 7개 body SHA/타입54/Omni field58 유지; 프로젝트 설정/버전/외부 의존 변경 없음. 실기기 테스트 실행/설치 0: 11 잠금, 18 미연결.
+- 호스트: `swift test --package-path /private/tmp/SG2801-devlogs/RFTOP1013A/host --jobs 2`. 실제 source symlink + `ShotGuideTests/ProcessingStateRefactorTests.swift`를 함께 사용합니다.
+- native: `python3 /private/tmp/SG2801-devlogs/RFTOP1013A/build.py <새-label>`는 `/tmp/.taption-build.lock`을 소유한 실행만 고정 DerivedData에서 jobs2로 build-for-testing하며 소스 hash drift를 확인합니다. 다른 owner lock은 해제하지 않습니다.
+- 실기기 재개: fresh unlock/idle와 사용자 진행 작업을 확인한 뒤 선호 설정·기존 queue/미디어를 보존하고 대상 테스트만 실행합니다. r3은 일반 Debug 빌드이므로 기존 큐를 막는 test isolation flags의 실제 지원 여부를 확인하고 검사 준비를 해야 합니다. 설치/컴파일만으로 renderer·저장본 통과 처리하지 않습니다.
+- 근거: `/private/tmp/SG2801-devlogs/RFTOP1013A/commands.txt`, `verification.json`, `host-test.log`, `build-r3.log`, `build-product.json`; 전체 수락·제한은 test.md RFTOP1013A. 기존 성공 산출물/로그를 덮어쓰지 않습니다.
+
 ## TFREL1012A main·TestFlight21·심사 교체 완료 (2026-10-12)
 
 - 실제 명령은 `/private/tmp/SG2801-devlogs/TFREL1012A/commands.txt`·`api-commands.jsonl`, 결과는 `test.md` TFREL1012A 및 `docs/app-store/TFREL1012A/verification.json`에 있습니다. 완료된 mutation helper는 재실행하지 않습니다.
@@ -1698,3 +1728,12 @@ python3 baseline-safety/seal.py
 ```
 
 복구는 실제 현재값이 기록된 검사 변경값/원래 값과 일치할 때만 preference4키와 mode file을 쓰고 다른 설정·기존 원본/큐를 보존합니다. 최신 Release와 비교용 기준 앱은 동일한 검사 격리를 사용하되 성능 대상 코드는 분리합니다. 30초 pilot 저장2건은 검증됐지만 피사체가 흐려 장시간 비교는 장면 재배치 확인 대기입니다. 다음 시작 시 현재 실행·작업·설정/큐·저장 공간을 새로 확인하고 완료된 회귀를 반복하지 않습니다.
+
+### IP11V1013A 후속 검증 대기 (2026-10-14)
+
+- 승인한 중복 product11개 정리 완료. 정확한 범위/확보량/최신앱 SHA는 `/private/tmp/SG2801-devlogs/IP11V1013A/cleanup-result.json`.
+- 현재 사용자 직접 변경은 `before-resume-r7` 기준으로 보존. 최초 r1 manifest35개 mtime drift는 별도 유지.
+- r7 build/install/test는 공용 owner lock15분 대기 초과로 시작하지 못했습니다. 자체 기기 예약은 취소했으며 타 owner는 건드리지 않았습니다.
+- 소유자가 해제한 뒤 fresh idle/보존을 먼저 확인하고 순차 실행: `python3 /private/tmp/SG2801-devlogs/IP11V1013A/build-r7.py`, 성공·source hash/서명 확인 후 `python3 /private/tmp/SG2801-devlogs/IP11V1013A/resume-native-r7.py`. 기존 시도 label/결과가 있으면 그대로 재실행하지 말고 새 label로 보존합니다.
+- Native plan은 공유4K60/Auto·소비자탈착·native still·일반AAC/timeline과 no-preview4K60·Horizon writer 회귀를 포함합니다. 통과 후 full decode/Photos/UI FPS·LUT5·HUD bounds 및 남은 benchmark를 진행합니다.
+- 현 상태는 `progress-after-cleanup-r7.json`이며 전체 수락/최종 일반 앱 설치 완료가 아닙니다.

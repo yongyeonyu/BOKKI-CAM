@@ -891,3 +891,108 @@ private enum HorizonLockRecorderTestError: Error {
     case audioBuffer
     case audioSample
 }
+
+
+// OISAU1014A: exercise a blocked encoder independently of the real camera.
+extension HorizonLockRecorderTests {
+    func testOISAU1014ABufferedSinkReturnsWhileEncoderIsBlockedAndDrainsInOrder() async throws {
+        let pixels = try makePixelBuffer(width: 64, height: 64)
+        let first = try makeVideoSample(pixelBuffer: pixels, presentationTimeStamp: CMTime(value: 1, timescale: 30))
+        let second = try makeVideoSample(pixelBuffer: pixels, presentationTimeStamp: CMTime(value: 2, timescale: 30))
+        let recorder = OISBlockedRecorder()
+        let sink = try BufferedMovieMediaSink(recorder: recorder, format: try XCTUnwrap(CMSampleBufferGetFormatDescription(first)),
+            width: 64, height: 64, maximumVideoBuffers: 2)
+        let start = ProcessInfo.processInfo.systemUptime
+        sink.appendVideo(first)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 0.1)
+        XCTAssertEqual(recorder.started.wait(timeout: .now() + 2), .success)
+        sink.appendVideo(second)
+        recorder.release.signal()
+        _ = try await sink.finish()
+        XCTAssertEqual(recorder.times, [1.0 / 30.0, 2.0 / 30.0])
+        XCTAssertTrue(recorder.finished)
+    }
+
+    func testOISAU1014ABufferedSinkExhaustionFailsInsteadOfSavingDroppedFrames() async throws {
+        let pixels = try makePixelBuffer(width: 64, height: 64)
+        let sample = try makeVideoSample(pixelBuffer: pixels, presentationTimeStamp: .zero)
+        let recorder = OISBlockedRecorder()
+        let sink = try BufferedMovieMediaSink(recorder: recorder, format: try XCTUnwrap(CMSampleBufferGetFormatDescription(sample)),
+            width: 64, height: 64, maximumVideoBuffers: 2)
+        sink.appendVideo(sample)
+        XCTAssertEqual(recorder.started.wait(timeout: .now() + 2), .success)
+        sink.appendVideo(sample)
+        sink.appendVideo(sample)
+        recorder.release.signal()
+        do { _ = try await sink.finish(); XCTFail("Exhausted buffers must not produce a successful take") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("bounded buffers")) }
+        XCTAssertFalse(recorder.finished)
+        XCTAssertTrue(recorder.cancelled)
+    }
+}
+
+private final class OISBlockedRecorder: HorizonLockMediaSink, @unchecked Sendable {
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var capturedTimes: [Double] = []
+    private var didFinish = false
+    private var didCancel = false
+    var times: [Double] { lock.withLock { capturedTimes } }
+    var finished: Bool { lock.withLock { didFinish } }
+    var cancelled: Bool { lock.withLock { didCancel } }
+    func appendVideo(_ sample: CMSampleBuffer) {
+        if lock.withLock({ capturedTimes.isEmpty }) {
+            started.signal()
+            _ = release.wait(timeout: .now() + 3)
+        }
+        lock.withLock { capturedTimes.append(CMSampleBufferGetPresentationTimeStamp(sample).seconds) }
+    }
+    func appendAudio(_ sample: CMSampleBuffer, routeID: String) {}
+    func setPaused(_ paused: Bool) {}
+    func cancel() { lock.withLock { didCancel = true } }
+    func finish() async throws -> URL {
+        lock.withLock { didFinish = true }
+        return FileManager.default.temporaryDirectory.appendingPathComponent("OISAU1014A-test-only.mov")
+    }
+}
+
+extension HorizonLockRecorderTests {
+    func testOISAU1014ABufferedWriterPreservesSourceOriginForExternalAudio() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sample = try makeVideoSample(pixelBuffer: makePixelBuffer(width: 160, height: 120),
+            presentationTimeStamp: CMTime(value: 1_260, timescale: 30))
+        let format = try XCTUnwrap(CMSampleBufferGetFormatDescription(sample))
+        let recorder = try HorizonLockRecorder(outputURL: directory.appendingPathComponent("buffered-origin.mov"),
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264], metadata: [], includeAudio: false,
+            sourceTimelineOriginProvider: { 42 })
+        try recorder.prepareVideo(format: format, width: 160, height: 120)
+        let sink: HorizonLockMediaSink = try BufferedMovieMediaSink(recorder: recorder, format: format,
+            width: 160, height: 120, frameRate: 30, minimumSourceSeconds: 42)
+        XCTAssertEqual(sink.videoTimelineOriginSeconds, 42)
+        sink.appendVideo(sample)
+        let url = try await sink.finish()
+        XCTAssertEqual(sink.videoTimelineOriginSeconds, 42)
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let range = try await track.load(.timeRange)
+        XCTAssertEqual(range.start.seconds, 0, accuracy: 0.001)
+    }
+
+    func testOISAU1014ABufferedPacingHoldsLastFrameWithoutShorteningTimeline() async throws {
+        let pixels = try makePixelBuffer(width: 64, height: 64)
+        let first = try makeVideoSample(pixelBuffer: pixels, presentationTimeStamp: .zero)
+        let later = try makeVideoSample(pixelBuffer: pixels, presentationTimeStamp: CMTime(value: 4, timescale: 30))
+        let recorder = OISBlockedRecorder()
+        recorder.release.signal()
+        let sink = try BufferedMovieMediaSink(recorder: recorder, format: try XCTUnwrap(CMSampleBufferGetFormatDescription(first)),
+            width: 64, height: 64, maximumVideoBuffers: 2, frameRate: 30, minimumSourceSeconds: 0)
+        sink.appendVideo(first)
+        sink.appendVideo(later)
+        _ = try await sink.finish()
+        XCTAssertEqual(recorder.times.count, 5)
+        for (index, value) in recorder.times.enumerated() { XCTAssertEqual(value, Double(index) / 30, accuracy: 0.000001) }
+        XCTAssertTrue(recorder.finished)
+    }
+}

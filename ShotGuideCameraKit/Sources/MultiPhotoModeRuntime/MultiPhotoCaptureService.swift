@@ -1540,6 +1540,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     try await MultiPhotoCaptureFocusReadiness.waitUntilSettled(
                         on: queue,
                         operationID: operation.id,
+                        isPreparedGraph: phaseIndex == 0 && canReusePreparedFirstPhase,
                         outputs: {
                             try self.validate(operation)
                             return self.configuredOutputs

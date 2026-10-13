@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CameraCore
 import CoreMedia
+import CoreVideo
 import Foundation
 import VideoModeRuntime
 
@@ -30,11 +31,20 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
     /// that only appears at record time (a burst released by the format
     /// switch), which need different fixes.
     private var videoClock: CMClock?
+    private var latestVideoHostSeconds: Double?
+    var latestVideoHostPTSSeconds: Double? { lock.withLock { latestVideoHostSeconds } }
+    struct VideoFormat: @unchecked Sendable {
+        let description: CMFormatDescription
+        let width: Int
+        let height: Int
+    }
+    private var videoFormat: VideoFormat?
+    var latestVideoFormat: VideoFormat? { lock.withLock { videoFormat } }
     private var deliveryFrameCount = 0
     private var lagSamplesEmitted = 0
 
     func setVideoClock(_ clock: CMClock?) {
-        lock.withLock { videoClock = clock }
+        lock.withLock { videoClock = clock; latestVideoHostSeconds = nil; videoFormat = nil }
     }
 
     func setEnhancedRecorder(_ recorder: EnhancedMicrophoneRecorder?) {
@@ -108,6 +118,24 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
         let horizonSink = self.horizonSink
         let horizonTransformObserver = self.horizonTransformObserver
         lock.unlock()
+        // IP11V1013A: a scalar clock observation lets the direct writer drain
+        // the capture frames preceding stop without retaining another buffer.
+        let capturedPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let capturedHost = clock.map {
+            CMSyncConvertTime(capturedPTS, from: $0, to: CMClockGetHostTimeClock()).seconds
+        } ?? capturedPTS.seconds
+        if capturedHost.isFinite { lock.withLock { latestVideoHostSeconds = capturedHost } }
+        // OISAU1014A: retain only format metadata, never a second frame buffer.
+        if let format = CMSampleBufferGetFormatDescription(sampleBuffer),
+           let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) {
+            let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
+            lock.withLock {
+                if videoFormat?.width != width || videoFormat?.height != height
+                    || (videoFormat.map({ !CFEqual($0.description, format) }) ?? true) {
+                    videoFormat = VideoFormat(description: format, width: width, height: height)
+                }
+            }
+        }
         let callbackStart = CameraPerformanceProbe.enabled ? ProcessInfo.processInfo.systemUptime : nil
         defer {
             if let callbackStart {
@@ -130,6 +158,8 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
             deliveredSampleBuffer = sampleBuffer
             deliverPreview(sink, revision: sinkRevision, earliest: earliest, clock: clock,
                 output: output, sample: deliveredSampleBuffer, connection: connection)
+            // IP11V1013A: an untransformed direct writer shares this sensor tap.
+            horizonSink?.appendVideo(deliveredSampleBuffer)
             recorder?.append(deliveredSampleBuffer)
             enhancedRecorder?.appendVideo(deliveredSampleBuffer)
         }

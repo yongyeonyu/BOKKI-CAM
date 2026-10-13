@@ -76,10 +76,13 @@ public enum SingleCameraGraphPolicy {
         for settings: CaptureSettings,
         livePhotoEnabled: Bool,
         enhancedMicrophoneEnabled: Bool,
-        horizonLockEnabled: Bool
+        horizonLockEnabled: Bool,
+        sharesMovieData: Bool = false
     ) -> SingleCameraGraphDescriptor {
         let mode = settings.mode
         let recordsVideo = mode.requiresVideoRecording
+        // IP11V1013A: only the plain Video writer can share its preview source.
+        let usesSharedMovieData = sharesMovieData && mode == .video
         let usesDirectTimeLapseWriter = mode == .timeLapse
         let usesEnhancedAudioWriter = mode == .video
             && (enhancedMicrophoneEnabled || horizonLockEnabled)
@@ -89,8 +92,8 @@ public enum SingleCameraGraphPolicy {
         return SingleCameraGraphDescriptor(
             mode: mode,
             photoOutput: mode != .cinematic,
-            movieOutput: recordsVideo && !usesDirectTimeLapseWriter && !usesEnhancedAudioWriter,
-            videoDataOutput: usesEnhancedAudioWriter || photoHorizonPreview,
+            movieOutput: recordsVideo && !usesDirectTimeLapseWriter && !usesEnhancedAudioWriter && !usesSharedMovieData,
+            videoDataOutput: usesEnhancedAudioWriter || photoHorizonPreview || usesSharedMovieData,
             metadataOutput: mode == .cinematic,
             audioInput: recordsVideo && !usesDirectTimeLapseWriter
                 ? settings.includeAudio
