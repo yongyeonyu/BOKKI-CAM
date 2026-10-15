@@ -1901,3 +1901,10 @@ UINEXT1007/MACROF1007 Creator 실제 겹침: r3 Creator FPS screenshot25A74F43-1
 - 근거 재사용: 최신 동일 production source의 iPhone11 High3초 양쪽3.066667초/2PASS/디코딩0오류/설정·파일보존·정상설치. UI 자동화는 iPhone11 설정 Off로 미실행이며 별도수락 유지.
 - Apple 사전조회: 최신25 VALID, Internal1tester, 1.0.3 WAITING_FOR_REVIEW. 이번 요청은 TestFlight 빌드업이며 기존 심사선택 유지. 새 archive·IPA·Apple processing·그룹 readback 진행.
 - 실행/산출물: /private/tmp/SG2801-devlogs/TFREL1015C/commands.txt 및 api-commands.jsonl.
+
+### TFREL1015C 완료
+- 소스/버전 커밋 `80a8050` main push 후 archive288.845초/IPA export48.997초/upload96.631초 성공. 전체616입력 SHA drift0. 앱·확장 build26/1.0.3, strict서명·dSYM일치·XCTest0·iPhone-only·HealthKit없음 검증 PASS. 기검증 source 대비 pbxproj 빌드번호만 변경(prior-validation-reuse.json).
+- Apple VALID buildID `663b1d96-fcad-41b1-97d5-105c39006b5c`, BOKKI CAM Internal 142builds/1tester, IN_BETA_TESTING. 한국어/영어 테스트정보 저장·readback PASS. 기존그룹속성/테스터/과거빌드/심사선택 동일.
+- 로그인 후 CUA 실제 그룹 화면: 빌드1.0.3(26) ‘테스트 중’, 내부그룹1tester/142builds, 테스터목록1명 정상 노출 확인. 테스터의 현재설치 표시는25이며26 설치완료를 의미하지 않음. 기존25/24 그룹노출도 확인하여 TFREL1015B의 남은 웹수락 완료.
+- temp에서 완료 TFREL1015C/TFREL1015B만 제거. 미완료 실기기/UI자동화 수락 유지. 이번에 실기기 설치/실행·심사빌드 교체 없음.
+- 명령/산출물: `/private/tmp/SG2801-devlogs/TFREL1015C/commands.txt`, `api-commands.jsonl`, `archive-verification.json`, `ipa-verification.json`, `processing-readback.json`, `internal-readback.json`, `web-before.json`, `final-readback.json`, `BOKKI-CAM-1.0.3-26.xcarchive`, `export/BOKKI CAM.ipa`.
