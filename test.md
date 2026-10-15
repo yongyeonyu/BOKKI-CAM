@@ -1,7 +1,8 @@
 ## TFREL1015B — TestFlight 1.0.3(25) (2026-10-15)
 - 요청: 현재 수정 전체 main 커밋·push·clean 및 TestFlight 배포. APRFIX1015 수동 조리개/범위 및 VIDLOG1015 오디오 route 재진입 보호 포함.
 - 검증 재사용: host 조리개4 + route5 PASS, 직전 Release 서명/빌드 PASS. 아이폰11/18 실제 기능 검증은 연결·현재 작업 확인 대기로 미통과이며 temp에 유지.
-- 배포: 서버 최신24 VALID 확인 후 앱/extension 빌드25로 증가. archive/IPA/업로드·내부 그룹·화면 확인 진행 중. 기존 심사1.0.3 WAITING_FOR_REVIEW 선택 변경 없음.
+- 배포 결과: 소스 main `8be9e43` push 완료. 앱/extension 빌드25, ARCHIVE/EXPORT SUCCEEDED, 서명·dSYM·버전·소스 drift0 검증. IPA21,894,748bytes 업로드 성공(Apple 일시500 이후 업로더 성공 영수증). Apple VALID, buildID `23e6d7df-6304-455d-8b98-c3c66493a1b5`. BOKKI CAM Internal 추가 후 API IN_BETA_TESTING, 그룹141builds/1tester·기존 builds/testers/속성 유지. ko/en-US 테스트 안내에 실기기 검증 진행 중 명시. 심사1.0.3 WAITING_FOR_REVIEW의 기존 선택 build 유지.
+- 미완료: 브라우저 로그인 만료로 TFINT82901 내부 그룹 빌드·테스터 화면 readback 대기. API 배포 완료와 웹 수락 미완료를 분리하며 TFREL1015B temp 유지. 실기기 검증/설치 수행 없음.
 - 명령/artifact: `/private/tmp/SG2801-devlogs/TFREL1015B/commands.txt`.
 
 ## VIDLOG1015 — iCloud 로그 Video 진입 실패 조사·수정 (2026-10-15)
