@@ -924,15 +924,18 @@ struct CameraControlsView: View {
         // APRALL2801: on hardware with a physical variable aperture, the slider
         // spans the real lens range; otherwise the software blur f-stop range.
         let hardware = capability.hardwareApertureStatus
-        if hardware.isSupported, hardware.maximumAperture > hardware.minimumAperture {
+        if hardware.isSupported, hardware.minimumAperture.isFinite, hardware.maximumAperture.isFinite,
+           hardware.minimumAperture > 0, hardware.maximumAperture >= hardware.minimumAperture {
             return Double(hardware.minimumAperture)...Double(hardware.maximumAperture)
         }
-        return 1.4...16
+        return SoftwareApertureRenderer.minimumFNumber...SoftwareApertureRenderer.maximumFNumber
     }
     private var softwareApertureBinding: Binding<Double> {
         Binding(
             get: {
-                min(max(Double(settings.simulatedAperture), softwareApertureRange.lowerBound),
+                min(max(mode == .portrait && !capability.hardwareApertureStatus.isSupported
+                    ? settings.portraitEffects.sanitizedApertureFNumber
+                    : Double(settings.simulatedAperture), softwareApertureRange.lowerBound),
                     softwareApertureRange.upperBound)
             },
             set: {
@@ -943,12 +946,20 @@ struct CameraControlsView: View {
                 let resolved = hardware.isSupported
                     ? Double(hardware.snapped(Float(clamped)))
                     : clamped
-                settings.simulatedAperture = Float(resolved)
-                // Moving the slider enables the effect; f/16 (no blur) with the
-                // toggle on is a valid "sharp everything" choice, so enabling is
-                // driven by user interaction, not by the value.
-                if !settings.softwareApertureEnabled { alignLensForHardwareAperture() }
-                settings.softwareApertureEnabled = true
+                // APRFIX1015: one binding write submits one complete edit. Separate
+                // writes can race an asynchronous format preflight using old settings.
+                var updated = settings
+                if !updated.softwareApertureEnabled,
+                   !(mode == .portrait && !hardware.isSupported) {
+                    alignLensForHardwareAperture(&updated)
+                }
+                updated.simulatedAperture = Float(resolved)
+                updated.softwareApertureEnabled = true
+                if mode == .portrait && !hardware.isSupported {
+                    updated.portraitEffects.apertureFNumber = resolved
+                    updated.portraitEffects.backgroundBlurEnabled = true
+                }
+                settings = updated
                 notifySettingsChanged()
             }
         )
@@ -959,16 +970,22 @@ struct CameraControlsView: View {
     /// multi-lens device keeps its lens and zooms to that sensor's native factor;
     /// a fixed-aperture physical lens switches to the supporting physical lens.
     private func alignLensForHardwareAperture() {
+        var updated = settings
+        alignLensForHardwareAperture(&updated)
+        settings = updated
+    }
+
+    private func alignLensForHardwareAperture(_ candidate: inout ShotGuideCaptureSettings) {
         guard mode != .cinematic,
               let target = availableLenses.first(where: {
-                  $0.supportsVariableAperture && !$0.isVirtualDevice && $0.position == settings.position
+                  $0.supportsVariableAperture && !$0.isVirtualDevice && $0.position == candidate.position
               }) else { return }
-        let current = availableLenses.first { $0.id == settings.lensID && $0.position == settings.position }
+        let current = availableLenses.first { $0.id == candidate.lensID && $0.position == candidate.position }
         if let current, !current.isVirtualDevice {
             guard !current.supportsVariableAperture else { return }
-            settings.lensID = target.id
+            candidate.lensID = target.id
         }
-        settings.zoomFactor = target.minimumZoomFactor
+        candidate.zoomFactor = target.minimumZoomFactor
     }
 
     private var topActionCapsule: some View {
@@ -3149,7 +3166,12 @@ struct CameraControlsView: View {
             "include_audio": String(settings.includeAudio),
             "portrait_lighting_effect": settings.portraitLightingEffect.rawValue,
             "portrait_lighting_intensity": String(format: "%.3f", portraitLightingIntensityValue),
-            "cinematic_status": capability.cinematicStatus.readbackValue
+            "cinematic_status": capability.cinematicStatus.readbackValue,
+            // APRFIX1015: distinguish UI request and native readback during verification.
+            "aperture_requested": String(settings.simulatedAperture),
+            "aperture_manual": String(settings.softwareApertureEnabled),
+            "portrait_aperture_requested": String(settings.portraitEffects.sanitizedApertureFNumber),
+            "hardware_aperture_status": capability.hardwareApertureStatus.readbackValue
         ])
         onSettingsChanged(settings)
     }

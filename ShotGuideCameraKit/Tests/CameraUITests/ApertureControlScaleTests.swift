@@ -2,6 +2,16 @@ import CameraUI
 import XCTest
 
 final class ApertureControlScaleTests: XCTestCase {
+    func testReportedEndpointsRemainReachableWithoutDecimalQuantization() {
+        let scale = ApertureControlScale(range: 1.485...3.774)
+        XCTAssertEqual(scale.rounded(1.485), 1.485)
+        XCTAssertEqual(scale.rounded(3.774), 3.774)
+        XCTAssertEqual(scale.rounded(-10), 1.485)
+        XCTAssertEqual(scale.rounded(50), 3.774)
+        XCTAssertEqual(scale.stepped(3.77, by: 1), 3.774)
+        XCTAssertFalse(scale.canStep(3.774, by: 1))
+    }
+
     func testFineEditsRetainHundredthsAndStopAtBothHardwareEndpoints() {
         let scale = ApertureControlScale(range: Double(Float(1.48))...4)
         XCTAssertEqual(scale.stepped(2.2, by: 1), 2.21, accuracy: 0.000001)

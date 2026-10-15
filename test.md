@@ -1,3 +1,27 @@
+## TFREL1015B — TestFlight 1.0.3(25) (2026-10-15)
+- 요청: 현재 수정 전체 main 커밋·push·clean 및 TestFlight 배포. APRFIX1015 수동 조리개/범위 및 VIDLOG1015 오디오 route 재진입 보호 포함.
+- 검증 재사용: host 조리개4 + route5 PASS, 직전 Release 서명/빌드 PASS. 아이폰11/18 실제 기능 검증은 연결·현재 작업 확인 대기로 미통과이며 temp에 유지.
+- 배포: 서버 최신24 VALID 확인 후 앱/extension 빌드25로 증가. archive/IPA/업로드·내부 그룹·화면 확인 진행 중. 기존 심사1.0.3 WAITING_FOR_REVIEW 선택 변경 없음.
+- 명령/artifact: `/private/tmp/SG2801-devlogs/TFREL1015B/commands.txt`.
+
+## VIDLOG1015 — iCloud 로그 Video 진입 실패 조사·수정 (2026-10-15)
+- 원본: iCloud ShotGuideLogs/ShotGuideLogs-20261015-100854.jsonl(19,654,396bytes). 최초 dataless 상태를 Foundation startDownloadingUbiquitousItem으로 내려받아 읽음. 혼합 과거 로그24,619행 중 최신 build24/iPhone19,7 세션737행만 분리. 최신 구간10:08:15–10:08:54 KST.
+- 증거: Video/Creator에서 AVFoundation -11800 → underlying NSOSStatus -10868이5회(current3/stale2). SDK AudioToolbox의 kAudioUnitErr_FormatNotSupported와 일치. Video 진입 후 Photo fallback을 확인. 마이크 preference 적용 기록36회 중33회 input_channels=0. 최초 프레임은 전달됐으나 오디오 실패 후 중단됨. EIS/LUT/조리개가 직접 원인이라고 단정하지 않음.
+- 수정: routeChangeNotification마다 무조건 preference/input graph를 변경하던 경로를 gate로 보호. session running·not interrupted·현재 input 존재·채널>0·유효 sampleRate가 될 때 explicit/물리 연결변경 요청을 한 번 적용하며 category/configuration 등 자기 유발 알림은 재요청하지 않음. 초기/중단 중 요청은 준비 후 한 번 처리. 실제 route readback·Omni 외부입력 중복방지·waveform 갱신은 알림 때 유지. 오디오 끄기/포맷 축소/설정 초기화 없음.
+- 검증: 원본 gate와 XCTest5개를 host harness에서 실행해5PASS/0FAIL(0.009초). 준비 전·채널0·중단→재개·self-generated100회·실제 입력변경·유효하지 않은 sample rate를 검사. Swift syntax/diff PASS. Release BUILD SUCCEEDED·codesign strict/deep PASS·변경 source SHA drift0. 이 정책 회귀는 실제 OS -10868 해소의 실기기 증거를 대신하지 않음.
+- 기기:11connected,18unavailable. 이전 Device Hub11은 camera/mic active 공유 차단. 현재 촬영/저장 상태 확인 없이 강제종료·설치·촬영하지 않음. 실제18 Video↔Photo/Creator·음성/저장 검증 대기, temp ID 유지.
+- 명령/artifact: `/private/tmp/SG2801-devlogs/VIDLOG1015/commands.txt`, `latest-session.jsonl`, `log-findings.json`, `source-hashes.json`, `route-tests.log`, `build-result.json`. APRFIX1015 미커밋 조리개 변경 보존. 새 Git/배포/Photos 변경 없음.
+
+- 아이폰11 검증 착수: lockState passcodeRequired=false, 앱 PID32657 실행 확인. preferences.plist 복사 성공. 최신 로그 복사는 CoreDevice7000/POSIX60으로 실패하여 30,000,000bytes 부분 파일만 확보(마지막 정상 행 2026-10-14T20:33:46Z/build23). 현재 촬영/저장 상태의 근거로 사용하지 않음. Device Hub에서 실물11 선택이 반영되지 않아 화면 검사도 미실행. USB 재연결 및 작업 없음 확인 요청 상태이며 설치·종료·촬영은 실행하지 않음. source SHA3개 일치. 명령/사전점검 artifact: `/private/tmp/SG2801-devlogs/VIDLOG1015/11-validation-r1/commands.txt`, `lock.json`, `processes.json`, `preferences.plist`, `log-copy-result.json`, `source-check.json`.
+
+## APRFIX1015 — 수동 조리개 및 범위 (2026-10-15, 검증 진행 중)
+- 코드 확인: Auto일 때 편집기 전체가 disabled라 드래그 setter의 Manual 전환이 실행되지 않았음. Portrait SW는 상단 simulatedAperture와 실제 portraitEffects.apertureFNumber가 분리되어 있었음. HW 지원 판정은 실제 aperture-priority 대신 all-auto 조합을 조회했음. 이것을 모든 기기의 사용자 증상 원인으로 단정하지 않음.
+- 수정: Auto에서 드래그로 수동 전환, Portrait 상단/실제 배경 효과 값·활성 상태 연결, 조리개 편집을 단일 settings 쓰기로 전달. HW는 SDK currentLensAperture + auto duration/ISO 지원 판정. SW min/max는 renderer 정의(1.4/16) 사용, HW는 활성 format 범위 사용. 소수 둘째 자리로 표현되지 않는 SDK 양끝을 정밀 조정 반올림이 잘라내지 않음.
+- 검증: 수정 전 HEAD로 동일 테스트를 실행해 양끝 손실6assertion 실패를 재현한 뒤, 수정본 ApertureControlScale + 원본 XCTest 4개를 host harness로 실행, 4 PASS/0 FAIL (0.018초). 앱 4파일 Swift syntax parse PASS, diff check PASS. 첫 host 실행은 XCTest 검색 경로, 이후 Darwin test entrypoint 및 JIT 지원 라이브러리 누락으로 테스트 본문 실행 전 실패했으며 명시적 링크를 적용한 r4만 통과 근거로 사용.
+- 빌드: 외부 build lock 해제 후 고정 DerivedData·jobs2로 Release BUILD SUCCEEDED, codesign strict/deep PASS, 변경6 Swift 파일 SHA drift0. 앱1.0.3(24). 설치/실기기 양끝·HW readback은 미검증. 외부 owner/작업을 변경하지 않음.
+- 기기: devicectl 및 사용자 요청에 따른 Device Hub 확인. 실물18 unavailable, 실물11 선택 후 “Screen Sharing Unavailable — microphone or camera is active” 확인. 촬영 여부를 직접 확인할 수 없어 강제 종료하지 않음. 목록의 이름에 iPhone18이 포함된 Simulator는 실기기 근거로 사용하지 않음. 촬영/Photos 변경/큐 삭제 없음.
+- 명령·artifact: `/private/tmp/SG2801-devlogs/APRFIX1015/commands.txt`, `scale-tests-r4.log`, `test-inputs.json`, `build.py`. 이전 TestFlight24는 이 수정 전 빌드이며 다시 업로드하지 않음.
+
 ## TFDOC1015A — 2026-10-15 현재 변경·검증·배포 준비 정리
 - 배포 대상: BOKKI CAM 1.0.3(24). build23 이후 로컬 변경을 main에 반영하고 새 TestFlight 빌드로 올립니다. 기존 심사 선택은 이번 요청에서 변경하지 않습니다.
 - 구현 반영: 애플 사진 앱 스타일 앨범(썸네일·그리드·정보/읽기 전용), 미리보기 노란 외곽선 제거·배율 간격, HUD와 같은 단계/비율의 마이크 위젯. 옴니는 NR 호출을 주석 보존·비활성화하고 모든 유효 입력의 시간 정렬/단일 믹스만 활성화했습니다. 자이로 이동 보정은 비활성화하되 손 아이콘과 하드웨어 EIS On/Off·roll leveling은 유지했습니다.

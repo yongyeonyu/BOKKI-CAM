@@ -33,6 +33,12 @@ struct CameraApertureSettingsPanel: View {
     var automaticAperture: Double? = nil
     var liveAppliedAperture: Double? = nil
 
+    // APRFIX1015: Portrait renders its own depth setting; edit that same value.
+    private var usesPortraitDepth: Bool { settings.mode == .portrait && !capability.hardwareApertureStatus.isSupported }
+    private var manualEnabled: Bool {
+        usesPortraitDepth ? settings.portraitEffects.backgroundBlurEnabled : settings.softwareApertureEnabled
+    }
+
     @ViewBuilder
     var body: some View {
         if isCinematic {
@@ -64,16 +70,20 @@ struct CameraApertureSettingsPanel: View {
     private var softwareAperturePopoverContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             Toggle(isOn: Binding(
-                get: { settings.softwareApertureEnabled },
+                get: { manualEnabled },
                 set: {
-                    if $0, !settings.softwareApertureEnabled { alignLensForHardwareAperture() }
-                    settings.softwareApertureEnabled = $0
+                    if usesPortraitDepth {
+                        settings.portraitEffects.backgroundBlurEnabled = $0
+                    } else {
+                        if $0, !manualEnabled { alignLensForHardwareAperture() }
+                        settings.softwareApertureEnabled = $0
+                    }
                     notifySettingsChanged()
                 }
             )) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(cameraUIString("camera.control.aperture"))
-                    Text(settings.softwareApertureEnabled ? "Manual" : cameraUIString("camera.value.automatic"))
+                    Text(manualEnabled ? "Manual" : cameraUIString("camera.value.automatic"))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
                         .accessibilityIdentifier("shotguide.camera.aperture.controlMode")
@@ -83,21 +93,19 @@ struct CameraApertureSettingsPanel: View {
             .tint(.yellow)
             .accessibilityIdentifier("shotguide.camera.softwareApertureToggle")
 
-            if !settings.softwareApertureEnabled, automaticAperture == nil {
-                Text("Auto · —")
-                    .font(.title2.monospacedDigit())
-                    .accessibilityIdentifier("shotguide.camera.aperture.adjustment.value")
-            } else {
-                CameraApertureEditor(value: Binding(
-                        get: { settings.softwareApertureEnabled ? softwareApertureBinding.wrappedValue : (automaticAperture ?? softwareApertureRange.lowerBound) },
-                        set: { softwareApertureBinding.wrappedValue = $0 }), range: softwareApertureRange,
-                    appliedValue: settings.softwareApertureEnabled ? (liveAppliedAperture
-                        ?? (capability.hardwareApertureStatus.isActive ? Double(capability.hardwareApertureStatus.appliedAperture) : nil)) : nil,
-                    title: cameraUIString("camera.control.aperture"),
-                    accessibilityPrefix: "shotguide.camera.aperture.adjustment")
-                .disabled(!settings.softwareApertureEnabled || isRecording)
-                .opacity(settings.softwareApertureEnabled ? 1 : 0.4)
+            // APRFIX1015: dragging in Auto explicitly selects Manual. Keeping the
+            // editor disabled prevented its setter from ever enabling the override.
+            if !manualEnabled {
+                Text(automaticAperture.map { "Auto · " + ApertureControlScale.title($0) } ?? "Auto · —")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.7))
             }
+            CameraApertureEditor(value: softwareApertureBinding, range: softwareApertureRange,
+                appliedValue: manualEnabled ? (liveAppliedAperture
+                    ?? (capability.hardwareApertureStatus.isActive ? Double(capability.hardwareApertureStatus.appliedAperture) : nil)) : nil,
+                title: cameraUIString("camera.control.aperture"),
+                accessibilityPrefix: "shotguide.camera.aperture.adjustment")
+                .disabled(isRecording)
         }
         .padding(16)
     }

@@ -31,7 +31,12 @@ struct CameraLiveApertureButton: View {
     }
     private var liveReading: CameraDeviceApertureReading? { readingKey == key ? reading : nil }
     private var isCinematic: Bool { settings.mode == .cinematic }
-    private var automatic: Bool { !isCinematic && !settings.softwareApertureEnabled }
+    private var automatic: Bool {
+        guard !isCinematic else { return false }
+        // APRFIX1015: keep the top control in sync with Portrait's renderer.
+        return settings.mode == .portrait && !capability.hardwareApertureStatus.isSupported
+            ? !settings.portraitEffects.backgroundBlurEnabled : !settings.softwareApertureEnabled
+    }
     private var applied: Double? {
         if let liveReading { return liveReading.fNumber }
         if source == nil, isCinematic, capability.cinematicStatus.appliedAperture > 0 {

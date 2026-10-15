@@ -16,7 +16,11 @@ public struct ApertureControlScale: Equatable, Sendable {
     }
 
     public func rounded(_ value: Double) -> Double {
-        clamped((clamped(value) / Self.fineStep).rounded() * Self.fineStep)
+        // APRFIX1015: SDK endpoints need not be hundredths (including Float
+        // conversion noise). The slider's extreme must select the exact limit.
+        let bounded = clamped(value)
+        if bounded == range.lowerBound || bounded == range.upperBound { return bounded }
+        return clamped((bounded / Self.fineStep).rounded() * Self.fineStep)
     }
 
     public func stepped(_ value: Double, by steps: Int) -> Double {

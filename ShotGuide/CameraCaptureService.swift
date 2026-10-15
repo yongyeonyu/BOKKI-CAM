@@ -174,6 +174,7 @@ actor CameraCaptureService {
     private var horizonLockFailureObserver: (@Sendable (String) -> Void)?
     private var horizonLockReadinessWatch: Task<Void, Never>?
     nonisolated(unsafe) private var audioRouteObserver: NSObjectProtocol?
+    private var microphoneRouteRefreshGate = MicrophoneRouteRefreshGate()
 
     private var currentVideoInput: AVCaptureDeviceInput?
     private var currentAudioInput: AVCaptureDeviceInput?
@@ -263,8 +264,13 @@ actor CameraCaptureService {
         }
         audioRouteObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil
-        ) { [weak self] _ in
-            Task { await self?.refreshMicrophoneDirection() }
+        ) { [weak self] notification in
+            // VIDLOG1015: category/configuration changes include our own setters.
+            // Only physical arrival/removal requests a new preference selection.
+            let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
+            let hardwareChanged = reason == AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue
+                || reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            Task { await self?.refreshMicrophoneDirection(requestPreferences: hardwareChanged) }
         }
     }
 
@@ -1075,9 +1081,13 @@ actor CameraCaptureService {
         let format = device.activeFormat
         let minAperture = format.minLensAperture
         let maxAperture = format.maxLensAperture
-        guard maxAperture > minAperture + 0.01,
+        // APRFIX1015: query aperture priority, not all-auto exposure. The SDK
+        // explicitly distinguishes supported combinations of locked/auto values.
+        guard minAperture.isFinite, maxAperture.isFinite, minAperture > 0,
+              maxAperture > minAperture + 0.01,
+              device.isExposureModeSupported(.custom),
               format.supportsExposureModeCustom(
-                lensAperture: AVCaptureDevice.autoLensAperture,
+                lensAperture: AVCaptureDevice.currentLensAperture,
                 duration: AVCaptureDevice.autoExposureDuration,
                 iso: AVCaptureDevice.autoISO
               ) else {
@@ -7463,10 +7473,17 @@ actor CameraCaptureService {
         )
     }
 
-    private func refreshMicrophoneDirection() {
+    private func refreshMicrophoneDirection(requestPreferences: Bool = true) {
         guard !AirPodsTrackRecorder.shared.isActive else { return }
         guard currentSettings.singleCameraMode == .video, currentAudioInput != nil else { return }
         let audioSession = AVAudioSession.sharedInstance()
+        // VIDLOG1015: changing preferred input while capture is negotiating an
+        // empty/interrupted route can restart negotiation and feed back forever.
+        let applyPreferences = microphoneRouteRefreshGate.shouldApplyPreferences(
+            requested: requestPreferences, sessionRunning: session.isRunning,
+            sessionInterrupted: session.isInterrupted,
+            hasInput: !audioSession.currentRoute.inputs.isEmpty,
+            inputChannels: audioSession.inputNumberOfChannels, sampleRate: audioSession.sampleRate)
         let externalPriority: [AVAudioSession.Port] = [.usbAudio, .headsetMic, .lineIn, .bluetoothHFP, .bluetoothLE]
         let external = audioSession.availableInputs?
             .filter { $0.portType != .builtInMic }
@@ -7477,43 +7494,45 @@ actor CameraCaptureService {
             }.first
         let enhanced = currentSettings.enhancedMicrophoneEnabled
         do {
-            if let external {
-                if audioSession.preferredInput?.uid != external.uid { try audioSession.setPreferredInput(external) }
-            } else if let builtIn = audioSession.availableInputs?.first(where: { $0.portType == .builtInMic }) {
-                if audioSession.preferredInput?.uid != builtIn.uid { try audioSession.setPreferredInput(builtIn) }
-                if !enhanced || !(session is AVCaptureMultiCamSession) {
-                    let direction: AVAudioSession.Orientation = currentSettings.position == .front ? .front : .back
-                    if let source = builtIn.dataSources?.first(where: { $0.orientation == direction }),
-                       builtIn.selectedDataSource?.dataSourceID != source.dataSourceID,
-                       builtIn.preferredDataSource?.dataSourceID != source.dataSourceID {
-                        try builtIn.setPreferredDataSource(source)
+            if applyPreferences {
+                if let external {
+                    if audioSession.preferredInput?.uid != external.uid { try audioSession.setPreferredInput(external) }
+                } else if let builtIn = audioSession.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                    if audioSession.preferredInput?.uid != builtIn.uid { try audioSession.setPreferredInput(builtIn) }
+                    if !enhanced || !(session is AVCaptureMultiCamSession) {
+                        let direction: AVAudioSession.Orientation = currentSettings.position == .front ? .front : .back
+                        if let source = builtIn.dataSources?.first(where: { $0.orientation == direction }),
+                           builtIn.selectedDataSource?.dataSourceID != source.dataSourceID,
+                           builtIn.preferredDataSource?.dataSourceID != source.dataSourceID {
+                            try builtIn.setPreferredDataSource(source)
+                        }
                     }
                 }
-            }
-            // Most built-in routes share one capture device. USB changes can expose a new device.
-            if let device = CameraHardwareDiscovery.defaultAudioDevice(),
-               device.uniqueID != currentAudioInput?.device.uniqueID,
-               let replacement = try? AVCaptureDeviceInput(device: device),
-               let previous = currentAudioInput {
-                session.beginConfiguration()
-                if enhanced { clearEnhancedAudioRoutes() }
-                session.removeInput(previous)
-                if session.canAddInput(replacement) {
-                    replacement.multichannelAudioMode = .none
-                    session.addInput(replacement)
-                    currentAudioInput = replacement
-                    preparedAudioInput = replacement
-                } else {
-                    session.addInput(previous)
-                }
-                if enhanced, let currentAudioInput {
-                    configureEnhancedAudioRoutes(input: currentAudioInput)
-                    for delegate in enhancedAudioDelegates {
-                        delegate.setRecorder(horizonLockRecorder == nil ? enhancedRecorder : nil)
-                        delegate.setHorizonLockSink(horizonLockRecorder)
+                // Most built-in routes share one capture device. USB changes can expose a new device.
+                if let device = CameraHardwareDiscovery.defaultAudioDevice(),
+                   device.uniqueID != currentAudioInput?.device.uniqueID,
+                   let replacement = try? AVCaptureDeviceInput(device: device),
+                   let previous = currentAudioInput {
+                    session.beginConfiguration()
+                    if enhanced { clearEnhancedAudioRoutes() }
+                    session.removeInput(previous)
+                    if session.canAddInput(replacement) {
+                        replacement.multichannelAudioMode = .none
+                        session.addInput(replacement)
+                        currentAudioInput = replacement
+                        preparedAudioInput = replacement
+                    } else {
+                        session.addInput(previous)
                     }
+                    if enhanced, let currentAudioInput {
+                        configureEnhancedAudioRoutes(input: currentAudioInput)
+                        for delegate in enhancedAudioDelegates {
+                            delegate.setRecorder(horizonLockRecorder == nil ? enhancedRecorder : nil)
+                            delegate.setHorizonLockSink(horizonLockRecorder)
+                        }
+                    }
+                    session.commitConfiguration()
                 }
-                session.commitConfiguration()
             }
             let actualExternal = audioSession.currentRoute.inputs.contains { $0.portType != .builtInMic }
             if enhanced {
@@ -7529,18 +7548,20 @@ actor CameraCaptureService {
                         ? "Preparing 3 microphone waveforms"
                         : "3-mic recording unavailable · \(routeIDs.count)/3 inputs")
             } else { configureAudioWaveformDelegate() }
-            CameraDiagnostics.shared.record("video_microphone_direction_applied", fields: [
-                "enhanced": String(enhanced), "external": String(actualExternal),
-                "requested": currentSettings.position.rawValue,
-                "actual_source": audioSession.currentRoute.inputs.first?.selectedDataSource?.dataSourceName ?? "system",
-                "preferred_source": audioSession.preferredInput?.preferredDataSource?.dataSourceName ?? "system",
-                "sample_rate": String(audioSession.sampleRate),
-                "input_channels": String(audioSession.inputNumberOfChannels),
-                "audio_mode": audioSession.mode.rawValue,
-                "audio_category": audioSession.category.rawValue,
-                "multichannel_mode": currentAudioInput.map { String($0.multichannelAudioMode.rawValue) } ?? "none",
-                "spatial_layout": String(audioDataOutput.spatialAudioChannelLayoutTag)
-            ])
+            if applyPreferences {
+                CameraDiagnostics.shared.record("video_microphone_direction_applied", fields: [
+                    "enhanced": String(enhanced), "external": String(actualExternal),
+                    "requested": currentSettings.position.rawValue,
+                    "actual_source": audioSession.currentRoute.inputs.first?.selectedDataSource?.dataSourceName ?? "system",
+                    "preferred_source": audioSession.preferredInput?.preferredDataSource?.dataSourceName ?? "system",
+                    "sample_rate": String(audioSession.sampleRate),
+                    "input_channels": String(audioSession.inputNumberOfChannels),
+                    "audio_mode": audioSession.mode.rawValue,
+                    "audio_category": audioSession.category.rawValue,
+                    "multichannel_mode": currentAudioInput.map { String($0.multichannelAudioMode.rawValue) } ?? "none",
+                    "spatial_layout": String(audioDataOutput.spatialAudioChannelLayoutTag)
+                ])
+            }
         } catch {
             enhancedMicrophoneObserver?("System microphone · Route fallback")
             CameraDiagnostics.shared.record(error: error, event: "video_microphone_direction_fallback")
