@@ -1965,3 +1965,6 @@ UINEXT1007/MACROF1007 Creator 실제 겹침: r3 Creator FPS screenshot25A74F43-1
 - 사용자 승인: 현재 변경 commit/push·clean 및 TestFlight 빌드업. 1.0.3(26) VALID·심사대기·기존 main remote 일치 확인 후 build27로 증가(8 configuration). 기존 승인 비코드 정리/Creator 수정/EIS 수정/인계문서 포함.
 - 재사용 검증: CRTFX1015A host4/11 native1, EISON1015A host24/18 native2·저장MOV2 decode PASS. 상단UI 자동화 초기화timeout·11 최신설치 등 pending 항목 유지.
 - Release archive/export/upload·Apple 처리·내부그룹 및 웹 readback 진행. 명령/증거: /private/tmp/SG2801-devlogs/TFREL1015D/commands.txt·api-commands.jsonl.
+
+- 완료: source commit6468ba9 main push/clean 후 archive/export/upload 성공. Apple VALID, BOKKI CAM Internal 143빌드/테스터1명,27 Testing·테스터 화면 readback 완료. 기존 그룹/테스터/심사build26 보존. archive/IPA/두확장 서명·버전27·dSYM PASS, source drift0.
+- 최종 증거: /private/tmp/SG2801-devlogs/TFREL1015D/processing-readback.json·internal-readback.json·web-readback.json·archive-verification.json·ipa-verification.json·git-final.json. 기존 UI 수락 및11최신설치 미완료는 temp.md 유지.

@@ -1,3 +1,7 @@
+## TFREL1015D — TestFlight1.0.3(27) 완료 (2026-10-15)
+- main6468ba9의 Creator/EIS 수정 및 승인정리 포함. 정상Release archive/export/upload→Apple VALID→BOKKI CAM Internal143빌드/테스터1명 API·실제 웹 확인. 심사26유지.
+- 명령/증거는 /private/tmp/SG2801-devlogs/TFREL1015D/commands.txt·api-commands.jsonl·verification files. 완료한 일회성 release/poll/finish 스크립트를 재실행하지 않습니다. UI 미수락은 temp.md에 남깁니다.
+
 ## TFDOC1015A — 2026-10-15 현재 변경·검증·배포 준비 정리
 - 배포 대상: BOKKI CAM 1.0.3(24). build23 이후 로컬 변경을 main에 반영하고 새 TestFlight 빌드로 올립니다. 기존 심사 선택은 이번 요청에서 변경하지 않습니다.
 - 구현 반영: 애플 사진 앱 스타일 앨범(썸네일·그리드·정보/읽기 전용), 미리보기 노란 외곽선 제거·배율 간격, HUD와 같은 단계/비율의 마이크 위젯. 옴니는 NR 호출을 주석 보존·비활성화하고 모든 유효 입력의 시간 정렬/단일 믹스만 활성화했습니다. 자이로 이동 보정은 비활성화하되 손 아이콘과 하드웨어 EIS On/Off·roll leveling은 유지했습니다.

@@ -8,12 +8,12 @@
 - 먼저 `AGENTS.md`, `docs/engineering-rules.md`, `docs/shotguide-session-protocol.md`를 읽으세요. 명령은 `docs/development-validation.md`, 열린 요청은 `temp.md`, 결과는 `test.md`에서 해당 ID 부분만 찾으세요.
 - 목표는 iPhone 11 Pro에서 가볍고 부드러운 실행, 즉각적인 촬영 버튼 반응과 안정적인 저장입니다. 사용자 설정·기존 앨범·처리 큐·원본을 보존하세요. 다른 프로젝트/TaptionPlan은 건드리지 마세요.
 - 새 작업에는 영숫자 10자리 ID와 원인·해결·검증 기준을 temp.md에 먼저 남기고 완료 근거는 test.md에 기록하세요. 완료되지 않은 수락 조건은 삭제하지 마세요.
-- 커밋·푸시·배포는 새 사용자 요청에 따르세요. 이번 정리는 커밋하지 않았습니다.
+- 커밋·푸시·배포는 새 사용자 요청에 따르세요. 이번 정리와 Creator/EIS 수정은 TFREL1015D의 main commit6468ba9에 반영됐습니다.
 
 ## 최신 추가 작업 — CRTFX1015A Creator 진입 오류
 
 - 사용자 신고 최신 로그는 iPhone18/iOS27.2/1.0.3(26), 19:51:18 iCloud export입니다. Photo→Creator 싱글 UltraWide4K60 전환6회 모두 준비완료 후26~39ms에 AVFoundation -11800/AudioUnit -10868로 Photo 복구됐습니다.
-- 미커밋 수정7파일: 오디오 토폴로지 변경은 기존 세션 정지 후 구성/재시작, audio data output은 deferred start에서 제외, 복구 로그에 원래 NSError 보존. Creator 버튼/프롬프터/렌즈·FPS·녹음 설정을 임의 축소하지 않았습니다.
+- Creator 수정7파일: 오디오 토폴로지 변경은 기존 세션 정지 후 구성/재시작, audio data output은 deferred start에서 제외, 복구 로그에 원래 NSError 보존. Creator 버튼/프롬프터/렌즈·FPS·녹음 설정을 임의 축소하지 않았습니다.
 - 호스트4PASS. 아이폰11 광각·초광각 각Photo↔Creator3회/정지12회/실제음성/녹화2개 native1PASS/0FAIL. 전체ffmpeg decode0오류, HEVC2160×2880 crop/60fps+AAC48kHz mono. 기존 설정·파일보존, Photos검사/UI터치검사와 구분합니다.
 - 후속: 사용자가 아이폰18을 연결하고 작업 없음/검사를 승인했습니다. EISON1015A에서 iOS27.2 실제 Photo↔Creator 광각·초광각 각3회, 오디오 수신·저장2건 및 EIS readback 통과. 기존 -11800/-10868 재현 없음. 상단 UI는 iOS automation mode 초기화timeout으로본문0·대기이며 Creator 메뉴 직접 터치 수락과 구분합니다.
 - 일반수정본은 archive/서명완료. 설치는 다른프로젝트의 활성공용잠금600초대기 후 설치전종료하여 현재11은일반25복원상태입니다. 대기중설치프로세스는없습니다. 잠금해제후새label/현재상태·보존검사로이어가세요. 최종 상태는 test.md CRTFX1015A와 `/private/tmp/SG2801-devlogs/CRTFX1015A/`의 normal-release-r1-result.json/iphone11-r1/11-fixed-normal-r1-result.json에서 확인하세요. 이 작업은 아직 커밋·푸시·TestFlight업로드하지 않았습니다. 심사중26은 이 수정 전 소스입니다.
@@ -76,5 +76,7 @@
 
 - EISON1015A 최종: 아이폰18에 일반 수정앱 설치 완료. native2PASS·호스트24PASS·저장MOV2개전체decode0오류. 상단 UI는 automation mode 초기화timeout으로 미실행. 설정/기존Support/tmp보존. 시험MOV2개는 새로생성해보존. 검증 도구 백그라운드 실행 없음. temp ID는 UI/11수락 대기로 유지. 상세 실행명령·증거는 test.md와 EISON1015A/verification.json 참조.
 
-## TFREL1015D — TestFlight27 배포 진행
+## TFREL1015D — TestFlight27 배포 완료
 - 사용자 요청에 따라 현재 수정·승인정리·인계문서를 main commit/push하고 build27 업로드 진행. 원격최신26 VALID 확인. 최종결과는 test.md TFREL1015D 및 /private/tmp/SG2801-devlogs/TFREL1015D/ 참조. 기존 실기기/UI 미완료는 temp.md에 유지.
+
+- TFREL1015D 완료:1.0.3(27) VALID·내부그룹143빌드/테스터1명 및 실제 웹27Testing/테스터 화면확인. source main6468ba9·배포후문서추가커밋. 심사선택26유지. 앞선 미커밋/업로드진행 기록은 당시 이력이며 현재배포상태는 이 항목을 우선합니다. 실제소스/배포서명/Apple/API/웹/최종Git 증거는 /private/tmp/SG2801-devlogs/TFREL1015D/ 참조.
