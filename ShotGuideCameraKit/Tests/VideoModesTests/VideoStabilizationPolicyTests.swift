@@ -278,7 +278,7 @@ final class VideoStabilizationPolicyTests: XCTestCase {
         let expected: [(VideoStabilizationChoice, VideoConnectionStabilizationPreference)] = [
             (.off, .off), (.auto, .automatic), (.low, .standard),
             (.medium, .cinematic), (.high, .cinematicExtended),
-            (.action, .cinematicExtendedEnhanced)
+            (.action, .automatic)
         ]
         for (choice, preference) in expected {
             XCTAssertEqual(VideoModeStabilizationPolicy.preference(for: choice), preference)

@@ -194,7 +194,6 @@ struct CameraControlsView: View {
     @State private var modePickerLastPredictedEndTranslation: CGSize = .zero
     @State private var modePickerCommitScheduled = false
     @State private var modePickerDragOccurred = false
-    @State private var isStabilizationPopoverPresented = false
     @State private var isAperturePopoverPresented = false
     @State private var isGridSelectionPopoverPresented = false
     @State private var isVideoFormatPopoverPresented = false
@@ -634,38 +633,6 @@ struct CameraControlsView: View {
         .accessibilityValue(resourceHealth.accessibilityValue)
     }
 
-    private func stabilizationChoiceTitle(_ choice: VideoStabilizationChoice) -> String {
-        switch choice {
-        case .off: "EIS Off"
-        case .auto: "EIS On"
-        case .low: "Low"
-        case .medium: "Medium"
-        case .high: "High"
-        case .action: settings.horizonLockMode.isEnabled ? "Action · Unavailable with Horizon Lock" : "Action"
-        }
-    }
-
-    private func stabilizationModeTitle(_ rawValue: Int) -> String {
-        switch rawValue {
-        case -1: "Auto"
-        case 0: "Off"
-        case 1: "Standard"
-        case 2: "Cinematic"
-        case 3: "Cinematic Extended"
-        case 4: "Preview Optimized"
-        case 5: "Cinematic Extended Enhanced"
-        case 6: "Low Latency"
-        default: "Unknown"
-        }
-    }
-
-    private func stabilizationStatusText(_ status: VideoStabilizationStatus?) -> String {
-        guard let status else { return "Pending" }
-        let active = status.activeModeRawValue.map(stabilizationModeTitle) ?? "Pending"
-        if !status.isSupported { return "Unavailable for this sensor and format · \(active)" }
-        return status.isApplied ? active : "\(active) · Pending"
-    }
-
     private var resourceStatusColor: Color {
         if resourceHealth.thermalState == "unknown", resourceHealth.level != .critical {
             return .white.opacity(0.7)
@@ -866,41 +833,6 @@ struct CameraControlsView: View {
             alignLens: alignLensForHardwareAperture, notifySettingsChanged: notifySettingsChanged)
     }
 
-    private var stabilizationPopoverButton: some View {
-        Button {
-            isStabilizationPopoverPresented.toggle()
-        } label: {
-            Image(systemName: settings.effectiveVideoStabilizationChoice == .off
-                ? "hand.raised" : "hand.raised.fill")
-                .foregroundStyle(settings.effectiveVideoStabilizationChoice == .off ? .white : .yellow)
-                .rotationEffect(.degrees(contentRotationDegrees))
-                .frame(width: 32, height: 38)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        // Use the surrounding icon spacing without moving the adjacent controls.
-        .padding(.horizontal, -6)
-        .popover(isPresented: $isStabilizationPopoverPresented,
-                 attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-            CameraBoundedScrollContent(maxHeight: boundedPopoverHeight) {
-                CameraStabilizationSettingsPanel(
-                    settings: $settings,
-                    isRecording: $isRecording,
-                    isStabilizationPopoverPresented: $isStabilizationPopoverPresented,
-                    capability: capability,
-                    stabilizationChoiceTitle: stabilizationChoiceTitle,
-                    stabilizationModeTitle: stabilizationModeTitle,
-                    stabilizationStatusText: stabilizationStatusText,
-                    notifySettingsChanged: notifySettingsChanged
-                )
-            }
-            .cameraTopPopoverSurface()
-        }
-        .accessibilityLabel("EIS")
-        .accessibilityValue(settings.effectiveVideoStabilizationChoice == .off ? "Off" : "On")
-        .accessibilityIdentifier("shotguide.camera.shakeStabilization")
-    }
-
     /// Enhanced microphone is offered in the recording modes that route audio
     /// through the capture pipeline: standard video, cinematic, and the
     /// multi-cam modes (creator, dual capture).
@@ -999,7 +931,6 @@ struct CameraControlsView: View {
         // video-only (it needs the live capture connection).
         let horizonSupported = settings.singleCameraMode == .video || mode == .cinematic
             || settings.usesMultiCamSession || mode.isPhotoMode
-        let shakeSupported = VideoModeStabilizationPolicy.supportsUserChoice(for: mode)
         let micSupported = enhancedMicrophoneModeSupported
 
         return EvenlySpacedFittingRow {
@@ -1077,11 +1008,8 @@ struct CameraControlsView: View {
             .disabled(!horizonSupported || isRecording)
             .opacity(horizonSupported ? 1 : 0.3)
 
-            // 5. Stabilization has full-row choices and a separate status footer.
-            stabilizationPopoverButton
-                .disabled(!shakeSupported || isRecording)
-                .opacity(shakeSupported ? 1 : 0.3)
-
+            // EISON1015A: EIS is automatic. Removing its slot lets
+            // EvenlySpacedFittingRow redistribute all remaining controls.
             // 6. Enhanced Microphone
             Button {
                 settings.enhancedMicrophoneEnabled.toggle()

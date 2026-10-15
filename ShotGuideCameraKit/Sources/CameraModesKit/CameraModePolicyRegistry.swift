@@ -72,6 +72,18 @@ public struct SingleCameraGraphDescriptor: Equatable, Sendable {
 }
 
 public enum SingleCameraGraphPolicy {
+    /// CRTFX1015A: do not add/remove audio or change its movie/spatial topology
+    /// while the old capture graph is running. Same-topology format changes stay warm.
+    public static func requiresStoppedAudioTransition(
+        from previous: SingleCameraGraphDescriptor, to next: SingleCameraGraphDescriptor
+    ) -> Bool {
+        if previous.audioInput != next.audioInput { return true }
+        guard previous.audioInput || next.audioInput else { return false }
+        return previous.movieOutput != next.movieOutput
+            || (previous.mode == .video) != (next.mode == .video)
+            || previous.metadataOutput != next.metadataOutput
+    }
+
     public static func descriptor(
         for settings: CaptureSettings,
         livePhotoEnabled: Bool,

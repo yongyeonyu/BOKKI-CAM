@@ -277,7 +277,10 @@ public enum VideoModeStabilizationPolicy {
         case .low: .standard
         case .medium: .cinematic
         case .high: .cinematicExtended
-        case .action: .cinematicExtendedEnhanced
+        // EISON1015A: retain the Action algorithm selection for future work,
+        // but never enter its lookahead path in this release.
+        // case .action: .cinematicExtendedEnhanced
+        case .action: .automatic
         }
     }
 

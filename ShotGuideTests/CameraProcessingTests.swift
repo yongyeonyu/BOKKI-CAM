@@ -8490,3 +8490,100 @@ final class ScreenRecordingRecoveryDelegateTests: XCTestCase {
         XCTAssertTrue(preview.previewControllerDelegate === other)
     }
 }
+
+extension CameraProcessingTests {
+    // CRTFX1015A: reproduce the shipped Photo -> single Creator 4K60 path:
+    // native preview only, audio enabled, no pre-existing video/audio graph.
+    func testCRTFX1015APhotoCreatorTransitionsKeepLiveAudioAndSavedTracks() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_CREATOR_AUDIO_RUN"] == "1")
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+        let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera],
+            mediaType: .video, position: .back)
+        let devices = discovery.devices.filter { device in
+            device.formats.contains { format in
+                let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                return size.width == 3840 && size.height == 2160
+                    && format.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 60 }
+            }
+        }
+        XCTAssertFalse(devices.isEmpty, "Must exercise a real 4K60 sensor")
+        var rows: [[String: String]] = []
+        for device in devices {
+            let service = CameraCaptureService()
+            let meter = AudioWaveformMeter()
+            await service.setAudioWaveformMeter(meter)
+            let noRuntimeErrors = expectation(description: "No runtime error: \(device.deviceType.rawValue)")
+            noRuntimeErrors.isInverted = true
+            noRuntimeErrors.assertForOverFulfill = false
+            let observer = NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification,
+                object: service.session, queue: nil) { _ in noRuntimeErrors.fulfill() }
+            do {
+                var photo = ShotGuideCaptureSettings.default
+                photo.mode = .photo; photo.livePhotoEnabled = false
+                photo.lensID = device.uniqueID; photo.position = .back
+                photo.horizonLockMode = .off; photo.saveToPhotos = false
+                _ = try await service.start(settings: photo)
+                for attempt in 0..<3 {
+                    var creator = photo
+                    creator.mode = .creator; creator.creatorSingleSensor = true
+                    creator.includeAudio = true; creator.enhancedMicrophoneEnabled = false
+                    creator.videoResolution = .uhd4K; creator.frameRate = 60
+                    creator.videoCodec = .hevc; creator.hdrEnabled = false
+                    creator.videoStabilizationChoice = .off
+                    let capability = try await service.reconfigure(settings: creator)
+                    XCTAssertEqual(capability.activeVideoFrameRate ?? 0, 60, accuracy: 0.1)
+                    let audioOutput = try XCTUnwrap(service.session.outputs.compactMap { $0 as? AVCaptureAudioDataOutput }.first)
+                    XCTAssertFalse(audioOutput.isDeferredStartEnabled)
+                    // Staying running for several seconds and real audio callbacks
+                    // catches the post-ready failure missed by startRunning checks.
+                    try await Task.sleep(for: .seconds(2))
+                    XCTAssertTrue(service.session.isRunning)
+                    // EISON1015A: a persisted Off must request hardware EIS without
+                    // re-enabling Action/gyro processing. Verify actual movie connection.
+                    XCTAssertEqual(creator.effectiveVideoStabilizationChoice, .auto)
+                    let movie = service.session.outputs.compactMap { $0 as? AVCaptureMovieFileOutput }.first
+                    let data = service.session.outputs.compactMap { $0 as? AVCaptureVideoDataOutput }.first
+                    let connection = try XCTUnwrap(movie?.connection(with: .video) ?? data?.connection(with: .video))
+                    let supported = connection.isVideoStabilizationSupported
+                        && (device.activeFormat.isVideoStabilizationModeSupported(.standard)
+                            || device.activeFormat.isVideoStabilizationModeSupported(.lowLatency))
+                    if supported { XCTAssertGreaterThan(connection.activeVideoStabilizationMode.rawValue, 0) }
+                    rows.append(["sensor": device.deviceType.rawValue, "attempt": String(attempt),
+                        "eis_supported": String(supported),
+                        "eis_preferred": String(connection.preferredVideoStabilizationMode.rawValue),
+                        "eis_active": String(connection.activeVideoStabilizationMode.rawValue)])
+                    XCTAssertTrue(meter.hasRecentValidSample(within: 1), "Creator must deliver actual microphone samples")
+                    if attempt == 2 {
+                        try await service.startRecording(settings: creator)
+                        try await Task.sleep(for: .seconds(2))
+                        let result = try await service.stopRecording(deferPostProcessing: true)
+                        let url = try XCTUnwrap(result.fileURL)
+                        let asset = AVURLAsset(url: url)
+                        let video = try await asset.loadTracks(withMediaType: .video)
+                        let audio = try await asset.loadTracks(withMediaType: .audio)
+                        XCTAssertEqual(video.count, 1); XCTAssertEqual(audio.count, 1)
+                        let duration = try await asset.load(.duration).seconds
+                        XCTAssertGreaterThan(duration, 1.5)
+                        rows.append(["sensor": device.deviceType.rawValue, "url": url.path,
+                                     "seconds": String(duration), "audio_tracks": String(audio.count)])
+                    }
+                    _ = try await service.reconfigure(settings: photo)
+                }
+                await fulfillment(of: [noRuntimeErrors], timeout: 0.1)
+                NotificationCenter.default.removeObserver(observer)
+                await service.reset()
+            } catch {
+                await fulfillment(of: [noRuntimeErrors], timeout: 0.1)
+                NotificationCenter.default.removeObserver(observer)
+                await service.reset()
+                throw error
+            }
+        }
+        let attachment = XCTAttachment(data: try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted]),
+            uniformTypeIdentifier: UTType.json.identifier)
+        attachment.name = "CRTFX1015A-creator-audio-transitions"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

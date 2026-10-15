@@ -6167,46 +6167,23 @@ final class ShotGuideUITests: XCTestCase {
         try verifyLandscapeCropPhotos(horizon: false)
     }
 
-    func testACTOUCH281StabilizationMenuEdgeAndFullRows() throws {
-        try XCTSkipIf(isSimulator, "Physical stabilization configuration required")
+    func testEISON1015ATopBarHasNoEISMenu() throws {
+        try XCTSkipIf(isSimulator, "Physical camera configuration required")
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = [
             "-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
-            "-camera.video.horizonLockMode", "off", "-camera.hdr", "NO",
-            "-camera.audio.enhancedMicrophoneEnabled", "NO",
-            "-camera.video.stabilizationChoice", "off"
+            "-ShotGuideUITestManualProcessingQueue", "-ShotGuideUITestIsolatePendingWork",
+            "-camera.video.horizonLockMode", "off", "-camera.video.stabilizationChoice", "off"
         ]
         launchAndAssertSurface()
-        let capture = app.buttons["shotguide.capture"]
-        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
-        let menu = app.buttons["shotguide.camera.shakeStabilization"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 10))
-        XCTAssertGreaterThanOrEqual(menu.frame.width, 30)
-        XCTAssertGreaterThanOrEqual(menu.frame.height, 36)
-        // OISAU1014A: the production menu has one automatic policy plus Off.
-        for choice in ["Auto", "Off"] {
-            // Exercise the padded top-left corner rather than the hand glyph.
-            menu.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.12)).tap()
-            let row = app.buttons["shotguide.camera.stabilizationChoice." + choice.lowercased()]
-            XCTAssertTrue(row.waitForExistence(timeout: 5), choice)
-            XCTAssertTrue(row.isEnabled && row.isHittable, choice)
-            XCTAssertGreaterThanOrEqual(row.frame.height, 44)
-            for legacy in ["low", "medium", "high", "action"] {
-                XCTAssertFalse(app.buttons["shotguide.camera.stabilizationChoice." + legacy].exists)
-            }
-            if choice == "Auto" {
-                let status = app.descendants(matching: .any)
-                    .matching(identifier: "shotguide.camera.stabilizationStatus").firstMatch
-                XCTAssertTrue(status.exists)
-                XCTAssertFalse(app.buttons["shotguide.camera.stabilizationStatus"].exists)
-                keepScreenshot("ACTOUCH281-choices-and-status")
-            }
-            row.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-            XCTAssertTrue(waitForAccessibilityValue(choice, in: menu, timeout: 30), choice)
-            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
-        }
-        keepScreenshot("ACTOUCH281-selected-Off")
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+        XCTAssertFalse(app.buttons["shotguide.camera.shakeStabilization"].exists)
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        let microphone = app.buttons["shotguide.camera.enhancedMic"]
+        XCTAssertTrue(horizon.isHittable && microphone.isHittable)
+        XCTAssertLessThanOrEqual(horizon.frame.maxX, microphone.frame.minX)
+        keepScreenshot("EISON1015A-top-bar-without-hand")
     }
 
     func testACTION2701HighConnectionAndPhotosReadback() throws {
@@ -9238,26 +9215,12 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'off'"), object: horizon)], timeout: 30), .completed)
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
         verifyMaximum("enhanced-unlocked")
-        let shake = app.buttons["shotguide.camera.shakeStabilization"]
-        for strength in ["Off", "Auto"] {
-            shake.tap()
-            let choice = app.buttons["shotguide.camera.stabilizationChoice." + strength.lowercased()]
-            XCTAssertTrue(choice.waitForExistence(timeout: 5))
-            XCTAssertTrue(choice.isEnabled)
-            if !choice.isHittable {
-                keepScreenshot("FMTMIC2701-unhittable-" + strength)
-                let hierarchy = XCTAttachment(string: app.debugDescription)
-                hierarchy.name = "FMTMIC2701-unhittable-" + strength + "-hierarchy"
-                hierarchy.lifetime = .keepAlways
-                add(hierarchy)
-            }
-            XCTAssertTrue(choice.isHittable, "The enabled stabilization menu choice must accept a tap")
-            choice.tap()
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "value == %@", strength), object: shake)], timeout: 15), .completed)
-            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
-            verifyMaximum("enhanced-shake-" + strength)
-            if strength == "Auto" {
+        XCTAssertFalse(app.buttons["shotguide.camera.shakeStabilization"].exists)
+        // EISON1015A: automatic EIS has no editable strength/menu. Keep the
+        // independent Horizon/microphone format regression below.
+        do {
+            verifyMaximum("enhanced-always-on-EIS")
+            do {
                 horizon.tap()
                 XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'on'"), object: horizon)], timeout: 30), .completed)
                 XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))

@@ -787,6 +787,23 @@ actor CameraCaptureService {
         // still delivering into the newly configured 1080p Horizon pipeline.
         // Stop the graph before changing its outputs/format; restart only after
         // the entire configuration and processor are ready.
+        let nextGraph = CaptureGraphDescriptor.forSettings(
+            settings, sharesMovieData: usesSharedHighRateMovieData(for: settings))
+        let audioTopologyChanged = activeGraph.map {
+            SingleCameraGraphPolicy.requiresStoppedAudioTransition(from: $0, to: nextGraph)
+        } ?? false
+        if audioTopologyChanged {
+            sessionRuntime.stopRunning()
+            CameraDiagnostics.shared.record("single_audio_graph_reconfiguration_stopped", fields: [
+                "from_mode": lastConfiguredSettings?.mode.rawValue ?? "none",
+                "to_mode": settings.mode.rawValue,
+                "previous_audio": String(activeGraph?.audioInput ?? false),
+                "next_audio": String(nextGraph.audioInput),
+                "previous_movie": String(activeGraph?.movieOutput ?? false),
+                "next_movie": String(nextGraph.movieOutput),
+                "running_after_stop": String(session.isRunning)
+            ])
+        }
         if Self.requiresStoppedHorizonTransition(previous: lastConfiguredSettings, next: settings) {
             sessionRuntime.stopRunning()
             horizonLockProcessor?.stop()

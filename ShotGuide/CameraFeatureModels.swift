@@ -1915,10 +1915,9 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     /// Canonical user choice. `nil` means decode the pre-choice settings below.
     var videoStabilizationChoice: VideoStabilizationChoice? = nil
     var effectiveVideoStabilizationChoice: VideoStabilizationChoice {
-        // STBAUT1011: old strength documents stay byte-compatible. At runtime,
-        // every enabled preset uses the same low-latency stabilization policy.
-        if let videoStabilizationChoice { return videoStabilizationChoice.unified }
-        return shakeStabilizationStrength.isEnabled || stabilization != .off ? .auto : .off
+        // EISON1015A: always request low-latency hardware EIS. Preserve stored
+        // preferences for compatibility; no settings rewrite or gyro activation.
+        .auto
     }
     /// Compatibility accessor for persisted settings and existing controls.
     var shakeStabilizationEnabled: Bool {

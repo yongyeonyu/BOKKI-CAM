@@ -34,8 +34,10 @@ public enum DeferredStartPolicy {
         hasVideoDataConsumer: Bool,
         manualDeferredStartSupported: Bool
     ) -> DeferredStartPolicyDecision {
+        // CRTFX1015A: the audio meter and frame writers require a negotiated
+        // audio stream at startup. A video consumer must not defer its audio.
         let deferredOutputs: Set<DeferredStartOutputKind> = hasVideoDataConsumer
-            ? [.photo, .movie, .metadata, .audio]
+            ? [.photo, .movie, .metadata]
             : []
         return DeferredStartPolicyDecision(
             automaticallyRunsDeferredStart: hasVideoDataConsumer || !manualDeferredStartSupported,

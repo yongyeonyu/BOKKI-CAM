@@ -6007,7 +6007,7 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         XCTAssertEqual(VideoCombinationFormatPolicy.options(settings: settings, capability: capability), options)
     }
 
-    func testLegacyChoiceMigrationUsesTheStoredFallbackExactly() {
+    func testEISON1015AAlwaysEnabledPreservesStoredChoices() {
         var settings = ShotGuideCaptureSettings.default
         settings.videoStabilizationChoice = nil
         settings.shakeStabilizationStrength = .off
@@ -6015,7 +6015,12 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
             (.off, .off), (.standard, .low), (.cinematic, .medium), (.auto, .auto)
         ] {
             settings.stabilization = fallback
-            XCTAssertEqual(settings.effectiveVideoStabilizationChoice, choice.unified)
+            XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .auto)
+            XCTAssertEqual(settings.stabilization, fallback)
+            settings.videoStabilizationChoice = choice
+            XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .auto)
+            XCTAssertEqual(settings.videoStabilizationChoice, choice)
+            settings.videoStabilizationChoice = nil
         }
         settings.stabilization = .off
         settings.shakeStabilizationStrength = .high

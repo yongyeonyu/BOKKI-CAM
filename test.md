@@ -1908,3 +1908,60 @@ UINEXT1007/MACROF1007 Creator 실제 겹침: r3 Creator FPS screenshot25A74F43-1
 - 로그인 후 CUA 실제 그룹 화면: 빌드1.0.3(26) ‘테스트 중’, 내부그룹1tester/142builds, 테스터목록1명 정상 노출 확인. 테스터의 현재설치 표시는25이며26 설치완료를 의미하지 않음. 기존25/24 그룹노출도 확인하여 TFREL1015B의 남은 웹수락 완료.
 - temp에서 완료 TFREL1015C/TFREL1015B만 제거. 미완료 실기기/UI자동화 수락 유지. 이번에 실기기 설치/실행·심사빌드 교체 없음.
 - 명령/산출물: `/private/tmp/SG2801-devlogs/TFREL1015C/commands.txt`, `api-commands.jsonl`, `archive-verification.json`, `ipa-verification.json`, `processing-readback.json`, `internal-readback.json`, `web-before.json`, `final-readback.json`, `BOKKI-CAM-1.0.3-26.xcarchive`, `export/BOKKI CAM.ipa`.
+
+## REV261015A — 1.0.3(26) 출시 심사 재제출 완료 (2026-10-15)
+- 사용자 요청으로 기존1.0.3(21)/WAITING_FOR_REVIEW 제출3936fbf6-7754-4e2c-b751-a26dcb58d9c1 취소 후, Apple VALID/암호화false인26번(buildID663b1d96-fcad-41b1-97d5-105c39006b5c)으로 교체.
+- 새 제출ID `2a6bcaaa-b3e8-4b77-be86-9cbfec3a8213`, 2026-10-15 19:32 KST 웹 ‘심사 대기 중’/1.0.3(26) 확인. API reviewSubmission·appStoreVersion 모두 WAITING_FOR_REVIEW 및 build관계26 readback PASS.
+- API reviewSubmissionItems POST가2회45초timeout. 각 요청 후 GET으로item0 확인, 중복생성/전체스크립트재실행 없이 동일초안에 웹 ‘심사에 추가’→‘심사를 위해 제출’로 완료. 최종제출항목1개.
+- 기존10locale설명/메타데이터 보존 비교PASS, 스크린샷변경0. HealthKit/CareKit 삭제 안내와 심사 연락처·승인후자동출시(AFTER_APPROVAL) 보존. 심사메모의 Build21을26으로 정정하고 현재 EIS On/Off·gyro비활성·OmniNR비활성/시간정렬믹스·멀티캠영상앞부분수정/아이폰11검증 설명으로 갱신.
+- 명령: `/private/tmp/SG2801-devlogs/REV261015A/commands.txt` 및 `api-commands.jsonl`. 근거: `verification.json`, `review-web-final.json`, `version-web-final.json`, `build-web-final.json`, `review-detail-updated.json`, `review-submitted.jpg`. 이번 코드/빌드/실기기 변경 없음.
+
+## CLNNC1015A — 비코드 파일 정리·새 채팅 인계 (2026-10-15)
+- 사용자 명시 요청에 따라 과거 홍보/스토어 자료·중복 인계/계획 및 프로젝트 전용 생성 캐시 202파일, 논리 크기103,528,637바이트 삭제. 삭제된 문서/홍보 자료는 모두 Git 추적 여부 확인 후 정리했으며 2b43a2b에서 복구 가능.
+- 소스·앱 리소스·테스트·빌드 설정624파일 SHA 전후 일치. .git/별도 yyy-cam-support/공유 DerivedData/배포 archive·IPA·dSYM/실기기 자료 보존. 코드 리뷰와 미완료 수락 원문·temp.md·기존 test.md(미커밋 REV261015A 포함) 유지.
+- New_Chat.md에 최신1.0.3(26) 배포·심사 결과, MCTIM 수정/검증, UIAutomation Off와18대기 및 실행 규칙 기록. docs 상태/목록 갱신. 코드 변경·새 빌드·실기기 조작·커밋/푸시 없음.
+- 명령: `python3 /private/tmp/SG2801-devlogs/CLNNC1015A/cleanup.py`, `git diff --check`. 근거: 같은 폴더 deletion-manifest.json/source-before.json/verification.json/commands.txt. 삭제대상 부재와 소스해시 동일 확인.
+
+## CRTFX1015A — Creator 전환 실패 분석·수정 진행 (2026-10-15)
+- 사용자 신고: 아이폰18, 약19:50, TestFlight26. iCloud 19:51:18 export(23,038,526bytes/JSON오류0) 중 최신48BFD3D0 세션3645행만 분석. 6회 모두 Photo→Creator single UltraWide3840×2160/60 SDR, EISOff/OmniOff로 준비완료 후25.94~38.88ms에 AVFoundation -11800/NSOSStatus -10868, 사진모드 복구. 로그상 확정은 오디오형식협상 실패이며 OS 내부 원인 단정/18수정완료 주장은 하지 않음.
+- SDK AVCaptureOutputBase.h: deferred output은 startRunning 이후에 자원이 준비되며 시작에 필요한 output은 즉시 준비하도록 명시. 실제 실패 경로는 video_data immediate/audio deferred였고 실행중 Photo graph에 audio input을 추가. 이전 VIDLOG1015 preference 재진입 방지와 별개로 남아 있던 경로.
+- 조치: 오디오 토폴로지 변경시에만 stop/configure/start, audio data deferred 제거(사진/movie/metadata 지연 정책 유지), 원래 runtimeError 복구로그 보존. 선택해상도/FPS/렌즈/코덱/녹음/기존 설정 변경 없음.
+- 호스트: 생산 DeferredStartPolicy와 SingleCameraGraphPolicy 본문을 추출한 독립 SwiftPM harness에서4PASS(3+1). 초기 harness는 registry의 다른 mode 모듈 의존 누락으로 실패하여 검사대상 실제본문만 추출; production source 대체 없음. baseline의 실제 DeferredStartPolicy는 audio_deferred=true/검증exit1, 수정본 false/exit0. native/UI 검증과 구분.
+- 근거: `/private/tmp/SG2801-devlogs/CRTFX1015A/`의 원본export/latest-session.jsonl/log-findings.json/transition-events.jsonl/host-tests-r2.log/host/source-hashes.json/baseline/{before,after}.log. 분석명령 `python3 .../analyze.py`, 호스트명령 `swift test --package-path .../host --jobs 2`.
+- 아이폰11 현재 일반25/잠금해제 확인, 사용자 재실행·자동검사 승인. 아이폰18은 외부로 연결불가. 공유 빌드 잠금 소유자 존중하며 검증용 빌드 대기. 실기기 기능통과는 아직 아님.
+
+### CRTFX1015A 아이폰11 자동 검증 완료
+- r2 Release TEST BUILD SUCCEEDED144.979초,612입력SHA drift0/서명PASS. r1은 공용잠금해제 시 테스트notification API표기 수정과 빌드 시작이 겹쳐 입력변화1개를 감지하여 자체빌드만 중단(exit75/46.09초); r1설치0, r2고정소스로 재검증.
+- native1PASS/0FAIL(36.557초): 실제광각·초광각 Photo↔singleCreator 각3회, 오디오토폴로지정지12회, 각Creator2초이상 실제오디오수신. session runtimeError0. UI버튼 검증과 구분.
+- 새시험MOV2개 전체ffmpeg디코딩 오류0: HEVC2160×2880/60fps/영상2.033333초, AAC48kHz mono1트랙/2.057187·2.157646초. 센서4K60에서 기본4:3 framing crop 저장이며3840×2160 저장으로 주장하지 않음. Photos저장검사 아님.
+- 설치/검사/일반25복원 전후preferences·mode-settings 동일, 기존Support/tmp변경·삭제0. 이번시험MOV2개만 추가보존. 이후 일반수정본빌드/설치 진행.
+- 콘솔시험시작전 시스템/driver의MDB_MAP_FULL·CoreMotion보호설정읽기·AppleD5500등록메시지가 있어 전체콘솔무오류로 표현하지 않음. 소스LMDB호출없음, 캐시초기화0. 이번카메라runtime오류/저장디코딩과 구분.
+- 명령/근거: CRTFX1015A/build-acceptance-r2.py, iphone11-r1/run-stage-r1.py 11 native, verify-movies.py. 같은폴더release-acceptance-r2-result.json, iphone11-r1/11-native-r1.xcresult·11-native-r1-verification.json, native-attachments/, saved-movie-verification.json, native-review.json.
+
+### CRTFX1015A 최종 상태
+- 일반본 Release ARCHIVE SUCCEEDED154.243초/612SHA drift0/strict서명PASS/XCTest0/acceptance instrumentation off. native검증소스와 일반본소스612개모두동일. artifact `BOKKI-CAM-CRTFX1015A.xcarchive`, normal-app.json, normal-release-r1-result.json.
+- 일반본 설치는 다른프로젝트의 활성공용잠금 때문에600초대기 후 설치전종료. 다른작업/잠금변경0, 대기중백그라운드설치프로세스없음. 현재아이폰11은시험후복원된기존일반25. `iphone11-r1/11-fixed-normal-r1-result.json`의deferred상태를따름. 재시도는새label/현재상태·보존검사후진행.
+- 코드와호스트/native검증완료, 아이폰18/iOS27.2 및실UI·일반수정본설치수락은대기. temp CRTFX1015A 유지, New_Chat.md 갱신. TestFlight/심사중26은수정전이며새커밋/푸시/배포없음. 기존비코드삭제diff보존. git diff --check PASS.
+
+## EISON1015A — 2026-10-15 EIS 고정 및 손 메뉴 제거
+- 실행 선택을 항상 `.auto`로 고정. persisted Off/legacy 강도 값은 재작성하지 않음. 하드웨어 선택은 기존 lowLatency→standard 지원 확인 경로 유지. 미지원과 독립 Horizon Lock 중복 보정 방지는 그대로 구분.
+- Action의 enhanced 선택 분기를 주석으로 보존하고 automatic으로 연결. 기존 gyro shake 비활성 유지. 상단 손 버튼/팝오버 state/helper 제거, EvenlySpacedFittingRow가 남은 슬롯을 균등 재배치. 일반 설정 톱니 아이콘 유지.
+- Host 24 tests, 0 failures: 실제 정책 symlink 및 앱 effective accessor를 그대로 추출한 112 조합(7 choice × 4 strength × 4 fallback) 검증. Action fallback·미지원·Horizon 분리 회귀 포함.
+- 일반 Release archive PASS 282.146초, 612 source drift0, strict codesign PASS, XCTest0. 이후 변경은 실기기 EIS readback/상단 UI 테스트 두 파일뿐이며 제품 소스 동일.
+- 명령: `swift test --package-path /private/tmp/SG2801-devlogs/EISON1015A/host --jobs 1`; `python3 /private/tmp/SG2801-devlogs/EISON1015A/build-normal-r1.py`. 전체 빌드 명령: `/private/tmp/SG2801-devlogs/EISON1015A/commands.txt`.
+- 산출물: `/private/tmp/SG2801-devlogs/EISON1015A/host-tests.log`, `normal-release-r1-result.json`, `BOKKI-CAM-EISON1015A.xcarchive`, `post-archive-test-only-changes.json`. 실기기 검사 준비 중.
+
+- iPhone18 native r1: 기존 Off 선택 정책 검사는 PASS, Creator 검사는 테스트가 MovieFileOutput만 존재한다고 가정해 XCTUnwrap에서 중단(미수락). 4K60 공유 데이터 녹화 경로를 고려해 실제 Movie 또는 VideoData 연결을 읽도록 검사 수정, 실패 경로의 expectation도 회수. 제품 소스 변경 없음. r1 설치/복원 모두 기존 설정·파일 보존, 정상 수정 앱 설치 완료. 진단의 EIS preferred/active=1/1 확인; 이것만으로 전체 Creator 검사 통과 처리하지 않음.
+- 검증 앱 r3: build-for-testing PASS 40.073초, 612 source drift0. native r2 재검사 진행. r1 증거는 보존.
+
+- iPhone18 Pro Max / iOS27.2 native r2: 2 tests PASS(실제 Creator/Audio/EIS 및 설정 정책). 광각·초광각 각각 Photo↔Creator 3회, 각2초 녹화, 실제 microphone sample·runtime error 감시 통과. 저장 MOV duration 2.04994/2.03742s, 각각 video1/audio1. 모든6회 EIS supported=true, preferred=1/active=1(Standard). 기존 오류 -11800/-10868 재현되지 않음.
+- r2 전체74.924초. preferences/mode-settings byte 동일, 기존 Support/tmp 파일 size/mtime 변경0; 테스트 MOV2개만 새로 생성. 정상 수정 Release 앱 복원 성공. 근거: `iphone18-r1/18-native-r2.xcresult`, `18-native-r2-verification.json`, `native-attachments/94B0F746-4F38-4127-8CB0-607E566BEC08.json`. 상단 UI 검사 별도 진행.
+
+- iPhone18 UI r2: iOS automation mode 초기화60초 timeout, 테스트 본문0(미수락). 같은 초기화 실패를 단순 반복하지 않음. r2 정상앱 복원 성공, 설정/mode-settings byte 동일·기존Support/tmp 변경0. `iphone18-r1/18-ui-r2.xcresult`, `18-ui-r2-verification.json` 참조.
+- 실제 저장MOV2개를 앱 tmp에서 읽기 전용 복사: 각각 HEVC2160×2880/60fps(기본4:3프레이밍), AAC48kHz1트랙, 비디오2.033333/2.016667초. ffmpeg 전체decode exit0/error0. `saved-movies-verification.json`, `saved-movies/`에 원본/ffprobe/디코드 근거. Photos 앨범 저장은 이 검사 범위 아님.
+- 최종: source612 drift0·일반수정앱18설치완료·호스트24PASS·native2PASS. UI 실제배치/터치 및 이번변경11실기기는 대기. 기존CRTfx수정/정리diff 보존, commit/push/TestFlight미수행. `verification.json`, root/iphone18-r1의 `commands.txt`가 정본.
+
+## TFREL1015D — 2026-10-15 main 반영 및 TestFlight27
+- 사용자 승인: 현재 변경 commit/push·clean 및 TestFlight 빌드업. 1.0.3(26) VALID·심사대기·기존 main remote 일치 확인 후 build27로 증가(8 configuration). 기존 승인 비코드 정리/Creator 수정/EIS 수정/인계문서 포함.
+- 재사용 검증: CRTFX1015A host4/11 native1, EISON1015A host24/18 native2·저장MOV2 decode PASS. 상단UI 자동화 초기화timeout·11 최신설치 등 pending 항목 유지.
+- Release archive/export/upload·Apple 처리·내부그룹 및 웹 readback 진행. 명령/증거: /private/tmp/SG2801-devlogs/TFREL1015D/commands.txt·api-commands.jsonl.

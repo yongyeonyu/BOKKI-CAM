@@ -12317,7 +12317,9 @@ final class CameraCaptureController {
             )
             return
         }
-        recoverCameraGraph(after: CaptureError.cameraUnavailable, source: "runtime_error")
+        // CRTFX1015A: preserve the actual audio/session failure in recovery logs.
+        recoverCameraGraph(after: runtimeError.map { $0 as Error } ?? CaptureError.cameraUnavailable,
+                           source: "runtime_error")
     }
 
     private func recoverCameraGraph(

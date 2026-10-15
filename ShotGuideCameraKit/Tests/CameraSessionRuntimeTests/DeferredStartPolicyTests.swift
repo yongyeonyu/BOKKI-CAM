@@ -15,7 +15,7 @@ final class DeferredStartPolicyTests: XCTestCase {
         XCTAssertFalse(decision.defers(.videoData))
     }
 
-    func testFrameConsumerPreservesDeferredCaptureOutputs() {
+    func testFrameConsumerStartsAudioImmediatelyAndDefersOptionalCaptureOutputs() {
         let decision = DeferredStartPolicy.resolve(
             hasVideoDataConsumer: true,
             manualDeferredStartSupported: true
@@ -24,10 +24,11 @@ final class DeferredStartPolicyTests: XCTestCase {
         XCTAssertTrue(decision.automaticallyRunsDeferredStart)
         XCTAssertEqual(
             decision.deferredOutputs,
-            [.photo, .movie, .metadata, .audio]
+            [.photo, .movie, .metadata]
         )
         XCTAssertFalse(decision.defers(.videoData))
         XCTAssertFalse(decision.defers(.depthData))
+        XCTAssertFalse(decision.defers(.audio), "CRTFX1015A: high-rate Creator must negotiate audio before publishing ready")
     }
 
     func testNativePreviewKeepsAutomaticStartWhenManualStartIsUnsupported() {

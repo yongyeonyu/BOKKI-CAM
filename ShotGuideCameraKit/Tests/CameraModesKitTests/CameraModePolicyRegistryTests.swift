@@ -191,3 +191,30 @@ final class CameraModePolicyRegistryTests: XCTestCase {
         XCTAssertTrue(livePhoto.audioInput)
     }
 }
+
+extension CameraModePolicyRegistryTests {
+    func testCRTFX1015AAudioTopologyChangesStopWhileEquivalentGraphsStayWarm() {
+        func graph(_ mode: CameraMode, audio: Bool = true, live: Bool = false,
+                   shared: Bool = false) -> SingleCameraGraphDescriptor {
+            var settings = CaptureSettings()
+            settings.mode = mode
+            settings.includeAudio = audio
+            return SingleCameraGraphPolicy.descriptor(for: settings, livePhotoEnabled: live,
+                enhancedMicrophoneEnabled: false, horizonLockEnabled: false, sharesMovieData: shared)
+        }
+        let photo = graph(.photo)
+        // Single-sensor Creator is normalized to video by the app's adapter.
+        let creator60 = graph(.video, shared: true)
+        let video30 = graph(.video)
+        for (from, to) in [(photo, creator60), (creator60, photo),
+                           (video30, creator60), (creator60, video30),
+                           (graph(.photo, live: true), creator60),
+                           (graph(.cinematic), video30)] {
+            XCTAssertTrue(SingleCameraGraphPolicy.requiresStoppedAudioTransition(from: from, to: to))
+        }
+        for (from, to) in [(photo, photo), (creator60, creator60), (video30, video30),
+                           (graph(.photo), graph(.video, audio: false, shared: true))] {
+            XCTAssertFalse(SingleCameraGraphPolicy.requiresStoppedAudioTransition(from: from, to: to))
+        }
+    }
+}
