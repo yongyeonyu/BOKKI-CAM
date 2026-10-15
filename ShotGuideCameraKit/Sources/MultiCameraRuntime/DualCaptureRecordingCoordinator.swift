@@ -881,8 +881,10 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 stemInputs[route.routeID] = input
             }
 
+            // MCTIM1015A: late microphone startup must not discard captured video.
+            // Keep audio on its original PTS; the leading gap is real, not a
+            // reason to shift both camera tracks forward to the audio epoch.
             let retainedFirstSamples = [frontPending.first, backPending.first].compactMap { $0 }.compactMap(sampleTimestamp)
-                + audioPendingByRoute.values.compactMap { $0.first }.compactMap(sampleTimestamp)
             let firstSampleEpoch = (retainedFirstSamples + [requestedCaptureStart].compactMap { $0 })
                 .filter(\.isNumeric).max() ?? max(frontFirst, backFirst)
             guard frontWriter.startWriting() else {

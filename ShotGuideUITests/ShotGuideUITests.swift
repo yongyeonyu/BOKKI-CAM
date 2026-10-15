@@ -1092,7 +1092,7 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertTrue(toggle.waitForExistence(timeout: 5))
             if toggle.value as? String == "1" { setAPUIFX1007Toggle(false, toggle: toggle) }
             XCTAssertEqual(toggle.value as? String, "0")
-            XCTAssertFalse(slider.isEnabled)
+            XCTAssertTrue(slider.isEnabled, "Auto permits an edit that selects Manual")
             setAPUIFX1007Toggle(true, toggle: toggle)
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "enabled == true"), object: slider
@@ -1132,8 +1132,8 @@ final class ShotGuideUITests: XCTestCase {
         if mode != "cinematic" {
             setAPUIFX1007Toggle(false, toggle: toggle)
             XCTAssertEqual(toggle.value as? String, "0")
-            XCTAssertFalse(slider.isEnabled)
-            XCTAssertFalse(decrease.isEnabled || increase.isEnabled)
+            XCTAssertTrue(slider.isEnabled, "Auto permits an edit that selects Manual")
+            XCTAssertTrue(decrease.isEnabled && increase.isEnabled)
             // APRAUT1007: Auto displays the native value; the manual request is retained.
             XCTAssertTrue((app.buttons["shotguide.camera.aperture"].value as? String ?? "").hasPrefix("Auto"))
             setAPUIFX1007Toggle(true, toggle: toggle)

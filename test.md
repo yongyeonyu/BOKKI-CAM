@@ -1,3 +1,24 @@
+## ALLPD1015B — 아이폰11 자동 실기기 실행 (2026-10-15)
+- 사용자 아이폰11 작업 없음·자동검사 가능 확인 후 fresh unlock/설정·모드·기존 support/tmp 2회 stability→설치→검사→보존 비교→정상1.0.3(25) 복원을 각 단계에서 실행. 아이폰18은 미실행.
+- native r1:22PASS/5SKIP/1FAIL. 실패는 ISO8601로 저장된 테스트 manifest를 기본 JSONDecoder 숫자날짜로 읽은 fixture 문제. 테스트가 실제 DeferredPhotoJobStore.loadJob(at:)을 사용하도록 수정. 제품 loader 변경 없음.
+- 추가 테스트 정합성: APRFIX1015 이후 Auto에서도 편집 가능한 동작과 충돌하던 APUIFX1007 UI검사의 disabled 기대를 enabled로 갱신. 실제 UI 통과 근거는 아님. acceptance r2 65.675초/r3 71.253초 TEST BUILD SUCCEEDED,612source drift0/서명PASS. 정상25 제품코드 변화0.
+- native r2:24PASS/4SKIP/0FAIL. LUT publication/legacy/실패 보존·앨범loader 및 실제 기존앨범 preview/grid/info 읽기전용렌더·gyro offset 비활성·Omni noise-retention 검증. opt-in 미선택인 별도 album handoff/cinematic/benchmark/실제video조회4개 SKIP을 통과에 포함하지 않음.
+- UI r2: runner가 automation mode enabling timeout으로 초기화 실패, 테스트 본문 미실행. native렌더와 UI터치를 구분. 같은 초기화 실패 재시도 없음. normal복원·설정/기존파일보존PASS.
+- 실제카메라 native r3:3PASS/1FAIL/0SKIP. 4K30 Auto/Off/Auto 멀티카메라 cold/warm동일센서·품질·비용1이하 PASS. 사진1회native shutter PASS. Omni On/Off×FHD/4K4take PASS: 세로1080x1440/2160x2880,약30fps,각audio1track·Omni3routes·decode readback. Photos쓰기false,원본시험MOV attachment보존.
+- 확인된 미통과: High/cinematicExtended(active3) 멀티카메라3초 녹화에서 앞2.047초/뒤2.071667초로 duration3±0.35초 조건 실패. HEVC1920x1080/30fps와 종료→reset→재시작/재구성차단은 PASS. 이것을 영상끝유실·시작지연 중 하나로 아직 확정하지 않음. RECSP1015A/ACTPER1005 실물수락은 유지하며 기준완화 없음.
+- 독립파일검사: MOV6개 full decode exit0. 1개는 기본ffmpeg null muxer의 timebase변환에서 non-monotonic DTS 경고가 있었으나 demux timebase/passthrough 재검사 error0,원본94frames PTS strictly increasing/max gap0.033334초. 실제 원본 손상으로 단정하지 않음. `movie-decode.json`·`movie-timebase-readback.json`.
+- 최종보존: r3 normal복원 성공. prefs/mode hash동일,preexisting support/tmp 변경·삭제0. 시험생성 dual take1(front/back/WAV/sync)+tmp MOV4개는 보존. 기존앨범·큐 삭제/초기화·설정복원 없음. 실제Photos저장/버튼입력/UI/HW조리개수락과 구분. 앱을 자동으로 일반실행하지 않음.
+- 명령/산출물: `/private/tmp/SG2801-devlogs/ALLPD1015B/iphone11-r1/commands.txt`, `11-native-r1/r2/r3.xcresult`, `11-ui-r2.xcresult`, 각 `*-summary.json`·`*-verification.json`, `native-r3-attachments/`. 테스트2파일 수정은 미커밋, 새TestFlight 없음.
+
+## ALLPD1015B — temp 전체 재개·완료 하위 단계 정리 (2026-10-15)
+- temp 245개 제목(중복/legacy색인 포함)을 기존 실행계획·보충 alias와 대조. 실행 분류/요청별 미수락은 `docs/verification-history/2026-10-15-pending-execution-index.md` 및 artifact inventory.json. 분류 숫자를 시험 통과 수로 사용하지 않음.
+- 완료로 명시된 하위 단계24문단을 `docs/verification-history/2026-10-15-completed-substeps.md`로 원문 이동. 모든245제목과 미완료 조건 유지, 닫은 요청ID0. 과거 완료는 당시 버전 근거로 유지. 사용자정정으로 대체된12범위와 옛배포/제거기능은 재실행하지 않음.
+- 현재616배포 source SHA drift0, RVWAP host60의48입력 drift0/결과 재사용. 이전 ALLPD host17입력 중6변경을 발견해 최신 source/test 복사로 재검증 준비. APRFIX source의 CameraCaptureService는 후속VIDLOG 변경이며 최신배포빌드에 포함; host 정책 입력과 구분.
+- 실기기:11 connected/18 unavailable. 현재작업·검사준비 질문 대기, 기기 mutation0. ASC browser 로그인 만료로 TF24/25 웹수락 대기. 현재수락 없이 완료처리하지 않음.
+- 실행 결과: 최신 source 호스트47PASS(XCTest26+Swift Testing21)/0FAIL·source drift0, 정적 패키지 경계PASS(전체 SwiftPM dependency graph 해소와 구분). 실기기용 Release TEST BUILD SUCCEEDED 714.692초/612입력 drift0. sealed 앱 strict서명PASS. UI runner는 내부xctest서명PASS이나 outer seal이 이전test executable을 참조해 strict실패; task-owned 사본만 기존 development identity/metadata로 재서명 후 deep/strictPASS. 이 문제는 정상배포25 서명과 별개이며 해당 배포물 변경0.
+- 준비/제한: 새source의 native9 selectors/UI8 selectors 계획을 sealed제품에 연결. 선택기 중 클래스 단위가 있어 selector수를 test개수로 세지 않음. 실제 install/test/촬영0, 예약된 기기 mutation0. 전체245제목은 미완료/색인/대체범위 포함이며 전체완료 아님. 기기상태확인·18연결·ASC로그인·원본영상/실물수락·75분성능이 남음. 새 커밋/push/배포 없음.
+- 명령/artifact: `/private/tmp/SG2801-devlogs/ALLPD1015B/commands.txt`, `evidence-reuse.json`, `inventory.json`, `cleanup-readback.json`, `host-r1-result.json`, `static-boundaries-result.json`, `release-acceptance-r1-result.json`, `runner-signature-result.json`, `prepared-plans.json`.
+
 ## TFREL1015B — TestFlight 1.0.3(25) (2026-10-15)
 - 요청: 현재 수정 전체 main 커밋·push·clean 및 TestFlight 배포. APRFIX1015 수동 조리개/범위 및 VIDLOG1015 오디오 route 재진입 보호 포함.
 - 검증 재사용: host 조리개4 + route5 PASS, 직전 Release 서명/빌드 PASS. 아이폰11/18 실제 기능 검증은 연결·현재 작업 확인 대기로 미통과이며 temp에 유지.
@@ -1862,3 +1883,21 @@ UINEXT1007/MACROF1007 Creator 실제 겹침: r3 Creator FPS screenshot25A74F43-1
 - 코드 검토: Native coordinator는 영상 sample이 끊겨도 audio 입력을 받을 수 있고, 보통 stop은 상세track readback을 durable save 뒤로 미룹니다. 영상이 짧고 음성이 긴 결과가 정상 마감으로 지나갈 후보 경로지만 현재 사용자 녹화의 확정 원인은 아닙니다. `appendVideo` bool은 source admission이며 실제 writer append 성공으로 오해해 임의 변경하지 않았습니다. source/input 정지·encoder backpressure·합성/재생 오류를 실제 영상의 프레임PTS로 먼저 구분해야 합니다.
 - 기기/조합(PIP/HUD/LUT/옴니)/현재 작업 유무 질문 대기. 원인 확정·수정·저장본 회귀 미완료로 temp 유지. 진단 읽기 외 설치·실행·종료·촬영·Photos 쓰기·큐 변경·삭제0, Git/배포0. 앱 source604개는 PIPSC 최종SHA 동일이며 새 코드/빌드/벤치마크0입니다.
 - 명령/근거: `/private/tmp/SG2801-devlogs/MCFRZ1015A/commands.txt`, assessment-r1.json, 11/18-copy-result.json, 11/18-summary-r1.json, 11/18-apps-r1.json, scoped18 directory metadata, icloud-inventory-r1.json. 원문 로그와 전송 실패 prefix를 보존했습니다.
+
+## MCTIM1015A — 멀티카메라 High 앞부분 유실 수정 / UI 초기화 분리 (2026-10-15)
+- 기존 기기 Diagnostics와 sync.json을 대조: recording_started host1077452.252, 첫 영상 PTS1077452.2155/1077452.2202, 첫 오디오 PTS1077453.2433. 공통 epoch가 늦은 오디오로 이동하여 약1초 영상이 제외됨. stop1077455.283 이후 boundary_reached=true/drain1.594초이므로 기존 실패는 tail 미수신이 아님.
+- DualCaptureRecordingCoordinator의 시작 epoch 후보에서 오디오를 제외하고 retained 양쪽 영상·요청 시작만 사용. 오디오는 원래 PTS/offset 유지하며 앞으로 당기지 않음. 해상도/FPS/codec/bitrate/High 보정·3초 기대값 변경 없음.
+- 회귀 `EnhancedMicrophoneRecorderTests/testMCTIM1015ALateAudioDoesNotTrimStabilizedVideoHead`: 오디오 PTS1초가 먼저 도착하고 지연된 영상 PTS0이 나중에 도착하는 순서. common/videoFirst0 유지·audioFirst1 유지·실제 frame 기록 PASS. 최초 테스트 빌드 CameraContracts import 누락을 수정했고 r2 TEST BUILD SUCCEEDED/612 source drift0/서명 PASS.
+- 아이폰11 실녹화 `CameraProcessingTests/testACTPER1005MultiCameraRecordsStabilizationWithoutChangingSelectedSensorsOrOutput`: 기존 앞2.047/뒤2.071667초 → 양쪽3.066667초. FHD30 HEVC/active3 유지. warm 취소 상태 보존, finish 중 reconfigure 차단, reset 완료 후 restart PASS. compatibleAction 전면센서 unavailable은 그대로 구분. 2 tests/0 failure, 기존 설정·모드·Support/tmp 파일 변경0, 새검증촬영만 보존, 정상25 복원 PASS. Photos 저장/물리 손떨림 품질 수락은 이 검사 범위 아님.
+- UI r2의 기존 실패는 iOS runner PID33408의 automation mode 초기화60초 timeout으로 테스트 본문0. DeveloperMode enabled/기기조회 정상만으로 UIAutomation 허용을 보장하지 않음. Device Hub에서 아이폰11을 명시적으로 선택해 설정→개발자 화면을 확인하니 UI 자동화 활성화가 Off임을 직접 확인(18:49). 설정값은 변경하지 않고 해당 화면을 열어 둠. 사용자에게 활성화·기기 승인 요청, 동일 Off 조건의 재실행 없음. 다른 작업의 iPad에는 기기 조작 없음.
+- 명령: `python3 /private/tmp/SG2801-devlogs/MCTIM1015A/build-acceptance-r2.py`, `python3 /private/tmp/SG2801-devlogs/MCTIM1015A/iphone11-r1/run-stage-r1.py 11 native`. 실제 xcodebuild/devicectl은 artifact 루트와 iphone11-r1의 commands.txt에 기록.
+- 근거: `/private/tmp/SG2801-devlogs/MCTIM1015A/before-timeline-evidence.json`, `release-acceptance-r2-result.json`, `iphone11-r1/11-native-r1.xcresult`, `11-native-r1-verification.json`, `native-attachments/7A273245-FD01-4A39-8720-96688277B965.json` 및 전후면 MOV. 두 MOV ffmpeg 전체 디코딩 오류0(saved-movie-decode.json). 일반 수정본 archive/설치 완료(아래), UIAutomation Off 사용자 활성화 대기.
+
+- 일반본 최종: `python3 /private/tmp/SG2801-devlogs/MCTIM1015A/build-normal-r2.py` → ARCHIVE SUCCEEDED(333.491초),612입력 drift0, strict서명 PASS, acceptance macro off/testabilityNO/XCTest0. r1은 archive에 불필요한 테스트 coverage CLI 옵션을 전달해 실행전 거절되었으며 r2에서 해당 옵션 제거. 버전은 로컬1.0.3(25), 업로드/커밋/푸시 없음.
+- 설치: `python3 /private/tmp/SG2801-devlogs/MCTIM1015A/iphone11-r1/install-fixed-normal-r1.py` → 아이폰11 정상수정본 설치·앱목록 readback PASS(76.602초). prefs/mode/Support/tmp 정확히 동일, 일반앱 launch는 수행하지 않음. `normal-release-r2-result.json`, `normal-app.json`, `iphone11-r1/11-fixed-normal-r1-result.json`, `BOKKI-CAM-MCTIM1015A.xcarchive`. git diff --check PASS. 설치·검사 프로세스 종료, UIAutomation 승인 이후에만 남은 UI검사 재개.
+
+## TFREL1015C — main 반영·TestFlight 1.0.3(26) 준비 (2026-10-15)
+- 범위: MCTIM1015A 영상 시작점 수정/회귀검사, ALLPD1015B 테스트 fixture·Auto UI기대 정정, 완료하위단계/대기목록 기록. 앱/확장/Watch build26 동기화.
+- 근거 재사용: 최신 동일 production source의 iPhone11 High3초 양쪽3.066667초/2PASS/디코딩0오류/설정·파일보존·정상설치. UI 자동화는 iPhone11 설정 Off로 미실행이며 별도수락 유지.
+- Apple 사전조회: 최신25 VALID, Internal1tester, 1.0.3 WAITING_FOR_REVIEW. 이번 요청은 TestFlight 빌드업이며 기존 심사선택 유지. 새 archive·IPA·Apple processing·그룹 readback 진행.
+- 실행/산출물: /private/tmp/SG2801-devlogs/TFREL1015C/commands.txt 및 api-commands.jsonl.

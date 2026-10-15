@@ -5,9 +5,46 @@ import CoreVideo
 import XCTest
 import UIKit
 import CameraQualityCore
+import MultiCameraRuntime
+import CameraContracts
 @testable import ShotGuide
 
 final class EnhancedMicrophoneRecorderTests: XCTestCase {
+    // MCTIM1015A: audio can arrive before EIS-delayed video while its PTS
+    // starts a second later. Preserve the video head and the audio offset.
+    func testMCTIM1015ALateAudioDoesNotTrimStabilizedVideoHead() async throws {
+        let directory = try makeTemporaryDirectory(prefix: "MCTIM1015A")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let route = DualCaptureAudioRouteDescriptor(routeID: "shared", role: .aggregate, sourcePosition: "unspecified")
+        let recorder = DualCaptureRecordingCoordinator(
+            frontURL: directory.appendingPathComponent("front.mov"),
+            backURL: directory.appendingPathComponent("back.mov"),
+            audioRoutes: [route], frontAudioRouteID: route.routeID,
+            backAudioRouteID: route.routeID, stemURLs: [:], videoCodec: .h264,
+            hdrEnabled: false, frontFrameRate: 30, backFrameRate: 30,
+            videoRotationAngle: 0, requestedCaptureStart: .zero)
+        _ = recorder.appendAudio(try makeStereoAudioSample(
+            presentationTimeStamp: CMTime(seconds: 1, preferredTimescale: 48_000),
+            sampleRate: 48_000, frameCount: 480, leftAmplitude: 0.2, rightAmplitude: 0.2),
+            routeID: route.routeID)
+        let pixels = try makePixelBuffer(width: 160, height: 120)
+        let format = try makeVideoFormat(for: pixels)
+        for frame in 0..<6 {
+            let sample = try makeVideoSample(pixelBuffer: pixels, format: format,
+                presentationTimeStamp: CMTime(value: Int64(frame), timescale: 30))
+            recorder.appendVideo(sample, side: .front)
+            recorder.appendVideo(sample, side: .back)
+        }
+        XCTAssertEqual(try XCTUnwrap(recorder.commonStartSeconds), 0, accuracy: 0.001)
+        let result = try await recorder.finish()
+        XCTAssertEqual(result.commonStartSeconds, 0, accuracy: 0.001)
+        XCTAssertEqual(result.frontFirstSampleSeconds, 0, accuracy: 0.001)
+        XCTAssertEqual(result.backFirstSampleSeconds, 0, accuracy: 0.001)
+        XCTAssertGreaterThan(result.frontFrameCount, 0)
+        XCTAssertGreaterThan(result.backFrameCount, 0)
+        XCTAssertEqual(try XCTUnwrap(result.audioFirstSampleSeconds), 1, accuracy: 0.001)
+    }
+
     // OMNFR1010A: stopping callbacks after the delayed first video must still
     // preserve the queued audio, including its tail, in the finished movie.
     func testOMNFR1010AAudioBacklogBeforeVideoIsFullySavedAtFinish() async throws {

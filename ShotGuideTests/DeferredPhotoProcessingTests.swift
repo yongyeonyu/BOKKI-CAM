@@ -637,10 +637,10 @@ final class DeferredPhotoProcessingTests: XCTestCase {
 
         var legacyObject = try XCTUnwrap(newManifest)
         legacyObject.removeValue(forKey: "publishOriginalToPhotos")
-        let legacy = try JSONDecoder().decode(
-            DeferredPhotoJobManifest.self,
-            from: JSONSerialization.data(withJSONObject: legacyObject)
-        )
+        // ALLPD1015B: exercise the production ISO-8601 manifest loader rather
+        // than JSONDecoder's unrelated default numeric date representation.
+        try JSONSerialization.data(withJSONObject: legacyObject).write(to: manifestURL)
+        let legacy = try DeferredPhotoJobStore.loadJob(at: directory)
         XCTAssertNil(legacy.publishOriginalToPhotos)
         XCTAssertTrue(legacy.publishesOriginalsToPhotos)
     }
