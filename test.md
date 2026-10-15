@@ -7,6 +7,7 @@
 - 미완료: 이번 최신 소스의 native/UI 실제 기기 실행·Photos 저장본/첫 프레임/시작·마감 지연·메모리/CPU/GPU/발열·75분 A/B 성능·실제 ReplayKit 중단/복구 저장. 물리 회전/초점/흔들림/육성/GPS는 사용자의 자동 검사 우선 결정에 따라 대기합니다. 화면 정지+오디오 지속 증상은 실제 사용자 영상의 원인 미확정입니다.
 - 기기 상태 이력: 양 기기 작업 없음 확인은 받았습니다. DVREV r1은 Wi-Fi에서 preferences copy90초 timeout으로 설치 전 중단했습니다. 이후 18 wired/connected 확인, r2는 공용 foreign lock 대기 중 중단·owned process0/started marker 없음. 설치·촬영·기존 큐/Photos 변경0. 11은 USB 연결 대기이며 이전 완료 ID를 재실행하거나 자료를 초기화하지 않습니다.
 - 근거: /private/tmp/SG2801-devlogs/TFDOC1015A/commands.txt·validation-reuse.json·배포 readback. 구현/기기 원문 근거: RVWAP1015A·ALLPD1015A·DVREV1015A·RECSP1015A·MICWZ1015A·STBOF1015A·OMNMX1015A·PRVZM1015A·ALBUI1014A artifact. temp.md는 기존 Git ignore를 유지하는 로컬 미완료 기록입니다.
+- 현재 배포 상태: 소스 `096f078` main push/clean, build24 archive·export·upload 성공, Apple VALID·접수 ID/빌드 ID `902f78f8-b2dc-4fe5-8f43-8c6ef4564265` 일치, BOKKI CAM Internal 140빌드/테스터1명 IN_BETA_TESTING·기존 구성/심사21 보존 PASS. 새로고침에서 브라우저 세션이 만료돼 TFINT82901의 실제 빌드·테스터 화면 readback은 로그인 대기이며 전체 완료로 보고하지 않습니다. /private/tmp/SG2801-devlogs/TFDOC1015A/verification-api-ready.json 및 docs/app-store/TFDOC1015A/verification.json 참조.
 - 배포 진행: main commit/push·clean 확인 후 정상 Release archive/export/upload 및 Apple VALID·BOKKI CAM Internal 그룹/테스터 화면 검증을 수행합니다. 이 문단은 최종 근거로 갱신합니다.
 
 ## RVWAP1015A — 2026-10-15 다방면 리뷰·확정 경로 수정, 실기기 수락 대기
