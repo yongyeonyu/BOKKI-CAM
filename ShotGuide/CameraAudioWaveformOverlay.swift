@@ -11,6 +11,21 @@ enum AudioWaveformInputReadiness: Equatable {
     case live
 }
 
+// MICWZ1015A: Only layout changes publish these preferences, never audio data.
+struct DockedAudioWidgetWidthPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct AudioWidgetScalePreferenceKey: PreferenceKey {
+    static let defaultValue: [String: Double] = [:]
+    static func reduce(value: inout [String: Double], nextValue: () -> [String: Double]) {
+        value.merge(nextValue()) { _, latest in latest }
+    }
+}
+
 
 struct CameraAudioWaveformOverlay: View {
     let snapshots: [AudioWaveformSnapshot]
@@ -141,14 +156,12 @@ struct MultiCamAudioWaveformOverlay: View {
         size: CGSize,
         unusedCount: Int
     ) -> some View {
-        let width = max(96, min(frame.width - 12, 260))
         let touchesControlEdge = frame.maxY >= size.height - 8
         let controlClearance: CGFloat = size.height >= size.width ? 270 : 150
         let bottomClearance: CGFloat = touchesControlEdge
             ? controlClearance + CGFloat(unusedCount) * 52
             : 6
-        let halfHeight: CGFloat = 24
-        let y = max(frame.minY + halfHeight + 8, frame.maxY - bottomClearance - halfHeight)
+        let cardFrame = MicrophoneWidgetSizing.paneFrame(in: frame, bottomClearance: bottomClearance)
         return ZStack {
             AudioWaveformCard(
                 snapshot: snapshot,
@@ -156,8 +169,9 @@ struct MultiCamAudioWaveformOverlay: View {
                 orientation: orientation
             )
         }
-            .frame(width: width, height: halfHeight * 2)
-            .position(x: frame.midX, y: y)
+            .frame(width: cardFrame.width, height: cardFrame.height)
+            .clipped()
+            .position(x: cardFrame.midX, y: cardFrame.midY)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("shotguide.audio.waveform.\(pane.rawValue)")
     }
@@ -238,11 +252,9 @@ struct DualAspectAudioWaveformOverlay: View {
         frame: CGRect,
         size: CGSize
     ) -> some View {
-        let width = max(96, min(frame.width - 12, 260))
         let controlClearance: CGFloat = size.height >= size.width ? 270 : 150
         let bottomClearance: CGFloat = frame.maxY >= size.height - 8 ? controlClearance : 8
-        let halfHeight: CGFloat = 24
-        let y = max(frame.minY + halfHeight + 8, frame.maxY - bottomClearance - halfHeight)
+        let cardFrame = MicrophoneWidgetSizing.paneFrame(in: frame, bottomClearance: bottomClearance)
         return ZStack {
             AudioWaveformCard(
                 snapshot: snapshot,
@@ -250,8 +262,9 @@ struct DualAspectAudioWaveformOverlay: View {
                 orientation: orientation
             )
         }
-            .frame(width: width, height: halfHeight * 2)
-            .position(x: frame.midX, y: y)
+            .frame(width: cardFrame.width, height: cardFrame.height)
+            .clipped()
+            .position(x: cardFrame.midX, y: cardFrame.midY)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("shotguide.audio.waveform.\(pane.rawValue)")
     }
@@ -274,6 +287,7 @@ struct DualAspectAudioWaveformOverlay: View {
 }
 
 struct AdjustableAudioWaveformOverlay: View {
+    @State private var displayedScales: [String: Double] = [:]
     let snapshots: [AudioWaveformSnapshot]
     let readiness: AudioWaveformInputReadiness
     let isGlobalEditing: Bool
@@ -321,7 +335,8 @@ struct AdjustableAudioWaveformOverlay: View {
                         minimumTop: minimumTop,
                         safeTop: safeTop,
                         safeLeading: safeLeading,
-                        orientation: orientation
+                        orientation: orientation,
+                        dockedSlotScale: maximumDisplayedScale
                     )
                 }
             }
@@ -330,6 +345,17 @@ struct AdjustableAudioWaveformOverlay: View {
         .allowsHitTesting(isGlobalEditing)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.audio.waveform")
+        .onPreferenceChange(AudioWidgetScalePreferenceKey.self) { values in
+            if displayedScales != values { displayedScales = values }
+        }
+    }
+
+    private var maximumDisplayedScale: Double {
+        visibleSnapshots.map { snapshot in
+            displayedScales[snapshot.routeID] ?? HUDWidgetSizeSteps.displayScale(
+                (UserDefaults.standard.object(forKey: MicrophoneWidgetSizing.scaleKey(for: snapshot.routeID))
+                    as? NSNumber)?.doubleValue ?? 1, isMap: false)
+        }.max() ?? 1
     }
 
     private var visibleSnapshots: [AudioWaveformSnapshot] {
@@ -351,18 +377,74 @@ struct AdjustableAudioWaveformOverlay: View {
 private struct AdjustableAudioWaveformCard: View {
     let snapshot: AudioWaveformSnapshot
     let index: Int
+    let slotCount: Int
     let containerSize: CGSize
     let isGlobalEditing: Bool
     let minimumTop: CGFloat
     let safeTop: CGFloat
     let safeLeading: CGFloat
     let orientation: CameraInterfaceOrientation
+    let dockedSlotScale: Double
 
-    @AppStorage private var normalizedX: Double
-    @AppStorage private var normalizedY: Double
-    @AppStorage private var scale: Double
+    @AppStorage private var storedNormalizedX: Double
+    @AppStorage private var storedNormalizedY: Double
+    @AppStorage private var storedScale: Double
+    #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+    @State private var testNormalizedX: Double?
+    @State private var testNormalizedY: Double?
+    @State private var testScale: Double?
+    private var isolatesWidgetPreferences: Bool {
+        ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestNoPreferencePersistence")
+    }
+    #endif
+
+    // ALLPD1015A: inverse gestures cannot restore absent keys or unrounded legacy
+    // values. Explicit isolated tests edit memory; normal AppStorage behavior stays.
+    private var normalizedX: Double {
+        get {
+            #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+            if isolatesWidgetPreferences { return testNormalizedX ?? storedNormalizedX }
+            #endif
+            return storedNormalizedX
+        }
+        nonmutating set {
+            #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+            if isolatesWidgetPreferences { testNormalizedX = newValue; return }
+            #endif
+            storedNormalizedX = newValue
+        }
+    }
+    private var normalizedY: Double {
+        get {
+            #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+            if isolatesWidgetPreferences { return testNormalizedY ?? storedNormalizedY }
+            #endif
+            return storedNormalizedY
+        }
+        nonmutating set {
+            #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+            if isolatesWidgetPreferences { testNormalizedY = newValue; return }
+            #endif
+            storedNormalizedY = newValue
+        }
+    }
+    private var scale: Double {
+        get {
+            #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+            if isolatesWidgetPreferences { return testScale ?? storedScale }
+            #endif
+            return storedScale
+        }
+        nonmutating set {
+            #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+            if isolatesWidgetPreferences { testScale = newValue; return }
+            #endif
+            storedScale = newValue
+        }
+    }
     @State private var dragOrigin: CGPoint?
     @State private var scaleOrigin: Double?
+    @State private var resizingHandle = false
     @State private var lastOrientation: CameraInterfaceOrientation?
 
     init(
@@ -374,73 +456,97 @@ private struct AdjustableAudioWaveformCard: View {
         minimumTop: CGFloat,
         safeTop: CGFloat,
         safeLeading: CGFloat,
-        orientation: CameraInterfaceOrientation
+        orientation: CameraInterfaceOrientation,
+        dockedSlotScale: Double
     ) {
         self.snapshot = snapshot
         self.index = index
+        self.slotCount = slotCount
         self.containerSize = containerSize
         self.isGlobalEditing = isGlobalEditing
         self.minimumTop = minimumTop
         self.safeTop = safeTop
         self.safeLeading = safeLeading
         self.orientation = orientation
+        self.dockedSlotScale = dockedSlotScale
         let key = Self.storageKey(for: snapshot.routeID)
-        _normalizedX = AppStorage(
+        _storedNormalizedX = AppStorage(
             wrappedValue: Self.defaultX(index: index, slotCount: slotCount),
             "camera.waveform.route.\(key).vertical.v1.x"
         )
-        _normalizedY = AppStorage(
+        _storedNormalizedY = AppStorage(
             wrappedValue: 0.60,
             "camera.waveform.route.\(key).vertical.v1.y"
         )
-        _scale = AppStorage(
+        _storedScale = AppStorage(
             wrappedValue: 1,
-            "camera.waveform.route.\(key).vertical.v1.scale"
+            MicrophoneWidgetSizing.scaleKey(for: snapshot.routeID)
         )
     }
 
     private var isEditing: Bool { isGlobalEditing }
 
     var body: some View {
-        let baseWidth = orientation.isLandscape ? min(180, containerSize.width * 0.40)
-            : CameraUIControlMetrics.dockedPortraitAudioWidgetWidth
-        let baseHeight = orientation.isLandscape ? 32 : min(96, containerSize.height * 0.14)
-        let displayedScale = isEditing ? scale : 1
+        let baseSize = MicrophoneWidgetSizing.baseSize(in: containerSize, isLandscape: orientation.isLandscape,
+            slotCount: slotCount, dockTop: safeTop + CameraUIControlMetrics.secondaryMenuTopPadding)
+        let referenceSize = MicrophoneWidgetSizing.referenceSize(in: containerSize, isLandscape: orientation.isLandscape)
+        let baseWidth = baseSize.width
+        let baseHeight = baseSize.height
+        // MICWZ1015A: The chosen scale survives leaving edit mode; old values
+        // remain stored unchanged until the user explicitly resizes them.
+        let displayedScale = HUDWidgetSizeSteps.displayScale(scale, isMap: false)
         let width = baseWidth * displayedScale
         let height = baseHeight * displayedScale
         let edgeMargin = CameraUIControlMetrics.audioWidgetVisualMargin
-        let dockedX = safeLeading + edgeMargin + baseWidth / 2
-        let dockedY = safeTop
-            + CameraUIControlMetrics.secondaryMenuTopPadding
-            + baseHeight / 2
-            + CGFloat(index) * (baseHeight + 4)
-        let x = isEditing
-            ? min(max(normalizedX * containerSize.width, width / 2 + edgeMargin), containerSize.width - width / 2 - edgeMargin)
-            : dockedX
-        let maximumY = containerSize.height - height / 2 - edgeMargin
-        let minimumY = min(maximumY, max(height / 2 + edgeMargin, minimumTop + height / 2))
-        let y = isEditing
-            ? min(max(normalizedY * containerSize.height, minimumY), maximumY)
-            : min(dockedY, maximumY)
+        let dockedX = safeLeading + edgeMargin + width / 2
+        let dockedY = MicrophoneWidgetSizing.dockedTop(index: index,
+            slotHeight: baseHeight * dockedSlotScale, safeTop: safeTop) + height / 2
+        let center = MicrophoneWidgetSizing.center(
+            isEditing ? CGPoint(x: normalizedX * containerSize.width, y: normalizedY * containerSize.height)
+                : CGPoint(x: dockedX, y: dockedY),
+            size: CGSize(width: width, height: height), in: containerSize,
+            minimumTop: isEditing ? max(minimumTop, safeTop + CameraUIControlMetrics.secondaryMenuTopPadding
+                + CameraUIControlMetrics.topBarHeight + 30) : 0)
 
         AudioWaveformCard(
             snapshot: snapshot,
             compact: true,
             orientation: orientation
         )
+            // Fit the entire content uniformly, including labels and meter.
+            // A crowded dock must not squeeze its fixed text/minimum meter height.
+            .frame(width: referenceSize.width, height: referenceSize.height)
+            .scaleEffect(baseWidth / referenceSize.width)
             .frame(width: baseWidth, height: baseHeight)
-            .scaleEffect(displayedScale)
+            .clipped()
             .overlay {
                 if isEditing {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                        .stroke(.yellow, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if isEditing { sizeBadge(scale: displayedScale).offset(y: -30 / displayedScale) }
+            }
+            .overlay(alignment: .topTrailing) {
+                if isEditing {
+                    Circle().fill(.yellow)
+                        .frame(width: 24 / displayedScale, height: 24 / displayedScale)
+                        .overlay(Circle().stroke(.black.opacity(0.65), lineWidth: 1))
+                        .frame(width: 44 / displayedScale, height: 44 / displayedScale)
+                        .contentShape(Circle())
+                        .gesture(resizeHandleGesture(baseSize: baseSize))
+                        .accessibilityLabel("Resize microphone widget")
+                        .accessibilityIdentifier(routeAccessibilityIdentifier + ".resizeHandle.\(snapshot.routeID)")
+                        .padding(4 / displayedScale)
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .simultaneousGesture(
-                DragGesture(minimumDistance: 1)
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
-                        guard isEditing, containerSize.width > 0, containerSize.height > 0 else { return }
+                        guard isEditing, !resizingHandle, containerSize.width > 0, containerSize.height > 0 else { return }
                         if dragOrigin == nil {
                             dragOrigin = CGPoint(x: normalizedX, y: normalizedY)
                         }
@@ -449,7 +555,7 @@ private struct AdjustableAudioWaveformCard: View {
                         normalizedY = min(max(origin.y + value.translation.height / containerSize.height, 0.05), 0.95)
                     }
                     .onEnded { _ in
-                        guard isEditing else { return }
+                        guard isEditing, dragOrigin != nil else { return }
                         dragOrigin = nil
                         recordLayout()
                     }
@@ -457,21 +563,38 @@ private struct AdjustableAudioWaveformCard: View {
             .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { value in
-                        guard isEditing else { return }
-                        if scaleOrigin == nil { scaleOrigin = scale }
+                        guard isEditing, !resizingHandle else { return }
+                        if scaleOrigin == nil { scaleOrigin = displayedScale }
                         guard let origin = scaleOrigin else { return }
-                        scale = min(max(origin * Double(value), 0.65), 1.8)
+                        scale = HUDWidgetSizeSteps.resizedScale(origin * Double(value), isMap: false)
                     }
                     .onEnded { _ in
-                        guard isEditing else { return }
+                        guard isEditing, !resizingHandle, scaleOrigin != nil else { return }
                         scaleOrigin = nil
                         recordLayout()
                     }
             )
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(routeAccessibilityIdentifier)
-            .accessibilityHint("In edit mode, drag to move and use two fingers to resize.")
+            .accessibilityValue("Size \(HUDWidgetSizeSteps.step(for: displayedScale, isMap: false)); Scale \(displayedScale.formatted(.number.precision(.fractionLength(2))))")
+            .accessibilityHint("In edit mode, drag to move. Pinch or drag the yellow handle to resize.")
+            .accessibilityAdjustableAction { direction in
+                guard isEditing else { return }
+                let step = HUDWidgetSizeSteps.step(for: scale, isMap: false)
+                switch direction {
+                case .increment: scale = HUDWidgetSizeSteps.scale(for: step + 1, isMap: false)
+                case .decrement: scale = HUDWidgetSizeSteps.scale(for: step - 1, isMap: false)
+                @unknown default: return
+                }
+                recordLayout()
+            }
             .allowsHitTesting(isEditing)
+            .scaleEffect(displayedScale)
+            .preference(key: AudioWidgetScalePreferenceKey.self, value: [snapshot.routeID: displayedScale])
+            .preference(key: DockedAudioWidgetWidthPreferenceKey.self, value: isEditing ? 0 : width)
+            .onChange(of: isGlobalEditing) { _, _ in
+                dragOrigin = nil; scaleOrigin = nil; resizingHandle = false
+            }
             .onAppear { lastOrientation = orientation }
             .onChange(of: orientation) { oldOrientation, newOrientation in
                 let sourceOrientation = lastOrientation ?? oldOrientation
@@ -485,7 +608,42 @@ private struct AdjustableAudioWaveformCard: View {
                 lastOrientation = newOrientation
                 recordLayout()
             }
-            .position(x: x, y: y)
+            .position(center)
+    }
+
+    private func sizeBadge(scale: Double) -> some View {
+        HStack(spacing: 4 / scale) {
+            Text("Size")
+            Text(verbatim: String(HUDWidgetSizeSteps.step(for: self.scale, isMap: false))).monospacedDigit()
+        }
+        .font(.system(size: 12 / scale, weight: .semibold))
+        .foregroundStyle(.yellow)
+        .padding(.horizontal, 6 / scale).padding(.vertical, 3 / scale)
+        .background(.black.opacity(0.85), in: Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Size")
+        .accessibilityValue(String(HUDWidgetSizeSteps.step(for: self.scale, isMap: false)))
+        .accessibilityIdentifier(routeAccessibilityIdentifier + ".sizeStep.\(snapshot.routeID)")
+        .allowsHitTesting(false)
+    }
+
+    private func resizeHandleGesture(baseSize: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .onChanged { value in
+                guard isEditing else { return }
+                resizingHandle = true
+                // A handle drag must not also move the card.
+                if let origin = dragOrigin { normalizedX = origin.x; normalizedY = origin.y; dragOrigin = nil }
+                if scaleOrigin == nil { scaleOrigin = HUDWidgetSizeSteps.displayScale(scale, isMap: false) }
+                guard let origin = scaleOrigin else { return }
+                let outward = max(value.translation.width, -value.translation.height)
+                scale = HUDWidgetSizeSteps.resizedScale(origin + Double(outward / max(baseSize.width, baseSize.height, 1)), isMap: false)
+            }
+            .onEnded { _ in
+                guard resizingHandle else { return }
+                resizingHandle = false; scaleOrigin = nil
+                recordLayout()
+            }
     }
 
     private func recordLayout() {
@@ -495,6 +653,8 @@ private struct AdjustableAudioWaveformCard: View {
             "normalized_x": normalizedX.formatted(.number.precision(.fractionLength(3))),
             "normalized_y": normalizedY.formatted(.number.precision(.fractionLength(3))),
             "scale": scale.formatted(.number.precision(.fractionLength(2))),
+            "display_scale": HUDWidgetSizeSteps.displayScale(scale, isMap: false).formatted(.number.precision(.fractionLength(2))),
+            "size_step": String(HUDWidgetSizeSteps.step(for: scale, isMap: false)),
             "layout": orientation.isLandscape ? "horizontal_level_meter" : "vertical_level_meter"
         ])
     }

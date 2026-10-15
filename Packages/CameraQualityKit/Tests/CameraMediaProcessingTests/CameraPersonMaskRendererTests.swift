@@ -3,6 +3,18 @@ import XCTest
 import CameraMediaProcessing
 
 final class CameraPersonMaskRendererTests: XCTestCase {
+    func testInvalidVisionRastersAreRejectedBeforePerformingRequest() throws {
+        for source in [CIImage(color: .white), CIImage.empty()] {
+            XCTAssertNil(try CameraPersonMaskRenderer.backgroundMask(for: source, quality: .fast))
+        }
+    }
+
+    func testSubpixelAnalysisLimitDoesNotSubmitZeroDimensionRaster() throws {
+        let source = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 640, height: 480))
+        XCTAssertNil(try CameraPersonMaskRenderer.backgroundMask(
+            for: source, quality: .fast, maximumDimension: 0.5
+        ))
+    }
     func testAnalysisImageDownscalesToMaximumDimensionWithoutUpscaling() {
         let source = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 4032, height: 3024))
 

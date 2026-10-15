@@ -287,6 +287,17 @@ struct CameraDeviceFormatSnapshotBuilder {
 }
 
 public extension CameraHardwareDiscovery {
+    /// ALLPD1015A: returns the active formats for the video-device inputs feeding a
+    /// connection. This is a read-only hardware fact lookup; it does not
+    /// configure the session or alter any input or connection state.
+    static func activeVideoInputFormats(
+        for connection: AVCaptureConnection
+    ) -> [AVCaptureDevice.Format] {
+        connection.inputPorts.compactMap { port in
+            (port.input as? AVCaptureDeviceInput)?.device.activeFormat
+        }
+    }
+
     static func formatSnapshot(for device: AVCaptureDevice) -> CameraDeviceFormatSnapshot {
         let nativeFormats = device.formats
 #if os(iOS) || os(tvOS)

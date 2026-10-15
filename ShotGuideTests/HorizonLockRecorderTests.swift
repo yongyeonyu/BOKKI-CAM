@@ -272,8 +272,31 @@ final class HorizonLockRecorderTests: XCTestCase {
             XCTFail("missing audio must be reported")
         } catch let error as HorizonLockRecorderError {
             XCTAssertEqual(error.errorDescription, HorizonLockRecorderError.missingAudio.errorDescription)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            // RVWAP1015A: missing audio is an error, but its recorded video
+            // bytes must remain available for recovery after finalization fails.
+            let retained = try FileManager.default.contentsOfDirectory(at: directory,
+                includingPropertiesForKeys: nil)
+            XCTAssertFalse(retained.isEmpty)
         }
+    }
+
+    func testRVWAP1015AHorizonVideoBudgetFailsInsteadOfReportingDroppedFramesAsSuccess() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("bounded-video.mov")
+        let recorder = try HorizonLockRecorder(outputURL: url,
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264], metadata: [],
+            includeAudio: false, maximumPendingVideoBytes: 1)
+        let pixel = try makePixelBuffer(width: 160, height: 120)
+        recorder.appendVideo(try makeVideoSample(pixelBuffer: pixel, presentationTimeStamp: .zero))
+        do {
+            _ = try await recorder.finish()
+            XCTFail("A full raster exceeding the budget cannot be reported as a saved take")
+        } catch let error as HorizonLockRecorderError {
+            XCTAssertTrue(error.localizedDescription.contains("bounded memory"))
+        }
+        XCTAssertEqual(recorder.readback.writtenVideoFrames, 0)
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
     func testVIDHZ913A1IncludeAudioWritesSyntheticPCMAndKeepsAVDurationsSane() async throws {
@@ -926,8 +949,8 @@ extension HorizonLockRecorderTests {
         recorder.release.signal()
         do { _ = try await sink.finish(); XCTFail("Exhausted buffers must not produce a successful take") }
         catch { XCTAssertTrue(error.localizedDescription.contains("bounded buffers")) }
-        XCTAssertFalse(recorder.finished)
-        XCTAssertTrue(recorder.cancelled)
+        XCTAssertTrue(recorder.finished, "Already admitted bytes must finalize for local recovery")
+        XCTAssertFalse(recorder.cancelled)
     }
 }
 

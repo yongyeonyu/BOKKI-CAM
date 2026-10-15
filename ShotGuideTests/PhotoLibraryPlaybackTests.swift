@@ -8,6 +8,99 @@ import XCTest
 
 @MainActor
 final class PhotoLibraryPlaybackTests: XCTestCase {
+    func testALBUI1014AThumbnailUsesLocalCurrentFastImage() async {
+        let requests = ControlledPhotoManager()
+        let loader = PhotoLibraryThumbnailLoader(manager: requests)
+        loader.load(AlbumTestAsset(identifier: "thumbnail-local"), pixelSize: 160)
+        let request = requests.imageRequests[0]
+        XCTAssertFalse(request.options.isNetworkAccessAllowed)
+        XCTAssertFalse(request.options.isSynchronous)
+        XCTAssertEqual(request.options.version, .current)
+        XCTAssertEqual(request.options.deliveryMode, .fastFormat)
+        request.completion(nil, [PHImageResultIsInCloudKey: true])
+        await drainCallbacks()
+        XCTAssertNil(loader.image)
+        XCTAssertTrue(loader.isCloudOnly)
+        XCTAssertEqual(requests.imageRequests.count, 1, "Browsing must not retry with network access")
+        loader.cancel()
+    }
+
+    func testALBUI1014AThumbnailReplacementRejectsLateAssetCallback() async {
+        let requests = ControlledPhotoManager()
+        let loader = PhotoLibraryThumbnailLoader(manager: requests)
+        loader.load(AlbumTestAsset(identifier: "old-thumbnail"), pixelSize: 160)
+        let old = requests.imageRequests[0]
+        loader.load(AlbumTestAsset(identifier: "new-thumbnail"), pixelSize: 160)
+        let expected = UIImage()
+        requests.imageRequests[1].completion(expected, nil)
+        await drainCallbacks()
+        old.completion(UIImage(), [PHImageResultIsInCloudKey: true])
+        await drainCallbacks()
+        XCTAssertTrue(loader.image === expected)
+        XCTAssertFalse(loader.isCloudOnly)
+        XCTAssertEqual(requests.cancelledRequests, [1])
+        loader.cancel()
+    }
+
+    func testALBUI1014AThumbnailDisappearReleasesImageAndRejectsCallback() async {
+        let requests = ControlledPhotoManager()
+        let loader = PhotoLibraryThumbnailLoader(manager: requests)
+        loader.load(AlbumTestAsset(identifier: "thumbnail-disappear"), pixelSize: 160)
+        let request = requests.imageRequests[0]
+        request.completion(UIImage(), nil)
+        await drainCallbacks()
+        XCTAssertNotNil(loader.image)
+        loader.cancel()
+        request.completion(UIImage(), nil)
+        await drainCallbacks()
+        XCTAssertNil(loader.image)
+        XCTAssertFalse(loader.isCloudOnly)
+        XCTAssertEqual(requests.cancelledRequests, [1])
+    }
+
+    func testALBUI1014APhysicalAlbumStyleReadOnlySnapshots() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_ALBUM_STYLE"] == "1")
+        let access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        try XCTSkipUnless(access == .authorized || access == .limited, "Use existing access without changing permissions")
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.fetchLimit = 200
+        let fetched = PHAsset.fetchAssets(with: options)
+        try XCTSkipUnless(fetched.count > 0, "Existing library required; never create fixture media")
+        let assets = PhotoLibraryAssetCollection(fetchResult: fetched)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; previous?.makeKeyAndVisible() }
+        func snapshot<V: View>(_ view: V, name: String) async throws {
+            let host = UIHostingController(rootView: view)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            try await Task.sleep(for: .seconds(3))
+            host.view.layoutIfNeeded()
+            XCTAssertGreaterThan(host.view.bounds.width, 300)
+            XCTAssertGreaterThan(host.view.bounds.height, 300)
+            let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds)
+            let image = renderer.image { _ in host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        try await snapshot(PhotoLibraryView(), name: "ALBUI1014A-album-preview")
+        try await snapshot(PhotoLibraryGrid(assets: assets, selectedID: assets[0].id, select: { _ in }),
+                           name: "ALBUI1014A-library-grid")
+        try await snapshot(PhotoLibraryAssetInfo(asset: assets[0]), name: "ALBUI1014A-asset-info")
+        let report = XCTAttachment(data: try JSONSerialization.data(withJSONObject: [
+            "existing_assets": fetched.count, "photos_written": 0, "photos_deleted": 0,
+            "preferences_written": 0, "network_download_allowed_for_thumbnails": false,
+            "interaction_tests": false
+        ]), uniformTypeIdentifier: "public.json")
+        report.name = "ALBUI1014A-read-only-view-report"
+        report.lifetime = .keepAlways
+        add(report)
+    }
+
     func testPERF1011A1PhysicalAlbumCoalescesRefreshBurst() async throws {
         try XCTSkipUnless(CameraPerformanceProbe.enabled, "Explicit read-only physical album benchmark")
         let access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -101,7 +194,7 @@ final class PhotoLibraryPlaybackTests: XCTestCase {
             defer { try? file.close() }
             return try file.seekToEnd()
         }.value
-        func waitForEvent(_ event: String, assetID: String) async throws -> CameraDiagnosticEntry {
+        func waitForEvent(_ event: String, afterSequence: Int = -1) async throws -> CameraDiagnosticEntry {
             let started = ProcessInfo.processInfo.systemUptime
             while ProcessInfo.processInfo.systemUptime - started < 20 {
                 let entries = try await Task.detached {
@@ -114,7 +207,8 @@ final class PhotoLibraryPlaybackTests: XCTestCase {
                     }
                 }.value
                 if let match = entries.last(where: {
-                    $0.event == event && $0.fields["asset_identifier"] == assetID
+                    $0.event == event && $0.sequence > afterSequence
+                        && $0.fields["asset_identifier"] == CameraPrivacySanitizer.redacted
                 }) { return match }
                 try await Task.sleep(for: .milliseconds(100))
             }
@@ -130,16 +224,16 @@ final class PhotoLibraryPlaybackTests: XCTestCase {
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true; previous?.makeKeyAndVisible() }
-        let originalSelection = try await waitForEvent("photo_library_selection_changed", assetID: pair.0.localIdentifier)
+        let originalSelection = try await waitForEvent("photo_library_selection_changed")
         XCTAssertEqual(originalSelection.fields["preferred_asset_selected"], "true")
         let processedResult = CaptureResult(kind: .video, mode: .cinematic,
             metadata: ["originalPhotoLibraryIdentifiers": pair.0.localIdentifier,
                        "photoLibraryVideoIdentifiers": pair.1.localIdentifier], savedToPhotos: true)
         host.rootView = PhotoLibraryView(recentCapture: processedResult)
-        let processedSelection = try await waitForEvent("photo_library_selection_changed", assetID: pair.1.localIdentifier)
+        let processedSelection = try await waitForEvent("photo_library_selection_changed", afterSequence: originalSelection.sequence)
         XCTAssertEqual(processedSelection.fields["reason"], "capture_output_ready")
         XCTAssertEqual(processedSelection.fields["preferred_asset_selected"], "true")
-        let ready = try await waitForEvent("photo_library_video_ready", assetID: pair.1.localIdentifier)
+        let ready = try await waitForEvent("photo_library_video_ready", afterSequence: processedSelection.sequence)
         XCTAssertEqual(ready.fields["network_allowed"], "false")
         let attachment = XCTAttachment(data: try JSONEncoder().encode([originalSelection, processedSelection, ready]),
                                        uniformTypeIdentifier: "public.json")

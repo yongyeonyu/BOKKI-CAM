@@ -174,6 +174,9 @@ enum CameraPrivacySanitizer {
             || normalized.contains("uniqueid")
             || normalized.contains("cameraid")
             || normalized.contains("photolibraryidentifier")
+            // RVWAP1015A: Photos opaque IDs are persistent library identifiers.
+            || normalized.contains("assetidentifier")
+            || normalized.contains("localidentifier")
     }
 
     private static func replacingMatches(in value: String, regex: NSRegularExpression) -> String {
@@ -942,7 +945,7 @@ enum ShotGuideDiagnosticsICloudExporter {
         case iCloudUnavailable
 
         var errorDescription: String? {
-            "iCloud Drive를 사용할 수 없습니다. iPad의 iCloud Drive와 BOKKI CAM 접근 권한을 확인해 주세요."
+            "iCloud Drive를 사용할 수 없습니다. 이 기기의 iCloud Drive와 BOKKI CAM 접근 권한을 확인해 주세요."
         }
     }
 

@@ -1,3 +1,63 @@
+## TFDOC1015A — 2026-10-15 현재 변경·검증·배포 준비 정리
+- 배포 대상: BOKKI CAM 1.0.3(24). build23 이후 로컬 변경을 main에 반영하고 새 TestFlight 빌드로 올립니다. 기존 심사 선택은 이번 요청에서 변경하지 않습니다.
+- 구현 반영: 애플 사진 앱 스타일 앨범(썸네일·그리드·정보/읽기 전용), 미리보기 노란 외곽선 제거·배율 간격, HUD와 같은 단계/비율의 마이크 위젯. 옴니는 NR 호출을 주석 보존·비활성화하고 모든 유효 입력의 시간 정렬/단일 믹스만 활성화했습니다. 자이로 이동 보정은 비활성화하되 손 아이콘과 하드웨어 EIS On/Off·roll leveling은 유지했습니다.
+- 촬영/저장: 시작·종료/취소 우선·마감 중 재촬영 1회 예약·썸네일 대기 분리·writer callback deadline/복구 파일 참조 보존. 새 LUT 촬영은 최종 처리본만 Photos에 공개하며 로컬 원본/기존 저널은 보존합니다. composition이 있으면 합성 최종본만 공개하고 정상 최종본 큐 표시는 12초 유예합니다. PIP+HUD 촬영은 ReplayKit 화면 캡처 경로와 촬영 후 preview 선택 복원을 적용했습니다.
+- 리뷰 적용: 보호된 큐 reorder, Photos/장치 ID 진단 redaction, 마이크 pane bounds, 분석 worker 1 + latest pending 1, 비활성 상태 자동 retry 중지, 영상 버퍼 byte/frame 상한과 필수 audio/append 실패 전달·복구 bytes 보존, ReplayKit 촬영별 delegate/중단 복구 inbox·Apple 복구 미리보기 UI를 반영했습니다.
+- 유효 검증 재사용: RVWAP host60 PASS/0FAIL(실제 H264/AAC writer fixtures 포함), Release acceptance r4/native·UI 컴파일 및 normal r3 archive/서명 PASS. 현재 610 source SHA 동일 확인 후 버전 metadata만 23→24 변경했습니다. ALLPD Python25 PASS 및 source boundary 증거도 별도 보존하며 full dependency graph CLI/실기기 수락과 구분합니다.
+- 미완료: 이번 최신 소스의 native/UI 실제 기기 실행·Photos 저장본/첫 프레임/시작·마감 지연·메모리/CPU/GPU/발열·75분 A/B 성능·실제 ReplayKit 중단/복구 저장. 물리 회전/초점/흔들림/육성/GPS는 사용자의 자동 검사 우선 결정에 따라 대기합니다. 화면 정지+오디오 지속 증상은 실제 사용자 영상의 원인 미확정입니다.
+- 기기 상태 이력: 양 기기 작업 없음 확인은 받았습니다. DVREV r1은 Wi-Fi에서 preferences copy90초 timeout으로 설치 전 중단했습니다. 이후 18 wired/connected 확인, r2는 공용 foreign lock 대기 중 중단·owned process0/started marker 없음. 설치·촬영·기존 큐/Photos 변경0. 11은 USB 연결 대기이며 이전 완료 ID를 재실행하거나 자료를 초기화하지 않습니다.
+- 근거: /private/tmp/SG2801-devlogs/TFDOC1015A/commands.txt·validation-reuse.json·배포 readback. 구현/기기 원문 근거: RVWAP1015A·ALLPD1015A·DVREV1015A·RECSP1015A·MICWZ1015A·STBOF1015A·OMNMX1015A·PRVZM1015A·ALBUI1014A artifact. temp.md는 기존 Git ignore를 유지하는 로컬 미완료 기록입니다.
+- 배포 진행: main commit/push·clean 확인 후 정상 Release archive/export/upload 및 Apple VALID·BOKKI CAM Internal 그룹/테스터 화면 검증을 수행합니다. 이 문단은 최종 근거로 갱신합니다.
+
+## PIPSC1015A (2026-10-15) PIP+HUD 화면 녹화 현재 변경
+- 사용자 요청은 멀티카메라 PIP+HUD의 별도 인코딩 대신 화면 캡처입니다. Multi Camera(dualCapture)+PIP+HUD 조합에서만 ReplayKit 시스템 movie API를 선택합니다. 현재는 앱 전체 화면(UI 포함)이며, 센서 원본 writer·PIP/HUD compositor encoder·RecordingCompositionSession/후처리 timeline 누적을 실행하지 않습니다. 화면에 보이는 효과를 재적용하지 않고 한 파일을 save-only journal로 Photos에 저장합니다. 다른 모드/레이아웃은 기존 경로입니다.
+- start 동의창과 시스템 품질을 알려 센서4K/FPS/HDR/코덱을 export 적용값으로 오인시키지 않습니다. 시스템 마이크만 사용하며 옴니/WAV·화면에 없는 SW 심도/영역 LUT post-only 효과는 미지원으로 알리고 설정을 바꾸지 않습니다. iOS26 SDK availability 확인; iOS27 deprecated API의 사용 가능 여부도 확인했습니다.
+- 시작 취소/late permission/timeout에서도 소유권을 유지하고 자기 output만 마감합니다. duplicate stop 공유, foreign recording 보호, stop timeout 후 실제 callback까지 새 start 거부. 실패 파일/partial preview discard0. Objective-C delegate는 nonisolated→MainActor hop; 입장 중 interruption은 start 취소, recording 중이면 stop. live 거리/페이스 계산과 critical 안전 종료는 유지합니다.
+- host19개/4 suite PASS(10.085초/원본 drift0). r1/r2/r3 정상 Release 각201.222/213.010/163.496초·604 source drift0·strict signature PASS. r1 actor 경고를 r2에서 수정, 최종 r3 신규 source 경고0/instrumentation OFF/testability NO/XCTest0/현재 SHA 일치. 이후 앱만 변경하여 Core/test 동일 SHA host 결과 재사용. 최신 정상 앱 `/private/tmp/SG2801-devlogs/PIPSC1015A/normal-release-r3-sealed/ShotGuide.app`, archive `BOKKI-CAM-PIP-System-Screen-r3-1.0.3-23.xcarchive`, version1.0.3(23). 이전 성공 archive와 기존 dirty 소스 보존.
+- 근거 `/private/tmp/SG2801-devlogs/PIPSC1015A/commands.txt`·verification.json·test.md. 이전 RECSP source 대비 변경3/추가3/삭제0·598 기존입력 SHA 보존. 기기 설치·실행·촬영·Photos 쓰기·Git/push/배포·새 simulator0입니다.
+- 미완료: 전체 화면/촬영 영역 선호와 두 기기 현재 작업 유무 질문 미답변. 현재는 사용자 요청의 별도 인코딩 없음에 따라 전체 화면 경로입니다. 기기 idle/unlock와 설정/큐/앨범 baseline을 확인한 뒤 실제 두 카메라 native surface가 검게 녹화되지 않는지, HUD/LUT pixels/음성/권한/회전/Photos 식별자·개수1/stop→rearm·재촬영/성능을 검사합니다. 컴파일/호스트 결과로 실기기 수락을 주장하거나 pending ID를 지우지 않습니다. 완료 helper/label 재실행·artifact 덮어쓰기 금지. 새 촬영 영역 crop 요청이면 시스템 whole-app export와 같은 것으로 취급하지 말고 1회 crop 인코딩의 별도 계약을 확인합니다.
+
+## RECSP1015A (2026-10-15) 현재 작업
+- 사용자 요청: 모든 녹화 모드의 빠른 시작/종료·앨범 저장·재촬영, 멀티카메라 버튼 지연/종료 불가 수정. Core 입력 정책·UI 상태·writer callback owner를 반영했습니다. 시작 취소/종료는 busy gate보다 우선, 마감 중 명시 재촬영 1회만 정상 마감/현재 lifecycle 후 실행. Creator 강제 3초 제거, 비디오 사진 LongPress 제외, native PIP 실패 시 암묵적 화면 캡처 준비를 기다리지 않고 기존 native 소스/PIP·HUD 후처리 계획을 유지합니다.
+- Core 단일 completion gate와 HardwareKit RecordingWriterFinishOwner: sample/input 마감 후만 사용, 정상 callback에서는 timer/closure release; 30초 callback 오류 때 복구 참조를 만들 수 있는 경우에만 writer cancellation, 기존 자료 삭제 없음. 오류 후 graph 없는 경우 preview 복구. Optional native PIP에는 15초 deadline을 적용하며 원본으로 재합성합니다.
+- r3 host 10개 PASS/3.488초/drift0, iOS Release101.823초 실패(AVAssetWriter non-Sendable), r4 host 11개/3 suite PASS, 정상 Release688.853초/601 source drift0/strict signature PASS. 이후 종료 전에 기다리던 썸네일을 별도 utility Task로 분리(재촬영/사진 촬영 시 취소·현재 결과/활성 상태 guard)했고 WAV recovery extension도 보존했습니다. 최종 r5 host 12개/3 suite PASS, 정상 Release227.877초/601 source drift0/strict signature PASS, instrumentation OFF/testability NO/XCTest0. 현재 SHA 일치. 정상 앱 normal-release-r5-sealed/ShotGuide.app, verification.json 근거. 최초 r1 compile/r2 fixture 실패와 중복 r2 helper 실행은 verification-attempts.json에 사실대로 기록. 최신 성공 앱은 최종 RECSP1015A normal-release-r5-sealed/ShotGuide.app입니다. 이전 r4 archive/signature도 보존합니다. 어떤 수정본도 실기기 설치하지 않았습니다.
+- fresh18 로그 복사 성공하지만 관련 녹화는 10월11일/build20(29,960,298bytes),11 copyCoreDevice7000/socket60. 이번 버전 원인/성능 재현으로 올리지 않습니다. 사용자에게 발생 기기/현재 촬영·저장·처리 유무를 질문했고 미답변. device mutation/queued script/Git/배포/새 simulator/기존 미디어 삭제0; 이전 UI/NR/EIS/앨범 변경·미완료 ID 보존.
+- 근거 `/private/tmp/SG2801-devlogs/RECSP1015A/commands.txt`·test.md. 실기기 지원 모드별 첫 기록 프레임/stop→rearm/Photos 완료, 반복 재촬영·오류복구·기존 설정/큐 보존을 확인하기 전 UI/성능 수락을 완료로 보고하지 않습니다.
+
+## LGTIP1015A (2026-10-15) 제품 성능 목표
+- 사용자 목표: 아이폰11에서 아주 가볍고 부드럽게 구동되는 앱. 이후 기능 추가·리팩토링은 기본 미리보기/조작/전환/녹화·저장 안정성을 우선하고, 미사용 효과·분석·위젯 갱신의 연산을 중지합니다. 기존 설정·선택 품질·앨범·큐는 보존합니다.
+- engineering-rules §4에 판단 기준과 아이폰11 전후 비교 지표를 명시했습니다. 아이폰18 지원 검증도 유지합니다. 이번 변경은 문서 반영이며 실행 성능 개선이나 실기기 벤치마크 완료를 의미하지 않습니다.
+
+## MICWZ1015A (2026-10-15) 현재 변경
+- 마이크 위젯의 크기를 HUD 비지도 위젯과 동일한 Size 0~21, scale 0.55~1.60, 단계당 0.05로 조절합니다. 핀치/노란 핸들/접근성 ±1, 편집 중 현재 Size 표시, 균등 비율, 편집 종료 후 크기 유지. 기존 per-route 저장키/저장값과 오디오 동작은 보존합니다.
+- 여러 마이크는 공통 최대 scale 기준으로 간격 확보, portrait 하단 조작부 여유 확보, 크기에 따라 floating menu leading 여유 반영. 화면에 맞출 때 내부 글자·미터까지 함께 축소하여 잘림을 방지합니다.
+- 최초 host 9개·정상 Release 229.470초/595 source drift0/strict signature PASS. 최종 보완본 r2도 host 9개 PASS(3.665초), 정상 Release 372.360초/595 source drift0/strict signature PASS. 현재 소스 SHA 일치. 최종 앱 normal-release-r2-sealed/ShotGuide.app, verification.json. source-scope-r2.json은 이전 STBOF 대비 UI 2개 변경/순수 helper·test 2개 추가/삭제0을 확인합니다. 근거 `/private/tmp/SG2801-devlogs/MICWZ1015A/commands.txt`·test.md. 실제 터치/회전/편집 종료 UI 수락은 대기이며 install/launch/Git/배포/새 simulator/삭제 0. 이전 미완료 항목을 보존합니다.
+
+## STBOF1015A (2026-10-15) 현재 변경
+- 최종사용자정정: hand아이콘/HW EIS 유지·메뉴 EIS On/Off,gyro shake만disable. 수평유지/하드웨어EIS/설정코드보존. `HorizonLockFrameProcessor`의translation=false 및stabilizer.offset호출주석보존,single/front/back도false. 기존EIS와gyro알고리즘/설정6파일HEAD SHA동일.
+- host22PASS·정상Release396.469초/593source drift0/strict signature/XCTest0/instrumentation OFF,1.0.3(23). `/private/tmp/SG2801-devlogs/STBOF1015A/normal-release-r1-sealed/ShotGuide.app`에는이전OMN/ALB/PRV변경도포함. `verification.json`·`commands.txt`근거.
+- 기기설치/실행/새nativepixel회귀0,Git/push/TF0. 이전중단검사는자동재개하지않았음. 실기기EIS hand UI·실제connection/native pixel·roll수락은새현재상태/idle·설정/큐보존gate후검사. pendingID삭제하지않음.
+- 재활성시주석의원래offset호출·constructor translation요청·single/multi요청을함께복구하고실제흔들림/망원/30·60FPS/회전/지연/저장규격·오디오/큐보존을검증한뒤다음개선판릴리즈. 기존원본/기존큐를소급처리하지않음. 완료한일회성script/log/snapshot을재실행/덮어쓰지말고새label사용.
+
+## PRVZM1015A — 미리보기 외곽선 제거·배율 겹침 수정 / 아이폰18 설치 (2026-10-15)
+- 원인: single preview의전체canvasaspect-fit 하단과별도offset zoomrail이독립배치되어4:3화면에서교차했습니다. zoomrail을6pt 아래로옮기고동일SensorPreviewMenuLayout좌표계의실제rail CGRect.minY를source GeometryProxy원점으로변환해preview하단에8pt여유를확보했습니다.
+- 새CameraUI순수geometry는원래fit크기를유지해overlap만상향이동하고세로공간자체가부족할때만동일ratio로재fit합니다. 저장raster/해상도/FPS/카메라설정은변경하지않습니다. Creator의기존전체배경계약은유지합니다. single/portrait/RAW/LivePhoto/PhotoHorizon/multicam saved-area Rectangle5개의yellowstroke만clear fill로바꿔AXbounds/출력치와mask는유지,중앙focus/level/HUD편집선은보존했습니다.
+- host실제source/test body SHA동일한독립package에서5PASS/0FAIL. Full sensor375×812,portrait/landscape4canvas×5ratio,safeorigin,9:16공간부족,stale/unmeasured rail 사례를검사했습니다. 최초CoreGraphics명시import누락컴파일오류를수정하고r2에서통과했습니다. SwiftPM native build-system deprecated warning은기록했습니다.
+- 정상Release archive343.129초/591source drift0·strict signature/XCTest0/acceptance macro off·testabilityNO PASS. 앱에기존ALBUI1014A앨범UI변경도포함됩니다. 새source가추가되어이전ALBUI sealed acceptance/plan은전체current source검사에서막히며후속native/UI검사는current source로새build/plan이필요합니다.
+- fresh11 CoreDevice lockState45초timeout→설치/실행0.18조회 unlocked·앱/캡처확장0을확인하고설치직전다시process0·prefs/mode/Support/tmp baseline과3초stability를확인했습니다.18설치4.892초/1.0.3(23) readback PASS,prefs/mode bytes동일·기존support/tmp size/mtime·추가/변경/삭제0. 일반실행은기존큐자동재개와분리해미수행,실제화면/터치/PreviewFrame비교는미수행입니다.
+- 명령/근거: `/private/tmp/SG2801-devlogs/PRVZM1015A/commands.txt`·verification.json·host-tests-r1/r2.log·host-source-r2.json·normal-release-r1-result/source/log·normal-app-r1.json·18-install-r1-verification.json·각snapshot/기기조회입니다. 정상앱 normal-release-r1-sealed/ShotGuide.app, archive BOKKI-CAM-Preview-1.0.3-23.xcarchive. 예약된device mutation없음,기존앨범/큐미완료temp는유지합니다.
+- commit/push/TestFlight/심사변경·새simulator/runtime0. 현재수정본은로컬개발용23이며기존TestFlight23과소스가다릅니다. 이ID는11/18화면수락전temp에서지우지않습니다.
+
+## ALBUI1014A — 애플 사진 앱 스타일 앨범 UI 구현·컴파일 / 실기기 수락 대기 (2026-10-14)
+- 현재worktree의신규앨범UI는미커밋이며기존TestFlight23과다릅니다. 날짜/시간·원형back/picker헤더,선택표시·자동센터링하는lazy썸네일strip,전체사진그리드(영상길이),읽기전용정보패널을추가했습니다. 사진tap으로controls표시를전환하며영상의native controls를보존했습니다.
+- 원본aspectFit와기존최근Cine처리본identity추적/페이지3개한정/prefetch/local-first·iCloud명시동의·QR·권한거부독립시스템picker를유지합니다. grid/info중영상은pause/비활성화하고thumbnail은current/fast/local-only≤512px이며재요청/화면이탈generation·cancel로늦은다른asset콜백을배제합니다. 새Photos 쓰기/삭제·처리큐 기능은추가하지않았습니다.
+- 컴파일: Release native/test build r2 327.240초(589source drift0),touch UI test compile r3 194.054초(589 drift0),normal developer Release archive r4 350.116초(589 drift0),strict signature/XCTest0/acceptance macro off·testabilityNO PASS. r2이후차이는새UItest한파일뿐이며앱/native testsource는동일합니다. 공용foreign lock대기는소유자변경/삭제없이기다렸고동시build/test/install0입니다.
+- 새자동검사: local-only/current·cloud미재시도,asset교체late callback무시,disappear image release/callback취소3건;실제라이브러리preview/grid/info읽기전용snapshot1건;grid/info/선택/닫기실터치1건을작성·컴파일했습니다. 실행0이므로PASS로보고하지않습니다. 기존loader/cinematic/paging runtime도이번에는재실행0입니다.
+- fresh기기조회:11 잠금/passcodeRequired true·실행중main1;18 CoreDevice4016. 두기기연결/잠금해제/현재작업없음질문을제출했고미답변으로설치·재실행·설정/큐/앨범쓰기0을유지했습니다. native/UI plan준비만했고queued device mutation script0입니다. normal앱이준비됐지만일반실행은기존큐자동재개와분리합니다.
+- 명령/근거: `/private/tmp/SG2801-devlogs/ALBUI1014A/commands.txt`·verification.json·각build-result/source/log·prepared-plans.json·11/18-precheck*.json/log. 정상앱normal-release-r4-sealed/ShotGuide.app·normal-app-r4.json,archive BOKKI-CAM-Album-1.0.3-23.xcarchive,검사용release-acceptance-r3-sealed/ShotGuide.app·ui-runner-r3/ShotGuideUITests-Runner.app를보존합니다.
+- 재개는fresh사용자작업없음확인을device-work-confirmation.json에기록하고run-device-stage.py의11/18 native→ui를한건씩실행합니다. 각단계fresh lock/baseline/stability/서명·source→test→보존readback→normal app restore를수행합니다. XCTest암호안내는사용자직접입력이필요하며수집/우회금지. 완료한build label은재실행하지않고실패/중단시새label로helper를복사합니다. temp ID는실기기수락전유지합니다.
+- 디자인참고: https://support.apple.com/guide/iphone/view-photos-and-videos-iph3d267610/ios . commit/push/TestFlight/심사변경·새simulator/runtime0입니다.
+
 ## TFMAIN1014 — main 반영·양 아이폰 설치·TestFlight1.0.3(23) 완료 (2026-10-14)
 - 승인된 녹화/처리 개선·리팩토링과 build23을 main 소스commit `5ec1fd716bae0fa7e3b4172303fdb749a6f81e37`으로push했습니다. 대기기록0215957 이후 이번완료증거만 추가push하며 최종main/remoteSHA·clean은artifact final-git-complete.json을 기준으로 합니다.
 - 사용자 두기기 작업없음/ASC로그인완료 확인 후 fresh lock·설정/기존파일baseline·설치직전stability 비교·archive source/signature/profile 확인을 수행했습니다.11 설치4.603초/18 설치1.953초 exit0, 양기기 BOKKI CAM1.0.3(23) readback PASS입니다.

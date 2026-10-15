@@ -41,7 +41,7 @@ final class EnhancedMicrophoneRecorderTests: XCTestCase {
         XCTAssertGreaterThan(tailRMS, 0.02, "The end of the queued audio must remain audible")
     }
 
-    func testOMNNS1010AStationaryNoiseIsReducedInEncodedStereoMovie() async throws {
+    func testOMNMX1015AStationaryNoiseRemainsInEncodedStereoMovie() async throws {
         let directory = try makeTemporaryDirectory(prefix: "OMNNS1010A-noise")
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("noise.mov")
@@ -71,7 +71,9 @@ final class EnhancedMicrophoneRecorderTests: XCTestCase {
             sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(max(samples.count, 1)))
         }
         let ratio = rms(Array(decoded.suffix(48_000 * 2))) / rms(Array(input.suffix(48_000 * 2)))
-        XCTAssertLessThan(ratio, 0.5)
+        // NR is deliberately disabled; AAC may change broadband RMS slightly.
+        XCTAssertGreaterThan(ratio, 0.8)
+        XCTAssertLessThan(ratio, 1.2)
         XCTAssertTrue(decoded.allSatisfy(\.isFinite))
         XCTAssertTrue(decoded.allSatisfy { abs($0) < 0.98 })
         let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
@@ -505,7 +507,7 @@ final class EnhancedMicrophoneRecorderTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), original)
     }
 
-    func testMissingAudioThrowsAndRemovesOutput() async throws {
+    func testMissingAudioThrowsAndPreservesOutputForRecovery() async throws {
         let directory = try makeTemporaryDirectory(prefix: "MICEN913A1-missing-audio")
         defer { try? FileManager.default.removeItem(at: directory) }
         let outputURL = directory.appendingPathComponent("missing-audio.mov")
@@ -524,7 +526,9 @@ final class EnhancedMicrophoneRecorderTests: XCTestCase {
             _ = try await recorder.finish()
             XCTFail("finish() must throw when no audio was received")
         } catch {
-            XCTAssertFalse(FileManager.default.fileExists(atPath: outputURL.path))
+            let retained = try FileManager.default.contentsOfDirectory(at: directory,
+                includingPropertiesForKeys: nil)
+            XCTAssertFalse(retained.isEmpty)
         }
     }
 

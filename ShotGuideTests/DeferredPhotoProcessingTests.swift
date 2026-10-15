@@ -12,6 +12,11 @@ import UIKit
 @testable import ShotGuide
 
 final class DeferredPhotoProcessingTests: XCTestCase {
+    private final class DeferredPhotoWriterCalls {
+        var created: [[DeferredPhotoSaveItem]] = []
+        var saved: [[String]] = []
+    }
+
     // PHAPQ01010: the user removed failed queue jobs; read the exact saved assets without restoring them.
     @MainActor
     func testPHAPQ01010UserDeletedQueueJobsKeepSavedPhotosOriginals() throws {
@@ -453,6 +458,191 @@ final class DeferredPhotoProcessingTests: XCTestCase {
         XCTAssertNotNil(manifest["regionalLUT"] as? [String: Any])
         XCTAssertEqual((manifest["originalFiles"] as? [String: String])?.count, 1)
         XCTAssertEqual((manifest["derivativeFiles"] as? [String: String])?.count, 0)
+    }
+
+    @MainActor
+    func testLUTFST1011FinalOnlyLUTFailureAndRetryNeverPublishesOriginal() async throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LUTFST1011-photo-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let calls = DeferredPhotoWriterCalls()
+        var failNextCreate = true
+        var nextIdentifier = 0
+        let writer = DeferredPhotoLibraryWriter(
+            authorization: { true },
+            createAssets: { items in
+                calls.created.append(items)
+                if failNextCreate {
+                    failNextCreate = false
+                    throw NSError(domain: "LUTFST1011", code: 1)
+                }
+                nextIdentifier += 1
+                return Dictionary(uniqueKeysWithValues: items.map {
+                    ($0.key, "final-asset-\(nextIdentifier)")
+                })
+            },
+            readback: { identifier, filenames, _ in
+                identifier == "final-asset-1" && filenames.count == 1
+            },
+            lookup: { _, _, _ in nil },
+            saved: { calls.saved.append($0) }
+        )
+        let store = DeferredPhotoJobStore(applicationSupportDirectory: support)
+        let processing = DeferredPhotoProcessing(jobStore: store, photoLibraryWriter: writer)
+        let source = try makeSyntheticJPEG()
+        let takeID = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: source, mode: .photo),
+            lutCube: try makeChannelSwapLUT(identifier: "LUTFST1011-final-only"),
+            intensity: 1,
+            codec: .jpeg,
+            backgroundOnly: false,
+            metadataSnapshot: nil,
+            publishOriginalToPhotos: false
+        )
+        let directory = support.appendingPathComponent("ShotGuide/DeferredPhotos/\(takeID)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        let enqueuedManifest = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any]
+        )
+        let originalFiles = try XCTUnwrap(enqueuedManifest["originalFiles"] as? [String: String])
+        let originalRelativePath = originalFiles["original"]
+        let originalURL = directory.appendingPathComponent(try XCTUnwrap(originalRelativePath))
+
+        do {
+            _ = try await processing.processPriority(takeID: takeID)
+            XCTFail("The injected final Photos transaction must fail")
+        } catch { }
+
+        var manifest = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any]
+        )
+        XCTAssertEqual(manifest["publishOriginalToPhotos"] as? Bool, false)
+        XCTAssertTrue((manifest["originalPhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertTrue((manifest["derivativePhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: originalURL), source)
+        XCTAssertEqual(calls.created.count, 1)
+        XCTAssertEqual(calls.created[0].map(\.key), ["derivative:processed"])
+        XCTAssertNotEqual(calls.created[0].first?.data, source)
+        let derivativeFiles = try XCTUnwrap(manifest["derivativeFiles"] as? [String: String])
+        let derivativeURL = directory.appendingPathComponent(try XCTUnwrap(derivativeFiles["processed"]))
+        let sourcePixel = try rgbaPixel(from: source, at: CGPoint(x: 2, y: 2))
+        let finalPixel = try rgbaPixel(from: Data(contentsOf: derivativeURL), at: CGPoint(x: 2, y: 2))
+        XCTAssertGreaterThan(Int(finalPixel[2]), Int(finalPixel[0]) + 100)
+        XCTAssertGreaterThan(Int(sourcePixel[0]), Int(sourcePixel[2]) + 100)
+
+        try await processing.retryQueueJob(takeID)
+        manifest = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any]
+        )
+        XCTAssertEqual(manifest["stage"] as? String, "completed")
+        XCTAssertTrue((manifest["originalPhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertEqual(manifest["derivativePhotoLibraryIdentifiers"] as? [String: String], ["processed": "final-asset-1"])
+        XCTAssertEqual(calls.created.count, 2)
+        XCTAssertEqual(calls.created[1].map(\.key), ["derivative:processed"])
+        XCTAssertEqual(calls.saved.last, ["final-asset-1"])
+        XCTAssertEqual(try Data(contentsOf: originalURL), source)
+    }
+
+    @MainActor
+    func testLUTFST1011RenderFailureLeavesOnlyLocalSourceAndJournal() async throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LUTFST1011-render-failure-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let calls = DeferredPhotoWriterCalls()
+        let writer = DeferredPhotoLibraryWriter(
+            authorization: { true },
+            createAssets: { items in
+                calls.created.append(items)
+                return Dictionary(uniqueKeysWithValues: items.map { ($0.key, "render-retry-final") })
+            },
+            readback: { identifier, filenames, _ in
+                identifier == "render-retry-final" && filenames.count == 1
+            },
+            lookup: { _, _, _ in nil },
+            saved: { calls.saved.append($0) }
+        )
+        let processing = DeferredPhotoProcessing(
+            jobStore: DeferredPhotoJobStore(applicationSupportDirectory: support),
+            photoLibraryWriter: writer
+        )
+        let source = makeTestImageData()
+        let takeID = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: source, mode: .photo),
+            lutCube: try makeChannelSwapLUT(identifier: "LUTFST1011-corrupt-cube"),
+            intensity: 1,
+            codec: .jpeg,
+            backgroundOnly: false,
+            metadataSnapshot: nil,
+            publishOriginalToPhotos: false
+        )
+        let directory = support.appendingPathComponent("ShotGuide/DeferredPhotos/\(takeID)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        let manifest = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any]
+        )
+        let originals = try XCTUnwrap(manifest["originalFiles"] as? [String: String])
+        let lutPath = try XCTUnwrap(manifest["lutFile"] as? String)
+        let originalURL = directory.appendingPathComponent(try XCTUnwrap(originals["original"]))
+        let lutURL = directory.appendingPathComponent(lutPath)
+        let validLUT = try Data(contentsOf: lutURL)
+        try Data("invalid LUT snapshot".utf8).write(to: lutURL, options: .atomic)
+
+        do {
+            _ = try await processing.processPriority(takeID: takeID)
+            XCTFail("A corrupt selected LUT must fail instead of publishing the source")
+        } catch { }
+
+        let failed = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any]
+        )
+        XCTAssertEqual(failed["publishOriginalToPhotos"] as? Bool, false)
+        XCTAssertTrue((failed["originalPhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertTrue((failed["derivativePhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertEqual(calls.created.count, 0)
+        XCTAssertEqual(try Data(contentsOf: originalURL), source)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manifestURL.path))
+        try validLUT.write(to: lutURL, options: .atomic)
+        try await processing.retryQueueJob(takeID)
+        let recovered = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any]
+        )
+        XCTAssertEqual(recovered["stage"] as? String, "completed")
+        XCTAssertTrue((recovered["originalPhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertEqual(calls.created.count, 1)
+        XCTAssertEqual(calls.created[0].map(\.key), ["derivative:processed"])
+        XCTAssertEqual(try Data(contentsOf: originalURL), source)
+    }
+
+    @MainActor
+    func testLUTFST1011PublicationIntentIsAdditiveAndLegacyManifestPublishesOriginals() async throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LUTFST1011-migration-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let store = DeferredPhotoJobStore(applicationSupportDirectory: support)
+        let processing = DeferredPhotoProcessing(jobStore: store)
+        let takeID = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: makeTestImageData(), mode: .photo),
+            lutCube: LUTCatalog.identity3D(size: 2), intensity: 0, codec: .jpeg,
+            backgroundOnly: false, metadataSnapshot: nil,
+            publishOriginalToPhotos: false, saveToPhotos: false
+        )
+        let directory = support.appendingPathComponent("ShotGuide/DeferredPhotos/\(takeID)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        let newManifest = try JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any]
+        XCTAssertEqual(newManifest?["schemaVersion"] as? Int, DeferredPhotoJobManifest.currentSchemaVersion)
+        XCTAssertEqual(newManifest?["publishOriginalToPhotos"] as? Bool, false)
+
+        var legacyObject = try XCTUnwrap(newManifest)
+        legacyObject.removeValue(forKey: "publishOriginalToPhotos")
+        let legacy = try JSONDecoder().decode(
+            DeferredPhotoJobManifest.self,
+            from: JSONSerialization.data(withJSONObject: legacyObject)
+        )
+        XCTAssertNil(legacy.publishOriginalToPhotos)
+        XCTAssertTrue(legacy.publishesOriginalsToPhotos)
     }
 
     @MainActor
@@ -1010,5 +1200,208 @@ final class DeferredPhotoProcessingTests: XCTestCase {
     private func removeJobDirectory(_ takeID: String) {
         guard let directory = try? jobDirectory(takeID) else { return }
         try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+import CameraContracts
+import CameraCore
+import CameraMediaProcessing
+import CoreGraphics
+import Foundation
+import ImageIO
+import LUTKit
+import MultiPhotoModeRuntime
+import UniformTypeIdentifiers
+import XCTest
+@testable import ShotGuide
+
+final class RVWAP1015AFinalOnlyCompositionPhotosTests: XCTestCase {
+    private final class WriterCalls {
+        var createdKeys: [[String]] = []
+        var savedIdentifiers: [[String]] = []
+    }
+
+    @MainActor
+    func testLUTFST1011FinalOnlyCompositionPublishesOnlyCompositionAndRetriesIt() async throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LUTFST1011-composition-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+
+        let calls = WriterCalls()
+        var shouldFailCompositionOnce = true
+        var nextID = 0
+        let writer = DeferredPhotoLibraryWriter(
+            authorization: { true },
+            createAssets: { items in
+                let keys = items.map(\.key)
+                calls.createdKeys.append(keys)
+                if shouldFailCompositionOnce && keys.contains("composition:ultraWide") {
+                    shouldFailCompositionOnce = false
+                    throw NSError(domain: "LUTFST1011.CompositionWriter", code: 1)
+                }
+                nextID += 1
+                return Dictionary(uniqueKeysWithValues: items.map {
+                    ($0.key, "composition-final-\(nextID)")
+                })
+            },
+            readback: { identifier, _, _ in identifier.hasPrefix("composition-final-") },
+            lookup: { _, _, _ in nil },
+            saved: { calls.savedIdentifiers.append($0) }
+        )
+        let processing = DeferredPhotoProcessing(
+            jobStore: DeferredPhotoJobStore(applicationSupportDirectory: support),
+            photoLibraryWriter: writer
+        )
+        let staged = try makeThreeRearRoleStagedResult()
+        let lut = try makeChannelSwapLUT(identifier: "LUTFST1011-final-only-composition")
+        let takeID = try await processing.enqueue(
+            staged: staged,
+            lutConfiguration: MultiPhotoLUTConfiguration(
+                identifier: lut.descriptor.identifier,
+                intensity: 1
+            ),
+            lutLibrary: LUTLibrary([lut]),
+            outputFormat: .jpeg,
+            compositionRequest: MultiPhotoCompositionRequest(
+                targetFOV: .ultraWide,
+                outputDimensions: MultiPhotoDimensions(width: 32, height: 24),
+                calibration: .baseline
+            ),
+            metadataSnapshot: nil,
+            storagePolicy: .processedOnly,
+            publishOriginalToPhotos: false
+        )
+        let directory = support.appendingPathComponent(
+            "ShotGuide/DeferredPhotos/\(takeID)", isDirectory: true
+        )
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let priorityIdentifiers = try await processing.processPriority(takeID: takeID)
+        XCTAssertTrue(priorityIdentifiers.isEmpty)
+        XCTAssertTrue(calls.createdKeys.isEmpty, "Priority must keep role derivatives local until composition exists")
+
+        var manifest = try readManifest(at: manifestURL)
+        XCTAssertEqual(manifest["publishOriginalToPhotos"] as? Bool, false)
+        XCTAssertTrue((manifest["originalPhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertTrue((manifest["derivativePhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        let derivativeFiles = try XCTUnwrap(manifest["derivativeFiles"] as? [String: String])
+        XCTAssertEqual(Set(derivativeFiles.keys), Set(["rear-ultra", "rear-wide", "rear-tele"]))
+        for relativePath in derivativeFiles.values {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent(relativePath).path))
+        }
+        XCTAssertTrue((manifest["compositionFiles"] as? [String: String] ?? [:]).isEmpty)
+
+        let firstCompositionPass = await processing.processPending()
+        XCTAssertFalse(firstCompositionPass, "Injected composition Photos transaction should remain retryable")
+        manifest = try readManifest(at: manifestURL)
+        XCTAssertFalse((manifest["compositionFiles"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertTrue((manifest["originalPhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertTrue((manifest["derivativePhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertEqual(calls.createdKeys, [["composition:ultraWide"]])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manifestURL.path))
+
+        try await processing.retryQueueJob(takeID)
+        manifest = try readManifest(at: manifestURL)
+        XCTAssertEqual(manifest["stage"] as? String, "completed")
+        XCTAssertTrue((manifest["originalPhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertTrue((manifest["derivativePhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertEqual(
+            manifest["compositionPhotoLibraryIdentifiers"] as? [String: String],
+            ["ultraWide": "composition-final-1"]
+        )
+        XCTAssertEqual(calls.createdKeys, [["composition:ultraWide"], ["composition:ultraWide"]])
+
+        let finalIdentifiers = try await processing.processPriority(takeID: takeID)
+        XCTAssertEqual(finalIdentifiers, ["composition-final-1"])
+        XCTAssertEqual(calls.savedIdentifiers, [["composition-final-1"]])
+    }
+
+    private func makeThreeRearRoleStagedResult() throws -> MultiPhotoStagedResult {
+        let timestamp = CaptureClock(nanoseconds: 1_000_000)
+        let roleRows: [(id: String, role: MultiCameraRole, rgb: (CGFloat, CGFloat, CGFloat))] = [
+            ("rear-ultra", .backUltraWide, (0.9, 0.1, 0.1)),
+            ("rear-wide", .backWide, (0.1, 0.9, 0.1)),
+            ("rear-tele", .backTelephoto, (0.1, 0.1, 0.9))
+        ]
+        let roles = roleRows.map(\.role)
+        let devices = ["rear-ultra": "uw", "rear-wide": "wide", "rear-tele": "tele"]
+        let plan = MultiPhotoCapturePlan(
+            kind: .simultaneous,
+            phases: [MultiPhotoCapturePhase(roles: roles, deviceIDs: ["uw", "wide", "tele"])],
+            isExactSimultaneous: true,
+            strategy: .threeSimultaneous
+        )
+        let assets = roleRows.map { row in
+            MultiPhotoAsset(
+                id: row.id,
+                role: row.role,
+                deviceID: devices[row.id]!,
+                url: URL(fileURLWithPath: "/fixture/\(row.id).jpg"),
+                captureTimestamp: timestamp,
+                commonStart: timestamp
+            )
+        }
+        let take = MultiPhotoTake(
+            takeID: "LUTFST1011-\(UUID().uuidString)",
+            plan: plan,
+            commonStart: timestamp,
+            assets: assets
+        )
+        let data = try Dictionary(uniqueKeysWithValues: roleRows.map { row in
+            (row.id, try makeJPEG(red: row.rgb.0, green: row.rgb.1, blue: row.rgb.2))
+        })
+        return MultiPhotoStagedResult(take: take, phaseTimings: [], dataByAssetID: data)
+    }
+
+    private func makeJPEG(red: CGFloat, green: CGFloat, blue: CGFloat) throws -> Data {
+        let width = 32
+        let height = 24
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = try XCTUnwrap(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(red: red, green: green, blue: blue, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try XCTUnwrap(context.makeImage())
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
+            output,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ))
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else {
+            throw NSError(domain: "LUTFST1011.FinalOnlyComposition", code: 2)
+        }
+        return output as Data
+    }
+
+    private func makeChannelSwapLUT(identifier: String) throws -> CubeLUT {
+        try CubeLUTParser().parse(
+            """
+            LUT_3D_SIZE 2
+            0 0 0
+            0 0 1
+            0 1 0
+            0 1 1
+            1 0 0
+            1 0 1
+            1 1 0
+            1 1 1
+            """,
+            identifier: identifier
+        )
+    }
+
+    private func readManifest(at url: URL) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
     }
 }

@@ -65,6 +65,9 @@ struct DeferredCaptureJob: Codable, Sendable {
     /// (the same stage the LUT is baked). nil when the effect is off.
     let softwareApertureFNumber: Double?
     var storagePolicy: CaptureOutputStoragePolicy
+    /// nil retains the legacy original-first Photos publication contract.
+    /// New LUT captures may keep their source local and publish only the final.
+    var publishOriginalToPhotos: Bool?
     let regionalLUT: RegionLUTSnapshot?
     let completesCompositionInForeground: Bool
     let backgroundCompositionEnabled: Bool
@@ -111,6 +114,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         lutIntensity: Double = 1,
         softwareApertureFNumber: Double? = nil,
         storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
+        publishOriginalToPhotos: Bool? = nil,
         regionalLUT: RegionLUTSnapshot? = nil,
         completesCompositionInForeground: Bool = false,
         backgroundCompositionEnabled: Bool = true,
@@ -150,6 +154,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         self.lutIntensity = min(max(lutIntensity.isFinite ? lutIntensity : 0, 0), 1)
         self.softwareApertureFNumber = softwareApertureFNumber
         self.storagePolicy = storagePolicy
+        self.publishOriginalToPhotos = publishOriginalToPhotos
         self.regionalLUT = regionalLUT
         self.completesCompositionInForeground = completesCompositionInForeground
         self.backgroundCompositionEnabled = backgroundCompositionEnabled
@@ -185,6 +190,7 @@ struct DeferredCaptureJob: Codable, Sendable {
     }
 
     var lutBackgroundOnly: Bool { lutScope == .background }
+    var publishesOriginalsToPhotos: Bool { publishOriginalToPhotos ?? true }
     var processingVideoURLs: [URL] { correctedVideoURLs ?? originalVideoURLs }
     var priorityRetimeRequired: Bool {
         DeferredCaptureStagePlan.priorityRetimeRequired(slowMotion: slowMotion, timeLapse: timeLapse)
@@ -213,7 +219,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         case correctedVideoOffsetsFromCommonStart, correctedPiPCommonStartOffsetSeconds
         case correctionFailureReason
         case metadataSnapshot, audioPlan, airPodsAudioPlan, lutCube
-        case lutIntensity, storagePolicy, regionalLUT, pipConfiguration, hud, denoise
+        case lutIntensity, storagePolicy, publishOriginalToPhotos, regionalLUT, pipConfiguration, hud, denoise
         case completesCompositionInForeground, backgroundCompositionEnabled, pipLayoutTimeline, realtimeCompositionURL, compositionVideoBitRate, realtimeCompositionHostStartSeconds, finalMixHostStartSeconds
         case softwareApertureFNumber
         case dualAspectPlan, lutBackgroundOnly, lutScope, independentDualAspectConfiguration
@@ -258,6 +264,7 @@ struct DeferredCaptureJob: Codable, Sendable {
             CaptureOutputStoragePolicy.self,
             forKey: .storagePolicy
         ) ?? .originalAndProcessed
+        publishOriginalToPhotos = try values.decodeIfPresent(Bool.self, forKey: .publishOriginalToPhotos)
         regionalLUT = try values.decodeIfPresent(RegionLUTSnapshot.self, forKey: .regionalLUT)
         completesCompositionInForeground = try values.decodeIfPresent(Bool.self, forKey: .completesCompositionInForeground) ?? false
         backgroundCompositionEnabled = try values.decodeIfPresent(Bool.self, forKey: .backgroundCompositionEnabled) ?? true
@@ -340,6 +347,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         try values.encode(lutIntensity, forKey: .lutIntensity)
         try values.encodeIfPresent(softwareApertureFNumber, forKey: .softwareApertureFNumber)
         try values.encode(storagePolicy, forKey: .storagePolicy)
+        try values.encodeIfPresent(publishOriginalToPhotos, forKey: .publishOriginalToPhotos)
         try values.encodeIfPresent(regionalLUT, forKey: .regionalLUT)
         try values.encode(completesCompositionInForeground, forKey: .completesCompositionInForeground)
         try values.encode(backgroundCompositionEnabled, forKey: .backgroundCompositionEnabled)

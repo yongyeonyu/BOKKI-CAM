@@ -6,6 +6,18 @@ import XCTest
 @testable import CameraMediaProcessing
 
 final class MediaTrackReadbackTests: XCTestCase {
+    private struct VideoSampleTimelineSummary: CustomStringConvertible {
+        let sampleCount: Int
+        let maximumDistinctPTSIntervalSeconds: Double
+        let maximumSampleHoldSeconds: Double
+        let longestHoldStartSeconds: Double
+
+        var description: String {
+            "samples=\(sampleCount), maxDistinctPTSInterval=\(maximumDistinctPTSIntervalSeconds), " +
+                "maxHold=\(maximumSampleHoldSeconds) at PTS \(longestHoldStartSeconds)"
+        }
+    }
+
     func testTrackGeometryPreservesPortraitTransformAndRoundsDimensions() throws {
         let geometry = try MediaTrackGeometryValidator.validate(
             naturalSize: CGSize(width: 1_920.49, height: 1_080.51),
@@ -273,6 +285,108 @@ final class MediaTrackReadbackTests: XCTestCase {
         }
     }
 
+    func testOptInForwardGapReadbackAcceptsStationaryContinuousVideo() async throws {
+        let rootURL = try makeTemporaryDirectory(named: "CameraMediaReadbackStationaryContinuous")
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let videoURL = rootURL.appendingPathComponent("video.mov")
+        let audioURL = rootURL.appendingPathComponent("audio.wav")
+        let movieURL = rootURL.appendingPathComponent("continuous-stationary.mov")
+        let timestamps = (0..<60).map { Double($0) / 10 }
+        try makeVideo(at: videoURL, timestamps: timestamps, sampleDuration: 0.1)
+        try makeWAV(at: audioURL, duration: 6.0)
+        try await makeMovieWithAudio(videoURL: videoURL, audioURL: audioURL, outputURL: movieURL)
+
+        let readback = try await MediaTrackReadback.validateMovie(
+            at: movieURL,
+            expectsAudio: true,
+            label: "정지 픽셀 연속 영상",
+            maximumVideoForwardPTSGapSeconds: 1.0
+        )
+
+        XCTAssertEqual(readback.video.maximumEndSeconds, readback.lastAudioEndSeconds ?? -1, accuracy: 0.05)
+        XCTAssertEqual(
+            MediaTrackReadback.maximumForwardPTSGapSeconds(
+                for: timestamps.map { (startSeconds: $0, endSeconds: $0 + 0.1) }
+            ),
+            0.1,
+            accuracy: 0.000_001
+        )
+    }
+
+    func testOptInForwardGapReadbackRejectsInternalVideoHoleWithMatchingAudioEnd() async throws {
+        let rootURL = try makeTemporaryDirectory(named: "CameraMediaReadbackInternalVideoGap")
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let videoURL = rootURL.appendingPathComponent("video.mov")
+        let audioURL = rootURL.appendingPathComponent("audio.wav")
+        let movieURL = rootURL.appendingPathComponent("internal-video-gap.mov")
+        let timestamps = (Array(0..<20) + Array(50..<60)).map { Double($0) / 10 }
+        try makeVideo(at: videoURL, timestamps: timestamps, sampleDuration: 0.1)
+        try makeWAV(at: audioURL, duration: 6.0)
+        try await makeMovieWithAudio(videoURL: videoURL, audioURL: audioURL, outputURL: movieURL)
+        let encodedVideoSummary = try await videoSampleTimelineSummary(at: movieURL)
+        print("Internal video-gap fixture encoded video: \(encodedVideoSummary)")
+        XCTAssertEqual(encodedVideoSummary.sampleCount, timestamps.count)
+        XCTAssertEqual(encodedVideoSummary.maximumDistinctPTSIntervalSeconds, 3.1, accuracy: 0.05)
+        XCTAssertEqual(encodedVideoSummary.maximumSampleHoldSeconds, 3.1, accuracy: 0.05)
+        XCTAssertEqual(encodedVideoSummary.longestHoldStartSeconds, 1.9, accuracy: 0.05)
+
+        // Legacy callers keep the prior behavior; the new opt-in contract
+        // rejects the same valid A/V container because its held frame and PTS
+        // interval are 3.1 seconds despite matching audio/video track ends.
+        let legacyReadback = try await MediaTrackReadback.validateMovie(
+            at: movieURL,
+            expectsAudio: true,
+            label: "legacy gap fixture"
+        )
+        XCTAssertEqual(
+            legacyReadback.video.maximumEndSeconds,
+            legacyReadback.lastAudioEndSeconds ?? -1,
+            accuracy: 0.05
+        )
+
+        do {
+            _ = try await MediaTrackReadback.validateMovie(
+                at: movieURL,
+                expectsAudio: true,
+                label: "내부 video gap fixture",
+                maximumVideoForwardPTSGapSeconds: 1.0
+            )
+            XCTFail("Expected the opt-in video PTS gap validation to fail")
+        } catch let error as MediaTrackReadbackError {
+            guard case .videoForwardPTSGap(let label, let gapSeconds, let maximumAllowedSeconds) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(label, "내부 video gap fixture 영상")
+            XCTAssertEqual(gapSeconds, 3.1, accuracy: 0.05)
+            XCTAssertEqual(maximumAllowedSeconds, 1.0, accuracy: 0.000_001)
+        }
+    }
+
+    func testForwardGapCalculationUsesPresentationOrderAndSampleDuration() {
+        let reorderedContiguousIntervals: [(startSeconds: Double, endSeconds: Double)] = [
+            (0.2, 0.3), (0.0, 0.1), (0.1, 0.2)
+        ]
+        let longDurationFrameIntervals: [(startSeconds: Double, endSeconds: Double)] = [
+            (0.0, 3.0), (0.1, 0.2)
+        ]
+
+        XCTAssertEqual(
+            MediaTrackReadback.maximumForwardPTSGapSeconds(for: reorderedContiguousIntervals),
+            0.1,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(
+            MediaTrackReadback.maximumForwardPTSGapSeconds(for: longDurationFrameIntervals),
+            3.0,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(
+            MediaTrackReadback.maximumForwardPTSGapSeconds(for: [(1.0, 1.0), (1.0, 1.0)]),
+            0,
+            accuracy: 0.000_001
+        )
+    }
+
     func testRejectsPTSRegressionFromGeneratedMovie() async throws {
         let rootURL = try makeTemporaryDirectory(named: "CameraMediaReadbackPTSRegression")
         defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -360,6 +474,14 @@ final class MediaTrackReadbackTests: XCTestCase {
         duration: TimeInterval = 1.0
     ) throws {
         let times = stride(from: 0, to: duration, by: 0.1).map { $0 }
+        try makeVideo(at: url, timestamps: times, sampleDuration: 0.1)
+    }
+
+    private func makeVideo(
+        at url: URL,
+        timestamps: [Double],
+        sampleDuration: TimeInterval
+    ) throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(
             mediaType: .video,
@@ -369,7 +491,8 @@ final class MediaTrackReadbackTests: XCTestCase {
                 AVVideoHeightKey: 120,
                 AVVideoCompressionPropertiesKey: [
                     AVVideoAverageBitRateKey: 500_000,
-                    AVVideoExpectedSourceFrameRateKey: 10
+                    AVVideoExpectedSourceFrameRateKey: 10,
+                    AVVideoAllowFrameReorderingKey: false
                 ]
             ]
         )
@@ -382,14 +505,12 @@ final class MediaTrackReadbackTests: XCTestCase {
         writer.startSession(atSourceTime: .zero)
         let frame = try makePixelBuffer(width: 160, height: 120)
         let formatDescription = try XCTUnwrap(CMVideoFormatDescription.make(for: frame))
-        for (index, timestamp) in times.enumerated() {
-            while !input.isReadyForMoreMediaData {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.005))
-            }
+        for timestamp in timestamps {
+            try waitUntilAnyInputReady([input], writer: writer, context: "video fixture")
             var timing = CMSampleTimingInfo(
-                duration: CMTime(value: 1, timescale: 10),
+                duration: CMTime(seconds: sampleDuration, preferredTimescale: 600),
                 presentationTimeStamp: CMTime(seconds: timestamp, preferredTimescale: 600),
-                decodeTimeStamp: CMTime(value: Int64(index), timescale: 10)
+                decodeTimeStamp: .invalid
             )
             var sampleBuffer: CMSampleBuffer?
             let status = CMSampleBufferCreateReadyWithImageBuffer(
@@ -436,6 +557,61 @@ final class MediaTrackReadbackTests: XCTestCase {
         return pixelBuffer
     }
 
+    private func videoSampleTimelineSummary(at url: URL) async throws -> VideoSampleTimelineSummary {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        guard reader.canAdd(output) else {
+            throw fixtureError("encoded video sample diagnostics reader를 구성할 수 없습니다.")
+        }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw reader.error ?? fixtureError("encoded video sample diagnostics reader를 시작할 수 없습니다.")
+        }
+
+        var samples: [(presentationSeconds: Double, holdSeconds: Double)] = []
+        while let sample = output.copyNextSampleBuffer() {
+            guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
+            let presentationTime = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            guard presentationTime.isNumeric, presentationTime.seconds.isFinite else {
+                throw fixtureError("encoded video sample diagnostics에서 output PTS가 유효하지 않습니다.")
+            }
+            let duration = CMSampleBufferGetOutputDuration(sample)
+            let holdSeconds = duration.isNumeric && duration.seconds.isFinite
+                ? max(0, duration.seconds)
+                : 0
+            samples.append((presentationTime.seconds, holdSeconds))
+        }
+        guard reader.status == .completed else {
+            throw reader.error ?? fixtureError(
+                "encoded video sample diagnostics reader가 완료 전에 종료됐습니다 (\(reader.status.rawValue))."
+            )
+        }
+        let ordered = samples.sorted { $0.presentationSeconds < $1.presentationSeconds }
+        var maximumDistinctPTSInterval = 0.0
+        var previousDistinctPTS: Double?
+        for sample in ordered {
+            if let previousDistinctPTS, sample.presentationSeconds > previousDistinctPTS {
+                maximumDistinctPTSInterval = max(
+                    maximumDistinctPTSInterval,
+                    sample.presentationSeconds - previousDistinctPTS
+                )
+            }
+            if previousDistinctPTS.map({ sample.presentationSeconds > $0 }) ?? true {
+                previousDistinctPTS = sample.presentationSeconds
+            }
+        }
+        let longestHold = ordered.max { $0.holdSeconds < $1.holdSeconds }
+        return VideoSampleTimelineSummary(
+            sampleCount: samples.count,
+            maximumDistinctPTSIntervalSeconds: maximumDistinctPTSInterval,
+            maximumSampleHoldSeconds: longestHold?.holdSeconds ?? 0,
+            longestHoldStartSeconds: longestHold?.presentationSeconds ?? 0
+        )
+    }
+
     private func makeMovieWithAudio(
         videoURL: URL,
         audioURL: URL,
@@ -447,27 +623,7 @@ final class MediaTrackReadbackTests: XCTestCase {
         let audioTracks = try await audioAsset.loadTracks(withMediaType: .audio)
         let videoTrack = try XCTUnwrap(videoTracks.first)
         let audioTrack = try XCTUnwrap(audioTracks.first)
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil)
-        let audioInput = AVAssetWriterInput(
-            mediaType: .audio,
-            outputSettings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 48_000,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: 64_000
-            ]
-        )
-        guard writer.canAdd(videoInput), writer.canAdd(audioInput) else {
-            throw fixtureError("A/V fixture input을 추가할 수 없습니다.")
-        }
-        writer.add(videoInput)
-        writer.add(audioInput)
-        guard writer.startWriting() else {
-            throw writer.error ?? fixtureError("A/V fixture writer를 시작할 수 없습니다.")
-        }
-        writer.startSession(atSourceTime: .zero)
-
+        let videoTrackFormats = try await videoTrack.load(.formatDescriptions)
         let videoReader = try AVAssetReader(asset: videoAsset)
         let videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
         guard videoReader.canAdd(videoOutput) else {
@@ -477,16 +633,6 @@ final class MediaTrackReadbackTests: XCTestCase {
         guard videoReader.startReading() else {
             throw videoReader.error ?? fixtureError("A/V fixture video reader를 시작할 수 없습니다.")
         }
-        while let sample = videoOutput.copyNextSampleBuffer() {
-            waitUntilReady(videoInput)
-            guard videoInput.append(sample) else {
-                throw writer.error ?? fixtureError("A/V fixture video sample을 기록할 수 없습니다.")
-            }
-        }
-        guard videoReader.status == .completed else {
-            throw videoReader.error ?? fixtureError("A/V fixture video readback이 실패했습니다.")
-        }
-        videoInput.markAsFinished()
 
         let audioReader = try AVAssetReader(asset: audioAsset)
         let audioOutput = AVAssetReaderTrackOutput(
@@ -508,16 +654,120 @@ final class MediaTrackReadbackTests: XCTestCase {
         guard audioReader.startReading() else {
             throw audioReader.error ?? fixtureError("A/V fixture audio reader를 시작할 수 없습니다.")
         }
-        while let sample = audioOutput.copyNextSampleBuffer() {
-            waitUntilReady(audioInput)
-            guard audioInput.append(sample) else {
-                throw writer.error ?? fixtureError("A/V fixture audio sample을 기록할 수 없습니다.")
+
+        var videoSampleDiagnostics: [String] = []
+        var nextVideo = try nextSample(
+            from: videoOutput,
+            reader: videoReader,
+            diagnostics: &videoSampleDiagnostics,
+            context: "A/V fixture video"
+        )
+        let videoFormat = nextVideo.flatMap { CMSampleBufferGetFormatDescription($0) }
+            ?? videoTrackFormats.first
+        guard let videoFormat else {
+            throw fixtureError(
+                "A/V fixture에 압축 video format hint가 없습니다. " +
+                    "trackFormats=\(formatDescriptionSummary(videoTrackFormats)); " +
+                    "samples=\(videoSampleDiagnostics.joined(separator: "; "))"
+            )
+        }
+        guard nextVideo != nil else {
+            throw fixtureError(
+                "A/V fixture video reader에서 실제 미디어 sample이 없습니다. " +
+                    "trackFormats=\(formatDescriptionSummary(videoTrackFormats)); " +
+                    "samples=\(videoSampleDiagnostics.joined(separator: "; "))"
+            )
+        }
+        var audioSampleDiagnostics: [String] = []
+        var nextAudio = try nextSample(
+            from: audioOutput,
+            reader: audioReader,
+            diagnostics: &audioSampleDiagnostics,
+            context: "A/V fixture audio"
+        )
+        guard nextAudio != nil else {
+            throw fixtureError(
+                "A/V fixture audio sample이 없습니다. " +
+                    "samples=\(audioSampleDiagnostics.joined(separator: "; "))"
+            )
+        }
+
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        let videoInput = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: nil,
+            sourceFormatHint: videoFormat
+        )
+        let audioInput = AVAssetWriterInput(
+            mediaType: .audio,
+            outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderBitRateKey: 64_000
+            ]
+        )
+        guard writer.canAdd(videoInput), writer.canAdd(audioInput) else {
+            throw fixtureError("A/V fixture input을 추가할 수 없습니다.")
+        }
+        writer.add(videoInput)
+        writer.add(audioInput)
+        guard writer.startWriting() else {
+            throw writer.error ?? fixtureError("A/V fixture writer를 시작할 수 없습니다.")
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        while nextVideo != nil || nextAudio != nil {
+            guard writer.status == .writing else {
+                throw writer.error ?? fixtureError("A/V fixture writer 상태가 writing이 아닙니다 (\(writer.status.rawValue)).")
+            }
+            let videoReady = nextVideo != nil && videoInput.isReadyForMoreMediaData
+            let audioReady = nextAudio != nil && audioInput.isReadyForMoreMediaData
+            if !videoReady && !audioReady {
+                var activeInputs: [AVAssetWriterInput] = []
+                if nextVideo != nil { activeInputs.append(videoInput) }
+                if nextAudio != nil { activeInputs.append(audioInput) }
+                try waitUntilAnyInputReady(activeInputs, writer: writer,
+                                           context: "A/V fixture")
+                continue
+            }
+
+            let useVideo: Bool
+            if videoReady && audioReady, let video = nextVideo, let audio = nextAudio {
+                let videoPTS = try samplePresentationTime(video, context: "A/V fixture video")
+                let audioPTS = try samplePresentationTime(audio, context: "A/V fixture audio")
+                useVideo = videoPTS <= audioPTS
+            } else {
+                // A blocked earlier track must not starve the other ready input.
+                useVideo = videoReady
+            }
+
+            if useVideo, let sample = nextVideo {
+                guard videoInput.append(sample) else {
+                    throw writer.error ?? fixtureError("A/V fixture video sample을 기록할 수 없습니다.")
+                }
+                var diagnostics: [String] = []
+                nextVideo = try nextSample(
+                    from: videoOutput,
+                    reader: videoReader,
+                    input: videoInput,
+                    diagnostics: &diagnostics,
+                    context: "A/V fixture video"
+                )
+            } else if let sample = nextAudio {
+                guard audioInput.append(sample) else {
+                    throw writer.error ?? fixtureError("A/V fixture audio sample을 기록할 수 없습니다.")
+                }
+                var diagnostics: [String] = []
+                nextAudio = try nextSample(
+                    from: audioOutput,
+                    reader: audioReader,
+                    input: audioInput,
+                    diagnostics: &diagnostics,
+                    context: "A/V fixture audio"
+                )
             }
         }
-        guard audioReader.status == .completed else {
-            throw audioReader.error ?? fixtureError("A/V fixture audio readback이 실패했습니다.")
-        }
-        audioInput.markAsFinished()
         try finish(writer)
     }
 
@@ -674,10 +924,92 @@ final class MediaTrackReadbackTests: XCTestCase {
         NSError(domain: "CameraMediaProcessingTests", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    private func waitUntilReady(_ input: AVAssetWriterInput) {
-        while !input.isReadyForMoreMediaData {
+    private func waitUntilAnyInputReady(
+        _ inputs: [AVAssetWriterInput],
+        writer: AVAssetWriter,
+        context: String,
+        timeout: TimeInterval = 10
+    ) throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !inputs.contains(where: \.isReadyForMoreMediaData) {
+            guard writer.status == .writing else {
+                throw writer.error ?? fixtureError("\(context) writer가 writing 상태가 아닙니다 (\(writer.status.rawValue)).")
+            }
+            guard Date() < deadline else {
+                throw writer.error ?? fixtureError("\(context) writer readiness 대기가 \(timeout)초를 넘었습니다.")
+            }
             RunLoop.current.run(until: Date().addingTimeInterval(0.005))
         }
+        guard writer.status == .writing else {
+            throw writer.error ?? fixtureError("\(context) append 전 writer가 writing 상태가 아닙니다 (\(writer.status.rawValue)).")
+        }
+    }
+
+    private func nextSample(
+        from output: AVAssetReaderTrackOutput,
+        reader: AVAssetReader,
+        input: AVAssetWriterInput? = nil,
+        diagnostics: inout [String],
+        context: String
+    ) throws -> CMSampleBuffer? {
+        var emptySampleCount = 0
+        while let sample = output.copyNextSampleBuffer() {
+            let summary = sampleSummary(sample)
+            if diagnostics.isEmpty {
+                diagnostics.append("firstObserved=\(summary)")
+            }
+            guard CMSampleBufferGetNumSamples(sample) > 0 else {
+                emptySampleCount += 1
+                continue
+            }
+            diagnostics.append("firstMedia=\(summary)")
+            if emptySampleCount > 0 {
+                diagnostics.append("emptySamplesSkipped=\(emptySampleCount)")
+            }
+            return sample
+        }
+        guard reader.status == .completed else {
+            throw reader.error ?? fixtureError("\(context) reader가 완료 전에 종료됐습니다 (\(reader.status.rawValue)).")
+        }
+        if emptySampleCount > 0 {
+            diagnostics.append("emptySamplesSkippedBeforeEOF=\(emptySampleCount)")
+        }
+        input?.markAsFinished()
+        return nil
+    }
+
+    private func sampleSummary(_ sample: CMSampleBuffer) -> String {
+        let formatDescription = CMSampleBufferGetFormatDescription(sample)
+        let format = formatDescription.map {
+            "0x\(String(CMFormatDescriptionGetMediaSubType($0), radix: 16))"
+        } ?? "nil"
+        return "count=\(CMSampleBufferGetNumSamples(sample)), " +
+            "PTS=\(timeSummary(CMSampleBufferGetPresentationTimeStamp(sample))), " +
+            "outputPTS=\(timeSummary(CMSampleBufferGetOutputPresentationTimeStamp(sample))), " +
+            "DTS=\(timeSummary(CMSampleBufferGetDecodeTimeStamp(sample))), " +
+            "format=\(format)"
+    }
+
+    private func timeSummary(_ time: CMTime) -> String {
+        guard time.isNumeric else { return "invalid" }
+        return String(format: "%.6f", time.seconds)
+    }
+
+    private func formatDescriptionSummary(_ descriptions: [CMFormatDescription]) -> String {
+        guard !descriptions.isEmpty else { return "[]" }
+        return "[" + descriptions.map {
+            "0x\(String(CMFormatDescriptionGetMediaSubType($0), radix: 16))"
+        }.joined(separator: ", ") + "]"
+    }
+
+    private func samplePresentationTime(_ sample: CMSampleBuffer, context: String) throws -> CMTime {
+        let outputPTS = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+        if outputPTS.isNumeric { return outputPTS }
+        let presentationPTS = CMSampleBufferGetPresentationTimeStamp(sample)
+        guard presentationPTS.isNumeric else {
+            throw fixtureError("\(context) sample PTS가 유효하지 않습니다.")
+        }
+        return presentationPTS
     }
 
     private func finish(_ writer: AVAssetWriter) throws {

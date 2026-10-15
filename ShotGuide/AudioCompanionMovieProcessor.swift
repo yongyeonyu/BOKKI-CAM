@@ -369,12 +369,12 @@ actor AudioCompanionMovieProcessor {
         )
         let mixCompletedAt = ProcessInfo.processInfo.systemUptime
         CameraDiagnostics.shared.record("clearscene_final_mix_rendered", fields: [
-            "algorithm": "selective_fusion_v1",
+            "algorithm": ClearSceneSynchronizedMixer.algorithm,
             "raw_input_route_count": String(report.rawInputRouteCount),
             "selected_input_route_count": String(report.inputRouteCount),
             "input_route_count": String(report.inputRouteCount),
-            "noise_reduction": String(format: "%.3f", controls.noiseReduction),
-            "bypassed": String(controls.bypass),
+            "noise_reduction": "0.000",
+            "bypassed": "false",
             "processed_frame_count": String(report.processedFrameCount),
             "duplicate_route_detections": String(report.duplicateRouteDetections),
             "dropped_route_ids": report.droppedRouteIDs.joined(separator: ","),
@@ -396,13 +396,13 @@ actor AudioCompanionMovieProcessor {
             backgroundGray: 1,
             displayLines: displayLines,
             metadataSnapshot: metadataSnapshot?.addingMediaFields([
-                "audioAlgorithm": "ClearSceneSelectiveFusion.v1",
+                "audioAlgorithm": ClearSceneSynchronizedMixer.algorithm,
                 "audioInputRouteCount": String(report.rawInputRouteCount),
                 "audioRawInputRouteCount": String(report.rawInputRouteCount),
                 "audioSelectedRouteCount": String(report.inputRouteCount),
                 "audioProcessedFrameCount": String(report.processedFrameCount),
-                "audioNoiseReduction": String(format: "%.3f", controls.noiseReduction),
-                "audioBypassed": String(controls.bypass),
+                "audioNoiseReduction": "0.000",
+                "audioBypassed": "false",
                 "audioDroppedRouteIDs": report.droppedRouteIDs.joined(separator: ","),
                 "audioFallbackReasons": report.fallbackReasons
                     .sorted { $0.key < $1.key }
@@ -467,7 +467,8 @@ actor AudioCompanionMovieProcessor {
         guard !uniqueSources.isEmpty else {
             throw CaptureError.captureFailed("최종 믹스에 사용할 고유 마이크 입력이 없습니다.")
         }
-        return (uniqueSources, Array(uniqueSources.prefix(3)))
+        // OMNMX1015A: Every distinct delivered input contributes to the mix.
+        return (uniqueSources, uniqueSources)
     }
 
     private func renderClearSceneMix(
@@ -510,7 +511,9 @@ actor AudioCompanionMovieProcessor {
         )
         let blockFrameCount = 480
         let outputBatchFrameCount = 24_000
-        let engine = ClearSceneSelectiveFusionEngine()
+        // OMNMX1015A: Preserve the NR controls API for recovery compatibility;
+        // controls currently cannot enable NR or select just one input.
+        // let engine = ClearSceneSelectiveFusionEngine()
         var maximumInputRouteCount = 0
         var processedFrames: Int64 = 0
         var voiceSelections: [String: Int] = [:]
@@ -566,7 +569,9 @@ actor AudioCompanionMovieProcessor {
                     )
                 }
             }
-            let fused = engine.process(routeBlocks, controls: controls)
+            // OMNMX1015A: NR and selective fusion are temporarily disabled.
+            // let fused = engine.process(routeBlocks, controls: controls)
+            let fused = ClearSceneSynchronizedMixer.process(routeBlocks)
             maximumInputRouteCount = max(maximumInputRouteCount, fused.decision.inputRouteCount)
             guard fused.samples.count == validFrameCount * 2 else {
                 throw CaptureError.captureFailed("ClearScene PCM block을 구성할 수 없습니다.")

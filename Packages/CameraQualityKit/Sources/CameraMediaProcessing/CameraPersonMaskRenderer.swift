@@ -12,14 +12,23 @@ public enum CameraPersonMaskRenderer {
         requiresPerson: Bool = false,
         feathersEdges: Bool = true
     ) throws -> CIImage? {
-        guard !source.extent.isEmpty else { return nil }
+        // OMNMX1015A: Infinite procedural CIImages and subpixel crops can
+        // reach Vision as 0×0. Validate the actual analysis raster first.
+        guard !source.extent.isInfinite, !source.extent.isNull, !source.extent.isEmpty,
+              maximumDimension.isFinite, maximumDimension <= 0 || maximumDimension >= 1,
+              source.extent.width.isFinite, source.extent.height.isFinite,
+              source.extent.width >= 1, source.extent.height >= 1 else { return nil }
+        let analysis = analysisImage(source, maximumDimension: maximumDimension)
+        guard !analysis.extent.isInfinite, !analysis.extent.isEmpty,
+              analysis.extent.width.isFinite, analysis.extent.height.isFinite,
+              analysis.extent.width >= 1, analysis.extent.height >= 1 else { return nil }
 
         let request = VNGeneratePersonSegmentationRequest()
         request.usesCPUOnly = usesCPUOnly
         request.qualityLevel = quality
         request.outputPixelFormat = kCVPixelFormatType_OneComponent8
         let handler = VNImageRequestHandler(
-            ciImage: analysisImage(source, maximumDimension: maximumDimension),
+            ciImage: analysis,
             options: [:]
         )
         try handler.perform([request])

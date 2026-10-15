@@ -251,13 +251,19 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
     }
 
     func finish() async -> URL? {
-        await withCheckedContinuation { continuation in
+        await CaptureCallbackDeadline.value(timeout: 15, timeoutValue: Optional<URL>.none,
+            onTimeout: { [self] in
+                lock.lock()
+                if storedFailure == nil { storedFailure = "realtime_pip_finish_timeout" }
+                lock.unlock()
+                queue.async { [self] in fail("realtime_pip_finish_timeout") }
+            }) { completion in
             lock.lock()
             acceptingSamples = false
             lock.unlock()
             queue.async { [self] in
                 finishOnQueue { result in
-                    continuation.resume(returning: result)
+                    completion(result)
                 }
             }
         }

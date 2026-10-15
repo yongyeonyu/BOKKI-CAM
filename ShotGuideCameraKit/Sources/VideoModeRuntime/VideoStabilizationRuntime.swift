@@ -1,4 +1,6 @@
 import AVFoundation
+import CameraHardwareKit
+import Foundation
 import VideoModes
 
 public struct VideoStabilizationConnectionReadback: Sendable {
@@ -36,12 +38,32 @@ public enum VideoStabilizationConnectionRuntime {
 #endif
     }
 
+    /// ALLPD1015A: applies AVFoundation's system automatic mode for the isolated
+    /// capture-matched latency probe. Production automatic capture continues
+    /// through `apply(_:to:)` and resolves to a concrete low-latency mode.
+    @discardableResult
+    public static func applySystemAutomaticLatencyProbe(
+        to connection: AVCaptureConnection
+    ) -> VideoStabilizationConnectionReadback? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("-ShotGuideUITestPerformanceStabilization"),
+              arguments.contains("-ShotGuideUITestNoPreferencePersistence") else { return nil }
+#if os(iOS) || os(tvOS) || targetEnvironment(macCatalyst)
+        guard connection.isVideoStabilizationSupported else { return nil }
+        connection.preferredVideoStabilizationMode = .auto
+        return VideoStabilizationConnectionReadback(
+            preferredModeRawValue: connection.preferredVideoStabilizationMode.rawValue,
+            activeModeRawValue: connection.activeVideoStabilizationMode.rawValue
+        )
+#else
+        return nil
+#endif
+    }
+
 #if os(iOS) || os(tvOS) || targetEnvironment(macCatalyst)
     private static func automaticPreference(connection: AVCaptureConnection)
         -> VideoConnectionStabilizationPreference? {
-        let formats = connection.inputPorts.compactMap {
-            ($0.input as? AVCaptureDeviceInput)?.device.activeFormat
-        }
+        let formats = CameraHardwareDiscovery.activeVideoInputFormats(for: connection)
         guard !formats.isEmpty else { return nil }
         func supports(_ preference: VideoConnectionStabilizationPreference) -> Bool {
             guard let mode = nativeMode(for: preference) else { return false }

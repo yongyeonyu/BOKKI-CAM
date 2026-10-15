@@ -88,7 +88,8 @@ final class AudioWaveformMeter: @unchecked Sendable {
     private var generation: Generation = 0
     private let pointLimit = 48
     private let routeLimit = 8
-    private let publishInterval = 1.0 / 24.0
+    // OMNMX1015A: Meter presentation does not need 24 main-thread updates/sec.
+    private let publishInterval = 1.0 / 10.0
     private let peakHoldDuration = 1.0
     private static let maximumSampleBytes = 1_048_576
 

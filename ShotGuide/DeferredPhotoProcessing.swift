@@ -110,6 +110,7 @@ actor DeferredPhotoProcessing {
     private let lutVideoProcessor: CameraLUTVideoProcessor
     private let backgroundLUTVideoProcessor: CameraLUTVideoProcessor
     private var activeTakeIDs: Set<String> = []
+    private var activeTakeStartedAt: [String: Date] = [:]
     private var autoRetryAttempts = CaptureProcessingRetryState<String>()
     private var waitingTakeIDs: [String: [CheckedContinuation<Void, Never>]] = [:]
 
@@ -312,7 +313,8 @@ actor DeferredPhotoProcessing {
         outputFormat: MultiPhotoOutputFormat,
         compositionRequest: MultiPhotoCompositionRequest?,
         metadataSnapshot: CaptureMetadataSnapshot?,
-        storagePolicy: CaptureOutputStoragePolicy = .processedOnly
+        storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
+        publishOriginalToPhotos: Bool? = nil
     ) async throws -> String {
         let takeID = try validatedTakeID(staged.take.takeID)
         await acquireTakeLock(takeID)
@@ -362,6 +364,7 @@ actor DeferredPhotoProcessing {
             saveToPhotos: true,
             createdAt: metadataSnapshot?.capturedAt ?? Date(),
             storagePolicy: storagePolicy,
+            publishOriginalToPhotos: publishOriginalToPhotos,
             missingLUTIdentifier: missingLUTIdentifier
         )
         try Self.persist(job, at: directory)
@@ -377,6 +380,7 @@ actor DeferredPhotoProcessing {
         metadataSnapshot: CaptureMetadataSnapshot?,
         regionalLUT: RegionLUTSnapshot? = nil,
         storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
+        publishOriginalToPhotos: Bool? = nil,
         saveToPhotos: Bool = true,
         softwareApertureFNumber: Double? = nil,
         portraitEffects: PortraitEffectsConfiguration? = nil,
@@ -459,6 +463,7 @@ actor DeferredPhotoProcessing {
             saveToPhotos: saveToPhotos,
             createdAt: metadataSnapshot?.capturedAt ?? nativeResult.capturedAt,
             storagePolicy: storagePolicy,
+            publishOriginalToPhotos: publishOriginalToPhotos,
             regionalLUT: regionalLUT,
             softwareApertureFNumber: softwareApertureFNumber,
             portraitEffects: nativeResult.pairedVideoURL == nil ? portraitEffects : nil,
@@ -648,6 +653,12 @@ actor DeferredPhotoProcessing {
             try Task.checkCancellation()
             try Self.persist(job, at: directory)
         } catch {
+            if !(error is CancellationError), job.stage != .completed {
+                if job.stage == .processing {
+                    job.stage = .blocked
+                }
+                job.failures["processing"] = String(describing: error)
+            }
             try? Self.persist(job, at: directory)
             throw error
         }
@@ -674,6 +685,14 @@ actor DeferredPhotoProcessing {
         includeComposition: Bool,
         usesSoftwareRenderer: Bool
     ) async throws {
+        if !job.publishesOriginalsToPhotos,
+           job.expectedDerivativeKeys.isEmpty,
+           job.expectedCompositionKeys.isEmpty {
+            job.stage = .blocked
+            job.failures["publication"] = "Final-only capture has no expected processed Photos output."
+            try Self.persist(job, at: directory)
+            return
+        }
         if job.lutFile == nil, job.missingLUTIdentifier != nil {
             guard await resolveMissingLUT(&job, at: directory) else { return }
         }
@@ -1157,6 +1176,9 @@ actor DeferredPhotoProcessing {
         guard job.stage != .completed else {
             return job.originalPhotoLibraryIdentifiers
         }
+        guard job.publishesOriginalsToPhotos else {
+            return job.originalPhotoLibraryIdentifiers
+        }
         job.storagePolicy = .originalAndProcessed
         try Self.persist(job, at: directory)
         guard job.saveToPhotos else {
@@ -1371,7 +1393,9 @@ actor DeferredPhotoProcessing {
             isProcessing: active, canStart: !active && !needsNewCapture && job.stage != .completed, canDelete: !active,
             sourceCount: job.originalKeys.count,
             outputFormat: (job.photoCodec?.rawValue ?? job.outputFormat?.rawValue)?.uppercased(),
-            operations: queueOperations(for: job), storagePolicy: job.storagePolicy, savesToPhotos: job.saveToPhotos)
+            operations: queueOperations(for: job), storagePolicy: job.storagePolicy, savesToPhotos: job.saveToPhotos,
+            publishesOriginalsToPhotos: job.publishesOriginalsToPhotos,
+            processingStartedAt: active ? activeTakeStartedAt[job.takeID] : nil)
     }
 
     private func queueOperations(for job: DeferredPhotoJob) -> [CaptureProcessingOperation] {
@@ -1422,6 +1446,10 @@ actor DeferredPhotoProcessing {
             try Task.checkCancellation()
         }
         // PHAPQ01010: foreground instance masks may use the hardware; background remains CPU-only.
+        if mode == .automaticRetry {
+            guard await MainActor.run(body: { UIApplication.shared.applicationState == .active }) else { return false }
+            try Task.checkCancellation()
+        }
         let software = await Self.usesSoftwareRendererForPriority()
         return await processPendingJob(jobID: id, at: directory, includeComposition: mode != .priorityRecovery,
                                        retryFailures: mode == .manual || mode == .automaticRetry,
@@ -1589,7 +1617,10 @@ actor DeferredPhotoProcessing {
     }
 
     private func acquireTakeLock(_ takeID: String) async {
-        if activeTakeIDs.insert(takeID).inserted { return }
+        if activeTakeIDs.insert(takeID).inserted {
+            activeTakeStartedAt[takeID] = Date()
+            return
+        }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             waitingTakeIDs[takeID, default: []].append(continuation)
         }
@@ -1598,6 +1629,7 @@ actor DeferredPhotoProcessing {
     private func releaseTakeLock(_ takeID: String) {
         guard var waiters = waitingTakeIDs[takeID], !waiters.isEmpty else {
             activeTakeIDs.remove(takeID)
+            activeTakeStartedAt.removeValue(forKey: takeID)
             return
         }
         let next = waiters.removeFirst()
@@ -1606,6 +1638,7 @@ actor DeferredPhotoProcessing {
         } else {
             waitingTakeIDs[takeID] = waiters
         }
+        activeTakeStartedAt[takeID] = Date()
         next.resume()
     }
 
@@ -1626,7 +1659,7 @@ actor DeferredPhotoProcessing {
             return
         }
         var firstError: Error?
-        let expectedDerivativeKeys = Set(job.expectedDerivativeKeys)
+        let expectedDerivativeKeys = Set(job.publishedDerivativeKeys)
         let expectedCompositionKeys = Set(job.expectedCompositionKeys)
         let items = job.derivativeFiles.filter { expectedDerivativeKeys.contains($0.key) }.map { key, relativePath in
             PhotoLibraryItem(
@@ -1682,14 +1715,15 @@ actor DeferredPhotoProcessing {
                 } else {
                     pairedVideoData = nil
                 }
-                let identifier = try await savePhoto(
+                let identifier = try await savePhoto(PhotoSaveItem(
+                    key: item.key,
                     data: data,
                     filename: filename,
                     capturedAt: job.createdAt,
                     location: job.metadataSnapshot?.photoLibraryLocation,
                     pairedVideoData: pairedVideoData,
                     pairedVideoFilename: pairedFilename
-                )
+                ))
                 if item.key.hasPrefix("derivative:") {
                     job.derivativePhotoLibraryIdentifiers[item.key.dropFirst("derivative:".count).description] = identifier
                 } else {
@@ -1753,7 +1787,7 @@ actor DeferredPhotoProcessing {
             return false
         }
         guard job.saveToPhotos else { return true }
-        return job.expectedDerivativeKeys.allSatisfy { key in
+        return job.publishedDerivativeKeys.allSatisfy { key in
             guard let identifier = job.derivativePhotoLibraryIdentifiers[key],
                   let path = job.derivativeFiles[key],
                   let safePath = try? Self.validatedRelativePath(path) else { return false }
@@ -1783,7 +1817,7 @@ actor DeferredPhotoProcessing {
     private func photoLibraryOutputsAreComplete(
         for job: DeferredPhotoJob
     ) -> Bool {
-        let derivativesComplete = job.expectedDerivativeKeys.allSatisfy { key in
+        let derivativesComplete = job.publishedDerivativeKeys.allSatisfy { key in
             guard let identifier = job.derivativePhotoLibraryIdentifiers[key],
                   let path = job.derivativeFiles[key],
                   let safePath = try? Self.validatedRelativePath(path) else { return false }
@@ -1816,6 +1850,7 @@ actor DeferredPhotoProcessing {
     }
 
     private func originalsAreComplete(for job: DeferredPhotoJob) -> Bool {
+        guard job.publishesOriginalsToPhotos else { return true }
         guard job.storagePolicy == .originalAndProcessed else { return true }
         guard job.saveToPhotos else { return true }
         return job.originalKeys.allSatisfy { key in
@@ -1834,10 +1869,14 @@ actor DeferredPhotoProcessing {
     private static func finalPhotoLibraryIdentifiers(
         for job: DeferredPhotoJob
     ) -> [String] {
+        if !job.publishesOriginalsToPhotos, !job.expectedCompositionKeys.isEmpty {
+            return job.expectedCompositionKeys.compactMap { job.compositionPhotoLibraryIdentifiers[$0] }
+        }
         let derivativeIdentifiers = job.expectedDerivativeKeys.compactMap {
             job.derivativePhotoLibraryIdentifiers[$0]
         }
-        if !derivativeIdentifiers.isEmpty || job.storagePolicy == .processedOnly {
+        if !derivativeIdentifiers.isEmpty || job.storagePolicy == .processedOnly
+            || !job.publishesOriginalsToPhotos {
             return derivativeIdentifiers
         }
         return job.originalKeys.compactMap { job.originalPhotoLibraryIdentifiers[$0] }

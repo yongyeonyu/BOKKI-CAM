@@ -26,11 +26,13 @@ final class HorizonLockTests: XCTestCase {
         XCTAssertNil(timeline.rotationRate(at: 2))
     }
 
-    func testSTBAUT1011GyroTranslationReachesCoreImageAndMetalWithoutExtraCrop() throws {
+    func testSTBOF1015AGyroRequestCannotShiftCoreImageOrMetalFrames() throws {
         for metal in [false, true] {
             let source = TestMotionSource()
             let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source,
                 metalRendererEnabled: metal, translationEnabled: true)
+            XCTAssertFalse(processor.translationEnabledValue)
+            XCTAssertTrue(processor.rollEnabledValue)
             processor.setStabilizationProjection(fieldOfView: 70, zoom: 1)
             try processor.start()
             defer { processor.stop() }
@@ -44,16 +46,25 @@ final class HorizonLockTests: XCTestCase {
             }
             let first = try XCTUnwrap(frames.first), last = try XCTUnwrap(frames.last)
             XCTAssertEqual(first.transform.translationX, 0)
-            XCTAssertLessThan(last.transform.translationX, -1)
+            // STBOF1015A: Restore the active-path assertion with the future release.
+            // XCTAssertLessThan(last.transform.translationX, -1)
+            XCTAssertEqual(last.transform.translationX, 0)
+            XCTAssertEqual(last.transform.translationY, 0)
             XCTAssertEqual(first.transform.outputDimensions, last.transform.outputDimensions)
             func bytes(_ frame: HorizonLockFrame) throws -> Data {
                 let buffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(frame.sampleBuffer))
                 CVPixelBufferLockBaseAddress(buffer, .readOnly)
                 defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-                return Data(bytes: try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer)),
-                            count: CVPixelBufferGetBytesPerRow(buffer) * CVPixelBufferGetHeight(buffer))
+                let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+                var pixels = Data()
+                for y in 0..<CVPixelBufferGetHeight(buffer) {
+                    pixels.append(Data(bytes: base.advanced(by: y * CVPixelBufferGetBytesPerRow(buffer)),
+                                       count: CVPixelBufferGetWidth(buffer) * 4))
+                }
+                return pixels
             }
-            XCTAssertNotEqual(try bytes(first), try bytes(last), "Level frames must render translation, including CI fallback")
+            // XCTAssertNotEqual(try bytes(first), try bytes(last), "Gyro translation must reach both renderers")
+            XCTAssertEqual(try bytes(first), try bytes(last), "A gyro-only shake must not move the image")
         }
     }
 

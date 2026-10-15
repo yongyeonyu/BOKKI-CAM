@@ -5106,6 +5106,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         diagnostics.record("privacy_test", fields: [
             "manifest": "/private/var/mobile/Containers/Data/result.json",
             "device_id": "com.apple.avfoundation.avcapturedevice.built-in_video:5",
+            "asset_identifier": "private-photos-asset/L0/001",
             "error": "failed at /Users/test/Capture.mov on com.apple.avfoundation.avcapturedevice.built-in_video:1",
             "role": "backWide"
         ])
@@ -5117,6 +5118,14 @@ final class CameraFeatureModelsTests: XCTestCase {
         let entry = try XCTUnwrap(entries.last(where: { $0.event == "privacy_test" }))
         XCTAssertEqual(entry.fields["manifest"], CameraPrivacySanitizer.redacted)
         XCTAssertEqual(entry.fields["device_id"], CameraPrivacySanitizer.redacted)
+        XCTAssertEqual(entry.fields["asset_identifier"], CameraPrivacySanitizer.redacted)
+        // Also protects older unsanitized log rows when an export is assembled.
+        let legacy = try JSONEncoder().encode(CameraDiagnosticEntry(
+            timestamp: entry.timestamp, sessionID: entry.sessionID, sequence: entry.sequence,
+            event: "legacy_asset", fields: ["asset_identifier": "private-photos-asset/L0/001"]
+        ))
+        let exported = CameraPrivacySanitizer.sanitizedDiagnosticLogData(legacy)
+        XCTAssertFalse(String(decoding: exported, as: UTF8.self).contains("private-photos-asset"))
         XCTAssertEqual(entry.fields["role"], "backWide")
         XCTAssertFalse(entry.fields["error", default: ""].contains("/Users/"))
         XCTAssertFalse(entry.fields["error", default: ""].contains("avcapturedevice"))

@@ -1,4 +1,5 @@
-import AVFoundation
+@preconcurrency import AVFoundation
+import CameraHardwareKit
 import CoreGraphics
 import CoreMedia
 import CoreVideo
@@ -173,8 +174,7 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         let state = try beginFinish()
 
         if let failure = state.failure {
-            state.writer?.cancelWriting()
-            removeOutputFile()
+            RecordingWriterFinishOwner.cancelPreservingOutput(state.writer)
             throw failure
         }
         guard let writer = state.writer,
@@ -186,14 +186,15 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         }
 
         input.markAsFinished()
-        await withCheckedContinuation { continuation in
-            writer.finishWriting { continuation.resume() }
+        let finishCompleted = await RecordingWriterFinishOwner(writers: [writer]).finish()
+        guard finishCompleted || writer.status == .completed else {
+            throw TimeLapseRecordingError.captureFailed("Time-lapse writer finish callback exceeded 30 seconds; recovery media retained.")
         }
         guard writer.status == .completed else {
             let error = TimeLapseRecordingError.captureFailed(
                 writer.error?.localizedDescription ?? "타임랩스 writer가 완료되지 않았습니다."
             )
-            removeOutputFile()
+            RecordingWriterFinishOwner.cancelPreservingOutput(writer)
             throw error
         }
 

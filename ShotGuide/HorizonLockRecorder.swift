@@ -3,6 +3,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import CameraCore
+import CameraHardwareKit
 
 enum HorizonLockRecorderError: LocalizedError {
     case alreadyFinished
@@ -71,6 +72,9 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     private var lastAcceptedSourceEndSeconds: Double?
     private var lastVideoOutputSeconds: Double?
     private var pendingVideo: [CMSampleBuffer] = []
+    private var pendingVideoBytes = 0
+    private let maximumPendingVideoBytes: Int
+    private let maximumPendingVideoCount = 12
     private var pendingAudio: [PendingAudio] = []
     private var receivedVideoFrames = 0
     private var writtenVideoFrames = 0
@@ -92,8 +96,10 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         trackTransform: CGAffineTransform = .identity,
         finalDisplayAspectRatio: CGFloat? = nil,
         forceLandscape: Bool = false,
-        sourceTimelineOriginProvider: (() -> Double?)? = nil
+        sourceTimelineOriginProvider: (() -> Double?)? = nil,
+        maximumPendingVideoBytes: Int = 96 * 1_024 * 1_024
     ) throws {
+        guard maximumPendingVideoBytes > 0 else { throw HorizonLockRecorderError.invalidSample }
         guard !FileManager.default.fileExists(atPath: outputURL.path) else {
             throw HorizonLockRecorderError.writer("Horizon Lock output URL already exists.")
         }
@@ -106,6 +112,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         self.finalDisplayAspectRatio = finalDisplayAspectRatio
         self.forceLandscape = forceLandscape
         self.sourceTimelineOriginProvider = sourceTimelineOriginProvider
+        self.maximumPendingVideoBytes = maximumPendingVideoBytes
     }
 
     func appendVideo(_ sampleBuffer: CMSampleBuffer) {
@@ -146,7 +153,14 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             guard let retimed = retimedSampleBuffer(sampleBuffer, outputSeconds: outputSeconds) else {
                 throw HorizonLockRecorderError.invalidSample
             }
+            flushPendingVideo()
+            let bytes = Self.retainedVideoBytes(retimed)
+            guard pendingVideo.count < maximumPendingVideoCount,
+                  bytes <= maximumPendingVideoBytes - pendingVideoBytes else {
+                throw HorizonLockRecorderError.writer("Horizon video writer backlog exceeded its bounded memory; take retained.")
+            }
             pendingVideo.append(retimed)
+            pendingVideoBytes += bytes
             lastVideoOutputSeconds = outputSeconds
             updateAcceptedSourceEnd(
                 sourceSeconds + max(0, CMTimeGetSeconds(CMSampleBufferGetDuration(sampleBuffer)))
@@ -216,6 +230,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         videoInput = nil
         audioInput = nil
         pendingVideo.removeAll()
+        pendingVideoBytes = 0
         pendingAudio.removeAll()
         lock.unlock()
         writer?.cancelWriting()
@@ -287,8 +302,10 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
 
         state.1.markAsFinished()
         state.2?.markAsFinished()
-        await withCheckedContinuation { continuation in
-            state.0.finishWriting { continuation.resume() }
+        let writer = state.0
+        let finishCompleted = await RecordingWriterFinishOwner(writers: [writer]).finish()
+        guard finishCompleted || writer.status == .completed else {
+            throw HorizonLockRecorderError.writer("Video writer finish callback exceeded 30 seconds; recovery media retained.")
         }
         guard state.0.status == .completed else {
             let error = HorizonLockRecorderError.writer(
@@ -509,6 +526,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         guard let input = videoInput else { return }
         while !pendingVideo.isEmpty, input.isReadyForMoreMediaData {
             let sample = pendingVideo.removeFirst()
+            pendingVideoBytes -= Self.retainedVideoBytes(sample)
             guard input.append(sample) else {
                 failure = HorizonLockRecorderError.writer(
                     writer?.error?.localizedDescription ?? "Horizon Lock video could not be appended."
@@ -597,9 +615,32 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     }
 
     private func cleanup() {
-        writer?.cancelWriting()
-        writer = nil
-        removeOutputFile()
+        // RVWAP1015A: preserve failed takes; user cancel still removes its transient output.
+        let failedWriter = lock.withLock {
+            let retained = writer
+            writer = nil
+            videoInput = nil
+            audioInput = nil
+            pendingVideo.removeAll()
+            pendingVideoBytes = 0
+            pendingAudio.removeAll()
+            return retained
+        }
+        RecordingWriterFinishOwner.cancelPreservingOutput(failedWriter)
+    }
+
+    private static func retainedVideoBytes(_ sample: CMSampleBuffer) -> Int {
+        if let image = CMSampleBufferGetImageBuffer(sample) {
+            let allocated = CVPixelBufferGetDataSize(image)
+            if allocated > 0 { return allocated }
+            if CVPixelBufferIsPlanar(image) {
+                return max(1, (0..<CVPixelBufferGetPlaneCount(image)).reduce(0) {
+                    $0 + CVPixelBufferGetBytesPerRowOfPlane(image, $1) * CVPixelBufferGetHeightOfPlane(image, $1)
+                })
+            }
+            return max(1, CVPixelBufferGetBytesPerRow(image) * CVPixelBufferGetHeight(image))
+        }
+        return max(1, CMSampleBufferGetTotalSampleSize(sample))
     }
 
     private func removeOutputFile() {
@@ -806,8 +847,13 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
             "failed": String(state.0 != nil),
             "unique_source_video_frames": String(uniqueVideoFrames),
             "held_video_frames": String(repeatedVideoFrames)])
-        if let error = state.0 { recorder.cancel(); throw error }
         guard !state.1 else { throw HorizonLockRecorderError.alreadyFinished }
+        if let error = state.0 {
+            // RVWAP1015A: finish the already-admitted media for local recovery.
+            // The queue error still wins, so a truncated take is never published.
+            _ = try? await recorder.finish()
+            throw error
+        }
         return try await recorder.finish()
     }
 

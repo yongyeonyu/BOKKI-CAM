@@ -9,7 +9,8 @@ actor CameraDenoisedVideoProcessor {
     nonisolated static let maximumRenderAttemptCount = 4
 
     private let renderer = CameraQualityRenderer()
-    private let audioProcessor = AudioCompanionMovieProcessor()
+    // OMNMX1015A: A normal microphone must not enter the Omni NR path.
+    // private let audioProcessor = AudioCompanionMovieProcessor()
     private let context: CIContext
 
     init(usesSoftwareRenderer: Bool = false) {
@@ -83,23 +84,21 @@ actor CameraDenoisedVideoProcessor {
             .loadTracks(withMediaType: .audio).isEmpty
         if hasAudio {
             let audioStartedAt = Date()
-            _ = try await audioProcessor.processFinalMix(
-                sources: [DualCaptureAudioOutputSource(
-                    routeID: "single",
-                    role: .aggregate,
-                    sourceURL: sourceURL
-                )],
-                outputURL: audioURL,
-                metadataSnapshot: metadataSnapshot
-            )
-            CameraDiagnostics.shared.record("video_denoise_audio_completed", fields: [
+            // OMNMX1015A: Preserve the old NR call without decoding/re-encoding
+            // ordinary audio or making a redundant companion movie.
+            // _ = try await audioProcessor.processFinalMix(
+            //     sources: [DualCaptureAudioOutputSource(
+            //         routeID: "single", role: .aggregate, sourceURL: sourceURL
+            //     )], outputURL: audioURL, metadataSnapshot: metadataSnapshot
+            // )
+            CameraDiagnostics.shared.record("video_denoise_audio_passthrough", fields: [
                 "duration_ms": String(Int(Date().timeIntervalSince(audioStartedAt) * 1_000))
             ])
         }
         let muxStartedAt = Date()
         try await mux(
             videoURL: silentURL,
-            audioURL: hasAudio ? audioURL : nil,
+            audioURL: hasAudio ? sourceURL : nil,
             outputURL: outputURL,
             metadataSnapshot: metadataSnapshot
         )
@@ -380,7 +379,7 @@ actor CameraDenoisedVideoProcessor {
         }
         exporter.metadata = metadataSnapshot?.addingMediaFields([
             "videoNoiseReduction": "temporal_v1",
-            "audioNoiseReduction": audioURL == nil ? "unavailable" : "ClearSceneSelectiveFusion.v1"
+            "audioNoiseReduction": audioURL == nil ? "unavailable" : "disabled"
         ]).quickTimeMetadataItems ?? []
         do {
             try Task.checkCancellation()

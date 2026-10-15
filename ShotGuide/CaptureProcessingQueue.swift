@@ -1,6 +1,7 @@
 import CameraCore
 import DeviceHealthKit
 import Foundation
+import UIKit
 
 struct CaptureProcessingOperation: Identifiable, Sendable {
     enum Kind: String, Sendable, Equatable {
@@ -32,6 +33,8 @@ struct CaptureProcessingQueueItem: Identifiable, Sendable {
     var operations: [CaptureProcessingOperation] = []
     var storagePolicy: CaptureOutputStoragePolicy? = nil
     var savesToPhotos: Bool = true
+    var publishesOriginalsToPhotos: Bool = true
+    var processingStartedAt: Date? = nil
 }
 
 /// QUECTL1003: journals own payload/checkpoints; this actor only orders and dispatches pending work.
@@ -75,8 +78,8 @@ actor CaptureProcessingQueue {
     }
 
     func snapshot() async -> [CaptureProcessingQueueItem] {
-        let items = await orderedInventory()
-        return items.map { item in
+        let isForeground = await MainActor.run { UIApplication.shared.applicationState == .active }
+        return await orderedInventory().map { item in
             var result = item
             if activeID == item.id || requestedIDs.contains(item.id) {
                 result.canStart = false
@@ -85,15 +88,30 @@ actor CaptureProcessingQueue {
                 if activeID == item.id { result.isProcessing = true }
             }
             return result
+        }.filter { item in
+            !FinalOnlyQueueVisibilityPolicy.shouldDeferFromRetryInventory(
+                publishesOriginalsToPhotos: item.publishesOriginalsToPhotos,
+                isForeground: isForeground,
+                isProcessing: item.isProcessing,
+                hasFailure: item.reason != nil || item.canRetry,
+                isWaiting: item.stage.localizedCaseInsensitiveContains("waiting"),
+                processingStartedAt: item.processingStartedAt
+            )
         }
     }
 
     func reorder(_ requestedOrder: [String]) async throws {
-        let items = await snapshot()
+        // Keep hidden in-flight entries in the durable order calculation.
+        let items = await orderedInventory()
         if let orderLoadError { throw orderLoadError }
         var updated = order
+        // RVWAP1015A: inventory snapshots may lag runner admission. Keep the
+        // actor-owned active/manual reservations fixed even before its stage updates.
+        var lockedIDs = Set(items.filter { !$0.canDelete }.map(\.id))
+        lockedIDs.formUnion(requestedIDs)
+        if let activeID { lockedIDs.insert(activeID) }
         guard updated.setOrder(requestedOrder, chronologicalIDs: chronologicalIDs(items),
-                               lockedIDs: Set(items.filter { !$0.canDelete }.map(\.id))) else { return }
+                               lockedIDs: lockedIDs) else { return }
         let url = try orderURL()
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(updated).write(to: url, options: .atomic)
@@ -139,6 +157,10 @@ actor CaptureProcessingQueue {
             do { try await acquire() } catch { return false }
             let items = await orderedInventory()
             guard !Task.isCancelled, !CameraProcessingActivity.shared.isRecording else { release(); return false }
+            if mode == .automaticRetry, usesSystemInventory {
+                let active = await MainActor.run { UIApplication.shared.applicationState == .active }
+                guard active, !Task.isCancelled else { release(); return false }
+            }
             // PHAPQ01010: a preserved, unrepairable failure must not be reported as a completed queue.
             if items.contains(where: { !$0.completed && ($0.stage == "Unsupported Version" || $0.canRetry || !$0.canStart) }) {
                 succeeded = false

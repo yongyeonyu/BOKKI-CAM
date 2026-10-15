@@ -47,11 +47,12 @@ struct CameraStabilizationSettingsPanel: View {
             }
             Divider().overlay(.white.opacity(0.2)).padding(.vertical, 8)
             VStack(alignment: .leading, spacing: 6) {
-                Text("Capture output").font(.caption.weight(.semibold))
+                Text("Hardware EIS").font(.caption.weight(.semibold))
                 Text("Selected · \(stabilizationChoiceTitle(settings.effectiveVideoStabilizationChoice))")
                 if settings.horizonLockMode.isEnabled {
-                    Text(settings.effectiveVideoStabilizationChoice == .off
-                        ? "Horizon Lock · Roll correction" : "Horizon Lock · Gyro stabilization")
+                    // STBOF1015A: selected EIS On is not proof of gyro shake.
+                    Text("Horizon Lock · Roll correction")
+                    Text("Hardware EIS is off while Horizon Lock is active")
                 } else if settings.usesMultiCamSession {
                     ForEach(["front", "back"], id: \.self) { side in
                         Text("\(side == "front" ? "Front" : "Rear") · \(stabilizationStatusText(capability.multiCameraStabilization[side]))")

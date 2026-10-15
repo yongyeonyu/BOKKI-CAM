@@ -15,6 +15,7 @@ import CameraQualityCore
 import ImageIO
 import LUTKit
 import Photos
+@preconcurrency import ReplayKit
 import MultiCameraRecordingPolicy
 import MultiCameraRuntime
 import MultiCameraModeRuntime
@@ -3885,6 +3886,45 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertGreaterThan(duration.seconds, 0)
     }
 
+    func testOMNMX1015ANormalMicrophonePacketsSurviveVideoDenoiseWithoutAudioProcessing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("OMNMX1015A-normal-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let video = root.appendingPathComponent("video.mov")
+        let audio = root.appendingPathComponent("audio.wav")
+        let source = root.appendingPathComponent("source.mov")
+        try makeVideo(at: video, width: 160, height: 120, transform: .identity, frameCount: 12)
+        try makeWAV(at: audio, duration: 0.3, frequency: 880)
+        try await makeMovieWithDelayedAudio(videoURL: video, audioURL: audio,
+                                           outputURL: source, audioStartSeconds: 0.05)
+        let output = try await CameraDenoisedVideoProcessor().process(sourceURL: source, metadataSnapshot: nil)
+        func packets(_ url: URL) async throws -> (data: Data, firstPTS: Double) {
+            let asset = AVURLAsset(url: url)
+            let tracks = try await asset.loadTracks(withMediaType: .audio)
+            let reader = try AVAssetReader(asset: asset)
+            let track = try XCTUnwrap(tracks.first)
+            let sink = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            reader.add(sink)
+            XCTAssertTrue(reader.startReading())
+            var data = Data()
+            var firstPTS: Double?
+            while let sample = sink.copyNextSampleBuffer() {
+                firstPTS = firstPTS ?? CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                let block = try XCTUnwrap(CMSampleBufferGetDataBuffer(sample))
+                let size = CMBlockBufferGetDataLength(block)
+                var bytes = [UInt8](repeating: 0, count: size)
+                XCTAssertEqual(CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: size, destination: &bytes), kCMBlockBufferNoErr)
+                data.append(contentsOf: bytes)
+            }
+            XCTAssertEqual(reader.status, .completed)
+            return (data, try XCTUnwrap(firstPTS))
+        }
+        let before = try await packets(source), after = try await packets(output)
+        XCTAssertFalse(before.data.isEmpty)
+        XCTAssertEqual(after.data, before.data)
+        XCTAssertEqual(after.firstPTS, before.firstPTS, accuracy: 0.001)
+    }
+
     func testCRITFL1005WriterKeepsSelectedBitrateWhenStorageEstimateIsLow() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("CRITFL1005-\(UUID().uuidString)")
@@ -6229,7 +6269,7 @@ final class CameraProcessingTests: XCTestCase {
         }
     }
 
-    func testAUDMER0904FinalMixControlsAndRouteReadbackUseProductionPath() async throws {
+    func testOMNMX1015AFinalMixRetainsEveryRouteRegardlessOfLegacyControls() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuideAUDMER0904FinalMixTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
@@ -6266,11 +6306,12 @@ final class CameraProcessingTests: XCTestCase {
         )
         XCTAssertEqual(fields["audioInputRouteCount"], "4")
         XCTAssertEqual(fields["audioRawInputRouteCount"], "4")
-        XCTAssertEqual(fields["audioSelectedRouteCount"], "3")
+        XCTAssertEqual(fields["audioSelectedRouteCount"], "4")
         XCTAssertEqual(fields["audioNoiseReduction"], "0.000")
-        XCTAssertEqual(fields["audioBypassed"], "true")
-        XCTAssertEqual(fields["audioDroppedRouteIDs"], "route-3")
-        XCTAssertEqual(fields["audioFallbackReasons"], "route_cap_3_dropped=1")
+        XCTAssertEqual(fields["audioBypassed"], "false")
+        XCTAssertEqual(fields["audioAlgorithm"], ClearSceneSynchronizedMixer.algorithm)
+        XCTAssertEqual(fields["audioDroppedRouteIDs"], "")
+        XCTAssertEqual(fields["audioFallbackReasons"], "")
     }
 
     func testClearSceneUsesAtMostThreeUniqueRoutesAndRejectsDuplicateBeam() {
@@ -8425,5 +8466,27 @@ extension CameraProcessingTests {
         attachment.name = "OISAU1014A-public-OIS-lens-format-capabilities"
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+}
+
+// RVWAP1015A: the recovery UI closes independently of Photos publication.
+@MainActor
+final class ScreenRecordingRecoveryDelegateTests: XCTestCase {
+    func testDoneDismissesRecoveryAndDismantleReleasesOnlyItsOwnedDelegate() async throws {
+        let preview = RPPreviewViewController(nibName: nil, bundle: nil)
+        let recovery = MultiCameraScreenRecovery(preview: preview)
+        var dismissed = false
+        let view = MultiCameraScreenRecoveryView(recovery: recovery, onDone: { dismissed = true })
+        let coordinator = view.makeCoordinator()
+        preview.previewControllerDelegate = coordinator
+        coordinator.previewControllerDidFinish(preview)
+        for _ in 0..<100 where !dismissed { await Task.yield() }
+        XCTAssertTrue(dismissed)
+        MultiCameraScreenRecoveryView.dismantleUIViewController(preview, coordinator: coordinator)
+        XCTAssertNil(preview.previewControllerDelegate)
+        let other = MultiCameraScreenRecoveryView(recovery: recovery, onDone: {}).makeCoordinator()
+        preview.previewControllerDelegate = other
+        MultiCameraScreenRecoveryView.dismantleUIViewController(preview, coordinator: coordinator)
+        XCTAssertTrue(preview.previewControllerDelegate === other)
     }
 }

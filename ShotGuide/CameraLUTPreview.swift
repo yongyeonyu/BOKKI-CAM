@@ -10,6 +10,7 @@ import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CameraOrientationResolution
 import enum CameraCore.MultiPhotoFocusPointMapper
 import struct CameraCore.OverlayVectorDocument
+import struct CameraCore.LatestPendingAnalysisWork
 import enum CameraCore.HorizonLockMode
 import enum CameraCore.HorizonLockGeometry
 import enum CameraCore.VideoFramingGeometry
@@ -220,10 +221,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var preparedPersonCubeData: CameraPreparedLUTCube?
     private var preparedBackgroundCubeData: CameraPreparedLUTCube?
     private var latestSegmentationSample: SegmentationSample?
-    private var pendingSegmentationFrame: SegmentationFrame?
     private var latestBackgroundMaskSource = "unavailable"
     private var latestValidDisplayImage: CIImage?
-    private var segmentationInFlight = false
+    private var segmentationWork = LatestPendingAnalysisWork<SegmentationFrame>()
     private var segmentationGeneration: UInt64 = 0
     private var liveFrameGeneration: UInt64 = 0
     private var fillsBounds = false
@@ -266,6 +266,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var cadenceResolvedUptime: TimeInterval = 0
     private static let cadenceRefreshInterval: TimeInterval = 0.5
     private var watchdogTimer: Timer?
+    // OMNMX1015A: A suspended camera is not a stalled sensor.
+    private var activityObservers: [NSObjectProtocol] = []
+    private var previewSuspended = false
     private var lastHeartbeatUptime = ProcessInfo.processInfo.systemUptime
     private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
         ?? CGColorSpaceCreateDeviceRGB()
@@ -288,10 +291,20 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         metalView.autoResizeDrawable = false
         metalView.delegate = self
         addSubview(metalView)
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didBecomeActiveNotification] {
+            activityObservers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.updatePreviewActivity(forceSuspended: name == UIApplication.willResignActiveNotification)
+                }
+            })
+        }
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        updatePreviewActivity()
         let supportsEDR = (window?.windowScene?.screen.potentialEDRHeadroom ?? 1) > 1
         renderLock.lock()
         let changed = displaySupportsExtendedDynamicRangeContent != supportsEDR
@@ -406,9 +419,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         if maskRequirementChanged || transformChanged || driverChanged || colorProfileChanged {
             segmentationGeneration &+= 1
             latestSegmentationSample = nil
-            pendingSegmentationFrame = nil
+            segmentationWork.discardPending()
             latestBackgroundMaskSource = "unavailable"
-            segmentationInFlight = false
+            // RVWAP1015A: invalidation cannot release a still-running Vision worker.
             if transformChanged { latestValidDisplayImage = nil }
         }
         if colorProfileChanged {
@@ -496,9 +509,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         cachedColorSetup = nil
         latestImage = nil
         latestSegmentationSample = nil
-        pendingSegmentationFrame = nil
+        segmentationWork.discardPending()
         latestBackgroundMaskSource = "unavailable"
-        segmentationInFlight = false
+        // RVWAP1015A: keep the physical worker reserved through disconnect.
         acceptedFrameCount = 0
         nextEligibleInputUptime = nil
         preparedCubeData = nil
@@ -510,6 +523,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
 
     deinit {
         watchdogTimer?.invalidate()
+        activityObservers.forEach(NotificationCenter.default.removeObserver)
         removeLiveFrameHandler()
     }
 
@@ -596,7 +610,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let now = ProcessInfo.processInfo.systemUptime
         let cadence = resolvedCadence(at: now)
         renderLock.lock()
-        guard liveFrameGeneration == generation, sensorDriver === sourceDriver else {
+        guard !previewSuspended, liveFrameGeneration == generation, sensorDriver === sourceDriver else {
             renderLock.unlock()
             return
         }
@@ -621,8 +635,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         if latestOrientation?.orientationEpoch != frameOrientation?.orientationEpoch {
             segmentationGeneration &+= 1
             latestSegmentationSample = nil
-            pendingSegmentationFrame = nil
-            segmentationInFlight = false
+            segmentationWork.discardPending()
+            // RVWAP1015A: invalidation cannot release a still-running Vision worker.
         }
         latestOrientation = frameOrientation
         let colorSetup = resolvedColorSetup(for: pixelBuffer)
@@ -677,15 +691,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                     }
                     latestSegmentationSample = sample
                     latestBackgroundMaskSource = sample.source
-                    pendingSegmentationFrame = nil
+                    segmentationWork.discardPending()
                 }
             } else if cadence.samplesSegmentation(frameIndex: acceptedFrameCount) {
-                if segmentationInFlight {
-                    pendingSegmentationFrame = segmentationFrame
-                } else {
-                    segmentationInFlight = true
-                    segmentationFrameToSchedule = segmentationFrame
-                }
+                segmentationFrameToSchedule = segmentationWork.offer(segmentationFrame)
             }
         }
         let requestsDisplay: Bool
@@ -724,6 +733,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         renderLock.lock()
+        guard !previewSuspended else {
+            renderLock.unlock()
+            return
+        }
         guard !renderInFlight else {
             redrawAfterFlight = true
             renderLock.unlock()
@@ -1031,6 +1044,22 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         guard let frame else { return }
         segmentationQueue.async { [weak self] in
             guard let self else { return }
+            // RVWAP1015A: all exits (including stale generation/suspension) release
+            // the physical worker and take only the latest pending frame.
+            defer {
+                let next = self.renderLock.withLock { () -> (SegmentationFrame?, UInt64) in
+                    if self.previewSuspended { self.segmentationWork.discardPending() }
+                    let frame = self.segmentationWork.complete()
+                    return (frame, self.segmentationGeneration)
+                }
+                self.scheduleSegmentation(frame: next.0, generation: next.1)
+            }
+            // OMNMX1015A: Do not run queued Vision work after suspension or
+            // after the frame's orientation/configuration has been replaced.
+            let current = self.renderLock.withLock {
+                !self.previewSuspended && self.segmentationGeneration == generation
+            }
+            guard current else { return }
             let depthSample = frame.normalizedDepth.flatMap {
                 Self.depthSegmentationSample(frame: frame, normalizedDepth: $0)
             }
@@ -1054,7 +1083,6 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 maximumDimension: frame.maximumAnalysisDimension
             )).map { CameraMaskCompositor.normalizedMask($0, to: oriented.extent) } : nil)
             let mask = colorMask ?? apertureMask
-            var nextFrame: SegmentationFrame?
             var didPublish = false
             var sourceChanged = false
             self.renderLock.lock()
@@ -1084,13 +1112,6 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 self.latestBackgroundMaskSource = "unavailable"
                 didPublish = true
             }
-            if let pending = self.pendingSegmentationFrame,
-               pending.sequence > frame.sequence,
-               pending.sequence > (self.latestSegmentationSample?.frame.sequence ?? 0) {
-                nextFrame = pending
-            }
-            self.pendingSegmentationFrame = nil
-            self.segmentationInFlight = nextFrame != nil
             self.renderLock.unlock()
             if sourceChanged {
                 CameraDiagnostics.shared.record("lut_preview_background_mask_source", fields: [
@@ -1102,7 +1123,6 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                     self?.metalView.setNeedsDisplay()
                 }
             }
-            self.scheduleSegmentation(frame: nextFrame, generation: generation)
         }
     }
 
@@ -1207,6 +1227,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let shouldReportFirstFrame = !reportedFirstFrame && commandBuffer?.status == .completed
         if shouldReportFirstFrame { reportedFirstFrame = true }
         let shouldRedraw = redrawAfterFlight && latestImage != nil
+        let suspended = previewSuspended
         redrawAfterFlight = false
         let firstFrameFields = shouldReportFirstFrame
             ? [
@@ -1217,6 +1238,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             ]
             : nil
         renderLock.unlock()
+        // OMNMX1015A: Release completed GPU work, then stop diagnostics/redraw
+        // for an intentionally inactive preview.
+        guard !suspended else { return }
         if commandBuffer?.status == .completed, CameraPerformanceProbe.enabled {
             let probe = CameraPerformanceProbe.shared
             probe.processedPreviewCompleted()
@@ -1243,7 +1267,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     }
 
     private func startWatchdogIfNeeded() {
-        guard watchdogTimer == nil else { return }
+        guard watchdogTimer == nil, window != nil,
+              UIApplication.shared.applicationState == .active else { return }
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.checkRendererLiveness()
         }
@@ -1251,7 +1276,39 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         RunLoop.main.add(timer, forMode: .common)
     }
 
+    private func updatePreviewActivity(forceSuspended: Bool = false) {
+        let suspended = forceSuspended || window == nil || UIApplication.shared.applicationState != .active
+        renderLock.lock()
+        let changed = previewSuspended != suspended
+        previewSuspended = suspended
+        if changed {
+            segmentationGeneration &+= 1
+            segmentationWork.discardPending()
+            latestSegmentationSample = nil
+            // RVWAP1015A: invalidation cannot release a still-running Vision worker.
+            latestImage = nil
+            consecutiveRenderFailures = 0
+            firstRenderFailureUptime = nil
+            rendererFailureReported = false
+            receivedFrameCount = 0
+            redrawAfterFlight = false
+            displayRequestPending = false
+        }
+        let configured = sensorDriver != nil
+        renderLock.unlock()
+        if suspended {
+            watchdogTimer?.invalidate()
+            watchdogTimer = nil
+        } else if configured {
+            startWatchdogIfNeeded()
+        }
+    }
+
     private func checkRendererLiveness() {
+        guard window != nil, UIApplication.shared.applicationState == .active else {
+            updatePreviewActivity()
+            return
+        }
         renderLock.lock()
         let now = ProcessInfo.processInfo.systemUptime
         let hasReceivedFrame = receivedFrameCount > 0

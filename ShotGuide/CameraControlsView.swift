@@ -221,6 +221,8 @@ struct CameraControlsView: View {
     let recentThumbnail: Image?
     let recentResult: CaptureResult?
     let isCaptureDisabled: Bool
+    let recordingControlPhase: RecordingControlPhase
+    let recordingRestartQueued: Bool
     let isCaptureReady: Bool
     let resourceHealth: CameraResourceHealth
     let configuredOverlayGridSlots: Set<CameraOverlayGridSlot>
@@ -258,6 +260,8 @@ struct CameraControlsView: View {
     let multiVideoCapturePixelSizes: [MultiCamPreviewPane: CGSize]
     let orientationLock: CameraOrientationLock
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
+
+    let onLensStripFrameChanged: ((CGRect) -> Void)?
 
     private var visibleModes: [CameraMode] {
         let modes = availableModes.isEmpty ? [mode] : availableModes
@@ -310,6 +314,8 @@ struct CameraControlsView: View {
         recentThumbnail: Image? = nil,
         recentResult: CaptureResult? = nil,
         isCaptureDisabled: Bool = false,
+        recordingControlPhase: RecordingControlPhase = .idle,
+        recordingRestartQueued: Bool = false,
         isCaptureReady: Bool = false,
         resourceHealth: CameraResourceHealth = .unavailable,
         configuredOverlayGridSlots: Set<CameraOverlayGridSlot> = [],
@@ -343,7 +349,8 @@ struct CameraControlsView: View {
         onOrientationLockChanged: @escaping (CameraOrientationLock) -> Void = { _ in },
         videoCaptureCropSize: CGSize? = nil,
         photoCaptureCropSize: CGSize? = nil,
-        multiVideoCapturePixelSizes: [MultiCamPreviewPane: CGSize] = [:]
+        multiVideoCapturePixelSizes: [MultiCamPreviewPane: CGSize] = [:],
+        onLensStripFrameChanged: ((CGRect) -> Void)? = nil
     ) {
         _mode = mode
         _settings = settings
@@ -365,6 +372,8 @@ struct CameraControlsView: View {
         self.recentThumbnail = recentThumbnail
         self.recentResult = recentResult
         self.isCaptureDisabled = isCaptureDisabled
+        self.recordingControlPhase = recordingControlPhase
+        self.recordingRestartQueued = recordingRestartQueued
         self.isCaptureReady = isCaptureReady
         self.resourceHealth = resourceHealth
         self.configuredOverlayGridSlots = configuredOverlayGridSlots
@@ -397,6 +406,7 @@ struct CameraControlsView: View {
         self.videoCaptureCropSize = videoCaptureCropSize
         self.photoCaptureCropSize = photoCaptureCropSize
         self.multiVideoCapturePixelSizes = multiVideoCapturePixelSizes
+        self.onLensStripFrameChanged = onLensStripFrameChanged
         self.orientationLock = orientationLock
         self.onOrientationLockChanged = onOrientationLockChanged
     }
@@ -626,8 +636,8 @@ struct CameraControlsView: View {
 
     private func stabilizationChoiceTitle(_ choice: VideoStabilizationChoice) -> String {
         switch choice {
-        case .off: "Off"
-        case .auto: "On"
+        case .off: "EIS Off"
+        case .auto: "EIS On"
         case .low: "Low"
         case .medium: "Medium"
         case .high: "High"
@@ -886,8 +896,8 @@ struct CameraControlsView: View {
             }
             .cameraTopPopoverSurface()
         }
-        .accessibilityLabel("Video Stabilization")
-        .accessibilityValue(stabilizationChoiceTitle(settings.effectiveVideoStabilizationChoice))
+        .accessibilityLabel("EIS")
+        .accessibilityValue(settings.effectiveVideoStabilizationChoice == .off ? "Off" : "On")
         .accessibilityIdentifier("shotguide.camera.shakeStabilization")
     }
 
@@ -1390,7 +1400,13 @@ struct CameraControlsView: View {
         }
         .frame(height: 50)
         .frame(maxWidth: .infinity)
-        .offset(y: 6)
+        // PRVZM1015A: separate zoom labels from the preview edge.
+        .offset(y: 12)
+        .onGeometryChange(for: CGRect.self) { geometry in
+            geometry.frame(in: .named(SensorPreviewMenuLayout.coordinateSpace))
+        } action: { frame in
+            onLensStripFrameChanged?(frame)
+        }
         .disabled(isRecording)
     }
 
@@ -2096,7 +2112,8 @@ struct CameraControlsView: View {
         } label: {
             CameraCaptureVisual(
                 style: mode.usesVideoShutter || isRecording
-                    ? .video(isRecording: isRecording)
+                    ? .video(isRecording: recordingControlPhase == .starting
+                        || (isRecording && recordingControlPhase != .finishing))
                     : .photo
             )
         }
@@ -2117,13 +2134,18 @@ struct CameraControlsView: View {
                     } else if case .second(true, _) = value {
                         quickTakeGestureStarted = false
                     }
-                }
+                },
+            including: RecordingCaptureActionPolicy.enablesQuickTakeGesture(
+                isPhotoMode: mode.isPhotoMode, supported: capability.supportsQuickTake,
+                phase: recordingControlPhase, gestureAlreadyActive: quickTakeGestureStarted) ? .all : .none
         )
         .simultaneousGesture(bottomButtonModeDragGesture, including: .all)
         .disabled(isCaptureDisabled)
         .opacity(isCaptureDisabled ? 0.5 : 1)
         .accessibilityLabel(
-            (mode.usesVideoShutter || isRecording)
+            recordingControlPhase == .starting ? "Cancel recording start"
+                : recordingControlPhase == .finishing ? "Restart recording"
+                : (mode.usesVideoShutter || isRecording)
                 ? (isRecording ? cameraUIString("camera.recording.stop") : cameraUIString("camera.recording.start"))
                 : cameraUIString("camera.capture.photo")
         )
@@ -2132,7 +2154,8 @@ struct CameraControlsView: View {
                 ? cameraUIString("camera.capture.videoHint")
                 : cameraUIString("camera.capture.photoHint")
         )
-        .accessibilityValue(isRecording ? "recording" : (isCaptureDisabled ? "busy" : "idle"))
+        .accessibilityValue(recordingRestartQueued ? "restart_queued"
+            : (recordingControlPhase == .idle ? (isCaptureDisabled ? "busy" : "idle") : recordingControlPhase.rawValue))
         .accessibilityIdentifier(CameraUIAccessibilityID.capture)
     }
 
@@ -2316,7 +2339,7 @@ struct CameraControlsView: View {
     }
 
     private var shutterModeTitle: some View {
-        Text(displayedShutterMode.controlTitle)
+        Text(recordingControlTitle ?? displayedShutterMode.controlTitle)
             .font(.system(size: shutterModeTitleFontSize(for: displayedShutterMode), weight: .semibold))
             .foregroundStyle(
                 displayedShutterMode.usesVideoShutter || isRecording
@@ -2332,6 +2355,17 @@ struct CameraControlsView: View {
             .allowsHitTesting(false)
             .accessibilityIdentifier(CameraUIAccessibilityID.captureModeLabel)
             .accessibilityValue(mode.rawValue)
+    }
+
+    private var recordingControlTitle: String? {
+        let korean = Locale.preferredLanguages.first?.hasPrefix("ko") == true
+        switch recordingControlPhase {
+        case .starting: return korean ? "시작 중" : "Starting"
+        case .finishing: return recordingRestartQueued
+            ? (korean ? "재촬영 대기" : "Restart queued")
+            : (korean ? "재촬영" : "Restart")
+        default: return nil
+        }
     }
 
     private var displayedShutterMode: CameraMode {

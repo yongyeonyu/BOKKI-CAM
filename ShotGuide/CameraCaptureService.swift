@@ -6658,7 +6658,7 @@ actor CameraCaptureService {
             // STBAUT1011: test-only comparison against the former system Auto.
             // Normal capture always resolves Auto through the low-latency policy.
             if currentSettings.effectiveVideoStabilizationChoice == .auto {
-                connection.preferredVideoStabilizationMode = .auto
+                _ = VideoStabilizationConnectionRuntime.applySystemAutomaticLatencyProbe(to: connection)
             } else {
                 _ = VideoStabilizationConnectionRuntime.apply(VideoModeStabilizationPolicy.movieOutputPreference(
                     for: currentSettings.singleCameraMode, horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
@@ -6944,7 +6944,9 @@ actor CameraCaptureService {
         // STBAUT1011: hardware EIS owns the normal path. Horizon's renderer
         // combines roll with causal gyro stabilization without double EIS.
         let rollOn = (settings.singleCameraMode == .video || settings.mode == .cinematic) && settings.horizonLockMode.isEnabled
-        let shakeOn = rollOn && settings.effectiveVideoStabilizationChoice != .off
+        // STBOF1015A: EIS selection no longer enables software gyro shake.
+        // let shakeOn = rollOn && settings.effectiveVideoStabilizationChoice != .off
+        let shakeOn = false
         let pipelineOn = rollOn
         // Roll supplies its own crop via its lock mode.
         let mode: HorizonLockMode = rollOn ? settings.horizonLockMode : .off

@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CameraCore
+import CameraHardwareKit
 import CoreGraphics
 import CoreImage
 import CoreMedia
@@ -256,12 +257,11 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         videoAppendGroup.enter()
         lock.unlock()
         defer { videoAppendGroup.leave() }
-        _ = appendVideoConcurrently(
+        return appendVideoConcurrently(
             sampleBuffer,
             side: side,
             writerLock: writerLock
         )
-        return true
     }
 
     public func appendAudio(
@@ -367,7 +367,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 throw captureErrorFactory("멀티캠 녹화가 이미 종료되었습니다.")
             }
             self.didFinish = true
-            if let startupError = self.startupError { throw startupError }
+            if let startupError = self.startupError, !self.didStart { throw startupError }
             guard self.didStart,
                   let commonStart = self.commonStart,
                   let frontFirst = self.frontFirst,
@@ -394,7 +394,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 
         let videoDrainBeganAt = ProcessInfo.processInfo.systemUptime
         guard await waitForGroup(videoAppendGroup, timeout: 5) else {
-            writers.forEach { $0.cancelWriting() }
+            writers.forEach { RecordingWriterFinishOwner.cancelPreservingOutput($0) }
             _ = await waitForGroup(videoAppendGroup, timeout: 1)
             let error = captureErrorFactory("멀티캠 영상 writer 입력 종료가 5초를 초과했습니다.")
             record(error: error, event: "multicam_video_append_drain_timed_out")
@@ -406,7 +406,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         )
         let appendError = lock.withLock { startupError }
         if let appendError {
-            writers.forEach { $0.cancelWriting() }
+            writers.forEach { RecordingWriterFinishOwner.cancelPreservingOutput($0) }
             throw appendError
         }
 
@@ -414,7 +414,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         backWriterLock.withLock { finishContext.backVideoInput?.markAsFinished() }
 
         guard await waitForGroup(audioAppendGroup, timeout: 5) else {
-            writers.forEach { $0.cancelWriting() }
+            writers.forEach { RecordingWriterFinishOwner.cancelPreservingOutput($0) }
             let error = captureErrorFactory("멀티캠 오디오 writer 입력 종료가 5초를 초과했습니다.")
             record(error: error, event: "multicam_audio_append_drain_timed_out")
             throw error
@@ -456,7 +456,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
 
         let writerFinishBeganAt = ProcessInfo.processInfo.systemUptime
-        await finishWriters(writers)
+        try await finishWriters(writers)
         let writerFinishMilliseconds = max(
             0,
             (ProcessInfo.processInfo.systemUptime - writerFinishBeganAt) * 1_000
@@ -592,6 +592,19 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             return
         }
         if !missingAudioRouteIDs.isEmpty {
+            let required = Set([frontAudioRouteID, backAudioRouteID].compactMap { $0 })
+                .union(stemURLs.keys)
+            let missingRequired = missingAudioRouteIDs.intersection(required)
+            if !missingRequired.isEmpty {
+                // RVWAP1015A: a late required input cannot be added after
+                // startWriting. Fail explicitly rather than save a silent take.
+                startupError = captureErrorFactory("멀티캠 필수 오디오 입력이 준비되지 않았습니다. 녹화를 다시 시작해 주세요.")
+                record("multicam_required_audio_start_failed", fields: [
+                    "missing_required_route_count": String(missingRequired.count),
+                    "grace_milliseconds": "750"
+                ])
+                return
+            }
             record("multicam_silent_audio_routes_dropped", fields: [
                 "route_ids": missingAudioRouteIDs.sorted().joined(separator: ","),
                 "grace_milliseconds": "750"
@@ -1192,6 +1205,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         if case let .rejected(reason) = result {
             videoBackPressureDrops += 1
             videoAppendFailureReasons[reason, default: 0] += 1
+            // RVWAP1015A: a rejected native frame must not produce a successful
+            // movie with a frozen/absent video interval and continued audio.
+            startupError = startupError ?? captureErrorFactory("멀티캠 영상 입력 실패: \(reason). 촬영 파일은 보존합니다.")
         }
         pressureTransition = observeStoragePressureLocked(
             now: ProcessInfo.processInfo.systemUptime
@@ -1620,16 +1636,12 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
     }
 
-    private func finishWriters(_ writers: [AVAssetWriter]) async {
-        await withCheckedContinuation { continuation in
-            let group = DispatchGroup()
-            for writer in writers {
-                group.enter()
-                writer.finishWriting { group.leave() }
-            }
-            group.notify(queue: .global(qos: .userInitiated)) {
-                continuation.resume()
-            }
+    private func finishWriters(_ writers: [AVAssetWriter]) async throws {
+        let completed = await RecordingWriterFinishOwner(writers: writers).finish()
+        guard completed || writers.allSatisfy({ $0.status == .completed }) else {
+            let error = captureErrorFactory("멀티캠 파일 마감 콜백이 30초를 초과했습니다. 완료된 촬영 파일은 보존합니다.")
+            record(error: error, event: "multicam_writer_finish_timed_out")
+            throw error
         }
     }
 

@@ -70,6 +70,10 @@ final class CaptureProcessingQueueTests: XCTestCase {
         XCTAssertTrue(firstStarted)
 
         try await queue.reorder(["photo:c", "photo:b", "video:active"])
+        // RVWAP1015A: runner order alone did not expose a moved active slot,
+        // since the worker had already picked it. Assert the persisted/readback order.
+        let reordered = await queue.snapshot()
+        XCTAssertEqual(reordered.map(\.id), ["video:active", "photo:c", "photo:b"])
         await harness.release("video:active")
         let completed = await worker.value
         let invocations = await harness.invocations()

@@ -8,6 +8,250 @@ import Photos
 
 final class ShotGuideUITests: XCTestCase {
     @MainActor
+    func testALBUI1014APhysicalAlbumPreviewGridInfoAndSelection() throws {
+        try XCTSkipIf(isSimulator, "Existing physical library only")
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_RUN_ALBUM_STYLE"] == "1")
+        if let systemDialogMonitor {
+            removeUIInterruptionMonitor(systemDialogMonitor)
+            self.systemDialogMonitor = nil
+        }
+        app.launchArguments = ["-ShotGuideControlsExpanded", "-ShotGuideCameraDemo",
+            "-ShotGuideUITestCameraRestricted", "-ShotGuideUITestPerformanceManualStart",
+            "-ShotGuideUITestNoPreferencePersistence", "-ShotGuideUITestIsolatePendingWork",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        launchAndAssertSurface()
+        let recent = app.buttons["shotguide.camera.recent"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 10))
+        recent.tap()
+        let position = app.staticTexts["shotguide.photo.library.position"]
+        XCTAssertTrue(position.waitForExistence(timeout: 20), "Existing Photos permission and assets required")
+        let before = position.label
+        XCTAssertTrue(app.buttons["shotguide.photo.library.showGrid"].isHittable)
+        XCTAssertTrue(app.buttons["shotguide.photo.library.info"].isHittable)
+        keepScreenshot("ALBUI1014A-preview-controls")
+        app.buttons["shotguide.photo.library.info"].tap()
+        XCTAssertTrue(app.staticTexts["Dimensions"].waitForExistence(timeout: 5))
+        keepScreenshot("ALBUI1014A-information")
+        app.navigationBars.buttons["Done"].firstMatch.tap()
+        app.buttons["shotguide.photo.library.showGrid"].tap()
+        let tiles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
+            "shotguide.photo.library.gridAsset."))
+        XCTAssertTrue(tiles.firstMatch.waitForExistence(timeout: 10))
+        keepScreenshot("ALBUI1014A-grid")
+        let visible = tiles.allElementsBoundByIndex.filter { $0.isHittable }
+        XCTAssertGreaterThan(visible.count, 1)
+        try XCTSkipUnless(visible.count > 1, "Two existing visible assets required")
+        visible[1].tap()
+        XCTAssertTrue(position.waitForExistence(timeout: 10))
+        XCTAssertNotEqual(position.label, before, "Grid choice must select the tapped existing asset")
+        app.buttons["shotguide.photo.library.close"].tap()
+        XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testPRVZM1015APhysicalPreviewAndZoomRailDoNotOverlapOrShowCropBorder() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기 미리보기 기하 검증에서만 실행합니다.")
+        try XCTSkipIf(isSimulator, "실제 단일 카메라 미리보기와 lens rail이 필요합니다.")
+
+        app = XCUIApplication()
+        app.launchArguments = allvalPhysicalArguments(mode: "video") + [
+            "-ShotGuideUITestSkipPhotoSave", "-camera.rideHUD.enabled", "NO",
+            "-camera.video.horizonLockMode", "off"
+        ]
+        launchAndAssertSurface()
+        defer { app.terminate() }
+        dismissDeviceStatusAlertIfNeeded()
+        try requireAppPermissions(microphone: false)
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+
+        let viewport = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.single.viewport").firstMatch
+        let lensStrip = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.lensStrip").firstMatch
+        let crop = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.capture.crop").firstMatch
+        XCTAssertTrue(viewport.waitForExistence(timeout: 15))
+        XCTAssertTrue(lensStrip.waitForExistence(timeout: 10))
+        XCTAssertTrue(crop.waitForExistence(timeout: 10), "The selected video aspect must expose its saved-area bounds")
+        XCTAssertGreaterThan(viewport.frame.width, 0)
+        XCTAssertGreaterThan(viewport.frame.height, 0)
+        XCTAssertGreaterThanOrEqual(lensStrip.frame.minY - viewport.frame.maxY, 7,
+                                    "The live preview must leave at least 8pt before the zoom rail")
+        XCTAssertTrue(app.buttons["shotguide.camera.zoom.1.0"].isHittable)
+
+        keepScreenshot("PRVZM1015A-preview-and-zoom-rail")
+        let screenshot = app.screenshot()
+        let yellowCoverage = maximumYellowCropEdgeCoverage(
+            screenshot: screenshot,
+            cropFrame: crop.frame,
+            appFrame: app.frame
+        )
+        XCTAssertLessThan(yellowCoverage, 0.55,
+                          "The saved-area guide must not render a continuous yellow outline")
+    }
+
+    @MainActor
+    func testMICWZ1015APhysicalMicWidgetStepsResizeAndRestore() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기 마이크 위젯 제스처 검증에서만 실행합니다.")
+        try XCTSkipIf(isSimulator, "실제 마이크 입력이 필요합니다.")
+
+        app = XCUIApplication()
+        app.launchArguments = allvalPhysicalArguments(mode: "video") + ["-ShotGuideControlsExpanded"]
+        launchAndAssertSurface()
+        defer { app.terminate() }
+        dismissDeviceStatusAlertIfNeeded()
+        try requireAppPermissions(microphone: true)
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+
+        var waveformToggle: XCUIElement?
+        var waveformWasOn: Bool?
+        var editButton: XCUIElement?
+        var editModeActive = false
+        var widget: XCUIElement?
+        var restoreBadge: XCUIElement?
+        var restoreHandleQuery: XCUIElementQuery?
+        var restoreStep: Int?
+        var restoreScale: Double?
+        defer {
+            // Reverse any canonical scale change even when an assertion or skip
+            // exits the body early. Off-grid raw values are never changed because
+            // the body skips before assigning restoreStep.
+            if let restoreStep, let restoreScale, let widget, let badge = restoreBadge,
+               let handleQuery = restoreHandleQuery,
+               let editButton, app.state == .runningForeground {
+                if !handleQuery.firstMatch.exists {
+                    editButton.tap()
+                    editModeActive = true
+                }
+                for _ in 0..<22 {
+                    guard let currentStep = microphoneSizeStep(in: badge.value as? String ?? ""),
+                          currentStep != restoreStep,
+                          handleQuery.firstMatch.exists else { break }
+                    let nextStep = currentStep + (currentStep < restoreStep ? 1 : -1)
+                    dragMicrophoneHandleOneStep(
+                        widget: widget, handle: handleQuery.firstMatch,
+                        scale: microphoneSizeScale(in: widget.value as? String ?? "") ?? restoreScale,
+                        direction: currentStep < restoreStep ? 1 : -1
+                    )
+                    guard waitForMicrophoneSizeStep(nextStep, in: badge, timeout: 3) else { break }
+                }
+                XCTAssertEqual(microphoneSizeStep(in: badge.value as? String ?? ""), restoreStep,
+                               "Deferred cleanup must restore the original microphone size step")
+                XCTAssertEqual(microphoneSizeScale(in: widget.value as? String ?? ""), restoreScale,
+                               "Deferred cleanup must restore the original canonical scale")
+            }
+
+            if editModeActive, let editButton, app.state == .runningForeground {
+                editButton.tap()
+                editModeActive = false
+            }
+            if let handleQuery = restoreHandleQuery, app.state == .runningForeground {
+                XCTAssertFalse(handleQuery.firstMatch.exists,
+                               "Deferred cleanup must leave microphone edit mode off")
+            }
+            if let restoreStep, let restoreScale, let widget, app.state == .runningForeground {
+                let finalValue = widget.value as? String ?? ""
+                XCTAssertEqual(microphoneSizeStep(in: finalValue), restoreStep,
+                               "Final readback after edit mode exits must match the original size step")
+                XCTAssertEqual(microphoneSizeScale(in: finalValue), restoreScale,
+                               "Final readback after edit mode exits must match the initial isolated widget scale")
+            }
+            if let waveformToggle, let waveformWasOn, app.state == .runningForeground {
+                let current = (waveformToggle.value as? String) == "1"
+                if current != waveformWasOn { waveformToggle.tap() }
+                XCTAssertEqual((waveformToggle.value as? String) == "1", waveformWasOn,
+                               "Deferred cleanup must restore the original waveform toggle")
+            }
+        }
+
+        let waveformControl = app.buttons["shotguide.camera.analysis.waveform"]
+        waveformToggle = waveformControl
+        XCTAssertTrue(waveformControl.waitForExistence(timeout: 10))
+        let wasWaveformOn = (waveformControl.value as? String) == "1"
+        waveformWasOn = wasWaveformOn
+        if !wasWaveformOn { waveformControl.tap() }
+        let liveCards = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.live")
+        let hasLiveWaveform = waitForElementCount(liveCards, minimum: 1, timeout: 20)
+        XCTAssertTrue(hasLiveWaveform,
+                      "BOKKI CAM reports microphone permission granted, so missing live waveform is a route behavior failure")
+        guard hasLiveWaveform else { return }
+
+        let edit = app.buttons["shotguide.audio.microphone.edit"]
+        editButton = edit
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        edit.tap()
+        editModeActive = true
+        let widgets = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.back")
+        guard widgets.firstMatch.waitForExistence(timeout: 10) else {
+            throw XCTSkip("No back microphone widget route is exposed on this device.")
+        }
+        let targetWidget = widgets.firstMatch
+        widget = targetWidget
+        let badgeQuery = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.audio.waveform.back.sizeStep.")
+        )
+        let resizeHandleQuery = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.audio.waveform.back.resizeHandle.")
+        )
+        restoreBadge = badgeQuery.firstMatch
+        restoreHandleQuery = resizeHandleQuery
+        guard badgeQuery.firstMatch.waitForExistence(timeout: 5),
+              resizeHandleQuery.firstMatch.waitForExistence(timeout: 5) else {
+            throw XCTSkip("Microphone edit size controls are unavailable in this UI configuration.")
+        }
+        let badge = badgeQuery.firstMatch
+        let targetHandleQuery = resizeHandleQuery
+        let targetBadge = badge
+        let initialValue = try XCTUnwrap(targetWidget.value as? String)
+        let initialStep = try XCTUnwrap(microphoneSizeStep(in: initialValue))
+        let initialScale = try XCTUnwrap(microphoneSizeScale(in: initialValue))
+        // Skip legacy off-grid or clamped endpoint values: restoring those through
+        // the new step control would rewrite the user's original raw scale.
+        let canonicalScale = 0.55 + Double(initialStep) * 0.05
+        try XCTSkipUnless(initialStep > 0 && initialStep < 21
+                          && abs(initialScale - canonicalScale) < 0.001,
+                          "A reversible one-step transaction requires a canonical non-endpoint saved scale.")
+        restoreStep = initialStep
+        restoreScale = initialScale
+        let initialFrame = targetWidget.frame
+        let initialAspect = initialFrame.width / max(initialFrame.height, 1)
+        XCTAssertEqual(targetBadge.value as? String, String(initialStep))
+
+        dragMicrophoneHandleOneStep(widget: targetWidget, handle: targetHandleQuery.firstMatch,
+                                    scale: initialScale, direction: 1)
+        let advancedStep = initialStep + 1
+        XCTAssertTrue(waitForMicrophoneSizeStep(advancedStep, in: targetBadge, timeout: 5),
+                       "The microphone handle should advance exactly one HUD size step")
+        let advancedFrame = targetWidget.frame
+        XCTAssertEqual(advancedFrame.width / max(advancedFrame.height, 1),
+                       initialAspect, accuracy: 0.02,
+                       "The microphone widget must scale uniformly")
+        keepScreenshot("MICWZ1015A-microphone-step-\(advancedStep)")
+
+        // Normal-path restoration is also checked here; defer repeats the
+        // bounded inverse transaction if any later assertion/throw interrupts it.
+        dragMicrophoneHandleOneStep(widget: targetWidget, handle: targetHandleQuery.firstMatch,
+                                    scale: microphoneSizeScale(in: targetWidget.value as? String ?? "") ?? initialScale,
+                                    direction: -1)
+        XCTAssertTrue(waitForMicrophoneSizeStep(initialStep, in: targetBadge, timeout: 5))
+        edit.tap()
+        editModeActive = false
+        XCTAssertFalse(targetHandleQuery.firstMatch.exists, "The resize handle must disappear when editing ends")
+        XCTAssertEqual(microphoneSizeStep(in: targetWidget.value as? String ?? ""), initialStep,
+                       "The restored size step must survive leaving edit mode")
+        XCTAssertEqual(targetWidget.frame.width, initialFrame.width, accuracy: 2)
+        XCTAssertEqual(targetWidget.frame.height, initialFrame.height, accuracy: 2)
+
+        keepScreenshot("MICWZ1015A-microphone-restored-after-edit")
+    }
+
+    @MainActor
     func testOMNASP1009OmniOnAndOffRecordTheSamePortraitAspect() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1")
         try XCTSkipIf(isSimulator, "Actual camera and microphone recording")
@@ -721,6 +965,7 @@ final class ShotGuideUITests: XCTestCase {
 
     private func allvalPhysicalArguments(mode: String) -> [String] {
         ["-ShotGuideInitialMode", mode, "-ShotGuideUITestRecordingRepeat", "-ShotGuideUITestNoPreferencePersistence",
+         "-ShotGuideUITestAppPermissionReadback",
          "-ShotGuideUITestCameraCapabilityProbe", "-camera.creator.singleSensor", "YES",
          "-camera.video.resolution", "1920x1080", "-camera.video.frameRate", "30",
          "-camera.video.dual.front.resolution", "1920x1080", "-camera.video.dual.front.frameRate", "30",
@@ -728,6 +973,36 @@ final class ShotGuideUITests: XCTestCase {
          "-camera.position", "back", "-camera.autoMacro", "YES", "-camera.hdr", "NO",
          "-camera.video.horizonLockMode", "off", "-camera.audio.enhancedMicrophoneEnabled", "NO",
          "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+    }
+
+    private func requireAppPermissions(microphone: Bool) throws {
+        let readback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.permissionReadback").firstMatch
+        XCTAssertTrue(readback.waitForExistence(timeout: 15),
+                      "The BOKKI CAM app must expose its opt-in permission readback")
+        let value = try XCTUnwrap(readback.value as? String,
+                                  "The app permission readback must have an accessibility value")
+        let cameraAuthorized = try XCTUnwrap(
+            permissionReadbackBoolean("cameraAuthorized", in: value),
+            "Malformed app permission readback: \(value)"
+        )
+        let microphoneGranted = try XCTUnwrap(
+            permissionReadbackBoolean("microphoneGranted", in: value),
+            "Malformed app permission readback: \(value)"
+        )
+        guard cameraAuthorized else {
+            throw XCTSkip("BOKKI CAM reports camera permission is not authorized")
+        }
+        if microphone && !microphoneGranted {
+            throw XCTSkip("BOKKI CAM reports microphone permission is not granted")
+        }
+    }
+
+    private func permissionReadbackBoolean(_ key: String, in value: String) -> Bool? {
+        guard let field = value.split(separator: ";").first(where: { $0.hasPrefix(key + "=") }) else {
+            return nil
+        }
+        return Bool(String(field.dropFirst(key.count + 1)))
     }
 
     func testAPRAUT1007AutoApertureUsesLiveReadbackOnPhysicalDevice() throws {
@@ -7051,6 +7326,135 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testCODERV2701PiPAndHUDStayBoundedAndMenusWorkAcrossLogicalOrientations() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기 PiP·HUD 결합 화면 검증에서만 실행합니다.")
+        try XCTSkipIf(isSimulator, "실제 멀티카메라 preview가 필요합니다.")
+
+        // This test injects the interface/camera orientation for layout coverage.
+        // It deliberately never changes XCUIDevice.shared.orientation.
+        for orientation in ["portrait", "landscapeRight"] {
+            for isCircle in [true, false] {
+                app = XCUIApplication()
+                app.launchArguments = allvalPhysicalArguments(mode: "dualCapture") + [
+                    "-ShotGuideUITestSkipPhotoSave", "-ShotGuideUITestRideHUDPreview",
+                    "-ShotGuideUITestResetRideHUDLayout", "-ShotGuideUITestResourceCapability",
+                    "-ShotGuideUITestOrientation", "-ShotGuideUITestPhysicalOrientation", orientation,
+                    "-camera.rideHUD.enabled", "YES", "-camera.rideHUD.style", "dashboard",
+                    "-camera.multicam.layout", "equalSplit",
+                    "-camera.multicam.rotation.back", "0", "-camera.multicam.rotation.front", "0"
+                ]
+                launchAndAssertSurface()
+                dismissDeviceStatusAlertIfNeeded()
+                try requireAppPermissions(microphone: true)
+                let capability = app.staticTexts["shotguide.resource.capabilityReadback"]
+                let modesReady = XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "value CONTAINS %@", ";modes="), object: capability
+                )
+                _ = XCTWaiter.wait(for: [modesReady], timeout: 15)
+                guard capability.exists,
+                      let capabilityValue = capability.value as? String,
+                      let modesField = capabilityValue.components(separatedBy: ";modes=").last,
+                      modesField.split(separator: ",").contains("dualCapture") else {
+                    app.terminate()
+                    throw XCTSkip("This device does not advertise the dualCapture camera mode.")
+                }
+                let capture = app.buttons["shotguide.capture"]
+                XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60),
+                              "DualCapture graph must be ready before checking PiP and HUD geometry")
+                let orientationReadback = app.descendants(matching: .any)
+                    .matching(identifier: "shotguide.camera.orientationReadback").firstMatch
+                XCTAssertTrue(orientationReadback.waitForExistence(timeout: 5))
+                XCTAssertTrue((orientationReadback.value as? String ?? "").hasPrefix(orientation + "|"),
+                              "The injected logical orientation must be visible in the readback")
+
+                let layoutMenu = app.buttons["shotguide.camera.dual.layout"]
+                XCTAssertTrue(layoutMenu.waitForExistence(timeout: 10))
+                layoutMenu.tap()
+                let pipOption = app.buttons["shotguide.camera.dual.layout.option.pictureInPicture"]
+                XCTAssertTrue(pipOption.waitForExistence(timeout: 5))
+                XCTAssertTrue(pipOption.isHittable)
+                pipOption.tap()
+                XCTAssertTrue(waitForAccessibilityValue("Picture in Picture", in: layoutMenu, timeout: 10))
+                XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60),
+                              "PiP layout change must finish before measuring the panes")
+
+                let hudMenu = app.buttons["shotguide.ride.hud.menu"]
+                XCTAssertTrue(hudMenu.waitForExistence(timeout: 10))
+                XCTAssertTrue(hudMenu.isHittable)
+                hudMenu.tap()
+                let turnOff = app.buttons["Turn GPS HUD Off"]
+                XCTAssertTrue(turnOff.waitForExistence(timeout: 5))
+                XCTAssertTrue(turnOff.isHittable)
+                turnOff.tap()
+                XCTAssertTrue(waitForAccessibilityValue("Off", in: hudMenu, timeout: 5))
+                hudMenu.tap()
+                let turnOn = app.buttons["Turn GPS HUD On"]
+                XCTAssertTrue(turnOn.waitForExistence(timeout: 5))
+                XCTAssertTrue(turnOn.isHittable)
+                turnOn.tap()
+                XCTAssertTrue(waitForAccessibilityValue("On", in: hudMenu, timeout: 5))
+
+                let maskToggle = app.buttons["shotguide.camera.dual.mask"]
+                XCTAssertTrue(maskToggle.waitForExistence(timeout: 10))
+                let currentlyCircle = maskToggle.label.contains("Circular") || maskToggle.label.contains("원형")
+                if currentlyCircle != isCircle {
+                    let oldLabel = maskToggle.label
+                    maskToggle.tap()
+                    let maskChanged = XCTNSPredicateExpectation(
+                        predicate: NSPredicate { _, _ in maskToggle.label != oldLabel }, object: maskToggle
+                    )
+                    XCTAssertEqual(XCTWaiter.wait(for: [maskChanged], timeout: 5), .completed,
+                                   "The PiP mask menu must switch between circle and rounded modes")
+                    XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60),
+                                  "Mask change must settle before measuring the PiP bounds")
+                }
+
+                let panes = ["front", "back"].map { pane in
+                    app.descendants(matching: .any)
+                        .matching(identifier: "shotguide.multicam.preview.\(pane)").firstMatch
+                }
+                for pane in panes { XCTAssertTrue(pane.waitForExistence(timeout: 20)) }
+                let main = panes.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }!
+                let pip = panes.first { $0.identifier != main.identifier }!
+                let canvas = main.frame
+                XCTAssertGreaterThan(canvas.width, 0)
+                XCTAssertGreaterThan(canvas.height, 0)
+                XCTAssertGreaterThanOrEqual(pip.frame.minX, canvas.minX - 2)
+                XCTAssertGreaterThanOrEqual(pip.frame.minY, canvas.minY - 2)
+                XCTAssertLessThanOrEqual(pip.frame.maxX, canvas.maxX + 2)
+                XCTAssertLessThanOrEqual(pip.frame.maxY, canvas.maxY + 2)
+
+                let video = app.descendants(matching: .any)
+                    .matching(identifier: "shotguide.ride.hud.videoBounds").firstMatch
+                XCTAssertTrue(video.waitForExistence(timeout: 10))
+                let bounds = video.frame
+                XCTAssertGreaterThan(bounds.width, 0)
+                XCTAssertGreaterThan(bounds.height, 0)
+                let widgets = ["map", "date", "altitude", "speed", "distance", "pace"].map { id in
+                    app.descendants(matching: .any)
+                        .matching(identifier: "shotguide.ride.hud.widget.\(id)").firstMatch
+                }
+                for widget in widgets {
+                    XCTAssertTrue(widget.waitForExistence(timeout: 10), widget.identifier)
+                    XCTAssertTrue(bounds.insetBy(dx: -1, dy: -1).contains(widget.frame),
+                                  "HUD \(widget.identifier) must stay inside the video bounds")
+                }
+                XCTAssertTrue(maskToggle.isHittable)
+                XCTAssertTrue(layoutMenu.isHittable)
+                XCTAssertTrue(hudMenu.isHittable)
+                keepScreenshot("CODERV2701-pip-hud-\(orientation)-\(isCircle ? "circle" : "rounded")")
+                let evidence = XCTAttachment(string:
+                    "logicalOrientation=\(orientation);deviceOrientationOverrideOnly=true;mask=\(isCircle ? "circle" : "rounded");main=\(canvas);pip=\(pip.frame);hudBounds=\(bounds);widgets=\(widgets.map { "\($0.identifier):\($0.frame)" }.joined(separator: ";"))")
+                evidence.name = "CODERV2701-PiP-HUD-\(orientation)-\(isCircle ? "circle" : "rounded")-readback"
+                evidence.lifetime = .keepAlways
+                add(evidence)
+                app.terminate()
+            }
+        }
+    }
+
     func testFLTCRN1001CreatorMenusFollowActualPreviewCorners() throws {
         try XCTSkipIf(isSimulator, "Creator demo uses a single preview; native dual-pane bounds are verified on the physical iPhone.")
         app.launchArguments = ["-ShotGuideInitialMode", "creator", "-ShotGuideUITestNoPreferencePersistence",
@@ -12688,6 +13092,104 @@ final class ShotGuideUITests: XCTestCase {
         screenshot.name = "ShotGuide dual recording soak final"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+    }
+
+    private func microphoneSizeStep(in value: String) -> Int? {
+        guard let range = value.range(of: "Size ") else { return nil }
+        let suffix = value[range.upperBound...]
+        let token = suffix.prefix { $0.isNumber || $0 == "-" }
+        return Int(token)
+    }
+
+    private func microphoneSizeScale(in value: String) -> Double? {
+        guard let range = value.range(of: "Scale ") else { return nil }
+        let suffix = value[range.upperBound...]
+        let token = suffix.prefix { $0.isNumber || $0 == "." || $0 == "-" }
+        return Double(token)
+    }
+
+    private func dragMicrophoneHandleOneStep(
+        widget: XCUIElement,
+        handle: XCUIElement,
+        scale: Double,
+        direction: CGFloat
+    ) {
+        let delta = max(2.5, widget.frame.width / max(CGFloat(scale), 0.01) * 0.051) * direction
+        let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let finish = start.withOffset(CGVector(dx: delta, dy: -delta))
+        start.press(forDuration: 0.15, thenDragTo: finish)
+    }
+
+    private func waitForMicrophoneSizeStep(
+        _ step: Int,
+        in badge: XCUIElement,
+        timeout: TimeInterval
+    ) -> Bool {
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", String(step)),
+            object: badge
+        )
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func maximumYellowCropEdgeCoverage(
+        screenshot: XCUIScreenshot,
+        cropFrame: CGRect,
+        appFrame: CGRect
+    ) -> Double {
+        guard let image = screenshot.image.cgImage,
+              image.width > 0, image.height > 0,
+              appFrame.width > 0, appFrame.height > 0,
+              !cropFrame.isEmpty else { return 1 }
+        let scaleX = CGFloat(image.width) / appFrame.width
+        let scaleY = CGFloat(image.height) / appFrame.height
+        let local = cropFrame.offsetBy(dx: -appFrame.minX, dy: -appFrame.minY)
+        let minX = max(0, min(image.width - 1, Int((local.minX * scaleX).rounded())))
+        let maxX = max(0, min(image.width - 1, Int((local.maxX * scaleX).rounded())))
+        let minY = max(0, min(image.height - 1, Int((local.minY * scaleY).rounded())))
+        let maxY = max(0, min(image.height - 1, Int((local.maxY * scaleY).rounded())))
+        guard maxX > minX, maxY > minY else { return 1 }
+        let bytesPerRow = image.width * 4
+        var rgba = [UInt8](repeating: 0, count: bytesPerRow * image.height)
+        let rendered = rgba.withUnsafeMutableBytes { buffer -> Bool in
+            guard let baseAddress = buffer.baseAddress,
+                  let context = CGContext(
+                    data: baseAddress,
+                    width: image.width,
+                    height: image.height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: bytesPerRow,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue
+                        | CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return true
+        }
+        guard rendered else { return 1 }
+        func isYellow(_ x: Int, _ y: Int) -> Bool {
+            let offset = y * bytesPerRow + x * 4
+            return rgba[offset] > 205 && rgba[offset + 1] > 145 && rgba[offset + 2] < 115
+        }
+        func horizontalCoverage(at y: Int) -> Double {
+            var hits = 0
+            for x in minX...maxX {
+                let lower = max(0, y - 2), upper = min(image.height - 1, y + 2)
+                if (lower...upper).contains(where: { isYellow(x, $0) }) { hits += 1 }
+            }
+            return Double(hits) / Double(maxX - minX + 1)
+        }
+        func verticalCoverage(at x: Int) -> Double {
+            var hits = 0
+            for y in minY...maxY {
+                let lower = max(0, x - 2), upper = min(image.width - 1, x + 2)
+                if (lower...upper).contains(where: { isYellow($0, y) }) { hits += 1 }
+            }
+            return Double(hits) / Double(maxY - minY + 1)
+        }
+        let horizontal = [minY, maxY].map(horizontalCoverage).max() ?? 0
+        let vertical = [minX, maxX].map(verticalCoverage).max() ?? 0
+        return max(horizontal, vertical)
     }
 }
 

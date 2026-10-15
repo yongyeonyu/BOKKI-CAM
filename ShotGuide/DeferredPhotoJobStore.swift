@@ -42,6 +42,8 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
     let saveToPhotos: Bool
     let createdAt: Date
     var storagePolicy: CaptureOutputStoragePolicy
+    /// nil preserves the pre-intent original-first Photos behavior.
+    var publishOriginalToPhotos: Bool?
     let regionalLUT: RegionLUTSnapshot?
     /// APRALL2801: requested software depth-of-field f-number, nil when the
     /// effect is off. Applied as a masked background blur during processing.
@@ -77,6 +79,10 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
         originalFiles.keys.sorted()
     }
 
+    var publishesOriginalsToPhotos: Bool {
+        publishOriginalToPhotos ?? true
+    }
+
     init(
         kind: DeferredPhotoJobKind,
         takeID: String,
@@ -97,6 +103,7 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
         saveToPhotos: Bool,
         createdAt: Date,
         storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
+        publishOriginalToPhotos: Bool? = nil,
         regionalLUT: RegionLUTSnapshot? = nil,
         softwareApertureFNumber: Double? = nil,
         portraitEffects: PortraitEffectsConfiguration? = nil,
@@ -133,6 +140,7 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
         self.saveToPhotos = saveToPhotos
         self.createdAt = createdAt
         self.storagePolicy = storagePolicy
+        self.publishOriginalToPhotos = publishOriginalToPhotos
         self.regionalLUT = regionalLUT
         self.softwareApertureFNumber = softwareApertureFNumber
         self.portraitEffects = portraitEffects
@@ -157,7 +165,7 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
         case lutConfiguration, outputFormat, compositionRequest, photoCodec
         case lutIdentifier, backgroundOnly, standardIntensity, metadataSnapshot, nativeMetadata
         case originalFiles, auxiliaryFiles, lutFile, saveToPhotos, createdAt
-        case storagePolicy, regionalLUT, legacyOutputStoragePolicy
+        case storagePolicy, publishOriginalToPhotos, regionalLUT, legacyOutputStoragePolicy
         case softwareApertureFNumber, portraitEffects, portraitLightingEffect
         case portraitLightingIntensity
         case derivativeFiles, derivativePairedVideoFiles, compositionFiles
@@ -194,6 +202,7 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
             CaptureOutputStoragePolicy.self,
             forKey: .storagePolicy
         ) ?? Self.legacyDefaultStoragePolicy(for: decodedSchema)
+        publishOriginalToPhotos = try values.decodeIfPresent(Bool.self, forKey: .publishOriginalToPhotos)
         regionalLUT = try values.decodeIfPresent(RegionLUTSnapshot.self, forKey: .regionalLUT)
         softwareApertureFNumber = try values.decodeIfPresent(Double.self, forKey: .softwareApertureFNumber)
         portraitEffects = try values.decodeIfPresent(
@@ -267,6 +276,13 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
 
     var expectedCompositionKeys: [String] {
         compositionRequest.map { [$0.targetFOV.rawValue] } ?? []
+    }
+
+    var publishedDerivativeKeys: [String] {
+        CaptureLUTPublicationPolicy.publishesDerivativesAsFinalOutputs(
+            publishesOriginalsToPhotos: publishesOriginalsToPhotos,
+            hasComposition: !expectedCompositionKeys.isEmpty
+        ) ? expectedDerivativeKeys : []
     }
 
     var hasPortraitEffectsConfiguration: Bool {

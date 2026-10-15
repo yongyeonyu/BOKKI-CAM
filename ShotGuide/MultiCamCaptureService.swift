@@ -162,13 +162,15 @@ actor MultiCamCaptureService {
         let front = HorizonLockFrameProcessor(
             mode: settings.horizonLockMode,
             responsiveness: settings.horizonLockResponsiveness,
-            translationEnabled: settings.effectiveVideoStabilizationChoice != .off,
+            // STBOF1015A: translationEnabled: settings.effectiveVideoStabilizationChoice != .off,
+            translationEnabled: false,
             rollEnabled: true
         )
         let back = HorizonLockFrameProcessor(
             mode: settings.horizonLockMode,
             responsiveness: settings.horizonLockResponsiveness,
-            translationEnabled: settings.effectiveVideoStabilizationChoice != .off,
+            // STBOF1015A: translationEnabled: settings.effectiveVideoStabilizationChoice != .off,
+            translationEnabled: false,
             rollEnabled: true
         )
         for (processor, device) in [(front, frontInput?.device), (back, backInput?.device)] {
@@ -1527,7 +1529,15 @@ actor MultiCamCaptureService {
                     )
                 } catch {
                     let nativeFailure = "writer_admission_failed: \(String(describing: error))"
-                    if let region = realtimePiPRequest.screenCaptureRegion {
+                    // RECSP1015A: an implicit screen-capture permission/preparation
+                    // must not hold the user's camera start. Native source movies
+                    // retain the selected PIP/HUD plan for the existing deferred path.
+                    var explicitScreenFallbackTest = false
+                    #if SHOTGUIDE_RECORDING_ACCEPTANCE
+                    explicitScreenFallbackTest = ProcessInfo.processInfo.arguments
+                        .contains("-ShotGuideUITestForceScreenPiP")
+                    #endif
+                    if explicitScreenFallbackTest, let region = realtimePiPRequest.screenCaptureRegion {
                         do {
                             realtimeRecorder = try await PiPScreenCaptureFallback.prepare(
                                 outputURL: takeDirectory.appendingPathComponent("pip-screen.mov"),
@@ -1545,7 +1555,7 @@ actor MultiCamCaptureService {
                         } catch {
                             realtimeFailure = nativeFailure + ";screen_fallback:" + String(describing: error)
                         }
-                    } else { realtimeFailure = nativeFailure + ";screen_fallback:preview_region_unavailable" }
+                    } else { realtimeFailure = nativeFailure + ";deferred_composition_from_native_sources" }
                 }
             }
         }
@@ -2110,7 +2120,9 @@ actor MultiCamCaptureService {
             let readback = try await MediaTrackReadback.validateMovie(
                 at: url,
                 expectsAudio: expectsAudio,
-                label: "\(side) 녹화"
+                label: "\(side) 녹화",
+                // MCFRZ1015A: endpoint A/V skew alone misses an internal video hole.
+                maximumVideoForwardPTSGapSeconds: 1
             )
             let videoDecode = try await Self.validateVideoFrameDecode(
                 at: url,

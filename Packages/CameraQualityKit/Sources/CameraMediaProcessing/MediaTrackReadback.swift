@@ -109,6 +109,8 @@ public enum MediaTrackReadbackError: Error, Equatable, LocalizedError, Sendable 
     case emptyTrack(label: String)
     case sampleStartPTSNotZero(label: String)
     case samplePTSRegression(label: String)
+    case videoForwardPTSGap(label: String, gapSeconds: Double, maximumAllowedSeconds: Double)
+    case invalidVideoForwardGapLimit(label: String)
     case sampleRangeMismatch(label: String)
     case audioDurationMismatch(label: String)
     case audioVideoSkew(MediaTrackSkewEvidence)
@@ -145,6 +147,10 @@ public enum MediaTrackReadbackError: Error, Equatable, LocalizedError, Sendable 
             "\(label) sample 시작 PTS가 0 기준이 아닙니다."
         case .samplePTSRegression(let label):
             "\(label) sample PTS가 역행했습니다."
+        case .videoForwardPTSGap(let label, let gapSeconds, let maximumAllowedSeconds):
+            "\(label) 영상 sample 간격 또는 hold 시간이 허용 범위를 넘었습니다 (\(gapSeconds)초 > \(maximumAllowedSeconds)초)."
+        case .invalidVideoForwardGapLimit(let label):
+            "\(label) 영상 sample 간격 기준이 유효하지 않습니다."
         case .sampleRangeMismatch(let label):
             "\(label) sample PTS와 트랙 범위가 일치하지 않습니다."
         case .audioDurationMismatch(let label):
@@ -175,8 +181,13 @@ public enum MediaTrackReadback {
     public static func validateMovie(
         at url: URL,
         expectsAudio: Bool,
-        label: String
+        label: String,
+        maximumVideoForwardPTSGapSeconds: Double? = nil
     ) async throws -> MovieTrackReadback {
+        if let maximumVideoForwardPTSGapSeconds,
+           (!maximumVideoForwardPTSGapSeconds.isFinite || maximumVideoForwardPTSGapSeconds < 0) {
+            throw MediaTrackReadbackError.invalidVideoForwardGapLimit(label: label)
+        }
         let asset = AVURLAsset(url: url)
         let videoTracks: [AVAssetTrack]
         do {
@@ -208,19 +219,35 @@ public enum MediaTrackReadback {
             throw MediaTrackReadbackError.invalidAssetDuration(label: label)
         }
 
-        let video = try await timeline(asset: asset, track: videoTrack, label: "\(label) 영상")
+        let videoReadback = try await timeline(
+            asset: asset,
+            track: videoTrack,
+            label: "\(label) 영상",
+            measureForwardGaps: maximumVideoForwardPTSGapSeconds != nil
+        )
+        let video = videoReadback.timeline
         try validate(
             video,
             label: "\(label) 영상",
             regressionToleranceSeconds: videoRegressionToleranceSeconds
         )
+        if let maximumVideoForwardPTSGapSeconds,
+           let maximumForwardGap = videoReadback.maximumForwardGapSeconds,
+           maximumForwardGap > maximumVideoForwardPTSGapSeconds {
+            throw MediaTrackReadbackError.videoForwardPTSGap(
+                label: "\(label) 영상",
+                gapSeconds: maximumForwardGap,
+                maximumAllowedSeconds: maximumVideoForwardPTSGapSeconds
+            )
+        }
         var audio: [MediaSampleTimeline] = []
         for (index, track) in audioTracks.enumerated() {
-            let summary = try await timeline(
+            let trackReadback = try await timeline(
                 asset: asset,
                 track: track,
                 label: "\(label) 오디오 \(index + 1)"
             )
+            let summary = trackReadback.timeline
             try validate(
                 summary,
                 label: "\(label) 오디오 \(index + 1)",
@@ -295,7 +322,8 @@ public enum MediaTrackReadback {
         guard duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0 else {
             throw MediaTrackReadbackError.invalidAssetDuration(label: label)
         }
-        let summary = try await timeline(asset: asset, track: track, label: label)
+        let trackReadback = try await timeline(asset: asset, track: track, label: label)
+        let summary = trackReadback.timeline
         try validate(
             summary,
             label: label,
@@ -307,11 +335,17 @@ public enum MediaTrackReadback {
         return summary
     }
 
+    private struct TimelineReadback {
+        let timeline: MediaSampleTimeline
+        let maximumForwardGapSeconds: Double?
+    }
+
     private static func timeline(
         asset: AVAsset,
         track: AVAssetTrack,
-        label: String
-    ) async throws -> MediaSampleTimeline {
+        label: String,
+        measureForwardGaps: Bool = false
+    ) async throws -> TimelineReadback {
         let timeRange: CMTimeRange
         do {
             timeRange = try await track.load(.timeRange)
@@ -352,6 +386,7 @@ public enum MediaTrackReadback {
         var maximumEnd = -Double.greatestFiniteMagnitude
         var previous: Double?
         var maximumRegression = 0.0
+        var sampleIntervals: [(startSeconds: Double, endSeconds: Double)] = []
         while let sample = output.copyNextSampleBuffer() {
             guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
             let presentationTime = CMSampleBufferGetOutputPresentationTimeStamp(sample)
@@ -372,6 +407,9 @@ public enum MediaTrackReadback {
                 ? presentationSeconds + max(0, sampleDuration.seconds)
                 : presentationSeconds
             maximumEnd = max(maximumEnd, endSeconds)
+            if measureForwardGaps {
+                sampleIntervals.append((startSeconds: presentationSeconds, endSeconds: endSeconds))
+            }
             sampleCount += 1
         }
         guard reader.status == .completed else {
@@ -390,14 +428,52 @@ public enum MediaTrackReadback {
               abs(maximumEnd - trackEnd) <= durationToleranceSeconds else {
             throw MediaTrackReadbackError.sampleRangeMismatch(label: label)
         }
-        return MediaSampleTimeline(
-            sampleCount: sampleCount,
-            firstPresentationSeconds: first,
-            minimumPresentationSeconds: minimum,
-            lastPresentationSeconds: last,
-            maximumEndSeconds: maximumEnd,
-            maximumRegressionSeconds: maximumRegression
+        return TimelineReadback(
+            timeline: MediaSampleTimeline(
+                sampleCount: sampleCount,
+                firstPresentationSeconds: first,
+                minimumPresentationSeconds: minimum,
+                lastPresentationSeconds: last,
+                maximumEndSeconds: maximumEnd,
+                maximumRegressionSeconds: maximumRegression
+            ),
+            maximumForwardGapSeconds: measureForwardGaps
+                ? maximumForwardPTSGapSeconds(for: sampleIntervals)
+                : nil
         )
+    }
+
+    // Sort by presentation time to ignore decode-order reordering. Measure
+    // both the distance between distinct PTS values and each sample's hold
+    // duration so a long encoded still frame cannot hide a missing interval.
+    static func maximumForwardPTSGapSeconds(
+        for intervals: [(startSeconds: Double, endSeconds: Double)]
+    ) -> Double {
+        let ordered = intervals.sorted { lhs, rhs in
+            if lhs.startSeconds == rhs.startSeconds {
+                return lhs.endSeconds < rhs.endSeconds
+            }
+            return lhs.startSeconds < rhs.startSeconds
+        }
+        var previousDistinctPTS: Double?
+        var maximumAdjacentPTSInterval = 0.0
+        var maximumSampleHoldDuration = 0.0
+        for interval in ordered {
+            maximumSampleHoldDuration = max(
+                maximumSampleHoldDuration,
+                max(0, interval.endSeconds - interval.startSeconds)
+            )
+            if let previousDistinctPTS, interval.startSeconds > previousDistinctPTS {
+                maximumAdjacentPTSInterval = max(
+                    maximumAdjacentPTSInterval,
+                    interval.startSeconds - previousDistinctPTS
+                )
+            }
+            if previousDistinctPTS.map({ interval.startSeconds > $0 }) ?? true {
+                previousDistinctPTS = interval.startSeconds
+            }
+        }
+        return max(maximumAdjacentPTSInterval, maximumSampleHoldDuration)
     }
 
     private static func validate(

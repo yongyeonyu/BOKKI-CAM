@@ -38,6 +38,96 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         XCTAssertNil(legacy.realtimeCompositionHostStartSeconds)
         XCTAssertNil(legacy.finalMixHostStartSeconds)
     }
+
+    func testLUTFST1011PublicationIntentRoundTripsAndLegacyDefaultsToOriginals() throws {
+        let directory = URL(fileURLWithPath: "/captures/final-only")
+        let source = directory.appendingPathComponent("source.mov")
+        let job = DeferredCaptureJob(
+            directory: directory,
+            originalVideoURLs: [source],
+            publishOriginalToPhotos: false
+        )
+        let data = try JSONEncoder().encode(job)
+        let restored = try JSONDecoder().decode(DeferredCaptureJob.self, from: data)
+        XCTAssertEqual(restored.publishOriginalToPhotos, false)
+        XCTAssertFalse(restored.publishesOriginalsToPhotos)
+
+        var legacyObject = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        legacyObject.removeValue(forKey: "publishOriginalToPhotos")
+        let legacy = try JSONDecoder().decode(
+            DeferredCaptureJob.self,
+            from: JSONSerialization.data(withJSONObject: legacyObject)
+        )
+        XCTAssertNil(legacy.publishOriginalToPhotos)
+        XCTAssertTrue(legacy.publishesOriginalsToPhotos)
+    }
+
+    func testLUTFST1011FinalOnlySourceSaveKeepsLocalCaptureAndDoesNotPromotePolicy() async throws {
+        let support = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+        let directory = support.appendingPathComponent(
+            "ShotGuide/LUTFST1011-video-\(UUID().uuidString)", isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source.mov")
+        let sourceBytes = Data("local raw capture".utf8)
+        try sourceBytes.write(to: source)
+        let job = DeferredCaptureJob(
+            directory: directory,
+            originalVideoURLs: [source],
+            storagePolicy: .processedOnly,
+            publishOriginalToPhotos: false
+        )
+        try await DeferredCaptureProcessing.shared.enqueue(job)
+
+        let identifiers = try await DeferredCaptureProcessing.shared.saveOriginals(jobID: job.id)
+        XCTAssertTrue(identifiers.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: source), sourceBytes)
+
+        let journalURL = directory.appendingPathComponent("deferred-processing.json")
+        let stored = try JSONDecoder().decode(DeferredCaptureJob.self, from: Data(contentsOf: journalURL))
+        XCTAssertEqual(stored.storagePolicy, .processedOnly)
+        XCTAssertEqual(stored.publishOriginalToPhotos, false)
+        XCTAssertTrue(stored.photoIdentifiers.isEmpty)
+    }
+
+    func testLUTFST1011FinalOnlyWithoutRenderableLUTCannotPublishRawSource() async throws {
+        let support = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+        let directory = support.appendingPathComponent(
+            "ShotGuide/LUTFST1011-no-lut-\(UUID().uuidString)", isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source.mov")
+        let sourceBytes = Data("local raw capture".utf8)
+        try sourceBytes.write(to: source)
+        let job = DeferredCaptureJob(
+            directory: directory,
+            originalVideoURLs: [source],
+            storagePolicy: .processedOnly,
+            publishOriginalToPhotos: false
+        )
+        try await DeferredCaptureProcessing.shared.enqueue(job)
+
+        do {
+            _ = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+            XCTFail("A final-only job without its selected LUT must not save the raw movie")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("selected LUT"))
+        }
+
+        let stored = try JSONDecoder().decode(
+            DeferredCaptureJob.self,
+            from: Data(contentsOf: directory.appendingPathComponent("deferred-processing.json"))
+        )
+        XCTAssertFalse(stored.priorityCompleted)
+        XCTAssertTrue(stored.photoIdentifiers.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: source), sourceBytes)
+    }
     func testRESOPT1002ResourcePlanUsesCoresMemoryAndCaptureState() {
         let mib = UInt64(1_024 * 1_024)
         func plan(_ snapshot: ResourceSnapshot, recording: Bool = false, foreground: Bool = true) -> MediaProcessingResourcePlan {

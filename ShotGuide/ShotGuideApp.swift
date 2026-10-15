@@ -40,9 +40,11 @@ struct ShotGuideApp: App {
                     BackgroundCompositionCoordinator.cancelPendingPreflights()
                     BackgroundCompositionCoordinator.cancelForegroundOnlyWork()
                     CaptureIdleScheduler.cancelPriorityRecovery()
+                    CaptureIdleScheduler.cancelAutoRetry()
                     CaptureIdleScheduler.schedule()
                 } else if phase == .inactive {
                     CaptureIdleScheduler.cancelPriorityRecovery()
+                    CaptureIdleScheduler.cancelAutoRetry()
                 }
             }
             // Hide the system status bar (the clock shown left of the Dynamic
@@ -141,14 +143,24 @@ enum CaptureIdleScheduler {
 
     static func startAutoRetry() {
         guard !isControlledRecordingTest else { return }
+        guard UIApplication.shared.applicationState == .active else { return }
         guard autoRetryTask == nil else { return }
         autoRetryTask = Task(priority: .utility) {
             for _ in 0..<DeferredCaptureProcessing.maximumAutoRetryAttempts {
-                guard !Task.isCancelled else { break }
+                guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { break }
                 _ = await CaptureProcessingQueue.shared.runPending(mode: .automaticRetry)
             }
             autoRetryTask = nil
+            // RVWAP1015A: an active event may arrive while the canceled worker
+            // is unwinding. Re-enter the ordinary serialized foreground pass.
+            if Task.isCancelled, UIApplication.shared.applicationState == .active {
+                resumePriorityWhenActive()
+            }
         }
+    }
+
+    static func cancelAutoRetry() {
+        autoRetryTask?.cancel()
     }
 
     static func cancelPriorityRecovery() {

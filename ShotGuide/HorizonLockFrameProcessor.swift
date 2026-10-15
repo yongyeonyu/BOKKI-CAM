@@ -161,7 +161,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         shakeCropScale: Double = 1.0
     ) {
         self.mode = mode
-        self.translationEnabled = translationEnabled
+        // STBOF1015A: Gyro shake correction is paused until the next validated
+        // release. Keep the request/API and roll levelling implementation.
+        // self.translationEnabled = translationEnabled
+        self.translationEnabled = false
         self.shakeCropScale = max(1.0, shakeCropScale.isFinite ? shakeCropScale : 1.0)
         // Roll correction defaults to whether the mode enables it, but callers
         // can force it off (roll-disabled, translation-only) while still using
@@ -647,30 +650,30 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // STBAUT1011: sample the gyro at this frame's host-aligned capture
         // time. The causal trajectory filter preserves pans and limits shake
         // correction to the remaining crop margin after roll.
-        let stabOffset = lock.withLock { () -> (x: Double, y: Double) in
-            guard translationEnabled else {
-                lastRotationRateAvailable = false
-                lastStabOffsetX = 0
-                lastStabOffsetY = 0
-                return (0, 0)
-            }
-            let rate = timeline.rotationRate(at: frameHostTimestamp,
-                maximumExtrapolationSeconds: Self.maximumMotionExtrapolationSeconds)
-            lastRotationRateAvailable = rate != nil
-            let off = stabilizer.offset(
-                timestamp: frameHostTimestamp,
-                rotationRate: rate,
-                sourceWidth: rawTransform.sourceWidth,
-                sourceHeight: rawTransform.sourceHeight,
-                cropScale: rawTransform.cropScale,
-                rotationDegrees: rawTransform.rotationDegrees,
-                fieldOfViewDegrees: stabilizationFieldOfView, zoomFactor: stabilizationZoom,
-                baseRotationDegrees: mapping.baseRotationDegrees, mirrored: mapping.isMirrored
-            )
-            lastStabOffsetX = off.x
-            lastStabOffsetY = off.y
-            return off
-        }
+        // STBOF1015A: Preserve the gyro algorithm call for the improvement
+        // release; native hardware EIS remains controlled independently.
+        // let stabOffset = lock.withLock { () -> (x: Double, y: Double) in
+        //     guard translationEnabled else {
+        //         lastRotationRateAvailable = false
+        //         lastStabOffsetX = 0
+        //         lastStabOffsetY = 0
+        //         return (0, 0)
+        //     }
+        //     let rate = timeline.rotationRate(at: frameHostTimestamp,
+        //         maximumExtrapolationSeconds: Self.maximumMotionExtrapolationSeconds)
+        //     lastRotationRateAvailable = rate != nil
+        //     let off = stabilizer.offset(
+        //         timestamp: frameHostTimestamp, rotationRate: rate,
+        //         sourceWidth: rawTransform.sourceWidth, sourceHeight: rawTransform.sourceHeight,
+        //         cropScale: rawTransform.cropScale, rotationDegrees: rawTransform.rotationDegrees,
+        //         fieldOfViewDegrees: stabilizationFieldOfView, zoomFactor: stabilizationZoom,
+        //         baseRotationDegrees: mapping.baseRotationDegrees, mirrored: mapping.isMirrored
+        //     )
+        //     lastStabOffsetX = off.x
+        //     lastStabOffsetY = off.y
+        //     return off
+        // }
+        let stabOffset: (x: Double, y: Double) = (0, 0)
         // The render path (Metal shader and Core Image) applies a positive
         // angle in the opposite screen direction from what the angle filter
         // intends: the Metal shader flips the destination row into y-up space

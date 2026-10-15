@@ -2,6 +2,7 @@
 import CameraContracts
 import CameraCore
 import CameraMediaProcessing
+import CameraQualityCore
 import DeviceHealthKit
 import Darwin
 import Metal
@@ -89,6 +90,7 @@ actor DeferredCaptureProcessing {
     private var originalSaveTasks: [UUID: Task<[String], Error>] = [:]
     private var priorityQueueJobs: Set<UUID> = []
     private var activeQueueJob: UUID?
+    private var activeQueueStartedAt: Date?
     private var autoRetryAttempts = CaptureProcessingRetryState<UUID>()
     private var activeQueueStage = "Waiting"
     private var compositionProgress: [UUID: Double] = [:]
@@ -307,7 +309,7 @@ actor DeferredCaptureProcessing {
         }
         // Save this take independently of another take's expensive render.
         let identifiers = try await saveOriginals(jobID: jobID)
-        await originalsSaved?(identifiers)
+        if job.publishesOriginalsToPhotos { await originalsSaved?(identifiers) }
         try await acquireProcessingSlot(priority: true)
         defer { releaseProcessingSlot() }
         if let completed = validCompletedReadback(for: jobID) {
@@ -386,6 +388,7 @@ actor DeferredCaptureProcessing {
             return try verifiedOriginalIdentifiers(in: completed)
         }
         guard var job = loadNewJob(withID: jobID) else { throw ProcessingError.jobNotFound(jobID) }
+        guard job.publishesOriginalsToPhotos else { return [] }
         // Once originals are durable, read-only repeated requests must not
         // overwrite checkpoints while this same take is rendering.
         if activeQueueJob == jobID {
@@ -583,8 +586,20 @@ actor DeferredCaptureProcessing {
         _ = try await saveOriginals(jobID: initialJob.id)
         var job = loadNewJob(withID: initialJob.id) ?? initialJob
         activeQueueJob = job.id
+        activeQueueStartedAt = Date()
         activeQueueStage = "Preparing"
-        defer { activeQueueJob = nil }
+        defer {
+            activeQueueJob = nil
+            activeQueueStartedAt = nil
+        }
+        if !job.publishesOriginalsToPhotos {
+            let item = try await resolveLUT(for: job)
+            guard hasRenderableLUT(in: job, item: item) else {
+                throw ProcessingError.permanent(
+                    "Final-only publication requires the selected LUT to render; source publication is disabled."
+                )
+            }
+        }
         try checkPriorityResources()
 
         if let reason = await correctionInputFailureReason(for: job) {
@@ -612,7 +627,7 @@ actor DeferredCaptureProcessing {
         // original stage, including restored jobs from the legacy default.
         try await ensurePhotoLibraryAccess()
         // The coalesced original stage above owns all original journal writes.
-        if job.storagePolicy == .originalAndProcessed {
+        if job.publishesOriginalsToPhotos && job.storagePolicy == .originalAndProcessed {
             // Publish durable originals while retaining the processing slot,
             // so a background retry cannot retire the job between phases.
             await originalsSaved?(job.originalVideoURLs.compactMap { job.photoIdentifiers[$0.path] })
@@ -655,7 +670,11 @@ actor DeferredCaptureProcessing {
         job = microphoneOutputs.job
         priorityTargets = microphoneOutputs.targets
         activeQueueStage = "Saving Processed Video"
-        job = try await saveFinalTargets(priorityTargets, job: job)
+        if !job.publishesOriginalsToPhotos && needsIdleCompletion(job) {
+            job = try checkpointFinalTargets(priorityTargets, job: job)
+        } else {
+            job = try await saveFinalTargets(priorityTargets, job: job)
+        }
 
         job.priorityCompleted = true
         let idleRequired = needsIdleCompletion(job)
@@ -722,8 +741,12 @@ actor DeferredCaptureProcessing {
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = priority.job
         activeQueueJob = job.id
+        activeQueueStartedAt = Date()
         activeQueueStage = "Composing"
-        defer { activeQueueJob = nil }
+        defer {
+            activeQueueJob = nil
+            activeQueueStartedAt = nil
+        }
         if job.idleCompleted {
             return (job, completedFinalTargets(for: job))
         }
@@ -1354,6 +1377,21 @@ actor DeferredCaptureProcessing {
         return job
     }
 
+    /// Keep graded sensor checkpoints local until a requested composition is
+    /// ready; the intermediate roles are not Photos deliverables.
+    private func checkpointFinalTargets(
+        _ targets: [VideoTarget],
+        job initialJob: DeferredCaptureJob
+    ) throws -> DeferredCaptureJob {
+        var job = initialJob
+        for target in targets {
+            try Task.checkCancellation()
+            job.completedOutputs["\(target.key).final"] = target.url
+            try writeJournal(job)
+        }
+        return job
+    }
+
     private func saveLegacyDerivedAssets(_ initialJob: DeferredCaptureJob) async throws -> DeferredCaptureJob {
         var job = initialJob
         guard let legacyState = job.legacyState else { return job }
@@ -1474,10 +1512,10 @@ actor DeferredCaptureProcessing {
             metadataSnapshot: job.metadataSnapshot?.addingMediaFields([
                 "outputRole": "finalMix",
                 "audioRouteIDs": plan.finalMixSources.map(\.routeID).joined(separator: ","),
-                "audioSynthesis": "ClearSceneSelectiveFusion.v1"
+                "audioSynthesis": ClearSceneSynchronizedMixer.algorithm
             ]),
             displayLines: fileLines + [
-                "Synthesis: ClearSceneSelectiveFusion.v1"
+                "Synthesis: \(ClearSceneSynchronizedMixer.algorithm)"
             ]
         )
         try Task.checkCancellation()
@@ -2701,7 +2739,9 @@ actor DeferredCaptureProcessing {
             canStart: !active, canDelete: !active,
             sourceCount: job.originalVideoURLs.count,
             outputFormat: job.metadataSnapshot?.mediaFields["videoCodec"]?.uppercased(),
-            operations: queueOperations(for: job), storagePolicy: job.storagePolicy)
+            operations: queueOperations(for: job), storagePolicy: job.storagePolicy,
+            publishesOriginalsToPhotos: job.publishesOriginalsToPhotos,
+            processingStartedAt: activeQueueJob == job.id ? activeQueueStartedAt : nil)
     }
 
     private func queueOperations(for job: DeferredCaptureJob) -> [CaptureProcessingOperation] {
@@ -2742,6 +2782,10 @@ actor DeferredCaptureProcessing {
         defer { releaseProcessingSlot() }
         if validCompletedReadback(for: id) != nil { return true }
         guard let job = loadNewJob(withID: id) else { return false }
+        if mode == .automaticRetry {
+            guard await MainActor.run(body: { UIApplication.shared.applicationState == .active }) else { return false }
+            try Task.checkCancellation()
+        }
         do {
             if mode == .background || mode == .manual || mode == .automaticRetry {
                 try await process(job: job)

@@ -53,7 +53,8 @@ let package = Package(
                 "RealtimeVideoPairingPolicy.swift", "ScreenPiPQualityPolicy.swift", "MediaWallClock.swift",
                 "HorizonLockGeometry.swift", "HorizonLockAlgorithm.swift",
                 "OneEuroFilter.swift", "HorizonGyroStabilizer.swift",
-                "RecordingPhotoLibraryPolicy.swift", "CaptureProcessingQueueOrder.swift", "CaptureProcessingWakeState.swift",
+                "RecordingPhotoLibraryPolicy.swift", "RecordingCaptureActionPolicy.swift", "CaptureCallbackDeadline.swift", "AppScreenRecordingCoordinator.swift", "CaptureLUTPublicationPolicy.swift", "FinalOnlyQueueVisibilityPolicy.swift",
+                "CaptureProcessingQueueOrder.swift", "CaptureProcessingWakeState.swift", "LatestPendingAnalysisWork.swift",
                 "BubbleLevelHapticPolicy.swift", "BubbleLevelProjection.swift", "RideHUDMapCameraPolicy.swift",
                 "RideHUDMapDirectionPolicy.swift", "RideHUDRecordingOutputPolicy.swift", "RideRecordingMetrics.swift", "PhotoLibraryLoadPhase.swift", "PhotoLibraryPaging.swift",
                 "PhotoQRCodePayload.swift", "CameraPerformanceStatistics.swift", "PhotoLibraryRefreshCoordinator.swift",
@@ -115,7 +116,7 @@ let package = Package(
         ),
         .target(
             name: "VideoModeRuntime",
-            dependencies: ["VideoModes"]
+            dependencies: ["VideoModes", "CameraHardwareKit"]
         ),
         .target(
             name: "StillModes",
@@ -135,6 +136,7 @@ let package = Package(
             name: "MultiCameraRuntime",
             dependencies: [
                 "CameraCore",
+                "CameraHardwareKit",
                 "MultiCameraRecordingPolicy",
                 .product(name: "CameraContracts", package: "CameraContracts")
             ]
@@ -202,6 +204,7 @@ let package = Package(
         .target(
             name: "CameraHardwareKit",
             dependencies: [
+                "CameraCore",
                 .product(name: "CameraContracts", package: "CameraContracts"),
                 .product(name: "CameraEngineCore", package: "CameraEngineKit")
             ]

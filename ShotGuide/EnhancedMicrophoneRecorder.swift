@@ -4,6 +4,7 @@ import CoreMedia
 import CoreGraphics
 import CameraQualityCore
 import CameraCore
+import CameraHardwareKit
 import Foundation
 
 final class EnhancedMicrophoneRecorder: @unchecked Sendable {
@@ -121,7 +122,9 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
     private var mixedAudioFormatDescription: CMAudioFormatDescription?
-    private let fusionEngine = ClearSceneSelectiveFusionEngine()
+    // OMNMX1015A: Keep the selective/NR implementation available, but do not
+    // instantiate its spectral buffers for a synchronization-only recording.
+    // private let fusionEngine = ClearSceneSelectiveFusionEngine()
     private var routeConverters: [String: RouteConverterState] = [:]
     private var routeLastInputEndSeconds: [String: Double] = [:]
 
@@ -336,6 +339,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             if pendingVideo.count > Self.maximumPendingVideoCount {
                 pendingVideo.removeLast()
                 recordVideoDrop(reason: "writer_back_pressure")
+                recordFailure(RecorderError.boundedBufferOverflow("Enhanced microphone video writer backlog exceeded its bounded buffers; take retained."))
             }
             flushPendingVideo()
             flushPendingAudio()
@@ -614,10 +618,9 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
 
         initialVideoInput.markAsFinished()
         initialAudioInput.markAsFinished()
-        await withCheckedContinuation { continuation in
-            writer.finishWriting {
-                continuation.resume()
-            }
+        let finishCompleted = await RecordingWriterFinishOwner(writers: [writer]).finish()
+        guard finishCompleted || writer.status == .completed else {
+            throw RecorderError.writer("Enhanced microphone writer finish callback exceeded 30 seconds; recovery media retained.")
         }
         guard writer.status == .completed else {
             let error = writer.error.map {
@@ -1107,7 +1110,9 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
                 )
             }
             let dspStart = assemblyStart.map { _ in ProcessInfo.processInfo.systemUptime }
-            let fused = fusionEngine.process(blocks)
+            // OMNMX1015A: NR and selective input rejection temporarily disabled.
+            // let fused = fusionEngine.process(blocks)
+            let fused = ClearSceneSynchronizedMixer.process(blocks)
             if let assemblyStart, let dspStart {
                 let probe = CameraPerformanceProbe.shared
                 probe.recordLatency(.omniPCMAssembly, milliseconds: (dspStart - assemblyStart) * 1_000)
@@ -1451,8 +1456,16 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
     }
 
     private func cleanup(_ writer: AVAssetWriter?) {
-        writer?.cancelWriting()
-        removeOutputFile()
+        // RVWAP1015A: this is finalization failure; explicit cancel remains separate.
+        RecordingWriterFinishOwner.cancelPreservingOutput(writer)
+        lock.withLock {
+            self.writer = nil
+            videoInput = nil
+            audioInput = nil
+            pendingVideo.removeAll()
+            pendingAudio.removeAll()
+            routeBuffers.removeAll()
+        }
     }
 
     private func removeOutputFile() {

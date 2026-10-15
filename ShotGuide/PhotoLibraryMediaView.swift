@@ -20,6 +20,9 @@ struct PhotoLibraryView: View {
     @State private var horizontalDrag: CGFloat = 0
     @State private var dismissTranslation: CGFloat = 0
     @State private var isDismissing = false
+    @State private var showsGrid = false
+    @State private var showsInfo = false
+    @State private var showsChrome = true
     @State private var systemPickerItem: PhotosPickerItem?
     @StateObject private var systemPickerSelection = PhotoLibraryPickerSelection()
 
@@ -125,93 +128,164 @@ struct PhotoLibraryView: View {
         }
     }
 
+    // ALBUI1014A: keep media aspect-fit and controls in distinct safe-area rows.
     private var viewer: some View {
-        GeometryReader { proxy in
-            let viewport = proxy.size
-            let targetSize = PhotoLibraryPaging.targetSize(viewport: viewport, scale: displayScale)
-            let pageIndices = PhotoLibraryPaging.pageIndices(
-                selection: selection,
-                count: store.assets.count
-            )
-            ZStack(alignment: .topLeading) {
-                HStack(spacing: 0) {
-                    // CINALB1006: an inserted asset must not retarget a live
-                    // loader by its old numeric index and restart playback.
-                    ForEach(pageIndices.map { store.assets[$0] }) { asset in
-                        assetPage(asset: asset, viewport: viewport, targetSize: targetSize)
+        VStack(spacing: 0) {
+            albumHeader.opacity(showsChrome ? 1 : 0).allowsHitTesting(showsChrome).accessibilityHidden(!showsChrome)
+            GeometryReader { proxy in
+                let viewport = proxy.size
+                let targetSize = PhotoLibraryPaging.targetSize(viewport: viewport, scale: displayScale)
+                let pageIndices = PhotoLibraryPaging.pageIndices(
+                    selection: selection,
+                    count: store.assets.count
+                )
+                ZStack(alignment: .topLeading) {
+                    HStack(spacing: 0) {
+                        // CINALB1006: an inserted asset must not retarget a live
+                        // loader by its old numeric index and restart playback.
+                        ForEach(pageIndices.map { store.assets[$0] }) { asset in
+                            assetPage(asset: asset, viewport: viewport, targetSize: targetSize)
+                        }
                     }
+                    .frame(
+                        width: viewport.width * CGFloat(pageIndices.count),
+                        height: viewport.height,
+                        alignment: .leading
+                    )
+                    .offset(
+                        x: -CGFloat(selection - (pageIndices.first ?? selection)) * viewport.width
+                            + horizontalDrag
+                    )
+                    .onAppear {
+                        PhotoLibraryImageLoader.updatePrefetch(
+                            assets: store.assets,
+                            selection: selection,
+                            targetSize: targetSize
+                        )
+                    }
+                    .onChange(of: selection) { _, newSelection in
+                        selectedAssetID = store.assets[safe: newSelection]?.id
+                        PhotoLibraryImageLoader.updatePrefetch(
+                            assets: store.assets,
+                            selection: newSelection,
+                            targetSize: targetSize
+                        )
+                    }
+                    .onChange(of: targetSize) { _, size in
+                        PhotoLibraryImageLoader.updatePrefetch(
+                            assets: store.assets, selection: selection, targetSize: size
+                        )
+                    }
+                    .onDisappear {
+                        PhotoLibraryImageLoader.updatePrefetch(
+                            assets: .empty, selection: 0, targetSize: targetSize
+                        )
+                    }
+
                 }
                 .frame(
-                    width: viewport.width * CGFloat(pageIndices.count),
+                    width: viewport.width,
                     height: viewport.height,
-                    alignment: .leading
+                    alignment: .topLeading
                 )
-                .offset(
-                    x: -CGFloat(selection - (pageIndices.first ?? selection)) * viewport.width
-                        + horizontalDrag
-                )
-                .onAppear {
-                    PhotoLibraryImageLoader.updatePrefetch(
-                        assets: store.assets,
-                        selection: selection,
-                        targetSize: targetSize
-                    )
+                .clipped()
+                .contentShape(Rectangle())
+                .offset(y: dismissTranslation)
+                .opacity(max(0.2, 1 - dismissTranslation / max(proxy.size.height, 1) * 0.45))
+                .gesture(albumGesture(width: proxy.size.width, height: proxy.size.height))
+                .onTapGesture {
+                    guard store.assets[safe: selection]?.kind == .photo else { return }
+                    withAnimation(.easeInOut(duration: 0.18)) { showsChrome.toggle() }
                 }
-                .onChange(of: selection) { _, newSelection in
-                    selectedAssetID = store.assets[safe: newSelection]?.id
-                    PhotoLibraryImageLoader.updatePrefetch(
-                        assets: store.assets,
-                        selection: newSelection,
-                        targetSize: targetSize
-                    )
-                }
-                .onChange(of: targetSize) { _, size in
-                    PhotoLibraryImageLoader.updatePrefetch(
-                        assets: store.assets, selection: selection, targetSize: size
-                    )
-                }
-                .onDisappear {
-                    PhotoLibraryImageLoader.updatePrefetch(
-                        assets: .empty, selection: 0, targetSize: targetSize
-                    )
-                }
-
-                HStack {
-                    Button("Done") { close() }
-                        .font(.body.weight(.semibold))
-                        .accessibilityHint("Closes the Photos library")
-                        .accessibilityIdentifier("shotguide.photo.library.close")
-                    Spacer()
-                    PhotosPicker(
-                        selection: $systemPickerItem,
-                        matching: .any(of: [.images, .videos]),
-                        photoLibrary: .shared()
-                    ) {
-                        Image(systemName: "photo.on.rectangle")
-                    }
-                    .accessibilityLabel("Choose from Photos")
-                    .accessibilityHint("Opens a photo or video from the Photos library")
-                    Text("\(selection + 1) / \(store.assets.count)")
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.85))
-                        .accessibilityLabel("\(selection + 1) / \(store.assets.count)")
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, proxy.safeAreaInsets.top + 8)
-                .frame(width: viewport.width, alignment: .leading)
             }
-            .frame(
-                width: viewport.width,
-                height: viewport.height,
-                alignment: .topLeading
-            )
-            .clipped()
-            .contentShape(Rectangle())
-            .offset(y: dismissTranslation)
-            .opacity(max(0.2, 1 - dismissTranslation / max(proxy.size.height, 1) * 0.45))
-            .highPriorityGesture(albumGesture(width: proxy.size.width, height: proxy.size.height))
+
+            PhotoLibraryFilmstrip(assets: store.assets,
+                                 selectedID: store.assets[safe: selection]?.id,
+                                 select: selectAsset)
+                .opacity(showsChrome ? 1 : 0).allowsHitTesting(showsChrome).accessibilityHidden(!showsChrome)
+            albumToolbar.opacity(showsChrome ? 1 : 0).allowsHitTesting(showsChrome).accessibilityHidden(!showsChrome)
         }
-        .ignoresSafeArea()
+        .sheet(isPresented: $showsGrid) {
+            PhotoLibraryGrid(assets: store.assets, selectedID: selectedAssetID, select: selectAsset)
+        }
+        .sheet(isPresented: $showsInfo) {
+            if let asset = store.assets[safe: selection] { PhotoLibraryAssetInfo(asset: asset) }
+        }
+    }
+
+    private var albumHeader: some View {
+        HStack(spacing: 16) {
+            Button { close() } label: {
+                Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .accessibilityLabel("Done")
+            .accessibilityHint("Closes the Photos library")
+            .accessibilityIdentifier("shotguide.photo.library.close")
+            Spacer(minLength: 0)
+            VStack(spacing: 2) {
+                if systemPickerSelection.image == nil, systemPickerSelection.player == nil,
+                   let date = store.assets[safe: selection]?.asset.creationDate {
+                    Text(date, format: .dateTime.month(.wide).day().year())
+                        .font(.subheadline.weight(.semibold))
+                    Text(date, format: .dateTime.hour().minute())
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Photos").font(.headline)
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.8)
+            Spacer(minLength: 0)
+            PhotosPicker(selection: $systemPickerItem,
+                         matching: .any(of: [.images, .videos]), photoLibrary: .shared()) {
+                Image(systemName: "photo.on.rectangle")
+                    .frame(width: 44, height: 44)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .accessibilityLabel("Choose from Photos")
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16).padding(.vertical, 6)
+    }
+
+    private var albumToolbar: some View {
+        HStack {
+            Button {
+                followsRecentCapture = false
+                playbackCoordinator.pauseAll()
+                showsGrid = true
+            } label: {
+                Image(systemName: "square.grid.3x3.fill").frame(width: 48, height: 44)
+            }
+            .accessibilityLabel("All Photos")
+            .accessibilityIdentifier("shotguide.photo.library.showGrid")
+            Spacer()
+            Text("\(selection + 1) / \(store.assets.count)")
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .accessibilityIdentifier("shotguide.photo.library.position")
+            Spacer()
+            Button {
+                playbackCoordinator.pauseAll()
+                showsInfo = true
+            } label: {
+                Image(systemName: "info.circle").frame(width: 48, height: 44)
+            }
+            .accessibilityLabel("Info")
+            .accessibilityIdentifier("shotguide.photo.library.info")
+        }
+        .foregroundStyle(.white).padding(.horizontal, 12)
+    }
+
+    private func selectAsset(_ asset: PhotoLibraryAsset) {
+        guard let index = store.assets.firstIndex(where: { $0.id == asset.id }) else { return }
+        followsRecentCapture = false
+        playbackCoordinator.pauseAll()
+        horizontalDrag = 0
+        dismissTranslation = 0
+        selection = index
+        selectedAssetID = asset.id
+        showsChrome = true
     }
 
     private func assetPage(
@@ -221,7 +295,7 @@ struct PhotoLibraryView: View {
     ) -> some View {
         PhotoLibraryAssetPage(
             asset: asset,
-            isActive: asset.id == store.assets[safe: selection]?.id,
+            isActive: asset.id == store.assets[safe: selection]?.id && !showsGrid && !showsInfo,
             isPrefetchTarget: true,
             targetSize: targetSize,
             playbackCoordinator: playbackCoordinator
@@ -309,33 +383,35 @@ struct PhotoLibraryView: View {
         dismiss()
     }
 
-    @ViewBuilder
     private func systemPickedViewer(image: UIImage) -> some View {
-        ZStack(alignment: .topLeading) {
-            Color.black.ignoresSafeArea()
+        VStack(spacing: 0) {
+            albumHeader
             PhotoQRCodeImageView(image: image, originalFileURL: systemPickerSelection.fileURL)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Button("Done") { close() }
-                .font(.body.weight(.semibold))
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .accessibilityIdentifier("shotguide.photo.library.close")
+            returnToLibraryButton
         }
     }
 
-    @ViewBuilder
     private func systemPickedViewer(player: AVPlayer) -> some View {
-        ZStack(alignment: .topLeading) {
-            Color.black.ignoresSafeArea()
+        VStack(spacing: 0) {
+            albumHeader
             VideoPlayer(player: player)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onAppear { player.play() }
-            Button("Done") { close() }
-                .font(.body.weight(.semibold))
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .accessibilityIdentifier("shotguide.photo.library.close")
+            returnToLibraryButton
         }
+    }
+
+    private var returnToLibraryButton: some View {
+        Button {
+            systemPickerSelection.clear()
+            systemPickerItem = nil
+        } label: {
+            Label("All Photos", systemImage: "square.grid.3x3.fill")
+                .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .foregroundStyle(.white)
+        .accessibilityIdentifier("shotguide.photo.library.returnToLibrary")
     }
 
     private func accessMessage(

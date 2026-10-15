@@ -1,4 +1,8 @@
 import enum CameraCore.RecordingPhotoLibraryPolicy
+import enum CameraCore.RecordingControlPhase
+import enum CameraCore.RecordingCaptureActionPolicy
+import enum CameraCore.AppScreenRecordingPolicy
+import enum CameraCore.CaptureLUTPublicationPolicy
 import enum CameraCore.RideHUDMapCameraPolicy
 import enum CameraCore.RideHUDMapOrientation
 @preconcurrency import AVFoundation
@@ -780,7 +784,10 @@ final class CameraCaptureController {
     private(set) var isQuickTake = false
     private(set) var recordingDuration: TimeInterval = 0
     private(set) var isBusy = false {
-        didSet { scheduleDeferredCameraControlIfReady() }
+        didSet {
+            scheduleDeferredCameraControlIfReady()
+            if !isBusy { showScreenRecordingRecoveryIfReady() }
+        }
     }
     private(set) var countdown: Int?
     private(set) var resourceHealth = CameraResourceHealth.unavailable
@@ -788,6 +795,24 @@ final class CameraCaptureController {
     private(set) var recentThumbnail: UIImage?
     private(set) var recentResult: CaptureResult?
     private(set) var sensorRAWReview: SensorRAWReview?
+    private(set) var screenRecordingRecovery: MultiCameraScreenRecovery?
+    private(set) var presentsScreenRecordingRecovery = false
+    func dismissScreenRecordingRecovery(id: UUID? = nil) {
+        guard id == nil || screenRecordingRecovery?.id == id else { return }
+        screenRecordingRecovery = nil
+        presentsScreenRecordingRecovery = false
+        photoLibrarySync.refresh()
+    }
+    func presentPendingScreenRecordingRecovery() {
+        if screenRecordingRecovery == nil {
+            screenRecordingRecovery = multiCameraScreenRecording.takeInterruptedRecovery()
+        }
+        showScreenRecordingRecoveryIfReady()
+    }
+    private func showScreenRecordingRecoveryIfReady() {
+        guard screenRecordingRecovery != nil, !isBusy, recordingControlPhase == .idle else { return }
+        presentsScreenRecordingRecovery = true
+    }
     var lastError: String?
     private(set) var microphoneFormatConflict: String?
     private var pendingMicrophoneSettings: ShotGuideCaptureSettings?
@@ -1270,7 +1295,25 @@ final class CameraCaptureController {
         RecordingFinalizationTaskCoordinator<UIBackgroundTaskIdentifier>(invalidBackgroundTaskIdentifier: .invalid)
     private var recordingFinalizeTask: Task<Void, Never>? {
         get { recordingFinalizationCoordinator.pendingTask }
-        set { recordingFinalizationCoordinator.pendingTask = newValue }
+        set {
+            recordingFinalizationCoordinator.pendingTask = newValue
+            if newValue == nil { showScreenRecordingRecoveryIfReady() }
+        }
+    }
+    // RECSP1015A: phase is observable through the existing task owners.
+    private var pendingRecordingRestartSource: String?
+    var recordingRestartQueued: Bool { pendingRecordingRestartSource != nil }
+    var recordingControlPhase: RecordingControlPhase {
+        if recordingFinalizeTask != nil { return .finishing }
+        if recordingStartTask != nil { return .starting }
+        return isRecording ? .recording : .idle
+    }
+    var acceptsRecordingControl: Bool {
+        let action = RecordingCaptureActionPolicy.action(phase: recordingControlPhase,
+            isVideoMode: settings.mode.requiresVideoRecording,
+            lifecycleActive: isLifecycleActive && screenRecordingRecovery == nil,
+            restartAlreadyQueued: recordingRestartQueued)
+        return action != .normalCapture && action != .ignore
     }
     private var recordingWantsPhotoLibrarySave = false
     private(set) var airPodsRecordingStatus: String?
@@ -1282,6 +1325,8 @@ final class CameraCaptureController {
     private var photoDuringRecordingInFlight = false
     private var lastThermalWarningState: String?
     @ObservationIgnored private var pendingVideoSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var recentVideoThumbnailTask: Task<Void, Never>?
+    @ObservationIgnored private var diagnosticsUploadTask: Task<Void, Never>?
     private var priorityProcessingTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var deferredControlTask: Task<Void, Never>?
     @ObservationIgnored private var sensorShutdownBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -1319,6 +1364,22 @@ final class CameraCaptureController {
     private var recordingDualPreviewConfiguration: MultiCamPreviewConfiguration?
     private var recordingCommonEpoch: UInt64?
     private var recordingCompositionSession: RecordingCompositionSession?
+    @ObservationIgnored private let multiCameraScreenRecording = MultiCameraScreenRecording()
+    private var recordingUsesScreenCapture = false {
+        didSet {
+            guard oldValue != recordingUsesScreenCapture else { return }
+            CameraDiagnostics.shared.record("multicam_screen_preview_selection", fields: [
+                "screen_recording": String(recordingUsesScreenCapture),
+                "stored_processing_mode": settings.multiCamProcessingMode.rawValue,
+                "preview_mode_selected_for_take": dualPreviewProcessingMode.rawValue,
+                "reason": recordingUsesScreenCapture ? "screen_capturable_preview" : "restore_selected_preview"
+            ])
+            // PIPSC1015A: release screen-only frame delivery after every stop/failure.
+            if oldValue && !recordingUsesScreenCapture {
+                applyPreviewFrameDeliveryPolicy(for: settings)
+            }
+        }
+    }
     private var captureOrientationState: CameraOrientationState?
     private var pendingRecoverySettings: ShotGuideCaptureSettings?
     private var runtimeRecoveryAttempts = 0
@@ -1385,7 +1446,13 @@ final class CameraCaptureController {
         let intensity: Double
         let item: CameraLUTItem?
 
-        var usesCreativeEffect: Bool { item != nil && intensity > 0 }
+        var usesCreativeEffect: Bool { item?.isIdentity == false && intensity.isFinite && intensity > 0 }
+
+        func originalPublicationIntent(regionalHasEffect: Bool) -> Bool? {
+            CaptureLUTPublicationPolicy.originalPublicationIntent(
+                hasNonIdentityLUT: item?.isIdentity == false,
+                intensity: intensity, regionalHasEffect: regionalHasEffect)
+        }
     }
 
     var dualAspectLensOptions: [CameraLens] {
@@ -1914,7 +1981,7 @@ final class CameraCaptureController {
             guard let self else { return }
             // A mode tap is independent of GPS availability. The timeline still
             // requires its own valid geographic fix before displaying a map.
-            if self.isRecordingRideTelemetry {
+            if self.isRecordingRideTelemetry, !self.recordingUsesScreenCapture {
                 self.recordingRideTelemetryTimeline.appendMapDirection(
                     atHostSeconds: Self.currentHostTimeSeconds,
                     headingDegrees: self.locationService.currentHeadingDegrees(),
@@ -2091,6 +2158,8 @@ final class CameraCaptureController {
         dualResourceMonitorTask?.cancel()
         recordingStartCoordinator.cancel()
         pendingVideoSaveTask?.cancel()
+        recentVideoThumbnailTask?.cancel()
+        diagnosticsUploadTask?.cancel()
         deferredControlTask?.cancel()
         recordingTimer?.invalidate()
         photoLibrarySync.stop()
@@ -2220,10 +2289,16 @@ final class CameraCaptureController {
         )
     }
 
+    // PIPSC1015A: a screen-recording take explicitly selects the software preview
+    // surface. Persisted HW-only preference and normal native capture stay intact.
+    var dualPreviewProcessingMode: MultiCamProcessingMode {
+        recordingUsesScreenCapture ? .softwareAndHardware : settings.multiCamProcessingMode
+    }
+
     private func multiCamPreviewFrameDeliveryRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
         MultiCameraPreviewFrameDeliveryPolicy.requiresSoftwarePreviewFrames(
             isMultiCameraMode: configuration.usesMultiCamSession,
-            softwarePreviewSelected: configuration.multiCamProcessingMode == .softwareAndHardware,
+            softwarePreviewSelected: recordingUsesScreenCapture || configuration.multiCamProcessingMode == .softwareAndHardware,
             previewEffectsRequireFrames: activeDualPreviewLUT != nil && selectedLUTRequiresPreviewFrames
         )
     }
@@ -2248,7 +2323,7 @@ final class CameraCaptureController {
                 ? .thermalLimitedPreview
                 : .fullRate
         let multiCamCopyPolicy: CameraPreviewFrameCopyPolicy =
-            multiCamEnabled ? .thermalLimitedPreview : .fullRate
+            multiCamEnabled && !recordingUsesScreenCapture ? .thermalLimitedPreview : .fullRate
         let dualAspectIndependentPreviewRequired =
             configuration.mode == .dualAspect
                 && dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
@@ -2413,7 +2488,7 @@ final class CameraCaptureController {
             rideLocation = nil
             rideTelemetryReducer.markLocationUnavailable()
             recordingCompositionSession?.updateTelemetry(nil)
-            if isRecordingRideTelemetry {
+            if isRecordingRideTelemetry, !recordingUsesScreenCapture {
                 recordingRideTelemetryTimeline.markLocationUnavailable(atHostSeconds: Self.currentHostTimeSeconds)
             }
             return
@@ -2452,7 +2527,7 @@ final class CameraCaptureController {
             telemetry.mapOrientation = locationService.mapOrientation
             rideTelemetry = telemetry
             recordingCompositionSession?.updateTelemetry(telemetry)
-            if isRecordingRideTelemetry {
+            if isRecordingRideTelemetry, !recordingUsesScreenCapture {
                 recordingRideTelemetryTimeline.append(RideTelemetryTimelineSample(
                     hostTimeSeconds: Self.currentHostTimeSeconds,
                     state: telemetry
@@ -2587,6 +2662,7 @@ final class CameraCaptureController {
     }
 
     func resumePreview() {
+        guard screenRecordingRecovery == nil else { return }
         beginDeviceOrientationNotifications()
         endRecordingFinalizationBackgroundTask()
         endSensorShutdownBackgroundTask()
@@ -2607,6 +2683,10 @@ final class CameraCaptureController {
     }
 
     func suspendForBackground() {
+        // OMNMX1015A: iCloud itself owns the transfer; optional progress polling
+        // must not keep running after the camera leaves the foreground.
+        diagnosticsUploadTask?.cancel()
+        diagnosticsUploadTask = nil
         persistModeProfile()
         performanceTask?.cancel()
         let shutdownBackgroundGeneration = beginSensorShutdownBackgroundTask()
@@ -4598,6 +4678,24 @@ final class CameraCaptureController {
     }
 
     private func capture(source: String) {
+        // Stop/cancel/restart intent must not be dropped by the general busy gate.
+        switch RecordingCaptureActionPolicy.action(phase: recordingControlPhase,
+            isVideoMode: settings.mode.requiresVideoRecording, lifecycleActive: isLifecycleActive,
+            restartAlreadyQueued: recordingRestartQueued) {
+        case .cancelStart:
+            recordingStartTask?.cancel()
+            CameraDiagnostics.shared.record("recording_start_cancel_requested", fields: ["source": source])
+            return
+        case .stop:
+            stopRecording(restorePreviewSettings: isQuickTake)
+            return
+        case .queueRestart:
+            pendingRecordingRestartSource = source
+            CameraDiagnostics.shared.record("recording_restart_queued", fields: ["source": source])
+            return
+        case .ignore: return
+        case .normalCapture: break
+        }
         guard !isModeTransitioning else {
             rejectCapture(for: settings.mode, reason: "mode_transitioning")
             return
@@ -4644,6 +4742,8 @@ final class CameraCaptureController {
             rejectCapture(for: settings.mode, reason: "photo_gate_not_ready")
             return
         }
+        recentVideoThumbnailTask?.cancel()
+        recentVideoThumbnailTask = nil
         setCaptureReliabilityState("busy", mode: settings.mode)
         invalidateCaptureTask()
         sensorRAWReviewTask?.cancel()
@@ -4703,10 +4803,12 @@ final class CameraCaptureController {
                 var request = captureSettings
                 let selectedPhotoLUT = colorEffectSnapshot.item
                 let shouldSaveFinalPhoto = request.saveToPhotos
+                let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(
+                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true)
                 let defersPhotoEffects = shouldSaveFinalPhoto && request.photoCodec != .raw
-                    && (selectedPhotoLUT != nil || softwareApertureFNumber != nil || portraitRenderingRequired)
-                // PORTRA1003: exactly one pipeline owns Photos writes. Effects
-                // are applied once by the durable queue, after its native original.
+                    && (originalPublicationIntent == false || softwareApertureFNumber != nil || portraitRenderingRequired)
+                // LUTFST1011: persist the source locally; only the graded final is
+                // published for new LUT captures. Legacy queue jobs keep their policy.
                 if defersPhotoEffects { request.saveToPhotos = false }
                 if request.timerDuration > 0 {
                     for remaining in stride(from: Int(request.timerDuration), through: 1, by: -1) {
@@ -4741,7 +4843,8 @@ final class CameraCaptureController {
                             backgroundOnly: regionalLUTSnapshot != nil,
                             metadataSnapshot: metadataSnapshot,
                             regionalLUT: regionalLUTSnapshot,
-                            storagePolicy: request.outputStoragePolicy,
+                            storagePolicy: originalPublicationIntent == false ? .processedOnly : request.outputStoragePolicy,
+                            publishOriginalToPhotos: originalPublicationIntent,
                             softwareApertureFNumber: softwareApertureFNumber,
                             portraitEffects: portraitEffects,
                             portraitLightingEffect: portraitEffects != nil ? captureSettings.portraitLightingEffect : nil,
@@ -4936,6 +5039,7 @@ final class CameraCaptureController {
                         ? colorEffectSnapshot.intensity
                         : 0
                 )
+                let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(regionalHasEffect: false)
                 let outputFormat: MultiPhotoOutputFormat = settings.photoCodec == .jpeg ? .jpeg : .heif
                 await applyMultiPhotoResolutionOverrides()
                 // Horizon Lock in multi-photo: level every sensor's image by the
@@ -5029,7 +5133,8 @@ final class CameraCaptureController {
                             outputFormat: outputFormat,
                             compositionRequest: compositionRequest,
                             metadataSnapshot: metadataSnapshot,
-                            storagePolicy: settings.outputStoragePolicy
+                            storagePolicy: originalPublicationIntent == false ? .processedOnly : settings.outputStoragePolicy,
+                            publishOriginalToPhotos: originalPublicationIntent
                         )
                     } catch {
                         CameraDiagnostics.shared.record(error: error, event: "multi_photo_enqueue_failed")
@@ -5038,8 +5143,8 @@ final class CameraCaptureController {
                             lutConfiguration: lutConfiguration,
                             lutLibrary: colorEffectLibrary,
                             outputFormat: outputFormat,
-                            saveToPhotos: true,
-                            outputStoragePolicy: settings.outputStoragePolicy,
+                            saveToPhotos: originalPublicationIntent != false,
+                            outputStoragePolicy: originalPublicationIntent == false ? .processedOnly : settings.outputStoragePolicy,
                             compositionRequest: compositionRequest,
                             metadataSnapshot: metadataSnapshot
                         )
@@ -5550,6 +5655,22 @@ final class CameraCaptureController {
                 guard let self else { return }
                 photoLibrarySync.refresh()
                 guard let pending, recentResult?.metadata["processingJobID"] == takeID else { return }
+                // RVWAP1015A: priority processing can finish local composition
+                // inputs before there is a final Photos asset. Do not report saved.
+                if identifiers.isEmpty {
+                    recentResult = CaptureResult(
+                        kind: .photo, data: pending.data, mode: pending.mode,
+                        capturedAt: pending.capturedAt,
+                        metadata: pending.metadata.merging([
+                            "processingState": "waiting_for_composition",
+                            "photoLibraryIdentifiers": ""
+                        ]) { _, new in new }, savedToPhotos: false
+                    )
+                    if pending.mode == .multiPhoto {
+                        multiPhotoCaptureReadbackValue = "state=waiting_for_composition;take_id=\(takeID)"
+                    }
+                    return
+                }
                 if pending.mode == .multiPhoto {
                     let reliabilityProbe = ProcessInfo.processInfo.arguments
                         .contains("-ShotGuideUITestMultiPhotoReliability")
@@ -5707,6 +5828,29 @@ final class CameraCaptureController {
         }
     }
 
+    // RECSP1015A: decoding an album cover must not hold the capture graph lease.
+    private func scheduleRecentVideoThumbnail(for result: CaptureResult) {
+        recentVideoThumbnailTask?.cancel()
+        recentVideoThumbnailTask = nil
+        guard let url = result.fileURL else { return }
+        let capturedAt = result.capturedAt
+        recentVideoThumbnailTask = Task(priority: .utility) { [weak self] in
+            // Let an immediately queued next take win before starting a decoder.
+            do { try await Task.sleep(for: .milliseconds(150)) }
+            catch { return }
+            guard !Task.isCancelled, self?.isLifecycleActive == true,
+                  self?.isBusy == false, self?.isRecording == false,
+                  self?.recentResult?.capturedAt == capturedAt,
+                  self?.recentResult?.fileURL == url else { return }
+            let image = await Self.videoThumbnail(at: url)
+            guard !Task.isCancelled, let self,
+                  isLifecycleActive,
+                  recentResult?.capturedAt == capturedAt,
+                  recentResult?.fileURL == url, let image else { return }
+            recentThumbnail = image
+        }
+    }
+
     private func schedulePriorityVideoProcessing(jobID: UUID) {
         let pending = recentResult
         let taskID = UUID()
@@ -5746,11 +5890,12 @@ final class CameraCaptureController {
                     kind: .video, fileURL: url, pairedVideoURL: urls.dropFirst().first,
                     mode: pending.mode, capturedAt: pending.capturedAt,
                     metadata: (recentResult?.metadata ?? pending.metadata).merging([
-                        "processingState": pending.mode == .creator || pending.metadata["compositionRequested"] == "true" ? "completed" : "sensors_saved",
+                        "processingState": processed.photoLibraryIdentifiers.isEmpty ? "waiting_for_composition"
+                            : (pending.mode == .creator || pending.metadata["compositionRequested"] == "true" ? "completed" : "sensors_saved"),
                         "photoLibraryVideoIdentifiers": processed.photoLibraryIdentifiers.joined(separator: ";"),
                         "backVideoURL": pending.mode == .creator || pending.metadata["compositionRequested"] == "true" ? (pending.metadata["backVideoURL"] ?? "") : url.path,
                         "frontVideoURL": pending.mode == .creator || pending.metadata["compositionRequested"] == "true" ? (pending.metadata["frontVideoURL"] ?? "") : (urls.dropFirst().first?.path ?? "")
-                    ]) { _, new in new }, savedToPhotos: true
+                    ]) { _, new in new }, savedToPhotos: !processed.photoLibraryIdentifiers.isEmpty
                 )
                 recentResult = result
                 recentThumbnail = thumbnail
@@ -5955,12 +6100,8 @@ final class CameraCaptureController {
     }
 
     func toggleRecording() {
-        guard accessState == .ready, !isBusy else { return }
-        if isRecording {
-            stopRecording()
-        } else {
-            startRecording(source: "toggle_recording")
-        }
+        guard settings.mode.requiresVideoRecording || isRecording else { return }
+        capture(source: "toggle_recording")
     }
 
     func toggleRecordingPause() {
@@ -5997,7 +6138,8 @@ final class CameraCaptureController {
         let mode = settings.mode
         let codec = settings.photoCodec
         let saveToPhotos = settings.saveToPhotos
-        let storagePolicy = settings.outputStoragePolicy
+        let originalPublicationIntent = colorEffect.originalPublicationIntent(regionalHasEffect: regionalLUT?.hasEffect == true)
+        let storagePolicy: CaptureOutputStoragePolicy = originalPublicationIntent == false ? .processedOnly : settings.outputStoragePolicy
         Task { [weak self] in
             guard let self else { return }
             defer { photoDuringRecordingInFlight = false }
@@ -6023,7 +6165,8 @@ final class CameraCaptureController {
                             intensity: colorEffect.intensity, codec: codec,
                             backgroundOnly: regionalLUT != nil,
                             metadataSnapshot: metadataSnapshot,
-                            regionalLUT: regionalLUT, storagePolicy: storagePolicy
+                            regionalLUT: regionalLUT, storagePolicy: storagePolicy,
+                            publishOriginalToPhotos: originalPublicationIntent
                         )
                     } catch {
                         recentResult = native
@@ -8481,6 +8624,8 @@ final class CameraCaptureController {
             )
             return
         }
+        recentVideoThumbnailTask?.cancel()
+        recentVideoThumbnailTask = nil
         setCaptureReliabilityState("starting", mode: (requestedSettings ?? settings).mode)
         if pendingVideoSaveTask != nil {
             pendingVideoSaveTask?.cancel()
@@ -8525,7 +8670,9 @@ final class CameraCaptureController {
         let colorEffectSnapshot = currentLUTSelectionSnapshot()
         recordingRegionalLUTSnapshot = activeRegionalLUT
         recordingLUTSnapshot = colorEffectSnapshot
-        recordingOutputStoragePolicySnapshot = captureSettings.outputStoragePolicy
+        recordingOutputStoragePolicySnapshot = colorEffectSnapshot.originalPublicationIntent(
+            regionalHasEffect: recordingRegionalLUTSnapshot?.hasEffect == true) == false
+            ? .processedOnly : captureSettings.outputStoragePolicy
         let shouldDeferVideoSave = captureSettings.saveToPhotos
         if shouldDeferVideoSave { captureSettings.saveToPhotos = false }
         if captureSettings.videoCodec == .av1Experimental {
@@ -8550,10 +8697,15 @@ final class CameraCaptureController {
         let usesSharedSensorDualAspect = captureSettings.mode == .dualAspect
             && dualAspectConfigurationSnapshot?.lensConfiguration.sourcePolicy == .sharedSensorCrop
         let usesMultiCam = captureSettings.usesMultiCamSession && !usesIndependentDualAspect
+        let usesScreenCapture = AppScreenRecordingPolicy.usesSystemRecording(
+            isMultiCameraVideo: captureSettings.mode == .dualCapture && usesMultiCam,
+            pictureInPicture: dualPreviewConfiguration.mode == .pictureInPicture,
+            hudEnabled: captureSettings.rideHUDEnabled)
+        recordingUsesScreenCapture = usesScreenCapture
         recordingDualAspectConfiguration = dualAspectConfigurationSnapshot
         recordingDualPreviewConfiguration = usesMultiCam ? dualPreviewConfiguration : nil
         // PIPBG1003A: sidecar capture and frame rendering have independent lifetimes.
-        if usesMultiCam, dualPreviewConfiguration.mode == .pictureInPicture {
+        if usesMultiCam, !usesScreenCapture, dualPreviewConfiguration.mode == .pictureInPicture {
             recordingCompositionSession = RecordingCompositionSession(
                 configuration: dualPreviewConfiguration,
                 hudStyle: recordsRideHUD && captureSettings.rideHUDDerivedOutput == .synchronizedHUD ? captureSettings.rideHUDStyle : nil,
@@ -8589,7 +8741,7 @@ final class CameraCaptureController {
             "epoch": String(orientationState.epoch),
             "locked": String(orientationState.isLocked)
         ])
-        if captureSettings.mode == .creator { countdown = 3 }
+        // RECSP1015A: video starts are not delayed by an implicit Creator countdown.
         let startIdentity = recordingStartCoordinator.begin()
         let task = Task { [weak self] in
             guard let self else { return }
@@ -8613,19 +8765,8 @@ final class CameraCaptureController {
                 try await captureSessionCoordinator.reserveRecordingStart(
                     generation: sessionGeneration
                 )
-                // PRMKAR1003: all Creator entry points share this lifecycle-owned countdown.
-                if captureSettings.mode == .creator {
-                    try await CreatorRecordingCountdown.run(
-                        isCurrent: { self.isLifecycleActive && self.lifecycleGeneration == generation },
-                        present: { value in
-                            self.countdown = value
-                            CameraDiagnostics.shared.record("creator_recording_countdown", fields: [
-                                "value": String(value), "generation": String(generation)
-                            ])
-                        }
-                    )
-                }
-                let airPodsActive = try await prepareAirPodsRecording(settings: captureSettings)
+                let airPodsActive = usesScreenCapture ? false
+                    : try await prepareAirPodsRecording(settings: captureSettings)
                 if airPodsActive { captureSettings.enhancedMicrophoneEnabled = false }
                 recordingEffectiveEnhancedMicrophone = captureSettings.enhancedMicrophoneEnabled
                 await applyVideoRotation(
@@ -8633,7 +8774,33 @@ final class CameraCaptureController {
                     physicalOrientation: physicalOrientation
                 )
                 try Task.checkCancellation()
-                if usesIndependentDualAspect {
+                if usesScreenCapture {
+                    multiCameraScreenRecording.onRecoveryAvailable = { [weak self] in
+                        self?.presentPendingScreenRecordingRecovery()
+                    }
+                    multiCameraScreenRecording.onInterruption = { [weak self] message in
+                        guard let self, self.recordingUsesScreenCapture else { return }
+                        self.publishDiagnosticsStatus(message)
+                        let finalization: Task<Void, Never>?
+                        if self.isRecording { finalization = self.stopRecording() }
+                        else {
+                            self.recordingStartTask?.cancel()
+                            finalization = self.recordingStartTask
+                        }
+                        Task { @MainActor [weak self] in
+                            await finalization?.value
+                            guard let self else { return }
+                            self.presentPendingScreenRecordingRecovery()
+                        }
+                    }
+                    publishDiagnosticsStatus(Locale.preferredLanguages.first?.hasPrefix("ko") == true
+                        ? "PIP+HUD: 앱 전체 화면을 시스템 품질로 녹화합니다. iOS 녹화 동의창이 나타날 수 있습니다."
+                        : "PIP + HUD records the whole app screen at system quality. iOS may ask for recording permission.")
+                    try await multiCameraScreenRecording.start(includeAudio: captureSettings.includeAudio,
+                        usesOmni: captureSettings.enhancedMicrophoneEnabled,
+                        savePerRouteWAV: captureSettings.savePerRouteWAV,
+                        hasPostOnlyEffects: activeSoftwareApertureFNumber != nil || recordingRegionalLUTSnapshot != nil)
+                } else if usesIndependentDualAspect {
                     guard dualAspectLensCaptureEnabled else {
                         throw CaptureError.unsupported(
                             dualAspectLensSupport.reason ?? "선택한 렌즈 조합을 사용할 수 없습니다."
@@ -8661,7 +8828,7 @@ final class CameraCaptureController {
                         realtimePiPRequest: recordingCompositionSession.map { session in
                             RealtimeMultiCameraPiPRecordingRequest(state: session.state,
                                 admissionFailure: (captureSettings.horizonLockMode.isEnabled || colorEffectSnapshot.item != nil
-                                    || recordingRegionalLUTSnapshot != nil || activeSoftwareApertureFNumber != nil
+                                    || self.recordingRegionalLUTSnapshot != nil || self.activeSoftwareApertureFNumber != nil
                                     || AirPodsTrackRecorder.shared.isActive) ? "Effects or external audio require synchronized deferred composition" : nil,
                                 screenCaptureRegion: PiPScreenCaptureSurfaceStore.shared.snapshot())
                         }
@@ -8724,7 +8891,7 @@ final class CameraCaptureController {
             } catch is CancellationError {
                 await discardStartedRecording(
                     usesIndependentDualAspect: usesIndependentDualAspect,
-                    usesMultiCam: usesMultiCam
+                    usesMultiCam: usesMultiCam, usesScreenCapture: usesScreenCapture
                 )
                 _ = await finishAirPodsRecording()
                 await captureSessionCoordinator.markRecordingFinished(
@@ -8763,7 +8930,7 @@ final class CameraCaptureController {
             } catch {
                 await discardStartedRecording(
                     usesIndependentDualAspect: usesIndependentDualAspect,
-                    usesMultiCam: usesMultiCam
+                    usesMultiCam: usesMultiCam, usesScreenCapture: usesScreenCapture
                 )
                 _ = await finishAirPodsRecording()
                 await captureSessionCoordinator.markRecordingFinished(
@@ -8806,9 +8973,13 @@ final class CameraCaptureController {
 
     private func discardStartedRecording(
         usesIndependentDualAspect: Bool,
-        usesMultiCam: Bool
+        usesMultiCam: Bool,
+        usesScreenCapture: Bool
     ) async {
-        if usesIndependentDualAspect {
+        if usesScreenCapture {
+            await multiCameraScreenRecording.finishCancelledStart()
+            recordingUsesScreenCapture = false
+        } else if usesIndependentDualAspect {
             _ = try? await dualAspectLensService.stopRecording()
         } else if usesMultiCam {
             _ = try? await multiCamService.stopRecording()
@@ -8824,8 +8995,11 @@ final class CameraCaptureController {
         deferPhotoLibrarySave: Bool = false
     ) -> Task<Void, Never> {
         if let recordingFinalizeTask { return recordingFinalizeTask }
+        let stopRequestedAt = Self.currentHostTimeSeconds
+        CameraDiagnostics.shared.record("recording_stop_requested", fields: ["mode": settings.mode.rawValue])
         let recordingMode = settings.mode
         let recordingUsesMultiCam = settings.usesMultiCamSession
+        let recordingUsesScreenCapture = self.recordingUsesScreenCapture
         let permitsAutomaticDenoiseCopy = SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
             mode: recordingMode, isSingleSensorCreator: settings.isSingleSensorCreator)
         let multiCamHorizonRequested = recordingUsesMultiCam && settings.horizonLockMode.isEnabled
@@ -8850,7 +9024,7 @@ final class CameraCaptureController {
         if isRecordingRideTelemetry {
             let metrics = rideTelemetryReducer.finishRecording(at: Date())
             rideTelemetry = rideTelemetry?.applyingRecordingMetrics(metrics)
-            if let rideTelemetry, rideLocation != nil {
+            if !recordingUsesScreenCapture, let rideTelemetry, rideLocation != nil {
                 recordingRideTelemetryTimeline.append(.init(
                     hostTimeSeconds: Self.currentHostTimeSeconds, state: rideTelemetry))
             }
@@ -8905,7 +9079,14 @@ final class CameraCaptureController {
             var retryPendingOutputsAfterFinalization = false
             do {
                 var result: CaptureResult
-                if wantsPhotoLibrarySave {
+                if recordingUsesScreenCapture {
+                    // PIPSC1015A: the live screen already contains PIP/HUD/LUT.
+                    // Save one system movie; no native sensor take or effect plan.
+                    backendRecordingStopped = true
+                    canDeleteStaging = false
+                    result = try await multiCameraScreenRecording.finish(
+                        saveToPhotos: wantsPhotoLibrarySave, metadataSnapshot: metadataSnapshot)
+                } else if wantsPhotoLibrarySave {
                     let originals: [URL]
                     let directory: URL
                     var audioPlan: DualCaptureAudioRenderPlan?
@@ -9053,7 +9234,10 @@ final class CameraCaptureController {
                         lutCube: colorEffectSnapshot.item?.cube,
                         lutIntensity: colorEffectSnapshot.intensity,
                         softwareApertureFNumber: activeSoftwareApertureFNumber,
-                        storagePolicy: recordingMode == .cinematic ? .originalAndProcessed : outputStoragePolicySnapshot,
+                        storagePolicy: colorEffectSnapshot.originalPublicationIntent(regionalHasEffect: regionalLUTSnapshot?.hasEffect == true) == false
+                            ? .processedOnly : (recordingMode == .cinematic ? .originalAndProcessed : outputStoragePolicySnapshot),
+                        publishOriginalToPhotos: colorEffectSnapshot.originalPublicationIntent(
+                            regionalHasEffect: regionalLUTSnapshot?.hasEffect == true),
                         regionalLUT: regionalLUTSnapshot,
                         completesCompositionInForeground: recordingMode == .creator,
                         backgroundCompositionEnabled: compositionSessionSnapshot?.backgroundEnabled ?? settings.backgroundCompositionEnabled,
@@ -9740,7 +9924,7 @@ final class CameraCaptureController {
                                 metadata["nativeVideoURL"] = sourceURL.path
                                 metadata["denoisedVideoURL"] = derivativeURL.path
                                 metadata["videoNoiseReduction"] = "temporal_v1"
-                                metadata["audioNoiseReduction"] = "ClearSceneSelectiveFusion.v1"
+                                metadata["audioNoiseReduction"] = "disabled"
                                 metadata["nativeOriginalPreserved"] = String(
                                     result.savedToPhotos || shouldSaveToPhotos
                                 )
@@ -10109,7 +10293,7 @@ final class CameraCaptureController {
                         }
                     }
                 }
-                if !wantsPhotoLibrarySave, let plan = await finishAirPodsRecording(),
+                if !recordingUsesScreenCapture, !wantsPhotoLibrarySave, let plan = await finishAirPodsRecording(),
                    let source = result.fileURL {
                     if let failure = plan.take.failure { throw CaptureError.saveFailed(failure) }
                     func renderAudio(_ input: URL, offset: Double = 0) async throws -> URL {
@@ -10143,9 +10327,6 @@ final class CameraCaptureController {
                         photoPayload: result.photoPayload, savedToPhotos: result.savedToPhotos)
                     canDeleteStaging = false
                 }
-                if !prioritizeDurableSave, let url = result.fileURL {
-                    recentThumbnail = await Self.videoThumbnail(at: url)
-                }
                 if recordingMode == .creator {
                     canDeleteStaging = false
                 }
@@ -10169,6 +10350,7 @@ final class CameraCaptureController {
                     throw CaptureError.captureFailed("soak 미디어 readback 완료값이 없습니다.")
                 }
                 recentResult = result
+                if !prioritizeDurableSave { scheduleRecentVideoThumbnail(for: result) }
                 if let rawID = result.metadata["processingJobID"], let jobID = UUID(uuidString: rawID) {
                     if result.metadata["compositionRequested"] != "true" { schedulePriorityVideoProcessing(jobID: jobID) }
                 }
@@ -10253,6 +10435,7 @@ final class CameraCaptureController {
             recordingDuration = 0
             recordingFinalizeTask = nil
             recordingWantsPhotoLibrarySave = false
+            self.recordingUsesScreenCapture = false
             recordingOrientationState = nil
             recordingPhysicalOrientation = nil
             recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
@@ -10276,6 +10459,27 @@ final class CameraCaptureController {
             } else if interruptionRecoveryPending {
                 interruptionRecoveryPending = false
                 if isLifecycleActive { resumePreview() }
+            }
+            let restartSource = pendingRecordingRestartSource
+            pendingRecordingRestartSource = nil
+            // A writer/tail failure previously left graph == none and the
+            // shutter disabled until a manual mode change or app restart.
+            if soakResult != "pass", isLifecycleActive, !hasActiveCaptureSession {
+                CameraDiagnostics.shared.record("recording_finalize_preview_recovery_requested",
+                    fields: ["mode": recordingMode.rawValue])
+                resumePreview()
+            }
+            CameraDiagnostics.shared.record("recording_capture_rearmed", fields: [
+                "mode": recordingMode.rawValue,
+                "stop_to_rearm_seconds": String(Self.currentHostTimeSeconds - stopRequestedAt),
+                "result": soakResult,
+                "restart_queued": String(restartSource != nil)
+            ])
+            // All per-take state and the graph recording lease are released first.
+            // The prior take is durable; its Photos/effects job proceeds independently.
+            if soakResult == "pass", isLifecycleActive, hasActiveCaptureSession,
+               !isModeTransitioning, let restartSource {
+                capture(source: restartSource)
             }
         }
         recordingFinalizeTask = task
@@ -10353,6 +10557,14 @@ final class CameraCaptureController {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard let self, !Task.isCancelled, isRecording else { return }
+                if recordingUsesScreenCapture {
+                    // PIPSC1015A: screen recording has no sensor writer budget
+                    // to govern, but critical pressure still safely ends it.
+                    guard ProcessInfo.processInfo.thermalState == .critical
+                            || CameraDiagnostics.currentMemoryPressure == .critical else { continue }
+                    stopRecording(deferPhotoLibrarySave: true)
+                    return
+                }
                 let decision = await multiCamService.handleResourcePressure()
                 guard !Task.isCancelled,
                       pressureToken.matches(
@@ -11811,7 +12023,9 @@ final class CameraCaptureController {
     }
 
     private func monitorDiagnosticsUpload(at url: URL) {
-        Task.detached(priority: .utility) {
+        diagnosticsUploadTask?.cancel()
+        guard isLifecycleActive else { return }
+        diagnosticsUploadTask = Task.detached(priority: .utility) {
             var elapsedSeconds = 0
             for (index, interval) in ShotGuideDiagnosticsICloudExporter.uploadPollIntervals.enumerated() {
                 do {

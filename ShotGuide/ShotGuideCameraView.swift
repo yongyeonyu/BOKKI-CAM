@@ -86,6 +86,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var rideHUDDragOrigin: CGPoint?
     @State private var rideHUDScaleOrigin: Double?
     @State private var isWaveformEditing = false
+    @State private var dockedAudioWidgetWidth: CGFloat = CameraUIControlMetrics.dockedPortraitAudioWidgetWidth
     @State private var creatorPromptEditing = false
     @State private var creatorEditorFocused = false
     @State private var creatorPromptPresentationOverride: CreatorPromptPresentation?
@@ -100,6 +101,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var dualMenuFrames: [MultiCamPreviewPane: CGRect] = [:]
     @State private var dualHUDVideoFrames: [MultiCamPreviewPane: CGRect] = [:]
     @State private var singleMenuFrame: CGRect = .zero
+    @State private var singleLensStripFrame: CGRect = .zero
     @State private var multiPreviewOrigin: CGPoint = .zero
     @State private var multiPhotoRoleOrder = MultiPhotoProductionResultPolicy.allowedRoles
     @State private var showingMultiPhotoCustomMenu = false
@@ -274,6 +276,20 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             }
             .fullScreenCover(isPresented: $showingRecentCapture, onDismiss: camera.resumePreview) {
                 PhotoLibraryView(recentCapture: camera.recentResult)
+            }
+            .fullScreenCover(isPresented: Binding(
+                get: { camera.presentsScreenRecordingRecovery },
+                set: { if !$0 { camera.dismissScreenRecordingRecovery() } }
+            ), onDismiss: {
+                camera.presentPendingScreenRecordingRecovery()
+                camera.resumePreview()
+            }) {
+                if let recovery = camera.screenRecordingRecovery {
+                    MultiCameraScreenRecoveryView(recovery: recovery,
+                        onDone: { camera.dismissScreenRecordingRecovery(id: recovery.id) })
+                        .id(recovery.id)
+                        .onAppear(perform: camera.stop)
+                }
             }
             .fullScreenCover(isPresented: sensorRAWReviewPresented, onDismiss: camera.resumePreview) {
                 if let review = camera.sensorRAWReview {
@@ -522,7 +538,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 ? CGFloat(CameraCaptureService.portraitCanvasVideoPreviewAngle) : nil,
                             usesHorizonLevelRotation: camera.orientationLock == .automatic,
                             horizonLockMode: camera.settings.horizonLockMode,
-                            processingMode: camera.settings.multiCamProcessingMode,
+                            processingMode: camera.dualPreviewProcessingMode,
                             previewService: camera.dualPreviewService,
                             configuration: camera.dualPreviewConfiguration.applyingGridPreset(camera.settings.gridPreset),
                             gridLayers: camera.settings.previewGridLayers,
@@ -568,7 +584,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                         let box = camera.settings.mode == .creator
                                             ? bounds : AVMakeRect(aspectRatio: output, insideRect: bounds)
                                         Rectangle()
-                                            .strokeBorder(.yellow, lineWidth: 1)
+                                            .fill(.clear) // PRVZM1015A: retain saved-frame bounds without a yellow outline.
                                             .frame(width: box.width, height: box.height)
                                             .position(x: box.midX, y: box.midY)
                                             .allowsHitTesting(false)
@@ -774,7 +790,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     // CRLAYT1006: a narrow phone must leave room for the meter
                     // now sharing this row, rather than centering beneath it.
                     .padding(.leading, !multiCameraLandscapePresentation && portraitLayout && reservesDockedAudioWaveform
-                        ? CameraUIControlMetrics.secondaryMenuAudioLeadingInset
+                        ? CameraUIControlMetrics.audioWidgetVisualMargin
+                            + max(CameraUIControlMetrics.dockedPortraitAudioWidgetWidth, dockedAudioWidgetWidth)
+                            + CameraUIControlMetrics.topBarOuterMargin
                         : CameraUIControlMetrics.topBarOuterMargin)
                     .padding(.trailing, CameraUIControlMetrics.topBarOuterMargin)
                     .modifier(CameraLandscapeOverlayModifier(bounds: { rideHUDVideoBounds(in: $0) },
@@ -923,6 +941,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     safeLeading: safeLeading,
                     isCreatorPromptEditing: isCreatorPromptEditing
                 )
+                .onPreferenceChange(DockedAudioWidgetWidthPreferenceKey.self) { width in
+                    if dockedAudioWidgetWidth != width { dockedAudioWidgetWidth = width }
+                }
+                .zIndex(isWaveformEditing ? 7 : 0)
 
                 if !isCreatorPromptEditing {
                     cameraControlsSurface(
@@ -1132,6 +1154,19 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .allowsHitTesting(false)
                 }
 
+                #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+                // ALLPD1015A: UI runner permissions do not represent the app's TCC state.
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestAppPermissionReadback") {
+                    Text("app permission readback")
+                        .accessibilityIdentifier("shotguide.camera.permissionReadback")
+                        .accessibilityValue("cameraAuthorized=\(AVCaptureDevice.authorizationStatus(for: .video) == .authorized);microphoneGranted=\(AVAudioApplication.shared.recordPermission == .granted)")
+                        .font(.system(size: 1))
+                        .foregroundStyle(.clear)
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
+                }
+                #endif
+
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestCaptureReliability") {
                     Text("capture reliability readback")
                         .accessibilityIdentifier("shotguide.capture.reliabilityReadback")
@@ -1251,7 +1286,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private func singleCameraPreview() -> some View {
         GeometryReader { proxy in
-            let viewport = singlePreviewViewport(in: proxy.size)
+            let viewport = singlePreviewViewport(in: proxy)
             let routeDecision = singleCameraPreviewRouteDecision
             let previewBounds = CGRect(origin: .zero, size: viewport.size)
             let fillsCreatorPane = camera.settings.mode == .creator && camera.settings.isSingleSensorCreator
@@ -1357,7 +1392,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .fill(.black.opacity(0.6), style: FillStyle(eoFill: true))
                         .allowsHitTesting(false)
                         Rectangle()
-                            .strokeBorder(.yellow, lineWidth: 1)
+                            .fill(.clear) // PRVZM1015A: retain saved-frame bounds without a yellow outline.
                             .frame(width: captureBox.width, height: captureBox.height)
                             .position(x: captureBox.midX, y: captureBox.midY)
                             .allowsHitTesting(false)
@@ -1373,7 +1408,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 ? "Leveled output · \(Int(size.width)) × \(Int(size.height))"
                                 : "Native output · \(Int(size.width)) × \(Int(size.height)) · crop loss unknown"
                             Rectangle()
-                                .strokeBorder(.yellow, lineWidth: 1)
+                                .fill(.clear) // PRVZM1015A: retain saved-frame bounds without a yellow outline.
                                 .allowsHitTesting(false)
                                 .accessibilityLabel("Native portrait output boundary")
                                 .accessibilityValue("\(Int(size.width)) × \(Int(size.height))")
@@ -1410,7 +1445,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     } else if camera.settings.mode == .photo,
                               camera.settings.photoCodec == .raw || camera.settings.livePhotoEnabled {
                         Rectangle()
-                            .strokeBorder(.yellow, lineWidth: 1)
+                            .fill(.clear) // PRVZM1015A: retain saved-frame bounds without a yellow outline.
                             .allowsHitTesting(false)
                         Text(camera.settings.photoCodec == .raw
                             ? "Original RAW · \(Int(camera.capability.activePhotoResolution?.width ?? 0)) × \(Int(camera.capability.activePhotoResolution?.height ?? 0)) · crop unknown"
@@ -1571,16 +1606,21 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         ])
     }
 
-    private func singlePreviewViewport(in size: CGSize) -> CGRect {
+    private func singlePreviewViewport(in proxy: GeometryProxy) -> CGRect {
+        let size = proxy.size
         if camera.settings.mode == .creator && camera.settings.isSingleSensorCreator {
             // CRTOVR1005: single Creator's canvas spans the whole screen,
             // including the area behind the prompt. Use that full viewport;
             // CameraPreview's existing fill mapping crops the live image to it.
             return CGRect(origin: .zero, size: size)
         }
-        return AVMakeRect(
-            aspectRatio: CGSize(width: activeSinglePreviewAspectRatio ?? 0.75, height: 1),
-            insideRect: CGRect(origin: .zero, size: size)
+        let rendered = proxy.frame(in: .named(SensorPreviewMenuLayout.coordinateSpace))
+        let controlsTop = singleLensStripFrame.isEmpty ? nil
+            : singleLensStripFrame.minY - rendered.minY
+        return CameraSinglePreviewLayout.viewport(
+            in: CGRect(origin: .zero, size: size),
+            aspectRatio: activeSinglePreviewAspectRatio ?? 0.75,
+            controlsTop: controlsTop
         )
     }
 
@@ -2313,12 +2353,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             recentResult: camera.recentResult,
             isCaptureDisabled: camera.accessState != .ready
                 || camera.activeCaptureGraph == .none
-                || camera.isBusy
+                || (camera.isBusy && !camera.acceptsRecordingControl)
                 || camera.isModeTransitioning
                 || (camera.settings.mode == .dualAspect
                 && !camera.dualAspectLensCaptureEnabled)
                 || (camera.settings.mode == .multiPhoto
                     && !camera.multiPhotoCaptureEnabled),
+            recordingControlPhase: camera.recordingControlPhase,
+            recordingRestartQueued: camera.recordingRestartQueued,
             isCaptureReady: camera.accessState == .ready,
             resourceHealth: camera.resourceHealth,
             configuredOverlayGridSlots: overlayGridLibrary.configuredSlots,
@@ -2354,7 +2396,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             multiVideoCapturePixelSizes: [
                 .front: multiVideoOutputPixelSize(for: .front) ?? .zero,
                 .back: multiVideoOutputPixelSize(for: .back) ?? .zero
-            ]
+            ],
+            onLensStripFrameChanged: { frame in
+                guard singleLensStripFrame != frame else { return }
+                singleLensStripFrame = frame
+            }
         )
         .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -3208,7 +3254,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private var errorPresented: Binding<Bool> {
         Binding(
-            get: { camera.lastError != nil },
+            get: { camera.lastError != nil && camera.screenRecordingRecovery == nil },
             set: { if !$0 { camera.lastError = nil } }
         )
     }
@@ -4056,7 +4102,7 @@ struct PhotoHorizonCropOverlay: View {
                 }
                 .fill(.black.opacity(0.6), style: FillStyle(eoFill: true))
                 Rectangle()
-                    .strokeBorder(.yellow, lineWidth: 1)
+                    .fill(.clear) // PRVZM1015A: retain saved-frame bounds without a yellow outline.
                     .frame(width: box.width, height: box.height)
                     .position(x: box.midX, y: box.midY)
                     .accessibilityIdentifier(accessibilityID)
