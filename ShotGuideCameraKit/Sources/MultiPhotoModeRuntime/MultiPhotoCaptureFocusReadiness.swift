@@ -28,11 +28,17 @@ enum MultiPhotoCaptureFocusReadiness {
         on queue: DispatchQueue,
         operationID: UUID,
         isPreparedGraph: Bool,
+        userFocusedRoles: Set<MultiCameraRole> = [],
+        automaticRoleCapSeconds: Double? = nil,
         outputs: @escaping @Sendable () throws -> [MultiPhotoConfiguredPhotoOutput],
         record: @escaping @Sendable (String, [String: String]) -> Void
     ) async throws {
         let started = DispatchTime.now().uptimeNanoseconds
-        var policy = MultiPhotoCaptureSettlingPolicy(isPreparedGraph: isPreparedGraph)
+        var policy = MultiPhotoCaptureSettlingPolicy(
+            isPreparedGraph: isPreparedGraph,
+            automaticRoleCapSeconds: automaticRoleCapSeconds,
+            userFocusedRoles: userFocusedRoles
+        )
         while true {
             try Task.checkCancellation()
             let readings = try await withCheckedThrowingContinuation {
@@ -64,7 +70,10 @@ enum MultiPhotoCaptureFocusReadiness {
                     "roles": readings.map { $0.role.rawValue }.joined(separator: ","),
                     "elapsed_ms": String(elapsed * 1_000),
                     "stable_window_ms": "150",
-                    "timeout_seconds": String(policy.timeoutSeconds)
+                    "timeout_seconds": String(policy.timeoutSeconds),
+                    "automatic_cap_ms": automaticRoleCapSeconds.map { String($0 * 1_000) } ?? "none",
+                    "user_focused_roles": userFocusedRoles.map(\.rawValue).sorted().joined(separator: ","),
+                    "unsettled_at_capture": policy.unsettledRoles.map(\.rawValue).sorted().joined(separator: ",")
                 ])
                 return
             case .waiting:

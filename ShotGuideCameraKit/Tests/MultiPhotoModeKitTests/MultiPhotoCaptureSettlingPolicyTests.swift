@@ -75,4 +75,33 @@ final class MultiPhotoCaptureSettlingPolicyTests: XCTestCase {
         XCTAssertEqual(fast.observe([sample()], elapsedSeconds: 0.2), .ready)
     }
 
+
+    // MPFASTAF1016A: automatic roles never block past the cap; roles the user focused still must settle.
+    func testAutomaticRolesCapturedAtCapWhileUserFocusedRoleStillMustSettle() {
+        var gate = MultiPhotoCaptureSettlingPolicy(
+            isPreparedGraph: false, automaticRoleCapSeconds: 0.5, userFocusedRoles: [.backWide])
+        let hunting = [sample(.backWide), sample(.backUltraWide, focus: true), sample(.backTelephoto, focus: true)]
+        XCTAssertEqual(gate.observe(hunting, elapsedSeconds: 0), .waiting)
+        XCTAssertEqual(gate.observe(hunting, elapsedSeconds: 0.3), .waiting)
+        // Cap reached and the user-focused wide camera has been stable for 150 ms: capture now.
+        XCTAssertEqual(gate.observe(hunting, elapsedSeconds: 0.55), .ready)
+        var blocked = MultiPhotoCaptureSettlingPolicy(
+            isPreparedGraph: false, automaticRoleCapSeconds: 0.5, userFocusedRoles: [.backWide])
+        let userStillFocusing = [sample(.backWide, focus: true), sample(.backUltraWide), sample(.backTelephoto)]
+        XCTAssertEqual(blocked.observe(userStillFocusing, elapsedSeconds: 0.6), .waiting)
+        XCTAssertEqual(blocked.observe(userStillFocusing, elapsedSeconds: 4.9), .waiting)
+        XCTAssertEqual(blocked.observe(userStillFocusing, elapsedSeconds: 5), .timedOut)
+        XCTAssertEqual(blocked.unsettledRoles, [.backWide])
+    }
+
+    func testWithoutUserFocusEveryRoleIsCapturedAtTheCapAndSettledRolesStillUseTheStableWindow() {
+        var gate = MultiPhotoCaptureSettlingPolicy(isPreparedGraph: false, automaticRoleCapSeconds: 0.5)
+        let hunting = [sample(.backUltraWide, focus: true), sample(.backWide), sample(.backTelephoto, focus: true)]
+        XCTAssertEqual(gate.observe(hunting, elapsedSeconds: 0.2), .waiting)
+        XCTAssertEqual(gate.observe(hunting, elapsedSeconds: 0.5), .ready)
+        var settled = MultiPhotoCaptureSettlingPolicy(isPreparedGraph: false, automaticRoleCapSeconds: 0.5)
+        let calm = [sample(.backUltraWide), sample(.backWide), sample(.backTelephoto)]
+        XCTAssertEqual(settled.observe(calm, elapsedSeconds: 0), .waiting)
+        XCTAssertEqual(settled.observe(calm, elapsedSeconds: 0.2), .ready)
+    }
 }

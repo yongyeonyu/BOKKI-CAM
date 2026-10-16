@@ -56,8 +56,12 @@ final class MultiPhotoCaptureTimingTests: XCTestCase {
             XCTAssertEqual(fields.count, roles.count)
             XCTAssertEqual(fields.first?["role"], MultiCameraRole.backTelephoto.rawValue)
             XCTAssertTrue(fields.allSatisfy { $0["quality"] == "2" })
-            XCTAssertTrue(fields.allSatisfy { $0["adjusting_focus"] == "false" })
-            XCTAssertTrue(fields.allSatisfy { $0["adjusting_exposure"] == "false" })
+            // MPFASTAF1016A: only the role the user focused must be settled; the other roles are
+            // captured automatically after the short cap, and the user-focused role is submitted first.
+            let focused = fields.filter { $0["role"] == MultiCameraRole.backTelephoto.rawValue }
+            XCTAssertEqual(focused.count, 1)
+            XCTAssertTrue(focused.allSatisfy { $0["adjusting_focus"] == "false" })
+            XCTAssertTrue(focused.allSatisfy { $0["adjusting_exposure"] == "false" })
             XCTAssertFalse(snapshot.filter { $0["name"] as? String == "capture_focus_settled" }.isEmpty)
             let focusStart = try XCTUnwrap(snapshot.last(where: {
                 $0["name"] as? String == "preview_focus_started"

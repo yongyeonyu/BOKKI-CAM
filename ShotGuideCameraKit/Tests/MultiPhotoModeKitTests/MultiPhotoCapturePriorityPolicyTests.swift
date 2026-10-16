@@ -52,4 +52,19 @@ final class MultiPhotoCapturePriorityPolicyTests: XCTestCase {
                 preferredRole: role), [0])
         }
     }
+
+    // MPFASTAF1016A: focused roles first, telephoto last, nothing dropped or duplicated.
+    func testFastestFirstOrdersFocusedRolesFirstAndTelephotoLast() {
+        let roles: [MultiCameraRole] = [.backUltraWide, .backWide, .backTelephoto]
+        XCTAssertEqual(MultiPhotoCapturePriorityPolicy.fastestFirstSubmissionOrder(
+            roles: roles, preferredRole: nil, userFocusedRoles: []), [0, 1, 2])
+        XCTAssertEqual(MultiPhotoCapturePriorityPolicy.fastestFirstSubmissionOrder(
+            roles: roles, preferredRole: nil, userFocusedRoles: [.backWide]), [1, 0, 2])
+        XCTAssertEqual(MultiPhotoCapturePriorityPolicy.fastestFirstSubmissionOrder(
+            roles: roles, preferredRole: .backTelephoto, userFocusedRoles: []), [0, 1, 2])
+        XCTAssertEqual(MultiPhotoCapturePriorityPolicy.fastestFirstSubmissionOrder(
+            roles: roles, preferredRole: .backWide, userFocusedRoles: []), [1, 0, 2])
+        XCTAssertEqual(MultiPhotoCapturePriorityPolicy.fastestFirstSubmissionOrder(
+            roles: roles, preferredRole: nil, userFocusedRoles: [.backTelephoto]), [2, 0, 1])
+    }
 }

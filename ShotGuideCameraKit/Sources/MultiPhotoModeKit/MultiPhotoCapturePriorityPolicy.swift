@@ -19,6 +19,24 @@ public enum MultiPhotoCapturePriorityPolicy {
         )
     }
 
+    /// MPFASTAF1016A: roles the user focused first, then the other roles in plan order (a selected
+    /// priority role leads its group), and the telephoto last. Never changes which roles are captured.
+    public static func fastestFirstSubmissionOrder(
+        roles: [MultiCameraRole],
+        preferredRole: MultiCameraRole?,
+        userFocusedRoles: Set<MultiCameraRole>
+    ) -> [Int] {
+        func rank(_ role: MultiCameraRole) -> Int {
+            if userFocusedRoles.contains(role) { return 0 }
+            if role == .backTelephoto { return 3 }
+            return role == preferredRole ? 1 : 2
+        }
+        return roles.indices.sorted { lhs, rhs in
+            let l = rank(roles[lhs]), r = rank(roles[rhs])
+            return l == r ? lhs < rhs : l < r
+        }
+    }
+
     public static func submissionOrder(
         roles: [MultiCameraRole],
         preferredRole: MultiCameraRole?

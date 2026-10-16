@@ -3178,6 +3178,22 @@ final class CameraCaptureController {
                 updated.multiCamProcessingModeBeforeHorizon = nil
             }
         }
+        // NATIVE43 (MODSW1015A): 4:3 video is recorded from a native 4:3 sensor format, never cropped
+        // afterwards (the crop re-encode cost ≈3 s on 4K plus a second HEVC generation). A stored
+        // non-4:3 raster is replaced by the best native 4:3 combination and the change is announced.
+        if let native = VideoCombinationFormatPolicy.nativeFourByThreeReplacement(for: updated, capability: capability) {
+            CameraDiagnostics.shared.record("video_native_four_by_three_selected", fields: [
+                "previous_resolution": updated.videoResolution.rawValue,
+                "previous_frame_rate": String(updated.frameRate),
+                "resolution": native.resolution.rawValue,
+                "frame_rate": String(native.frameRate)
+            ])
+            updated.videoResolution = native.resolution
+            updated.frameRate = native.frameRate
+            publishDiagnosticsStatus(
+                "4:3 video records natively at \(native.resolution.width)×\(native.resolution.height) · \(Int(native.frameRate.rounded())) FPS (no crop)."
+            )
+        }
         let requestedSettings = updated
         updated = Self.settingsByEnforcingHorizonLockHDRCompatibility(updated)
         let didAutoDisableHorizonLockHDR = requestedSettings.hdrEnabled && !updated.hdrEnabled
@@ -6730,7 +6746,9 @@ final class CameraCaptureController {
                     scheduleDeferredCameraControlIfReady()
                 }
             }
-            await captureService.advanceVideoFrameSinkGeneration(to: captureGeneration)
+            // MODSW1015A: this cold start resets the old graph below (or it was already
+            // reset), so do not spend session commits detaching its outputs first.
+            await captureService.advanceVideoFrameSinkGeneration(to: captureGeneration, detachesOutputs: false)
             await pendingShutdown?.value
             guard !Task.isCancelled else { return }
             var initialMicrophonePreparation: Task<MicrophoneReadinessReport, Never>?
@@ -7489,9 +7507,13 @@ final class CameraCaptureController {
         dualFrontSensorDriver.setFrameDeliveryEnabled(false)
         dualBackSensorDriver.setFrameDeliveryEnabled(false)
         levelMonitor.stop()
-        await captureService.advanceVideoFrameSinkGeneration(to: CaptureGeneration(
-            rawValue: UInt64(max(0, lifecycleGeneration))
-        ))
+        // MODSW1015A: the forced coordinator stop below resets the single graph, so
+        // detaching its video-data/depth outputs first only adds session commits
+        // (≈2.5 s when leaving Portrait). Graphs that survive keep the old detach.
+        await captureService.advanceVideoFrameSinkGeneration(
+            to: CaptureGeneration(rawValue: UInt64(max(0, lifecycleGeneration))),
+            detachesOutputs: !graphs.contains(.single)
+        )
         try? await captureSessionCoordinator.stop(force: true)
         sensorDriver.discardBufferedFrames()
         dualFrontSensorDriver.discardBufferedFrames()
@@ -7929,6 +7951,7 @@ final class CameraCaptureController {
         let applied = singleCaptureSettings(for: updated)
         let presentation: ActiveCaptureGraph = updated.mode == .dualAspect ? .dualAspect : .single
         preparingCaptureGraph = presentation
+        let phaseClock = ModeSwitchPhaseClock()
         CameraDiagnostics.shared.record("camera_warm_reconfiguration_started", fields: [
             "mode": updated.mode.rawValue,
             "lens": applied.lensID ?? "automatic",
@@ -7945,25 +7968,32 @@ final class CameraCaptureController {
                     isBusy = false
                 }
             }
+            phaseClock.mark("task_begin")
             let previewFramesRequired = singlePreviewFrameDeliveryRequired(for: updated)
             applyPreviewFrameDeliveryPolicy(for: updated)
+            phaseClock.mark("frame_policy")
             do {
                 if updated.mode.requiresVideoRecording,
                    updated.mode != .timeLapse,
                    microphoneReadiness.overallReadiness != .ready {
                     microphoneReadiness = await captureService.prepareMicrophoneRoutes()
                 }
+                phaseClock.mark("microphone")
                 let plan = captureGraphPlan(for: applied, generation: generation)
                 let service = captureService
                 let nextSink = previewFramesRequired ? sensorDriver : nil
+                phaseClock.mark("plan")
                 var discovered = try await captureSessionCoordinator.reconfigure(plan) { lease in
-                    try await service.reconfigure(
+                    phaseClock.mark("coordinator_acquire")
+                    defer { phaseClock.mark("service_reconfigure") }
+                    return try await service.reconfigure(
                         settings: applied,
                         videoFrameSink: nextSink,
                         generation: captureGeneration,
                         checkpoint: { try await lease.checkpoint() }
                     )
                 }
+                phaseClock.mark("coordinator_return")
                 try Task.checkCancellation()
                 guard isLifecycleActive,
                       lifecycleGeneration == generation,
@@ -7980,7 +8010,10 @@ final class CameraCaptureController {
                 } else {
                     await reconcileSettingsWithAppliedCapture()
                 }
+                phaseClock.mark("reconcile")
                 try await finishStartup(graph: presentation, plan: plan)
+                phaseClock.mark("finish_startup")
+                CameraDiagnostics.shared.record("single_warm_phase_timing", fields: phaseClock.fields(mode: updated.mode.rawValue))
                 CameraDiagnostics.shared.record("camera_warm_reconfiguration_ready", fields: [
                     "mode": updated.mode.rawValue,
                     "generation": String(generation),
@@ -8563,7 +8596,15 @@ final class CameraCaptureController {
             return status != nil
         } catch {
             await setAirPodsSessionOwnership(false)
-            throw error
+            // MODSW1015A (AIRPODS H1): a Bluetooth recorder failure must not abort the
+            // whole take. Permission problems and cancellation still surface; every
+            // other failure records with the normal capture-session audio instead.
+            if error is CancellationError { throw error }
+            if case AirPodsTrackRecorder.RecorderError.permissionDenied = error { throw error }
+            CameraDiagnostics.shared.record(error: error, event: "airpods_recording_failed_capture_audio_fallback")
+            airPodsRecordingStatus = nil
+            publishDiagnosticsStatus("AirPods recording could not start. Recording with the standard microphone.")
+            return false
         }
     }
 

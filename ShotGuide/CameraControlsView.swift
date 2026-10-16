@@ -172,6 +172,22 @@ enum CameraSettingsUIStyle {
     static let boundedPopoverMaximumHeight: CGFloat = 420
 }
 
+extension View {
+    /// UIPOL1016A: shared settings row surface (same radius and size as before,
+    /// with a hairline edge so rows read as system-style grouped cells).
+    func cameraSettingsRowSurface() -> some View {
+        background(
+            .white.opacity(0.09),
+            in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
+                .strokeBorder(.white.opacity(0.07), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 enum ShotGuideCameraControlMetrics {
     static let multiCameraBottomControlsHeight: CGFloat = 152
 }
@@ -1215,7 +1231,28 @@ struct CameraControlsView: View {
             .padding(.vertical, 14)
         }
         .frame(height: maxHeight)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        // UIPOL1016A: scrolled rows must follow the rounded panel edge and fade out at the
+        // bottom instead of leaving a cut-off sliver of the next row on the glass border.
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .mask {
+            VStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 12)
+            }
+        }
+        // UIPOL1016A: iOS 26 glass instead of a flat material; frame/radius unchanged.
+        .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(colors: [.white.opacity(0.26), .white.opacity(0.05)],
+                                   startPoint: .top, endPoint: .bottom),
+                    lineWidth: 0.75
+                )
+                .allowsHitTesting(false)
+        }
         .accessibilityIdentifier(CameraUIAccessibilityID.expandedPanel)
         .accessibilityAction(.escape) { isExpanded = false }
         .anchorPreference(key: CameraExpandedPanelBoundsKey.self, value: .bounds) { $0 }
@@ -2354,10 +2391,7 @@ struct CameraControlsView: View {
         .padding(.horizontal, CameraSettingsUIStyle.rowHorizontalPadding)
         .padding(.vertical, CameraSettingsUIStyle.rowVerticalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            .white.opacity(0.1),
-            in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
-        )
+        .cameraSettingsRowSurface()
     }
 
     private func compactToggle(title: String, symbol: String, isOn: Binding<Bool>) -> some View {
@@ -2391,10 +2425,7 @@ struct CameraControlsView: View {
             Label(title, systemImage: symbol)
                 .font(CameraSettingsUIStyle.rowFont)
                 .frame(maxWidth: .infinity, minHeight: CameraSettingsUIStyle.rowMinimumHeight)
-                .background(
-                    .white.opacity(0.1),
-                    in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
-                )
+                .cameraSettingsRowSurface()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
@@ -2458,10 +2489,7 @@ struct CameraControlsView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.white)
-            .background(
-                .white.opacity(0.1),
-                in: RoundedRectangle(cornerRadius: CameraSettingsUIStyle.cornerRadius, style: .continuous)
-            )
+            .cameraSettingsRowSurface()
             .popover(
                 isPresented: $isPresented,
                 attachmentAnchor: .rect(.bounds),

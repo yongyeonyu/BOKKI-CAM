@@ -29,15 +29,23 @@ public struct MultiPhotoCaptureSettlingPolicy: Sendable {
     }
 
     private var stableSince: Double?
+    private var requiredStableSince: Double?
     private var lastSamples: [MultiPhotoCaptureSettlingSample] = []
     public private(set) var unsettledRoles: [MultiCameraRole] = []
 
     // IP11V1013A: a rebuilt still graph needs time for native AF/AE startup.
     // Reused preview graphs retain the shorter deadline and the same 150ms gate.
     public let timeoutSeconds: Double
+    /// MPFASTAF1016A: roles the user explicitly focused/locked must settle (sharp); every other
+    /// role is captured automatically once this cap elapses. `nil` keeps the strict all-roles gate.
+    public let automaticRoleCapSeconds: Double?
+    public let userFocusedRoles: Set<MultiCameraRole>
 
-    public init(isPreparedGraph: Bool = true) {
+    public init(isPreparedGraph: Bool = true, automaticRoleCapSeconds: Double? = nil,
+                userFocusedRoles: Set<MultiCameraRole> = []) {
         timeoutSeconds = isPreparedGraph ? 2 : 5
+        self.automaticRoleCapSeconds = automaticRoleCapSeconds
+        self.userFocusedRoles = userFocusedRoles
     }
 
     public mutating func observe(
@@ -65,6 +73,19 @@ public struct MultiPhotoCaptureSettlingPolicy: Sendable {
         if unsettledRoles.isEmpty {
             if stableSince == nil { stableSince = elapsedSeconds }
             if elapsedSeconds - (stableSince ?? elapsedSeconds) >= 0.15 { return .ready }
+        }
+        if let cap = automaticRoleCapSeconds {
+            // Only the user-focused roles are required to be settled; the rest never block past the cap.
+            let required = Set(samples.map(\.role)).intersection(userFocusedRoles)
+            let requiredUnsettled = unsettledRoles.filter { required.contains($0) }
+            if !sameRoles || !requiredUnsettled.isEmpty { requiredStableSince = nil }
+            if requiredUnsettled.isEmpty, requiredStableSince == nil { requiredStableSince = elapsedSeconds }
+            let requiredStable = required.isEmpty
+                || (requiredUnsettled.isEmpty
+                    && elapsedSeconds - (requiredStableSince ?? elapsedSeconds) >= 0.15)
+            if requiredStable, elapsedSeconds >= cap { return .ready }
+            if elapsedSeconds >= timeoutSeconds { return requiredUnsettled.isEmpty ? .ready : .timedOut }
+            return .waiting
         }
         return elapsedSeconds >= timeoutSeconds ? .timedOut : .waiting
     }

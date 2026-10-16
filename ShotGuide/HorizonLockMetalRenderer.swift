@@ -19,6 +19,8 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
     private struct PlaneTextures {
         let luma: MTLTexture
         let chroma: MTLTexture?
+        /// MODSW1015A: owners of `luma`/`chroma`; must outlive the GPU work.
+        let holders: [CVMetalTexture]
     }
 
     /// Mirrors `HorizonLockUniforms` in HorizonLockShaders.metal. Declared as
@@ -176,6 +178,9 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         // this returns, so the GPU work has to be complete. This is the same
         // synchronisation Core Image's render already imposed.
         commandBuffer.waitUntilCompleted()
+        // The command buffer retains no references, so keep the CVMetalTextures alive
+        // through the GPU wait above.
+        withExtendedLifetime((sourceTextures.holders, destinationTextures.holders)) {}
         guard commandBuffer.status == .completed else {
             lastFallbackReason = .commandBufferFailed
             return false
@@ -234,7 +239,7 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
             pixelFormat: pixelFormat
         ) else { return nil }
         guard CVPixelBufferGetPlaneCount(buffer) > 1 else {
-            return PlaneTextures(luma: luma, chroma: nil)
+            return PlaneTextures(luma: luma.texture, chroma: nil, holders: [luma.holder])
         }
         guard let chroma = makeTexture(
             from: buffer,
@@ -243,7 +248,7 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
             height: height / 2,
             pixelFormat: pixelFormat
         ) else { return nil }
-        return PlaneTextures(luma: luma, chroma: chroma)
+        return PlaneTextures(luma: luma.texture, chroma: chroma.texture, holders: [luma.holder, chroma.holder])
     }
 
     private func makeTexture(
@@ -252,7 +257,7 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         width: Int,
         height: Int,
         pixelFormat: OSType
-    ) -> MTLTexture? {
+    ) -> (texture: MTLTexture, holder: CVMetalTexture)? {
         let format: MTLPixelFormat
         switch pixelFormat {
         case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -277,7 +282,10 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
             plane,
             &texture
         )
-        guard status == kCVReturnSuccess, let created = texture else { return nil }
-        return CVMetalTextureGetTexture(created)
+        guard status == kCVReturnSuccess, let created = texture,
+              let metalTexture = CVMetalTextureGetTexture(created) else { return nil }
+        // MODSW1015A (HORIZON F1): CoreVideo requires the CVMetalTexture to stay
+        // retained until the GPU has finished with the MTLTexture it vends.
+        return (metalTexture, created)
     }
 }

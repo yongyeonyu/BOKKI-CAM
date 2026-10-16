@@ -149,13 +149,22 @@ private struct CameraTopPopoverSurface: ViewModifier {
             .tint(.yellow)
             .preferredColorScheme(.dark)
             // POPDES1001: match the camera's dark chrome and yellow selection tint.
-            .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            // UIPOL1016A: iOS 26 glass over a dark scrim keeps legibility on any scene
+            // while looking like the system's own menus. Frame and width are unchanged.
+            .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(.white.opacity(0.16), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.28), .white.opacity(0.06)],
+                            startPoint: .top, endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
                     .allowsHitTesting(false)
             }
-            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+            .shadow(color: .black.opacity(0.32), radius: 20, y: 8)
             .background(CameraPopoverChrome(opensBelow: opensBelow).allowsHitTesting(false))
             .presentationBackground(Color.clear)
             .presentationCompactAdaptation(.popover)
@@ -177,14 +186,27 @@ struct CameraTopPopoverChoice: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if let symbol, !symbol.isEmpty { Image(systemName: symbol) }
+            if let symbol, !symbol.isEmpty {
+                Image(systemName: symbol)
+                    .symbolRenderingMode(.hierarchical)
+                    .frame(width: 22)
+            }
             Text(title)
             Spacer(minLength: 12)
-            if selected { Image(systemName: "checkmark").foregroundStyle(.yellow) }
+            if selected {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.yellow)
+            }
         }
-        .font(.system(size: 15))
+        // UIPOL1016A: SF text, selected row emphasised like system menus.
+        .font(.system(size: 15, weight: selected ? .semibold : .regular))
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(
+            selected ? Color.white.opacity(0.10) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
         .contentShape(Rectangle())
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

@@ -194,6 +194,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         _controlsExpanded = State(
             initialValue: arguments.contains("-ShotGuideControlsExpanded")
         )
+        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        // UIPOL1016A: lets a device screenshot verify the status panel without UI automation.
+        _showingResourceStatus = State(
+            initialValue: arguments.contains("-ShotGuideUITestShowResourceStatus")
+        )
+        #endif
     }
 
     var body: some View {
@@ -3843,6 +3849,7 @@ private struct CameraAdvancedSettingsView: View {
                 } footer: {
                     Text("BOKKI CAM processing uses public on-device APIs and does not claim Apple Camera algorithm parity. Automatic adjustment, HDR-like tone, low-light recovery and portrait depth are applied automatically whenever the capture supports them.")
                 }
+                .listRowBackground(Color.white.opacity(0.08))
 
                 Section {
                     LabeledContent("App", value: "BOKKI CAM")
@@ -3857,6 +3864,7 @@ private struct CameraAdvancedSettingsView: View {
                 } footer: {
                     Text("Unsupported modes are hidden. Framing guides appear only in the preview and are never composited into saved media.")
                 }
+                .listRowBackground(Color.white.opacity(0.08))
                 // BNM8C2R5D7: public support links do not change capture settings or storage.
                 Section("BOKKI CAM") {
                     if let url = URL(string: "https://bokkiyaw.com/products/cam/") {
@@ -3872,9 +3880,15 @@ private struct CameraAdvancedSettingsView: View {
                         Link("support@bokkiyaw.com", destination: url)
                     }
                 }
+                .listRowBackground(Color.white.opacity(0.08))
             }
             .font(CameraSettingsUIStyle.rowFont)
             .environment(\.defaultMinListRowHeight, CameraSettingsUIStyle.rowMinimumHeight)
+            // UIPOL1016A: same dark glass-like chrome as the popups and status panel.
+            .scrollContentBackground(.hidden)
+            .background(CameraChromeBackground())
+            .tint(.yellow)
+            .preferredColorScheme(.dark)
             .navigationTitle("Camera Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

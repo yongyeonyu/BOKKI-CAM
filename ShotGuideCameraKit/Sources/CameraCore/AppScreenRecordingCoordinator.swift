@@ -1,11 +1,15 @@
 import Foundation
 
-/// PIPSC1015A: only the explicitly requested PIP + HUD combination uses the
-/// system movie. Sensor settings remain preview settings, not export claims.
+/// PIPSC1015A: the system movie (ReplayKit, whole application) is an explicit opt-in only.
+/// HUDLIVE1016A: RTPIPH1006 validated live Metal composition + VideoToolbox hardware encoding
+/// of PIP + HUD on iPhone 11 Pro (FHD) and iPhone 18 Pro Max (FHD/4K) without any system
+/// permission prompt; a live admission failure falls back to the deferred hardware
+/// composition. The 2026-10-16 iPhone 18 log showed the system recorder failing at stop
+/// ("audio/video mixing failed") on both takes, so it is no longer the default for PIP + HUD.
 public enum AppScreenRecordingPolicy {
     public static func usesSystemRecording(isMultiCameraVideo: Bool, pictureInPicture: Bool,
-                                           hudEnabled: Bool) -> Bool {
-        isMultiCameraVideo && pictureInPicture && hudEnabled
+                                           hudEnabled: Bool, prefersSystemRecording: Bool = false) -> Bool {
+        prefersSystemRecording && isMultiCameraVideo && pictureInPicture && hudEnabled
     }
 }
 

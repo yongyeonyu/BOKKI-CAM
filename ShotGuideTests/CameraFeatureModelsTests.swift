@@ -5896,6 +5896,7 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         settings.lensID = "wide"
         settings.videoStabilizationChoice = .off
         settings.enhancedMicrophoneEnabled = true
+        settings.aspectRatio = .sixteenByNine
         var capability = CaptureCapability()
         capability.formats = [
             format("4k", 3840, 2160, 30),
@@ -5916,6 +5917,7 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         settings.lensID = "wide"
         settings.enhancedMicrophoneEnabled = true
         settings.shakeStabilizationStrength = .high
+        settings.aspectRatio = .sixteenByNine
         var capability = CaptureCapability()
         capability.formats = [format("full", 4032, 3024, 30, multiCam: false),
             format("4k", 3840, 2160, 30), format("fast", 1920, 1080, 240),
@@ -5925,6 +5927,48 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         XCTAssertEqual(options.first?.resolution, CaptureVideoResolution(width: 4096, height: 2160))
         XCTAssertEqual(options.first?.frameRate, 60)
         XCTAssertEqual(Set(options.map(\.resolution)), Set([.uhd4K, .hd1080, CaptureVideoResolution(width: 4096, height: 2160)]))
+    }
+
+    // NATIVE43: 4:3 video lists and selects only native 4:3 rasters, so no crop re-encode is needed.
+    func testFourByThreeVideoListsOnlyNativeFourByThreeFormats() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.lensID = "wide"
+        settings.enhancedMicrophoneEnabled = false
+        settings.aspectRatio = .fourByThree
+        var capability = CaptureCapability()
+        capability.formats = [format("full", 4032, 3024, 30), format("4k", 3840, 2160, 60),
+                              format("hd", 1920, 1080, 120)]
+        let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+        XCTAssertEqual(Set(options.map(\.resolution)), Set([CaptureVideoResolution(width: 4032, height: 3024)]))
+        XCTAssertTrue(options.allSatisfy { VideoCombinationFormatPolicy.isNativeAspect(width: $0.width, height: $0.height, aspect: .fourByThree) })
+        settings.aspectRatio = .sixteenByNine
+        let wide = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+        XCTAssertTrue(wide.contains { $0.resolution == .uhd4K && $0.frameRate == 60 })
+        XCTAssertTrue(VideoCombinationFormatPolicy.supportsNativeFourByThree(settings: settings, capability: capability))
+        capability.formats = [format("4k", 3840, 2160, 60)]
+        XCTAssertFalse(VideoCombinationFormatPolicy.supportsNativeFourByThree(settings: settings, capability: capability))
+    }
+
+    func testStoredSixteenByNineRasterIsReplacedByNativeFourByThree() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.lensID = "wide"
+        settings.enhancedMicrophoneEnabled = false
+        settings.aspectRatio = .fourByThree
+        settings.videoResolution = .uhd4K
+        settings.frameRate = 60
+        var capability = CaptureCapability()
+        capability.formats = [format("full", 4032, 3024, 30), format("4k", 3840, 2160, 60)]
+        let replacement = VideoCombinationFormatPolicy.nativeFourByThreeReplacement(for: settings, capability: capability)
+        XCTAssertEqual(replacement?.resolution, CaptureVideoResolution(width: 4032, height: 3024))
+        XCTAssertEqual(replacement?.frameRate, 30)
+        settings.videoResolution = CaptureVideoResolution(width: 4032, height: 3024)
+        settings.frameRate = 30
+        XCTAssertNil(VideoCombinationFormatPolicy.nativeFourByThreeReplacement(for: settings, capability: capability))
+        settings.aspectRatio = .oneByOne
+        settings.videoResolution = .uhd4K
+        XCTAssertNil(VideoCombinationFormatPolicy.nativeFourByThreeReplacement(for: settings, capability: capability))
     }
 
     func testHorizonKeepsNativeFourByThreeAndRejectsOverBudgetFPS() {
@@ -5997,6 +6041,7 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
         settings.lensID = "wide"
+        settings.aspectRatio = .sixteenByNine  // NATIVE43: 4:3 lists only native 4:3 rasters
         settings.videoStabilizationChoice = .action
         var capability = CaptureCapability()
         capability.formats = [format("hardware-action", 1280, 720, 480, modes: [5])]
@@ -6031,6 +6076,7 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
         settings.lensID = nil
+        settings.aspectRatio = .sixteenByNine  // NATIVE43: 4:3 lists only native 4:3 rasters
         settings.enhancedMicrophoneEnabled = false
         var capability = CaptureCapability()
         capability.activeVideoDeviceID = "virtual"

@@ -165,6 +165,9 @@ struct CameraFormatSettingsPanel: View {
                     settings.aspectRatio = ratio
                     notifySettingsChanged()
                 }
+                // NATIVE43: no native 4:3 video format on this lens → 4:3 cannot be recorded without a crop.
+                .disabled(mode == .video && isVideo && ratio == .fourByThree
+                          && !VideoCombinationFormatPolicy.supportsNativeFourByThree(settings: settings, capability: capability))
                 .accessibilityIdentifier("shotguide.camera.aspect.\(ratio.rawValue)")
             }
 

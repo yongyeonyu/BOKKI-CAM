@@ -901,6 +901,20 @@ final class CameraRecordingRepeatProbe {
                     && (result.metadata["processingJobID"] != nil || (self.ready && result.savedToPhotos))
             }
             guard let captured = camera.recentResult else { throw error("New shutter has no capture result") }
+            // NGT1016A: shutter-latency-only run. Records shutter-to-originals and shutter-to-ready,
+            // then skips the post-processing/composition wait (that is measured elsewhere).
+            if arguments.contains("-ShotGuideUITestShutterOnly") {
+                await add("photo_shutter_to_result", cycle: index, start: start,
+                    fields: ["capture_timestamp": ISO8601DateFormatter().string(from: captured.capturedAt)])
+                try await wait("photo_\(index)_shutter_only_ready", timeout: 60) { self.ready }
+                await add("photo_shutter_to_ready", cycle: index, start: start)
+                await add("photo_cycle_completed", cycle: index, start: start,
+                    fields: ["saved_assets": "0", "ownership_kind": "shutter_only",
+                             "requested_contract_completed": "false", "shutter_origin": "current_run"])
+                await save("running")
+                try await Task.sleep(for: .seconds(1.5))
+                continue
+            }
             let id: String
             let originals: [String]
             let derivatives: [String]

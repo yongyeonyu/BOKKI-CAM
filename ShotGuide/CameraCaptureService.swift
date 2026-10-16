@@ -23,6 +23,30 @@ import UIKit
 import VideoToolbox
 import os
 
+/// MODSW1015A: monotonic phase marks for one mode transition; shared across the
+/// controller task and the capture-session lease closure.
+final class ModeSwitchPhaseClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private let start = ProcessInfo.processInfo.systemUptime
+    private var marks: [(name: String, elapsedMilliseconds: Double)] = []
+
+    func mark(_ name: String) {
+        let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1_000
+        lock.withLock { marks.append((name, elapsed)) }
+    }
+
+    func fields(mode: String) -> [String: String] {
+        var result = ["mode": mode]
+        var previous = 0.0
+        for item in lock.withLock({ marks }) {
+            result[item.name + "_ms"] = String(format: "%.1f", item.elapsedMilliseconds - previous)
+            previous = item.elapsedMilliseconds
+        }
+        result["total_ms"] = String(format: "%.1f", previous)
+        return result
+    }
+}
+
 /// Serializes camera-session mutations and capture requests behind an actor.
 /// Guide layers are not part of this service and are never written into media.
 actor CameraCaptureService {
@@ -31,6 +55,8 @@ actor CameraCaptureService {
     func updatePreviewBinding(
         _ reference: CameraNativePreviewLayerReference
     ) -> SingleCameraNativePreviewBinding.Outcome {
+        // MODSW1015A: binding mutates the live graph on this actor; record its cost.
+        let bindingStart = ProcessInfo.processInfo.systemUptime
         let outcome: SingleCameraNativePreviewBinding.Outcome
         if reference.request.session === session
             && (!isConfigured || lifecycle == .configuring || lifecycle == .idle || lifecycle == .failed) {
@@ -38,10 +64,15 @@ actor CameraCaptureService {
         } else {
             outcome = sessionRuntime.applyPreviewBinding(reference.binding, request: reference.request)
         }
+        let bindingApplied = ProcessInfo.processInfo.systemUptime
         if outcome.isBound, reference.request.session === session {
             configureNativePreviewStabilization()
         }
+        let bindingDone = ProcessInfo.processInfo.systemUptime
         CameraDiagnostics.shared.record("single_preview_binding_applied", fields: [
+            "apply_ms": String(format: "%.1f", (bindingApplied - bindingStart) * 1_000),
+            "stabilization_ms": String(format: "%.1f", (bindingDone - bindingApplied) * 1_000),
+            "mode": currentSettings.mode.rawValue,
             "outcome": outcome.rawValue,
             "request_revision": String(reference.request.revision),
             "session_current": String(reference.request.session === session),
@@ -743,8 +774,15 @@ actor CameraCaptureService {
         generation: CaptureGeneration? = nil,
         checkpoint: @escaping @Sendable () async throws -> Void = {}
     ) async throws -> CaptureCapability {
+        // MODSW1015A: per-phase wall time of one warm reconfiguration.
+        let phaseStart = ProcessInfo.processInfo.systemUptime
+        var phaseMarks: [(String, Double)] = []
+        func markPhase(_ name: String) {
+            phaseMarks.append((name, (ProcessInfo.processInfo.systemUptime - phaseStart) * 1_000))
+        }
         let settings = settings.enforcingAudioPolicy()
         try await checkpoint()
+        markPhase("checkpoint")
         guard authorizationState() == .authorized else {
             throw error(for: authorizationState())
         }
@@ -755,6 +793,7 @@ actor CameraCaptureService {
             for: settings,
             resolvedDevice: nil
         )
+        markPhase("horizon_support")
         let horizonSupport = horizonSupportResolution.support
         guard horizonSupport.isSupported else {
             throw CaptureError.unsupported(horizonSupport.reason ?? "Horizon Lock")
@@ -812,13 +851,16 @@ actor CameraCaptureService {
                 "requested_mode": settings.horizonLockMode.rawValue
             ])
         }
+        markPhase("sink_and_audio_stop")
         currentSettings = settings
         try configureSession(
             for: settings,
             horizonSupportResolution: horizonSupportResolution
         )
+        markPhase("configure_session")
         try await checkpoint()
         if !session.isRunning { sessionRuntime.startRunning() }
+        markPhase("start_running")
         try await checkpoint()
         guard session.isRunning else {
             lifecycle = .failed
@@ -827,8 +869,17 @@ actor CameraCaptureService {
         beginHorizonLockReadinessWatch()
         try await checkpoint()
         let discovered = discoverCapabilities()
+        markPhase("discover_capabilities")
         try await checkpoint()
         lifecycle = .ready
+        var timingFields = ["mode": settings.mode.rawValue]
+        var previousMark = 0.0
+        for (name, elapsed) in phaseMarks {
+            timingFields[name + "_ms"] = String(format: "%.1f", elapsed - previousMark)
+            previousMark = elapsed
+        }
+        timingFields["total_ms"] = String(format: "%.1f", previousMark)
+        CameraDiagnostics.shared.record("single_reconfigure_phase_timing", fields: timingFields)
         return discovered
     }
 
@@ -862,7 +913,14 @@ actor CameraCaptureService {
             CameraDiagnostics.shared.record("recording_start_cancelled_for_graph_reset")
             completeMovieStart(.failure(CaptureError.cancelled))
         }
+        // MODSW1015A: graph-crossing transitions pay for this stop before rebuilding.
+        let resetStopStart = ProcessInfo.processInfo.systemUptime
         sessionRuntime.stopRunning()
+        let resetStopMilliseconds = (ProcessInfo.processInfo.systemUptime - resetStopStart) * 1_000
+        CameraDiagnostics.shared.record("single_reset_stop_timing", fields: [
+            "stop_running_ms": String(format: "%.1f", resetStopMilliseconds),
+            "had_depth_output": String(session.outputs.contains { $0 === depthDataOutput })
+        ])
         releaseHorizonAudioSession()
         CoreMotionHorizonLockSource.cancelPrefetch()
         timeLapseRecorder?.cancel()
@@ -1127,7 +1185,11 @@ actor CameraCaptureService {
         return result
     }
 
-    func advanceVideoFrameSinkGeneration(to generation: CaptureGeneration) {
+    /// MODSW1015A: `detachesOutputs == false` is for a cold start whose old graph is
+    /// reset right afterwards. Frame delivery stops immediately (sinks are cleared),
+    /// but the video-data and depth outputs are not detached with a session commit
+    /// that `reset()` makes pointless (≈2.5 s when leaving Portrait).
+    func advanceVideoFrameSinkGeneration(to generation: CaptureGeneration, detachesOutputs: Bool = true) {
         videoFrameSinkRebindRequestedCount &+= 1
         guard videoFrameSinkGeneration.map({ generation.rawValue >= $0.rawValue }) ?? true else {
             videoFrameSinkRebindNoOpCount &+= 1
@@ -1146,12 +1208,14 @@ actor CameraCaptureService {
         videoFrameQueue = nil
         videoDataMultiplexer.setSink(nil)
         actionPreviewMultiplexer.setSink(nil)
-        updateVideoDataDelegate()
-        updatePreviewDepthOutput()
+        if detachesOutputs {
+            updateVideoDataDelegate()
+            updatePreviewDepthOutput()
+        }
         videoFrameSinkRebindAppliedCount &+= 1
         CameraDiagnostics.shared.record("video_frame_sink_rebind", fields: [
             "outcome": "applied",
-            "reason": "generation_advance",
+            "reason": detachesOutputs ? "generation_advance" : "generation_advance_reset_pending",
             "generation": String(generation.rawValue),
             "sink_present": "false",
             "queue_present": "false",
@@ -2063,6 +2127,27 @@ actor CameraCaptureService {
         timedMetadata["photoNativeCaptureMilliseconds"] = String(
             (ProcessInfo.processInfo.systemUptime - nativeCaptureStarted) * 1_000
         )
+        // MODSW1015A (NIGHT MODE): Apple exposes no night-mode switch, so record what the
+        // shot actually ran with (ISO / exposure / requested priority / output features)
+        // to let low-light behaviour be judged from evidence on a real device.
+        var captureTelemetry: [String: String] = [
+            "mode": settings.mode.rawValue,
+            "capture_ms": timedMetadata["photoNativeCaptureMilliseconds"] ?? "unavailable",
+            "requested_priority": String(photoSettings.photoQualityPrioritization.rawValue),
+            "output_max_priority": String(photoOutput.maxPhotoQualityPrioritization.rawValue),
+            "zero_shutter_lag": String(photoOutput.isZeroShutterLagEnabled),
+            "responsive_capture": String(photoOutput.isResponsiveCaptureEnabled),
+            "fast_capture_prioritization": String(photoOutput.isFastCapturePrioritizationEnabled),
+            "auto_deferred_delivery": String(photoOutput.isAutoDeferredPhotoDeliveryEnabled),
+            "flash_mode": String(photoSettings.flashMode.rawValue),
+            "thermal_state": String(ProcessInfo.processInfo.thermalState.rawValue)
+        ]
+        if let device = currentVideoInput?.device {
+            captureTelemetry["iso"] = String(format: "%.0f", device.iso)
+            captureTelemetry["exposure_seconds"] = String(format: "%.5f", CMTimeGetSeconds(device.exposureDuration))
+            captureTelemetry["device_type"] = device.deviceType.rawValue
+        }
+        CameraDiagnostics.shared.record("photo_native_capture_telemetry", fields: captureTelemetry)
         return CaptureResult(kind: result.kind, data: result.data,
             fileURL: result.fileURL, pairedVideoURL: result.pairedVideoURL,
             mode: result.mode, capturedAt: result.capturedAt,
@@ -4498,6 +4583,8 @@ actor CameraCaptureService {
         horizonSupportResolution preflightedHorizonSupportResolution: HorizonLockSupportResolution? = nil
     ) throws {
         actionPreviewGraphCommitFailed = false
+        // MODSW1015A: graph build timing (resolve / pre-begin / build / commit).
+        let graphTimingStart = ProcessInfo.processInfo.systemUptime
         if requiresGraphReplacement {
             reset()
             requiresGraphReplacement = false
@@ -4567,6 +4654,7 @@ actor CameraCaptureService {
         let horizon = settings.singleCameraMode == .video && settings.horizonLockMode.isEnabled
         let hasVideoDataConsumer = videoFrameSink != nil || timeLapseRecorder != nil || enhanced || horizon || sharedMovieData
         lifecycle = .configuring
+        let graphBeginUptime = ProcessInfo.processInfo.systemUptime
 
         session.beginConfiguration()
         // SESCMT925: commitConfiguration validates the graph and raises an ObjC
@@ -4805,12 +4893,20 @@ actor CameraCaptureService {
         configureCaptureControls(for: device)
         // Commit exactly once; the failure path retires this graph before reuse.
         configurationCommitAttempted = true
+        let graphCommitUptime = ProcessInfo.processInfo.systemUptime
         do { try Self.commitCatchingObjCException(session) }
         catch {
             actionPreviewGraphCommitFailed = actionPreviewOutput.isAttached(to: session)
             throw error
         }
         configurationCommitted = true
+        let graphDoneUptime = ProcessInfo.processInfo.systemUptime
+        CameraDiagnostics.shared.record("single_graph_phase_timing", fields: [
+            "mode": settings.mode.rawValue,
+            "resolve_and_pre_ms": String(format: "%.1f", (graphBeginUptime - graphTimingStart) * 1_000),
+            "build_ms": String(format: "%.1f", (graphCommitUptime - graphBeginUptime) * 1_000),
+            "commit_ms": String(format: "%.1f", (graphDoneUptime - graphCommitUptime) * 1_000)
+        ])
         activeGraph = graph
         isConfigured = true
         lifecycle = .ready

@@ -13,17 +13,24 @@ struct CameraResourceStatusPanel: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Current Status") {
-                    LabeledContent("Status", value: health.statusTitle)
-                    LabeledContent("Thermal State", value: health.thermalState)
-                    LabeledContent("Memory", value: health.memoryPressure)
-                    LabeledContent("Quality Level", value: health.tier)
-                    LabeledContent("Dropped Frames", value: String(health.droppedFrameCount))
-                    LabeledContent("writer back-pressure", value: String(health.writerBackPressureCount))
-                    LabeledContent("Originals Awaiting Save", value: String(queueItems.filter { !$0.originalsSaved && !$0.completed }.count))
-                    LabeledContent("Processing", value: String(queueItems.filter(\.isProcessing).count))
-                    LabeledContent("Failed / Waiting", value: String(queueItems.filter { !$0.isProcessing }.count))
+                // UIPOL1016A: at-a-glance health card; all original rows follow unchanged.
+                Section {
+                    CameraResourceHealthHeader(health: health)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 }
+                Section("Current Status") {
+                    statusRow("Status", "waveform.path.ecg", health.statusTitle)
+                    statusRow("Thermal State", "thermometer.medium", health.thermalState)
+                    statusRow("Memory", "memorychip", health.memoryPressure)
+                    statusRow("Quality Level", "dial.medium", health.tier)
+                    statusRow("Dropped Frames", "film.stack", String(health.droppedFrameCount))
+                    statusRow("writer back-pressure", "arrow.down.to.line.compact", String(health.writerBackPressureCount))
+                    statusRow("Originals Awaiting Save", "tray.and.arrow.down", String(queueItems.filter { !$0.originalsSaved && !$0.completed }.count))
+                    statusRow("Processing", "gearshape.2", String(queueItems.filter(\.isProcessing).count))
+                    statusRow("Failed / Waiting", "exclamationmark.triangle", String(queueItems.filter { !$0.isProcessing }.count))
+                }
+                .listRowBackground(Color.white.opacity(0.08))
 
                 Section {
                     if queueItems.isEmpty { Text("No pending captures") }
@@ -118,6 +125,7 @@ struct CameraResourceStatusPanel: View {
                 } footer: {
                     Text("camera.processing.orderHint")
                 }
+                .listRowBackground(Color.white.opacity(0.08))
                 .confirmationDialog(
                     pendingDelete.count > 1 ? "Delete \(pendingDelete.count) items?" : "Delete this item?",
                     isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } }),
@@ -141,6 +149,10 @@ struct CameraResourceStatusPanel: View {
                 }
             }
             .accessibilityIdentifier("shotguide.resource.status.list")
+            .scrollContentBackground(.hidden)
+            .background(CameraChromeBackground())
+            .tint(.yellow)
+            .preferredColorScheme(.dark)
             .task {
                 while !Task.isCancelled {
                     await refreshQueue()
@@ -163,6 +175,18 @@ struct CameraResourceStatusPanel: View {
     }
     private func refreshQueue() async {
         queueItems = await CaptureProcessingQueue.shared.snapshot()
+    }
+
+    /// UIPOL1016A: same localized title and value as before, with a leading symbol.
+    private func statusRow(_ title: LocalizedStringKey, _ symbol: String, _ value: String) -> some View {
+        LabeledContent {
+            Text(value)
+                .font(.system(.body, design: .rounded).monospacedDigit())
+                .foregroundStyle(.secondary)
+        } label: {
+            Label(title, systemImage: symbol)
+                .symbolRenderingMode(.hierarchical)
+        }
     }
 
     private func jobDetails(_ item: CaptureProcessingQueueItem) -> some View {
@@ -314,11 +338,21 @@ private struct CameraResourceHistoryGraph: View {
                     }
                 }
                 Path { path in
+                    guard let first = points.first, let last = points.last else { return }
+                    path.move(to: CGPoint(x: first.x, y: proxy.size.height))
+                    path.addLine(to: first)
+                    for point in points.dropFirst() { path.addLine(to: point) }
+                    path.addLine(to: CGPoint(x: last.x, y: proxy.size.height))
+                    path.closeSubpath()
+                }
+                .fill(LinearGradient(colors: [.yellow.opacity(0.28), .yellow.opacity(0.02)],
+                                     startPoint: .top, endPoint: .bottom))
+                Path { path in
                     guard let first = points.first else { return }
                     path.move(to: first)
                     for point in points.dropFirst() { path.addLine(to: point) }
                 }
-                .stroke(.yellow, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+                .stroke(.yellow, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
             }
         }
     }
@@ -331,5 +365,54 @@ private struct CameraResourceHistoryGraph: View {
         case .limiting: 3
         case .critical: 4
         }
+    }
+}
+
+/// UIPOL1016A: dark system-like backdrop shared by the status and settings sheets.
+struct CameraChromeBackground: View {
+    var body: some View {
+        LinearGradient(
+            colors: [Color(white: 0.09), Color(white: 0.03)],
+            startPoint: .top, endPoint: .bottom
+        )
+        .ignoresSafeArea()
+    }
+}
+
+/// UIPOL1016A: large status glyph + title, tinted by the health level.
+private struct CameraResourceHealthHeader: View {
+    let health: CameraResourceHealth
+
+    private var tint: Color {
+        switch health.level {
+        case .stable: .green
+        case .attention: .yellow
+        case .highLoad: .orange
+        case .limiting: .orange
+        case .critical: .red
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: health.level.symbolName)
+                .font(.system(size: 30, weight: .semibold))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(tint)
+                .frame(width: 52, height: 52)
+                .background(tint.opacity(0.16), in: Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(health.statusTitle)
+                    .font(.system(.title3, design: .rounded).weight(.semibold))
+                Text(health.thermalState)
+                    .font(.system(.subheadline, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 }

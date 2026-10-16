@@ -71,12 +71,25 @@ struct AppScreenRecordingCoordinatorTests {
     }
     private enum FixtureFailure: Error { case timeout }
 
-    @Test func allOtherCameraAndLayoutCombinationsKeepTheirNativePath() {
+    @Test func allCameraAndLayoutCombinationsKeepTheirNativePathByDefault() {
         for multi in [false, true] {
             for pip in [false, true] {
                 for hud in [false, true] {
                     let actual = AppScreenRecordingPolicy.usesSystemRecording(
                         isMultiCameraVideo: multi, pictureInPicture: pip, hudEnabled: hud)
+                    #expect(actual == false)
+                }
+            }
+        }
+    }
+
+    @Test func systemRecordingIsOnlyUsedWhenExplicitlyPreferredForPipWithHud() {
+        for multi in [false, true] {
+            for pip in [false, true] {
+                for hud in [false, true] {
+                    let actual = AppScreenRecordingPolicy.usesSystemRecording(
+                        isMultiCameraVideo: multi, pictureInPicture: pip, hudEnabled: hud,
+                        prefersSystemRecording: true)
                     #expect(actual == (multi && pip && hud))
                 }
             }

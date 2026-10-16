@@ -297,6 +297,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewResourceThrottled = false
     private var previewRequestedPhotoDimensions: MultiPhotoDimensions?
     private var previewMaximumPhotoPixelCount: Int?
+    /// MPFASTAF1016A: roles whose focus/exposure the user explicitly set (tap or lock). Touched on `queue`.
+    private var userFocusedRoles: Set<MultiCameraRole> = []
+    private static let automaticRoleCapSeconds: Double? = 0.5
     private var requestedPhotoDimensionsByRole: [MultiCameraRole: MultiPhotoDimensions] = [:]
     private var maximumPhotoPixelCountsByRole: [MultiCameraRole: Int] = [:]
     // Access is confined to `queue`. Rejections are scoped to the exact
@@ -1118,6 +1121,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         displayPoint: displayPoint,
                         locksWhenConverged: self.requestedLockedRole == role
                     )
+                    self.userFocusedRoles.insert(role)
                     continuation.resume()
                 } catch {
                     continuation.resume(throwing: error)
@@ -1166,6 +1170,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         )
                     }
                     self.requestedLockedRole = role
+                    self.userFocusedRoles.insert(role)
                     self.reschedulePreviewCycleForFocusChangeOnQueue()
                     try self.updateFocusRequestOnQueue(
                         role: role,
@@ -1537,10 +1542,13 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         try await startSession()
                     }
                     try await waitUntilCaptureReady(phase: phase, operation: operation)
+                    let focusedRoles = queue.sync { self.userFocusedRoles }
                     try await MultiPhotoCaptureFocusReadiness.waitUntilSettled(
                         on: queue,
                         operationID: operation.id,
                         isPreparedGraph: phaseIndex == 0 && canReusePreparedFirstPhase,
+                        userFocusedRoles: focusedRoles,
+                        automaticRoleCapSeconds: Self.automaticRoleCapSeconds,
                         outputs: {
                             try self.validate(operation)
                             return self.configuredOutputs
@@ -4848,8 +4856,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     // two capturePhoto calls in a simultaneous phase.
                     var requests: [(output: AVCapturePhotoOutput, settings: AVCapturePhotoSettings,
                         delegate: MultiPhotoDelegate, delegateID: String, fields: [String: String])] = []
-                    let submissionOrder = MultiPhotoCapturePriorityPolicy.submissionOrder(
-                        roles: outputs.map(\.role), preferredRole: preferredCaptureRole
+                    let submissionOrder = MultiPhotoCapturePriorityPolicy.fastestFirstSubmissionOrder(
+                        roles: outputs.map(\.role), preferredRole: preferredCaptureRole,
+                        userFocusedRoles: self.userFocusedRoles
                     )
                     for outputIndex in submissionOrder {
                         let configured = outputs[outputIndex]
