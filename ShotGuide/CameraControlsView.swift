@@ -864,6 +864,8 @@ struct CameraControlsView: View {
         // SPTVID2801: spatial (stereo pair) capture must keep
         // system exposure; a custom lens-aperture exposure reset media services.
         if mode == .spatialVideo { return false }
+        // APRPOR1017B: Portrait edits its aperture from the mode row; no second entry.
+        if mode == .portrait { return false }
         return true
     }
 
@@ -1264,8 +1266,8 @@ struct CameraControlsView: View {
         VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
             // Flash, Timer and Live Photo live in the top bar; removed here to
             // avoid duplicating those controls in the settings menu.
+            // APRPOR1017B: Portrait blur/aperture lives only in the mode row chip.
             if mode == .portrait {
-                PortraitBackgroundControls(settings: $settings, onSettingsChanged: notifySettingsChanged)
                 portraitLightingControls
             }
         }

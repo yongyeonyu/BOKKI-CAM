@@ -5,27 +5,49 @@ import SwiftUI
 /// PORTRA1003: direct Portrait controls use the camera's existing dark dropdowns.
 struct PortraitModeBar: View {
     @Binding var settings: ShotGuideCaptureSettings
+    /// APRPOR1017B: physical lens aperture readback; the chip drives the lens when supported.
+    var hardwareAperture: HardwareApertureCapabilityStatus = .unavailable
     let onSettingsChanged: () -> Void
     @State private var showingBackgroundControls = false
+
+    private var usesHardwareAperture: Bool { hardwareAperture.isSupported }
+    private var hardwareRange: ClosedRange<Double> { hardwareAperture.editingRange }
+    private var chipValue: Double {
+        usesHardwareAperture
+            ? min(max(settings.portraitEffects.sanitizedApertureFNumber, hardwareRange.lowerBound), hardwareRange.upperBound)
+            : settings.portraitEffects.sanitizedApertureFNumber
+    }
+    private var chipTitle: String {
+        if usesHardwareAperture { return ApertureControlScale.title(chipValue) }
+        return settings.portraitEffects.effectiveApertureFNumber.map(ApertureControlScale.title)
+            ?? String(localized: "Blur off")
+    }
 
     var body: some View {
         HStack(spacing: 12) {
             Button { showingBackgroundControls.toggle() } label: {
                 HStack(spacing: 8) {
-                    CameraApertureIris(value: settings.portraitEffects.sanitizedApertureFNumber, range: 1.4...16)
+                    CameraApertureIris(value: chipValue, range: usesHardwareAperture ? hardwareRange : 1.4...16)
                         .frame(width: 20, height: 20)
-                    Text(settings.portraitEffects.effectiveApertureFNumber.map(ApertureControlScale.title)
-                        ?? String(localized: "Blur off"))
+                    Text(chipTitle)
+                    if usesHardwareAperture {
+                        Text("HW")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(.yellow, in: Capsule())
+                            .foregroundStyle(.black)
+                            .accessibilityIdentifier("shotguide.portrait.background.hardwareBadge")
+                    }
                 }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .accessibilityLabel("Portrait background blur")
-            .accessibilityValue(settings.portraitEffects.effectiveApertureFNumber.map(ApertureControlScale.title)
-                ?? String(localized: "Blur off"))
+            .accessibilityValue(chipTitle)
             .accessibilityIdentifier("shotguide.portrait.background.menu")
             .popover(isPresented: $showingBackgroundControls, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-                PortraitBackgroundControls(settings: $settings, onSettingsChanged: onSettingsChanged)
+                PortraitBackgroundControls(settings: $settings, hardwareAperture: hardwareAperture,
+                                           onSettingsChanged: onSettingsChanged)
                     .padding(16)
                     .cameraTopPopoverSurface()
             }
@@ -66,21 +88,36 @@ struct PortraitModeBar: View {
 
 struct PortraitBackgroundControls: View {
     @Binding var settings: ShotGuideCaptureSettings
+    var hardwareAperture: HardwareApertureCapabilityStatus = .unavailable
     let onSettingsChanged: () -> Void
+
+    private var usesHardwareAperture: Bool { hardwareAperture.isSupported }
+    private var apertureRange: ClosedRange<Double> {
+        usesHardwareAperture ? hardwareAperture.editingRange : 1.4...16
+    }
+    /// APRPOR1017B: one Portrait value. With a physical variable aperture the capture
+    /// service drives the lens from it (clamped to the lens range); otherwise it is the
+    /// software depth-of-field blur.
+    private var apertureBinding: Binding<Double> {
+        Binding(
+            get: {
+                min(max(settings.portraitEffects.sanitizedApertureFNumber, apertureRange.lowerBound), apertureRange.upperBound)
+            },
+            set: { value in
+                settings.portraitEffects.apertureFNumber = min(max(value, apertureRange.lowerBound), apertureRange.upperBound)
+                onSettingsChanged()
+            }
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Toggle("Background blur", isOn: preference(\.backgroundBlurEnabled))
                 .accessibilityIdentifier("shotguide.portrait.background.toggle")
             if settings.portraitEffects.backgroundBlurEnabled {
-                Text("Depth of field")
-                CameraApertureEditor(value: Binding(
-                    get: { settings.portraitEffects.sanitizedApertureFNumber },
-                    set: {
-                        settings.portraitEffects.apertureFNumber = $0
-                        onSettingsChanged()
-                    }
-                ), range: 1.4...16, title: "Portrait depth of field",
+                Text(usesHardwareAperture ? "Lens aperture" : "Depth of field")
+                CameraApertureEditor(value: apertureBinding, range: apertureRange,
+                   title: usesHardwareAperture ? "Portrait lens aperture" : "Portrait depth of field",
                    accessibilityPrefix: "shotguide.portrait.background.aperture")
                 HStack {
                     Text("More blur")

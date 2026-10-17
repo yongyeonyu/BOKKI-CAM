@@ -1430,6 +1430,55 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("PORGRD1005-actual-landscape-portrait-guide")
     }
 
+    /// APRPOR1017B: Portrait keeps one aperture control (mode row), its settings panel has no
+    /// duplicate blur panel, and the 0.5x depth source is framed 4:3 like the 1x lens.
+    func testAPRPOR1017BPortraitSingleApertureControlAndFourByThreeHalfX() throws {
+        try XCTSkipIf(isSimulator, "Requires the physical lenses and depth formats.")
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "portrait", "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestManualProcessingQueue", "-camera.portrait.lighting.effect", "natural",
+            "-camera.livePhoto", "NO", "-camera.video.horizonLockMode", "off",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+        let backgroundMenu = app.buttons["shotguide.portrait.background.menu"]
+        XCTAssertTrue(backgroundMenu.waitForExistence(timeout: 10))
+        let hardwareBadge = app.staticTexts["shotguide.portrait.background.hardwareBadge"]
+        let readback = XCTAttachment(string: "chip=\(backgroundMenu.value as? String ?? "") hardwareBadge=\(hardwareBadge.exists)")
+        readback.name = "APRPOR1017B-portrait-aperture-readback"
+        readback.lifetime = .keepAlways
+        add(readback)
+        keepScreenshot("APRPOR1017B-portrait-1x")
+
+        // Settings panel: no second aperture control and no duplicate blur panel.
+        let settings = app.buttons["shotguide.camera.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        XCTAssertTrue(app.scrollViews["shotguide.camera.expandedPanel"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["shotguide.camera.aperture"].exists, "Portrait must not show the strip aperture button")
+        XCTAssertFalse(app.switches["shotguide.portrait.background.toggle"].exists, "Portrait blur panel must not be in settings")
+        keepScreenshot("APRPOR1017B-portrait-settings-panel")
+        settings.tap()
+
+        // The 0.5x lens: viewport stays 3:4 (upright phone) like the 1x lens.
+        let viewport = app.otherElements["shotguide.camera.singlePreviewViewport"]
+        XCTAssertTrue(viewport.waitForExistence(timeout: 10))
+        let oneXRatio = viewport.frame.width / viewport.frame.height
+        let halfX = app.buttons["shotguide.camera.zoom.0.5"]
+        XCTAssertTrue(halfX.waitForExistence(timeout: 10))
+        halfX.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+        let ratioMatches = NSPredicate { _, _ in
+            abs(viewport.frame.width / viewport.frame.height - oneXRatio) < 0.03
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ratioMatches, object: nil)], timeout: 15), .completed,
+                       "0.5x viewport \(viewport.frame.size) must keep the 1x ratio \(oneXRatio)")
+        XCTAssertEqual(oneXRatio, 0.75, accuracy: 0.03)
+        keepScreenshot("APRPOR1017B-portrait-0.5x")
+    }
+
     func testPORTRA1003PortraitControlsAndPhotoIsolation() throws {
         // PORTRA1003: the simulator has no AVCapture device for face-driven
         // AF/AE. Exercise UI-only settings there, native hardware on iPhones.

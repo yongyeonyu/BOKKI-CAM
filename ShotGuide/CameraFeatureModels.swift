@@ -1086,6 +1086,11 @@ struct HardwareApertureCapabilityStatus: Codable, Equatable, Sendable {
         min(max(fNumber, minimumAperture), maximumAperture)
     }
 
+    /// APRPOR1017B: slider range for a supported lens (never empty).
+    var editingRange: ClosedRange<Double> {
+        Double(minimumAperture)...Double(max(maximumAperture, minimumAperture + 0.01))
+    }
+
     var readbackValue: String {
         [
             "supported=\(isSupported)",

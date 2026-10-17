@@ -828,6 +828,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 if camera.settings.mode == .portrait {
                     PortraitModeBar(
                         settings: settingsBinding,
+                        hardwareAperture: camera.capability.hardwareApertureStatus,
                         onSettingsChanged: {
                             CameraDiagnostics.shared.record("portrait_controls_changed", fields: [
                                 "blur": String(camera.settings.portraitEffects.backgroundBlurEnabled),
@@ -1440,6 +1441,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 if camera.settings.mode == .portrait, camera.settings.portraitEffects.compositionGuideEnabled {
                     PortraitCompositionGuide(contentRotationDegrees: cameraContentRotationDegrees)
                 }
+            }
+            // APRPOR1017B: exposes the fitted viewport size to UI tests; not hit-testable.
+            .overlay {
+                Color.clear
+                    .frame(width: viewport.width, height: viewport.height)
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier("shotguide.camera.singlePreviewViewport")
+                    .accessibilityHidden(false)
             }
             .onAppear {
                 recordSingleCameraPreviewRoute(routeDecision)
@@ -2640,6 +2650,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 width: Int(raster.width), height: Int(raster.height), rollRadians: roll
             )
         }
+        if camera.settings.mode == .portrait {
+            // APRPOR1017B: a square depth-only source (0.5x) is framed 4:3 like the other lenses.
+            guard CameraCaptureService.portraitNeedsFourByThreeCrop(raster) else { return raster }
+            let orientedRatio: CGFloat = raster.width >= raster.height ? 4.0 / 3.0 : 3.0 / 4.0
+            return VideoFramingGeometry.photoAspectCropRect(source: raster, ratio: orientedRatio).size
+        }
         guard camera.settings.mode == .photo,
               camera.settings.aspectRatio != .fourByThree else { return raster }
         let ratio: CGFloat = switch camera.settings.aspectRatio {
@@ -2840,7 +2856,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             return landscapeCapturePreviewIsQuarterTurn ? 1 / ratio : ratio
         }
         let sourceRatio: CGFloat
-        if (camera.settings.mode == .photo || camera.settings.mode == .portrait),
+        if camera.settings.mode == .portrait, let source = photoCaptureSourceRaster,
+           CameraCaptureService.portraitNeedsFourByThreeCrop(source) {
+            // APRPOR1017B: the preview viewport is the 4:3 crop; the layer fills it.
+            sourceRatio = source.width >= source.height ? 4.0 / 3.0 : 3.0 / 4.0
+        } else if (camera.settings.mode == .photo || camera.settings.mode == .portrait),
            let source = photoCaptureSourceRaster {
             sourceRatio = source.width / source.height
         } else if camera.settings.mode.isPhotoMode {

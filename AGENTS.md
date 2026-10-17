@@ -3,6 +3,7 @@
 - `TFINT82901`: TestFlight 빌드업 요청은 별도 재확인 없이 처리 완료된 빌드를 항상 `BOKKI CAM Internal` 그룹에 추가한다. BRNALL1008에서 기존 ShotGuide Internal의 이름만 변경했으며 동일한 그룹 ID `6a07ae25-4122-4f8d-b215-16874a39683b`를 사용한다. 그룹 빌드 목록과 테스터 화면 노출까지 readback한 뒤에만 완료로 보고한다.
 - `MCOPT82901`: 멀티카메라 처리 모드는 `HW only`를 기본으로 하며, `SW + HW`는 동일한 하드웨어 입력 위에 소프트웨어 preview 합성을 명시적으로 선택한 경우에만 사용한다. 두 모드의 선택·실제 적용·미지원 사유와 실기기 결과를 분리 기록한다.
 - 구현은 `ShotGuide/`, 테스트는 `ShotGuideTests/`, 검증 명령은 `docs/development-validation.md`, 요청·완료 증거는 `temp.md`와 `test.md`를 기준으로 찾는다.
+- `UIMIN1017A`: 메뉴·설정 항목·컨트롤은 요청 없이 추가하지 않는다. 같은 기능을 두 곳에서 조작하는 중복 UI를 만들지 않으며, 새 컨트롤이 필요해 보이면 보고에서 제안하고 사용자가 결정한다. UI는 최소·단순을 기본으로 한다.
 - `DOCUPD2901`: 코드 변경 규칙(완료 정의·성능·구조·빌드)은 `docs/engineering-rules.md`를 따른다. 문서 목록은 `docs/README.md`.
 - 완료 보고에는 실행 명령과 artifact 경로를 함께 남기며, build/install만으로 실기기 기능을 통과 처리하지 않는다.
 - `SIMRUL1003`: 검증은 iPhone 11 Pro와 iPhone 18 Pro Max 두 실기기를 기본으로 한다. 시뮬레이터 기기 생성·runtime 다운로드/설치 전에는 용도·대상·예상 용량을 설명하고 사용자의 명시적 확인을 받는다. 실기기 연결 불가 또는 과거 승인만으로 새 시뮬레이터를 만들지 않는다. 승인은 해당 용도에만 적용하며, 용도가 끝나면 결과 요약을 남기고 임시 기기·이번에 추가한 runtime·해당 simulator 생성 산출물을 폐기한다. 사용자 원본·소스·실기기 산출물·배포 archive 및 다른 작업의 공유 자원은 보존한다. 상세 절차는 `docs/engineering-rules.md` §10을 따른다.

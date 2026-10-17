@@ -1172,17 +1172,31 @@ actor CameraCaptureService {
         var result = HardwareApertureCapabilityStatus(
             isSupported: true,
             isActive: currentSettings.mode != .cinematic
-                && currentSettings.softwareApertureEnabled
+                && Self.drivesHardwareAperture(currentSettings)
                 && !device.automaticallyAdjustsLensAperture,
             minimumAperture: minAperture,
             maximumAperture: maxAperture,
             defaultAperture: format.defaultLensAperture,
-            requestedAperture: currentSettings.simulatedAperture,
+            requestedAperture: Self.requestedHardwareAperture(currentSettings),
             appliedAperture: device.lensAperture,
             recommendedStops: stops
         )
-        result.requestedAperture = result.snapped(currentSettings.simulatedAperture)
+        result.requestedAperture = result.snapped(Self.requestedHardwareAperture(currentSettings))
         return result
+    }
+
+    /// APRPOR1017B: Portrait's own background-blur setting drives the physical lens; other
+    /// modes keep the aperture-effect toggle and `simulatedAperture`.
+    static func drivesHardwareAperture(_ settings: ShotGuideCaptureSettings) -> Bool {
+        settings.mode == .portrait
+            ? settings.portraitEffects.backgroundBlurEnabled
+            : settings.softwareApertureEnabled
+    }
+
+    static func requestedHardwareAperture(_ settings: ShotGuideCaptureSettings) -> Float {
+        settings.mode == .portrait
+            ? Float(settings.portraitEffects.sanitizedApertureFNumber)
+            : settings.simulatedAperture
     }
 
     /// MODSW1015A: `detachesOutputs == false` is for a cold start whose old graph is
@@ -2485,6 +2499,25 @@ actor CameraCaptureService {
         _ result: CaptureResult,
         settings: ShotGuideCaptureSettings
     ) -> CaptureResult {
+        var cropSettings = settings
+        if settings.mode == .portrait {
+            // APRPOR1017B: Portrait always frames 4:3; a square depth-only source is cropped.
+            cropSettings.aspectRatio = .fourByThree
+            guard settings.photoCodec != .raw,
+                  result.metadata["resourceType"] != "photoProxy",
+                  result.pairedVideoURL == nil,
+                  let sourceData = result.data,
+                  let raster = Self.encodedPhotoPixelSize(sourceData),
+                  Self.portraitNeedsFourByThreeCrop(raster),
+                  let croppedData = centerCroppedPhotoData(sourceData, settings: cropSettings) else {
+                return result
+            }
+            var metadata = result.metadata
+            metadata["shotguidePortraitFourByThreeCrop"] = "true"
+            return CaptureResult(kind: result.kind, data: croppedData, fileURL: result.fileURL,
+                pairedVideoURL: result.pairedVideoURL, mode: result.mode, capturedAt: result.capturedAt,
+                metadata: metadata, photoPayload: result.photoPayload, savedToPhotos: result.savedToPhotos)
+        }
         guard settings.aspectRatio != .fourByThree,
               settings.mode == .photo,
               settings.photoCodec != .raw,
@@ -2564,6 +2597,22 @@ actor CameraCaptureService {
             photoPayload: result.photoPayload,
             savedToPhotos: result.savedToPhotos
         )
+    }
+
+    /// APRPOR1017B: Portrait keeps 4:3 framing; only a source that is not 4:3 is cropped.
+    static func portraitNeedsFourByThreeCrop(_ raster: CGSize) -> Bool {
+        guard raster.width > 0, raster.height > 0 else { return false }
+        let longSide = max(raster.width, raster.height), shortSide = min(raster.width, raster.height)
+        return abs(longSide / shortSide - 4.0 / 3.0) > 0.02
+    }
+
+    /// Pixel size from the container properties, without decoding the image.
+    private static func encodedPhotoPixelSize(_ data: Data) -> CGSize? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
+              let height = properties[kCGImagePropertyPixelHeight] as? CGFloat else { return nil }
+        return CGSize(width: width, height: height)
     }
 
     private func centerCroppedPhotoData(_ data: Data, settings: ShotGuideCaptureSettings) -> Data? {
@@ -5607,7 +5656,7 @@ actor CameraCaptureService {
             // already restored continuous/locked/manual exposure, which unlocks
             // the aperture (automaticallyAdjustsLensAperture) — nothing to undo.
             if #available(iOS 27, *),
-               settings.softwareApertureEnabled,
+               Self.drivesHardwareAperture(settings),
                settings.mode != .spatialVideo, settings.mode != .pano, settings.mode != .cinematic,
                device.isExposureModeSupported(.custom) {
                 let format = device.activeFormat
@@ -5615,7 +5664,7 @@ actor CameraCaptureService {
                 let maxAperture = format.maxLensAperture
                 if maxAperture > minAperture + 0.01 {
                     // APRFIN2801: continuous f-number across the full lens range.
-                    let target = min(max(settings.simulatedAperture, minAperture), maxAperture)
+                    let target = min(max(Self.requestedHardwareAperture(settings), minAperture), maxAperture)
                     let duration: CMTime
                     let iso: Float
                     if settings.exposureControlMode == .manual {
@@ -8158,6 +8207,10 @@ actor CameraCaptureService {
             }
         }
 
+        if settings.mode == .portrait, position == .back,
+           let lidar = portraitVariableApertureDepthDevice(for: settings, candidates: devices) {
+            return ResolvedCameraDevice(device: lidar)
+        }
         if settings.mode == .photo, position == .back,
            settings.lensID == nil || devices.first(where: { $0.uniqueID == settings.lensID })?.isVirtualDevice == true {
             let physical = devices.filter {
@@ -8278,6 +8331,35 @@ actor CameraCaptureService {
             device: fallback.device,
             videoFormatInventory: fallback.inventory
         )
+    }
+
+    /// APRPOR1017B: Portrait at the wide (1x) framing on a back virtual camera cannot drive the
+    /// physical lens aperture (virtual devices expose none). The LiDAR depth camera is the
+    /// physical wide lens with depth, so it is preferred only when it has a depth-capable
+    /// format that also reports a variable aperture; otherwise the previous device stands.
+    private func portraitVariableApertureDepthDevice(
+        for settings: ShotGuideCaptureSettings,
+        candidates: [AVCaptureDevice]
+    ) -> AVCaptureDevice? {
+        guard #available(iOS 27, *) else { return nil }
+        let selected = settings.lensID.flatMap { id in candidates.first { $0.uniqueID == id } }
+        // Only the wide framing: an explicit 0.5x / telephoto physical lens is kept.
+        if let selected, !selected.isVirtualDevice, selected.deviceType != .builtInWideAngleCamera { return nil }
+        guard settings.zoomFactor < 1.95 else { return nil }
+        let lidarDevices = CameraHardwareDiscovery.discoverVideoDevices(
+            position: .back, deviceTypes: [.builtInLiDARDepthCamera])
+        let usable = lidarDevices.first { device in
+            device.formats.contains { format in
+                !format.supportedDepthDataFormats.isEmpty && Self.formatHasVariableAperture(format)
+            }
+        }
+        CameraDiagnostics.shared.record("portrait_depth_device_selection", fields: [
+            "lidar_devices": String(lidarDevices.count),
+            "lidar_depth_variable_aperture": String(usable != nil),
+            "selected_lens_virtual": String(selected?.isVirtualDevice ?? true),
+            "zoom_factor": String(format: "%.2f", settings.zoomFactor)
+        ])
+        return usable
     }
 
     private func discoverDevices() -> [AVCaptureDevice] {
