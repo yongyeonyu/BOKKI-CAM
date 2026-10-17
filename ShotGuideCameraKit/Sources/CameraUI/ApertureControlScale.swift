@@ -33,10 +33,10 @@ public struct ApertureControlScale: Equatable, Sendable {
 
     /// Radius relative to the outer lens, leaving the blades visible at both ends.
     public func openingFraction(_ value: Double) -> Double {
-        let largest = 1 / range.lowerBound
-        let smallest = 1 / range.upperBound
-        guard largest > smallest else { return 0.47 }
-        let normalized = (1 / clamped(value) - smallest) / (largest - smallest)
+        // APRPOR1017C: log scale, so each stop moves the blades by the same amount.
+        let low = log(range.lowerBound), high = log(range.upperBound)
+        guard high > low else { return 0.47 }
+        let normalized = (high - log(clamped(value))) / (high - low)
         return 0.16 + 0.62 * normalized
     }
 

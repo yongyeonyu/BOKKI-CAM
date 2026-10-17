@@ -24,8 +24,10 @@ public struct PortraitEffectsConfiguration: Codable, Equatable, Sendable {
         apertureFNumber.isFinite ? min(max(apertureFNumber, 1.4), 16) : 2.8
     }
 
+    /// APRPOR1017C: the value stays defined up to f/16 (zero blur) so the preview path does
+    /// not switch while the slider reaches its end; only the toggle turns it off.
     public var effectiveApertureFNumber: Double? {
-        guard backgroundBlurEnabled, sanitizedApertureFNumber < 16 else { return nil }
+        guard backgroundBlurEnabled else { return nil }
         return sanitizedApertureFNumber
     }
 

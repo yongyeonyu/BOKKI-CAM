@@ -94,6 +94,7 @@ struct PortraitBackgroundControls: View {
     private var apertureRange: ClosedRange<Double> {
         usesHardwareAperture ? hardwareAperture.editingRange : 1.4...16
     }
+    private var hardwareStops: [Double] { hardwareAperture.recommendedStops.map(Double.init) }
     /// APRPOR1017B: one Portrait value. With a physical variable aperture the capture
     /// service drives the lens from it (clamped to the lens range); otherwise it is the
     /// software depth-of-field blur.
@@ -103,7 +104,11 @@ struct PortraitBackgroundControls: View {
                 min(max(settings.portraitEffects.sanitizedApertureFNumber, apertureRange.lowerBound), apertureRange.upperBound)
             },
             set: { value in
-                settings.portraitEffects.apertureFNumber = min(max(value, apertureRange.lowerBound), apertureRange.upperBound)
+                let clamped = min(max(value, apertureRange.lowerBound), apertureRange.upperBound)
+                let stops = hardwareStops
+                settings.portraitEffects.apertureFNumber = usesHardwareAperture && stops.count >= 2
+                    ? (stops.min { abs($0 - clamped) < abs($1 - clamped) } ?? clamped)
+                    : clamped
                 onSettingsChanged()
             }
         )
@@ -116,6 +121,7 @@ struct PortraitBackgroundControls: View {
             if settings.portraitEffects.backgroundBlurEnabled {
                 Text(usesHardwareAperture ? "Lens aperture" : "Depth of field")
                 CameraApertureEditor(value: apertureBinding, range: apertureRange,
+                   stops: usesHardwareAperture ? hardwareStops : [],
                    title: usesHardwareAperture ? "Portrait lens aperture" : "Portrait depth of field",
                    accessibilityPrefix: "shotguide.portrait.background.aperture")
                 HStack {

@@ -1,3 +1,10 @@
+## APRPOR1017C — 인물 하드웨어 조리개 실시간 적용·f/16 검은 화면·스텝 편집 (2026-10-18)
+- 원인(아이폰 18 기기 로그 camera-latest.jsonl 16:53Z): Creator의 0.5x 렌즈가 인물 모드로 이어져 소프트웨어 블러 경로였고, f/16에서 `effectiveApertureFNumber`가 nil이 되어 미리보기 전달 경로(소프트웨어 프레임→네이티브)가 전환되며 약 5초 검은 화면, 이후 블러 미복귀. 인물 칩 변경은 렌즈에 실시간 적용되지 않았고(세션 재구성 때만), 하드웨어 조리개 위에 소프트웨어 블러가 겹쳤음.
+- 수정: f/16도 값 유지(블러 0)로 경로 전환 제거; 가변 조리개 지원 시 인물 소프트웨어 블러(미리보기·촬영·지연 처리) 비활성; 인물 블러 값 변경을 `setHardwareAperture`로 실시간 적용; 편집기가 렌즈 추천 스톱(4개) 단위로 이동·스냅; 아이리스 아이콘 로그 스케일. 메타데이터 `portraitApertureSource`=lens|software 추가.
+- 검증: CameraQualityKit PortraitEffectsRendererTests 12/12, ApertureControlScaleTests 4/4(호스트). XCUITest `testAPRPOR1017B…`·`testPORTRA1003…` r24: 아이폰 18 2/2(2회차; 1회차는 설정 패널 5초 대기 초과 플레이크), 아이폰 11 2/2(2회차; 1회차는 초기 idle 45초 초과 플레이크). 아이폰 18 readback chip=f/2.80 hardwareBadge=true, 아이폰 11 false. 양 기기 개발 서명 1.0.3(29) n6 설치.
+- 미확인: 슬라이더 조작 중 실제 보케 변화·렌즈 readback(hardware_aperture_applied mode=portrait)은 사용자 확인 필요. 0.5x(소프트웨어 경로) 블러 토글 on/off 시 경로 전환 지연은 남아 있음. TestFlight 미업로드.
+- 명령/증거: /private/tmp/SG2801-devlogs/NGT1016A/(ui-r24.xctestrun·ui-r24*-ip18.log·ui-r24*-ip11.log·r24b-*-attach/·ip18-lib/ShotGuide/Diagnostics/camera-latest.jsonl). 완료한 스크립트 재실행 금지.
+
 ## APRPOR1017B — 인물 조리개 단일화·HW 구동·0.5배 4:3 실기기 검증 (2026-10-18)
 - main eb6215f+92ea3fc. XCUITest `testAPRPOR1017BPortraitSingleApertureControlAndFourByThreeHalfX`·`testPORTRA1003PortraitControlsAndPhotoIsolation` 아이폰 18 Pro Max(r22) 2/2 통과, 아이폰 11 Pro(r22) 2/2 통과. `testCreatorOverlayPromptPressAndHoldMovesAndResizes` 아이폰 18(r21) 통과. 아이폰 18 readback: chip=f/2.80 hardwareBadge=true(LiDAR 깊이 카메라 선택, 1x 출력 4284×5712), 0.5x 뷰포트 1x와 동일 3:4.
 - 양 기기에 같은 소스의 개발 서명 Release(1.0.3(29), NGT1016A n5) 설치. 미확인: 0.5배 저장 사진의 4:3 크롭 결과, HW 조리개 변경 시 실제 렌즈 readback(hardware_aperture_applied 로그), 0.5배 상태 라벨 '4284×5712' 표기 정확성.

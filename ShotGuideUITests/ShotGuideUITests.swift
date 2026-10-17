@@ -1438,10 +1438,14 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideInitialMode", "portrait", "-ShotGuideUITestNoPreferencePersistence",
             "-ShotGuideUITestManualProcessingQueue", "-camera.portrait.lighting.effect", "natural",
             "-camera.livePhoto", "NO", "-camera.video.horizonLockMode", "off",
+            "-camera.position", "back",
             "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
         ]
         launchAndAssertSurface()
         dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+        let oneX = app.buttons["shotguide.camera.zoom.1.0"]
+        if oneX.waitForExistence(timeout: 5) { oneX.tap() }
         XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
         let backgroundMenu = app.buttons["shotguide.portrait.background.menu"]
         XCTAssertTrue(backgroundMenu.waitForExistence(timeout: 10))

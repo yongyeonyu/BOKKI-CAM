@@ -71,14 +71,34 @@ public struct CameraApertureEditor: View {
     private let appliedValue: Double?
     private let accessibilityPrefix: String
     private let title: String
+    /// APRPOR1017C: sorted f-stops the lens recommends; when present the slider and the
+    /// buttons move between them instead of hundredths.
+    private let stops: [Double]
 
     public init(value: Binding<Double>, range: ClosedRange<Double>, appliedValue: Double? = nil,
-                title: String, accessibilityPrefix: String) {
+                stops: [Double] = [], title: String, accessibilityPrefix: String) {
         _value = value
         scale = ApertureControlScale(range: range)
         self.appliedValue = appliedValue
+        self.stops = stops.filter { $0.isFinite && range.contains($0) }.sorted()
         self.title = title
         self.accessibilityPrefix = accessibilityPrefix
+    }
+
+    private var usesStops: Bool { stops.count >= 2 }
+
+    private func nearestStop(_ value: Double) -> Double {
+        stops.min { abs($0 - value) < abs($1 - value) } ?? scale.clamped(value)
+    }
+
+    private func canStep(by steps: Int) -> Bool {
+        usesStops ? abs(steppedValue(by: steps) - nearestStop(value)) > 0.000001 : scale.canStep(value, by: steps)
+    }
+
+    private func steppedValue(by steps: Int) -> Double {
+        guard usesStops else { return scale.stepped(value, by: steps) }
+        let index = stops.firstIndex(of: nearestStop(value)) ?? 0
+        return stops[min(max(index + steps, 0), stops.count - 1)]
     }
 
     public var body: some View {
@@ -106,7 +126,8 @@ public struct CameraApertureEditor: View {
             HStack(spacing: 8) {
                 stepButton(by: -1, symbol: "minus", label: "Open aperture")
                 if scale.range.lowerBound < scale.range.upperBound {
-                    Slider(value: Binding(get: { scale.clamped(value) }, set: { value = scale.rounded($0) }),
+                    Slider(value: Binding(get: { usesStops ? nearestStop(value) : scale.clamped(value) },
+                                          set: { value = usesStops ? nearestStop($0) : scale.rounded($0) }),
                            in: scale.range)
                         .tint(.yellow)
                         .accessibilityLabel(title)
@@ -120,7 +141,7 @@ public struct CameraApertureEditor: View {
             HStack {
                 Text(ApertureControlScale.title(scale.range.lowerBound))
                 Spacer()
-                Text("±0.01")
+                Text(usesStops ? "\(stops.count) stops" : "±0.01")
                 Spacer()
                 Text(ApertureControlScale.title(scale.range.upperBound))
             }
@@ -131,7 +152,7 @@ public struct CameraApertureEditor: View {
     }
 
     private func stepButton(by steps: Int, symbol: String, label: String) -> some View {
-        Button { value = scale.stepped(value, by: steps) } label: {
+        Button { value = steppedValue(by: steps) } label: {
             Image(systemName: symbol)
                 .font(.system(size: 16, weight: .semibold))
                 .frame(width: 44, height: 44)
@@ -140,8 +161,8 @@ public struct CameraApertureEditor: View {
         }
         .buttonStyle(.plain)
         .buttonRepeatBehavior(.enabled)
-        .disabled(!scale.canStep(value, by: steps))
-        .opacity(scale.canStep(value, by: steps) ? 1 : 0.35)
+        .disabled(!canStep(by: steps))
+        .opacity(canStep(by: steps) ? 1 : 0.35)
         .accessibilityLabel(label)
         .accessibilityHint("Change f-number by 0.01")
         .accessibilityIdentifier(accessibilityPrefix + (steps < 0 ? ".decrease" : ".increase"))

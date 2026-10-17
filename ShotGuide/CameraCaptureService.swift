@@ -2218,7 +2218,8 @@ actor CameraCaptureService {
         let formats: Set<OSType> = [kCVPixelFormatType_DisparityFloat16, kCVPixelFormatType_DisparityFloat32]
         let rendered = PortraitLightingRenderer.renderPortraitPhoto(
             imageData: sourceData,
-            apertureFNumber: settings.portraitEffects.effectiveApertureFNumber,
+            apertureFNumber: capability.hardwareApertureStatus.isSupported
+                ? nil : settings.portraitEffects.effectiveApertureFNumber,
             effect: settings.portraitLightingEffect,
             intensity: Double(settings.portraitLightingIntensity),
             depthData: auxiliaryGeometryMatches ? payload.depthData : nil,
@@ -2230,6 +2231,7 @@ actor CameraCaptureService {
         metadata["shotguideDepthBokehApplied"] = String(rendered.backgroundBlurApplied)
         metadata["portraitBackgroundMaskSource"] = rendered.maskSource
         metadata["portraitAperture"] = settings.portraitEffects.effectiveApertureFNumber.map { String(format: "f/%.1f", $0) } ?? "off"
+        metadata["portraitApertureSource"] = capability.hardwareApertureStatus.isSupported ? "lens" : "software"
         metadata["nativeOriginalPreserved"] = "true"
         metadata["portraitLightingEffect"] = rendered.status.effect.rawValue
         metadata["portraitLightingIntensity"] = String(rendered.status.intensity)

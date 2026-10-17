@@ -40,7 +40,9 @@ final class PortraitEffectsRendererTests: XCTestCase {
     func testPORTRA1003InvalidAperturesAreBoundedAndMaximumDisablesBlur() {
         XCTAssertEqual(PortraitEffectsConfiguration(apertureFNumber: .nan).effectiveApertureFNumber, 2.8)
         XCTAssertEqual(PortraitEffectsConfiguration(apertureFNumber: -4).effectiveApertureFNumber, 1.4)
-        XCTAssertNil(PortraitEffectsConfiguration(apertureFNumber: 20).effectiveApertureFNumber)
+        // APRPOR1017C: f/16 stays defined (zero blur) so the preview path never switches at the slider's end.
+        XCTAssertEqual(PortraitEffectsConfiguration(apertureFNumber: 20).effectiveApertureFNumber, 16)
+        XCTAssertNil(PortraitEffectsConfiguration(backgroundBlurEnabled: false, apertureFNumber: 2.8).effectiveApertureFNumber)
         let small = PortraitEffectsRenderer.blurRadius(fNumber: 2.8, extent: CGRect(x: 0, y: 0, width: 1920, height: 1440))
         let large = PortraitEffectsRenderer.blurRadius(fNumber: 2.8, extent: CGRect(x: 0, y: 0, width: 3840, height: 2880))
         XCTAssertEqual(large, small * 2, accuracy: 0.001, "The saved high-resolution image needs equivalent relative blur")

@@ -964,6 +964,8 @@ final class CameraCaptureController {
     var activeSoftwareApertureFNumber: Double? {
         if settings.mode == .portrait {
             guard settings.photoCodec != .raw, !settings.livePhotoEnabled else { return nil }
+            // APRPOR1017C: the physical lens makes the bokeh; no software blur on top.
+            guard !capability.hardwareApertureStatus.isSupported else { return nil }
             return settings.portraitEffects.effectiveApertureFNumber
         }
         guard settings.mode != .cinematic, settings.mode != .spatialVideo, settings.mode != .pano,
@@ -2274,6 +2276,7 @@ final class CameraCaptureController {
         let apertureEnabled = configuration.mode == .portrait
             ? configuration.photoCodec != .raw && !configuration.livePhotoEnabled
                 && configuration.portraitEffects.effectiveApertureFNumber != nil
+                && !capability.hardwareApertureStatus.isSupported
             : configuration.softwareApertureEnabled && !capability.hardwareApertureStatus.isSupported
         return SingleCameraPreviewFrameDeliveryPolicy.requiresSoftwarePreviewFrames(
             mode: configuration.isSingleSensorCreator ? .video : configuration.mode,
@@ -3582,6 +3585,19 @@ final class CameraCaptureController {
                 }
             }
         }
+        // APRPOR1017C: Portrait's blur setting is the lens f-number on variable-aperture
+        // hardware; apply it live without rebuilding the graph.
+        if updated.mode == .portrait, !updated.usesMultiCamSession, !needsReconfiguration,
+           capability.hardwareApertureStatus.isSupported,
+           previous.portraitEffects.apertureFNumber != updated.portraitEffects.apertureFNumber
+            || previous.portraitEffects.backgroundBlurEnabled != updated.portraitEffects.backgroundBlurEnabled {
+            Task { [weak self] in
+                guard let self, let applied = try? await captureService.setHardwareAperture(updated) else { return }
+                guard self.settings.mode == .portrait, self.settings.lensID == updated.lensID,
+                      self.settings.portraitEffects == updated.portraitEffects else { return }
+                self.capability.hardwareApertureStatus = applied
+            }
+        }
         // APRALL2801: a hardware variable aperture (iPhone 18 Pro Max class) is
         // driven live on the device; the software depth-of-field path needs no
         // device call (the published f-number flows through the render pipeline).
@@ -4773,9 +4789,12 @@ final class CameraCaptureController {
         // APRALL2801: software depth-of-field for Photo/Portrait stills. nil when
         // off or in Cinematic (Cinematic uses the hardware simulated aperture).
         let softwareApertureFNumber = activeSoftwareApertureFNumber
-        let portraitEffects = captureSettings.mode == .portrait
+        var portraitEffects = captureSettings.mode == .portrait
             && captureSettings.photoCodec != .raw && !captureSettings.livePhotoEnabled
             ? captureSettings.portraitEffects : nil
+        // APRPOR1017C: with a physical variable aperture the saved photo keeps the lens
+        // bokeh; only Portrait Lighting is rendered.
+        if capability.hardwareApertureStatus.isSupported { portraitEffects?.backgroundBlurEnabled = false }
         let portraitRenderingRequired = portraitEffects?.requiresRendering(
             lighting: captureSettings.portraitLightingEffect,
             intensity: Double(captureSettings.portraitLightingIntensity)
