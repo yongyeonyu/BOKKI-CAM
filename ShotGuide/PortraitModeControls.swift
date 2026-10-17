@@ -18,9 +18,8 @@ struct PortraitModeBar: View {
             : settings.portraitEffects.sanitizedApertureFNumber
     }
     private var chipTitle: String {
-        if usesHardwareAperture { return ApertureControlScale.title(chipValue) }
-        return settings.portraitEffects.effectiveApertureFNumber.map(ApertureControlScale.title)
-            ?? String(localized: "Blur off")
+        guard settings.portraitEffects.effectiveApertureFNumber != nil else { return String(localized: "Blur off") }
+        return ApertureControlScale.title(chipValue)
     }
 
     var body: some View {
