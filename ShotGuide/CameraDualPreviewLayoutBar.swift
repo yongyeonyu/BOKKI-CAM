@@ -29,8 +29,6 @@ struct DualPreviewLayoutBar: View {
     let onPromptEdit: () -> Void
     let onPromptOpenTextFile: () -> Void
     let onPromptSettings: () -> Void
-    let creatorPromptLayout: CreatorPromptLayout
-    let onSelectCreatorPromptLayout: (CreatorPromptLayout) -> Void
     let creatorPromptPresentation: CreatorPromptPresentation
     let onSelectCreatorPromptPresentation: (CreatorPromptPresentation) -> Void
     @State private var isRideHUDMenuPresented = false
@@ -50,18 +48,7 @@ struct DualPreviewLayoutBar: View {
                 onSelect: onSelect,
                 accessibilityIdentifier: "shotguide.camera.dual.layout",
                 presetSelectionEnabled: !isCustomLayoutEditing,
-                customLayoutMenu: customLayoutMenu,
-                additionalMenuContent: isCreator ? { close in
-                    AnyView(
-                        CreatorPromptLayoutMenuItems(
-                            selected: creatorPromptLayout,
-                            onSelect: { layout in
-                                onSelectCreatorPromptLayout(layout)
-                                close()
-                            }
-                        )
-                    )
-                } : nil
+                customLayoutMenu: customLayoutMenu
             )
             .disabled(isRideHUDEditing)
             .accessibilityHidden(isRideHUDEditing)
@@ -142,7 +129,6 @@ struct DualPreviewLayoutBar: View {
                     .cameraTopPopoverSurface()
                 }
                 .accessibilityLabel("Prompt")
-                .accessibilityValue(creatorPromptLayout.title)
                 .accessibilityIdentifier("shotguide.creator.prompt.menu")
             } else {
                 Button {
@@ -284,32 +270,5 @@ struct DualPreviewLayoutBar: View {
     private func toggleRideHUDDerivedOutputAndDismiss() {
         onToggleRideHUDDerivedOutput()
         isRideHUDMenuPresented = false
-    }
-}
-
-private struct CreatorPromptLayoutMenuItems: View {
-    let selected: CreatorPromptLayout
-    let onSelect: (CreatorPromptLayout) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Divider()
-            Text("Prompt Layout")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.68))
-            ForEach(CreatorPromptLayout.allCases) { layout in
-                Button {
-                    onSelect(layout)
-                } label: {
-                    Label(
-                        layout.title,
-                        systemImage: layout == selected ? "checkmark" : "circle"
-                    )
-                }
-                .accessibilityAddTraits(layout == selected ? .isSelected : [])
-                .accessibilityIdentifier("shotguide.camera.dual.layout.prompt.\(layout.rawValue)")
-                .accessibilityValue(layout == selected ? "Selected" : "Not Selected")
-            }
-        }
     }
 }

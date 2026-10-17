@@ -6165,6 +6165,13 @@ actor CameraCaptureService {
         }
     }
 
+    /// APRPOR1017A: iOS 27 physical aperture range on this format (false on earlier systems).
+    private static func formatHasVariableAperture(_ format: AVCaptureDevice.Format) -> Bool {
+        guard #available(iOS 27, *) else { return false }
+        return format.minLensAperture.isFinite && format.maxLensAperture.isFinite
+            && format.minLensAperture > 0 && format.maxLensAperture > format.minLensAperture + 0.01
+    }
+
     private func preferredPhotoFormat(
         for device: AVCaptureDevice,
         requiresDepth: Bool,
@@ -6186,7 +6193,8 @@ actor CameraCaptureService {
                 },
                 supportsDepth: !format.supportedDepthDataFormats.isEmpty,
                 isHighPhotoQualitySupported: format.isHighPhotoQualitySupported,
-                isHighestPhotoQualitySupported: format.isHighestPhotoQualitySupported
+                isHighestPhotoQualitySupported: format.isHighestPhotoQualitySupported,
+                supportsVariableAperture: Self.formatHasVariableAperture(format)
             )
         }
         guard let selection = StillModeFormatSelectionPolicy.selectPhotoFormatDeviceOrder(
@@ -6199,6 +6207,18 @@ actor CameraCaptureService {
         ), nativeFormats.indices.contains(selection) else {
             return nil
         }
+        // APRPOR1017A: why a mode shows HW or SW aperture. Counts only, no identifiers.
+        let candidates = facts.filter { !requiresDepth || $0.supportsDepth }
+        CameraDiagnostics.shared.record("photo_format_aperture_selection", fields: [
+            "mode": settings.mode.rawValue,
+            "requires_depth": String(requiresDepth),
+            "formats": String(facts.count),
+            "candidates": String(candidates.count),
+            "candidates_variable_aperture": String(candidates.filter(\.supportsVariableAperture).count),
+            "all_variable_aperture": String(facts.filter(\.supportsVariableAperture).count),
+            "selected_variable_aperture": String(facts.first { $0.deviceOrder == selection }?.supportsVariableAperture ?? false),
+            "selected_highest_quality": String(facts.first { $0.deviceOrder == selection }?.isHighestPhotoQualitySupported ?? false)
+        ])
         return nativeFormats[selection]
     }
 

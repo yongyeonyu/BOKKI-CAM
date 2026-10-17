@@ -512,7 +512,9 @@ private struct PhotoLibraryImagePage: View {
                 PhotoLibraryRetryView(message: message) {
                     loader.load(asset, targetSize: targetSize)
                 }
-            } else if shouldLoad && (loader.state.isLoading || loader.image == nil) {
+            } else if shouldLoad && loader.image == nil {
+                // PHOTOLOAD1017A: once the opportunistic first delivery is on screen, keep showing it
+                // while the final-size render finishes instead of covering it with "Loading photo".
                 PhotoLibraryLoadProgressView(phase: loader.state, isVideo: false)
             }
         }

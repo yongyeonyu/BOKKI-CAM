@@ -117,6 +117,7 @@ final class PhotoLibraryImageLoader: ObservableObject {
                 self.state = .requestProgress(progress, networkAllowed: allowNetwork)
             }
         }
+        let requestStartedAt = ProcessInfo.processInfo.systemUptime
         requestID = imageManager.requestImage(
             for: asset,
             targetSize: targetSize,
@@ -131,6 +132,18 @@ final class PhotoLibraryImageLoader: ObservableObject {
                 guard let self,
                       self.generation == requestGeneration,
                       self.assetID == asset.localIdentifier else { return }
+                // PHOTOLOAD1017A: time every delivery so a slow "Loading photo" shows its cause
+                // (asset size, degraded-first vs final, iCloud, network access) in the diagnostics log.
+                CameraDiagnostics.shared.record("photo_library_image_result", fields: [
+                    "elapsed_ms": String(Int((ProcessInfo.processInfo.systemUptime - requestStartedAt) * 1_000)),
+                    "degraded": String(degraded),
+                    "has_image": String(image != nil),
+                    "in_cloud": String(inCloud),
+                    "network_allowed": String(allowNetwork),
+                    "asset_pixels": "\(asset.pixelWidth)x\(asset.pixelHeight)",
+                    "target_pixels": "\(Int(targetSize.width))x\(Int(targetSize.height))",
+                    "age_seconds": String(Int(-(asset.creationDate?.timeIntervalSinceNow ?? 0)))
+                ])
                 let isTerminal = cancelled || error != nil || !degraded
                 if isTerminal {
                     self.timeoutTask?.cancel()

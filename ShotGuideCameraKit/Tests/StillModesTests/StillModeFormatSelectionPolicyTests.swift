@@ -104,6 +104,28 @@ final class StillModeFormatSelectionPolicyTests: XCTestCase {
         ))
     }
 
+    func testEquallyRankedFormatWithVariableApertureIsPreferred() throws {
+        let formats = [
+            photoFormat(order: 0, photoDimensions: [(4_032, 3_024)], supportsDepth: true, highestQuality: true),
+            photoFormat(order: 1, photoDimensions: [(4_032, 3_024)], supportsDepth: true, highestQuality: true,
+                        variableAperture: true)
+        ]
+        XCTAssertEqual(StillModeFormatSelectionPolicy.selectPhotoFormatDeviceOrder(
+            from: formats, requestedDimensions: dimensions(4_032, 3_024), requiresDepth: true), 1)
+    }
+
+    func testVariableApertureNeverLowersQualityOrResolution() throws {
+        let formats = [
+            photoFormat(order: 0, photoDimensions: [(4_032, 3_024)], supportsDepth: true, highestQuality: true),
+            photoFormat(order: 1, photoDimensions: [(4_032, 3_024)], supportsDepth: true, highQuality: true,
+                        variableAperture: true),
+            photoFormat(order: 2, preview: (1_920, 1_080), photoDimensions: [(4_032, 3_024)], supportsDepth: true,
+                        highestQuality: true, variableAperture: true)
+        ]
+        XCTAssertEqual(StillModeFormatSelectionPolicy.selectPhotoFormatDeviceOrder(
+            from: formats, requestedDimensions: dimensions(4_032, 3_024), requiresDepth: true), 0)
+    }
+
     func testPhotoQualityRanksAbovePreviewResolution() throws {
         let formats = [
             photoFormat(
@@ -306,7 +328,8 @@ final class StillModeFormatSelectionPolicyTests: XCTestCase {
         photoDimensions: [(Int, Int)] = [(4_032, 3_024)],
         supportsDepth: Bool = false,
         highQuality: Bool = false,
-        highestQuality: Bool = false
+        highestQuality: Bool = false,
+        variableAperture: Bool = false
     ) -> StillPhotoFormatFacts {
         StillPhotoFormatFacts(
             deviceOrder: order,
@@ -316,7 +339,8 @@ final class StillModeFormatSelectionPolicyTests: XCTestCase {
             supportedPhotoDimensions: photoDimensions.map { dimensions($0.0, $0.1) },
             supportsDepth: supportsDepth,
             isHighPhotoQualitySupported: highQuality,
-            isHighestPhotoQualitySupported: highestQuality
+            isHighestPhotoQualitySupported: highestQuality,
+            supportsVariableAperture: variableAperture
         )
     }
 

@@ -16,7 +16,6 @@ final class CameraChromeLayoutTests: XCTestCase {
             onToggleRideHUD: {}, onSelectRideHUDStyle: { _ in }, onToggleRideHUDDerivedOutput: {},
             onSetRideHUDOpacity: { _ in }, onSetRideHUDMapBackgroundEnabled: { _ in },
             onPromptEdit: {}, onPromptOpenTextFile: {}, onPromptSettings: {},
-            creatorPromptLayout: .bottom, onSelectCreatorPromptLayout: { _ in },
             creatorPromptPresentation: .overlay, onSelectCreatorPromptPresentation: { _ in })
         try await withMountedView(bar.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding)

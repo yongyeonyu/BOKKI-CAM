@@ -2610,13 +2610,12 @@ final class ShotGuideUITests: XCTestCase {
         let layout = app.buttons["shotguide.camera.dual.layout"]
         XCTAssertTrue(layout.waitForExistence(timeout: 5))
         layout.tap()
+        // Prompt position/size is now press-and-hold on the overlay prompt; no layout menu entries.
+        XCTAssertTrue(app.buttons["shotguide.camera.dual.layout.option.singleSensor"].waitForExistence(timeout: 5))
         for label in ["Prompt Top", "Prompt Bottom", "Prompt Side"] {
-            XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 5), "Layout menu item missing: \(label)")
+            XCTAssertFalse(app.buttons[label].exists, "Removed layout menu item still present: \(label)")
         }
-        app.buttons["Prompt Side"].tap()
-        layout.tap()
-        XCTAssertEqual(app.buttons["Prompt Side"].value as? String, "Selected")
-        app.buttons["Prompt Top"].tap()
+        app.buttons["shotguide.camera.dual.layout.option.singleSensor"].tap()
         prompt.tap()
         app.buttons["Display Settings"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["shotguide.creator.textColor"].waitForExistence(timeout: 5))
@@ -3027,6 +3026,35 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(captureField("errorCount", in: value), "0")
     }
 
+    /// CREPRM1017A: the overlay prompt moves and resizes by press-and-hold; the independent reader
+    /// keeps the whole camera frame visible above it.
+    func testCreatorOverlayPromptPressAndHoldMovesAndResizes() throws {
+        app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "creator",
+            "-camera.creator.singleSensor", "YES", "-shotguide.creator.prompt.presentation", "overlay",
+            "-shotguide.creator.script", "첫 문장입니다. 다음 문장입니다. 마지막 문장입니다. 계속 읽습니다.",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let prompt = app.descendants(matching: .any).matching(identifier: "shotguide.creator.prompt.surface").firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+        let before = prompt.frame
+        prompt.press(forDuration: 1.0)
+        let frame = app.descendants(matching: .any).matching(identifier: "shotguide.creator.prompt.frame").firstMatch
+        XCTAssertTrue(frame.waitForExistence(timeout: 5), "Press-and-hold must open the prompt frame editor")
+        keepScreenshot("CREPRM1017A-editing")
+        let start = frame.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -120)))
+        let handle = app.descendants(matching: .any).matching(identifier: "shotguide.creator.prompt.resize").element(boundBy: 0)
+        XCTAssertTrue(handle.exists)
+        let grip = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        grip.press(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 40, dy: 40)))
+        app.buttons["shotguide.creator.prompt.frame.done"].tap()
+        XCTAssertFalse(frame.waitForExistence(timeout: 1))
+        let after = app.descendants(matching: .any).matching(identifier: "shotguide.creator.prompt.surface").firstMatch.frame
+        XCTAssertNotEqual(before, after, "The prompt frame must change after move/resize")
+        keepScreenshot("CREPRM1017A-moved")
+    }
+
     func testIntegratedCreatorMenusRemainSelectable() throws {
         app.launchArguments = ["-ShotGuideCameraDemo", "-ShotGuideInitialMode", "creator"]
         launchAndAssertSurface()
@@ -3042,14 +3070,10 @@ final class ShotGuideUITests: XCTestCase {
         let layout = app.buttons["shotguide.camera.dual.layout"]
         XCTAssertTrue(layout.isHittable)
         layout.tap()
-        XCTAssertTrue(app.buttons["Prompt Top"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Prompt Bottom"].exists)
-        XCTAssertTrue(app.buttons["Prompt Side"].exists)
-        app.buttons["Prompt Bottom"].tap()
-        layout.tap()
-        XCTAssertEqual(app.buttons["Prompt Bottom"].value as? String, "Selected")
-        app.buttons["Prompt Top"].tap()
-        layout.tap()
+        XCTAssertTrue(app.buttons["shotguide.camera.dual.layout.option.equalSplit"].waitForExistence(timeout: 5))
+        for label in ["Prompt Top", "Prompt Bottom", "Prompt Side"] {
+            XCTAssertFalse(app.buttons[label].exists, "Removed layout menu item still present: \(label)")
+        }
         let equal = app.buttons["shotguide.camera.dual.layout.option.equalSplit"]
         XCTAssertTrue(equal.waitForExistence(timeout: 5))
         equal.tap()
@@ -9302,9 +9326,9 @@ final class ShotGuideUITests: XCTestCase {
             }
             layout.tap()
             XCTAssertTrue(app.buttons["shotguide.camera.dual.layout.option.singleSensor"].isSelected)
-            XCTAssertTrue(app.buttons["Prompt Top"].exists)
-            XCTAssertTrue(app.buttons["Prompt Side"].exists)
-            app.buttons["Prompt Bottom"].tap()
+            XCTAssertFalse(app.buttons["Prompt Top"].exists)
+            XCTAssertFalse(app.buttons["Prompt Side"].exists)
+            app.buttons["shotguide.camera.dual.layout.option.singleSensor"].tap()
             keepScreenshot("CRTONE2801-single-sensor-prompt")
         }
 

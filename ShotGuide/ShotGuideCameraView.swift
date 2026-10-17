@@ -116,7 +116,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @AppStorage("shotguide.creator.prompt.dimming") private var creatorPromptDimming = 0.5
     @AppStorage("shotguide.creator.textColor") private var creatorTextColor = "#FFFFFF"
     @AppStorage("shotguide.creator.backgroundColor") private var creatorBackgroundColor = ""
-    @AppStorage("shotguide.creator.prompt.layout") private var creatorPromptLayoutRawValue = CreatorPromptLayout.top.rawValue
+    // Overlay prompt frame: press and hold the prompt to move/resize it (replaces the old layout menu).
+    @AppStorage("shotguide.creator.prompt.overlayFrame") private var creatorOverlayFrameRawValue = ""
+    @State private var creatorOverlayFrameOverride: CameraOverlayKit.NormalizedRect?
+    @State private var creatorPromptFrameEditing = false
     @AppStorage("camera.rideHUD.normalizedX") private var rideHUDNormalizedX = 0.70
     @AppStorage("camera.rideHUD.normalizedY") private var rideHUDNormalizedY = 0.40
     @AppStorage("camera.rideHUD.scale") private var rideHUDScale = 1.0
@@ -198,6 +201,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         // UIPOL1016A: lets a device screenshot verify the status panel without UI automation.
         _showingResourceStatus = State(
             initialValue: arguments.contains("-ShotGuideUITestShowResourceStatus")
+        )
+        // CREPRM1017A: open the overlay prompt frame editor for a screenshot without a long press.
+        _creatorPromptFrameEditing = State(
+            initialValue: arguments.contains("-ShotGuideUITestCreatorPromptFrameEditing")
         )
         #endif
     }
@@ -380,7 +387,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 height: Double(max(1, creatorPromptAvailableBottom - cameraLayout.previewTop)
                     / max(proxy.size.height, 1))
             )
-            let creatorPromptGeometry = CreatorPromptLayoutEngine().geometry(
+            let creatorBaseGeometry = CreatorPromptLayoutEngine().geometry(
                 for: creatorPromptLayout,
                 in: creatorPromptAvailable,
                 physicalOrientation: camera.physicalDeviceOrientation,
@@ -388,6 +395,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 // PRMBEN1002: reserve enough space for five readable rows and 44pt controls.
                 promptFraction: creatorScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.35 : 0.55
             )
+            // Overlay only: a user-placed frame replaces the default prompt rectangle.
+            let creatorPromptGeometry: CreatorPromptLayoutGeometry = {
+                guard creatorPromptPresentation == .overlay,
+                      let stored = creatorStoredOverlayFrame else { return creatorBaseGeometry }
+                return CreatorPromptLayoutGeometry(
+                    prompt: CreatorPromptOverlayFrame.clamped(stored, in: creatorPromptAvailable),
+                    camera: creatorBaseGeometry.camera
+                )
+            }()
             // CRTPOS1006: only an overlay shares the reader's camera backdrop.
             // Independent reader and camera regions remain complementary while editing.
             let expandsCreatorPrompt = creatorPromptPresentation.expandsEditor(
@@ -405,10 +421,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             )
             // CRTPVW1005: expand the upper single-sensor pane behind its
             // context bar without moving the reader's existing boundary.
+            // An independent pane fits the whole frame: use the room below the context bar
+            // (secondary menu row, 48pt) instead of the smaller area under the sensor menu.
             let creatorCameraTop = camera.settings.isSingleSensorCreator
                 && !isCreatorPromptEditing
                 && creatorPromptGeometry.camera.y <= creatorPromptAvailable.y
-                ? min(creatorCameraPane.minY, CameraUIControlMetrics.topActionRowHeight + 4)
+                ? min(creatorCameraPane.minY, creatorPromptPresentation == .overlay
+                    ? CameraUIControlMetrics.topActionRowHeight + 4
+                    : CameraUIControlMetrics.secondaryMenuTopPadding + 54)
                 : creatorCameraPane.minY
             let creatorFramingFrame = CGRect(
                 x: creatorCameraPane.minX, y: creatorCameraTop,
@@ -786,8 +806,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             guard camera.settings.mode == .creator, !camera.isRecording else { return }
                             showingCreatorSettings = true
                         },
-                        creatorPromptLayout: creatorPromptLayout,
-                        onSelectCreatorPromptLayout: setCreatorPromptLayout,
                         creatorPromptPresentation: creatorPromptPresentation,
                         onSelectCreatorPromptPresentation: setCreatorPromptPresentation
                     )
@@ -929,6 +947,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         isEditing: $creatorPromptEditing,
                         editorFocused: $creatorEditorFocused
                     )
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: 0.6).onEnded { _ in
+                            guard creatorPromptPresentation == .overlay, !camera.isRecording,
+                                  camera.countdown == nil, !isCreatorPromptEditing else { return }
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            creatorPromptFrameEditing = true
+                        },
+                        including: creatorPromptPresentation == .overlay && !isCreatorPromptEditing ? .all : .subviews
+                    )
                     .modifier(
                         CreatorPromptLayoutModifier(
                             isEditing: expandsCreatorPrompt,
@@ -940,6 +967,40 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     // PRMCEN1002: the bounded prompt owns its reading controls
                     // above full-canvas preview/menu positioning layers.
                     .zIndex(6)
+                }
+
+                if creatorPromptFrameEditing, camera.settings.mode == .creator,
+                   creatorPromptPresentation == .overlay, !camera.isRecording {
+                    CreatorPromptFrameEditorOverlay(
+                        canvas: proxy.size,
+                        available: CGRect(
+                            x: CGFloat(creatorPromptAvailable.x) * proxy.size.width,
+                            y: CGFloat(creatorPromptAvailable.y) * proxy.size.height,
+                            width: CGFloat(creatorPromptAvailable.width) * proxy.size.width,
+                            height: CGFloat(creatorPromptAvailable.height) * proxy.size.height
+                        ),
+                        frame: Binding(
+                            get: {
+                                let r = creatorPromptGeometry.prompt
+                                return CGRect(x: CGFloat(r.x) * proxy.size.width, y: CGFloat(r.y) * proxy.size.height,
+                                              width: CGFloat(r.width) * proxy.size.width,
+                                              height: CGFloat(r.height) * proxy.size.height)
+                            },
+                            set: { rect in
+                                creatorOverlayFrameOverride = CameraOverlayKit.NormalizedRect(
+                                    x: Double(rect.minX / max(proxy.size.width, 1)),
+                                    y: Double(rect.minY / max(proxy.size.height, 1)),
+                                    width: Double(rect.width / max(proxy.size.width, 1)),
+                                    height: Double(rect.height / max(proxy.size.height, 1))
+                                )
+                            }
+                        ),
+                        onDone: {
+                            if let rect = creatorOverlayFrameOverride { commitCreatorOverlayFrame(rect) }
+                            creatorPromptFrameEditing = false
+                        }
+                    )
+                    .zIndex(8)
                 }
 
                 audioWaveformOverlay(
@@ -1295,7 +1356,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             let viewport = singlePreviewViewport(in: proxy)
             let routeDecision = singleCameraPreviewRouteDecision
             let previewBounds = CGRect(origin: .zero, size: viewport.size)
-            let fillsCreatorPane = camera.settings.mode == .creator && camera.settings.isSingleSensorCreator
+            let isCreatorSingle = camera.settings.mode == .creator && camera.settings.isSingleSensorCreator
+            // Overlay fills the screen behind the prompt. An independent reader leaves a smaller
+            // camera pane, so fit the whole frame inside it instead of cropping top and bottom.
+            let fitsCreatorPane = isCreatorSingle && creatorPromptPresentation == .independent
+            let fillsCreatorPane = isCreatorSingle
             // The regular crop guide projects onto a source-fit canvas. Creator
             // now fills its pane, so that guide would misstate the saved frame.
             let captureBox = fillsCreatorPane ? nil
@@ -1327,7 +1392,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         backgroundOnly: false,
                         regionalLUT: camera.activeRegionalLUT,
                         softwareApertureFNumber: camera.activeSoftwareApertureFNumber,
-                        fillsBounds: fillsCreatorPane || fitsLandscapeVideoCapture || !preservesSourceBounds,
+                        fillsBounds: !fitsCreatorPane && (fillsCreatorPane || fitsLandscapeVideoCapture || !preservesSourceBounds),
                         coordinateConverter: camera.previewCoordinateConverter,
                         onRendererFailure: camera.reportLUTPreviewFailure
                     )
@@ -1338,7 +1403,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         connectionGeneration: camera.singlePreviewGeneration,
                         allowsSessionBinding: nativePreviewReady,
                         onBindingRequest: camera.updateSinglePreviewBinding,
-                        fillsBounds: fillsCreatorPane || fitsLandscapeVideoCapture || !preservesSourceBounds,
+                        fillsBounds: !fitsCreatorPane && (fillsCreatorPane || fitsLandscapeVideoCapture || !preservesSourceBounds),
                         mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                         rotationAngle: singleSensorPreviewRotation,
                         usesHorizonLevelRotation: camera.settings.singleCameraMode != .video && camera.settings.mode != .cinematic && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
@@ -3051,8 +3116,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         setRideHUDSelection(widget)
     }
 
-    private var creatorPromptLayout: CreatorPromptLayout {
-        CreatorPromptLayout(rawValue: creatorPromptLayoutRawValue) ?? .top
+    /// Independent reader sits below the camera pane. Overlay position/size is set by press-and-hold.
+    private var creatorPromptLayout: CreatorPromptLayout { .bottom }
+
+    private var creatorStoredOverlayFrame: CameraOverlayKit.NormalizedRect? {
+        creatorOverlayFrameOverride ?? CreatorPromptOverlayFrame.parse(creatorOverlayFrameRawValue)
+    }
+
+    private func commitCreatorOverlayFrame(_ rect: CameraOverlayKit.NormalizedRect) {
+        creatorOverlayFrameOverride = rect
+        if CameraCaptureController.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) {
+            creatorOverlayFrameRawValue = CreatorPromptOverlayFrame.format(rect)
+        }
     }
 
     private var creatorPromptPresentation: CreatorPromptPresentation {
@@ -3088,11 +3163,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             "single_sensor": String(camera.settings.isSingleSensorCreator),
             "dimming_enabled": String(presentation.permitsDimming)
         ])
-    }
-
-    private func setCreatorPromptLayout(_ layout: CreatorPromptLayout) {
-        guard camera.settings.mode == .creator, !camera.isRecording else { return }
-        creatorPromptLayoutRawValue = layout.rawValue
     }
 
     private func endRideHUDEditing() {

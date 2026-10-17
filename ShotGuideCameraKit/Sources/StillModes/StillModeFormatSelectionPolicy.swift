@@ -31,6 +31,8 @@ public struct StillPhotoFormatFacts: Equatable, Sendable {
     public let supportsDepth: Bool
     public let isHighPhotoQualitySupported: Bool
     public let isHighestPhotoQualitySupported: Bool
+    /// The format exposes a real physical aperture range (APRPOR1017A).
+    public let supportsVariableAperture: Bool
 
     public init(
         deviceOrder: Int,
@@ -40,7 +42,8 @@ public struct StillPhotoFormatFacts: Equatable, Sendable {
         supportedPhotoDimensions: [StillPhotoDimensions],
         supportsDepth: Bool,
         isHighPhotoQualitySupported: Bool,
-        isHighestPhotoQualitySupported: Bool
+        isHighestPhotoQualitySupported: Bool,
+        supportsVariableAperture: Bool = false
     ) {
         self.deviceOrder = deviceOrder
         self.previewWidth = previewWidth
@@ -50,6 +53,7 @@ public struct StillPhotoFormatFacts: Equatable, Sendable {
         self.supportsDepth = supportsDepth
         self.isHighPhotoQualitySupported = isHighPhotoQualitySupported
         self.isHighestPhotoQualitySupported = isHighestPhotoQualitySupported
+        self.supportsVariableAperture = supportsVariableAperture
     }
 }
 
@@ -145,7 +149,19 @@ public enum StillModeFormatSelectionPolicy {
             eligible = maintainingTarget.isEmpty ? candidates : maintainingTarget
         }
 
-        return eligible.max(by: isLessPreferred)?.format.deviceOrder
+        guard let best = eligible.max(by: isLessPreferred) else { return nil }
+        // APRPOR1017A: a format with a physical aperture range is only chosen when it ranks
+        // exactly like the best one (same quality, preview size, frame rate and photo size), so
+        // the user's requested resolution and quality are never reduced for it.
+        guard !best.format.supportsVariableAperture else { return best.format.deviceOrder }
+        let equivalent = eligible.filter {
+            $0.format.supportsVariableAperture
+                && $0.photoQualityRank == best.photoQualityRank
+                && $0.previewPixelCount == best.previewPixelCount
+                && $0.maximumFrameRate == best.maximumFrameRate
+                && $0.maximumPhotoPixelCount == best.maximumPhotoPixelCount
+        }
+        return (equivalent.max(by: isLessPreferred) ?? best).format.deviceOrder
     }
 
     public static func selectPanoramaFormatDeviceOrder(
