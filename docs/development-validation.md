@@ -1,3 +1,8 @@
+## TFREL1017B — TestFlight 1.0.3(29) 완료 (2026-10-17)
+- main d53cf23(인물 모드 동률 포맷 중 가변 조리개 우선+선택 진단, Creator 오버레이 프롬프트 꾹 눌러 이동·크기 조절(위치 메뉴 삭제), Creator 분리 모드 전체 프레임 프리뷰, 앨범 첫 이미지 즉시 표시+로딩 진단, 테스트 인자 역할 override). 정상 Release archive 179s/export 34s/upload 성공(Delivery d041514d-f55e-48ac-b767-cf85be5d3b0d)→Apple VALID→BOKKI CAM Internal 145빌드/테스터1명 IN_BETA_TESTING, ko/en-US 노트, 기존 빌드·테스터·심사 빌드(26) 보존(API readback). 웹 화면 readback 미실행.
+- 아이폰 18 Pro Max에 같은 소스의 개발 서명 Release(1.0.3(29), NGT1016A n4) 설치. 인물 모드 HW 조리개 표시·Creator 프롬프트 이동·앨범 로딩 실사용 검증은 미실행(iCloud 로그 photo_format_aperture_selection 확인 필요).
+- 명령/증거: /private/tmp/SG2801-devlogs/TFREL1017B/(commands.txt·api-commands.jsonl·upload.log·internal-readback.json), NGT1016A/install-ip18-n4.log. 완료한 스크립트 재실행 금지.
+
 ## TFREL1017A — TestFlight 1.0.3(28) 완료 (2026-10-17)
 - main e558e6f(네이티브 4:3 영상, 앱 합성 HUD 멀티카메라, 멀티포토 초점 우선, UI 다듬기). 정상 Release archive 417s/export/upload 성공→Apple VALID(빌드 ID cd5c9baf-b9c2-46aa-a4cc-7e0e55c0b357)→BOKKI CAM Internal 144빌드/테스터1명 IN_BETA_TESTING, ko/en-US 노트, 기존 빌드·테스터·심사 빌드(26) 보존. 웹 그룹 Builds 목록에 28 '테스트 중', 테스터 화면 노출 확인(테스터 기기는 27 설치 상태).
 - 명령/증거: /private/tmp/SG2801-devlogs/TFREL1017A/(commands.txt·api-commands.jsonl·internal-readback.json). 완료한 스크립트 재실행 금지. 아이폰18 설치·실사용 검증과 TestFlight-client 설치는 미실행.
