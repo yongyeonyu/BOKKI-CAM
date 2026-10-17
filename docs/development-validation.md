@@ -1,3 +1,8 @@
+## APRPOR1017B — 인물 조리개 단일화·HW 구동·0.5배 4:3 실기기 검증 (2026-10-18)
+- main eb6215f+92ea3fc. XCUITest `testAPRPOR1017BPortraitSingleApertureControlAndFourByThreeHalfX`·`testPORTRA1003PortraitControlsAndPhotoIsolation` 아이폰 18 Pro Max(r22) 2/2 통과, 아이폰 11 Pro(r22) 2/2 통과. `testCreatorOverlayPromptPressAndHoldMovesAndResizes` 아이폰 18(r21) 통과. 아이폰 18 readback: chip=f/2.80 hardwareBadge=true(LiDAR 깊이 카메라 선택, 1x 출력 4284×5712), 0.5x 뷰포트 1x와 동일 3:4.
+- 양 기기에 같은 소스의 개발 서명 Release(1.0.3(29), NGT1016A n5) 설치. 미확인: 0.5배 저장 사진의 4:3 크롭 결과, HW 조리개 변경 시 실제 렌즈 readback(hardware_aperture_applied 로그), 0.5배 상태 라벨 '4284×5712' 표기 정확성.
+- 명령/증거: /private/tmp/SG2801-devlogs/NGT1016A/(ui-r22.xctestrun·ui-r22-ip18.log·ui-r22-ip11.log·ui-r21-ip18.log·r21-attach/). 완료한 스크립트 재실행 금지.
+
 ## TFREL1017B — TestFlight 1.0.3(29) 완료 (2026-10-17)
 - main d53cf23(인물 모드 동률 포맷 중 가변 조리개 우선+선택 진단, Creator 오버레이 프롬프트 꾹 눌러 이동·크기 조절(위치 메뉴 삭제), Creator 분리 모드 전체 프레임 프리뷰, 앨범 첫 이미지 즉시 표시+로딩 진단, 테스트 인자 역할 override). 정상 Release archive 179s/export 34s/upload 성공(Delivery d041514d-f55e-48ac-b767-cf85be5d3b0d)→Apple VALID→BOKKI CAM Internal 145빌드/테스터1명 IN_BETA_TESTING, ko/en-US 노트, 기존 빌드·테스터·심사 빌드(26) 보존(API readback). 웹 화면 readback 미실행.
 - 아이폰 18 Pro Max에 같은 소스의 개발 서명 Release(1.0.3(29), NGT1016A n4) 설치. 인물 모드 HW 조리개 표시·Creator 프롬프트 이동·앨범 로딩 실사용 검증은 미실행(iCloud 로그 photo_format_aperture_selection 확인 필요).
