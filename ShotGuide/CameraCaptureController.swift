@@ -13410,7 +13410,7 @@ final class CameraCaptureController {
         multiPhotoPreviewLayout = [.grid2x2, .heroPlusThree].contains(layout) ? .rearThree : layout
         let allowed = Set(MultiPhotoProductionResultPolicy.allowedRoles)
         let selected = Set(profile.selectedPhotoRoles.compactMap(MultiCameraRole.init(rawValue:))).intersection(allowed)
-        if !selected.isEmpty { selectedMultiPhotoRoles = selected }
+        if !selected.isEmpty, !ProcessInfo.processInfo.arguments.contains("-ShotGuideSelectAllMultiPhotoRoles") { selectedMultiPhotoRoles = selected }
         let defaults = UserDefaults.standard
         let key = profile.customLayoutKey
         var enabled = Set(defaults.stringArray(forKey: "camera.preview.custom.enabled") ?? [])
