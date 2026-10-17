@@ -1,3 +1,7 @@
+## TFREL1017A — TestFlight 1.0.3(28) 완료 (2026-10-17)
+- main e558e6f(네이티브 4:3 영상, 앱 합성 HUD 멀티카메라, 멀티포토 초점 우선, UI 다듬기). 정상 Release archive 417s/export/upload 성공→Apple VALID(빌드 ID cd5c9baf-b9c2-46aa-a4cc-7e0e55c0b357)→BOKKI CAM Internal 144빌드/테스터1명 IN_BETA_TESTING, ko/en-US 노트, 기존 빌드·테스터·심사 빌드(26) 보존. 웹 그룹 Builds 목록에 28 '테스트 중', 테스터 화면 노출 확인(테스터 기기는 27 설치 상태).
+- 명령/증거: /private/tmp/SG2801-devlogs/TFREL1017A/(commands.txt·api-commands.jsonl·internal-readback.json). 완료한 스크립트 재실행 금지. 아이폰18 설치·실사용 검증과 TestFlight-client 설치는 미실행.
+
 ## TFREL1015D — TestFlight1.0.3(27) 완료 (2026-10-15)
 - main6468ba9의 Creator/EIS 수정 및 승인정리 포함. 정상Release archive/export/upload→Apple VALID→BOKKI CAM Internal143빌드/테스터1명 API·실제 웹 확인. 심사26유지.
 - 명령/증거는 /private/tmp/SG2801-devlogs/TFREL1015D/commands.txt·api-commands.jsonl·verification files. 완료한 일회성 release/poll/finish 스크립트를 재실행하지 않습니다. UI 미수락은 temp.md에 남깁니다.
