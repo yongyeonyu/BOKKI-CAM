@@ -737,7 +737,14 @@ final class HorizonLockAudioSampleBufferDelegate: NSObject, AVCaptureAudioDataOu
             isShared: isShared,
             generation: meterGeneration
         )
-        lock.withLock { sink }?.appendAudio(sampleBuffer, routeID: routeID)
+        // AIRMONO1018A: during an AirPods dual-route take the movie carries the AirPods microphone
+        // in both channels instead of iPhone-left / AirPods-right.
+        var written = sampleBuffer
+        if let channel = AirPodsTrackRecorder.shared.airPodsChannelIndex,
+           let remapped = AudioChannelRemap.duplicating(channel: channel, in: sampleBuffer) {
+            written = remapped
+        }
+        lock.withLock { sink }?.appendAudio(written, routeID: routeID)
     }
 }
 

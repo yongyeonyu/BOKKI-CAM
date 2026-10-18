@@ -4823,6 +4823,31 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(CameraCaptureService.portraitNeedsAspectCrop(CGSize(width: 3024, height: 4032), targetRatio: fourThree))
     }
 
+    /// AIRMONO1018A: the movie's audio during an AirPods take carries the AirPods channel in both
+    /// channels; mono and non-matching buffers are left to the caller.
+    func testAIRMONO1018AAirPodsChannelIsCopiedToBothChannels() throws {
+        var interleaved: [Int16] = []
+        for frame in 0..<32 { interleaved += [Int16(frame * 100), Int16(-frame * 50)] } // L = iPhone, R = AirPods
+        let source = try makePCM16SampleBuffer(interleaved, channels: 2)
+        let duplicated = try XCTUnwrap(AudioChannelRemap.duplicating(channel: 1, in: source))
+        func samples(_ buffer: CMSampleBuffer) throws -> [Int16] {
+            let block = try XCTUnwrap(CMSampleBufferGetDataBuffer(buffer))
+            var bytes = [UInt8](repeating: 0, count: CMBlockBufferGetDataLength(block))
+            XCTAssertEqual(CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytes.count, destination: &bytes), kCMBlockBufferNoErr)
+            return bytes.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+        }
+        let result = try samples(duplicated)
+        XCTAssertEqual(result.count, interleaved.count)
+        for frame in 0..<32 {
+            XCTAssertEqual(result[frame * 2], Int16(-frame * 50), "left must carry the AirPods channel")
+            XCTAssertEqual(result[frame * 2 + 1], Int16(-frame * 50), "right keeps the AirPods channel")
+        }
+        XCTAssertEqual(CMSampleBufferGetNumSamples(duplicated), 32)
+        XCTAssertEqual(CMSampleBufferGetPresentationTimeStamp(duplicated), CMSampleBufferGetPresentationTimeStamp(source))
+        let mono = try makePCM16SampleBuffer([1, 2, 3, 4])
+        XCTAssertNil(AudioChannelRemap.duplicating(channel: 1, in: mono))
+    }
+
     func testAudioWaveformMeterCapsAggregatePublicationRate() throws {
         let meter = AudioWaveformMeter()
         let settled = expectation(description: "aggregate publication settled")

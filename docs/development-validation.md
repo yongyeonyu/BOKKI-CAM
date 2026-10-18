@@ -1,3 +1,8 @@
+## AIRMONO1018A — 에어팟 녹화 영상 오디오를 에어팟 양쪽 채널로 저장 (2026-10-18)
+- 분석(아이폰 18, 에어팟 연결, 1 kHz 톤): 에어팟 연결 시 `airpods_recording_selected sources=AirPods,iPhone audio_route=dualRoute`로 이중 경로가 되어 영상 오디오가 2채널(왼쪽 아이폰 내장 마이크 -33 dB·톤 강함, 오른쪽 에어팟 -64 dB·거의 무음)로 갈라 저장됨. 에어팟 마이크는 음성 격리로 일정한 톤을 걸러 톤 테스트로는 에어팟 채널 평가 불가.
+- 수정: 이중 경로 take 동안 공유 writer로 들어가는 오디오 버퍼에서 에어팟 채널(`AirPodsTrackRecorder.airPodsChannelIndex`)을 양쪽 채널에 복제(`AudioChannelRemap.duplicating`), 아이폰 마이크 소리는 영상에서 제외. 아이폰·에어팟 개별 트랙은 기존 AirPods track recorder가 계속 기록.
+- 검증: 같은 조건(에어팟 연결, 맥에서 음성 재생) 녹화본 두 채널 최대 차이 0.0(동일, 이전은 0.037), 둘 다 -55.3 dB. 단위 테스트 `testAIRMONO1018AAirPodsChannelIsCopiedToBothChannels` 아이폰 11 Pro 통과. 제약: MovieFileOutput 경로(공유 writer를 쓰지 않는 설정)에서는 채널 복제 불가(기존 동작 유지), 에어팟 마이크는 1채널이라 좌우 귀 분리 불가.
+
 ## TFREL1018C — TestFlight 1.0.3(32) 완료 (2026-10-18)
 - main 036c480(에어팟 인식·자동 전환·위젯, 에어팟 연결 녹화 크래시 수정, 비디오 후면 LiDAR 깊이, PiP 인셋 메뉴, 미리보기 QR 칩, Portrait 선택 해상도 비율 저장). 정상 Release archive/export 30s/upload 82s 성공→Apple VALID→BOKKI CAM Internal IN_BETA_TESTING, ko/en-US 노트, 기존 빌드·테스터·심사 빌드 보존(API readback). 웹 화면 readback 미실행.
 - 명령/증거: /private/tmp/SG2801-devlogs/TFREL1018C/(commands.txt·api-commands.jsonl·upload.log·internal-readback.json). 완료한 스크립트 재실행 금지. 미검증: 에어팟 녹음 소스, Portrait 정사각 저장 실기기(아이폰 18 잠금).

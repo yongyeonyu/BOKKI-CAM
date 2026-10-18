@@ -120,6 +120,14 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         return active
     }
 
+    /// AIRMONO1018A: which capture-audio channel carries the AirPods microphone while a dual-route
+    /// take runs (nil otherwise). Read on the audio callback queue.
+    private var airPodsChannelStorage: Int?
+    var airPodsChannelIndex: Int? {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return active ? airPodsChannelStorage : nil }
+        set { stateLock.lock(); defer { stateLock.unlock() }; airPodsChannelStorage = newValue }
+    }
+
     var lastStatus: String {
         stateLock.lock(); defer { stateLock.unlock() }
         return statusStorage
@@ -257,6 +265,7 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
                     throw RecorderError.unsupportedRoute("multiRoute did not expose both independent inputs")
                 }
                 builtInUID = channels.first(where: { $0.role == .iPhone })?.uid ?? builtInUID
+                airPodsChannelIndex = channels.first(where: { $0.role == .AirPods }).map { Int($0.globalChannel) }
                 beginTake(mode: .dualRoute)
                 try configureEngine(channels: channels, discontinuity: "takeStart")
                 mode = .dualRoute
@@ -360,6 +369,7 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
     @MainActor
     func finish() throws -> AirPodsAudioTake? {
         guard active, take != nil else { return nil }
+        airPodsChannelIndex = nil
         removeRouteObserver()
         engine?.stop()
         engine?.inputNode.removeTap(onBus: 0)
