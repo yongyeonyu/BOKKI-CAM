@@ -5134,14 +5134,8 @@ actor CameraCaptureService {
     }
 
     private func usesSharedHighRateMovieData(for settings: ShotGuideCaptureSettings) -> Bool {
-        // DPTMON1018E: AVCaptureMovieFileOutput and AVCaptureDepthDataOutput do not deliver
-        // depth together, so the depth monitor records plain Video through the shared
-        // video-data writer (the same path as high-rate / enhanced-microphone video).
-        if settings.depthMonitorEnabled, settings.singleCameraMode == .video,
-           settings.mode != .cinematic, settings.mode != .spatialVideo, settings.mode != .slowMotion,
-           !settings.usesMultiCamSession {
-            return true
-        }
+        // VIDNR1018A: video modes keep their native ISP recording path (wide camera,
+        // MovieFileOutput, no re-encode); the depth monitor must not change recording quality.
         return VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
             mode: settings.singleCameraMode,
             enhancedMicrophoneEnabled: settings.enhancedMicrophoneEnabled,
@@ -5290,6 +5284,9 @@ actor CameraCaptureService {
             let reason: String
             if session is AVCaptureMultiCamSession { reason = "No depth in multi-camera sessions" }
             else if driver == nil { reason = "No depth consumer" }
+            else if settings.mode.requiresVideoRecording, device.position == .back, settings.mode != .cinematic {
+                reason = "Back video records on the wide camera; depth needs the LiDAR camera"
+            }
             else if device.activeFormat.supportedDepthDataFormats.isEmpty {
                 reason = device.deviceType == .builtInWideAngleCamera || device.deviceType == .builtInUltraWideCamera
                     || device.deviceType == .builtInTelephotoCamera
@@ -8443,24 +8440,18 @@ actor CameraCaptureService {
         candidates: [AVCaptureDevice],
         position: AVCaptureDevice.Position
     ) -> ResolvedCameraDevice? {
+        // VIDNR1018A: photo modes only. A back video recorded on the LiDAR depth camera through
+        // the re-encoding writer measured far noisier than the native path, so video keeps
+        // the wide camera and the monitor explains that depth is unavailable there.
         guard settings.depthMonitorEnabled, position == .back, !settings.usesMultiCamSession,
-              settings.mode.isPhotoMode || settings.mode.requiresVideoRecording,
-              settings.mode != .cinematic, settings.mode != .spatialVideo, settings.mode != .slowMotion,
+              settings.mode.isPhotoMode,
               settings.mode != .pano, settings.mode != .portrait, settings.zoomFactor < 1.95,
               settings.lensID.flatMap({ id in candidates.first { $0.uniqueID == id } })
                   .map({ $0.isVirtualDevice || $0.deviceType == .builtInWideAngleCamera }) ?? true,
               let lidar = CameraHardwareDiscovery.discoverVideoDevices(position: .back, deviceTypes: [.builtInLiDARDepthCamera]).first
         else { return nil }
-        if settings.mode.isPhotoMode {
-            CameraDiagnostics.shared.record("depth_monitor_device", fields: ["mode": settings.mode.rawValue, "lidar": "true"])
-            return ResolvedCameraDevice(device: lidar)
-        }
-        let inventory = CameraVideoFormatInventory(device: lidar)
-        let usable = inventory.exactFormat(for: settings) != nil
-        CameraDiagnostics.shared.record("depth_monitor_device", fields: [
-            "mode": settings.mode.rawValue, "lidar": String(usable)
-        ])
-        return usable ? ResolvedCameraDevice(device: lidar, videoFormatInventory: inventory) : nil
+        CameraDiagnostics.shared.record("depth_monitor_device", fields: ["mode": settings.mode.rawValue, "lidar": "true"])
+        return ResolvedCameraDevice(device: lidar)
     }
 
     private func discoverDevices() -> [AVCaptureDevice] {

@@ -8,12 +8,13 @@ final class SingleCameraVideoSavePolicyTests: XCTestCase {
             mode: .creator, isSingleSensorCreator: true))
     }
 
-    func testDualCreatorAndOtherModesKeepTheirExistingProcessingEligibility() {
-        XCTAssertTrue(SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
+    func testNoModeRequestsAnAutomaticDenoiseCopy() {
+        // DNOFF1018A: the native movie is the only saved video in every mode.
+        XCTAssertFalse(SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
             mode: .creator, isSingleSensorCreator: false))
         for mode in [CameraMode.video, .slowMotion, .cinematic, .dualAspect, .dualCapture, .timeLapse] {
             for staleCreatorPreference in [true, false] {
-                XCTAssertTrue(SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
+                XCTAssertFalse(SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
                     mode: mode, isSingleSensorCreator: staleCreatorPreference), mode.rawValue)
             }
         }

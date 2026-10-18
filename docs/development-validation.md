@@ -1,3 +1,8 @@
+## DNOFF1018A / VIDNR1018A — 디노이즈 사본 중단·비디오 네이티브 경로 유지 (2026-10-18)
+- 비교 측정(Mac 재현, 앱 파이프라인 동일 파라미터): 애플 기본 카메라 4K60 HLG 클립 평탄 노이즈 0.67→0.55(17%), 앱 원본(2160×2880, LiDAR 깊이 카메라+공유 writer 경로, 8-bit SDR BT.709, 9.9 Mbps) 5.93→5.44(8%), 기기 디노이즈본 6.11. 결론: 자동 디노이즈 사본 중단(`permitsAutomaticDenoiseCopy` 항상 false, 테스트 갱신). 모든 모드 원본만 저장.
+- 노이즈 격차 원인 후보: (1) 깊이 모니터 ON 시 비디오가 LiDAR 깊이 카메라 + CoreImage 재인코딩 writer로 녹화됨(DPTMON1018B/E) → 되돌림: 비디오 모드는 와이드 카메라·MovieFileOutput 네이티브 경로 유지, 후면 비디오 깊이 모니터는 사유 표시("Back video records on the wide camera…"). (2) 앱은 8-bit SDR BT.709, 애플은 10-bit HLG BT.2020(별도 과제). (3) 측정이 HLG 톤커브 vs SDR이라 1:1 비교 아님. 같은 장면을 모니터 OFF 상태 앱 4K30으로 재촬영해 재측정 필요.
+- 양 기기 개발 서명 1.0.3(30) n23 설치. TestFlight 미업로드. 비교 도구: scratchpad/denoise-compare.swift, vmeta.swift.
+
 ## DPTMON1018C~F·UIPAN1018A·UIMIN1018B — 깊이 모니터 후속·설정 패널 정리 (2026-10-18)
 - DPTMON1018C: 비디오 콜드 스타트가 preflight 장치 경로를 타서 LiDAR 교체 규칙을 건너뛰던 문제 수정(모든 경로 뒤에 교체 적용, preflight 포맷 폐기). DPTMON1018D: 비디오 모드의 프레임 소비 드라이버가 깊이 델리게이트가 되어 화면이 보는 저장소와 달랐던 문제 → `DepthMonitorStore.shared` 공유. DPTMON1018E: AVCaptureMovieFileOutput이 붙으면 depth data output이 프레임을 전달하지 않음(기기 로그: 연결 활성인데 첫 프레임 0) → 모니터가 켜진 plain Video는 공유 video-data writer로 녹화(영화 출력 미부착). DPTMON1018F: 4K 16:9(3840×2160)는 깊이 포맷(320×180)이 목록에 있어도 프레임이 오지 않음(iOS 동작) → 3초 후 모니터에 "No depth frames at … · try 1080p or 4:3" 표시. 1080p·3024×4032는 정상(depth_frame_first high).
 - DPTMOV1018B: 핀치는 히트맵만 확대(0.7~3.0배), 텍스트는 상단 EV와 같은 12pt 고정.
