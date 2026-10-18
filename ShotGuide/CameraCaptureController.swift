@@ -1194,6 +1194,15 @@ final class CameraCaptureController {
             if airPodsMicrophone != nil { airPodsMicrophone = nil }
             return
         }
+        // AIRAUTO1018A: while AirPods are the live microphone the main widget already shows them
+        // (icon, left/right levels); the separate Ready card appears only for a take.
+        let liveInputIsBluetooth = AVAudioSession.sharedInstance().currentRoute.inputs.contains {
+            $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE
+        }
+        if !AirPodsTrackRecorder.shared.isActive, liveInputIsBluetooth, settings.singleCameraMode == .video {
+            if airPodsMicrophone != nil { airPodsMicrophone = nil }
+            return
+        }
         if !AirPodsTrackRecorder.shared.isActive || airPodsMicrophone == nil {
             airPodsMicrophone = airPodsSnapshot()
         }

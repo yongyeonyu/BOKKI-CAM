@@ -1,3 +1,8 @@
+## AIRAUTO1018A — 에어팟이 앱에 보이지 않던 원인 수정 (2026-10-18)
+- 사용자 로그(빌드 30)와 기기 진단으로 확인: 비디오 녹화 시작 때 오디오 세션이 `playAndRecord` 옵션 8(defaultToSpeaker)만 가져 입력은 내장 마이크만, 출력은 Speaker만 나열(`airpods_recording_unavailable: no_bluetooth_route_evidence`). playAndRecord는 allowBluetooth 옵션이 없으면 연결된 에어팟의 입력·출력을 앱에 숨기므로, 자동 마이크 전환·에어팟 위젯·에어팟 트랙 녹화가 모두 시작조차 못 했음.
+- 수정: 비디오 모드(오디오 포함, 캡처 세션이 오디오 세션을 소유하는 경로)에서 기존 카테고리에 HFP와(모드가 default일 때) iOS 26 `bluetoothHighQualityRecording`을 추가(`ensureBluetoothCapableAudioSession`, 10초 3회 제한). 기기: 옵션 524300(8+4+524288) 적용, 입력 목록·출력 변화 없음(에어팟 미연결 상태), 재적용 루프 없음. 라이브 입력이 블루투스면 메인 마이크 위젯이 AirPods(아이콘·L/R)로 바뀌고 별도 "Ready" 카드는 숨김. 경로 변경마다 `audio_route_snapshot` 기록.
+- 검증: XCUITest `testAIRAUTO1018AVideoStillRecordsAudioWithBluetoothCapableSession` 아이폰 18 통과(오디오 트랙 1개, 오디오 4.99s=영상 4.99s). 미검증: 실제 에어팟 연결 시 입력 자동 전환·위젯·에어팟 트랙 녹화(이 세션에서 에어팟 연결 불가). 아이폰 18·11 개발 서명 1.0.3(30) n27 설치. TestFlight 미업로드.
+
 ## TFREL1018B — TestFlight 1.0.3(31) 완료 (2026-10-18)
 - main 7c09a1c(깊이 모니터 전·후면 사진·비디오, 비디오 LiDAR 복원, 설정 패널 정리·노출/인터벌 이동, 디노이즈 사본 중단, 인물 비율 저장·HW 조리개, 미리보기 QR, AirPods 라이브 위젯·좌우 레벨, PiP 인셋 메뉴 이동). 정상 Release archive/export 32s/upload 79s 성공→Apple VALID(빌드 ID 84970ac5-5c78-4509-9457-4ca1143becf2)→BOKKI CAM Internal 147빌드/테스터1명 IN_BETA_TESTING, ko/en-US 노트, 기존 빌드·테스터·심사 빌드 보존(API readback). 웹 화면 readback 미실행.
 - 명령/증거: /private/tmp/SG2801-devlogs/TFREL1018B/(commands.txt·api-commands.jsonl·upload.log·internal-readback.json). 완료한 스크립트 재실행 금지. 미검증: 실제 AirPods 연결, PiP 메뉴 위치, 아이폰 18 최신 빌드 설치(연결 해제 상태였음).

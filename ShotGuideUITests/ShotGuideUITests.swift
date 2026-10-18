@@ -6596,6 +6596,61 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
+    /// AIRAUTO1018A: the Bluetooth-capable audio session must not change normal recording:
+    /// a Video take still saves a movie whose audio track is present and carries sound samples.
+    @MainActor
+    func testAIRAUTO1018AVideoStillRecordsAudioWithBluetoothCapableSession() async throws {
+        try XCTSkipIf(isSimulator, "Requires the physical camera and microphone.")
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.resolution", "1920x1080", "-camera.video.frameRate", "30",
+            "-camera.video.horizonLockMode", "off", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        launchAndAssertSurface()
+        allowSystemPermissionPromptsIfNeeded()
+        dismissDeviceStatusAlertIfNeeded()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        let before = Date()
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 45))
+        Thread.sleep(forTimeInterval: 4)
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 90))
+        var asset: PHAsset?
+        for _ in 0..<20 {
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            options.fetchLimit = 4
+            PHAsset.fetchAssets(with: .video, options: options).enumerateObjects { candidate, _, stop in
+                if (candidate.creationDate ?? .distantPast) >= before.addingTimeInterval(-2) { asset = candidate; stop.pointee = true }
+            }
+            if asset != nil { break }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        let video = try XCTUnwrap(asset, "no new Photos video")
+        let resource = try XCTUnwrap(PHAssetResource.assetResources(for: video).first { $0.type == .video })
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent("AIRAUTO-\(UUID().uuidString).mov")
+        let writeOptions = PHAssetResourceRequestOptions()
+        writeOptions.isNetworkAccessAllowed = false
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: destination, options: writeOptions) { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
+        let movie = AVURLAsset(url: destination)
+        let audioTracks = try await movie.loadTracks(withMediaType: .audio)
+        XCTAssertFalse(audioTracks.isEmpty, "The recording must keep its audio track")
+        let duration = try await movie.load(.duration).seconds
+        XCTAssertGreaterThan(duration, 2.5)
+        let track = try XCTUnwrap(audioTracks.first)
+        let audioDuration = try await track.load(.timeRange).duration.seconds
+        XCTAssertEqual(audioDuration, duration, accuracy: 0.6, "audio must span the take")
+        let note = XCTAttachment(string: "audio_tracks=\(audioTracks.count) audio_duration=\(audioDuration) video_duration=\(duration)")
+        note.name = "AIRAUTO1018A-audio-readback"
+        note.lifetime = .keepAlways
+        add(note)
+    }
+
     /// UIMIN1018A: the sensor menu's Interval page is a toggle + 1–60 s slider + typed value.
     func testUIMIN1018AIntervalEditorInSensorMenu() throws {
         try XCTSkipIf(isSimulator, "Actual camera capabilities required")

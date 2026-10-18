@@ -306,6 +306,19 @@ actor CameraCaptureService {
             let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
             let hardwareChanged = reason == AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue
                 || reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            // AIRLR1018B: every route change records the whole audio session state, so a hidden or
+            // missing Bluetooth route is visible in the log (category options decide what is listed).
+            let audio = AVAudioSession.sharedInstance()
+            CameraDiagnostics.shared.record("audio_route_snapshot", fields: [
+                "reason": reason.map(String.init) ?? "none",
+                "category": audio.category.rawValue,
+                "mode": audio.mode.rawValue,
+                "options": String(audio.categoryOptions.rawValue),
+                "inputs": audio.currentRoute.inputs.map { "\($0.portType.rawValue):\($0.channels?.count ?? 0)" }.joined(separator: ","),
+                "outputs": audio.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ","),
+                "available_inputs": (audio.availableInputs ?? []).map(\.portType.rawValue).joined(separator: ","),
+                "preferred_input": audio.preferredInput?.portType.rawValue ?? "none"
+            ])
             if hardwareChanged {
                 // AIRLR1018A: record what the route exposes (channels, data sources, HQ support) so
                 // the earbud channel layout is known from logs, not assumed.
@@ -7585,6 +7598,7 @@ actor CameraCaptureService {
                 : kAudioChannelLayoutTag_HOA_ACN_SN3D | 4)
             : kAudioChannelLayoutTag_Unknown
         session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = !AirPodsTrackRecorder.shared.isActive
+        ensureBluetoothCapableAudioSession()
         if !enhanced, !session.outputs.contains(where: { $0 === audioDataOutput }),
            session.canAddOutput(audioDataOutput) {
             session.addOutput(audioDataOutput)
@@ -7728,7 +7742,41 @@ actor CameraCaptureService {
         )
     }
 
+    private var bluetoothAudioOptionApplications: [TimeInterval] = []
+
+    /// AIRAUTO1018A: the capture-managed audio session lists only the built-in microphone and the
+    /// speaker (category options 8 = defaultToSpeaker), so connected AirPods were invisible: no
+    /// auto-switch, no widget, no AirPods take. Add Bluetooth (HFP, and full-bandwidth recording
+    /// on iOS 26+ when the mode allows it) to the existing category without changing its mode.
+    /// Capture keeps owning the session; a rate limit stops a fight if it re-applies its own options.
+    private func ensureBluetoothCapableAudioSession() {
+        guard currentSettings.singleCameraMode == .video, currentSettings.includeAudio,
+              !AirPodsTrackRecorder.shared.isActive, !ownsHorizonAudioSession,
+              session.automaticallyConfiguresApplicationAudioSession,
+              CameraHardwareDiscovery.authorizationState(for: .audio) == .authorized else { return }
+        let audio = AVAudioSession.sharedInstance()
+        guard audio.category == .playAndRecord else { return }
+        var wanted: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
+        if #available(iOS 26.0, *), audio.mode == .default { wanted.insert(.bluetoothHighQualityRecording) }
+        guard !audio.categoryOptions.isSuperset(of: wanted) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        bluetoothAudioOptionApplications.removeAll { now - $0 > 10 }
+        guard bluetoothAudioOptionApplications.count < 3 else { return }
+        bluetoothAudioOptionApplications.append(now)
+        do {
+            try audio.setCategory(.playAndRecord, mode: audio.mode, options: audio.categoryOptions.union(wanted))
+            CameraDiagnostics.shared.record("bluetooth_audio_options_applied", fields: [
+                "options": String(audio.categoryOptions.rawValue),
+                "available_inputs": (audio.availableInputs ?? []).map(\.portType.rawValue).joined(separator: ","),
+                "outputs": audio.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ",")
+            ])
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "bluetooth_audio_options_failed")
+        }
+    }
+
     private func refreshMicrophoneDirection(requestPreferences: Bool = true) {
+        ensureBluetoothCapableAudioSession()
         guard !AirPodsTrackRecorder.shared.isActive else { return }
         guard currentSettings.singleCameraMode == .video, currentAudioInput != nil else { return }
         let audioSession = AVAudioSession.sharedInstance()
