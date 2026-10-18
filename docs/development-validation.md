@@ -1,3 +1,7 @@
+## TFREL1018A — TestFlight 1.0.3(30) 완료 (2026-10-18)
+- main 9378e0d(APRPOR1017B/C: 인물 조리개 단일 컨트롤·HW 실시간 구동·스톱 편집·f/16 경로 유지·0.5x 4:3, LiDAR 깊이 카메라 우선, Creator 프롬프트 꾹 눌러 편집, 앨범 첫 이미지). 정상 Release archive/export 36s/upload 86s 성공→Apple VALID(빌드 ID b2d7fc2a-e2a3-4a8a-892c-5835512c6237)→BOKKI CAM Internal 146빌드/테스터1명 IN_BETA_TESTING, ko/en-US 노트, 기존 빌드·테스터·심사 빌드 보존(API readback). 웹 화면 readback 미실행.
+- 명령/증거: /private/tmp/SG2801-devlogs/TFREL1018A/(commands.txt·api-commands.jsonl·upload.log·internal-readback.json). 완료한 스크립트 재실행 금지. 실기기에는 같은 소스의 개발 서명 1.0.3(29) n6가 설치돼 있음(빌드 번호만 다름).
+
 ## APRPOR1017C — 인물 하드웨어 조리개 실시간 적용·f/16 검은 화면·스텝 편집 (2026-10-18)
 - 원인(아이폰 18 기기 로그 camera-latest.jsonl 16:53Z): Creator의 0.5x 렌즈가 인물 모드로 이어져 소프트웨어 블러 경로였고, f/16에서 `effectiveApertureFNumber`가 nil이 되어 미리보기 전달 경로(소프트웨어 프레임→네이티브)가 전환되며 약 5초 검은 화면, 이후 블러 미복귀. 인물 칩 변경은 렌즈에 실시간 적용되지 않았고(세션 재구성 때만), 하드웨어 조리개 위에 소프트웨어 블러가 겹쳤음.
 - 수정: f/16도 값 유지(블러 0)로 경로 전환 제거; 가변 조리개 지원 시 인물 소프트웨어 블러(미리보기·촬영·지연 처리) 비활성; 인물 블러 값 변경을 `setHardwareAperture`로 실시간 적용; 편집기가 렌즈 추천 스톱(4개) 단위로 이동·스냅; 아이리스 아이콘 로그 스케일. 메타데이터 `portraitApertureSource`=lens|software 추가.
