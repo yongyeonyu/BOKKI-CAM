@@ -810,7 +810,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         onSelectCreatorPromptPresentation: setCreatorPromptPresentation
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, multiCameraLandscapePresentation ? 8 : CameraUIControlMetrics.secondaryMenuTopPadding)
+                    .padding(.top, (multiCameraLandscapePresentation ? 8 : CameraUIControlMetrics.secondaryMenuTopPadding) + manualSliderRowsHeight)
                     // CRLAYT1006: a narrow phone must leave room for the meter
                     // now sharing this row, rather than centering beneath it.
                     .padding(.leading, !multiCameraLandscapePresentation && portraitLayout && reservesDockedAudioWaveform
@@ -853,7 +853,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding)
+                    .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding + manualSliderRowsHeight)
                     .padding(.horizontal, 12)
                     .zIndex(5)
                     .disabled(camera.isBusy || camera.isModeTransitioning)
@@ -1022,7 +1022,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 if camera.settings.depthMonitorEnabled, !camera.settings.usesMultiCamSession, !isCreatorPromptEditing {
                     PortraitDepthMonitorView(store: camera.sensorDriver.depthMonitor, sourceTitle: depthSourceTitle)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding + 56 + (supportsAudioWaveform ? 200 : 0))
+                        .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding + 56 + manualSliderRowsHeight + (supportsAudioWaveform ? 200 : 0))
                         .padding(.leading, safeLeading + 8)
                         .allowsHitTesting(false)
                         .zIndex(6)
@@ -2332,6 +2332,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 safeLeading: safeLeading
             )
         }
+    }
+
+    /// OVLFIX1018A: the manual focus / white-balance slider rows sit under the top strip;
+    /// secondary menus move down by their height so they do not overlap.
+    private var manualSliderRowsHeight: CGFloat {
+        var rows = 0
+        if camera.settings.focusControlMode == .manual, camera.capability.supportsManualFocus { rows += 1 }
+        if camera.settings.whiteBalanceControlMode == .manual, camera.capability.supportsManualWhiteBalance { rows += 1 }
+        return CGFloat(rows) * 44
     }
 
     /// DPTMON1018A: which sensor supplies depth right now.
