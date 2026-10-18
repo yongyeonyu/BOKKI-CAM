@@ -106,7 +106,8 @@ public enum SingleCameraGraphPolicy {
             photoOutput: mode != .cinematic,
             movieOutput: recordsVideo && !usesDirectTimeLapseWriter && !usesEnhancedAudioWriter && !usesSharedMovieData,
             videoDataOutput: usesEnhancedAudioWriter || photoHorizonPreview || usesSharedMovieData,
-            metadataOutput: mode == .cinematic,
+            // QRLIVE1018A: photo modes read QR codes from the live preview.
+            metadataOutput: mode == .cinematic || mode.isPhotoMode,
             audioInput: recordsVideo && !usesDirectTimeLapseWriter
                 ? settings.includeAudio
                 : mode.isPhotoMode && livePhotoEnabled

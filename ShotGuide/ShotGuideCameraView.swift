@@ -1366,9 +1366,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             // now fills its pane, so that guide would misstate the saved frame.
             let captureBox = fillsCreatorPane ? nil
                 : videoCaptureBox(in: previewBounds) ?? photoCaptureBox(in: previewBounds)
+            let portraitAspectCrop = camera.settings.mode == .portrait
+                && photoCaptureSourceRaster.map { CameraCaptureService.portraitNeedsAspectCrop($0, aspect: camera.settings.aspectRatio) } == true
             let preservesSourceBounds = showsVideoCaptureCropBox
                 || ((camera.settings.mode == .photo || camera.settings.mode == .portrait)
-                    && photoCaptureSourceRaster != nil)
+                    && photoCaptureSourceRaster != nil && !portraitAspectCrop)
             let displayRotation = singlePreviewDisplayRotation
             let isQuarterTurn = Int(abs(displayRotation.rounded())) % 180 == 90
             let sourceSize = isQuarterTurn
@@ -1440,6 +1442,13 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .overlay {
                 if camera.settings.mode == .portrait, camera.settings.portraitEffects.compositionGuideEnabled {
                     PortraitCompositionGuide(contentRotationDegrees: cameraContentRotationDegrees)
+                }
+            }
+            // QRLIVE1018A: a QR code in the live preview offers its link, like the system camera.
+            .overlay(alignment: .bottom) {
+                if camera.settings.mode.isPhotoMode, !camera.liveQRCodes.isEmpty {
+                    LiveQRCodeChip(codes: camera.liveQRCodes)
+                        .padding(.bottom, 14)
                 }
             }
             // APRPOR1017B: exposes the fitted viewport size to UI tests; not hit-testable.
@@ -2651,9 +2660,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             )
         }
         if camera.settings.mode == .portrait {
-            // APRPOR1017B: a square depth-only source (0.5x) is framed 4:3 like the other lenses.
-            guard CameraCaptureService.portraitNeedsFourByThreeCrop(raster) else { return raster }
-            let orientedRatio: CGFloat = raster.width >= raster.height ? 4.0 / 3.0 : 3.0 / 4.0
+            // APRPOR1018A: Portrait frames and saves the selected aspect exactly.
+            let aspect = camera.settings.aspectRatio
+            guard CameraCaptureService.portraitNeedsAspectCrop(raster, aspect: aspect) else { return raster }
+            let ratio = CameraCaptureService.photoAspectLongShortRatio(aspect)
+            let orientedRatio: CGFloat = raster.width >= raster.height ? ratio : 1 / ratio
             return VideoFramingGeometry.photoAspectCropRect(source: raster, ratio: orientedRatio).size
         }
         guard camera.settings.mode == .photo,
@@ -2857,9 +2868,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
         let sourceRatio: CGFloat
         if camera.settings.mode == .portrait, let source = photoCaptureSourceRaster,
-           CameraCaptureService.portraitNeedsFourByThreeCrop(source) {
-            // APRPOR1017B: the preview viewport is the 4:3 crop; the layer fills it.
-            sourceRatio = source.width >= source.height ? 4.0 / 3.0 : 3.0 / 4.0
+           CameraCaptureService.portraitNeedsAspectCrop(source, aspect: camera.settings.aspectRatio) {
+            // APRPOR1018A: the preview viewport is the selected-aspect crop; the layer fills it.
+            let ratio = CameraCaptureService.photoAspectLongShortRatio(camera.settings.aspectRatio)
+            sourceRatio = source.width >= source.height ? ratio : 1 / ratio
         } else if (camera.settings.mode == .photo || camera.settings.mode == .portrait),
            let source = photoCaptureSourceRaster {
             sourceRatio = source.width / source.height

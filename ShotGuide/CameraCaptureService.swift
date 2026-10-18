@@ -163,6 +163,8 @@ actor CameraCaptureService {
     /// synchronous release). Read-only; used only by the opt-in session-churn UI test.
     nonisolated var retiredQuarantineCount: Int { sessionRuntime.processLifetimeQuarantineCount }
     nonisolated let cinematicSubjects: AsyncStream<[CinematicSubject]>
+    /// QRLIVE1018A: QR strings detected in the live preview of photo modes.
+    nonisolated let liveQRCodes: AsyncStream<[String]>
 
     private var photoOutput = AVCapturePhotoOutput()
     /// PHZLOCK91E: roll (radians) captured at photo shutter time when Horizon
@@ -284,7 +286,10 @@ actor CameraCaptureService {
             bufferingPolicy: .bufferingNewest(1)
         )
         cinematicSubjects = stream.stream
-        cinematicMetadataMonitor = CinematicMetadataMonitor(continuation: stream.continuation)
+        let qrStream = AsyncStream<[String]>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        liveQRCodes = qrStream.stream
+        cinematicMetadataMonitor = CinematicMetadataMonitor(continuation: stream.continuation,
+                                                            qrContinuation: qrStream.continuation)
         metadataOutput.setMetadataObjectsDelegate(cinematicMetadataMonitor, queue: frameQueue)
         photoLibraryActivationObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
@@ -2501,21 +2506,20 @@ actor CameraCaptureService {
         _ result: CaptureResult,
         settings: ShotGuideCaptureSettings
     ) -> CaptureResult {
-        var cropSettings = settings
         if settings.mode == .portrait {
-            // APRPOR1017B: Portrait always frames 4:3; a square depth-only source is cropped.
-            cropSettings.aspectRatio = .fourByThree
+            // APRPOR1018A: Portrait saves the selected aspect (4:3, 1:1, 16:9) exactly.
             guard settings.photoCodec != .raw,
                   result.metadata["resourceType"] != "photoProxy",
                   result.pairedVideoURL == nil,
                   let sourceData = result.data,
                   let raster = Self.encodedPhotoPixelSize(sourceData),
-                  Self.portraitNeedsFourByThreeCrop(raster),
-                  let croppedData = centerCroppedPhotoData(sourceData, settings: cropSettings) else {
+                  Self.portraitNeedsAspectCrop(raster, aspect: settings.aspectRatio),
+                  let croppedData = centerCroppedPhotoData(sourceData, settings: settings) else {
                 return result
             }
             var metadata = result.metadata
-            metadata["shotguidePortraitFourByThreeCrop"] = "true"
+            metadata["shotguideAspectRatio"] = settings.aspectRatio.rawValue
+            metadata["shotguidePortraitAspectCrop"] = "true"
             return CaptureResult(kind: result.kind, data: croppedData, fileURL: result.fileURL,
                 pairedVideoURL: result.pairedVideoURL, mode: result.mode, capturedAt: result.capturedAt,
                 metadata: metadata, photoPayload: result.photoPayload, savedToPhotos: result.savedToPhotos)
@@ -2601,11 +2605,21 @@ actor CameraCaptureService {
         )
     }
 
-    /// APRPOR1017B: Portrait keeps 4:3 framing; only a source that is not 4:3 is cropped.
-    static func portraitNeedsFourByThreeCrop(_ raster: CGSize) -> Bool {
+    /// APRPOR1018A: the long/short ratio the aspect setting asks for (1:1 → 1).
+    static func photoAspectLongShortRatio(_ aspect: CameraAspectRatio) -> CGFloat {
+        switch aspect {
+        case .fourByThree: 4.0 / 3.0
+        case .sixteenByNine, .nineBySixteen: 16.0 / 9.0
+        case .oneByOne: 1
+        }
+    }
+
+    /// Portrait saves exactly the selected aspect; a source whose ratio differs (the
+    /// square 0.5x depth format under 4:3, or 4:3 under 1:1) is centre-cropped to it.
+    static func portraitNeedsAspectCrop(_ raster: CGSize, aspect: CameraAspectRatio) -> Bool {
         guard raster.width > 0, raster.height > 0 else { return false }
         let longSide = max(raster.width, raster.height), shortSide = min(raster.width, raster.height)
-        return abs(longSide / shortSide - 4.0 / 3.0) > 0.02
+        return abs(longSide / shortSide - photoAspectLongShortRatio(aspect)) > 0.02
     }
 
     /// Pixel size from the container properties, without decoding the image.
@@ -4824,6 +4838,14 @@ actor CameraCaptureService {
         )
 
         try configureOutput(metadataOutput, enabled: graph.metadataOutput, name: "시네마틱 메타데이터 출력")
+        // QRLIVE1018A: photo modes scan QR codes from the preview; Cinematic sets its own types later.
+        if graph.metadataOutput, settings.mode != .cinematic {
+            let types: [AVMetadataObject.ObjectType] = metadataOutput.availableMetadataObjectTypes.contains(.qr) ? [.qr] : []
+            metadataOutput.metadataObjectTypes = types
+            CameraDiagnostics.shared.record("live_qr_metadata_configured", fields: [
+                "mode": settings.mode.rawValue, "qr_available": String(!types.isEmpty)
+            ])
+        }
         configureDeferredStartPolicy(hasVideoDataConsumer: hasVideoDataConsumer)
 
         let preset = session is AVCaptureMultiCamSession || settings.mode == .slowMotion || settings.mode == .cinematic
@@ -8365,7 +8387,22 @@ actor CameraCaptureService {
     }
 
     private func discoverDevices() -> [AVCaptureDevice] {
-        CameraHardwareDiscovery.discoverVideoDevices()
+        // CLDSTR1018A: on a cold launch the discovery session can be empty for a moment
+        // (the camera is not yet available to the app); that surfaced as "No camera is
+        // available" and a reset. Retry briefly before giving up.
+        var devices = CameraHardwareDiscovery.discoverVideoDevices()
+        var attempts = 0
+        while devices.isEmpty, attempts < 4 {
+            attempts += 1
+            Thread.sleep(forTimeInterval: 0.25)
+            devices = CameraHardwareDiscovery.discoverVideoDevices()
+        }
+        if attempts > 0 {
+            CameraDiagnostics.shared.record("device_discovery_retried", fields: [
+                "attempts": String(attempts), "devices": String(devices.count)
+            ])
+        }
+        return devices
     }
 
     private func lensKind(for deviceType: AVCaptureDevice.DeviceType) -> CameraLensKind {

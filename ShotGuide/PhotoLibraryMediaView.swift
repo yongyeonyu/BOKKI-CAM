@@ -386,7 +386,7 @@ struct PhotoLibraryView: View {
     private func systemPickedViewer(image: UIImage) -> some View {
         VStack(spacing: 0) {
             albumHeader
-            PhotoQRCodeImageView(image: image, originalFileURL: systemPickerSelection.fileURL)
+            Image(uiImage: image).resizable().scaledToFit()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             returnToLibraryButton
         }
@@ -499,10 +499,9 @@ private struct PhotoLibraryImagePage: View {
     var body: some View {
         ZStack {
             if let image = loader.image {
-                // QRPHOTO106: only the settled, selected photo is analyzed;
-                // adjacent-page prefetch and local-first Photos loading stay intact.
-                PhotoQRCodeImageView(image: image, isActive: isActive,
-                                     isReady: loader.state == .loaded, asset: asset)
+                // QRLIVE1018A: QR codes are read in the camera preview, not in the album.
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if case .requiresDownload = loader.state {
                 PhotoLibraryRetryView(message: "Download this photo from iCloud to view it.", isCloudOnly: true) {

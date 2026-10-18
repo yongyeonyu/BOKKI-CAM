@@ -6,6 +6,7 @@ import enum CameraCore.CaptureLUTPublicationPolicy
 import enum CameraCore.RideHUDMapCameraPolicy
 import enum CameraCore.RideHUDMapOrientation
 @preconcurrency import AVFoundation
+import struct CameraCore.PhotoQRCodePayload
 import Observation
 import AVKit
 import os
@@ -1088,6 +1089,9 @@ final class CameraCaptureController {
     /// updates redraw only the subject overlay, not the whole camera screen
     /// (which rebuilt the top-bar Menus mid-tap and dropped selections).
     let cinematicSubjectStore = CinematicSubjectStore()
+    /// QRLIVE1018A: QR codes currently visible in the photo-mode preview.
+    private(set) var liveQRCodes: [PhotoQRCodePayload] = []
+    private var liveQRCodeTask: Task<Void, Never>?
     var multiPhotoPreviewLayout: MultiPhotoPreviewLayout = .rearThree {
         didSet {
             // MPHTST1004: physical UI tests must not replace the user's layout.
@@ -2094,6 +2098,21 @@ final class CameraCaptureController {
             self?.recentThumbnail = thumbnail
         }
         startAirPodsMicrophoneMonitoring()
+        liveQRCodeTask = Task { [weak self, stream = captureService.liveQRCodes] in
+            for await codes in stream {
+                guard let self, !Task.isCancelled else { return }
+                let next = settings.mode.isPhotoMode ? PhotoQRCodePayload.unique(codes) : []
+                if liveQRCodes != next {
+                    liveQRCodes = next
+                    if !next.isEmpty {
+                        CameraDiagnostics.shared.record("live_qr_detected", fields: [
+                            "mode": settings.mode.rawValue, "count": String(next.count),
+                            "has_url": String(next.contains { $0.url != nil })
+                        ])
+                    }
+                }
+            }
+        }
         cinematicSubjectTask = Task { [weak self, stream = captureService.cinematicSubjects] in
             for await subjects in stream {
                 guard let self, !Task.isCancelled else { return }

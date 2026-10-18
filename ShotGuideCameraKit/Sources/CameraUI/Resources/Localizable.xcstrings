@@ -1,38 +1,26 @@
 {
-  "sourceLanguage" : "en",
-  "strings" : {
-    "camera.accessibility.framingHidden" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Framing guides hidden"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "프레이밍 가이드 숨김"
+  "sourceLanguage": "en",
+  "strings": {
+    "camera.accessibility.framingHidden": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Framing guides hidden"
           }
         }
       }
     },
-    "camera.accessibility.framingVisible" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Framing guides visible"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "프레이밍 가이드 표시됨"
+    "camera.accessibility.framingVisible": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Framing guides visible"
           }
         }
       }
     }
   },
-  "version" : "1.0"
+  "version": "1.0"
 }

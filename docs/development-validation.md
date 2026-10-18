@@ -1,3 +1,11 @@
+## QRLIVE1018A / APRPOR1018A / CLDSTR1018A — 미리보기 QR·인물 비율 설정 존중·영어 UI·콜드 런치 보강 (2026-10-18)
+- QRLIVE1018A: QR 인식을 앨범에서 제거하고 사진 모드 미리보기에서 인식(AVCaptureMetadataOutput .qr, 시네마틱 모니터가 QR 문자열 스트림 전달). 미리보기 하단 칩 "Open QR Link"(단일 링크는 바로 열기, 복수는 목록 시트). 앨범의 QR 모델·뷰·관련 단위 테스트 삭제, 스캐너 테스트 3건 유지. 기기 로그 `live_qr_metadata_configured` qr_available=true(photo·portrait, 아이폰 18). 실제 QR 인식은 기기에서 QR을 비춰 확인 필요(미실행).
+- APRPOR1018A: 인물 모드는 선택한 비율(4:3·1:1·16:9)대로 미리보기·저장. 정사각 0.5x 소스+4:3은 4:3 크롭, 1:1 설정이면 정사각 그대로. 사용자 보고(1:1 설정에 3024×4032 저장) 수정. 메타데이터 `shotguidePortraitAspectCrop`.
+- 영어 UI: Localizable.xcstrings의 ko 번역 344건 + CameraUI 2건 제거(메뉴 이름 영어 통일).
+- CLDSTR1018A: 사용자 build 30 로그(02:35Z) 콜드 런치에서 기기 검색 결과가 비어 "No camera is available"→리셋→재시작. 검색이 비면 0.25s 간격 최대 4회 재시도(`device_discovery_retried`).
+- 검증: r28 XCUITest 아이폰 18 2/2(r27: 아이폰 18 2/2, 아이폰 11 2/2). 기기 로그로 1x 탭→LiDAR 선택·HW 활성(f/1.67, 2.80) 확인. 양 기기 개발 서명 1.0.3(30) n7 설치. TestFlight 미업로드.
+- 명령/증거: /private/tmp/SG2801-devlogs/NGT1016A/(ui-r27-ip18.log·ui-r27-ip11.log·ui-r28-ip18.log), ~/…/ShotGuideLogs/ShotGuideLogs-20261018-120217.jsonl. 완료한 스크립트 재실행 금지.
+
 ## TFREL1018A — TestFlight 1.0.3(30) 완료 (2026-10-18)
 - main 9378e0d(APRPOR1017B/C: 인물 조리개 단일 컨트롤·HW 실시간 구동·스톱 편집·f/16 경로 유지·0.5x 4:3, LiDAR 깊이 카메라 우선, Creator 프롬프트 꾹 눌러 편집, 앨범 첫 이미지). 정상 Release archive/export 36s/upload 86s 성공→Apple VALID(빌드 ID b2d7fc2a-e2a3-4a8a-892c-5835512c6237)→BOKKI CAM Internal 146빌드/테스터1명 IN_BETA_TESTING, ko/en-US 노트, 기존 빌드·테스터·심사 빌드 보존(API readback). 웹 화면 readback 미실행.
 - 명령/증거: /private/tmp/SG2801-devlogs/TFREL1018A/(commands.txt·api-commands.jsonl·upload.log·internal-readback.json). 완료한 스크립트 재실행 금지. 실기기에는 같은 소스의 개발 서명 1.0.3(29) n6가 설치돼 있음(빌드 번호만 다름).

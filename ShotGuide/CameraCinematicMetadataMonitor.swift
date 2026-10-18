@@ -4,17 +4,23 @@ import Foundation
 // RFC0201007: callback owner retained and configured by CameraCaptureService.
 final class CinematicMetadataMonitor: NSObject, AVCaptureMetadataOutputObjectsDelegate {
     private let continuation: AsyncStream<[CinematicSubject]>.Continuation
+    /// QRLIVE1018A: QR payload strings seen in the live preview (empty when none).
+    private let qrContinuation: AsyncStream<[String]>.Continuation
     private let lock = NSLock()
     private var currentObjectIDs: Set<Int> = []
     private var lastUpdateUptime: TimeInterval = 0
+    private var lastQRCodes: [String] = []
 
-    init(continuation: AsyncStream<[CinematicSubject]>.Continuation) {
+    init(continuation: AsyncStream<[CinematicSubject]>.Continuation,
+         qrContinuation: AsyncStream<[String]>.Continuation) {
         self.continuation = continuation
+        self.qrContinuation = qrContinuation
         super.init()
     }
 
     deinit {
         continuation.finish()
+        qrContinuation.finish()
     }
 
     func contains(objectID: Int) -> Bool {
@@ -29,6 +35,16 @@ final class CinematicMetadataMonitor: NSObject, AVCaptureMetadataOutputObjectsDe
         didOutput metadataObjects: [AVMetadataObject],
         from connection: AVCaptureConnection
     ) {
+        let qrCodes = metadataObjects.compactMap { object -> String? in
+            guard let code = object as? AVMetadataMachineReadableCodeObject, code.type == .qr,
+                  let text = code.stringValue, !text.isEmpty else { return nil }
+            return text
+        }
+        lock.lock()
+        let qrChanged = qrCodes != lastQRCodes
+        lastQRCodes = qrCodes
+        lock.unlock()
+        if qrChanged { qrContinuation.yield(qrCodes) }
         let subjects: [CinematicSubject] = metadataObjects.compactMap { object -> CinematicSubject? in
             guard object.objectID >= 0, !object.bounds.isEmpty else { return nil }
             let focusMode = switch object.cinematicVideoFocusMode {
