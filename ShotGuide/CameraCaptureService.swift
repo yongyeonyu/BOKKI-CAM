@@ -7762,8 +7762,10 @@ actor CameraCaptureService {
     /// longer touches them. Horizon Lock keeps its own ownership; Photo/other modes hand the
     /// session back to capture.
     private var wantsOwnedBluetoothAudioSession: Bool {
+        // AIRENH1018A: Enhanced Microphone is included; its external-route handling mixes the
+        // connected AirPods once ("External microphone · Voice priority") once they are visible.
         currentSettings.singleCameraMode == .video && currentSettings.includeAudio
-            && !currentSettings.enhancedMicrophoneEnabled && !currentSettings.horizonLockMode.isEnabled
+            && !currentSettings.horizonLockMode.isEnabled
             && !AirPodsTrackRecorder.shared.isActive && !ownsHorizonAudioSession
             && CameraHardwareDiscovery.authorizationState(for: .audio) == .authorized
     }
