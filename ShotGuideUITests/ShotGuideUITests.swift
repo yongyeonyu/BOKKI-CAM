@@ -6766,7 +6766,8 @@ final class ShotGuideUITests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
             "-camera.video.resolution", "1920x1080", "-camera.video.frameRate", "30",
-            "-camera.video.horizonLockMode", "off", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+            "-camera.video.horizonLockMode", "off", "-camera.audio.enhancedMicrophoneEnabled", "NO",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         launchAndAssertSurface()
         allowSystemPermissionPromptsIfNeeded()
         dismissDeviceStatusAlertIfNeeded()

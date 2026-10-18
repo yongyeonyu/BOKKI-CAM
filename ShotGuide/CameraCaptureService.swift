@@ -1553,6 +1553,7 @@ actor CameraCaptureService {
     }
 
     private func configureHorizonAudioSession(for settings: ShotGuideCaptureSettings) throws {
+        releaseOwnedBluetoothAudioSessionIfNeeded()
         if AirPodsTrackRecorder.shared.isActive {
             session.usesApplicationAudioSession = true
             session.automaticallyConfiguresApplicationAudioSession = false
@@ -2713,8 +2714,14 @@ actor CameraCaptureService {
             airPodsSavedBluetoothHQ = nil
         }
         session.usesApplicationAudioSession = true
-        session.automaticallyConfiguresApplicationAudioSession = !managed
-        if !managed { try? configureHorizonAudioSession(for: currentSettings) }
+        session.automaticallyConfiguresApplicationAudioSession = !managed && !ownsBluetoothAudioSession
+        if !managed {
+            try? configureHorizonAudioSession(for: currentSettings)
+            // AIRSTABLE1018A: after the dual-route take the system may leave the route on the
+            // built-in microphone and speaker; select the Bluetooth input again right away.
+            ensureBluetoothCapableAudioSession()
+            refreshMicrophoneDirection()
+        }
     }
 
     private func audioHostSeconds(_ source: Double) -> Double? {
@@ -7746,35 +7753,61 @@ actor CameraCaptureService {
     }
 
     private var bluetoothAudioOptionApplications: [TimeInterval] = []
+    private var ownsBluetoothAudioSession = false
 
-    /// AIRAUTO1018A: the capture-managed audio session lists only the built-in microphone and the
-    /// speaker (category options 8 = defaultToSpeaker), so connected AirPods were invisible: no
-    /// auto-switch, no widget, no AirPods take. Add Bluetooth (HFP, and full-bandwidth recording
-    /// on iOS 26+ when the mode allows it) to the existing category without changing its mode.
-    /// Capture keeps owning the session; a rate limit stops a fight if it re-applies its own options.
+    /// AIRSTABLE1018A: the capture-managed audio session reset its category options at every
+    /// recording start and end (back to no Bluetooth), which dropped AirPods to the speaker for a
+    /// few seconds each time ("AirPods disconnected after one recording"). While Video records
+    /// audio the app now owns the session with fixed Bluetooth-capable options, so capture no
+    /// longer touches them. Horizon Lock keeps its own ownership; Photo/other modes hand the
+    /// session back to capture.
+    private var wantsOwnedBluetoothAudioSession: Bool {
+        currentSettings.singleCameraMode == .video && currentSettings.includeAudio
+            && !currentSettings.enhancedMicrophoneEnabled && !currentSettings.horizonLockMode.isEnabled
+            && !AirPodsTrackRecorder.shared.isActive && !ownsHorizonAudioSession
+            && CameraHardwareDiscovery.authorizationState(for: .audio) == .authorized
+    }
+
+    private func releaseOwnedBluetoothAudioSessionIfNeeded() {
+        guard ownsBluetoothAudioSession, !wantsOwnedBluetoothAudioSession,
+              !AirPodsTrackRecorder.shared.isActive, !ownsHorizonAudioSession else { return }
+        ownsBluetoothAudioSession = false
+        session.automaticallyConfiguresApplicationAudioSession = true
+        CameraDiagnostics.shared.record("bluetooth_audio_session_released")
+    }
+
     private func ensureBluetoothCapableAudioSession() {
-        guard currentSettings.singleCameraMode == .video, currentSettings.includeAudio,
-              !AirPodsTrackRecorder.shared.isActive, !ownsHorizonAudioSession,
-              session.automaticallyConfiguresApplicationAudioSession,
-              CameraHardwareDiscovery.authorizationState(for: .audio) == .authorized else { return }
+        guard wantsOwnedBluetoothAudioSession else {
+            releaseOwnedBluetoothAudioSessionIfNeeded()
+            return
+        }
         let audio = AVAudioSession.sharedInstance()
-        guard audio.category == .playAndRecord else { return }
-        var wanted: AVAudioSession.CategoryOptions = [.allowBluetoothHFP]
-        if #available(iOS 26.0, *), audio.mode == .default { wanted.insert(.bluetoothHighQualityRecording) }
-        guard !audio.categoryOptions.isSuperset(of: wanted) else { return }
+        var wanted: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP]
+        if #available(iOS 26.0, *) { wanted.insert(.bluetoothHighQualityRecording) }
+        if !ownsBluetoothAudioSession {
+            ownsBluetoothAudioSession = true
+            session.usesApplicationAudioSession = true
+            session.automaticallyConfiguresApplicationAudioSession = false
+        }
+        guard audio.category != .playAndRecord || audio.categoryOptions != wanted
+                || (audio.mode != .default) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         bluetoothAudioOptionApplications.removeAll { now - $0 > 10 }
-        guard bluetoothAudioOptionApplications.count < 3 else { return }
+        guard bluetoothAudioOptionApplications.count < 4 else { return }
         bluetoothAudioOptionApplications.append(now)
         do {
-            try audio.setCategory(.playAndRecord, mode: audio.mode, options: audio.categoryOptions.union(wanted))
+            try audio.setCategory(.playAndRecord, mode: .default, options: wanted)
+            try audio.setActive(true)
             CameraDiagnostics.shared.record("bluetooth_audio_options_applied", fields: [
                 "options": String(audio.categoryOptions.rawValue),
+                "owned": "true",
                 "available_inputs": (audio.availableInputs ?? []).map(\.portType.rawValue).joined(separator: ","),
                 "outputs": audio.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ",")
             ])
         } catch {
             CameraDiagnostics.shared.record(error: error, event: "bluetooth_audio_options_failed")
+            ownsBluetoothAudioSession = false
+            session.automaticallyConfiguresApplicationAudioSession = true
         }
     }
 

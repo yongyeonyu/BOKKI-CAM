@@ -1,3 +1,8 @@
+## AIRSTABLE1018A / AIRDROP1018A — 녹화 후 에어팟이 끊기던 문제와 두 번째 녹화 오류 (2026-10-18)
+- 사용자 로그(빌드 33, 아이폰 18)·기기 로그 분석: (1) 캡처 세션이 녹화 시작/종료마다 오디오 카테고리 옵션을 `524296`(HFP 없음) 또는 `8`로 되돌려 출력이 에어팟→아이폰 스피커로 떨어지고, 앱이 재적용하면 약 4초 뒤 복귀(10:38:19, 10:40:32) → "한 번 녹음 후 에어팟이 끊김". (2) 두 번째 녹화(10:40:10)에서 route 흔들림으로 입력이 빈 순간 에어팟 트랙 기록기가 프레임을 못 받아 `Independent microphone recording failed: 저장된 오디오 프레임이 없어 take를 완료할 수 없습니다` 오류(원본 영상 자체는 저장됨).
+- 수정: (1) 비디오(오디오 포함, 향상된 마이크·Horizon 아님)에서 앱이 오디오 세션을 소유(`automaticallyConfiguresApplicationAudioSession=false`)하고 옵션 고정(defaultToSpeaker+allowBluetoothHFP+bluetoothHighQualityRecording, 모드 default), 다른 모드·조건이면 캡처에 반환. 에어팟 take 종료 후에도 소유 유지, 종료 직후 Bluetooth 입력을 다시 선택(`ensureBluetoothCapableAudioSession`+`refreshMicrophoneDirection`). (2) 실패한 에어팟 독립 녹음은 영상 처리 오류로 올리지 않고 `airpods_audio_skipped`만 기록(영상은 자체 캡처 오디오 유지).
+- 검증(아이폰 18, 에어팟 연결, 향상된 마이크 꺼짐): 연속 녹화 2회 모두 옵션 524300 유지(리셋 없음), 녹화 종료 후 1초 안에 BluetoothHFP 복귀(이전 4초~30초 스피커). 첫 실행 1건은 시작 idle 미도달로 실패(녹화 이전 단계). 참고: 향상된 마이크(Enhanced Microphone)가 켜져 있으면 에어팟이 앱에 보이지 않는 기존 경로(`airpods_recording_unavailable`) — 이번 범위 아님, 설정으로 켜 둔 경우 에어팟 미지원. 아이폰 18·11 개발 서명 n31 설치. TestFlight 미업로드(33에는 미포함).
+
 ## TFREL1018D — TestFlight 1.0.3(33) 완료 (2026-10-18)
 - main 655ec81(AirPods 마이크를 영상 양쪽 채널에 동일 저장 AIRMONO1018A, 32의 에어팟 인식·크래시 수정·위젯·Portrait 해상도 비율 포함). 정상 Release archive 169s/export 58s/upload 70s 성공→Apple VALID→BOKKI CAM Internal IN_BETA_TESTING, ko/en-US 노트, 기존 빌드·테스터·심사 빌드 보존(API readback). 웹 화면 readback 미실행. 첫 시도는 디스크 부족(/tmp/.taption-build.lock 생성 실패)으로 중단, 재생성 가능한 산출물 정리 후 재실행.
 - 명령/증거: /private/tmp/SG2801-devlogs/TFREL1018D/(commands.txt·api-commands.jsonl·upload.log·internal-readback.json). 완료한 스크립트 재실행 금지.

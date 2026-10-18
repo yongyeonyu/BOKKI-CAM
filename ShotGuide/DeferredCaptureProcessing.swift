@@ -1319,7 +1319,11 @@ actor DeferredCaptureProcessing {
         async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         guard let plan = initial.airPodsAudioPlan else { return (initial, targets) }
         if let failure = plan.take.failure {
-            throw ProcessingError.permanent("Independent microphone recording failed: " + failure)
+            // AIRDROP1018A: a failed independent AirPods recording (for example no frames while the
+            // Bluetooth route re-negotiated) must not turn a good video into an error. The movie
+            // keeps its own captured audio; only the extra AirPods version is skipped.
+            CameraDiagnostics.shared.record("airpods_audio_skipped", fields: ["reason": failure])
+            return (initial, targets)
         }
         var job = initial
         var outputs: [VideoTarget] = []
