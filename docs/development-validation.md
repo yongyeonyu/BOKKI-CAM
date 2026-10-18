@@ -1,3 +1,7 @@
+## TFREL1018C — TestFlight 1.0.3(32) 완료 (2026-10-18)
+- main 036c480(에어팟 인식·자동 전환·위젯, 에어팟 연결 녹화 크래시 수정, 비디오 후면 LiDAR 깊이, PiP 인셋 메뉴, 미리보기 QR 칩, Portrait 선택 해상도 비율 저장). 정상 Release archive/export 30s/upload 82s 성공→Apple VALID→BOKKI CAM Internal IN_BETA_TESTING, ko/en-US 노트, 기존 빌드·테스터·심사 빌드 보존(API readback). 웹 화면 readback 미실행.
+- 명령/증거: /private/tmp/SG2801-devlogs/TFREL1018C/(commands.txt·api-commands.jsonl·upload.log·internal-readback.json). 완료한 스크립트 재실행 금지. 미검증: 에어팟 녹음 소스, Portrait 정사각 저장 실기기(아이폰 18 잠금).
+
 ## VERIF1018A / APRPOR1018E — 남은 항목 실기기 검증과 Portrait 해상도 비율 정정 (2026-10-18)
 - 아이폰 11 Pro XCUITest(r53): `testQRLIVE1018CPreviewQRChipOpensItsLink` 통과(가짜 QR 고정 장치, 칩 존재·hittable, 탭하면 앱이 포그라운드를 떠나 링크가 열림), `testPIPMENU1018APictureInPictureMenusDoNotOverlap` 통과(front 메뉴 (327,99), back 메뉴 (327,691), 겹침 없음; 작은 화면 메뉴가 오른쪽 상단으로 이동).
 - APRPOR1018E 정정: 사용자는 화면 비율 설정이 아니라 센서 메뉴 해상도(4032×4032)로 1:1을 선택했는데, APRPOR1018A는 별도 화면 비율 설정(기본 4:3)을 따라가 여전히 4:3으로 저장됨(그 설정을 바꾸는 UI는 현재 없음; `topLeftFormatPopover`는 호출처 없는 코드). 이제 Portrait는 선택한 `photoResolution`의 긴변/짧은변 비율로 미리보기·저장(정사각 해상도는 정사각, 4:3은 4:3, 소스가 다르면 중앙 크롭). 단위 테스트 `testAPRPOR1018EPortraitTargetRatioFollowsSelectedResolution` 아이폰 11 Pro 통과. 실기기 저장 검증 `testAPRPOR1018DPortraitSavesSelectedSquareAspect`는 아이폰 11 Pro에 정사각 해상도 옵션이 없어 건너뜀, 아이폰 18은 잠금 상태(passcodeRequired)라 러너가 시작되지 못함 → 미검증.
