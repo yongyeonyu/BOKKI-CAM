@@ -2359,6 +2359,9 @@ final class ShotGuideUITests: XCTestCase {
         let exposure = app.buttons["shotguide.camera.exposureStatus"]
         exposure.tap()
         XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        // UIMIN1018A: Auto/Manual lives in this popover, not in the settings panel.
+        XCTAssertTrue(app.segmentedControls["shotguide.camera.exposure.mode"].exists
+            || app.buttons["Manual"].exists, "Exposure mode picker must be in the EV popover")
         XCTAssertGreaterThanOrEqual(panel.frame.minY, topActionsBottom,
                                     "Exposure popup overlaps the top menu bar")
         XCTAssertLessThanOrEqual(panel.frame.minY, topActionsBottom + 20)
@@ -6487,6 +6490,44 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
+    /// UIMIN1018A: the sensor menu's Interval page is a toggle + 1–60 s slider + typed value.
+    func testUIMIN1018AIntervalEditorInSensorMenu() throws {
+        try XCTSkipIf(isSimulator, "Actual camera capabilities required")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.horizonLockMode", "off", "-camera.timeLapse.interval", "0",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+        let menu = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        let intervalRow = app.buttons["shotguide.sensorMenu.backWide.interval"]
+        XCTAssertTrue(intervalRow.waitForExistence(timeout: 5))
+        XCTAssertFalse((intervalRow.value as? String ?? "").contains("30fps"))
+        intervalRow.tap()
+        let toggle = app.switches["shotguide.sensorMenu.interval.toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        if toggle.value as? String != "1" { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        let slider = app.sliders["shotguide.sensorMenu.interval.slider"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["shotguide.sensorMenu.interval.field"].exists)
+        // The typed field opens the number pad, which shifts the popover under XCUITest;
+        // the slider path exercises the same commit.
+        slider.adjust(toNormalizedSliderPosition: 0.5)
+        keepScreenshot("UIMIN1018A-interval-editor")
+        app.buttons["shotguide.sensorMenu.backWide.back"].tap()
+        let shown = NSPredicate { _, _ in
+            guard let value = intervalRow.value as? String, value.hasSuffix(" s"),
+                  let seconds = Int(value.dropLast(2)) else { return false }
+            return (20...40).contains(seconds)
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], timeout: 10), .completed,
+            "interval row shows \(intervalRow.value ?? "")")
+    }
+
     func testALLTMP0001VideoFramingAndIntervalMenu() throws {
         try XCTSkipIf(isSimulator, "Actual camera capabilities required")
         XCUIDevice.shared.orientation = .portrait
@@ -6515,12 +6556,20 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("ALLTMP0001-landscape-framing")
         menu.tap()
         app.buttons["shotguide.sensorMenu.backWide.interval"].tap()
-        for value in ["0.0", "1.0", "2.0", "5.0", "10.0", "30.0"] {
-            XCTAssertTrue(app.buttons["shotguide.sensorMenu.backWide.interval." + value].exists)
-        }
-        app.buttons["shotguide.sensorMenu.backWide.interval.1.0"].tap()
-        menu.tap()
-        XCTAssertTrue((app.buttons["shotguide.sensorMenu.backWide.interval"].value as? String)?.contains("30fps") == true)
+        // UIMIN1018A: toggle + 1–60 s slider + typed value instead of presets.
+        let intervalToggle = app.switches["shotguide.sensorMenu.interval.toggle"]
+        XCTAssertTrue(intervalToggle.waitForExistence(timeout: 5))
+        if intervalToggle.value as? String != "1" { intervalToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        let intervalSlider = app.sliders["shotguide.sensorMenu.interval.slider"]
+        XCTAssertTrue(intervalSlider.waitForExistence(timeout: 5))
+        let field = app.textFields["shotguide.sensorMenu.interval.field"]
+        field.tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3) + "7")
+        app.buttons["Set"].tap()
+        app.buttons["shotguide.sensorMenu.backWide.back"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "7 s"),
+            object: app.buttons["shotguide.sensorMenu.backWide.interval"])], timeout: 10), .completed)
         keepScreenshot("ALLTMP0001-interval-applied")
     }
 

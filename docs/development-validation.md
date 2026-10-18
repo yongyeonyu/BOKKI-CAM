@@ -1,3 +1,10 @@
+## UIMIN1018A — 노출 모드를 EV 컨트롤로 통합·인터벌 편집기·QR 칩 탭 (2026-10-18)
+- 설정 패널에서 Exposure(Auto/Manual) 메뉴와 수동 ISO/셔터 블록, Interval 타일 삭제. 상단 EV 컨트롤 팝오버에 Auto/Manual 세그먼트, Manual일 때 ISO 슬라이더·셔터 메뉴, Auto일 때 보정 슬라이더. 센서 메뉴 Interval 페이지는 토글 + 1~60 s 슬라이더 + 숫자 입력(Set)으로 교체, "30fps playback · no audio" 문구 제거(안내: 무음 30fps 클립). 값 적용은 드래그 종료·Set 시점(세션 재구성 비용).
+- QRLIVE1018B: 미리보기 QR 칩이 탭-초점 제스처에 가려 눌리지 않던 문제를 컨트롤 레이어로 이동해 수정, `live_qr_open_requested/result` 진단 추가.
+- 검증: r32 XCUITest 아이폰 18 `testUIMIN1018AIntervalEditorInSensorMenu` 통과, r30 `testPOPUNI1001TopPopoversFitContentAndApplySelections`(EV 팝오버에 모드 피커 확인)·`testAPRPOR1017B…` 통과. `testALLTMP0001VideoFramingAndIntervalMenu`는 가로 프레이밍 기대(뷰포트가 세로여야 함)가 앱 동작(뷰포트가 가로 저장 영역에 맞춤)과 어긋나 인터벌 전 단계에서 실패 — 다른 세션이 오늘 추가한 기대값으로 보여 미수정. 양 기기 개발 서명 1.0.3(30) n9 설치. TestFlight 미업로드.
+- 조사: 인물 모드 진입은 통상 0.6~0.8 s(세션 구성 0.6~0.74 s, 깊이 출력+LiDAR 전환)이며 콜드 런치 복구 직후에만 2.7~2.9 s(finish_startup 1.8~2.1 s). 영상 2개 저장은 Video 모드의 자동 디노이즈 사본(`automatic_denoise_copy=true`, CameraDenoisedVideoProcessor)으로 원본+디노이즈본이 저장되는 설계.
+- 명령/증거: /private/tmp/SG2801-devlogs/NGT1016A/(ui-r30-ip18.log·ui-r32-ip18.log). 완료한 스크립트 재실행 금지.
+
 ## QRLIVE1018A / APRPOR1018A / CLDSTR1018A — 미리보기 QR·인물 비율 설정 존중·영어 UI·콜드 런치 보강 (2026-10-18)
 - QRLIVE1018A: QR 인식을 앨범에서 제거하고 사진 모드 미리보기에서 인식(AVCaptureMetadataOutput .qr, 시네마틱 모니터가 QR 문자열 스트림 전달). 미리보기 하단 칩 "Open QR Link"(단일 링크는 바로 열기, 복수는 목록 시트). 앨범의 QR 모델·뷰·관련 단위 테스트 삭제, 스캐너 테스트 3건 유지. 기기 로그 `live_qr_metadata_configured` qr_available=true(photo·portrait, 아이폰 18). 실제 QR 인식은 기기에서 QR을 비춰 확인 필요(미실행).
 - APRPOR1018A: 인물 모드는 선택한 비율(4:3·1:1·16:9)대로 미리보기·저장. 정사각 0.5x 소스+4:3은 4:3 크롭, 1:1 설정이면 정사각 그대로. 사용자 보고(1:1 설정에 3024×4032 저장) 수정. 메타데이터 `shotguidePortraitAspectCrop`.

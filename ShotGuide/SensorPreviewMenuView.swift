@@ -23,6 +23,68 @@ extension EnvironmentValues {
     }
 }
 
+/// UIMIN1018A: interval editor; a time-lapse has no audio track by nature.
+struct SensorIntervalEditor: View {
+    let interval: Double
+    let onCommit: (Double) -> Void
+    @State private var draft: Double = 1
+    @State private var enabled = false
+    @State private var text = ""
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("Interval capture", isOn: Binding(
+                get: { enabled },
+                set: { on in
+                    enabled = on
+                    onCommit(on ? max(1, draft) : 0)
+                }
+            ))
+            .accessibilityIdentifier("shotguide.sensorMenu.interval.toggle")
+            if enabled {
+                HStack {
+                    Text("\(Int(draft.rounded())) s between frames")
+                        .font(.subheadline.monospacedDigit())
+                    Spacer()
+                    TextField("s", text: $text)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 64)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($fieldFocused)
+                        .onSubmit(commitText)
+                        .accessibilityIdentifier("shotguide.sensorMenu.interval.field")
+                    Button("Set", action: commitText).font(.subheadline.weight(.semibold))
+                }
+                Slider(value: $draft, in: 1...60, step: 1) { editing in
+                    if !editing { text = String(Int(draft.rounded())); onCommit(draft.rounded()) }
+                }
+                .accessibilityIdentifier("shotguide.sensorMenu.interval.slider")
+                HStack {
+                    Text("1 s"); Spacer(); Text("60 s")
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                Text("Frames are joined into a silent 30 fps clip.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .onAppear {
+            enabled = interval > 0
+            draft = interval > 0 ? min(max(interval.rounded(), 1), 60) : 1
+            text = String(Int(draft))
+        }
+    }
+
+    private func commitText() {
+        guard let value = Double(text.trimmingCharacters(in: .whitespaces)) else { text = String(Int(draft)); return }
+        draft = min(max(value.rounded(), 1), 60)
+        text = String(Int(draft))
+        fieldFocused = false
+        onCommit(draft)
+    }
+}
+
 struct SensorPreviewMenuOption: Hashable, Identifiable, Sendable {
     enum Group: Hashable, Sendable {
         case standard
@@ -170,7 +232,7 @@ struct SensorPreviewMenuView: View {
                         identifier: "captureFraming", page: .captureFraming, enabled: true)
                 }
                 if let interval {
-                    categoryButton("Interval", value: interval == 0 ? "Auto (Off)" : "\(interval.formatted()) s · 30fps playback · no audio",
+                    categoryButton("Interval", value: interval == 0 ? "Off" : "\(Int(interval.rounded())) s",
                         identifier: "interval", page: .interval, enabled: true)
                 }
                 if showsRotation {
@@ -228,10 +290,7 @@ struct SensorPreviewMenuView: View {
                 selectedID: captureFraming?.rawValue,
                 action: { if let value = VideoCaptureFraming(rawValue: $0) { onCaptureFramingSelected?(value) } })
         case .interval:
-            optionPage(title: "Interval", identifier: "interval",
-                options: [0.0, 1, 2, 5, 10, 30].map { .init(id: String($0), title: $0 == 0 ? "Auto (Off)" : "\($0.formatted()) s · 30fps playback · no audio") },
-                selectedID: interval.map { String($0) },
-                action: { if let value = Double($0) { onIntervalSelected?(value) } })
+            intervalPage
         case .rotation:
             optionPage(
                 title: "Rotation",
@@ -275,6 +334,31 @@ struct SensorPreviewMenuView: View {
         .accessibilityLabel(title)
         .accessibilityValue(value)
         .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).\(identifier)")
+    }
+
+    /// UIMIN1018A: time-lapse interval as a 1–60 s slider plus a typed value; Off = 0.
+    /// The value is applied when the drag ends or the field is submitted (each change
+    /// reconfigures the capture session).
+    private var intervalPage: some View {
+        VStack(spacing: 0) {
+            Button { page = .root } label: {
+                HStack {
+                    Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                    Text("Interval").font(.headline)
+                    Spacer()
+                }
+                .padding(.horizontal, Metrics.horizontalPadding)
+                .frame(maxWidth: .infinity, minHeight: Metrics.rowHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Back to Sensor settings")
+            .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID).back")
+            Divider()
+            SensorIntervalEditor(interval: interval ?? 0, onCommit: { onIntervalSelected?($0) })
+                .padding(.horizontal, Metrics.horizontalPadding)
+                .padding(.vertical, 10)
+        }
     }
 
     private func optionPage(

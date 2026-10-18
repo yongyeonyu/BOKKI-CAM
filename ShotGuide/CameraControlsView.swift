@@ -214,7 +214,6 @@ struct CameraControlsView: View {
     @State private var isGridSelectionPopoverPresented = false
     @State private var isVideoFormatPopoverPresented = false
     @State private var showLowPhotoResolutions = false
-    @State private var timeLapseManualInterval = false
     @Binding var mode: CameraMode
     @Binding var settings: ShotGuideCaptureSettings
     @Binding var isRecording: Bool
@@ -762,11 +761,25 @@ struct CameraControlsView: View {
 
     private var exposureStatus: some View {
         ExposureStatusControl(
-            title: "\(cameraUIString("camera.status.ev")) \(exposureText)",
+            title: settings.exposureControlMode == .manual
+                ? "ISO \(Int(settings.manualISO.rounded())) · \(shutterTitle(settings.manualExposureDurationSeconds))"
+                : "\(cameraUIString("camera.status.ev")) \(exposureText)",
             accessibilityValue: "\(cameraUIString("camera.accessibility.exposureValue")) \(exposureText)",
             binding: exposureBinding,
             resetAction: { settings.exposureBias = 0; notifySettingsChanged() },
-            disabled: settings.exposureControlMode == .manual
+            supportsManual: capability.supportsManualExposure,
+            mode: Binding(get: { settings.exposureControlMode },
+                          set: { settings.exposureControlMode = $0; notifySettingsChanged() }),
+            isoBinding: manualISOBinding,
+            isoRange: manualISORange,
+            isoReset: {
+                settings.manualISO = min(max(100, capability.minimumISO), capability.maximumISO)
+                notifySettingsChanged()
+            },
+            shutterDurations: availableShutterDurations,
+            shutterTitle: shutterTitle,
+            shutterBinding: Binding(get: { settings.manualExposureDurationSeconds },
+                                    set: { settings.manualExposureDurationSeconds = $0; notifySettingsChanged() })
         )
     }
 
@@ -1446,22 +1459,7 @@ struct CameraControlsView: View {
                         .disabled(settings.usesMultiCamSession && codec == .proRes422)
                     }
                 }
-                if mode == .video || mode == .timeLapse {
-                    settingMenu(title: "Interval", value: settings.timeLapseIntervalSeconds <= 0 ? (mode == .video ? "Off" : "Auto") : "\(timeLapseIntervalTitle(settings.timeLapseIntervalSeconds))") {
-                        Button(mode == .video ? "Off" : "Auto") {
-                            timeLapseManualInterval = false
-                            settings.timeLapseIntervalSeconds = 0
-                            notifySettingsChanged()
-                        }
-                        ForEach([1.0, 2, 5, 10, 30], id: \.self) { interval in
-                            Button(timeLapseIntervalTitle(interval)) {
-                                timeLapseManualInterval = false
-                                settings.timeLapseIntervalSeconds = interval
-                                notifySettingsChanged()
-                            }
-                        }
-                    }
-                }
+                // UIMIN1018A: time-lapse interval is set from the sensor menu only.
             }
             if settings.usesMultiCamSession {
                 VStack(spacing: 10) {
@@ -1548,21 +1546,7 @@ struct CameraControlsView: View {
     private var proControls: some View {
         VStack(spacing: 10) {
             VStack(spacing: 8) {
-                if capability.supportsManualExposure {
-                    settingMenu(
-                        title: "Exposure",
-                        value: settings.exposureControlMode == .automatic ? cameraUIString("camera.value.automatic") : cameraUIString("camera.value.manual")
-                    ) {
-                        Button(cameraUIString("camera.value.automatic")) {
-                            settings.exposureControlMode = .automatic
-                            notifySettingsChanged()
-                        }
-                        Button(cameraUIString("camera.value.manual")) {
-                            settings.exposureControlMode = .manual
-                            notifySettingsChanged()
-                        }
-                    }
-                }
+                // UIMIN1018A: exposure mode lives in the top-bar EV control.
                 // Focus and White Balance moved to the top action bar
                 // (shotguide.camera.focus / .whiteBalance). Removed from here.
             }
@@ -1606,32 +1590,6 @@ struct CameraControlsView: View {
                         isOn: frontScreenLightBinding
                     )
                     Spacer(minLength: 0)
-                }
-            }
-
-            if settings.exposureControlMode == .manual && capability.supportsManualExposure {
-                HStack(spacing: 10) {
-                    adjustmentTile(
-                        title: "ISO",
-                        value: String(Int(settings.manualISO.rounded())),
-                        symbol: "camera.metering.center.weighted",
-                        action: {
-                            settings.manualISO = min(max(100, capability.minimumISO), capability.maximumISO)
-                            notifySettingsChanged()
-                        }
-                    ) {
-                        Slider(value: manualISOBinding, in: manualISORange, step: 1)
-                            .tint(.white)
-                            .accessibilityLabel(cameraUIString("camera.accessibility.manualISO"))
-                    }
-                    settingMenu(title: cameraUIString("camera.control.shutter"), value: shutterTitle(settings.manualExposureDurationSeconds)) {
-                        ForEach(availableShutterDurations, id: \.self) { duration in
-                            Button(shutterTitle(duration)) {
-                                settings.manualExposureDurationSeconds = duration
-                                notifySettingsChanged()
-                            }
-                        }
-                    }
                 }
             }
 
@@ -3272,8 +3230,18 @@ private struct ExposureStatusControl: View {
     let accessibilityValue: String
     let binding: Binding<Double>
     let resetAction: () -> Void
-    let disabled: Bool
+    // UIMIN1018A: exposure mode (Auto/Manual) and the manual ISO/shutter live here,
+    // not in the settings panel.
+    let supportsManual: Bool
+    let mode: Binding<CaptureExposureControlMode>
+    let isoBinding: Binding<Double>
+    let isoRange: ClosedRange<Double>
+    let isoReset: () -> Void
+    let shutterDurations: [Double]
+    let shutterTitle: (Double) -> String
+    let shutterBinding: Binding<Double>
     @State private var isPresented = false
+    private var disabled: Bool { false }
 
     var body: some View {
         Button {
@@ -3281,7 +3249,7 @@ private struct ExposureStatusControl: View {
         } label: {
             Text(title)
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white.opacity(disabled ? 0.4 : 0.88))
+                .foregroundStyle(mode.wrappedValue == .manual ? .yellow : .white.opacity(0.88))
                 .lineLimit(1)
                 .frame(height: 38)
                 .contentShape(Rectangle())
@@ -3289,19 +3257,57 @@ private struct ExposureStatusControl: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("Exposure")
                         .font(.caption.weight(.semibold))
                     Spacer()
-                    Button("Reset", action: resetAction)
-                        .font(.caption)
+                    if supportsManual {
+                        Picker("Exposure mode", selection: mode) {
+                            Text("Auto").tag(CaptureExposureControlMode.automatic)
+                            Text("Manual").tag(CaptureExposureControlMode.manual)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 150)
+                        .accessibilityIdentifier("shotguide.camera.exposure.mode")
+                    }
                 }
-                Slider(value: binding, in: -2...2, step: 0.1)
-                    .tint(.yellow)
-                    .frame(maxWidth: .infinity)
-                    .accessibilityLabel("Exposure compensation")
+                if mode.wrappedValue == .manual, supportsManual {
+                    HStack {
+                        Text("ISO \(Int(isoBinding.wrappedValue.rounded()))")
+                            .font(.caption.monospacedDigit())
+                        Spacer()
+                        Button("Reset", action: isoReset).font(.caption)
+                    }
+                    Slider(value: isoBinding, in: isoRange, step: 1)
+                        .tint(.yellow)
+                        .accessibilityLabel("Manual ISO")
+                        .accessibilityIdentifier("shotguide.camera.exposure.iso")
+                    HStack {
+                        Text("Shutter").font(.caption)
+                        Spacer()
+                        Picker("Shutter", selection: shutterBinding) {
+                            ForEach(shutterDurations, id: \.self) { duration in
+                                Text(shutterTitle(duration)).tag(duration)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .tint(.white)
+                        .accessibilityIdentifier("shotguide.camera.exposure.shutter")
+                    }
+                } else {
+                    HStack {
+                        Text("Compensation").font(.caption)
+                        Spacer()
+                        Button("Reset", action: resetAction).font(.caption)
+                    }
+                    Slider(value: binding, in: -2...2, step: 0.1)
+                        .tint(.yellow)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel("Exposure compensation")
+                }
             }
+            .frame(width: 300)
             .padding(16)
             .cameraTopPopoverSurface()
         }
