@@ -159,7 +159,7 @@ final class CameraSensorDriver: NSObject,
     private var latestDepthFrame: DepthFrame?
     private var lastDepthNormalizationUptime: TimeInterval = 0
     /// DPTMON1018A: Portrait depth readback for the on-screen monitor.
-    let depthMonitor = DepthMonitorStore()
+    let depthMonitor = DepthMonitorStore.shared
     private var depthMonitorLastPublishUptime: TimeInterval = 0
     private var depthMonitorFrameTimes: [TimeInterval] = []
     private var orientationResolution: CameraOrientationResolution?
@@ -608,6 +608,12 @@ final class CameraSensorDriver: NSObject,
         // DPTMON1018A: the monitor observes every delivery, even while video frame
         // delivery is off (native-only preview); the mask frame path keeps its gate.
         lock.lock()
+        if depthMonitorFrameTimes.isEmpty {
+            CameraDiagnostics.shared.record("depth_frame_first", fields: [
+                "quality": depthData.depthDataQuality == .high ? "high" : "low",
+                "type": String(depthData.depthDataType)
+            ])
+        }
         depthMonitorFrameTimes.append(now)
         depthMonitorFrameTimes.removeAll { now - $0 > 2 }
         let monitorRate = Double(depthMonitorFrameTimes.count) / 2

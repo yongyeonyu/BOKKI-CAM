@@ -1022,8 +1022,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 if camera.settings.depthMonitorEnabled, !camera.settings.usesMultiCamSession, !isCreatorPromptEditing {
                     // DPTMOV1018A: drag to move, pinch to resize (like the HUD widget); placement is kept.
                     GeometryReader { monitorProxy in
-                        PortraitDepthMonitorView(store: camera.sensorDriver.depthMonitor, sourceTitle: depthSourceTitle)
-                            .scaleEffect(depthMonitorScale)
+                        PortraitDepthMonitorView(store: camera.sensorDriver.depthMonitor, sourceTitle: depthSourceTitle,
+                                                 imageScale: depthMonitorScale)
                             .position(x: depthMonitorNormalizedX * monitorProxy.size.width,
                                       y: depthMonitorNormalizedY * monitorProxy.size.height)
                             .simultaneousGesture(depthMonitorDragGesture(in: monitorProxy.size))
@@ -2365,7 +2365,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .onChanged { value in
                 if depthMonitorScaleOrigin == nil { depthMonitorScaleOrigin = depthMonitorScale }
                 guard let origin = depthMonitorScaleOrigin else { return }
-                depthMonitorScale = min(max(origin * Double(value), 0.7), 2.2)
+                depthMonitorScale = min(max(origin * Double(value), 0.7), 3.0)
             }
             .onEnded { _ in depthMonitorScaleOrigin = nil }
     }

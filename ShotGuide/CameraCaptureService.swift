@@ -4669,8 +4669,18 @@ actor CameraCaptureService {
             cinematicResolution = nil
             resolvedDevice = resolveDevice(for: settings)
         }
-        guard let resolvedDevice else {
+        guard var resolvedDevice else {
             throw CaptureError.cameraUnavailable
+        }
+        var usablePreflight = preflightedHorizonSupportResolution
+        if resolvedDevice.device.deviceType != .builtInLiDARDepthCamera,
+           let substitute = depthMonitorDeviceSubstitute(
+               for: settings,
+               candidates: discoverDevices().filter { $0.position == resolvedDevice.device.position },
+               position: resolvedDevice.device.position) {
+            resolvedDevice = substitute
+            // DPTMON1018C: a preflighted format belongs to the previous device; re-resolve on LiDAR.
+            usablePreflight = nil
         }
         let device = resolvedDevice.device
         let videoFormatInventory = resolvedDevice.videoFormatInventory
@@ -4701,7 +4711,7 @@ actor CameraCaptureService {
             throw CaptureError.unsupported(settings.mode.rawValue)
         }
 
-        let horizonSupportResolution = preflightedHorizonSupportResolution
+        let horizonSupportResolution = usablePreflight
             ?? resolveHorizonLockSupport(for: settings, resolvedDevice: resolvedDevice)
         let horizonSupport = horizonSupportResolution.support
         guard horizonSupport.isSupported else {
@@ -5124,7 +5134,15 @@ actor CameraCaptureService {
     }
 
     private func usesSharedHighRateMovieData(for settings: ShotGuideCaptureSettings) -> Bool {
-        VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
+        // DPTMON1018E: AVCaptureMovieFileOutput and AVCaptureDepthDataOutput do not deliver
+        // depth together, so the depth monitor records plain Video through the shared
+        // video-data writer (the same path as high-rate / enhanced-microphone video).
+        if settings.depthMonitorEnabled, settings.singleCameraMode == .video,
+           settings.mode != .cinematic, settings.mode != .spatialVideo, settings.mode != .slowMotion,
+           !settings.usesMultiCamSession {
+            return true
+        }
+        return VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
             mode: settings.singleCameraMode,
             enhancedMicrophoneEnabled: settings.enhancedMicrophoneEnabled,
             horizonLockEnabled: settings.horizonLockMode.isEnabled,
@@ -5324,7 +5342,15 @@ actor CameraCaptureService {
         )
 
         let dimensions = CMVideoFormatDescriptionGetDimensions(depthFormat.formatDescription)
+        let configuredDims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+        driver.depthMonitor.publishConfigured(format: "\(configuredDims.width)×\(configuredDims.height)")
         CameraDiagnostics.shared.record("preview_depth_output_configured", fields: [
+            "connection_enabled": String(depthDataOutput.connection(with: .depthData)?.isEnabled ?? false),
+            "connection_active": String(depthDataOutput.connection(with: .depthData)?.isActive ?? false),
+            "movie_output_attached": String(session.outputs.contains { $0 === movieOutput }),
+            "video_data_attached": String(session.outputs.contains { $0 === videoDataOutput }),
+            "delegate_is_orientation_driver": String((depthDataOutput.delegate as AnyObject?) === previewOrientationDriver),
+            "min_frame_duration_ms": String(Int(CMTimeGetSeconds(device.activeDepthDataMinFrameDuration) * 1000)),
             "mode": settings.mode.rawValue,
             "width": String(dimensions.width),
             "height": String(dimensions.height),
@@ -8254,25 +8280,8 @@ actor CameraCaptureService {
            let lidar = portraitVariableApertureDepthDevice(for: settings, candidates: devices) {
             return ResolvedCameraDevice(device: lidar)
         }
-        // DPTMON1018B: with the depth monitor on, back single-camera photo and video modes use
-        // the LiDAR depth camera (same wide lens + depth). Video needs the requested format there;
-        // photo modes always have a still format. Cinematic/spatial/slow-motion keep their devices.
-        if settings.depthMonitorEnabled, position == .back, !settings.usesMultiCamSession,
-           settings.mode.isPhotoMode || settings.mode.requiresVideoRecording,
-           settings.mode != .cinematic, settings.mode != .spatialVideo, settings.mode != .slowMotion,
-           settings.mode != .pano, settings.zoomFactor < 1.95,
-           settings.lensID.flatMap({ id in devices.first { $0.uniqueID == id } }).map({ $0.isVirtualDevice || $0.deviceType == .builtInWideAngleCamera }) ?? true,
-           let lidar = CameraHardwareDiscovery.discoverVideoDevices(position: .back, deviceTypes: [.builtInLiDARDepthCamera]).first {
-            if settings.mode.isPhotoMode {
-                CameraDiagnostics.shared.record("depth_monitor_device", fields: ["mode": settings.mode.rawValue, "lidar": "true"])
-                return ResolvedCameraDevice(device: lidar)
-            }
-            let inventory = CameraVideoFormatInventory(device: lidar)
-            let usable = inventory.exactFormat(for: settings) != nil
-            CameraDiagnostics.shared.record("depth_monitor_device", fields: [
-                "mode": settings.mode.rawValue, "lidar": String(usable)
-            ])
-            if usable { return ResolvedCameraDevice(device: lidar, videoFormatInventory: inventory) }
+        if let substitute = depthMonitorDeviceSubstitute(for: settings, candidates: devices, position: position) {
+            return substitute
         }
         if settings.mode == .photo, position == .back,
            settings.lensID == nil || devices.first(where: { $0.uniqueID == settings.lensID })?.isVirtualDevice == true {
@@ -8423,6 +8432,35 @@ actor CameraCaptureService {
             "zoom_factor": String(format: "%.2f", settings.zoomFactor)
         ])
         return usable
+    }
+
+    /// DPTMON1018B/C: with the depth monitor on, back single-camera photo and video modes use
+    /// the LiDAR depth camera (same wide lens + depth). Video needs the requested format there;
+    /// photo modes always have a still format. Cinematic/spatial/slow-motion keep their devices.
+    /// Applied after every device resolution path, including the preflighted video one.
+    private func depthMonitorDeviceSubstitute(
+        for settings: ShotGuideCaptureSettings,
+        candidates: [AVCaptureDevice],
+        position: AVCaptureDevice.Position
+    ) -> ResolvedCameraDevice? {
+        guard settings.depthMonitorEnabled, position == .back, !settings.usesMultiCamSession,
+              settings.mode.isPhotoMode || settings.mode.requiresVideoRecording,
+              settings.mode != .cinematic, settings.mode != .spatialVideo, settings.mode != .slowMotion,
+              settings.mode != .pano, settings.mode != .portrait, settings.zoomFactor < 1.95,
+              settings.lensID.flatMap({ id in candidates.first { $0.uniqueID == id } })
+                  .map({ $0.isVirtualDevice || $0.deviceType == .builtInWideAngleCamera }) ?? true,
+              let lidar = CameraHardwareDiscovery.discoverVideoDevices(position: .back, deviceTypes: [.builtInLiDARDepthCamera]).first
+        else { return nil }
+        if settings.mode.isPhotoMode {
+            CameraDiagnostics.shared.record("depth_monitor_device", fields: ["mode": settings.mode.rawValue, "lidar": "true"])
+            return ResolvedCameraDevice(device: lidar)
+        }
+        let inventory = CameraVideoFormatInventory(device: lidar)
+        let usable = inventory.exactFormat(for: settings) != nil
+        CameraDiagnostics.shared.record("depth_monitor_device", fields: [
+            "mode": settings.mode.rawValue, "lidar": String(usable)
+        ])
+        return usable ? ResolvedCameraDevice(device: lidar, videoFormatInventory: inventory) : nil
     }
 
     private func discoverDevices() -> [AVCaptureDevice] {

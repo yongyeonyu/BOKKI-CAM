@@ -1421,8 +1421,9 @@ struct CameraControlsView: View {
                 // UIMIN1018A: time-lapse interval is set from the sensor menu only.
             }
             if settings.usesMultiCamSession {
+                // UIPAN1018A: one full-width row per setting; three side-by-side tiles truncated.
                 VStack(spacing: 10) {
-                    HStack(spacing: 10) {
+                    VStack(spacing: 10) {
                         settingMenu(
                             title: cameraUIString("camera.menu.performancePolicy"),
                             value: videoPerformancePolicyTitle(settings.videoPerformancePolicy)
@@ -1458,7 +1459,7 @@ struct CameraControlsView: View {
                             }
                         }
                     }
-                    HStack(spacing: 10) {
+                    VStack(spacing: 10) {
                         settingMenu(
                             title: cameraUIString("camera.menu.multiCamProcessing"),
                             value: multiCamProcessingModeTitle(settings.multiCamProcessingMode)
@@ -2394,10 +2395,15 @@ struct CameraControlsView: View {
                 HStack(spacing: CameraSettingsUIStyle.rowSpacing) {
                     Text(title)
                         .foregroundStyle(.white.opacity(0.66))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
+                    // UIPAN1018A: long values wrap to a second line instead of being cut.
                     Text(value)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .minimumScaleFactor(0.85)
                     Image(systemName: isPresented ? "chevron.up" : "chevron.down")
                         .foregroundStyle(.white.opacity(0.72))
                 }

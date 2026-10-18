@@ -1,3 +1,10 @@
+## DPTMON1018C~F·UIPAN1018A·UIMIN1018B — 깊이 모니터 후속·설정 패널 정리 (2026-10-18)
+- DPTMON1018C: 비디오 콜드 스타트가 preflight 장치 경로를 타서 LiDAR 교체 규칙을 건너뛰던 문제 수정(모든 경로 뒤에 교체 적용, preflight 포맷 폐기). DPTMON1018D: 비디오 모드의 프레임 소비 드라이버가 깊이 델리게이트가 되어 화면이 보는 저장소와 달랐던 문제 → `DepthMonitorStore.shared` 공유. DPTMON1018E: AVCaptureMovieFileOutput이 붙으면 depth data output이 프레임을 전달하지 않음(기기 로그: 연결 활성인데 첫 프레임 0) → 모니터가 켜진 plain Video는 공유 video-data writer로 녹화(영화 출력 미부착). DPTMON1018F: 4K 16:9(3840×2160)는 깊이 포맷(320×180)이 목록에 있어도 프레임이 오지 않음(iOS 동작) → 3초 후 모니터에 "No depth frames at … · try 1080p or 4:3" 표시. 1080p·3024×4032는 정상(depth_frame_first high).
+- DPTMOV1018B: 핀치는 히트맵만 확대(0.7~3.0배), 텍스트는 상단 EV와 같은 12pt 고정.
+- UIMIN1018B: 설정 패널의 Portrait Lighting·Lighting Intensity·Background blur 상태 제거, 조명 강도는 모드 줄 인물 팝오버(조명이 Natural이 아닐 때)로 이동.
+- UIPAN1018A: 설정 패널 최대 높이 300→460(가로 100→160), 타일 값 2줄 줄바꿈, 멀티카메라 3열 타일을 세로 1열로. 상단 스트립과 겹치는 항목은 노출·인터벌·인물 조명 제거로 정리 완료, 남은 항목(저장 출력·코덱·스코프·전면 조명·멀티캠 처리 옵션·모드별 항목)은 스트립에 없음.
+- 검증: 아이폰 18 기기 로그(로그 리셋 후 복사) 비디오 1080p·3024×4032 depth_frame_first=high, 4K 미전달 확인. 양 기기 개발 서명 1.0.3(30) n22 설치. TestFlight 미업로드. 제약: 멀티캠 세션·시네마틱 미지원(모니터에 사유 표시).
+
 ## DPTMON1018B — 깊이 모니터 이동/크기 조절·후면 LiDAR 장치 선택 확대·불가 사유 표시 (2026-10-18)
 - 모니터를 드래그로 이동, 핀치로 크기 조절(0.7~2.2배), 위치·배율은 UserDefaults(`camera.depthMonitor.x/y/scale`) 저장.
 - 후면 깊이는 `builtInLiDARDepthCamera` 장치에서만 나오므로, 모니터가 켜져 있고 후면·와이드(1x) 프레이밍·단일 카메라 세션이면 사진 모드(photo·portrait)와 영상 모드(video·timeLapse·single Creator 등)에서 LiDAR 깊이 카메라를 선택(영상은 요청 포맷이 그 장치에 있을 때만). 시네마틱·공간 영상·슬로모션·파노라마·멀티캠은 제외.

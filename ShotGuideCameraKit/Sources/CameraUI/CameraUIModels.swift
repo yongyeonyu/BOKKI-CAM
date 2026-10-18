@@ -497,8 +497,9 @@ public enum CameraUIControlMetrics {
     public static let trailingStatusSpacing: CGFloat = 6
     public static let trailingStatusHorizontalPadding: CGFloat = 8
     public static let bottomControlsHeight: CGFloat = 218
-    public static let expandedPanelMaximumHeight: CGFloat = 300
-    public static let expandedPanelLandscapeMaximumHeight: CGFloat = 100
+    // UIPAN1018A: taller panel so a mode's rows fit without scrolling on a phone.
+    public static let expandedPanelMaximumHeight: CGFloat = 460
+    public static let expandedPanelLandscapeMaximumHeight: CGFloat = 160
     public static let expandedPanelBottomSpacing: CGFloat = 10
     public static let bottomControlsCornerRadius: CGFloat = 42
 

@@ -20,14 +20,27 @@ struct DepthMonitorSnapshot: Equatable {
 
 @Observable
 final class DepthMonitorStore: @unchecked Sendable {
+    /// DPTMON1018D: one store for every sensor driver; only one depth delegate is live at a time,
+    /// but video modes use a different driver instance than the orientation driver.
+    static let shared = DepthMonitorStore()
     private(set) var snapshot: DepthMonitorSnapshot?
     /// Why the session delivers no depth right now (nil while depth is attached).
     private(set) var unavailableReason: String?
+    /// The video format the depth output was attached for, and when (for the silent-format notice).
+    private(set) var configuredFormat: String?
+    private(set) var configuredUptime: TimeInterval = 0
     func publish(_ snapshot: DepthMonitorSnapshot?) {
         Task { @MainActor [weak self] in self?.snapshot = snapshot; self?.unavailableReason = nil }
     }
     func publishUnavailable(_ reason: String?) {
         Task { @MainActor [weak self] in self?.unavailableReason = reason }
+    }
+    func publishConfigured(format: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        Task { @MainActor [weak self] in
+            self?.configuredFormat = format; self?.configuredUptime = now
+            self?.unavailableReason = nil; self?.snapshot = nil
+        }
     }
 }
 
@@ -80,8 +93,22 @@ enum DepthMonitorRenderer {
 struct PortraitDepthMonitorView: View {
     let store: DepthMonitorStore
     let sourceTitle: String
+    /// DPTMOV1018B: pinch scales only the heat map; text stays at the top-bar size (12 pt).
+    var imageScale: Double = 1
+    private var imageWidth: CGFloat { 96 * imageScale }
+    private let textFont = Font.system(size: 12, weight: .semibold)
+    private let valueFont = Font.system(size: 12).monospacedDigit()
     @State private var now = ProcessInfo.processInfo.systemUptime
     private let clock = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+
+    /// DPTMON1018F: a format can list a depth format yet never deliver (4K on LiDAR); say so.
+    private var silentNotice: String {
+        if store.snapshot != nil { return "Depth paused" }
+        if let format = store.configuredFormat, now - store.configuredUptime > 3 {
+            return "No depth frames at \(format) · try 1080p or 4:3"
+        }
+        return "Waiting for depth output"
+    }
 
     private var isStale: Bool {
         guard let snapshot = store.snapshot else { return true }
@@ -91,26 +118,26 @@ struct PortraitDepthMonitorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(sourceTitle)
-                .font(.system(size: 10, weight: .semibold))
+                .font(textFont)
                 .lineLimit(1)
             if let snapshot = store.snapshot, !isStale, let image = snapshot.image {
                 Image(decorative: image, scale: 1)
                     .resizable()
                     .aspectRatio(CGFloat(snapshot.width) / CGFloat(max(snapshot.height, 1)), contentMode: .fit)
-                    .frame(width: 96)
+                    .frame(width: imageWidth)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                 Text(String(format: "%.2f–%.2f m · mid %.2f", snapshot.minimumMeters, snapshot.maximumMeters, snapshot.medianMeters))
-                    .font(.system(size: 9).monospacedDigit())
+                    .font(valueFont)
                 Text("\(snapshot.width)×\(snapshot.height) · \(snapshot.quality) · \(Int(snapshot.framesPerSecond.rounded())) fps")
-                    .font(.system(size: 9).monospacedDigit())
+                    .font(valueFont)
             } else {
                 RoundedRectangle(cornerRadius: 6)
                     .fill(.white.opacity(0.08))
-                    .frame(width: 96, height: 72)
-                    .overlay(Text("No depth").font(.system(size: 10)).foregroundStyle(.white.opacity(0.7)))
-                Text(store.unavailableReason ?? (store.snapshot == nil ? "Waiting for depth output" : "Depth paused"))
-                    .font(.system(size: 9))
-                    .frame(width: 96, alignment: .leading)
+                    .frame(width: imageWidth, height: imageWidth * 0.75)
+                    .overlay(Text("No depth").font(valueFont).foregroundStyle(.white.opacity(0.7)))
+                Text(store.unavailableReason ?? silentNotice)
+                    .font(valueFont)
+                    .frame(width: max(imageWidth, 160), alignment: .leading)
             }
         }
         .foregroundStyle(.white)
