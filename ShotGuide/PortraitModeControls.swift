@@ -132,6 +132,15 @@ struct PortraitBackgroundControls: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
+            if settings.portraitLightingEffect != .natural {
+                // UIMIN1018B: lighting intensity moved here from the settings panel.
+                Text("Lighting intensity \(Int((Double(settings.portraitLightingIntensity) * 100).rounded()))%")
+                Slider(value: Binding(
+                    get: { Double(settings.portraitLightingIntensity) },
+                    set: { settings.portraitLightingIntensity = Float(min(max($0, 0), 1)); onSettingsChanged() }
+                ), in: 0...1, step: 0.05)
+                .accessibilityIdentifier("shotguide.portrait.lighting.intensity")
+            }
             Toggle("Face priority", isOn: preference(\.facePriorityEnabled))
                 .accessibilityIdentifier("shotguide.portrait.facePriority.toggle")
             Toggle("Composition guide", isOn: preference(\.compositionGuideEnabled))

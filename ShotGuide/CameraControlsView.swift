@@ -1294,66 +1294,10 @@ struct CameraControlsView: View {
         VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
             // Flash, Timer and Live Photo live in the top bar; removed here to
             // avoid duplicating those controls in the settings menu.
-            // APRPOR1017B: Portrait blur/aperture lives only in the mode row chip.
-            if mode == .portrait {
-                portraitLightingControls
-            }
+            // UIMIN1018B: Portrait lighting, intensity and blur are set from the mode row.
         }
     }
 
-    private var portraitLightingControls: some View {
-        VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
-            settingMenu(
-                title: "Portrait Lighting",
-                value: settings.portraitLightingEffect.title
-            ) {
-                ForEach(PortraitLightingEffect.allCases, id: \.self) { effect in
-                    Button {
-                        settings.portraitLightingEffect = effect
-                        notifySettingsChanged()
-                    } label: {
-                        Label(
-                            effect.title,
-                            systemImage: settings.portraitLightingEffect == effect
-                                ? "checkmark"
-                                : "lightbulb"
-                        )
-                    }
-                    .accessibilityIdentifier(
-                        "shotguide.camera.portraitLighting.effect.\(effect.rawValue)"
-                    )
-                    .accessibilityAddTraits(
-                        settings.portraitLightingEffect == effect ? .isSelected : []
-                    )
-                }
-            }
-            .accessibilityIdentifier("shotguide.camera.portraitLighting.effect")
-
-            adjustmentTile(
-                title: "Lighting Intensity",
-                value: portraitLightingIntensityTitle,
-                symbol: "sun.max",
-                action: {
-                    settings.portraitLightingIntensity = 1
-                    notifySettingsChanged()
-                }
-            ) {
-                Slider(value: portraitLightingIntensityBinding, in: 0...1, step: 0.05)
-                    .tint(.white)
-                    .accessibilityLabel("Portrait lighting intensity")
-                    .accessibilityIdentifier("shotguide.camera.portraitLighting.intensity")
-            }
-
-            Text(portraitLightingStatusTitle)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.72))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel("Portrait lighting status")
-                .accessibilityValue(portraitLightingStatusTitle)
-                .accessibilityIdentifier("shotguide.camera.portraitLighting.status")
-        }
-        .accessibilityIdentifier("shotguide.camera.portraitLighting")
-    }
 
     private var lensStripPresets: [CameraZoomPreset] {
         let existing = capability.zoomPresets.isEmpty
@@ -2853,60 +2797,8 @@ struct CameraControlsView: View {
         "\(Int((portraitLightingIntensityValue * 100).rounded()))%"
     }
 
-    private var portraitLightingIntensityBinding: Binding<Double> {
-        Binding(
-            get: { portraitLightingIntensityValue },
-            set: {
-                settings.portraitLightingIntensity = Float(min(max($0, 0), 1))
-                notifySettingsChanged()
-            }
-        )
-    }
 
-    private var portraitLightingStatusTitle: String {
-        let effect = settings.portraitLightingEffect
-        if settings.photoCodec == .raw || settings.livePhotoEnabled {
-            return String(localized: "Portrait effects require HEIF or JPEG with Live Photo off.")
-        }
-        guard effect != .natural else {
-            return settings.portraitEffects.effectiveApertureFNumber.map {
-                String(localized: "Background blur") + " · " + String(format: "f/%.1f", $0)
-            } ?? String(localized: "Blur off")
-        }
-        guard capability.supportsPortraitLighting else {
-            return "Unavailable · person mask unavailable"
-        }
-        if let recentResult, recentResult.mode == .portrait {
-            let resultEffect = recentResult.metadata["portraitLightingEffect"]
-                .flatMap(PortraitLightingEffect.init(rawValue:)) ?? effect
-            if recentResult.metadata["portraitLightingApplied"] == "true" {
-                let source = portraitLightingMaskTitle(
-                    recentResult.metadata["portraitLightingMaskSource"]
-                )
-                return "\(resultEffect.title) · \(source)"
-            }
-            if let reason = recentResult.metadata["portraitLightingUnavailableReason"],
-               reason != "none" {
-                return "\(resultEffect.title) · \(portraitLightingReasonTitle(reason))"
-            }
-        }
-        return capability.supportsDepth
-            ? "Depth preferred · person mask fallback"
-            : "Person mask fallback"
-    }
 
-    private func portraitLightingMaskTitle(_ rawValue: String?) -> String {
-        switch rawValue {
-        case PortraitLightingMaskSource.depth.rawValue:
-            return "Depth"
-        case PortraitLightingMaskSource.portraitEffectsMatte.rawValue:
-            return "Portrait matte"
-        case PortraitLightingMaskSource.personSegmentation.rawValue:
-            return "Person mask"
-        default:
-            return "Unavailable"
-        }
-    }
 
     private func portraitLightingReasonTitle(_ rawValue: String) -> String {
         switch rawValue {
