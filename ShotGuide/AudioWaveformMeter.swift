@@ -85,6 +85,10 @@ final class AudioWaveformMeter: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    /// AIRLR1018C: left/right levels only describe an input that delivers a real stereo pair.
+    /// When several inputs feed the take (iPhone microphone plus AirPods) their channels are
+    /// different devices, not ears, so the breakdown is switched off.
+    private var reportsChannelBreakdown = true
     private var routes: [String: RouteState] = [:]
     private var observer: (([AudioWaveformSnapshot]) -> Void)?
     private var lastPublishedUptime = 0.0
@@ -96,6 +100,12 @@ final class AudioWaveformMeter: @unchecked Sendable {
     private let publishInterval = 1.0 / 10.0
     private let peakHoldDuration = 1.0
     private static let maximumSampleBytes = 1_048_576
+
+    func setReportsChannelBreakdown(_ enabled: Bool) {
+        lock.lock()
+        reportsChannelBreakdown = enabled
+        lock.unlock()
+    }
 
     func setObserver(_ observer: @escaping ([AudioWaveformSnapshot]) -> Void) {
         lock.lock()
@@ -137,7 +147,7 @@ final class AudioWaveformMeter: @unchecked Sendable {
         }
         var state = routes[routeID] ?? RouteState(label: label)
         state.label = label
-        state.channelDecibels = measurement.channelRMS.map(Self.decibels)
+        state.channelDecibels = reportsChannelBreakdown ? measurement.channelRMS.map(Self.decibels) : []
         state.rmsDecibels = Self.decibels(measurement.rms)
         state.peakDecibels = Self.decibels(measurement.peak)
         state.displayAmplitude = max(measurement.rms, state.displayAmplitude * 0.92)

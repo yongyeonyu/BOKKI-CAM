@@ -7880,6 +7880,8 @@ actor CameraCaptureService {
             return
         }
         let actualInput = AVAudioSession.sharedInstance().currentRoute.inputs.first
+        // AIRLR1018C: separate channel meters only when one input port carries the stereo pair.
+        audioWaveformMeter?.setReportsChannelBreakdown(AVAudioSession.sharedInstance().currentRoute.inputs.count <= 1)
         // AIRLR1018A: when the live microphone is a Bluetooth route (AirPods), the widget takes
         // that identity immediately: its own id (so placement is kept) and the product name.
         let isBluetoothInput = actualInput?.portType == .bluetoothHFP || actualInput?.portType == .bluetoothLE

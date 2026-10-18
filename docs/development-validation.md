@@ -1,3 +1,7 @@
+## AIRCRASH1018B — 에어팟 연결 상태 녹화 검증 (2026-10-18)
+- 아이폰 18에 에어팟 연결 상태로 `testAIRAUTO1018AVideoStillRecordsAudioWithBluetoothCapableSession`(r52) 통과: 앱 시작 2초 뒤 입력이 BluetoothHFP로 자동 전환(옵션 524300), 녹화 시작 순간 입력이 내장+에어팟 2개(채널 2, 옵션 524292)로 바뀌며 시스템 권장 AAC 설정이 무효 → `writer_audio_settings_resolved choice=fallback`(48k/2ch/192k)로 대체, 크래시 없음, 오디오 5.317s=영상 5.322s. 이전 코드는 무효 설정으로 예외 → 크래시였음(확정).
+- AIRLR1018C: 이때 두 채널은 좌우 귀가 아니라 서로 다른 장치(아이폰 마이크, 에어팟)라 L/R 표시가 오해를 줌 → 현재 경로의 입력 포트가 2개 이상이면 채널 분리 표시를 끔(`setReportsChannelBreakdown`). 에어팟 마이크 자체는 1채널(`channels: 1:AirPods Pro`)이라 좌우 분리·어느 쪽 이어폰 활성 여부는 iOS가 제공하지 않음. 아이폰 18·11 개발 서명 n29 설치. TestFlight 미업로드.
+
 ## AIRCRASH1018A — 에어팟 연결 중 녹화 시작 크래시 수정 (2026-10-18)
 - 크래시 리포트(ShotGuide-2026-10-18-170251/170301.ips, 빌드 n27): `HorizonLockRecorder.startWriter` → `AVAssetWriterInput initWithMediaType:outputSettings:sourceFormatHint:`에서 ObjC 예외(SIGABRT). 에어팟이 입력일 때 오디오 AAC 설정이 부적합해 예외 발생. 기기 로그: 에어팟(AirPods Pro)이 목록에 나타나 입력이 자동으로 BluetoothHFP로 전환(수정 AIRAUTO1018A 성공), 마이크는 1채널(모노), 출력 2채널. 녹화 시작 때 캡처 세션이 카테고리 옵션을 8로 되돌려 에어팟이 잠깐 사라졌다가(524300 재적용) 돌아오는 경로 흔들림이 있어 설정이 흔들린 형식 기준으로 계산된 것으로 추정.
 - 수정: 오디오 writer 입력 생성 전에 `AVAssetWriter.canApply`로 검증하는 `SafeAudioWriterSettings`(요청값→기본값→세션 샘플레이트/채널→48k 모노→44.1k 모노)를 HorizonLockRecorder에 적용, 선택 결과를 `writer_audio_settings_resolved`로 기록.
