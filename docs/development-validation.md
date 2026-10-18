@@ -1,3 +1,7 @@
+## TFREL1018D — TestFlight 1.0.3(33) 완료 (2026-10-18)
+- main 655ec81(AirPods 마이크를 영상 양쪽 채널에 동일 저장 AIRMONO1018A, 32의 에어팟 인식·크래시 수정·위젯·Portrait 해상도 비율 포함). 정상 Release archive 169s/export 58s/upload 70s 성공→Apple VALID→BOKKI CAM Internal IN_BETA_TESTING, ko/en-US 노트, 기존 빌드·테스터·심사 빌드 보존(API readback). 웹 화면 readback 미실행. 첫 시도는 디스크 부족(/tmp/.taption-build.lock 생성 실패)으로 중단, 재생성 가능한 산출물 정리 후 재실행.
+- 명령/증거: /private/tmp/SG2801-devlogs/TFREL1018D/(commands.txt·api-commands.jsonl·upload.log·internal-readback.json). 완료한 스크립트 재실행 금지.
+
 ## AIRMONO1018A — 에어팟 녹화 영상 오디오를 에어팟 양쪽 채널로 저장 (2026-10-18)
 - 분석(아이폰 18, 에어팟 연결, 1 kHz 톤): 에어팟 연결 시 `airpods_recording_selected sources=AirPods,iPhone audio_route=dualRoute`로 이중 경로가 되어 영상 오디오가 2채널(왼쪽 아이폰 내장 마이크 -33 dB·톤 강함, 오른쪽 에어팟 -64 dB·거의 무음)로 갈라 저장됨. 에어팟 마이크는 음성 격리로 일정한 톤을 걸러 톤 테스트로는 에어팟 채널 평가 불가.
 - 수정: 이중 경로 take 동안 공유 writer로 들어가는 오디오 버퍼에서 에어팟 채널(`AirPodsTrackRecorder.airPodsChannelIndex`)을 양쪽 채널에 복제(`AudioChannelRemap.duplicating`), 아이폰 마이크 소리는 영상에서 제외. 아이폰·에어팟 개별 트랙은 기존 AirPods track recorder가 계속 기록.
