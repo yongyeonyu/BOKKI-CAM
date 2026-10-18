@@ -825,6 +825,19 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .allowsHitTesting(!isRideHUDEditing)
                 }
 
+                // QRLIVE1018B: the QR chip sits on the controls layer, above the preview's
+                // tap-to-focus gesture, just above the lens strip.
+                if camera.settings.mode.isPhotoMode, !camera.liveQRCodes.isEmpty {
+                    GeometryReader { proxy in
+                        let surface = proxy.frame(in: .named(SensorPreviewMenuLayout.coordinateSpace))
+                        let stripTop = singleLensStripFrame.isEmpty ? nil : singleLensStripFrame.minY - surface.minY
+                        LiveQRCodeChip(codes: camera.liveQRCodes)
+                            .frame(maxWidth: .infinity)
+                            .position(x: proxy.size.width / 2,
+                                      y: (stripTop ?? proxy.size.height - 180) - 36)
+                    }
+                    .zIndex(6)
+                }
                 if camera.settings.mode == .portrait {
                     PortraitModeBar(
                         settings: settingsBinding,
@@ -1442,13 +1455,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .overlay {
                 if camera.settings.mode == .portrait, camera.settings.portraitEffects.compositionGuideEnabled {
                     PortraitCompositionGuide(contentRotationDegrees: cameraContentRotationDegrees)
-                }
-            }
-            // QRLIVE1018A: a QR code in the live preview offers its link, like the system camera.
-            .overlay(alignment: .bottom) {
-                if camera.settings.mode.isPhotoMode, !camera.liveQRCodes.isEmpty {
-                    LiveQRCodeChip(codes: camera.liveQRCodes)
-                        .padding(.bottom, 14)
                 }
             }
             // APRPOR1017B: exposes the fitted viewport size to UI tests; not hit-testable.

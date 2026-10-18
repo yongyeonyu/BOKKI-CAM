@@ -55,7 +55,9 @@ struct LiveQRCodeChip: View {
 
     private func open(_ item: PhotoQRCodePayload) {
         guard let url = item.url else { return }
+        CameraDiagnostics.shared.record("live_qr_open_requested", fields: ["host": url.host ?? ""])
         openURL(url) { accepted in
+            CameraDiagnostics.shared.record("live_qr_open_result", fields: ["accepted": String(accepted)])
             if !accepted { cannotOpenLink = true }
         }
     }
