@@ -1,3 +1,7 @@
+## TFREL1018B — TestFlight 1.0.3(31) 완료 (2026-10-18)
+- main 7c09a1c(깊이 모니터 전·후면 사진·비디오, 비디오 LiDAR 복원, 설정 패널 정리·노출/인터벌 이동, 디노이즈 사본 중단, 인물 비율 저장·HW 조리개, 미리보기 QR, AirPods 라이브 위젯·좌우 레벨, PiP 인셋 메뉴 이동). 정상 Release archive/export 32s/upload 79s 성공→Apple VALID(빌드 ID 84970ac5-5c78-4509-9457-4ca1143becf2)→BOKKI CAM Internal 147빌드/테스터1명 IN_BETA_TESTING, ko/en-US 노트, 기존 빌드·테스터·심사 빌드 보존(API readback). 웹 화면 readback 미실행.
+- 명령/증거: /private/tmp/SG2801-devlogs/TFREL1018B/(commands.txt·api-commands.jsonl·upload.log·internal-readback.json). 완료한 스크립트 재실행 금지. 미검증: 실제 AirPods 연결, PiP 메뉴 위치, 아이폰 18 최신 빌드 설치(연결 해제 상태였음).
+
 ## AIRLR1018A / PIPMENU1018A — 에어팟 라이브 위젯·좌우 레벨 / PiP 보조 메뉴 위치 (2026-10-18)
 - PIPMENU1018A: PiP에서 작은(인셋) 화면의 센서 메뉴 버튼을 그 화면 오른쪽 상단으로 이동해 메인 화면 오른쪽 하단 메뉴와 겹치지 않게 함(`atTop`). 기기 확인은 미실행(사용자 확인 필요).
 - AIRLR1018A: (1) 비디오에서 블루투스 마이크(AirPods)가 라이브 입력이면 위젯이 즉시 "AirPods …"(별도 ID `single.airpods.mic`, 위치·크기 설정 유지)로 교체. (2) 오디오 버퍼의 채널 수가 2일 때 좌/우 RMS를 따로 측정해 `channelDecibels`로 전달, 카드에 좌우 미터를 나란히 표시. (3) 카드에 AirPods 아이콘과 L/R 배지(채널에 신호가 있을 때 점등; 모노면 공유 상태 표시). (4) 경로 변경마다 `airpods_route_probe` 진단(채널 수, 데이터 소스, HQ 녹음 지원)을 기록해 실제 에어팟의 채널 구성을 로그로 확인.
