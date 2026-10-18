@@ -1940,3 +1940,10 @@ python3 baseline-safety/seal.py
 - 실기기: 현재 idle/unlock·기존 설정/앨범/큐 baseline 후 두 기기의 PIP+HUD UI, 실제 두 카메라/HUD 픽셀·원본 개수1·음성·portrait/landscape·stop→rearm·즉시 재촬영·Photos 식별자와 파일 실제 크기/FPS를 확인합니다. 화면 캡처에서 native camera surface가 검게 저장되는지 반드시 검사하고 미확인 시 통과 보고/배포하지 않습니다. 현재 기기 작업 유무 답변은 대기입니다.
 - 명령과 산출물: `/private/tmp/SG2801-devlogs/PIPSC1015A/commands.txt`, host-sources-r1.json, host-r1.log/result, api-contract.txt, source-scope-preflight.json, normal-release-r1.log/result/sources. 완료된 일회성 label은 재실행하거나 덮어쓰지 않습니다.
 - 최종 정상 Release r3 163.496초/604 source drift0/strict signature PASS·신규 source 경고0, host19개/원본 SHA 동일 재사용. 최종 정상 앱 normal-release-r3-sealed/ShotGuide.app·verification.json을 사용합니다. 현재 설치/실행/촬영은0이며 실기기 수락은 위 기준대로 대기합니다.
+
+## TFREL1018E — TestFlight 34 및 App Review 재제출 (2026-10-18)
+
+- 빌드 34(`75687493-1c3e-4796-9b5c-e57217931fde`) 업로드·처리 VALID, `BOKKI CAM Internal` 그룹 추가 및 테스터 노출 readback 완료.
+- App Review: 버전 1.0.3 유지, 기존 제출(`2a6bcaaa-b3e8-4b77-be86-9cbfec3a8213`, build 26) 취소 후 build 34 선택, 심사 메모를 Build 34 기준으로 갱신(QR은 앨범이 아닌 라이브 미리보기, 탭 시 링크 열기), 신규 제출 `24b2f691-6bbc-4bc8-bc2e-ca33477cf5b0` → WAITING_FOR_REVIEW, 출시 방식 AFTER_APPROVAL 유지.
+- Artifact: `/private/tmp/SG2801-devlogs/TFREL1018E/` (resubmit.py, api-commands.jsonl, review-final.json, version-final.json).
+- 미검증: 실사용 AirPods 음질·연속 녹화 안정성, iPhone 18 Portrait 4032×4032 저장, PiP/QR 사용자 실기기 확인.
