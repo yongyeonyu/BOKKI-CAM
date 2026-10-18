@@ -1017,6 +1017,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .zIndex(8)
                 }
 
+                // DPTMON1018A: live depth-sensor monitor (LiDAR back / TrueDepth front) in every
+                // single-camera mode, toggled from the top strip.
+                if camera.settings.depthMonitorEnabled, !camera.settings.usesMultiCamSession, !isCreatorPromptEditing {
+                    PortraitDepthMonitorView(store: camera.sensorDriver.depthMonitor, sourceTitle: depthSourceTitle)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding + 56 + (supportsAudioWaveform ? 200 : 0))
+                        .padding(.leading, safeLeading + 8)
+                        .allowsHitTesting(false)
+                        .zIndex(6)
+                }
                 audioWaveformOverlay(
                     safeTop: safeTop,
                     safeLeading: safeLeading,
@@ -2321,6 +2331,20 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 safeTop: safeTop,
                 safeLeading: safeLeading
             )
+        }
+    }
+
+    /// DPTMON1018A: which sensor supplies depth right now.
+    private var depthSourceTitle: String {
+        if camera.settings.position == .front { return "TrueDepth · front" }
+        if camera.capability.zoomReadback.activeLensKind == .wide || camera.capability.hardwareApertureStatus.isSupported {
+            return "LiDAR · wide lens"
+        }
+        switch camera.capability.zoomReadback.activeLensKind {
+        case .dual, .dualWide, .triple: return "Stereo · dual camera"
+        case .ultraWide: return "Ultra Wide · depth format"
+        case .some(let kind): return "\(kind.rawValue) · depth"
+        case .none: return "Depth"
         }
     }
 

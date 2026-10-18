@@ -1039,6 +1039,21 @@ struct CameraControlsView: View {
             .disabled(!horizonSupported || isRecording)
             .opacity(horizonSupported ? 1 : 0.3)
 
+            // 5. Depth monitor (LiDAR / TrueDepth readback) — DPTMON1018A
+            Button {
+                settings.depthMonitorEnabled.toggle()
+                notifySettingsChanged()
+            } label: {
+                Image(systemName: settings.depthMonitorEnabled ? "cube.transparent.fill" : "cube.transparent")
+                    .foregroundStyle(settings.depthMonitorEnabled ? .yellow : .white)
+                    .rotationEffect(.degrees(contentRotationDegrees))
+            }
+            .accessibilityLabel("Depth monitor")
+            .accessibilityValue(settings.depthMonitorEnabled ? "on" : "off")
+            .accessibilityIdentifier("shotguide.camera.depthMonitor")
+            .disabled(!capability.supportsDepth || settings.usesMultiCamSession)
+            .opacity(capability.supportsDepth && !settings.usesMultiCamSession ? 1 : 0.3)
+
             // EISON1015A: EIS is automatic. Removing its slot lets
             // EvenlySpacedFittingRow redistribute all remaining controls.
             // 6. Enhanced Microphone

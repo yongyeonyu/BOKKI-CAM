@@ -1,3 +1,9 @@
+## DPTMON1018A — 깊이 센서(LiDAR·TrueDepth) 라이브 모니터 (2026-10-18)
+- 상단 스트립에 Depth monitor 토글(`shotguide.camera.depthMonitor`, 설정 `camera.depthMonitor` 저장). 켜면 단일 카메라 모든 모드에서 왼쪽 상단에 히트맵(가까움=노랑, 멂=파랑)·거리 범위(min/mid/max m)·깊이 맵 크기·품질·fps·소스("LiDAR · wide lens"/"TrueDepth · front" 등) 표시. 멀티캠 세션은 미지원(비활성).
+- 발견·수정: 하드웨어 조리개 전환 후 인물 미리보기가 네이티브 전용이 되면 깊이 출력이 세션에 붙지 않아(비디오 프레임 싱크 없음) 미리보기 중 깊이 측정이 전혀 없었음. 깊이 출력 델리게이트를 orientation 드라이버로 대체 연결하고(`previewOrientationDriver`), 모니터 발행을 프레임 전달 게이트 앞으로 옮김. 마스크용 깊이 프레임 경로는 기존 게이트 유지.
+- 검증: r36 XCUITest 아이폰 18 `testAPRPOR1017B…` 통과, readback `depthMonitor=high 27fps live=true`, 스크린샷 LiDAR 240×320 0.58–1.09 m 30 fps. 전면 TrueDepth·비디오 모드 표시는 코드 경로만 동일(미실행). 양 기기 개발 서명 1.0.3(30) n10 설치. TestFlight 미업로드.
+- 명령/증거: /private/tmp/SG2801-devlogs/NGT1016A/(ui-r36-ip18.log·r36-attach/). 완료한 스크립트 재실행 금지.
+
 ## UIMIN1018A — 노출 모드를 EV 컨트롤로 통합·인터벌 편집기·QR 칩 탭 (2026-10-18)
 - 설정 패널에서 Exposure(Auto/Manual) 메뉴와 수동 ISO/셔터 블록, Interval 타일 삭제. 상단 EV 컨트롤 팝오버에 Auto/Manual 세그먼트, Manual일 때 ISO 슬라이더·셔터 메뉴, Auto일 때 보정 슬라이더. 센서 메뉴 Interval 페이지는 토글 + 1~60 s 슬라이더 + 숫자 입력(Set)으로 교체, "30fps playback · no audio" 문구 제거(안내: 무음 30fps 클립). 값 적용은 드래그 종료·Set 시점(세션 재구성 비용).
 - QRLIVE1018B: 미리보기 QR 칩이 탭-초점 제스처에 가려 눌리지 않던 문제를 컨트롤 레이어로 이동해 수정, `live_qr_open_requested/result` 진단 추가.

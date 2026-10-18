@@ -1954,6 +1954,8 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     /// (Cinematic hardware simulated aperture); this per-mode flag gates whether
     /// the software blur is applied in non-Cinematic modes. Cinematic ignores it.
     var softwareApertureEnabled: Bool = false
+    /// DPTMON1018A: show the live depth-sensor monitor (LiDAR / TrueDepth) in supported modes.
+    var depthMonitorEnabled: Bool = false
     var portraitLightingEffect: PortraitLightingEffect = .natural
     var portraitEffects: PortraitEffectsConfiguration = .init()
     var portraitLightingIntensity: Float = 1

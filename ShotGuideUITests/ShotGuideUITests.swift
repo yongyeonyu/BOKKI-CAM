@@ -1438,7 +1438,7 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideInitialMode", "portrait", "-ShotGuideUITestNoPreferencePersistence",
             "-ShotGuideUITestManualProcessingQueue", "-camera.portrait.lighting.effect", "natural",
             "-camera.livePhoto", "NO", "-camera.video.horizonLockMode", "off",
-            "-camera.position", "back",
+            "-camera.position", "back", "-camera.depthMonitor", "YES",
             "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
         ]
         launchAndAssertSurface()
@@ -1447,6 +1447,15 @@ final class ShotGuideUITests: XCTestCase {
         let oneX = app.buttons["shotguide.camera.zoom.1.0"]
         if oneX.waitForExistence(timeout: 5) { oneX.tap() }
         XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+        // DPTMON1018A: the depth monitor reports live LiDAR frames on the back wide lens.
+        let depthMonitor = app.descendants(matching: .any).matching(identifier: "shotguide.portrait.depthMonitor").firstMatch
+        XCTAssertTrue(depthMonitor.waitForExistence(timeout: 10))
+        let depthLive = NSPredicate(format: "value CONTAINS %@", "high")
+        let depthResult = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: depthLive, object: depthMonitor)], timeout: 15)
+        let depthReadback = XCTAttachment(string: "depthMonitor=\(depthMonitor.value as? String ?? "") live=\(depthResult == .completed)")
+        depthReadback.name = "DPTMON1018A-depth-monitor-readback"
+        depthReadback.lifetime = .keepAlways
+        add(depthReadback)
         let backgroundMenu = app.buttons["shotguide.portrait.background.menu"]
         XCTAssertTrue(backgroundMenu.waitForExistence(timeout: 10))
         let hardwareBadge = app.staticTexts["shotguide.portrait.background.hardwareBadge"]

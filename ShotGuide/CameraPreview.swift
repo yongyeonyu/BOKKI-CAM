@@ -158,6 +158,10 @@ final class CameraSensorDriver: NSObject,
     private var latestPresentationTimestamp: CMTime?
     private var latestDepthFrame: DepthFrame?
     private var lastDepthNormalizationUptime: TimeInterval = 0
+    /// DPTMON1018A: Portrait depth readback for the on-screen monitor.
+    let depthMonitor = DepthMonitorStore()
+    private var depthMonitorLastPublishUptime: TimeInterval = 0
+    private var depthMonitorFrameTimes: [TimeInterval] = []
     private var orientationResolution: CameraOrientationResolution?
     private var previewOrientationTarget: CameraOrientationResolution?
     private var previewOrientationObservers: [UUID: () -> Void] = [:]
@@ -601,22 +605,32 @@ final class CameraSensorDriver: NSObject,
             thermalState: ProcessInfo.processInfo.thermalState,
             lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
         )
+        // DPTMON1018A: the monitor observes every delivery, even while video frame
+        // delivery is off (native-only preview); the mask frame path keeps its gate.
         lock.lock()
-        guard frameDeliveryEnabled,
-              now - lastDepthNormalizationUptime >= interval else {
-            lock.unlock()
-            return
-        }
+        depthMonitorFrameTimes.append(now)
+        depthMonitorFrameTimes.removeAll { now - $0 > 2 }
+        let monitorRate = Double(depthMonitorFrameTimes.count) / 2
+        let publishesMonitor = now - depthMonitorLastPublishUptime >= 0.25
+        if publishesMonitor { depthMonitorLastPublishUptime = now }
+        let deliversMaskFrame = frameDeliveryEnabled && now - lastDepthNormalizationUptime >= interval
+        if deliversMaskFrame { lastDepthNormalizationUptime = now }
         let deliveryGeneration = frameDeliveryGeneration
-        lastDepthNormalizationUptime = now
         lock.unlock()
-
+        guard publishesMonitor || deliversMaskFrame else { return }
         guard depthData.depthDataQuality == .high else {
             lock.lock()
-            if frameDeliveryGeneration == deliveryGeneration {
+            if deliversMaskFrame, frameDeliveryGeneration == deliveryGeneration {
                 latestDepthFrame = nil
             }
             lock.unlock()
+            if publishesMonitor {
+                let map = depthData.depthDataMap
+                depthMonitor.publish(DepthMonitorSnapshot(
+                    image: nil, width: CVPixelBufferGetWidth(map), height: CVPixelBufferGetHeight(map),
+                    quality: "low", minimumMeters: 0, medianMeters: 0, maximumMeters: 0,
+                    framesPerSecond: monitorRate, updatedUptime: now))
+            }
             return
         }
 
@@ -632,9 +646,17 @@ final class CameraSensorDriver: NSObject,
         guard let normalized = PhotoDepthMapNormalizer.normalizedPixelBuffer(
             metricDepth.depthDataMap
         ) else { return }
+        if publishesMonitor {
+            let range = DepthMonitorRenderer.metricRange(metricDepth.depthDataMap)
+            depthMonitor.publish(DepthMonitorSnapshot(
+                image: DepthMonitorRenderer.thumbnail(from: normalized),
+                width: CVPixelBufferGetWidth(normalized), height: CVPixelBufferGetHeight(normalized),
+                quality: "high", minimumMeters: range?.min ?? 0, medianMeters: range?.median ?? 0,
+                maximumMeters: range?.max ?? 0, framesPerSecond: monitorRate, updatedUptime: now))
+        }
 
         lock.lock()
-        guard frameDeliveryEnabled, frameDeliveryGeneration == deliveryGeneration else {
+        guard deliversMaskFrame, frameDeliveryEnabled, frameDeliveryGeneration == deliveryGeneration else {
             lock.unlock()
             return
         }

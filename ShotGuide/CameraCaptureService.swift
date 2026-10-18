@@ -5214,6 +5214,9 @@ actor CameraCaptureService {
         )
     }
 
+    /// DPTMON1018A: re-evaluate the preview depth output after the monitor toggle changes.
+    func refreshPreviewDepthOutput() { updatePreviewDepthOutput() }
+
     private func updatePreviewDepthOutput() {
         previewDepthOutputUpdateRequestedCount &+= 1
         guard isConfigured, let device = currentVideoInput?.device else {
@@ -5247,8 +5250,11 @@ actor CameraCaptureService {
         for settings: ShotGuideCaptureSettings,
         device: AVCaptureDevice
     ) {
-        let driver = videoFrameSink as? CameraSensorDriver
-        let wantsDepth = Self.requestsDepthData(for: settings.mode) && driver != nil
+        // DPTMON1018A: the depth monitor reads through the orientation driver when the
+        // preview is native-only (no video frame sink), in every single-camera mode.
+        let driver = (videoFrameSink as? CameraSensorDriver) ?? previewOrientationDriver
+        let wantsDepth = (Self.requestsDepthData(for: settings.mode) || settings.depthMonitorEnabled)
+            && driver != nil && !(session is AVCaptureMultiCamSession)
         let requestedFrameRate = settings.mode.requiresVideoRecording
             ? (configuredCaptureFrameRate > 0 ? configuredCaptureFrameRate : settings.frameRate)
             : 0

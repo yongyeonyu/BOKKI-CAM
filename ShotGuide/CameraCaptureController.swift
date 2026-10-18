@@ -3594,6 +3594,9 @@ final class CameraCaptureController {
         if previous.exposureBias != updated.exposureBias, !needsReconfiguration {
             scheduleExposureBias(updated.exposureBias)
         }
+        if previous.depthMonitorEnabled != updated.depthMonitorEnabled, !needsReconfiguration {
+            Task { [weak self] in await self?.captureService.refreshPreviewDepthOutput() }
+        }
         if previous.torchLevel != updated.torchLevel {
             Task { [weak self] in
                 guard let self else { return }
@@ -13483,6 +13486,7 @@ final class CameraCaptureController {
         if let mode = defaults.string(forKey: "camera.mode").flatMap(CameraMode.init(rawValue:)) {
             settings.mode = Self.migratingRemovedCameraMode(mode)
         }
+        settings.depthMonitorEnabled = defaults.bool(forKey: "camera.depthMonitor")
         if let position = defaults.string(forKey: "camera.position").flatMap(CameraLensPosition.init(rawValue:)) {
             settings.position = position
         }
@@ -13662,6 +13666,7 @@ final class CameraCaptureController {
         defaults.set(settings.creatorSingleSensor, forKey: "camera.creator.singleSensor")
         defaults.set(settings.mode.rawValue, forKey: "camera.mode")
         defaults.set(settings.position.rawValue, forKey: "camera.position")
+        defaults.set(settings.depthMonitorEnabled, forKey: "camera.depthMonitor")
         defaults.set(settings.videoStabilizationChoice?.rawValue, forKey: "camera.video.stabilizationChoice")
         defaults.set(settings.multiCamProcessingModeBeforeHorizon?.rawValue, forKey: "camera.video.processingModeBeforeHorizon")
         defaults.set(settings.gridEnabled, forKey: "camera.grid")
