@@ -4771,6 +4771,39 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(CameraCaptureController.audioWaveformsMatchVideoCamera(latest, position: .back))
     }
 
+    /// AIRLR1018A: a stereo input reports separate left/right levels; mono reports none.
+    func testAIRLR1018AStereoInputReportsLeftAndRightLevels() throws {
+        let meter = AudioWaveformMeter()
+        let update = expectation(description: "stereo waveform update")
+        var received: AudioWaveformSnapshot?
+        meter.setObserver { snapshots in
+            guard let snapshot = snapshots.first else { return }
+            received = snapshot
+            update.fulfill()
+        }
+        // Interleaved L,R: left carries signal, right is silent.
+        var interleaved: [Int16] = []
+        for frame in 0..<64 { interleaved += [Int16(frame % 2 == 0 ? 12_000 : -12_000), 0] }
+        meter.consume(try makePCM16SampleBuffer(interleaved, channels: 2), routeID: "single.airpods.mic", label: "AirPods Pro")
+        wait(for: [update], timeout: 1)
+        let snapshot = try XCTUnwrap(received)
+        XCTAssertEqual(snapshot.channelDecibels.count, 2)
+        XCTAssertGreaterThan(snapshot.channelDecibels[0], -15, "left must carry the signal")
+        XCTAssertLessThanOrEqual(snapshot.channelDecibels[1], -75, "right must read silence")
+
+        let monoMeter = AudioWaveformMeter()
+        let monoUpdate = expectation(description: "mono waveform update")
+        var mono: AudioWaveformSnapshot?
+        monoMeter.setObserver { snapshots in
+            guard let snapshot = snapshots.first else { return }
+            mono = snapshot
+            monoUpdate.fulfill()
+        }
+        monoMeter.consume(try makePCM16SampleBuffer([0, 8_192, -16_384, 4_000]), routeID: "single.back", label: "Rear Microphone")
+        wait(for: [monoUpdate], timeout: 1)
+        XCTAssertTrue(try XCTUnwrap(mono).channelDecibels.isEmpty)
+    }
+
     func testAudioWaveformMeterCapsAggregatePublicationRate() throws {
         let meter = AudioWaveformMeter()
         let settled = expectation(description: "aggregate publication settled")
@@ -5410,15 +5443,15 @@ final class CameraFeatureModelsTests: XCTestCase {
         return output as Data
     }
 
-    private func makePCM16SampleBuffer(_ samples: [Int16]) throws -> CMSampleBuffer {
+    private func makePCM16SampleBuffer(_ samples: [Int16], channels: UInt32 = 1) throws -> CMSampleBuffer {
         var description = AudioStreamBasicDescription(
             mSampleRate: 48_000,
             mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 2,
+            mBytesPerPacket: 2 * channels,
             mFramesPerPacket: 1,
-            mBytesPerFrame: 2,
-            mChannelsPerFrame: 1,
+            mBytesPerFrame: 2 * channels,
+            mChannelsPerFrame: channels,
             mBitsPerChannel: 16,
             mReserved: 0
         )
@@ -5471,14 +5504,14 @@ final class CameraFeatureModelsTests: XCTestCase {
             presentationTimeStamp: CMTime(value: 240, timescale: 48_000),
             decodeTimeStamp: .invalid
         )
-        var sampleSize = 2
+        var sampleSize = 2 * Int(channels)
         var sampleBuffer: CMSampleBuffer?
         XCTAssertEqual(
             CMSampleBufferCreateReady(
                 allocator: kCFAllocatorDefault,
                 dataBuffer: try XCTUnwrap(blockBuffer),
                 formatDescription: try XCTUnwrap(formatDescription),
-                sampleCount: samples.count,
+                sampleCount: samples.count / Int(channels),
                 sampleTimingEntryCount: 1,
                 sampleTimingArray: &timing,
                 sampleSizeEntryCount: 1,

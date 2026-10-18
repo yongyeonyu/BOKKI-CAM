@@ -1177,6 +1177,19 @@ final class CameraCaptureController {
     }
 
     private func refreshAirPodsMicrophone() {
+        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        // AIRLR1018A: render the left/right earbud card without earbuds (UI fixture only).
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestFakeAirPodsStereo") {
+            airPodsLevelSequence &+= 1
+            airPodsMicrophone = AudioWaveformSnapshot(
+                routeID: "airpods", label: "AirPods Pro", samples: [], rmsDecibels: -22,
+                peakDecibels: -14, peakHoldDecibels: -12, isClipping: false, isShared: false,
+                presentationTime: ProcessInfo.processInfo.systemUptime,
+                updateSequence: airPodsLevelSequence, availabilityLabel: nil,
+                channelDecibels: [-22, -80])
+            return
+        }
+        #endif
         guard AirPodsTrackRecorder.hasBluetoothMicrophone else {
             if airPodsMicrophone != nil { airPodsMicrophone = nil }
             return

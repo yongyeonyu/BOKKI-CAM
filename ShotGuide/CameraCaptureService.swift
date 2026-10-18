@@ -306,6 +306,15 @@ actor CameraCaptureService {
             let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
             let hardwareChanged = reason == AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue
                 || reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            if hardwareChanged {
+                // AIRLR1018A: record what the route exposes (channels, data sources, HQ support) so
+                // the earbud channel layout is known from logs, not assumed.
+                CameraDiagnostics.shared.record("airpods_route_probe", fields:
+                    AirPodsTrackRecorder.bluetoothRouteProbeFields().merging(
+                        ["trigger": hardwareChanged ? "route_change" : "other",
+                         "input_channels": String(AVAudioSession.sharedInstance().inputNumberOfChannels)]
+                    ) { current, _ in current })
+            }
             Task { await self?.refreshMicrophoneDirection(requestPreferences: hardwareChanged) }
         }
     }
@@ -7822,11 +7831,19 @@ actor CameraCaptureService {
             audioWaveformRouteID = nil
             return
         }
-        let route = Self.audioWaveformRoute(for: currentVideoInput?.device.position ?? .unspecified)
         let actualInput = AVAudioSession.sharedInstance().currentRoute.inputs.first
+        // AIRLR1018A: when the live microphone is a Bluetooth route (AirPods), the widget takes
+        // that identity immediately: its own id (so placement is kept) and the product name.
+        let isBluetoothInput = actualInput?.portType == .bluetoothHFP || actualInput?.portType == .bluetoothLE
+        let route: (id: String, label: String, isShared: Bool) = isBluetoothInput
+            ? ("single.airpods.mic",
+               AirPodsTrackRecorder.productName(fromPortName: actualInput?.portName ?? "", unknown: "Bluetooth Mic"),
+               true)
+            : Self.audioWaveformRoute(for: currentVideoInput?.device.position ?? .unspecified)
         let orientation = actualInput?.selectedDataSource?.orientation
         let directional = orientation == .front || orientation == .back
-        let actualLabel = actualInput?.portType != nil && actualInput?.portType != .builtInMic
+        let actualLabel = isBluetoothInput ? route.label
+            : actualInput?.portType != nil && actualInput?.portType != .builtInMic
             ? "External Microphone" : directional
                 ? (orientation == .front ? "Front Microphone" : "Rear Microphone") : "System Microphone"
         if audioWaveformRouteID != route.id {

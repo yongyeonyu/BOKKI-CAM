@@ -15,6 +15,9 @@ struct AudioWaveformSnapshot: Identifiable, Equatable, Sendable {
     let presentationTime: Double
     let updateSequence: UInt64
     var availabilityLabel: String? = nil
+    /// AIRLR1018A: per-channel RMS in dB when the input delivers exactly two channels
+    /// (left, right); empty for mono and multichannel inputs.
+    var channelDecibels: [Float] = []
 
     var id: String { routeID }
 }
@@ -78,6 +81,7 @@ final class AudioWaveformMeter: @unchecked Sendable {
         var isShared = false
         var presentationTime = 0.0
         var updateSequence: UInt64 = 0
+        var channelDecibels: [Float] = []
     }
 
     private let lock = NSLock()
@@ -133,6 +137,7 @@ final class AudioWaveformMeter: @unchecked Sendable {
         }
         var state = routes[routeID] ?? RouteState(label: label)
         state.label = label
+        state.channelDecibels = measurement.channelRMS.map(Self.decibels)
         state.rmsDecibels = Self.decibels(measurement.rms)
         state.peakDecibels = Self.decibels(measurement.peak)
         state.displayAmplitude = max(measurement.rms, state.displayAmplitude * 0.92)
@@ -226,11 +231,12 @@ final class AudioWaveformMeter: @unchecked Sendable {
             isClipping: state.isClipping,
             isShared: state.isShared,
             presentationTime: state.presentationTime,
-            updateSequence: state.updateSequence
+            updateSequence: state.updateSequence,
+            channelDecibels: state.channelDecibels
         )
     }
 
-    private static func measure(_ sampleBuffer: CMSampleBuffer) -> (rms: Float, peak: Float)? {
+    private static func measure(_ sampleBuffer: CMSampleBuffer) -> (rms: Float, peak: Float, channelRMS: [Float])? {
         guard let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer),
               let description = CMAudioFormatDescriptionGetStreamBasicDescription(formatDescription)?.pointee,
               description.mFormatID == kAudioFormatLinearPCM,
@@ -275,7 +281,7 @@ final class AudioWaveformMeter: @unchecked Sendable {
         _ bytes: UnsafeRawPointer,
         byteCount: Int,
         description: AudioStreamBasicDescription
-    ) -> (rms: Float, peak: Float)? {
+    ) -> (rms: Float, peak: Float, channelRMS: [Float])? {
         let flags = description.mFormatFlags
         let isFloat = flags & kAudioFormatFlagIsFloat != 0
         let isSigned = flags & kAudioFormatFlagIsSignedInteger != 0
@@ -283,9 +289,21 @@ final class AudioWaveformMeter: @unchecked Sendable {
         var sumSquares = 0.0
         var peak = 0.0
         var count = 0
+        // AIRLR1018A: left/right levels for a stereo input (interleaved or planar).
+        let channels = Int(description.mChannelsPerFrame)
+        let isPlanar = flags & kAudioFormatFlagIsNonInterleaved != 0
+        let bytesPerSample = max(1, bits / 8)
+        let totalSamples = byteCount / bytesPerSample
+        var channelSquares = [Double](repeating: 0, count: channels == 2 ? 2 : 0)
+        var channelCounts = [Int](repeating: 0, count: channels == 2 ? 2 : 0)
 
         func append(_ value: Double) {
             let amplitude = min(max(abs(value), 0), 1)
+            if channels == 2, totalSamples > 1 {
+                let channel = isPlanar ? (count < totalSamples / 2 ? 0 : 1) : count % 2
+                channelSquares[channel] += amplitude * amplitude
+                channelCounts[channel] += 1
+            }
             sumSquares += amplitude * amplitude
             peak = max(peak, amplitude)
             count += 1
@@ -314,7 +332,10 @@ final class AudioWaveformMeter: @unchecked Sendable {
             }
         }
         guard count > 0 else { return nil }
-        return (Float(sqrt(sumSquares / Double(count))), Float(peak))
+        let channelRMS: [Float] = zip(channelSquares, channelCounts).map {
+            $1 > 0 ? Float(($0 / Double($1)).squareRoot()) : 0
+        }
+        return (Float(sqrt(sumSquares / Double(count))), Float(peak), channelRMS)
     }
 
     private static func decibels(_ amplitude: Float) -> Float {

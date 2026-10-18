@@ -1,3 +1,10 @@
+## AIRLR1018A / PIPMENU1018A — 에어팟 라이브 위젯·좌우 레벨 / PiP 보조 메뉴 위치 (2026-10-18)
+- PIPMENU1018A: PiP에서 작은(인셋) 화면의 센서 메뉴 버튼을 그 화면 오른쪽 상단으로 이동해 메인 화면 오른쪽 하단 메뉴와 겹치지 않게 함(`atTop`). 기기 확인은 미실행(사용자 확인 필요).
+- AIRLR1018A: (1) 비디오에서 블루투스 마이크(AirPods)가 라이브 입력이면 위젯이 즉시 "AirPods …"(별도 ID `single.airpods.mic`, 위치·크기 설정 유지)로 교체. (2) 오디오 버퍼의 채널 수가 2일 때 좌/우 RMS를 따로 측정해 `channelDecibels`로 전달, 카드에 좌우 미터를 나란히 표시. (3) 카드에 AirPods 아이콘과 L/R 배지(채널에 신호가 있을 때 점등; 모노면 공유 상태 표시). (4) 경로 변경마다 `airpods_route_probe` 진단(채널 수, 데이터 소스, HQ 녹음 지원)을 기록해 실제 에어팟의 채널 구성을 로그로 확인.
+- 검증: 기기 단위 테스트(아이폰 11 Pro) `testAIRLR1018AStereoInputReportsLeftAndRightLevels`(왼쪽만 큰 스테레오 → L>-15dB, R≤-75dB, 모노는 빈 값)·기존 미터 테스트 통과. 가짜 스테레오 카드(`-ShotGuideUITestFakeAirPodsStereo`) 화면 캡처로 아이콘·L 점등·R 소등·좌우 미터 표시 확인(아이폰 11 Pro).
+- 미검증/제약: 실제 AirPods 연결 기기 검증 없음(이 세션에서 연결 불가). iOS는 AirPods 마이크를 보통 1채널(두 버드 혼합)로 제공하고 "어느 버드가 켜졌는지"를 공개 API로 알려 주지 않음 → 스테레오 입력이 올 때만 좌우 분리 표시, 모노면 "둘 다" 표시. 양쪽 귀 동시 스테레오 녹음은 route probe 로그(채널 수)로 가능 여부 확인 후 결정. 아이폰 18은 연결 해제 상태라 n26은 아이폰 11 Pro에만 설치.
+- 명령/증거: NGT1016A/unit-r44.xctestrun·unit-r44-ip11.log·ip11-airpods-card2.png. 완료한 스크립트 재실행 금지.
+
 ## DPTMON1018G / VIDNR1018B — 비디오 깊이 모니터 XCUITest 실측·노이즈 가설 정정 (2026-10-18)
 - XCUITest `testDPTMON1018GVideoDepthMonitorFrontAndBack`(아이폰 18, r42): 후면 비디오 LiDAR 깊이 라이브 — 1920×1080 31fps, 3840×2160 30fps, 3024×4032 29fps(깊이 240×320), 전면 TrueDepth 30fps(480×640). 영화 파일 출력(MovieFileOutput) 그대로에서 깊이가 옴 → 공유 writer 경로 불필요(DPTMON1018E 결론은 오진, 이미 제거). 비디오 LiDAR 교체를 복원(요청 포맷이 LiDAR 장치에 있을 때만, 녹화는 네이티브 경로 유지).
 - 노이즈 A/B `testVIDNR1018AVideoOriginalNoiseWithMonitorOffAndOn`: 같은 장면 4K30 원본, 모니터 OFF(와이드) 평탄 영역 표준편차 1.40 vs ON(LiDAR 카메라) 1.50 → 차이 미미. LiDAR 경로는 노이즈 원인 아님.

@@ -747,15 +747,76 @@ struct AudioWaveformCard: View {
         .accessibilityIdentifier("shotguide.audio.waveform.live")
     }
 
+    /// AIRLR1018A: Bluetooth earbuds (AirPods, Beats) feeding the live microphone.
+    private var isEarbudRoute: Bool {
+        snapshot.routeID.hasPrefix("single.airpods") || snapshot.routeID == "airpods"
+            || snapshot.label.localizedCaseInsensitiveContains("AirPods")
+            || snapshot.label.localizedCaseInsensitiveContains("Beats")
+    }
+
+    private var isStereo: Bool { snapshot.channelDecibels.count == 2 }
+
+    /// Left/right earbud badges. A bud lights up while its channel carries signal. A mono
+    /// Bluetooth microphone cannot tell the buds apart, so both badges show the shared state.
+    private var earbudBadges: some View {
+        let levels = isStereo ? snapshot.channelDecibels : [snapshot.rmsDecibels, snapshot.rmsDecibels]
+        return HStack(spacing: 2) {
+            ForEach(Array(["L", "R"].enumerated()), id: \.offset) { index, side in
+                let active = levels[index] > -65
+                Text(side)
+                    .font(.system(size: 8, weight: .bold, design: .rounded))
+                    .frame(width: 12, height: 11)
+                    .background(active ? Color.orange : Color.white.opacity(0.14), in: Capsule())
+                    .foregroundStyle(active ? Color.black : Color.white.opacity(0.6))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
     @ViewBuilder
     private var content: some View {
+            if isEarbudRoute {
+                // One compact row: earbud icon plus the left/right activity badges.
+                HStack(spacing: 2) {
+                    Image(systemName: "airpods.gen3")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.orange)
+                    earbudBadges
+                }
+            }
             Text(snapshot.label)
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
                 .lineLimit(1)
                 .frame(minWidth: orientation.isLandscape ? 38 : 0, alignment: orientation.isLandscape ? .leading : .center)
                 .minimumScaleFactor(0.65)
 
-            if orientation.isLandscape {
+            if isStereo {
+                // AIRLR1018A: left and right levels side by side.
+                let sides: [(String, Float)] = [("L", snapshot.channelDecibels[0]), ("R", snapshot.channelDecibels[1])]
+                if orientation.isLandscape {
+                    VStack(spacing: 3) {
+                        ForEach(sides, id: \.0) { side in
+                            HorizontalAudioLevelMeter(
+                                rmsDecibels: side.1, peakDecibels: side.1, peakHoldDecibels: side.1,
+                                isClipping: snapshot.isClipping, color: waveformColor,
+                                updateSequence: snapshot.updateSequence)
+                            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 4, maxHeight: 4)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        ForEach(sides, id: \.0) { side in
+                            VerticalAudioLevelMeter(
+                                samples: [], rmsDecibels: side.1, peakDecibels: side.1, peakHoldDecibels: side.1,
+                                isClipping: snapshot.isClipping, color: waveformColor,
+                                updateSequence: snapshot.updateSequence)
+                            .frame(width: 5)
+                            .frame(minHeight: 26, maxHeight: .infinity)
+                            .accessibilityIdentifier("shotguide.audio.channel.\(side.0)")
+                        }
+                    }
+                }
+            } else if orientation.isLandscape {
                 HorizontalAudioLevelMeter(
                     rmsDecibels: snapshot.rmsDecibels,
                     peakDecibels: snapshot.peakDecibels,
@@ -793,7 +854,7 @@ struct AudioWaveformCard: View {
         if snapshot.routeID.localizedCaseInsensitiveContains("front") { return .green }
         if snapshot.routeID.localizedCaseInsensitiveContains("back") { return .cyan }
         if snapshot.routeID.localizedCaseInsensitiveContains("unused") { return .yellow }
-        if snapshot.routeID == "airpods" { return .orange }
+        if snapshot.routeID == "airpods" || snapshot.routeID.hasPrefix("single.airpods") { return .orange }
         return .mint
     }
 
