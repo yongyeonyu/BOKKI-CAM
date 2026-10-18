@@ -4804,6 +4804,25 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(mono).channelDecibels.isEmpty)
     }
 
+    /// APRPOR1018E: Portrait saves the selected sensor-menu resolution's ratio. A square size
+    /// (4032×4032) must never be cropped to 4:3, and a 4:3 size must crop a square source.
+    func testAPRPOR1018EPortraitTargetRatioFollowsSelectedResolution() {
+        let square = CameraCaptureService.portraitTargetLongShortRatio(CapturePhotoResolution(width: 4032, height: 4032))
+        let fourThree = CameraCaptureService.portraitTargetLongShortRatio(CapturePhotoResolution(width: 3024, height: 4032))
+        let landscape = CameraCaptureService.portraitTargetLongShortRatio(CapturePhotoResolution(width: 5712, height: 4284))
+        XCTAssertEqual(square, 1, accuracy: 0.001)
+        XCTAssertEqual(fourThree, 4.0 / 3.0, accuracy: 0.001)
+        XCTAssertEqual(landscape, 4.0 / 3.0, accuracy: 0.001)
+        // Square size, square source: saved as is.
+        XCTAssertFalse(CameraCaptureService.portraitNeedsAspectCrop(CGSize(width: 4032, height: 4032), targetRatio: square))
+        // Square size, 4:3 source (e.g. 1x lens): centre-crop to a square.
+        XCTAssertTrue(CameraCaptureService.portraitNeedsAspectCrop(CGSize(width: 3024, height: 4032), targetRatio: square))
+        // 4:3 size, square depth source (0.5x): crop to 4:3.
+        XCTAssertTrue(CameraCaptureService.portraitNeedsAspectCrop(CGSize(width: 4032, height: 4032), targetRatio: fourThree))
+        // 4:3 size, 4:3 source: untouched.
+        XCTAssertFalse(CameraCaptureService.portraitNeedsAspectCrop(CGSize(width: 3024, height: 4032), targetRatio: fourThree))
+    }
+
     func testAudioWaveformMeterCapsAggregatePublicationRate() throws {
         let meter = AudioWaveformMeter()
         let settled = expectation(description: "aggregate publication settled")

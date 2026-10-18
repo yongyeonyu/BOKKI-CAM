@@ -2535,12 +2535,16 @@ actor CameraCaptureService {
                   result.pairedVideoURL == nil,
                   let sourceData = result.data,
                   let raster = Self.encodedPhotoPixelSize(sourceData),
-                  Self.portraitNeedsAspectCrop(raster, aspect: settings.aspectRatio),
-                  let croppedData = centerCroppedPhotoData(sourceData, settings: settings) else {
+                  Self.portraitNeedsAspectCrop(raster, targetRatio: Self.portraitTargetLongShortRatio(settings.photoResolution)) else {
                 return result
             }
+            let targetRatio = Self.portraitTargetLongShortRatio(settings.photoResolution)
+            var cropSettings = settings
+            // centerCroppedPhotoData keys off the aspect enum; map the target ratio onto it.
+            cropSettings.aspectRatio = targetRatio < 1.1 ? .oneByOne : targetRatio < 1.5 ? .fourByThree : .sixteenByNine
+            guard let croppedData = centerCroppedPhotoData(sourceData, settings: cropSettings) else { return result }
             var metadata = result.metadata
-            metadata["shotguideAspectRatio"] = settings.aspectRatio.rawValue
+            metadata["shotguideAspectRatio"] = cropSettings.aspectRatio.rawValue
             metadata["shotguidePortraitAspectCrop"] = "true"
             return CaptureResult(kind: result.kind, data: croppedData, fileURL: result.fileURL,
                 pairedVideoURL: result.pairedVideoURL, mode: result.mode, capturedAt: result.capturedAt,
@@ -2627,21 +2631,20 @@ actor CameraCaptureService {
         )
     }
 
-    /// APRPOR1018A: the long/short ratio the aspect setting asks for (1:1 → 1).
-    static func photoAspectLongShortRatio(_ aspect: CameraAspectRatio) -> CGFloat {
-        switch aspect {
-        case .fourByThree: 4.0 / 3.0
-        case .sixteenByNine, .nineBySixteen: 16.0 / 9.0
-        case .oneByOne: 1
-        }
+    /// APRPOR1018E: Portrait's selected size is the sensor-menu resolution (for example 4032×4032),
+    /// not the separate aspect setting. Its long/short ratio is the aspect that is saved.
+    static func portraitTargetLongShortRatio(_ resolution: CapturePhotoResolution) -> CGFloat {
+        let long = CGFloat(max(resolution.width, resolution.height))
+        let short = CGFloat(max(1, min(resolution.width, resolution.height)))
+        return long / short
     }
 
-    /// Portrait saves exactly the selected aspect; a source whose ratio differs (the
-    /// square 0.5x depth format under 4:3, or 4:3 under 1:1) is centre-cropped to it.
-    static func portraitNeedsAspectCrop(_ raster: CGSize, aspect: CameraAspectRatio) -> Bool {
-        guard raster.width > 0, raster.height > 0 else { return false }
+    /// A source whose ratio differs from the selected resolution's (the square 0.5x depth format
+    /// under a 4:3 size, or 4:3 under a square size) is centre-cropped to the selected ratio.
+    static func portraitNeedsAspectCrop(_ raster: CGSize, targetRatio: CGFloat) -> Bool {
+        guard raster.width > 0, raster.height > 0, targetRatio.isFinite, targetRatio >= 1 else { return false }
         let longSide = max(raster.width, raster.height), shortSide = min(raster.width, raster.height)
-        return abs(longSide / shortSide - photoAspectLongShortRatio(aspect)) > 0.02
+        return abs(longSide / shortSide - targetRatio) > 0.02
     }
 
     /// Pixel size from the container properties, without decoding the image.

@@ -6651,6 +6651,161 @@ final class ShotGuideUITests: XCTestCase {
         add(note)
     }
 
+    /// QRLIVE1018C: the preview QR chip is tappable and asks the system to open its link.
+    func testQRLIVE1018CPreviewQRChipOpensItsLink() throws {
+        try XCTSkipIf(isSimulator, "Requires the physical camera surface.")
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestFakeLiveQR", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+        let chip = app.buttons["shotguide.camera.qr.action"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 10), "QR chip missing")
+        XCTAssertTrue(chip.isHittable, "QR chip must not be covered by the preview gesture layer")
+        keepScreenshot("QRLIVE1018C-chip")
+        chip.tap()
+        // Safari (or the system) takes over: the app leaves the foreground.
+        let left = XCTNSPredicateExpectation(predicate: NSPredicate(format: "state != %d", XCUIApplication.State.runningForeground.rawValue), object: app)
+        XCTAssertEqual(XCTWaiter.wait(for: [left], timeout: 10), .completed, "Tapping the chip must open the link")
+    }
+
+    /// APRPOR1018D: Portrait saves exactly the selected aspect (1:1 → square pixels).
+    @MainActor
+    func testAPRPOR1018DPortraitSavesSelectedSquareAspect() async throws {
+        try XCTSkipIf(isSimulator, "Requires the physical camera.")
+        for zoom in ["1.0", "0.5"] {
+            app = XCUIApplication()
+            app.launchArguments = ["-ShotGuideInitialMode", "portrait", "-ShotGuideUITestNoPreferencePersistence",
+                "-camera.livePhoto", "NO", "-camera.video.horizonLockMode", "off",
+                "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+            launchAndAssertSurface()
+            allowSystemPermissionPromptsIfNeeded()
+            dismissDeviceStatusAlertIfNeeded()
+            let capture = app.buttons["shotguide.capture"]
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+            let lens = app.buttons["shotguide.camera.zoom.\(zoom)"]
+            if lens.waitForExistence(timeout: 5) { lens.tap() }
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+            // The size is chosen in the sensor menu (Resolution page); pick a square one.
+            let sensorMenu = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu."))
+                .allElementsBoundByIndex.first { $0.exists && $0.frame.width < 80 }
+            let menu = try XCTUnwrap(sensorMenu, "sensor menu missing")
+            menu.tap()
+            let resolutionRow = app.buttons.matching(NSPredicate(format: "identifier MATCHES %@", "shotguide\\.sensorMenu\\.[^.]+\\.resolution")).firstMatch
+            XCTAssertTrue(resolutionRow.waitForExistence(timeout: 5), "resolution row missing")
+            resolutionRow.tap()
+            let squareOption = app.buttons.matching(NSPredicate(format: "identifier MATCHES %@", ".*resolution\\.([0-9]+)x\\1$")).firstMatch
+            guard squareOption.waitForExistence(timeout: 5) else {
+                let note = XCTAttachment(string: "zoom=\(zoom) no square resolution offered on this lens")
+                note.name = "APRPOR1018D-zoom-\(zoom)"; note.lifetime = .keepAlways; add(note)
+                app.terminate(); continue
+            }
+            let squareID = squareOption.identifier
+            squareOption.tap()
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+            let before = Date()
+            capture.tap()
+            var asset: PHAsset?
+            for _ in 0..<40 {
+                let options = PHFetchOptions()
+                options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+                options.fetchLimit = 4
+                PHAsset.fetchAssets(with: .image, options: options).enumerateObjects { candidate, _, stop in
+                    if (candidate.creationDate ?? .distantPast) >= before.addingTimeInterval(-2) { asset = candidate; stop.pointee = true }
+                }
+                if asset != nil { break }
+                Thread.sleep(forTimeInterval: 1)
+            }
+            let photo = try XCTUnwrap(asset, "zoom \(zoom): no new Photos image")
+            let report = XCTAttachment(string: "zoom=\(zoom) option=\(squareID) saved=\(photo.pixelWidth)x\(photo.pixelHeight)")
+            report.name = "APRPOR1018D-zoom-\(zoom)"
+            report.lifetime = .keepAlways
+            add(report)
+            XCTAssertEqual(photo.pixelWidth, photo.pixelHeight, "zoom \(zoom): 1:1 must save square, got \(photo.pixelWidth)x\(photo.pixelHeight)")
+            app.terminate()
+        }
+    }
+
+    /// PIPMENU1018A: in Picture in Picture the two sensor menu buttons must not overlap.
+    func testPIPMENU1018APictureInPictureMenusDoNotOverlap() throws {
+        try XCTSkipIf(isSimulator, "Requires the physical multi-camera session.")
+        var arguments = allvalPhysicalArguments(mode: "dualCapture")
+        arguments += ["-camera.multicam.rotation.back", "0", "-camera.multicam.rotation.front", "0"]
+        app = XCUIApplication()
+        app.launchArguments = arguments
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 60))
+        let layout = app.buttons["shotguide.camera.dual.layout"]
+        layout.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let pip = app.buttons["shotguide.camera.dual.layout.option.pictureInPicture"]
+        XCTAssertTrue(pip.waitForExistence(timeout: 5)); pip.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 60))
+        let menus = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu.")).allElementsBoundByIndex
+            .filter { $0.exists && $0.frame.width > 20 && $0.frame.width < 80 }
+        keepScreenshot("PIPMENU1018A-pip")
+        let report = XCTAttachment(string: menus.map { "\($0.identifier) \($0.frame)" }.joined(separator: "\n"))
+        report.name = "PIPMENU1018A-menu-frames"
+        report.lifetime = .keepAlways
+        add(report)
+        XCTAssertGreaterThanOrEqual(menus.count, 2, "both sensor menus must exist")
+        for (index, first) in menus.enumerated() {
+            for second in menus.dropFirst(index + 1) {
+                XCTAssertFalse(first.frame.intersects(second.frame), "menus overlap: \(first.frame) \(second.frame)")
+            }
+        }
+    }
+
+    /// AIRSRC1018A: a short take that attaches its original movie so the recorded microphone
+    /// can be identified offline (play a tone near the phone while AirPods stay quiet).
+    @MainActor
+    func testAIRSRC1018ARecordAndAttachOriginalForAudioSourceAnalysis() async throws {
+        try XCTSkipIf(isSimulator, "Requires the physical camera and microphone.")
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+            "-camera.video.resolution", "1920x1080", "-camera.video.frameRate", "30",
+            "-camera.video.horizonLockMode", "off", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        launchAndAssertSurface()
+        allowSystemPermissionPromptsIfNeeded()
+        dismissDeviceStatusAlertIfNeeded()
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+        Thread.sleep(forTimeInterval: 6) // AirPods switch settles after launch
+        let before = Date()
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 45))
+        Thread.sleep(forTimeInterval: 9)
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 90))
+        var asset: PHAsset?
+        for _ in 0..<20 {
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            options.fetchLimit = 4
+            PHAsset.fetchAssets(with: .video, options: options).enumerateObjects { candidate, _, stop in
+                if (candidate.creationDate ?? .distantPast) >= before.addingTimeInterval(-2) { asset = candidate; stop.pointee = true }
+            }
+            if asset != nil { break }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        let video = try XCTUnwrap(asset, "no new Photos video")
+        let resource = try XCTUnwrap(PHAssetResource.assetResources(for: video).first { $0.type == .video })
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent("AIRSRC-\(UUID().uuidString).mov")
+        let writeOptions = PHAssetResourceRequestOptions()
+        writeOptions.isNetworkAccessAllowed = false
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHAssetResourceManager.default().writeData(for: resource, toFile: destination, options: writeOptions) { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
+        let attachment = XCTAttachment(contentsOfFile: destination)
+        attachment.name = "AIRSRC1018A-original"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     /// UIMIN1018A: the sensor menu's Interval page is a toggle + 1–60 s slider + typed value.
     func testUIMIN1018AIntervalEditorInSensorMenu() throws {
         try XCTSkipIf(isSimulator, "Actual camera capabilities required")

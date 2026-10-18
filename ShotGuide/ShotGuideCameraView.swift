@@ -1398,7 +1398,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             let captureBox = fillsCreatorPane ? nil
                 : videoCaptureBox(in: previewBounds) ?? photoCaptureBox(in: previewBounds)
             let portraitAspectCrop = camera.settings.mode == .portrait
-                && photoCaptureSourceRaster.map { CameraCaptureService.portraitNeedsAspectCrop($0, aspect: camera.settings.aspectRatio) } == true
+                && photoCaptureSourceRaster.map {
+                    CameraCaptureService.portraitNeedsAspectCrop(
+                        $0, targetRatio: CameraCaptureService.portraitTargetLongShortRatio(camera.settings.photoResolution))
+                } == true
             let preservesSourceBounds = showsVideoCaptureCropBox
                 || ((camera.settings.mode == .photo || camera.settings.mode == .portrait)
                     && photoCaptureSourceRaster != nil && !portraitAspectCrop)
@@ -2738,10 +2741,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             )
         }
         if camera.settings.mode == .portrait {
-            // APRPOR1018A: Portrait frames and saves the selected aspect exactly.
-            let aspect = camera.settings.aspectRatio
-            guard CameraCaptureService.portraitNeedsAspectCrop(raster, aspect: aspect) else { return raster }
-            let ratio = CameraCaptureService.photoAspectLongShortRatio(aspect)
+            // APRPOR1018E: Portrait frames and saves the selected sensor-menu resolution's ratio.
+            let ratio = CameraCaptureService.portraitTargetLongShortRatio(camera.settings.photoResolution)
+            guard CameraCaptureService.portraitNeedsAspectCrop(raster, targetRatio: ratio) else { return raster }
             let orientedRatio: CGFloat = raster.width >= raster.height ? ratio : 1 / ratio
             return VideoFramingGeometry.photoAspectCropRect(source: raster, ratio: orientedRatio).size
         }
@@ -2946,9 +2948,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
         let sourceRatio: CGFloat
         if camera.settings.mode == .portrait, let source = photoCaptureSourceRaster,
-           CameraCaptureService.portraitNeedsAspectCrop(source, aspect: camera.settings.aspectRatio) {
-            // APRPOR1018A: the preview viewport is the selected-aspect crop; the layer fills it.
-            let ratio = CameraCaptureService.photoAspectLongShortRatio(camera.settings.aspectRatio)
+           CameraCaptureService.portraitNeedsAspectCrop(
+               source, targetRatio: CameraCaptureService.portraitTargetLongShortRatio(camera.settings.photoResolution)) {
+            // APRPOR1018E: the preview viewport is the selected-resolution crop; the layer fills it.
+            let ratio = CameraCaptureService.portraitTargetLongShortRatio(camera.settings.photoResolution)
             sourceRatio = source.width >= source.height ? ratio : 1 / ratio
         } else if (camera.settings.mode == .photo || camera.settings.mode == .portrait),
            let source = photoCaptureSourceRaster {

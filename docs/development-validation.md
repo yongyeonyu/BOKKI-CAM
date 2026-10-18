@@ -1,3 +1,8 @@
+## VERIF1018A / APRPOR1018E — 남은 항목 실기기 검증과 Portrait 해상도 비율 정정 (2026-10-18)
+- 아이폰 11 Pro XCUITest(r53): `testQRLIVE1018CPreviewQRChipOpensItsLink` 통과(가짜 QR 고정 장치, 칩 존재·hittable, 탭하면 앱이 포그라운드를 떠나 링크가 열림), `testPIPMENU1018APictureInPictureMenusDoNotOverlap` 통과(front 메뉴 (327,99), back 메뉴 (327,691), 겹침 없음; 작은 화면 메뉴가 오른쪽 상단으로 이동).
+- APRPOR1018E 정정: 사용자는 화면 비율 설정이 아니라 센서 메뉴 해상도(4032×4032)로 1:1을 선택했는데, APRPOR1018A는 별도 화면 비율 설정(기본 4:3)을 따라가 여전히 4:3으로 저장됨(그 설정을 바꾸는 UI는 현재 없음; `topLeftFormatPopover`는 호출처 없는 코드). 이제 Portrait는 선택한 `photoResolution`의 긴변/짧은변 비율로 미리보기·저장(정사각 해상도는 정사각, 4:3은 4:3, 소스가 다르면 중앙 크롭). 단위 테스트 `testAPRPOR1018EPortraitTargetRatioFollowsSelectedResolution` 아이폰 11 Pro 통과. 실기기 저장 검증 `testAPRPOR1018DPortraitSavesSelectedSquareAspect`는 아이폰 11 Pro에 정사각 해상도 옵션이 없어 건너뜀, 아이폰 18은 잠금 상태(passcodeRequired)라 러너가 시작되지 못함 → 미검증.
+- 미실행: 에어팟 녹음 소스 분석 테스트(`testAIRSRC1018ARecordAndAttachOriginalForAudioSourceAnalysis`, 아이폰 18 잠금), 인물 진입 지연(측정상 0.6~0.8s, 세션 구성·LiDAR 전환 비용, 변경 없음).
+
 ## AIRCRASH1018B — 에어팟 연결 상태 녹화 검증 (2026-10-18)
 - 아이폰 18에 에어팟 연결 상태로 `testAIRAUTO1018AVideoStillRecordsAudioWithBluetoothCapableSession`(r52) 통과: 앱 시작 2초 뒤 입력이 BluetoothHFP로 자동 전환(옵션 524300), 녹화 시작 순간 입력이 내장+에어팟 2개(채널 2, 옵션 524292)로 바뀌며 시스템 권장 AAC 설정이 무효 → `writer_audio_settings_resolved choice=fallback`(48k/2ch/192k)로 대체, 크래시 없음, 오디오 5.317s=영상 5.322s. 이전 코드는 무효 설정으로 예외 → 크래시였음(확정).
 - AIRLR1018C: 이때 두 채널은 좌우 귀가 아니라 서로 다른 장치(아이폰 마이크, 에어팟)라 L/R 표시가 오해를 줌 → 현재 경로의 입력 포트가 2개 이상이면 채널 분리 표시를 끔(`setReportsChannelBreakdown`). 에어팟 마이크 자체는 1채널(`channels: 1:AirPods Pro`)이라 좌우 분리·어느 쪽 이어폰 활성 여부는 iOS가 제공하지 않음. 아이폰 18·11 개발 서명 n29 설치. TestFlight 미업로드.

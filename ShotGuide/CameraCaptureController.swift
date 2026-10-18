@@ -2120,9 +2120,18 @@ final class CameraCaptureController {
             self?.recentThumbnail = thumbnail
         }
         startAirPodsMicrophoneMonitoring()
+        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        // QRLIVE1018C: show the preview QR chip without a camera-visible code (UI fixture only).
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestFakeLiveQR") {
+            liveQRCodes = PhotoQRCodePayload.unique(["https://www.apple.com"])
+        }
+        #endif
         liveQRCodeTask = Task { [weak self, stream = captureService.liveQRCodes] in
             for await codes in stream {
                 guard let self, !Task.isCancelled else { return }
+                #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestFakeLiveQR") { continue }
+                #endif
                 let next = settings.mode.isPhotoMode ? PhotoQRCodePayload.unique(codes) : []
                 if liveQRCodes != next {
                     liveQRCodes = next
