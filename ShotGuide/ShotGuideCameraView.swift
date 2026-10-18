@@ -1020,12 +1020,17 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 // DPTMON1018A: live depth-sensor monitor (LiDAR back / TrueDepth front) in every
                 // single-camera mode, toggled from the top strip.
                 if camera.settings.depthMonitorEnabled, !camera.settings.usesMultiCamSession, !isCreatorPromptEditing {
-                    PortraitDepthMonitorView(store: camera.sensorDriver.depthMonitor, sourceTitle: depthSourceTitle)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding + 56 + manualSliderRowsHeight + (supportsAudioWaveform ? 200 : 0))
-                        .padding(.leading, safeLeading + 8)
-                        .allowsHitTesting(false)
-                        .zIndex(6)
+                    // DPTMOV1018A: drag to move, pinch to resize (like the HUD widget); placement is kept.
+                    GeometryReader { monitorProxy in
+                        PortraitDepthMonitorView(store: camera.sensorDriver.depthMonitor, sourceTitle: depthSourceTitle)
+                            .scaleEffect(depthMonitorScale)
+                            .position(x: depthMonitorNormalizedX * monitorProxy.size.width,
+                                      y: depthMonitorNormalizedY * monitorProxy.size.height)
+                            .simultaneousGesture(depthMonitorDragGesture(in: monitorProxy.size))
+                            .simultaneousGesture(depthMonitorMagnificationGesture())
+                            .accessibilityHint(Text("Drag to move. Pinch to resize."))
+                    }
+                    .zIndex(6)
                 }
                 audioWaveformOverlay(
                     safeTop: safeTop,
@@ -2332,6 +2337,37 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 safeLeading: safeLeading
             )
         }
+    }
+
+    // DPTMOV1018A: depth monitor placement (normalized centre + scale), persisted per device.
+    @AppStorage("camera.depthMonitor.x") private var depthMonitorNormalizedX: Double = 0.17
+    @AppStorage("camera.depthMonitor.y") private var depthMonitorNormalizedY: Double = 0.30
+    @AppStorage("camera.depthMonitor.scale") private var depthMonitorScale: Double = 1
+    @State private var depthMonitorDragOrigin: CGPoint?
+    @State private var depthMonitorScaleOrigin: Double?
+
+    private func depthMonitorDragGesture(in size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                guard size.width > 0, size.height > 0 else { return }
+                if depthMonitorDragOrigin == nil {
+                    depthMonitorDragOrigin = CGPoint(x: depthMonitorNormalizedX, y: depthMonitorNormalizedY)
+                }
+                guard let origin = depthMonitorDragOrigin else { return }
+                depthMonitorNormalizedX = min(max(origin.x + value.translation.width / size.width, 0.08), 0.92)
+                depthMonitorNormalizedY = min(max(origin.y + value.translation.height / size.height, 0.08), 0.92)
+            }
+            .onEnded { _ in depthMonitorDragOrigin = nil }
+    }
+
+    private func depthMonitorMagnificationGesture() -> some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                if depthMonitorScaleOrigin == nil { depthMonitorScaleOrigin = depthMonitorScale }
+                guard let origin = depthMonitorScaleOrigin else { return }
+                depthMonitorScale = min(max(origin * Double(value), 0.7), 2.2)
+            }
+            .onEnded { _ in depthMonitorScaleOrigin = nil }
     }
 
     /// OVLFIX1018A: the manual focus / white-balance slider rows sit under the top strip;

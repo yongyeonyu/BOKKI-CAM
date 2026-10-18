@@ -1,3 +1,10 @@
+## DPTMON1018B — 깊이 모니터 이동/크기 조절·후면 LiDAR 장치 선택 확대·불가 사유 표시 (2026-10-18)
+- 모니터를 드래그로 이동, 핀치로 크기 조절(0.7~2.2배), 위치·배율은 UserDefaults(`camera.depthMonitor.x/y/scale`) 저장.
+- 후면 깊이는 `builtInLiDARDepthCamera` 장치에서만 나오므로, 모니터가 켜져 있고 후면·와이드(1x) 프레이밍·단일 카메라 세션이면 사진 모드(photo·portrait)와 영상 모드(video·timeLapse·single Creator 등)에서 LiDAR 깊이 카메라를 선택(영상은 요청 포맷이 그 장치에 있을 때만). 시네마틱·공간 영상·슬로모션·파노라마·멀티캠은 제외.
+- 깊이 출력이 붙지 않으면 모니터에 사유 표시(장치에 깊이 센서 없음 / 포맷·fps에 깊이 없음 / 멀티카메라 세션).
+- 검증: 아이폰 18 Video 후면 3024×4032·30에서 LiDAR 240×320 29 fps 라이브(ip18-depth-video.png). 사진 모드 후면은 코드 경로만 동일(미캡처). 양 기기 개발 서명 1.0.3(30) n14 설치. TestFlight 미업로드.
+- 제약: 멀티카메라 세션(Multi Camera·Multi Photo·듀얼 Creator)은 AVCaptureMultiCamSession이 depth data output을 지원하지 않아 미지원. 시네마틱은 시네마틱 포맷에 깊이 포맷이 없어 미지원(모니터에 사유 표시).
+
 ## OVLFIX1018A — 수동 포커스/화이트밸런스 슬라이더와 보조 메뉴 겹침 수정 (2026-10-18)
 - 상단 스트립 아래 수동 슬라이더 행(포커스·WB, 각 44pt)이 보일 때 인물 모드 바·센서 메뉴 행·깊이 모니터를 그 높이만큼 아래로 이동. 아이폰 18 인물+수동 포커스 화면 캡처로 비겹침 확인(NGT1016A/ip18-focus-overlap.png). 양 기기 개발 서명 1.0.3(30) n11 설치.
 

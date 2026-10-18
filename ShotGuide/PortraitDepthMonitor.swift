@@ -21,8 +21,13 @@ struct DepthMonitorSnapshot: Equatable {
 @Observable
 final class DepthMonitorStore: @unchecked Sendable {
     private(set) var snapshot: DepthMonitorSnapshot?
+    /// Why the session delivers no depth right now (nil while depth is attached).
+    private(set) var unavailableReason: String?
     func publish(_ snapshot: DepthMonitorSnapshot?) {
-        Task { @MainActor [weak self] in self?.snapshot = snapshot }
+        Task { @MainActor [weak self] in self?.snapshot = snapshot; self?.unavailableReason = nil }
+    }
+    func publishUnavailable(_ reason: String?) {
+        Task { @MainActor [weak self] in self?.unavailableReason = reason }
     }
 }
 
@@ -103,8 +108,9 @@ struct PortraitDepthMonitorView: View {
                     .fill(.white.opacity(0.08))
                     .frame(width: 96, height: 72)
                     .overlay(Text("No depth").font(.system(size: 10)).foregroundStyle(.white.opacity(0.7)))
-                Text(store.snapshot == nil ? "Waiting for depth output" : "Depth paused")
+                Text(store.unavailableReason ?? (store.snapshot == nil ? "Waiting for depth output" : "Depth paused"))
                     .font(.system(size: 9))
+                    .frame(width: 96, alignment: .leading)
             }
         }
         .foregroundStyle(.white)

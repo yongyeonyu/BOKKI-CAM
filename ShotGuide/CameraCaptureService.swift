@@ -5268,12 +5268,25 @@ actor CameraCaptureService {
             if session.outputs.contains(where: { $0 === depthDataOutput }) {
                 session.removeOutput(depthDataOutput)
             }
+            let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            let reason: String
+            if session is AVCaptureMultiCamSession { reason = "No depth in multi-camera sessions" }
+            else if driver == nil { reason = "No depth consumer" }
+            else if device.activeFormat.supportedDepthDataFormats.isEmpty {
+                reason = device.deviceType == .builtInWideAngleCamera || device.deviceType == .builtInUltraWideCamera
+                    || device.deviceType == .builtInTelephotoCamera
+                    ? "\(device.localizedName) has no depth sensor"
+                    : "No depth for \(dims.width)×\(dims.height)"
+            } else { reason = "No depth at \(Int(requestedFrameRate)) fps for \(dims.width)×\(dims.height)" }
             if wantsDepth {
                 CameraDiagnostics.shared.record("preview_depth_output_unavailable", fields: [
                     "mode": settings.mode.rawValue,
-                    "fallback": "vision_person_segmentation"
+                    "fallback": "vision_person_segmentation",
+                    "reason": reason,
+                    "device_type": device.deviceType.rawValue
                 ])
             }
+            (driver ?? previewOrientationDriver)?.depthMonitor.publishUnavailable(wantsDepth ? reason : nil)
             return
         }
 
@@ -8240,6 +8253,26 @@ actor CameraCaptureService {
         if settings.mode == .portrait, position == .back,
            let lidar = portraitVariableApertureDepthDevice(for: settings, candidates: devices) {
             return ResolvedCameraDevice(device: lidar)
+        }
+        // DPTMON1018B: with the depth monitor on, back single-camera photo and video modes use
+        // the LiDAR depth camera (same wide lens + depth). Video needs the requested format there;
+        // photo modes always have a still format. Cinematic/spatial/slow-motion keep their devices.
+        if settings.depthMonitorEnabled, position == .back, !settings.usesMultiCamSession,
+           settings.mode.isPhotoMode || settings.mode.requiresVideoRecording,
+           settings.mode != .cinematic, settings.mode != .spatialVideo, settings.mode != .slowMotion,
+           settings.mode != .pano, settings.zoomFactor < 1.95,
+           settings.lensID.flatMap({ id in devices.first { $0.uniqueID == id } }).map({ $0.isVirtualDevice || $0.deviceType == .builtInWideAngleCamera }) ?? true,
+           let lidar = CameraHardwareDiscovery.discoverVideoDevices(position: .back, deviceTypes: [.builtInLiDARDepthCamera]).first {
+            if settings.mode.isPhotoMode {
+                CameraDiagnostics.shared.record("depth_monitor_device", fields: ["mode": settings.mode.rawValue, "lidar": "true"])
+                return ResolvedCameraDevice(device: lidar)
+            }
+            let inventory = CameraVideoFormatInventory(device: lidar)
+            let usable = inventory.exactFormat(for: settings) != nil
+            CameraDiagnostics.shared.record("depth_monitor_device", fields: [
+                "mode": settings.mode.rawValue, "lidar": String(usable)
+            ])
+            if usable { return ResolvedCameraDevice(device: lidar, videoFormatInventory: inventory) }
         }
         if settings.mode == .photo, position == .back,
            settings.lensID == nil || devices.first(where: { $0.uniqueID == settings.lensID })?.isVirtualDevice == true {
