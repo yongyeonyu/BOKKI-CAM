@@ -1,3 +1,8 @@
+## AIRCRASH1018A — 에어팟 연결 중 녹화 시작 크래시 수정 (2026-10-18)
+- 크래시 리포트(ShotGuide-2026-10-18-170251/170301.ips, 빌드 n27): `HorizonLockRecorder.startWriter` → `AVAssetWriterInput initWithMediaType:outputSettings:sourceFormatHint:`에서 ObjC 예외(SIGABRT). 에어팟이 입력일 때 오디오 AAC 설정이 부적합해 예외 발생. 기기 로그: 에어팟(AirPods Pro)이 목록에 나타나 입력이 자동으로 BluetoothHFP로 전환(수정 AIRAUTO1018A 성공), 마이크는 1채널(모노), 출력 2채널. 녹화 시작 때 캡처 세션이 카테고리 옵션을 8로 되돌려 에어팟이 잠깐 사라졌다가(524300 재적용) 돌아오는 경로 흔들림이 있어 설정이 흔들린 형식 기준으로 계산된 것으로 추정.
+- 수정: 오디오 writer 입력 생성 전에 `AVAssetWriter.canApply`로 검증하는 `SafeAudioWriterSettings`(요청값→기본값→세션 샘플레이트/채널→48k 모노→44.1k 모노)를 HorizonLockRecorder에 적용, 선택 결과를 `writer_audio_settings_resolved`로 기록.
+- 검증: 아이폰 18(에어팟 미연결 상태) 녹화 테스트 통과(오디오 5.06s=영상 5.08s, 요청 설정 채택). 미검증: 에어팟 연결 상태에서 녹화(연결이 끊겨 재현 불가). 남은 위험: 녹화 시작 순간의 경로 흔들림, EnhancedMicrophoneRecorder·DualCapture 등 다른 오디오 writer는 고정 설정이라 미적용.
+
 ## AIRAUTO1018A — 에어팟이 앱에 보이지 않던 원인 수정 (2026-10-18)
 - 사용자 로그(빌드 30)와 기기 진단으로 확인: 비디오 녹화 시작 때 오디오 세션이 `playAndRecord` 옵션 8(defaultToSpeaker)만 가져 입력은 내장 마이크만, 출력은 Speaker만 나열(`airpods_recording_unavailable: no_bluetooth_route_evidence`). playAndRecord는 allowBluetooth 옵션이 없으면 연결된 에어팟의 입력·출력을 앱에 숨기므로, 자동 마이크 전환·에어팟 위젯·에어팟 트랙 녹화가 모두 시작조차 못 했음.
 - 수정: 비디오 모드(오디오 포함, 캡처 세션이 오디오 세션을 소유하는 경로)에서 기존 카테고리에 HFP와(모드가 default일 때) iOS 26 `bluetoothHighQualityRecording`을 추가(`ensureBluetoothCapableAudioSession`, 10초 3회 제한). 기기: 옵션 524300(8+4+524288) 적용, 입력 목록·출력 변화 없음(에어팟 미연결 상태), 재적용 루프 없음. 라이브 입력이 블루투스면 메인 마이크 위젯이 AirPods(아이콘·L/R)로 바뀌고 별도 "Ready" 카드는 숨김. 경로 변경마다 `audio_route_snapshot` 기록.

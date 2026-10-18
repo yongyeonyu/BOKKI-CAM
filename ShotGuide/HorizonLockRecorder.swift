@@ -421,14 +421,19 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         videoInput.transform = trackTransform
         let audioInput: AVAssetWriterInput?
         if includeAudio {
+            // AIRCRASH1018A: validated first; invalid AAC settings for the active microphone
+            // (for example AirPods) used to raise an exception and abort the app.
             let input = AVAssetWriterInput(
                 mediaType: .audio,
-                outputSettings: requestedAudioSettings ?? [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVSampleRateKey: 48_000,
-                    AVNumberOfChannelsKey: 2,
-                    AVEncoderBitRateKey: 192_000
-                ]
+                outputSettings: SafeAudioWriterSettings.resolve(
+                    requested: requestedAudioSettings,
+                    fallback: [
+                        AVFormatIDKey: kAudioFormatMPEG4AAC,
+                        AVSampleRateKey: 48_000,
+                        AVNumberOfChannelsKey: 2,
+                        AVEncoderBitRateKey: 192_000
+                    ],
+                    writer: writer, label: "horizon_lock")
             )
             input.expectsMediaDataInRealTime = true
             audioInput = input
