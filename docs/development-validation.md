@@ -1,3 +1,9 @@
+## DPTMON1018G / VIDNR1018B — 비디오 깊이 모니터 XCUITest 실측·노이즈 가설 정정 (2026-10-18)
+- XCUITest `testDPTMON1018GVideoDepthMonitorFrontAndBack`(아이폰 18, r42): 후면 비디오 LiDAR 깊이 라이브 — 1920×1080 31fps, 3840×2160 30fps, 3024×4032 29fps(깊이 240×320), 전면 TrueDepth 30fps(480×640). 영화 파일 출력(MovieFileOutput) 그대로에서 깊이가 옴 → 공유 writer 경로 불필요(DPTMON1018E 결론은 오진, 이미 제거). 비디오 LiDAR 교체를 복원(요청 포맷이 LiDAR 장치에 있을 때만, 녹화는 네이티브 경로 유지).
+- 노이즈 A/B `testVIDNR1018AVideoOriginalNoiseWithMonitorOffAndOn`: 같은 장면 4K30 원본, 모니터 OFF(와이드) 평탄 영역 표준편차 1.40 vs ON(LiDAR 카메라) 1.50 → 차이 미미. LiDAR 경로는 노이즈 원인 아님.
+- 정정: 앞서 보고한 "앱 원본이 애플 카메라보다 9배 노이즈"(5.93 vs 0.67)는 단일 64px 패치 표준편차가 장면 질감·톤(HLG vs SDR)·크롭 위치에 좌우돼 신뢰 불가. 시간축 노이즈 지표도 HEVC 압축에서 정적 영역 차이가 0이라 측정 불가. 현재 확인된 사실: 앱 8-bit SDR BT.709 9.9 Mbps(2160×2880 30fps) vs 애플 10-bit HLG BT.2020 22 Mbps(4K60), 앱 어두운 클립 평균 밝기 29.6 vs 애플 14.8(앱이 더 밝게 노출됨). 공정 비교는 같은 어두운 장면을 앱/애플 SDR로 촬영한 쌍이 필요.
+- 디노이즈 사본 중단은 유지(DNOFF1018A). 양 기기 개발 서명 1.0.3(30) n24 설치. TestFlight 미업로드.
+
 ## DNOFF1018A / VIDNR1018A — 디노이즈 사본 중단·비디오 네이티브 경로 유지 (2026-10-18)
 - 비교 측정(Mac 재현, 앱 파이프라인 동일 파라미터): 애플 기본 카메라 4K60 HLG 클립 평탄 노이즈 0.67→0.55(17%), 앱 원본(2160×2880, LiDAR 깊이 카메라+공유 writer 경로, 8-bit SDR BT.709, 9.9 Mbps) 5.93→5.44(8%), 기기 디노이즈본 6.11. 결론: 자동 디노이즈 사본 중단(`permitsAutomaticDenoiseCopy` 항상 false, 테스트 갱신). 모든 모드 원본만 저장.
 - 노이즈 격차 원인 후보: (1) 깊이 모니터 ON 시 비디오가 LiDAR 깊이 카메라 + CoreImage 재인코딩 writer로 녹화됨(DPTMON1018B/E) → 되돌림: 비디오 모드는 와이드 카메라·MovieFileOutput 네이티브 경로 유지, 후면 비디오 깊이 모니터는 사유 표시("Back video records on the wide camera…"). (2) 앱은 8-bit SDR BT.709, 애플은 10-bit HLG BT.2020(별도 과제). (3) 측정이 HLG 톤커브 vs SDR이라 1:1 비교 아님. 같은 장면을 모니터 OFF 상태 앱 4K30으로 재촬영해 재측정 필요.

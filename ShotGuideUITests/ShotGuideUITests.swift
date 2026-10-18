@@ -6499,6 +6499,103 @@ final class ShotGuideUITests: XCTestCase {
         }
     }
 
+    /// DPTMON1018G: the depth monitor in Video mode. Back video is sampled at several formats to learn
+    /// where LiDAR depth arrives; the front camera (reached with the flip button) must be live.
+    func testDPTMON1018GVideoDepthMonitorFrontAndBack() throws {
+        try XCTSkipIf(isSimulator, "Requires the physical depth sensors.")
+        var report: [String] = []
+        var frontLive = false
+        for resolution in ["1920x1080", "3840x2160", "3024x4032"] {
+            app = XCUIApplication()
+            app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+                "-camera.depthMonitor", "YES",
+                "-camera.video.resolution", resolution, "-camera.video.frameRate", "30",
+                "-camera.video.horizonLockMode", "off", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+            launchAndAssertSurface()
+            dismissDeviceStatusAlertIfNeeded()
+            _ = waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45)
+            func sample(_ position: String) -> Bool {
+                let monitor = app.descendants(matching: .any).matching(identifier: "shotguide.portrait.depthMonitor").firstMatch
+                guard monitor.waitForExistence(timeout: 10) else { report.append("\(resolution) \(position): monitor missing"); return false }
+                let live = NSPredicate(format: "value CONTAINS %@", "high")
+                let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: live, object: monitor)], timeout: 12)
+                report.append("\(resolution) \(position): live=\(result == .completed) value=\(monitor.value as? String ?? "") label=\(monitor.label)")
+                keepScreenshot("DPTMON1018G-video-\(resolution)-\(position)")
+                return result == .completed
+            }
+            _ = sample("back")
+            if resolution == "1920x1080" {
+                let flip = app.buttons["shotguide.camera.flip"]
+                XCTAssertTrue(flip.waitForExistence(timeout: 10), "flip button missing")
+                flip.tap()
+                _ = waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45)
+                frontLive = sample("front")
+            }
+            app.terminate()
+        }
+        let attachment = XCTAttachment(string: report.joined(separator: "\n"))
+        attachment.name = "DPTMON1018G-video-depth-report"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertTrue(frontLive, "Front video must show live TrueDepth. " + report.joined(separator: " | "))
+    }
+
+    /// VIDNR1018A: same scene, same settings, depth monitor OFF (wide camera, MovieFileOutput) vs ON
+    /// (LiDAR depth camera, shared writer). Attaches each original so noise can be measured offline.
+    @MainActor
+    func testVIDNR1018AVideoOriginalNoiseWithMonitorOffAndOn() async throws {
+        try XCTSkipIf(isSimulator, "Requires the physical camera.")
+        for monitor in ["NO", "YES"] {
+            app = XCUIApplication()
+            app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+                "-camera.depthMonitor", monitor,
+                "-camera.video.resolution", "3840x2160", "-camera.video.frameRate", "30",
+                "-camera.video.horizonLockMode", "off", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+            launchAndAssertSurface()
+            allowSystemPermissionPromptsIfNeeded()
+            dismissDeviceStatusAlertIfNeeded()
+            let capture = app.buttons["shotguide.capture"]
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
+            let before = Date()
+            capture.tap()
+            XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 45))
+            Thread.sleep(forTimeInterval: 6)
+            capture.tap()
+            XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 90))
+            // The original is written to Photos first; give the save a moment.
+            var asset: PHAsset?
+            for _ in 0..<20 {
+                let options = PHFetchOptions()
+                options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+                options.fetchLimit = 4
+                let fetched = PHAsset.fetchAssets(with: .video, options: options)
+                fetched.enumerateObjects { candidate, _, stop in
+                    if (candidate.creationDate ?? .distantPast) >= before.addingTimeInterval(-2) {
+                        asset = candidate; stop.pointee = true
+                    }
+                }
+                if asset != nil { break }
+                Thread.sleep(forTimeInterval: 1)
+            }
+            let video = try XCTUnwrap(asset, "monitor=\(monitor): no new Photos video")
+            let resource = try XCTUnwrap(PHAssetResource.assetResources(for: video).first { $0.type == .video })
+            let destination = FileManager.default.temporaryDirectory
+                .appendingPathComponent("VIDNR-monitor-\(monitor)-\(UUID().uuidString).mov")
+            let writeOptions = PHAssetResourceRequestOptions()
+            writeOptions.isNetworkAccessAllowed = false
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                PHAssetResourceManager.default().writeData(for: resource, toFile: destination, options: writeOptions) { error in
+                    if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+                }
+            }
+            let attachment = XCTAttachment(contentsOfFile: destination)
+            attachment.name = "VIDNR1018A-original-monitor-\(monitor)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            app.terminate()
+        }
+    }
+
     /// UIMIN1018A: the sensor menu's Interval page is a toggle + 1–60 s slider + typed value.
     func testUIMIN1018AIntervalEditorInSensorMenu() throws {
         try XCTSkipIf(isSimulator, "Actual camera capabilities required")

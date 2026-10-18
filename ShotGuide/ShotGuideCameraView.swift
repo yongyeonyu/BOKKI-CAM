@@ -1090,8 +1090,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             if let frame = dualMenuFrames[pane] {
                                 SensorPreviewFrameMenuOverlay(frame: dualMenuFrame(frame, pane: pane),
                                     menu: AnyView(sensorMenu(for: camera.dualSensorRole(for: pane), multiPane: pane)),
-                                    atTop: camera.dualPreviewConfiguration.mode != .pictureInPicture
-                                        && dualMenuFrames.values.contains { $0.maxY <= frame.minY + 1 })
+                                    // PIPMENU1018A: in PiP the inset (small) pane's menu moves to its top-right corner
+                                    // so it no longer overlaps the main pane's bottom-right menu.
+                                    atTop: camera.dualPreviewConfiguration.mode == .pictureInPicture
+                                        ? camera.dualPreviewConfiguration.mainPane != pane
+                                        : dualMenuFrames.values.contains { $0.maxY <= frame.minY + 1 })
                             }
                         }
                     }
