@@ -313,7 +313,7 @@ public enum CameraOverlayGridSlot: Int, CaseIterable, Identifiable, Codable, Sen
     case five
 
     public var id: Int { rawValue }
-    public var title: String { "오버레이 그리드 \(rawValue)" }
+    public var title: String { "Overlay grid \(rawValue)" }
 }
 
 public struct CameraGridSelectionState: Equatable, Sendable {

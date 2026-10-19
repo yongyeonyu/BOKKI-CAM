@@ -143,13 +143,13 @@ public struct CameraFramingOverlay: View {
     private var accessibilityValue: String {
         var values: [String] = []
         if usesLayerComposition, !visibleGridLayers.isEmpty {
-            values.append("그리드 레이어 \(visibleGridLayers.count)개")
+            values.append("\(visibleGridLayers.count) grid layers")
         }
         if overlayPhoto != nil {
-            values.append("50% 오버레이 사진")
+            values.append("50% overlay photo")
         }
         if let overlayDocument {
-            values.append("사용자 오버레이 경로 \(overlayDocument.paths.count)개")
+            values.append("\(overlayDocument.paths.count) custom overlay paths")
         }
         return values.joined(separator: ", ")
     }

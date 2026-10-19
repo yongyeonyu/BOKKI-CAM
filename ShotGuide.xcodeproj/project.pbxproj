@@ -25,6 +25,7 @@
 		A10060000000000000000007 /* CameraChromeLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10060000000000000000007 /* CameraChromeLayoutTests.swift */; };
 		A10060000000000000000006 /* PhotoLibraryPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10060000000000000000006 /* PhotoLibraryPlaybackTests.swift */; };
 		A10060000000000000000005 /* ApertureControlRenderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10060000000000000000005 /* ApertureControlRenderTests.swift */; };
+		A10060000000000000000005 /* RestartTimingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10060000000000000000005 /* RestartTimingUITests.swift */; };
 		A10060000000000000000004 /* ApertureControlUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10060000000000000000004 /* ApertureControlUITests.swift */; };
 		A10060000000000000000002 /* RealtimePiPRecordingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10060000000000000000002; };
 		A10060000000000000000001 /* MultiCameraRecordingFrameQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10060000000000000000001; };
@@ -249,6 +250,7 @@
 		B10060000000000000000007 /* CameraChromeLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraChromeLayoutTests.swift; sourceTree = "<group>"; };
 		B10060000000000000000006 /* PhotoLibraryPlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryPlaybackTests.swift; sourceTree = "<group>"; };
 		B10060000000000000000005 /* ApertureControlRenderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApertureControlRenderTests.swift; sourceTree = "<group>"; };
+		B10060000000000000000005 /* RestartTimingUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestartTimingUITests.swift; sourceTree = "<group>"; };
 		B10060000000000000000004 /* ApertureControlUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApertureControlUITests.swift; sourceTree = "<group>"; };
 		B10060000000000000000002 /* RealtimePiPRecordingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealtimePiPRecordingTests.swift; sourceTree = "<group>"; };
 		B10060000000000000000001 /* MultiCameraRecordingFrameQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MultiCameraRecordingFrameQueueTests.swift; sourceTree = "<group>"; };
@@ -448,7 +450,7 @@
 		D30000000000000000000001 /* ShotGuideCaptureExtension */ = {isa = PBXGroup; children = (B30000000000000000000001 /* ShotGuideCaptureExtension.swift */, B30000000000000000000002 /* LockedCameraViewFinder.swift */, B30000000000000000000003 /* Info.plist */); path = ShotGuideCaptureExtension; sourceTree = "<group>"; };
 		D40000000000000000000001 /* ShotGuideControls */ = {isa = PBXGroup; children = (B40000000000000000000001 /* ShotGuideControls.swift */, B40000000000000000000002 /* Info.plist */); path = ShotGuideControls; sourceTree = "<group>"; };
 		D50000000000000000000001 /* ShotGuideWatch */ = {isa = PBXGroup; children = (B50000000000000000000001 /* ShotGuideWatchApp.swift */, B50000000000000000000002 /* WatchCameraRemoteSession.swift */, B50000000000000000000003 /* WatchCameraRemoteView.swift */, B50000000000000000000004 /* Info.plist */); path = ShotGuideWatch; sourceTree = "<group>"; };
-		D70000000000000000000001 /* ShotGuideUITests */ = {isa = PBXGroup; children = (B10060000000000000000004 /* ApertureControlUITests.swift */, B60000000000000000000001 /* ShotGuideUITests.swift */, B60000000000000000000002 /* ShotGuideUITests.xctestplan */, B60000000000000000000003 /* ShotGuideUITestsSoak.xctestplan */, B60000000000000000000004 /* ShotGuideUITestsMultiPhoto.xctestplan */, B60000000000000000000005 /* ShotGuideUITestsCameraCapability.xctestplan */, B60000000000000000000006 /* ShotGuideUITestsPhysicalRotation.xctestplan */); path = ShotGuideUITests; sourceTree = "<group>"; };
+		D70000000000000000000001 /* ShotGuideUITests */ = {isa = PBXGroup; children = (B10060000000000000000004 /* ApertureControlUITests.swift */, B10060000000000000000005 /* RestartTimingUITests.swift */, B60000000000000000000001 /* ShotGuideUITests.swift */, B60000000000000000000002 /* ShotGuideUITests.xctestplan */, B60000000000000000000003 /* ShotGuideUITestsSoak.xctestplan */, B60000000000000000000004 /* ShotGuideUITestsMultiPhoto.xctestplan */, B60000000000000000000005 /* ShotGuideUITestsCameraCapability.xctestplan */, B60000000000000000000006 /* ShotGuideUITestsPhysicalRotation.xctestplan */); path = ShotGuideUITests; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -489,7 +491,7 @@
 		C30000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A30000000000000000000001 /* ShotGuideCaptureExtension.swift in Sources */, A30000000000000000000002 /* LockedCameraViewFinder.swift in Sources */, A30000000000000000000003 /* ShotGuideCameraIntent.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
 		C40000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A40000000000000000000001 /* ShotGuideControls.swift in Sources */, A40000000000000000000002 /* ShotGuideCameraIntent.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
 		C50000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A50000000000000000000001 /* ShotGuideWatchApp.swift in Sources */, A50000000000000000000002 /* WatchCameraRemoteSession.swift in Sources */, A50000000000000000000003 /* WatchCameraRemoteView.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
-		C60000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10060000000000000000004 /* ApertureControlUITests.swift in Sources */,  A70000000000000000000001 /* ShotGuideUITests.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		C60000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10060000000000000000004 /* ApertureControlUITests.swift in Sources */,  A10060000000000000000005 /* RestartTimingUITests.swift in Sources */, A70000000000000000000001 /* ShotGuideUITests.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */

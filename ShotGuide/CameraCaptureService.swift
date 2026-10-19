@@ -3248,7 +3248,7 @@ actor CameraCaptureService {
         }
     }
 
-    func stopRecording(deferPostProcessing: Bool = false) async throws -> CaptureResult {
+    func stopRecording(deferPostProcessing: Bool = false, deferAspectCrop: Bool = false) async throws -> CaptureResult {
         let stopGeneration = recordingLifecycleGeneration
         if let recorder = horizonLockRecorder, let settings = recordingSettings,
            settings.mode != .cinematic {
@@ -3314,13 +3314,21 @@ actor CameraCaptureService {
                 let rawURL = try await recorder.finish()
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 airPodsVideoOrigin = recorder.videoTimelineOriginSeconds.flatMap(audioHostSeconds)
-                let url = recorder.didApplyFinalAspectCrop
-                    ? rawURL
-                    : try await Self.applyVideoAspectCropIfNeeded(
+                let horizonForceLandscape = settings.singleCameraMode == .video && settings.forcesLandscapeVideoOutput
+                // ASPCDEF1: standard video (horizon lock off) defers the crop to the
+                // caller, the same as the movieOutput path; per-frame horizon lock keeps it inline.
+                let defersAspectCrop = deferAspectCrop
+                    && !settings.horizonLockMode.isEnabled
+                    && !recorder.didApplyFinalAspectCrop
+                    && Self.aspectCropMayBeNeeded(aspect: settings.aspectRatio, forceLandscape: horizonForceLandscape)
+                var url = rawURL
+                if !recorder.didApplyFinalAspectCrop, !defersAspectCrop {
+                    url = try await Self.applyVideoAspectCropIfNeeded(
                         at: rawURL,
                         aspect: settings.aspectRatio,
-                        forceLandscape: settings.singleCameraMode == .video && settings.forcesLandscapeVideoOutput
+                        forceLandscape: horizonForceLandscape
                     )
+                }
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 var metadata = try await Self.validateRecordingTrackReadback(
                     at: url,
@@ -3330,6 +3338,16 @@ actor CameraCaptureService {
                 metadata["horizonLockMode"] = settings.horizonLockMode.rawValue
                 metadata["horizonLockPerFrame"] = String(settings.horizonLockMode.isEnabled)
                 if !settings.horizonLockMode.isEnabled { metadata["videoCaptureTransport"] = "shared_video_data" }
+                if defersAspectCrop {
+                    metadata["aspectCropPending"] = "true"
+                    metadata["aspectCropAspect"] = settings.aspectRatio.rawValue
+                    metadata["aspectCropForceLandscape"] = String(horizonForceLandscape)
+                    CameraDiagnostics.shared.record("video_aspect_crop_deferred", fields: [
+                        "aspect": settings.aspectRatio.rawValue,
+                        "force_landscape": String(horizonForceLandscape),
+                        "path": "horizon_lock_recorder"
+                    ])
+                }
                 if let buffered = recorder as? BufferedMovieMediaSink {
                     metadata.merge(buffered.completedPacingMetadata) { _, value in value }
                 }
@@ -3340,7 +3358,8 @@ actor CameraCaptureService {
                     capturedAt: snapshot?.capturedAt ?? Date(),
                     metadata: metadata
                 )
-                if settings.saveToPhotos {
+                // ASPCDEF1: a deferred crop means the caller saves the cropped file.
+                if settings.saveToPhotos, !defersAspectCrop {
                     result.savedToPhotos = try await saveVideoToLibrary(
                         url,
                         metadataSnapshot: snapshot
@@ -3540,17 +3559,48 @@ actor CameraCaptureService {
                 throw error
             }
         }
+        var aspectCropPending = false
         do {
             // SOAK301005: shared-sensor Dual Aspect crops each role from this
             // source in its durable processing plan. A generic aspect crop
             // here would discard source pixels and block staging on an extra
             // full-length export before either role can be produced.
             if let url = result.fileURL, result.mode != .cinematic, result.mode != .dualAspect {
-                let cropped = try await Self.applyVideoAspectCropIfNeeded(
-                    at: url,
+                let forceLandscape = stoppedSettings.mode == .video && stoppedSettings.forcesLandscapeVideoOutput
+                // ASPCDEF1: the caller that owns the save can run this crop after
+                // stop returns. It must finish before the file reaches Photos.
+                aspectCropPending = deferAspectCrop && Self.aspectCropMayBeNeeded(
                     aspect: stoppedSettings.aspectRatio,
-                    forceLandscape: stoppedSettings.mode == .video && stoppedSettings.forcesLandscapeVideoOutput
+                    forceLandscape: forceLandscape
                 )
+                var cropped = url
+                if !aspectCropPending {
+                    cropped = try await Self.applyVideoAspectCropIfNeeded(
+                        at: url,
+                        aspect: stoppedSettings.aspectRatio,
+                        forceLandscape: forceLandscape
+                    )
+                } else {
+                    result = CaptureResult(
+                        kind: result.kind,
+                        data: result.data,
+                        fileURL: result.fileURL,
+                        pairedVideoURL: result.pairedVideoURL,
+                        mode: result.mode,
+                        capturedAt: result.capturedAt,
+                        metadata: result.metadata.merging([
+                            "aspectCropPending": "true",
+                            "aspectCropAspect": stoppedSettings.aspectRatio.rawValue,
+                            "aspectCropForceLandscape": String(forceLandscape)
+                        ]) { _, new in new },
+                        photoPayload: result.photoPayload,
+                        savedToPhotos: result.savedToPhotos
+                    )
+                    CameraDiagnostics.shared.record("video_aspect_crop_deferred", fields: [
+                        "aspect": stoppedSettings.aspectRatio.rawValue,
+                        "force_landscape": String(forceLandscape)
+                    ])
+                }
                 if cropped != url {
                     result = CaptureResult(
                         kind: result.kind,
@@ -3639,7 +3689,8 @@ actor CameraCaptureService {
                         metadata: fields, savedToPhotos: result.savedToPhotos)
                 }
             }
-            if shouldSave, let url = result.fileURL {
+            // ASPCDEF1: a pending crop means the caller saves the cropped file.
+            if shouldSave, !aspectCropPending, let url = result.fileURL {
                 let originalSaved = try await saveVideoToLibrary(url, metadataSnapshot: metadataSnapshot)
                 guard recordingLifecycleGeneration == stopGeneration else { throw CaptureError.cancelled }
                 if result.mode == .cinematic, let derivative = result.pairedVideoURL {
@@ -3671,15 +3722,25 @@ actor CameraCaptureService {
         }
     }
 
+    /// Cheap pre-check without touching the file: true when the aspect crop
+    /// could change the take. `applyVideoAspectCropIfNeeded` still decides from
+    /// the track geometry when the crop actually runs.
+    static func aspectCropMayBeNeeded(aspect: CameraAspectRatio, forceLandscape: Bool) -> Bool {
+        forceLandscape || aspectCropRatio(for: aspect) != nil
+    }
+
+    /// `strict` (ASPCDEF1) turns every failed crop into an error instead of
+    /// returning the uncropped source, so a caller never saves the wrong frame.
     static func applyVideoAspectCropIfNeeded(
         at url: URL,
         aspect: CameraAspectRatio,
-        forceLandscape: Bool = false
+        forceLandscape: Bool = false,
+        strict: Bool = false
     ) async throws -> URL {
         guard let targetLandscapeRatio = forceLandscape
             ? VideoFramingGeometry.landscapeRatio(aspect) : aspectCropRatio(for: aspect) else { return try originalOrFailure() }
         func originalOrFailure() throws -> URL {
-            if forceLandscape { throw CaptureError.captureFailed("가로 구도 저장에 실패했습니다. 원본 파일은 유지됩니다.") }
+            if forceLandscape || strict { throw CaptureError.captureFailed("가로 구도 저장에 실패했습니다. 원본 파일은 유지됩니다.") }
             return url
         }
         let asset = AVURLAsset(url: url)

@@ -8906,9 +8906,7 @@ final class CameraCaptureController {
                             self.presentPendingScreenRecordingRecovery()
                         }
                     }
-                    publishDiagnosticsStatus(Locale.preferredLanguages.first?.hasPrefix("ko") == true
-                        ? "PIP+HUD: 앱 전체 화면을 시스템 품질로 녹화합니다. iOS 녹화 동의창이 나타날 수 있습니다."
-                        : "PIP + HUD records the whole app screen at system quality. iOS may ask for recording permission.")
+                    publishDiagnosticsStatus("PIP + HUD records the whole app screen at system quality. iOS may ask for recording permission.")
                     try await multiCameraScreenRecording.start(includeAudio: captureSettings.includeAudio,
                         usesOmni: captureSettings.enhancedMicrophoneEnabled,
                         savePerRouteWAV: captureSettings.savePerRouteWAV,
@@ -9188,6 +9186,7 @@ final class CameraCaptureController {
             var stagingFiles = Set<URL>()
             var stagingDirectories = Set<URL>()
             var canDeleteStaging = true
+            var deferredAspectCrop = false
             var backendRecordingStopped = false
             var retryPendingOutputsAfterFinalization = false
             do {
@@ -9395,16 +9394,14 @@ final class CameraCaptureController {
                     // RTPIPH1006: a live-composited movie only needs its Photos
                     // transaction; do not announce another background encode.
                     if job.realtimeCompositionURL != nil {
-                        publishDiagnosticsStatus(Locale.preferredLanguages.first?.hasPrefix("ko") == true
-                            ? "PIP·HUD 녹화가 완료되었습니다. 앨범에 저장 중입니다."
-                            : "PIP and HUD recording finished. Saving to Photos.")
+                        publishDiagnosticsStatus("PIP and HUD recording finished. Saving to Photos.")
                     } else if job.pipConfiguration != nil {
                         let mapPreparationNeeded = job.hud?.requiresMapSnapshots == true && job.realtimeCompositionURL == nil
                         publishDiagnosticsStatus(job.backgroundCompositionEnabled
                             ? (mapPreparationNeeded
-                                ? (Locale.preferredLanguages.first?.hasPrefix("ko") == true ? "지도 준비 후 PIP·HUD 영상을 백그라운드에서 합성합니다. 준비가 끝날 때까지 앱을 열어 두세요. 처리 큐에서 진행률을 확인하세요." : "Preparing maps for background PIP and HUD composition. Keep the app open until preparation finishes; view progress in the processing queue.")
-                                : (Locale.preferredLanguages.first?.hasPrefix("ko") == true ? "PIP·HUD 영상을 백그라운드에서 합성합니다. 설정의 처리 큐에서 진행률을 확인하세요." : "Composing PIP and HUD in the background. View progress in the processing queue."))
-                            : (Locale.preferredLanguages.first?.hasPrefix("ko") == true ? "PIP·HUD 영상을 합성합니다. 완료될 때까지 앱을 열어 두세요. 처리 큐에서 진행률을 확인할 수 있습니다." : "Composing PIP and HUD. Keep the app open; progress is shown in the processing queue."))
+                                ? ("Preparing maps for background PIP and HUD composition. Keep the app open until preparation finishes; view progress in the processing queue.")
+                                : ("Composing PIP and HUD in the background. View progress in the processing queue."))
+                            : ("Composing PIP and HUD. Keep the app open; progress is shown in the processing queue."))
                     }
                     captureFields["photoLibraryVideoIdentifiers"] = ""
                     captureFields["nativeOriginalPreserved"] = "true"
@@ -10007,10 +10004,22 @@ final class CameraCaptureController {
                             && audioOutputFailures.isEmpty
                     )
                 } else {
-                    result = try await captureService.stopRecording()
+                    // ASPCDEF1: a standard video's aspect crop re-encodes the whole take,
+                    // so stop returns the uncropped file and the crop runs after ready.
+                    #if SHOTGUIDE_RECORDING_ACCEPTANCE
+                    // CROPDEF1: same-binary A/B switch that restores the inline crop for the baseline run.
+                    let inlineAspectCropBaseline = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestInlineAspectCrop")
+                    #else
+                    let inlineAspectCropBaseline = false
+                    #endif
+                    let defersAspectCrop = recordingMode == .video && !prioritizeDurableSave && !inlineAspectCropBaseline
+                    result = try await captureService.stopRecording(deferAspectCrop: defersAspectCrop)
                     backendRecordingStopped = true
                     if let sourceURL = result.fileURL { stagingFiles.insert(sourceURL) }
+                    deferredAspectCrop = result.metadata["aspectCropPending"] == "true"
+                    if deferredAspectCrop { canDeleteStaging = false }
                     if !prioritizeDurableSave,
+                       !deferredAspectCrop,
                        recordingMode != .timeLapse,
                        !(recordingMode == .video && settings.enhancedMicrophoneEnabled),
                        let sourceURL = result.fileURL {
@@ -10464,6 +10473,15 @@ final class CameraCaptureController {
                 }
                 recentResult = result
                 if !prioritizeDurableSave { scheduleRecentVideoThumbnail(for: result) }
+                if deferredAspectCrop {
+                    scheduleDeferredAspectCrop(
+                        for: result,
+                        shouldSaveToPhotos: shouldSaveToPhotos,
+                        wantsPhotoLibrarySave: wantsPhotoLibrarySave,
+                        permitsAutomaticDenoiseCopy: permitsAutomaticDenoiseCopy,
+                        metadataSnapshot: metadataSnapshot
+                    )
+                }
                 if let rawID = result.metadata["processingJobID"], let jobID = UUID(uuidString: rawID) {
                     if result.metadata["compositionRequested"] != "true" { schedulePriorityVideoProcessing(jobID: jobID) }
                 }
@@ -11979,6 +11997,96 @@ final class CameraCaptureController {
         }
         CameraPerformanceProbe.shared.saved(identifiers)
         return identifiers
+    }
+
+    /// ASPCDEF1: completes a standard video take whose stop returned before the
+    /// aspect crop. Only the cropped file reaches Photos. If the crop fails, the
+    /// take stays uncropped in app storage, is not saved, and the error is shown.
+    private func scheduleDeferredAspectCrop(
+        for result: CaptureResult,
+        shouldSaveToPhotos: Bool,
+        wantsPhotoLibrarySave: Bool,
+        permitsAutomaticDenoiseCopy: Bool,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) {
+        guard let sourceURL = result.fileURL,
+              let aspect = result.metadata["aspectCropAspect"].flatMap(CameraAspectRatio.init(rawValue:))
+        else { return }
+        let forceLandscape = result.metadata["aspectCropForceLandscape"] == "true"
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        Task { [weak self] in
+            var files: Set<URL> = [sourceURL]
+            do {
+                let croppedURL = try await CameraCaptureService.applyVideoAspectCropIfNeeded(
+                    at: sourceURL,
+                    aspect: aspect,
+                    forceLandscape: forceLandscape,
+                    strict: true
+                )
+                files.insert(croppedURL)
+                let cropSeconds = ProcessInfo.processInfo.systemUptime - startedAt
+                CameraDiagnostics.shared.record("deferred_aspect_crop_finished", fields: [
+                    "aspect": aspect.rawValue,
+                    "seconds": String(format: "%.2f", cropSeconds)
+                ])
+                guard let self else { return }
+                var metadata = result.metadata
+                for key in ["aspectCropPending", "aspectCropAspect", "aspectCropForceLandscape"] {
+                    metadata[key] = nil
+                }
+                metadata["aspectCropDeferred"] = "completed"
+                var finalURL = croppedURL
+                var savedToPhotos = false
+                if shouldSaveToPhotos {
+                    _ = try await self.saveVideosToPhotoLibrary([croppedURL], metadataSnapshot: metadataSnapshot)
+                    savedToPhotos = true
+                }
+                if permitsAutomaticDenoiseCopy {
+                    do {
+                        let derivativeURL = try await self.denoisedVideoProcessor.process(
+                            sourceURL: croppedURL,
+                            metadataSnapshot: metadataSnapshot
+                        )
+                        files.insert(derivativeURL)
+                        if shouldSaveToPhotos {
+                            _ = try await self.saveVideosToPhotoLibrary([derivativeURL], metadataSnapshot: metadataSnapshot)
+                        }
+                        metadata["nativeVideoURL"] = croppedURL.path
+                        metadata["denoisedVideoURL"] = derivativeURL.path
+                        metadata["videoNoiseReduction"] = "temporal_v1"
+                        metadata["audioNoiseReduction"] = "disabled"
+                        finalURL = derivativeURL
+                    } catch {
+                        CameraDiagnostics.shared.record(error: error, event: "video_denoise_derivative_failed")
+                    }
+                }
+                let completed = CaptureResult(
+                    kind: result.kind,
+                    fileURL: finalURL,
+                    mode: result.mode,
+                    capturedAt: result.capturedAt,
+                    metadata: metadata,
+                    savedToPhotos: savedToPhotos
+                )
+                // Staging is removed only once the Photos copy exists, as on the
+                // non-deferred path. A take that was not requested for Photos may go too.
+                var published = completed
+                if savedToPhotos || !wantsPhotoLibrarySave {
+                    if await self.removeCaptureStaging(files: files, directories: []) {
+                        published = self.captureResultWithoutLocalMedia(completed)
+                    }
+                }
+                if self.recentResult?.fileURL == sourceURL {
+                    self.recentResult = published
+                    self.scheduleRecentVideoThumbnail(for: published)
+                }
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "deferred_aspect_crop_failed", fields: [
+                    "aspect": aspect.rawValue
+                ])
+                self?.publishError(error)
+            }
+        }
     }
 
     private func removeCaptureStaging(

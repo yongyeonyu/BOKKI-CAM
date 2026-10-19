@@ -417,19 +417,19 @@ final class CameraLocationService: NSObject, @preconcurrency CLLocationManagerDe
     }
 
     var statusText: String {
-        guard enabled else { return "위치 태그 꺼짐" }
+        guard enabled else { return "Location tag off" }
         switch manager.authorizationStatus {
         case .notDetermined:
-            return "위치 권한 확인 중"
+            return "Checking location permission"
         case .denied, .restricted:
-            return "위치 권한 없음 · 촬영은 계속 가능"
+            return "No location permission · capture continues"
         case .authorizedAlways, .authorizedWhenInUse:
             guard manager.accuracyAuthorization == .fullAccuracy else {
-                return "정확한 위치가 꺼져 있어 태그하지 않음"
+                return "Precise location is off; not tagged"
             }
-            return snapshot() == nil ? "현재 위치 확인 중" : "현재 위치 태그 준비됨"
+            return snapshot() == nil ? "Checking current location" : "Location tag ready"
         @unknown default:
-            return "위치 상태 확인 불가"
+            return "Location status unavailable"
         }
     }
 

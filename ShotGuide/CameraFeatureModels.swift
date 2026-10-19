@@ -229,7 +229,7 @@ enum VideoCaptureFraming: String, Codable, CaseIterable, Sendable {
     case automatic
     case landscape
 
-    var title: String { self == .automatic ? "자동" : "가로" }
+    var title: String { self == .automatic ? "Automatic" : "Landscape" }
 }
 
 extension VideoFramingGeometry {
@@ -624,6 +624,12 @@ struct CaptureCapability: Equatable, Sendable {
     var hasFrontCamera = false
     var hasBackCamera = false
     var supportsDepth = false
+    /// Depth is per sensor: iPhone 11 has TrueDepth on the front only, so a rear
+    /// depth monitor must not be offered there. Falls back to the device-wide flag
+    /// when lens facts are not known yet.
+    func supportsDepth(at position: CameraLensPosition) -> Bool {
+        lenses.isEmpty ? supportsDepth : lenses.contains { $0.position == position && $0.supportsDepth }
+    }
     var supportsPortraitLighting = false
     var supportsRAW = false
     var supportsLivePhoto = false

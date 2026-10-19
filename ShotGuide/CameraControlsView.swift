@@ -1051,8 +1051,9 @@ struct CameraControlsView: View {
             .accessibilityLabel("Depth monitor")
             .accessibilityValue(settings.depthMonitorEnabled ? "on" : "off")
             .accessibilityIdentifier("shotguide.camera.depthMonitor")
-            .disabled(!capability.supportsDepth || settings.usesMultiCamSession)
-            .opacity(capability.supportsDepth && !settings.usesMultiCamSession ? 1 : 0.3)
+            // Rear depth needs LiDAR; a persisted "on" stays switchable off.
+            .disabled((!capability.supportsDepth(at: settings.position) && !settings.depthMonitorEnabled) || settings.usesMultiCamSession)
+            .opacity(capability.supportsDepth(at: settings.position) && !settings.usesMultiCamSession ? 1 : 0.3)
 
             // EISON1015A: EIS is automatic. Removing its slot lets
             // EvenlySpacedFittingRow redistribute all remaining controls.
@@ -2260,12 +2261,9 @@ struct CameraControlsView: View {
     }
 
     private var recordingControlTitle: String? {
-        let korean = Locale.preferredLanguages.first?.hasPrefix("ko") == true
         switch recordingControlPhase {
-        case .starting: return korean ? "시작 중" : "Starting"
-        case .finishing: return recordingRestartQueued
-            ? (korean ? "재촬영 대기" : "Restart queued")
-            : (korean ? "재촬영" : "Restart")
+        case .starting: return "Starting"
+        case .finishing: return recordingRestartQueued ? "Restart queued" : "Restart"
         default: return nil
         }
     }

@@ -64,14 +64,10 @@ final class MultiCameraScreenRecording {
     func start(includeAudio: Bool, usesOmni: Bool, savePerRouteWAV: Bool,
                hasPostOnlyEffects: Bool) async throws {
         guard !hasPostOnlyEffects else {
-            throw CaptureError.unsupported(Locale.preferredLanguages.first?.hasPrefix("ko") == true
-                ? "화면 녹화는 보이는 효과를 저장합니다. 멀티카메라 SW 심도·영역 LUT 후처리는 지원하지 않습니다. 설정을 변경해 주세요."
-                : "Screen recording saves visible effects. Multi-camera software depth and regional LUT post-processing are unavailable. Change these settings to record.")
+            throw CaptureError.unsupported("Screen recording saves visible effects. Multi-camera software depth and regional LUT post-processing are unavailable. Change these settings to record.")
         }
         guard !includeAudio || (!usesOmni && !savePerRouteWAV) else {
-            throw CaptureError.unsupported(Locale.preferredLanguages.first?.hasPrefix("ko") == true
-                ? "PIP+HUD 화면 녹화는 시스템 마이크를 사용합니다. 옴니 다중 입력·마이크별 WAV는 지원하지 않습니다. 설정을 변경해 주세요."
-                : "PIP + HUD screen recording uses the system microphone. Omni mixing and per-microphone WAV are unavailable. Change these settings to record.")
+            throw CaptureError.unsupported("PIP + HUD screen recording uses the system microphone. Omni mixing and per-microphone WAV are unavailable. Change these settings to record.")
         }
         let output = try await Task.detached(priority: .userInitiated) {
             let root = try FileManager.default.url(for: .applicationSupportDirectory,
