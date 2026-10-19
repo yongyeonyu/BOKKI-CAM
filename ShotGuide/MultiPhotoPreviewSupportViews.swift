@@ -1,0 +1,184 @@
+@preconcurrency import AVFoundation
+import CameraCore
+import CameraPreviewKit
+import CameraUI
+import CoreImage
+import MultiPhotoModeRuntime
+import LUTKit
+import MetalKit
+import QuartzCore
+import SwiftUI
+import UIKit
+
+final class MultiPhotoMetalView: MTKView {
+    weak var surfaceCoordinator: MultiPhotoPreviewSurfaceCoordinator?
+}
+
+struct MultiPhotoTextureView: UIViewRepresentable {
+    let role: MultiCameraRole
+    let coordinator: MultiPhotoPreviewSurfaceCoordinator
+    let targetAspectRatio: CGFloat?
+
+    func makeUIView(context: Context) -> MultiPhotoMetalView {
+        let view = MultiPhotoMetalView()
+        view.surfaceCoordinator = coordinator
+        coordinator.register(view, for: role, targetAspectRatio: targetAspectRatio)
+        return view
+    }
+
+    func updateUIView(_ view: MultiPhotoMetalView, context: Context) {
+        coordinator.register(view, for: role, targetAspectRatio: targetAspectRatio)
+    }
+
+    static func dismantleUIView(_ view: MultiPhotoMetalView, coordinator: ()) {
+        view.surfaceCoordinator?.unregister(view)
+        view.surfaceCoordinator = nil
+    }
+}
+
+struct MultiPhotoInteractionView: UIViewRepresentable {
+    let sourceAspectRatio: CGFloat?
+    let targetAspectRatio: CGFloat?
+    let onTap: (CGPoint) -> Void
+    let onLongPress: (CGPoint) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isAccessibilityElement = false
+        view.accessibilityElementsHidden = true
+        let tap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleTap(_:))
+        )
+        let longPress = UILongPressGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleLongPress(_:))
+        )
+        longPress.minimumPressDuration = 0.45
+        tap.require(toFail: longPress)
+        view.addGestureRecognizer(tap)
+        view.addGestureRecognizer(longPress)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject {
+        var parent: MultiPhotoInteractionView
+
+        init(parent: MultiPhotoInteractionView) {
+            self.parent = parent
+        }
+
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view else { return }
+            parent.onTap(normalizedPoint(gesture.location(in: view), in: view.bounds))
+        }
+
+        @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began, let view = gesture.view else { return }
+            parent.onLongPress(normalizedPoint(gesture.location(in: view), in: view.bounds))
+        }
+
+        private func normalizedPoint(_ point: CGPoint, in bounds: CGRect) -> CGPoint {
+            let content = multiPhotoContentRect(
+                sourceAspectRatio: parent.sourceAspectRatio,
+                targetAspectRatio: parent.targetAspectRatio,
+                in: bounds
+            )
+            return CGPoint(
+                x: min(max((point.x - content.minX) / max(content.width, 1), 0), 1),
+                y: min(max((point.y - content.minY) / max(content.height, 1), 0), 1)
+            )
+        }
+    }
+}
+
+struct MultiPhotoFocusReticleOverlay: View {
+    let state: MultiPhotoFocusState
+    let sourceAspectRatio: CGFloat?
+    let targetAspectRatio: CGFloat?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let content = multiPhotoContentRect(
+                sourceAspectRatio: sourceAspectRatio,
+                targetAspectRatio: targetAspectRatio,
+                in: CGRect(origin: .zero, size: proxy.size)
+            )
+            VStack(spacing: 3) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 3)
+                        .stroke(Color.yellow, lineWidth: 1.5)
+                        .frame(width: 38, height: 38)
+                    switch state.phase {
+                    case .adjusting, .queued:
+                        ProgressView().tint(.yellow).scaleEffect(0.65)
+                    case .locked:
+                        Image(systemName: "lock.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(.yellow)
+                    case .failed, .tooClose:
+                        Image(systemName: "exclamationmark")
+                            .font(.caption.bold())
+                            .foregroundStyle(.yellow)
+                    case .idle, .converged:
+                        EmptyView()
+                    }
+                }
+                if state.phase == .tooClose {
+                    Text("Near focus limit · Move farther away")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.yellow)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.68), in: Capsule())
+                }
+            }
+            .position(
+                x: content.minX + state.displayPoint.x * content.width,
+                y: content.minY + state.displayPoint.y * content.height
+            )
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+func multiPhotoAspectFitRect(
+    aspectRatio: CGFloat?,
+    in bounds: CGRect
+) -> CGRect {
+    guard let aspectRatio, aspectRatio.isFinite, aspectRatio > 0,
+          bounds.width > 0, bounds.height > 0 else { return bounds }
+    let boundsRatio = bounds.width / bounds.height
+    if aspectRatio > boundsRatio {
+        let height = bounds.width / aspectRatio
+        return CGRect(
+            x: bounds.minX,
+            y: bounds.midY - height / 2,
+            width: bounds.width,
+            height: height
+        )
+    }
+    let width = bounds.height * aspectRatio
+    return CGRect(
+        x: bounds.midX - width / 2,
+        y: bounds.minY,
+        width: width,
+        height: bounds.height
+    )
+}
+
+func multiPhotoContentRect(
+    sourceAspectRatio: CGFloat?,
+    targetAspectRatio: CGFloat?,
+    in bounds: CGRect
+) -> CGRect {
+    let target = multiPhotoAspectFitRect(aspectRatio: targetAspectRatio, in: bounds)
+    return multiPhotoAspectFitRect(aspectRatio: sourceAspectRatio, in: target)
+}

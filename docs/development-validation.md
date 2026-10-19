@@ -1973,3 +1973,8 @@ python3 baseline-safety/seal.py
 - App Review: 버전 1.0.3 유지, 기존 제출(`2a6bcaaa-b3e8-4b77-be86-9cbfec3a8213`, build 26) 취소 후 build 34 선택, 심사 메모를 Build 34 기준으로 갱신(QR은 앨범이 아닌 라이브 미리보기, 탭 시 링크 열기), 신규 제출 `24b2f691-6bbc-4bc8-bc2e-ca33477cf5b0` → WAITING_FOR_REVIEW, 출시 방식 AFTER_APPROVAL 유지.
 - Artifact: `/private/tmp/SG2801-devlogs/TFREL1018E/` (resubmit.py, api-commands.jsonl, review-final.json, version-final.json).
 - 미검증: 실사용 AirPods 음질·연속 녹화 안정성, iPhone 18 Portrait 4032×4032 저장, PiP/QR 사용자 실기기 확인.
+
+## REF10-1020: 상위 10개 소스 분할 (동작 변경 없음)
+- 이동만 수행: CameraPreview(2)·ShotGuideCameraView(2)·CameraFeatureModels(2)·MultiPhotoCaptureService·MultiPhotoPreview·CameraControlsView·DeferredPhotoProcessing에서 독립 타입 묶음 10개를 새 파일로 분리(`MultiCamPreviewModels`, `DualAspectPreviewModels`, `CameraAdvancedSettingsViews`, `CameraFramingOverlays`, `CaptureResolutionModels`, `VideoCombinationFormatPolicy`, `MultiPhotoCaptureServiceModels`, `MultiPhotoPreviewSupportViews`, `CameraExposureStatusControl`, `DeferredPhotoProcessingSupport`). 파일 간 접근을 위해 `private`→internal 확대(`MultiPhotoPreviewSurfaceCoordinator` 포함).
+- 검증: `xcodebuild -scheme ShotGuide -destination generic/platform=iOS build` 및 `build-for-testing` 성공(`~/SG2801-devlogs/REF10/dd`). 실기기 테스트는 미실행(아이폰11 점유 중) — 성능·동작 통과 주장 없음.
+- 실기기(iPhone 11 Pro) `ShotGuideTests` 전체: 819건 중 알려진 실패만 남음(AudioWaveformMeter·Korean labels·ACTPER1005×4·OMNMX1015A·QueuedMicrophonePreroll·IP11V1013A). RESOPT1002·TMPEX913B4는 첫 실행에서 실패(LMDB MAP_FULL 환경 로그 동반)했으나 단독 재실행 통과. 로그 `~/SG2801-devlogs/REF10/test.log`.
