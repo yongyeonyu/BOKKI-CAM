@@ -130,11 +130,11 @@ public enum VideoModeStabilizationPolicy {
     // recording graph or attach a second full-size stream.
     // Audio enhancement, Horizon and time-lapse retain their existing writers.
     public static func requiresSharedHighRateMovieData(
-        mode: CameraMode, enhancedMicrophoneEnabled: Bool,
+        mode: CameraMode,
         horizonLockEnabled: Bool, timeLapseIntervalSeconds: Double, requestedFPS: Double,
         requestedWidth: Int = 0, requestedHeight: Int = 0
     ) -> Bool {
-        mode == .video && !enhancedMicrophoneEnabled
+        mode == .video
             && !horizonLockEnabled && timeLapseIntervalSeconds == 0
             && requestedFPS.isFinite && requestedFPS >= 0
             && (requestedFPS == 0 || requestedFPS >= 60
@@ -260,12 +260,11 @@ public enum VideoModeStabilizationPolicy {
     public static func videoDataOutputCarriesRecordingSamples(
         for mode: CameraMode,
         horizonLockEnabled: Bool,
-        enhancedMicrophoneEnabled: Bool,
         timeLapseIntervalSeconds: Double
     ) -> Bool {
         if mode == .timeLapse { return true }
         if mode == .video {
-            return horizonLockEnabled || enhancedMicrophoneEnabled || timeLapseIntervalSeconds > 0
+            return horizonLockEnabled || timeLapseIntervalSeconds > 0
         }
         return mode == .cinematic && horizonLockEnabled
     }

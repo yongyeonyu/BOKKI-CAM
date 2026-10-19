@@ -277,8 +277,6 @@ final class CameraRecordingRepeatProbe {
                 settings.multiCamProcessingMode = .softwareAndHardware
             }
             settings.includeAudio = mode.resolvedAudioInclusion(requested: true)
-            settings.enhancedMicrophoneEnabled = isPerformanceSoak
-                && arguments.contains("-ShotGuideUITestRecordingOmni")
             settings.timerDuration = 0
             settings.saveToPhotos = true
             settings.outputStoragePolicy = .originalAndProcessed
@@ -791,8 +789,7 @@ final class CameraRecordingRepeatProbe {
                             "single_creator": String(camera.settings.isSingleSensorCreator),
                             "selected_aspect": camera.settings.aspectRatio.rawValue,
                             "software_aperture": String(camera.settings.softwareApertureEnabled),
-                            "selected_lut": camera.editingLUTIdentifier,
-                            "enhanced_microphone": String(camera.settings.enhancedMicrophoneEnabled)])
+                            "selected_lut": camera.editingLUTIdentifier])
         phase = "cycle_\(cycle)_photos_resource_validation"
         let destination = directory.appendingPathComponent(id, isDirectory: true)
         try await Task.detached(priority: .utility) {

@@ -565,33 +565,6 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     @MainActor
-    func testALLTMP0002MicrophoneConflictPreservesRequestedFormatUntilDecision() {
-        let format = CameraFormat(id: "wide-video", deviceID: "wide", position: .back,
-            width: 3840, height: 2160, minimumFrameRate: 24, maximumFrameRate: 30,
-            pixelFormatType: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-            supportsHDR: false, supportsMultiCam: true,
-            supportsCinematicVideo: false, supportsSpatialVideo: false)
-        var capability = CaptureCapability(hasBackCamera: true)
-        capability.formats = [format]
-        let controller = CameraCaptureController(capability: capability)
-        var previous = ShotGuideCaptureSettings.default
-        previous.mode = .video
-        previous.lensID = "wide"
-        previous.horizonLockMode = .off
-        previous.enhancedMicrophoneEnabled = true
-        previous.videoResolution = .uhd4K
-        previous.frameRate = 30
-        controller.settings = previous
-        var requested = previous
-        requested.videoResolution = CaptureVideoResolution(width: 4032, height: 3024)
-        controller.applySettings(requested)
-        // MICAUTO1019: with Enhanced Microphone removed, the microphone never blocks a
-        // format choice, so no conflict is raised and the request stays enhanced-off.
-        XCTAssertNil(controller.microphoneFormatConflict)
-        XCTAssertFalse(controller.settings.enhancedMicrophoneEnabled)
-    }
-
-    @MainActor
     func testLVHAP27001BubbleCenterRequiresBothAxesAndRearmsOutsideReleaseBand() {
         func gravity(_ degrees: Double) -> Double { sin(degrees * .pi / 180) }
         XCTAssertFalse(CameraLevelMonitor.bubbleIsCentered(x: 0, y: gravity(3), wasCentered: false))
@@ -956,7 +929,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(resolved.horizonLockMode, .off)
         XCTAssertFalse(resolved.hdrEnabled)
         // MICAUTO1019: Enhanced Microphone is removed; a stored YES is ignored.
-        XCTAssertFalse(resolved.enhancedMicrophoneEnabled)
     }
 
     func testTMPEX913A1RegionalPreferencesKeepIndependentLUTStrengths() throws {
@@ -2070,13 +2042,10 @@ final class CameraFeatureModelsTests: XCTestCase {
         defaults.set(true, forKey: "camera.audio.enhancedMicrophoneEnabled")
 
         let loaded = CameraCaptureController.loadSettings(defaults: defaults)
-        XCTAssertFalse(loaded.enhancedMicrophoneEnabled)
         XCTAssertEqual(loaded.effectiveMicrophoneMode, .auto)
 
         var settings = loaded
-        settings.enhancedMicrophoneEnabled = true
         settings.enforceAudioPolicy()
-        XCTAssertFalse(settings.enhancedMicrophoneEnabled)
 
         settings.microphoneMode = .all
         CameraCaptureController.saveSettings(settings, defaults: defaults, arguments: [])
@@ -2547,7 +2516,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(settings.rgbParadeEnabled)
         XCTAssertFalse(settings.vectorscopeEnabled)
         XCTAssertFalse(settings.frontScreenLightEnabled)
-        XCTAssertFalse(settings.enhancedMicrophoneEnabled)
         XCTAssertEqual(settings.videoPerformancePolicy, .automatic)
         XCTAssertEqual(settings.videoEncodingQuality, .high)
         XCTAssertEqual(settings.dualEncoderTopology, .automatic)
@@ -4668,9 +4636,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         let name = "MICEN913A1.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        XCTAssertFalse(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
         defaults.set(true, forKey: "camera.audio.enhancedMicrophoneEnabled")
-        XCTAssertFalse(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
         var settings = ShotGuideCaptureSettings.default
         settings.microphoneMode = .all
         CameraCaptureController.saveSettings(settings, defaults: defaults, arguments: [])
@@ -4681,82 +4647,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         CameraCaptureController.saveSettings(suppressed, defaults: defaults,
             arguments: ["-ShotGuideUITestNoPreferencePersistence"])
         XCTAssertEqual(CameraCaptureController.loadSettings(defaults: defaults).effectiveMicrophoneMode, .all)
-    }
-
-    func testEnhancedMicrophonePresentationDoesNotInventLiveInputs() {
-        let empty = EnhancedMicrophonePresentation.snapshots([])
-        XCTAssertEqual(empty.map(\.label), ["Front", "Rear", "Omni"])
-        XCTAssertTrue(empty.allSatisfy { $0.updateSequence == 0 && $0.availabilityLabel == "N/A" })
-        let front = AudioWaveformSnapshot(
-            routeID: "enhanced.front", label: "Front", samples: [0.2], rmsDecibels: -20,
-            peakDecibels: -10, peakHoldDecibels: -10, isClipping: false, isShared: false,
-            presentationTime: 10, updateSequence: 1
-        )
-        let one = EnhancedMicrophonePresentation.snapshots([front])
-        XCTAssertEqual(one[0], front)
-        XCTAssertEqual(one.filter { $0.updateSequence > 0 }.count, 1)
-        let external = AudioWaveformSnapshot(
-            routeID: "enhanced.external", label: "External", samples: [0.4], rmsDecibels: -14,
-            peakDecibels: -8, peakHoldDecibels: -8, isClipping: false, isShared: false,
-            presentationTime: 10.1, updateSequence: 2
-        )
-        let routed = EnhancedMicrophonePresentation.snapshots([front, external])
-        XCTAssertEqual(routed.filter { $0.updateSequence > 0 }.count, 1)
-        XCTAssertEqual(routed[2].samples, external.samples)
-        XCTAssertEqual(routed[2].availabilityLabel, "External")
-    }
-
-    func testMICWF913A1EnhancedMicrophoneRequiresThreeGenuineLiveRoutes() {
-        XCTAssertFalse(EnhancedMicrophonePresentation.hasAllBuiltInRoutes([]))
-        XCTAssertFalse(EnhancedMicrophonePresentation.hasAllBuiltInRoutes([
-            "enhanced.omni", "enhanced.omni", "enhanced.omni"
-        ]))
-        XCTAssertFalse(EnhancedMicrophonePresentation.hasAllBuiltInRoutes([
-            "enhanced.front", "enhanced.back"
-        ]))
-        XCTAssertTrue(EnhancedMicrophonePresentation.hasAllBuiltInRoutes([
-            "enhanced.front", "enhanced.back", "enhanced.omni"
-        ]))
-
-        let snapshots = [
-            ("enhanced.front", "Front", Float(0.18), 11.0),
-            ("enhanced.back", "Rear", Float(0.12), 11.2),
-            ("enhanced.omni", "Omni", Float(0.08), 11.4)
-        ].enumerated().map { index, value in
-            AudioWaveformSnapshot(
-                routeID: value.0, label: value.1,
-                samples: Array(repeating: value.2, count: 48),
-                rmsDecibels: -Float(18 + index * 4), peakDecibels: -10,
-                peakHoldDecibels: -8, isClipping: false, isShared: false,
-                presentationTime: value.3, updateSequence: UInt64(index + 1)
-            )
-        }
-        let presented = EnhancedMicrophonePresentation.snapshots(snapshots)
-        XCTAssertEqual(presented.map(\.routeID), [
-            "enhanced.front", "enhanced.back", "enhanced.omni"
-        ])
-        XCTAssertTrue(presented.allSatisfy {
-            $0.samples.count == 48 && $0.updateSequence > 0 && $0.availabilityLabel == nil
-        })
-    }
-
-    func testEnhancedMicrophoneWriterIsLimitedToNormalVideo() {
-        var settings = ShotGuideCaptureSettings.default
-        settings.mode = .video
-        // MICAUTO1019: a requested Enhanced Microphone no longer changes the Video graph;
-        // it keeps the native movie output like an ordinary take.
-        let ordinaryVideo = CaptureGraphDescriptor.forSettings(settings)
-        XCTAssertTrue(ordinaryVideo.movieOutput)
-        settings.enhancedMicrophoneEnabled = true
-        XCTAssertEqual(CaptureGraphDescriptor.forSettings(settings), ordinaryVideo)
-        settings.enhancedMicrophoneEnabled = false
-        for mode in CameraMode.allCases where mode != .video {
-            settings.mode = mode
-            let ordinary = CaptureGraphDescriptor.forSettings(settings)
-            settings.enhancedMicrophoneEnabled = true
-            XCTAssertEqual(CaptureGraphDescriptor.forSettings(settings), ordinary)
-            settings.enhancedMicrophoneEnabled = false
-        }
     }
 
     func testVideoAudioWaveformRejectsPreviousCameraRoute() {
@@ -6007,51 +5897,11 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
                      supportsSpatialVideo: false, supportedStabilizationModes: modes)
     }
 
-    func testVideoRetainsSupported720pWithoutChangingMaximumCombinationDefault() {
-        var settings = ShotGuideCaptureSettings.default
-        settings.mode = .video
-        settings.lensID = "wide"
-        settings.videoStabilizationChoice = .off
-        settings.enhancedMicrophoneEnabled = true
-        settings.aspectRatio = .sixteenByNine
-        var capability = CaptureCapability()
-        capability.formats = [
-            format("4k", 3840, 2160, 30),
-            format("hd", 1280, 720, 60),
-            format("sub-hd", 960, 540, 60),
-            format("unsupported-mic", 1920, 1080, 240, multiCam: false)
-        ]
-        let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
-        XCTAssertEqual(options.first?.resolution, .uhd4K)
-        XCTAssertEqual(options.first?.frameRate, 30)
-        XCTAssertEqual(Set(options.map(\.resolution)), Set([.uhd4K, .hd720]))
-        XCTAssertTrue(options.contains { $0.resolution == .hd720 && $0.frameRate == 60 })
-    }
-
-    func testCombinationIntersectionAndResolutionBeforeFPS() {
-        var settings = ShotGuideCaptureSettings.default
-        settings.mode = .video
-        settings.lensID = "wide"
-        settings.enhancedMicrophoneEnabled = true
-        settings.shakeStabilizationStrength = .high
-        settings.aspectRatio = .sixteenByNine
-        var capability = CaptureCapability()
-        capability.formats = [format("full", 4032, 3024, 30, multiCam: false),
-            format("4k", 3840, 2160, 30), format("fast", 1920, 1080, 240),
-            format("other", 4096, 3072, 60, lens: "tele"),
-            format("standard-only", 4096, 2160, 60, modes: [1])]
-        let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
-        XCTAssertEqual(options.first?.resolution, CaptureVideoResolution(width: 4096, height: 2160))
-        XCTAssertEqual(options.first?.frameRate, 60)
-        XCTAssertEqual(Set(options.map(\.resolution)), Set([.uhd4K, .hd1080, CaptureVideoResolution(width: 4096, height: 2160)]))
-    }
-
     // NATIVE43: 4:3 video lists and selects only native 4:3 rasters, so no crop re-encode is needed.
     func testFourByThreeVideoListsOnlyNativeFourByThreeFormats() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
         settings.lensID = "wide"
-        settings.enhancedMicrophoneEnabled = false
         settings.aspectRatio = .fourByThree
         var capability = CaptureCapability()
         capability.formats = [format("full", 4032, 3024, 30), format("4k", 3840, 2160, 60),
@@ -6071,7 +5921,6 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
         settings.lensID = "wide"
-        settings.enhancedMicrophoneEnabled = false
         settings.aspectRatio = .fourByThree
         settings.videoResolution = .uhd4K
         settings.frameRate = 60
@@ -6092,7 +5941,6 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
         settings.lensID = "wide"
-        settings.enhancedMicrophoneEnabled = false
         settings.horizonLockMode = .lock360
         settings.shakeStabilizationStrength = .high
         var capability = CaptureCapability()
@@ -6112,8 +5960,6 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         updated.frameRate = 24
         XCTAssertFalse(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
         XCTAssertFalse(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: updated, updated: updated))
-        updated.enhancedMicrophoneEnabled.toggle()
-        XCTAssertTrue(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
         updated = previous
         updated.shakeStabilizationStrength = .high
         XCTAssertFalse(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
@@ -6194,7 +6040,6 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         settings.mode = .video
         settings.lensID = nil
         settings.aspectRatio = .sixteenByNine  // NATIVE43: 4:3 lists only native 4:3 rasters
-        settings.enhancedMicrophoneEnabled = false
         var capability = CaptureCapability()
         capability.activeVideoDeviceID = "virtual"
         capability.zoomReadback.activeLensID = "wide"
@@ -6906,23 +6751,23 @@ extension CameraFeatureModelsTests {
 extension CameraFeatureModelsTests {
     func testIP11V1013ASharedHighRateMovieDataPreservesOtherRecordingRoutes() {
         func shared(mode: CameraMode = .video,
-                    enhanced: Bool = false, horizon: Bool = false, interval: Double = 0,
+                    horizon: Bool = false, interval: Double = 0,
                     fps: Double = 60) -> Bool {
             VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
-                mode: mode, enhancedMicrophoneEnabled: enhanced,
+                mode: mode,
                 horizonLockEnabled: horizon, timeLapseIntervalSeconds: interval, requestedFPS: fps)
         }
         XCTAssertTrue(shared()); XCTAssertTrue(shared(fps: 240))
         XCTAssertTrue(shared(fps: 0)); XCTAssertFalse(shared(fps: -1))
-        XCTAssertFalse(shared(fps: 30)); XCTAssertFalse(shared(enhanced: true))
+        XCTAssertFalse(shared(fps: 30))
         XCTAssertFalse(shared(horizon: true)); XCTAssertFalse(shared(interval: 1))
         XCTAssertFalse(shared(mode: .cinematic))
         XCTAssertFalse(shared(fps: .nan))
         XCTAssertTrue(VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(mode: .video,
-            enhancedMicrophoneEnabled: false, horizonLockEnabled: false, timeLapseIntervalSeconds: 0,
+            horizonLockEnabled: false, timeLapseIntervalSeconds: 0,
             requestedFPS: 30, requestedWidth: 4032, requestedHeight: 3024))
         XCTAssertFalse(VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(mode: .video,
-            enhancedMicrophoneEnabled: false, horizonLockEnabled: false, timeLapseIntervalSeconds: 0,
+            horizonLockEnabled: false, timeLapseIntervalSeconds: 0,
             requestedFPS: 30, requestedWidth: 3840, requestedHeight: 2160))
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video; settings.includeAudio = true

@@ -443,10 +443,6 @@ final class CameraCaptureController {
         presentsScreenRecordingRecovery = true
     }
     var lastError: String?
-    private(set) var microphoneFormatConflict: String?
-    private var pendingMicrophoneSettings: ShotGuideCaptureSettings?
-    private var pendingMicrophoneSupportedSettings: ShotGuideCaptureSettings?
-    var hasSupportedMicrophoneAlternative: Bool { pendingMicrophoneSupportedSettings != nil }
 
     private(set) var thermalWarningMessage: String?
     private(set) var diagnosticsExportStatus: String?
@@ -771,17 +767,11 @@ final class CameraCaptureController {
     private(set) var activeCaptureGraph: ActiveCaptureGraph = .none
     private(set) var recoveryModeAvailable: CameraMode?
     private(set) var audioWaveforms: [AudioWaveformSnapshot] = []
-    private(set) var enhancedMicrophoneStatus = "Off"
 
     var displayedAudioWaveforms: [AudioWaveformSnapshot] {
-        let base = settings.mode == .video && settings.enhancedMicrophoneEnabled
-            ? EnhancedMicrophonePresentation.snapshots(
-                audioWaveforms,
-                directionalRoutes: settings.usesMultiCamSession
-            ) : audioWaveforms
         // MICWGT2901: every input feeding the take gets its own card: the iPhone
         // track (live only while the dual-route take runs) and AirPods.
-        return base + [iPhoneTrackMicrophone, airPodsMicrophone].compactMap { $0 }
+        return audioWaveforms + [iPhoneTrackMicrophone, airPodsMicrophone].compactMap { $0 }
     }
 
     /// AIRWGT2801: left-docked AirPods microphone card, shown while a Bluetooth
@@ -975,7 +965,6 @@ final class CameraCaptureController {
     private(set) var airPodsRecordingStatus: String?
     private var completedAirPodsAudioPlan: AirPodsMovieAudioPlan?
     private var airPodsOwningGraph: ActiveCaptureGraph = .none
-    private var recordingEffectiveEnhancedMicrophone = false
     private var interruptionRecoveryPending = false
     private var recordingRuntimeRecoveryError: NSError?
     private var photoDuringRecordingInFlight = false
@@ -1496,15 +1485,6 @@ final class CameraCaptureController {
             settings.zoomFactor = 1
             needsInitialVideoDefaults = false
         }
-#if targetEnvironment(simulator)
-        if launchArguments.contains("-ShotGuideUITestEnhancedMicrophone") {
-            settings.mode = .video
-            settings.enhancedMicrophoneEnabled = true
-            settings.enforceAudioPolicy()
-            pendingRecoverySettings = nil
-            recoveryModeAvailable = nil
-        }
-#endif
         if launchArguments.contains("-ShotGuideUITestRideHUDPreview") {
             settings.mode = .dualCapture
             settings.rideHUDEnabled = true
@@ -1783,9 +1763,6 @@ final class CameraCaptureController {
             guard let self else { return }
             do {
                 await self.captureService.setAudioWaveformMeter(self.audioWaveformMeter)
-                await self.captureService.setEnhancedMicrophoneObserver { [weak self] status in
-                    Task { @MainActor [weak self] in self?.enhancedMicrophoneStatus = status }
-                }
                 await self.captureService.setHorizonLockFailureObserver { [weak self] message in
                     Task { @MainActor [weak self] in
                         self?.handleHorizonLockRuntimeFailure(message)
@@ -2578,20 +2555,17 @@ final class CameraCaptureController {
 
     private func handleAudioWaveformSnapshots(_ snapshots: [AudioWaveformSnapshot]) {
         if settings.mode == .video,
-           !settings.enhancedMicrophoneEnabled,
            !Self.audioWaveformsMatchVideoCamera(snapshots, position: settings.position) {
             audioWaveforms = []
             return
         }
         guard !snapshots.isEmpty else {
-            let enhanced = settings.mode == .video && settings.enhancedMicrophoneEnabled
-            let shouldRetainDuringTransition = !enhanced && Self.shouldRetainAudioWaveforms(
+            let shouldRetainDuringTransition = Self.shouldRetainAudioWaveforms(
                 duringModeTransition: isModeTransitioning,
                 targetMode: settings.mode,
                 hasDisplayedWaveforms: !audioWaveforms.isEmpty
             )
             let shouldRetainForActiveVideoPresentation = isLifecycleActive
-                && !enhanced
                 && settings.mode.requiresVideoRecording
                 && settings.mode != .timeLapse
                 && !audioWaveforms.isEmpty
@@ -3018,7 +2992,6 @@ final class CameraCaptureController {
                 "active_device": capability.activeVideoDeviceID ?? "unavailable",
                 "position": candidate.position.rawValue, "format_count": String(capability.formats.count),
                 "horizon": candidate.horizonLockMode.rawValue,
-                "enhanced_mic": String(candidate.enhancedMicrophoneEnabled),
                 "stabilization": String(describing: candidate.stabilization),
                 "shake_strength": candidate.shakeStabilizationStrength.rawValue
             ])
@@ -3031,7 +3004,6 @@ final class CameraCaptureController {
             "request_id": "FMTMIC2701", "lens": candidate.lensID ?? capability.activeVideoDeviceID ?? "unavailable",
             "resolution": maximum.resolution.rawValue, "frame_rate": String(maximum.frameRate),
             "horizon": candidate.horizonLockMode.rawValue,
-            "enhanced_mic": String(candidate.enhancedMicrophoneEnabled),
             "shake_strength": candidate.shakeStabilizationStrength.rawValue,
             "options": options.map { "\($0.resolution.rawValue)@\($0.frameRate)" }.joined(separator: "|")
         ])
@@ -3119,8 +3091,7 @@ final class CameraCaptureController {
 
     private func applyValidatedSettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool) {
         let updated = updated.enforcingAudioPolicy()
-        guard !isRecording || (updated.enhancedMicrophoneEnabled == settings.enhancedMicrophoneEnabled
-            && updated.effectiveMicrophoneMode == settings.effectiveMicrophoneMode
+        guard !isRecording || (updated.effectiveMicrophoneMode == settings.effectiveMicrophoneMode
             && updated.horizonLockMode == settings.horizonLockMode) else { return }
         let previous = settings
         let manualControlsChanged = previous.exposureControlMode != updated.exposureControlMode
@@ -3163,7 +3134,6 @@ final class CameraCaptureController {
             || previous.shakeStabilizationStrength != updated.shakeStabilizationStrength
             || previous.videoStabilizationChoice != updated.videoStabilizationChoice
             || previous.includeAudio != updated.includeAudio
-            || previous.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled
             // MICAUTO1019: Auto/All reconfigures the audio input only, never the video format.
             || previous.effectiveMicrophoneMode != updated.effectiveMicrophoneMode
             || previous.horizonLockMode != updated.horizonLockMode
@@ -6073,9 +6043,7 @@ final class CameraCaptureController {
                     activeCaptureSignature = plan.signature
                     levelMonitor.start()
                     if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestAudioLevelMeters") {
-                        audioWaveforms = Self.simulatorAudioLevelMeterSnapshots(
-                            enhanced: settings.mode == .video && settings.enhancedMicrophoneEnabled
-                        )
+                        audioWaveforms = Self.simulatorAudioLevelMeterSnapshots()
                     }
                 } catch {
                     guard isLifecycleActive, lifecycleGeneration == generation else { return }
@@ -6179,26 +6147,10 @@ final class CameraCaptureController {
                         CameraDiagnostics.shared.record("video_initial_format_selected", fields: [
                             "resolution": settings.videoResolution.rawValue,
                             "frame_rate": String(settings.frameRate),
-                            "enhanced_mic": String(settings.enhancedMicrophoneEnabled),
                             "stabilization_choice": settings.effectiveVideoStabilizationChoice.rawValue,
                             "lens_kind": "wide",
                             "zoom": "1"
                         ])
-                    }
-                }
-                // A restored enhanced-mic preference needs the same explicit
-                // format decision as a live menu change, before building a graph.
-                if settings.mode == .video, settings.enhancedMicrophoneEnabled {
-                    if capability.formats.isEmpty {
-                        capability = try await discoverAuthorizedCapabilities()
-                        guard isLifecycleActive, lifecycleGeneration == generation else { return }
-                    }
-                    if presentMicrophoneFormatConflictIfNeeded(settings) {
-                        accessState = .unavailable
-                        hasActiveCaptureSession = false
-                        isModeTransitioning = false
-                        isBusy = false
-                        return
                     }
                 }
                 let requestedMode = settings.mode
@@ -7061,59 +7013,6 @@ final class CameraCaptureController {
         CameraLaunchJournal.clearRecovery()
     }
 
-    private func presentMicrophoneFormatConflictIfNeeded(_ candidate: ShotGuideCaptureSettings) -> Bool {
-        guard candidate.mode == .video, candidate.enhancedMicrophoneEnabled,
-              !candidate.videoResolution.isAutomatic, !capability.formats.isEmpty else { return false }
-        let lens = candidate.lensID ?? settings.lensID
-        let formats = capability.formats.filter {
-            (lens == nil ? $0.position == candidate.position : $0.deviceID == lens)
-                && $0.supportsMultiCam && $0.supportsStandardVideoColor(hdrEnabled: candidate.hdrEnabled)
-        }
-        guard !formats.contains(where: {
-            $0.width == candidate.videoResolution.width && $0.height == candidate.videoResolution.height
-                && (candidate.frameRate <= 0 || (candidate.frameRate >= $0.minimumFrameRate - 0.01
-                    && candidate.frameRate <= $0.maximumFrameRate + 0.01))
-        }) else { return false }
-        pendingMicrophoneSettings = candidate
-        let best = formats.sorted {
-            let left = Int64($0.width) * Int64($0.height)
-            let right = Int64($1.width) * Int64($1.height)
-            return left == right ? $0.maximumFrameRate > $1.maximumFrameRate : left > right
-        }.first
-        pendingMicrophoneSupportedSettings = best.map { format in
-            var supported = candidate
-            supported.videoResolution = CaptureVideoResolution(width: format.width, height: format.height)
-            supported.frameRate = min(max(candidate.frameRate > 0 ? candidate.frameRate : 30,
-                                          format.minimumFrameRate), format.maximumFrameRate)
-            return supported
-        }
-        let alternative = pendingMicrophoneSupportedSettings.map {
-            "Enhanced Microphone supports \($0.videoResolution.rawValue) at \(Int($0.frameRate)) fps."
-        } ?? "Enhanced Microphone is unavailable for this lens."
-        microphoneFormatConflict = "The selected resolution / FPS cannot be used with Enhanced Microphone. " + alternative
-        CameraDiagnostics.shared.record("enhanced_microphone_format_conflict", fields: [
-            "requested_resolution": candidate.videoResolution.rawValue,
-            "requested_fps": String(candidate.frameRate),
-            "lens": lens ?? "automatic",
-            "supported_resolution": pendingMicrophoneSupportedSettings?.videoResolution.rawValue ?? "unavailable",
-            "supported_fps": pendingMicrophoneSupportedSettings.map { String($0.frameRate) } ?? "unavailable",
-            "active_session": String(hasActiveCaptureSession)
-        ])
-        return true
-    }
-
-    func resolveMicrophoneFormatConflict(useEnhanced: Bool?) {
-        let candidate = useEnhanced == true ? pendingMicrophoneSupportedSettings : pendingMicrophoneSettings
-        microphoneFormatConflict = nil
-        pendingMicrophoneSettings = nil
-        pendingMicrophoneSupportedSettings = nil
-        guard let useEnhanced, var candidate else { return }
-        candidate.enhancedMicrophoneEnabled = useEnhanced
-        let needsRestart = !hasActiveCaptureSession && accessState != .ready
-        applySettings(candidate, requiresReconfiguration: true)
-        if needsRestart { retryCameraStart() }
-    }
-
     func applySettings(_ updated: ShotGuideCaptureSettings, requiresReconfiguration: Bool) {
         guard Self.isEnabledProductMode(updated.mode) else { return }
         if requiresReconfiguration, startupTask != nil, accessState != .ready {
@@ -7123,7 +7022,6 @@ final class CameraCaptureController {
         invalidateHorizonLockPreflight()
         var updated = updated.enforcingAudioPolicy()
         guard !(isBusy && requiresReconfiguration) else { return }
-        if presentMicrophoneFormatConflictIfNeeded(updated) { return }
         if let profile = pendingModeProfile, profile.settings.mode == updated.mode {
             pendingModeProfile = nil
             restoreModeProfileExtras(profile)
@@ -7206,8 +7104,7 @@ final class CameraCaptureController {
             || previousSettings.videoCaptureFraming != updated.videoCaptureFraming {
             updateVideoRotation()
         }
-        if previousSettings.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled {
-            enhancedMicrophoneStatus = updated.enhancedMicrophoneEnabled ? "Preparing microphone inputs" : "Off"
+        if previousSettings.effectiveMicrophoneMode != updated.effectiveMicrophoneMode {
             audioWaveforms = []
         }
         Self.saveSettings(updated)
@@ -8158,8 +8055,6 @@ final class CameraCaptureController {
                 )
                 let airPodsActive = usesScreenCapture ? false
                     : try await prepareAirPodsRecording(settings: captureSettings)
-                if airPodsActive { captureSettings.enhancedMicrophoneEnabled = false }
-                recordingEffectiveEnhancedMicrophone = captureSettings.enhancedMicrophoneEnabled
                 await applyVideoRotation(
                     for: orientationState,
                     physicalOrientation: physicalOrientation
@@ -8186,7 +8081,6 @@ final class CameraCaptureController {
                     }
                     publishDiagnosticsStatus("PIP + HUD records the whole app screen at system quality. iOS may ask for recording permission.")
                     try await multiCameraScreenRecording.start(includeAudio: captureSettings.includeAudio,
-                        usesOmni: captureSettings.enhancedMicrophoneEnabled,
                         savePerRouteWAV: captureSettings.savePerRouteWAV,
                         hasPostOnlyEffects: activeSoftwareApertureFNumber != nil || recordingRegionalLUTSnapshot != nil)
                 } else if usesIndependentDualAspect {
@@ -8638,8 +8532,7 @@ final class CameraCaptureController {
                             ? dualPreviewConfigurationSnapshot : nil,
                         hud: hud,
                         denoise: permitsAutomaticDenoiseCopy && !recordingUsesMultiCam
-                            && recordingMode != .dualAspect && recordingMode != .timeLapse && recordingMode != .cinematic
-                            && !(recordingMode == .video && recordingEffectiveEnhancedMicrophone),
+                            && recordingMode != .dualAspect && recordingMode != .timeLapse && recordingMode != .cinematic,
                         dualAspectPlan: sharedPlan,
                         lutBackgroundOnly: regionalLUTSnapshot != nil,
                         independentDualAspectConfiguration: usesIndependentDualAspect
@@ -9286,7 +9179,6 @@ final class CameraCaptureController {
                     if let sourceURL = result.fileURL { stagingFiles.insert(sourceURL) }
                     if !prioritizeDurableSave,
                        recordingMode != .timeLapse,
-                       !(recordingMode == .video && settings.enhancedMicrophoneEnabled),
                        let sourceURL = result.fileURL {
                         do {
                             if shouldSaveToPhotos, !result.savedToPhotos {

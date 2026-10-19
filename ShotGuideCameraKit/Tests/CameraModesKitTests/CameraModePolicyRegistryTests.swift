@@ -130,7 +130,6 @@ final class CameraModePolicyRegistryTests: XCTestCase {
             let descriptor = SingleCameraGraphPolicy.descriptor(
                 for: CaptureSettings(mode: mode, includeAudio: true),
                 livePhotoEnabled: true,
-                enhancedMicrophoneEnabled: false,
                 horizonLockEnabled: false
             )
 
@@ -151,21 +150,10 @@ final class CameraModePolicyRegistryTests: XCTestCase {
         }
     }
 
-    func testSingleCameraGraphDescriptorAccountsForHorizonLockEnhancedAudioAndLivePhoto() {
-        let enhanced = SingleCameraGraphPolicy.descriptor(
-            for: CaptureSettings(mode: .video),
-            livePhotoEnabled: false,
-            enhancedMicrophoneEnabled: true,
-            horizonLockEnabled: false
-        )
-        XCTAssertFalse(enhanced.movieOutput)
-        XCTAssertTrue(enhanced.videoDataOutput)
-        XCTAssertTrue(enhanced.audioInput)
-
+    func testSingleCameraGraphDescriptorAccountsForHorizonLockAndLivePhoto() {
         let horizonVideo = SingleCameraGraphPolicy.descriptor(
             for: CaptureSettings(mode: .video),
             livePhotoEnabled: false,
-            enhancedMicrophoneEnabled: false,
             horizonLockEnabled: true
         )
         XCTAssertFalse(horizonVideo.movieOutput)
@@ -174,7 +162,6 @@ final class CameraModePolicyRegistryTests: XCTestCase {
         let horizonPhoto = SingleCameraGraphPolicy.descriptor(
             for: CaptureSettings(mode: .photo),
             livePhotoEnabled: false,
-            enhancedMicrophoneEnabled: false,
             horizonLockEnabled: true
         )
         XCTAssertTrue(horizonPhoto.photoOutput)
@@ -185,7 +172,6 @@ final class CameraModePolicyRegistryTests: XCTestCase {
         let livePhoto = SingleCameraGraphPolicy.descriptor(
             for: CaptureSettings(mode: .photo),
             livePhotoEnabled: true,
-            enhancedMicrophoneEnabled: false,
             horizonLockEnabled: false
         )
         XCTAssertTrue(livePhoto.audioInput)
@@ -200,7 +186,7 @@ extension CameraModePolicyRegistryTests {
             settings.mode = mode
             settings.includeAudio = audio
             return SingleCameraGraphPolicy.descriptor(for: settings, livePhotoEnabled: live,
-                enhancedMicrophoneEnabled: false, horizonLockEnabled: false, sharesMovieData: shared)
+                horizonLockEnabled: false, sharesMovieData: shared)
         }
         let photo = graph(.photo)
         // Single-sensor Creator is normalized to video by the app's adapter.

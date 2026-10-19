@@ -136,7 +136,6 @@ extension SingleCameraGraphDescriptor {
         return SingleCameraGraphPolicy.descriptor(
             for: contract,
             livePhotoEnabled: normalized.livePhotoEnabled,
-            enhancedMicrophoneEnabled: normalized.enhancedMicrophoneEnabled,
             horizonLockEnabled: normalized.horizonLockMode.isEnabled,
             sharesMovieData: sharesMovieData
         )
@@ -430,7 +429,6 @@ enum VideoCombinationFormatPolicy {
         updated.mode == .video && (previous.mode != .video
             || previous.position != updated.position || previous.lensID != updated.lensID
             || previous.horizonLockMode != updated.horizonLockMode
-            || previous.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled
             // STBAUT1011: toggling unified EIS resolves against the selected
             // format; it must not reset the user's resolution or frame rate.
             || previous.hdrEnabled != updated.hdrEnabled)
@@ -447,7 +445,6 @@ enum VideoCombinationFormatPolicy {
         var nativeAspectResult = Set<DualCaptureVideoOption>()
         for format in capability.formats where format.deviceID == deviceID && format.position == settings.position {
             guard format.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled),
-                  !settings.enhancedMicrophoneEnabled || format.supportsMultiCam,
                   stabilization.map({ format.supportedStabilizationModes.contains($0.rawValue) }) ?? true else { continue }
             let resolution = CaptureVideoResolution(width: format.width, height: format.height)
             guard isAction || resolution.atLeastHD720 else { continue }
@@ -2004,7 +2001,6 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var vectorscopeEnabled: Bool
     var frontScreenLightEnabled: Bool
     var includeAudio: Bool
-    var enhancedMicrophoneEnabled: Bool
     /// MICAUTO1019: built-in microphone selection for the movie's own audio track.
     /// `nil` (older saved settings) means `.auto`.
     var microphoneMode: CaptureMicrophoneMode? = nil
@@ -2123,7 +2119,6 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
         vectorscopeEnabled: false,
         frontScreenLightEnabled: false,
         includeAudio: true,
-        enhancedMicrophoneEnabled: false,
         mirrorFrontCamera: true,
         focusExposureLocked: false,
         autoMacroEnabled: true,
@@ -2160,9 +2155,6 @@ extension ShotGuideCaptureSettings {
 
     mutating func enforceAudioPolicy() {
         includeAudio = mode.resolvedAudioInclusion(requested: includeAudio)
-        // MICAUTO1019: Enhanced Microphone is removed. It forced a multi-camera session
-        // (and multi-cam-only formats, lowering resolution) just to get per-mic routes.
-        enhancedMicrophoneEnabled = false
     }
 
     func enforcingAudioPolicy() -> ShotGuideCaptureSettings {

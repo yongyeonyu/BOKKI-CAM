@@ -134,7 +134,7 @@ final class DualCapturePiPLeadingRangeTests: XCTestCase {
             )
             XCTFail("raw PiP must not bridge an internal video gap")
         } catch {
-            XCTAssertTrue(error.localizedDescription.contains("연속으로 디코딩"))
+            XCTAssertTrue(error.localizedDescription.contains("continuously decodable"))
             XCTAssertEqual(try Data(contentsOf: gappedURL), originalBytes)
             XCTAssertTrue(FileManager.default.fileExists(atPath: backURL.path))
         }

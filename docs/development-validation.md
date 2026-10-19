@@ -1,3 +1,10 @@
+## REMOVE1019 — 향상된 마이크 제거 · 한글 오류 문구 영어화 · 빌드 37 (2026-10-20)
+- 향상된 마이크(Enhanced Microphone)를 앱·패키지·테스트에서 제거했습니다(3개 파일과 관련 테스트 삭제). 설정의 옛 "켬" 값은 무시합니다. Auto/All 마이크 설정만 남습니다.
+- 한글 오류·상태·라벨 문구 약 456개를 영어로 바꿨습니다. 이를 검사하던 테스트 문구도 함께 갱신했습니다.
+- 파이프라인 측정 중 확인된 것: 실패 로그에서 영상 프레임 하나의 거부는 여전히 녹화를 실패시킵니다(RVWAP1015A 정책 유지, 결정 사항으로 남김). 외부 요인으로 끝난 영상은 보존하고 사진 앱에 저장합니다(UNSOL1019).
+- 검증: 아이폰 11 Pro에서 ShotGuideTests 819개 실행, 실패 11개. 이 중 `testQueuedMicrophonePrerollUsesRawEpoch…`는 원본 74d961f에서도 같은 4개 단언으로 실패함(기존 실패). `testACTPER1005MultiCameraRecords…`와 `testRESOPT1002…`는 단독 실행 시 두 번 모두 통과(기기 부하로 인한 간헐 실패). 나머지는 이전 기준선과 같은 항목입니다.
+- 명령/증거: /Users/u_mo_c/SG2801-devlogs/REMOVE1019/(full3.log, rr1.log, rr2.log, base74/r.log). 완료한 스크립트 재실행 금지.
+
 ## TFREL1019B — TestFlight 1.0.3(36) 완료 (2026-10-19)
 - main 508144e(향상된 마이크 제거와 Mic Auto/All, AirPods WAV, 멀티캠 경로 변경 오류 수정, 리뷰 수정, 개인정보 매니페스트 디스크 용량 선언). 정상 Release archive→export→upload 성공(delivery 2cd1be6f)→Apple VALID(빌드 ID 2cd1be6f-f53c-4d25-953a-996fc2c07d25, 1.0.3 train 확인)→BOKKI CAM Internal 그룹 152빌드, internalBuildState=IN_BETA_TESTING, 테스터 1명(API). 웹 TestFlight 화면 readback은 미실행.
 - 검증: 아이폰 11 Pro 유닛 274개 중 기존 실패 2개(한국어 라벨 카탈로그, 파형 타이밍)만 실패. 멀티캠 녹화 프로브는 아이폰 18에서 2회 성공(수정 전 `-11800` 재현 로그 확인). 아이폰 18 테스트 중 다른 세션의 기기 사용과 겹쳐 멀티캠 테스트 8개가 시스템 압력으로 시작하지 못했고, 아이폰 11 Pro에서 재실행해 통과. 실기기에서의 녹음 품질·WAV 싱크·해상도 유지는 사용자 확인 대기.

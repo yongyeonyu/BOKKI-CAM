@@ -5698,12 +5698,12 @@ final class ShotGuideUITests: XCTestCase {
         save.tap()
 
         XCTAssertTrue(grid.waitForExistence(timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("오버레이 그리드 1", in: grid, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("Overlay grid 1", in: grid, timeout: 10))
         let preview = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.overlayGrid.preview")
             .firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 1개", in: preview, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("1 custom overlay paths", in: preview, timeout: 10))
         XCTAssertTrue(capture.isEnabled && capture.isHittable)
         keepScreenshot("CAM30GRID1-overlay-grid-saved-preview")
 
@@ -5735,20 +5735,20 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(waitForAccessibilityValue("White|2.0|Dashed|Closed", in: styleReadback, timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("", in: preview, timeout: 5), "편집 중 저장된 오버레이를 이중 표시하면 안 됩니다.")
         app.buttons["shotguide.camera.overlayGrid.cancel"].tap()
-        XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 1개", in: preview, timeout: 5))
+        XCTAssertTrue(waitForAccessibilityValue("1 custom overlay paths", in: preview, timeout: 5))
 
         grid.tap()
         XCTAssertTrue(firstPreset.waitForExistence(timeout: 10))
         firstPreset.tap()
         XCTAssertTrue(
-            waitForAccessibilityValue("Rule of thirds + 오버레이 그리드 1", in: grid, timeout: 10)
+            waitForAccessibilityValue("Rule of thirds + Overlay grid 1", in: grid, timeout: 10)
         )
 
         grid.tap()
         let builtInOff = app.buttons["shotguide.camera.grid.preset.off"]
         XCTAssertTrue(builtInOff.waitForExistence(timeout: 10))
         builtInOff.tap()
-        XCTAssertTrue(waitForAccessibilityValue("오버레이 그리드 1", in: grid, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("Overlay grid 1", in: grid, timeout: 10))
 
         grid.tap()
         let nByN = app.buttons["shotguide.camera.grid.nByN"]
@@ -5764,12 +5764,12 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(dimension32.waitForExistence(timeout: 5))
         XCTAssertTrue(dimension32.isHittable)
         dimension32.tap()
-        XCTAssertTrue(waitForAccessibilityValue("32×32 + 오버레이 그리드 1", in: grid, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("32×32 + Overlay grid 1", in: grid, timeout: 10))
 
         grid.tap()
         XCTAssertTrue(builtInOff.waitForExistence(timeout: 10))
         builtInOff.tap()
-        XCTAssertTrue(waitForAccessibilityValue("오버레이 그리드 1", in: grid, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("Overlay grid 1", in: grid, timeout: 10))
 
         app.terminate()
         app.launchArguments = [
@@ -5785,10 +5785,10 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.camera.overlayGrid.preview")
             .firstMatch
         XCTAssertTrue(relaunchedGrid.waitForExistence(timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("오버레이 그리드 1", in: relaunchedGrid, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("Overlay grid 1", in: relaunchedGrid, timeout: 10))
         XCTAssertTrue(relaunchedPreview.waitForExistence(timeout: 10))
         XCTAssertTrue(
-            waitForAccessibilityValue("사용자 오버레이 경로 1개", in: relaunchedPreview, timeout: 10)
+            waitForAccessibilityValue("1 custom overlay paths", in: relaunchedPreview, timeout: 10)
         )
 
         relaunchedGrid.tap()
@@ -5799,9 +5799,9 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(cancel.waitForExistence(timeout: 10))
         cancel.tap()
         XCTAssertTrue(relaunchedGrid.waitForExistence(timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("오버레이 그리드 1", in: relaunchedGrid, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("Overlay grid 1", in: relaunchedGrid, timeout: 10))
         XCTAssertTrue(
-            waitForAccessibilityValue("사용자 오버레이 경로 1개", in: relaunchedPreview, timeout: 10)
+            waitForAccessibilityValue("1 custom overlay paths", in: relaunchedPreview, timeout: 10)
         )
 
         relaunchedGrid.tap()
@@ -5893,7 +5893,7 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.camera.overlayGrid.preview")
             .firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 2개", in: preview, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("2 custom overlay paths", in: preview, timeout: 10))
 
         app.terminate()
         app.launchArguments = [
@@ -5981,7 +5981,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(preview.waitForExistence(timeout: 10))
         XCTAssertTrue(
             waitForAccessibilityValue(
-                "50% 오버레이 사진, 사용자 오버레이 경로 1개",
+                "50% 오버레이 사진, 1 custom overlay paths",
                 in: preview,
                 timeout: 10
             )
@@ -6004,7 +6004,7 @@ final class ShotGuideUITests: XCTestCase {
         dismissDeviceStatusAlertIfNeeded()
 
         let expandedGrid = app.buttons.matching(
-            NSPredicate(format: "label == %@", "Grid, 오버레이 그리드 2")
+            NSPredicate(format: "label == %@", "Grid, Overlay grid 2")
         ).firstMatch
         let expandedPanel = app.scrollViews["shotguide.camera.expandedPanel"]
         XCTAssertTrue(expandedGrid.waitForExistence(timeout: 10))
@@ -6021,7 +6021,7 @@ final class ShotGuideUITests: XCTestCase {
         let relaunchedPreview = app.descendants(matching: .any)
             .matching(identifier: "shotguide.camera.overlayGrid.preview")
             .firstMatch
-        XCTAssertTrue(waitForAccessibilityValue("사용자 오버레이 경로 1개", in: relaunchedPreview, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("1 custom overlay paths", in: relaunchedPreview, timeout: 10))
         if !relaunchedPhotoState.exists { expandedGrid.tap() }
         XCTAssertTrue(waitForAccessibilityValue("None", in: relaunchedPhotoState, timeout: 10))
 
@@ -10272,7 +10272,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(photoDuringRecording.waitForExistence(timeout: 10))
         XCTAssertFalse(photoDuringRecording.isEnabled)
         XCTAssertTrue(
-            (photoDuringRecording.value as? String ?? "").contains("지원하지 않습니다"),
+            (photoDuringRecording.value as? String ?? "").contains("not supported"),
             "MultiCam 녹화 중 사진 버튼이 미지원 정책을 안내하지 않습니다: \(photoDuringRecording.value as? String ?? "missing")"
         )
 

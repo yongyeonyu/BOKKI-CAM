@@ -4,31 +4,13 @@ import XCTest
 @testable import VideoModes
 
 final class VideoFormatSelectionPolicyTests: XCTestCase {
-    func testExactFullSensorGateKeepsEnhancedMicrophoneVideoFallback() {
+    func testExactFullSensorGateRequiresTheFullSensorFormat() {
         XCTAssertTrue(VideoFormatSelectionPolicy.requiresExactFullSensorVideoFormat(
-            width: 4_032,
-            height: 3_024,
-            for: .video,
-            enhancedMicrophoneEnabled: false
-        ))
-        XCTAssertFalse(VideoFormatSelectionPolicy.requiresExactFullSensorVideoFormat(
-            width: 4_032,
-            height: 3_024,
-            for: .video,
-            enhancedMicrophoneEnabled: true
-        ))
+            width: 4_032, height: 3_024, for: .video))
         XCTAssertTrue(VideoFormatSelectionPolicy.requiresExactFullSensorVideoFormat(
-            width: 4_032,
-            height: 3_024,
-            for: .timeLapse,
-            enhancedMicrophoneEnabled: true
-        ))
+            width: 4_032, height: 3_024, for: .timeLapse))
         XCTAssertFalse(VideoFormatSelectionPolicy.requiresExactFullSensorVideoFormat(
-            width: 3_840,
-            height: 2_160,
-            for: .video,
-            enhancedMicrophoneEnabled: false
-        ))
+            width: 3_840, height: 2_160, for: .video))
     }
 
     func testRequestedFrameRateWinsOverResolutionAndHDRScore() throws {

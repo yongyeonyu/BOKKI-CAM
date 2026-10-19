@@ -42,12 +42,9 @@ public enum VideoFormatSelectionPolicy {
     public static func requiresExactFullSensorVideoFormat(
         width: Int,
         height: Int,
-        for mode: CameraMode,
-        enhancedMicrophoneEnabled: Bool
+        for mode: CameraMode
     ) -> Bool {
-        width == 4_032
-            && height == 3_024
-            && !(mode == .video && enhancedMicrophoneEnabled)
+        width == 4_032 && height == 3_024
     }
 
     public static func select(

@@ -653,47 +653,6 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     }
 }
 
-/// Keeps the existing EnhancedMicrophoneRecorder audio fusion, pause/resume,
-/// and LUT handoff intact while feeding it the physically transformed video
-/// samples produced by HorizonLockFrameProcessor.
-final class HorizonLockEnhancedRecorder: HorizonLockMediaSink, @unchecked Sendable {
-    private let recorder: EnhancedMicrophoneRecorder
-
-    init(
-        outputURL: URL,
-        videoSettings: [String: Any],
-        metadata: [AVMetadataItem],
-        trackTransform: CGAffineTransform = .identity
-    ) throws {
-        recorder = try EnhancedMicrophoneRecorder(
-            outputURL: outputURL,
-            videoSettings: videoSettings,
-            metadata: metadata,
-            transform: trackTransform
-        )
-    }
-
-    func appendVideo(_ sampleBuffer: CMSampleBuffer) {
-        recorder.appendVideo(sampleBuffer)
-    }
-
-    func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String) {
-        recorder.appendAudio(sampleBuffer, routeID: routeID)
-    }
-
-    func setPaused(_ paused: Bool) {
-        recorder.setPaused(paused)
-    }
-
-    func finish() async throws -> URL {
-        try await recorder.finish()
-    }
-
-    func cancel() {
-        recorder.cancel()
-    }
-}
-
 final class HorizonLockAudioSampleBufferDelegate: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
     private let meter: AudioWaveformMeter?
     private let meterGeneration: AudioWaveformMeter.Generation?

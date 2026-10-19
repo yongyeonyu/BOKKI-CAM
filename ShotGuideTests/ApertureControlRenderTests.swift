@@ -64,7 +64,6 @@ final class ApertureControlRenderTests: XCTestCase {
                 settings.horizonLockMode = .off
                 settings.includeAudio = false
                 settings.saveToPhotos = false
-                settings.enhancedMicrophoneEnabled = false
                 settings.softwareApertureEnabled = false
                 settings.simulatedAperture = 8
                 let request = CameraApertureReadbackRequest(settings: settings)

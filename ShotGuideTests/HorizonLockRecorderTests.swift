@@ -605,19 +605,6 @@ final class HorizonLockRecorderTests: XCTestCase {
         XCTAssertLessThan(assetDurationSeconds, 0.1, "the two-second pause must be removed")
     }
 
-    func testVIDHZ913A1EnhancedRecorderAdapterCancelsWithoutStaticRotation() throws {
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("enhanced-adapter.mov")
-        let recorder = try HorizonLockEnhancedRecorder(
-            outputURL: url,
-            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264],
-            metadata: []
-        )
-        recorder.cancel()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
-    }
-
     private func makeTemporaryDirectory() throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("VIDHZ913A1-\(UUID().uuidString)")

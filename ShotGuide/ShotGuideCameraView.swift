@@ -324,18 +324,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             } message: {
                 Text(camera.lastError ?? "")
             }
-            .confirmationDialog("Microphone / Format", isPresented: Binding(
-                get: { camera.microphoneFormatConflict != nil },
-                set: { if !$0 { camera.resolveMicrophoneFormatConflict(useEnhanced: nil) } }
-            ), titleVisibility: .visible) {
-                Button("Keep Format · Standard Microphone") { camera.resolveMicrophoneFormatConflict(useEnhanced: false) }
-                if camera.hasSupportedMicrophoneAlternative {
-                    Button("Use Supported Format · Enhanced Microphone") { camera.resolveMicrophoneFormatConflict(useEnhanced: true) }
-                }
-                Button("Cancel", role: .cancel) { camera.resolveMicrophoneFormatConflict(useEnhanced: nil) }
-            } message: {
-                Text(camera.microphoneFormatConflict ?? "")
-            }
             .alert("Device Status Warning", isPresented: thermalWarningPresented) {
                 Button("OK", role: .cancel) { camera.dismissThermalWarning() }
             } message: {
@@ -2537,8 +2525,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             configuredOverlayGridSlots: overlayGridLibrary.configuredSlots,
             configuredOverlayPhotoSlots: overlayGridPhotoLibrary.configuredSlots,
             multiPhotoCompositionFOV: camera.multiPhotoCompositionFOV,
-            enhancedMicrophoneStatus: camera.settings.enhancedMicrophoneEnabled
-                ? camera.enhancedMicrophoneStatus : "Off",
             modeSwitchOnly: isRideHUDEditing || previewCustomization.editing,
             onCapture: camera.capture,
             onFlipCamera: camera.flipCamera,

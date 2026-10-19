@@ -227,7 +227,7 @@ final class CameraProcessingTests: XCTestCase {
                 rows.append(["requested": "\(resolution.width)x\(resolution.height)", "state": "SDK_UNSUPPORTED_MULTICAM"])
                 continue
             }
-            for enabled in [true, false] {
+            for enabled in [false] {
                 let service = CameraCaptureService()
                 do {
                     var settings = ShotGuideCaptureSettings.default
@@ -235,7 +235,7 @@ final class CameraProcessingTests: XCTestCase {
                     settings.videoResolution = resolution; settings.frameRate = 30; settings.videoCodec = .hevc
                     settings.aspectRatio = .fourByThree; settings.videoCaptureFraming = .automatic
                     settings.hdrEnabled = false; settings.horizonLockMode = .off
-                    settings.includeAudio = true; settings.enhancedMicrophoneEnabled = enabled
+                    settings.includeAudio = true
                     settings.saveToPhotos = false
                     await service.setVideoRotationAngle(90, physicalOrientation: .portrait, usesHorizonLevelRotation: false)
                     let applied = try await service.start(settings: settings)
@@ -309,7 +309,6 @@ final class CameraProcessingTests: XCTestCase {
                 settings.videoCaptureFraming = .landscape
                 settings.hdrEnabled = false
                 settings.horizonLockMode = .off
-                settings.enhancedMicrophoneEnabled = false
                 settings.includeAudio = false
                 settings.saveToPhotos = false
                 await service.setVideoRotationAngle(0, physicalOrientation: .landscapeRight, usesHorizonLevelRotation: false)
@@ -504,7 +503,6 @@ final class CameraProcessingTests: XCTestCase {
             settings.aspectRatio = .sixteenByNine
             settings.hdrEnabled = false
             settings.horizonLockMode = .off
-            settings.enhancedMicrophoneEnabled = false
             settings.includeAudio = true
             settings.saveToPhotos = false
             let video = try await service.start(settings: settings)
@@ -717,7 +715,6 @@ final class CameraProcessingTests: XCTestCase {
             settings.videoCaptureFraming = .landscape
             settings.hdrEnabled = false
             settings.includeAudio = false
-            settings.enhancedMicrophoneEnabled = false
             settings.horizonLockMode = .off
             settings.videoStabilizationChoice = .high
             settings.saveToPhotos = false
@@ -810,7 +807,6 @@ final class CameraProcessingTests: XCTestCase {
             settings.frameRate = 30
             settings.hdrEnabled = false
             settings.includeAudio = false
-            settings.enhancedMicrophoneEnabled = false
             settings.horizonLockMode = .off
             settings.videoStabilizationChoice = .high
             let initial = try await service.start(settings: settings)
@@ -891,7 +887,6 @@ final class CameraProcessingTests: XCTestCase {
                     settings.frameRate = 30
                     settings.hdrEnabled = false
                     settings.includeAudio = false
-                    settings.enhancedMicrophoneEnabled = false
                     settings.horizonLockMode = .off
                     settings.videoStabilizationChoice = choice
                     let start = ProcessInfo.processInfo.systemUptime
@@ -7943,7 +7938,7 @@ extension CameraProcessingTests {
             queue: DispatchQueue(label: "STBAUT1011.frames", qos: .userInteractive))
         do {
             var started = false
-            for (mode, enhanced) in [(CameraMode.video, false), (.creator, false), (.video, true)] {
+            for (mode, enhanced) in [(CameraMode.video, false), (.creator, false)] {
                 var settings = ShotGuideCaptureSettings.default
                 settings.mode = mode
                 settings.creatorSingleSensor = mode == .creator
@@ -7956,7 +7951,6 @@ extension CameraProcessingTests {
                 settings.videoCodec = .hevc
                 settings.hdrEnabled = false
                 settings.includeAudio = enhanced
-                settings.enhancedMicrophoneEnabled = enhanced
                 settings.horizonLockMode = .off
                 settings.videoStabilizationChoice = .auto
                 settings.saveToPhotos = false
@@ -8080,7 +8074,6 @@ extension CameraProcessingTests {
                     rows.append(rebound.merging(["phase": "generation_reconfiguration", "mode": mode.rawValue,
                         "enhanced": "true"]) { _, new in new })
                     var ordinary = settings
-                    ordinary.enhancedMicrophoneEnabled = false
                     _ = try await service.reconfigure(settings: ordinary)
                     try await Task.sleep(for: .seconds(1))
                     let detached = await service.stabilizationProbeReadback()
@@ -8156,7 +8149,6 @@ extension CameraProcessingTests {
             settings.videoCaptureFraming = .landscape
             settings.hdrEnabled = false
             settings.horizonLockMode = .off
-            settings.enhancedMicrophoneEnabled = false
             settings.timeLapseIntervalSeconds = 0
             settings.includeAudio = false
             settings.saveToPhotos = false
@@ -8315,7 +8307,7 @@ extension CameraProcessingTests {
                 settings.videoCodec = .hevc
                 settings.aspectRatio = resolution == .uhd4K ? .sixteenByNine : .fourByThree
                 settings.videoCaptureFraming = .automatic; settings.hdrEnabled = false
-                settings.horizonLockMode = horizon ? .lock360 : .off; settings.enhancedMicrophoneEnabled = false
+                settings.horizonLockMode = horizon ? .lock360 : .off
                 settings.includeAudio = true
                 settings.videoStabilizationChoice = .auto; settings.saveToPhotos = false
                 await service.setVideoRotationAngle(90, physicalOrientation: .portrait, usesHorizonLevelRotation: false)
@@ -8527,7 +8519,7 @@ extension CameraProcessingTests {
                 for attempt in 0..<3 {
                     var creator = photo
                     creator.mode = .creator; creator.creatorSingleSensor = true
-                    creator.includeAudio = true; creator.enhancedMicrophoneEnabled = false
+                    creator.includeAudio = true
                     creator.videoResolution = .uhd4K; creator.frameRate = 60
                     creator.videoCodec = .hevc; creator.hdrEnabled = false
                     creator.videoStabilizationChoice = .off

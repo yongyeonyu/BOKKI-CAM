@@ -217,7 +217,7 @@ final class MediaTrackReadbackTests: XCTestCase {
         )
         let error = MediaTrackReadbackError.audioVideoSkew(evidence)
 
-        XCTAssertEqual(error.localizedDescription, "테스트 MOV 오디오와 영상 시작 PTS가 일치하지 않습니다.")
+        XCTAssertEqual(error.localizedDescription, "The 테스트 MOV audio and video start PTS do not match.")
         XCTAssertEqual(evidence.skewSeconds, 0.2, accuracy: 0.0001)
         XCTAssertEqual(error, .audioVideoSkew(evidence))
     }
@@ -356,7 +356,7 @@ final class MediaTrackReadbackTests: XCTestCase {
             guard case .videoForwardPTSGap(let label, let gapSeconds, let maximumAllowedSeconds) = error else {
                 return XCTFail("Unexpected error: \(error)")
             }
-            XCTAssertEqual(label, "내부 video gap fixture 영상")
+            XCTAssertEqual(label, "내부 video gap fixture video")
             XCTAssertEqual(gapSeconds, 3.1, accuracy: 0.05)
             XCTAssertEqual(maximumAllowedSeconds, 1.0, accuracy: 0.000_001)
         }

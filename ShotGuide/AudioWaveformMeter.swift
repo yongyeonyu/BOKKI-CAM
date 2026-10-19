@@ -22,49 +22,6 @@ struct AudioWaveformSnapshot: Identifiable, Equatable, Sendable {
     var id: String { routeID }
 }
 
-enum EnhancedMicrophonePresentation {
-    static let requiredBuiltInRouteIDs: Set<String> = [
-        "enhanced.front", "enhanced.back", "enhanced.omni"
-    ]
-
-    static func hasAllBuiltInRoutes<S: Sequence>(_ routeIDs: S) -> Bool where S.Element == String {
-        requiredBuiltInRouteIDs.isSubset(of: Set(routeIDs))
-    }
-
-    /// `directionalRoutes`: Front/Rear microphone ports exist only on an
-    /// AVCaptureMultiCamSession (AVCaptureInput.h). A single-camera session
-    /// delivers one Omni port, so MICWGT2901 hides the Front/Rear cards there
-    /// instead of showing permanent "N/A" placeholders.
-    static func snapshots(
-        _ received: [AudioWaveformSnapshot],
-        directionalRoutes: Bool = true
-    ) -> [AudioWaveformSnapshot] {
-        let newest = received.map(\.presentationTime).max() ?? 0
-        let live = received.filter { $0.routeID.hasPrefix("enhanced.") && newest - $0.presentationTime < 1 }
-        let external = live.first { $0.routeID == "enhanced.external" }
-        let routes = directionalRoutes
-            ? [("front", "Front"), ("back", "Rear"), ("omni", "Omni")]
-            : [("omni", "Omni")]
-        return routes.map { id, label in
-            if external == nil, let actual = live.first(where: { $0.routeID == "enhanced.\(id)" }) { return actual }
-            if id == "omni", let external {
-                return AudioWaveformSnapshot(
-                    routeID: "enhanced.omni", label: "Omni · External", samples: external.samples,
-                    rmsDecibels: external.rmsDecibels, peakDecibels: external.peakDecibels,
-                    peakHoldDecibels: external.peakHoldDecibels, isClipping: external.isClipping,
-                    isShared: true, presentationTime: external.presentationTime,
-                    updateSequence: external.updateSequence, availabilityLabel: "External"
-                )
-            }
-            return AudioWaveformSnapshot(
-                routeID: "enhanced.\(id)", label: label, samples: [], rmsDecibels: -80,
-                peakDecibels: -80, peakHoldDecibels: -80, isClipping: false, isShared: false,
-                presentationTime: 0, updateSequence: 0, availabilityLabel: "N/A"
-            )
-        }
-    }
-}
-
 final class AudioWaveformMeter: @unchecked Sendable {
     typealias Generation = UInt64
 

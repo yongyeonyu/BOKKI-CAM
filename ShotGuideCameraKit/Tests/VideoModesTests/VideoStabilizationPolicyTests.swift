@@ -4,12 +4,12 @@ import XCTest
 
 final class VideoStabilizationPolicyTests: XCTestCase {
     func testCINLAT1006DormantVideoSettingsCannotDisableFastCinematicPreview() throws {
-        for enhanced in [false, true] {
+        do {
             for interval in [0.0, 1.0] {
                 for horizon in [false, true] {
                     let carriesRecording = VideoModeStabilizationPolicy.videoDataOutputCarriesRecordingSamples(
                         for: .cinematic, horizonLockEnabled: horizon,
-                        enhancedMicrophoneEnabled: enhanced, timeLapseIntervalSeconds: interval)
+                        timeLapseIntervalSeconds: interval)
                     XCTAssertEqual(carriesRecording, horizon)
                     let requested = try XCTUnwrap(VideoModeStabilizationPolicy.videoDataOutputPreference(
                         for: .cinematic, horizonLockEnabled: horizon, shakeStrength: .high,
@@ -20,17 +20,17 @@ final class VideoStabilizationPolicyTests: XCTestCase {
                         supportsLowLatency: true, supportsStandard: true), horizon ? .off : .lowLatency)
                     XCTAssertEqual(VideoModeStabilizationPolicy.videoDataOutputCarriesRecordingSamples(
                         for: .video, horizonLockEnabled: horizon,
-                        enhancedMicrophoneEnabled: enhanced, timeLapseIntervalSeconds: interval),
-                        horizon || enhanced || interval > 0)
+                        timeLapseIntervalSeconds: interval),
+                        horizon || interval > 0)
                     XCTAssertTrue(VideoModeStabilizationPolicy.videoDataOutputCarriesRecordingSamples(
                         for: .timeLapse, horizonLockEnabled: horizon,
-                        enhancedMicrophoneEnabled: enhanced, timeLapseIntervalSeconds: interval))
+                        timeLapseIntervalSeconds: interval))
                 }
             }
         }
         for mode in [CameraMode.photo, .portrait, .slowMotion, .spatialVideo, .dualAspect] {
             XCTAssertFalse(VideoModeStabilizationPolicy.videoDataOutputCarriesRecordingSamples(
-                for: mode, horizonLockEnabled: true, enhancedMicrophoneEnabled: true,
+                for: mode, horizonLockEnabled: true,
                 timeLapseIntervalSeconds: 1))
         }
     }

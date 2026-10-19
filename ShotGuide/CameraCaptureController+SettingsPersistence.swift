@@ -223,8 +223,6 @@ extension CameraCaptureController {
         settings.savePerRouteWAV = defaults.object(
             forKey: "camera.audio.savePerRouteWAV"
         ) as? Bool ?? false
-        // MICAUTO1019: Enhanced Microphone is removed; a stored "on" is ignored.
-        settings.enhancedMicrophoneEnabled = false
         settings.microphoneMode = defaults.string(forKey: "camera.audio.microphoneMode")
             .flatMap(CaptureMicrophoneMode.init(rawValue:))
         // HZDFLT2701: Horizon Lock is opt-in for each fresh app launch.

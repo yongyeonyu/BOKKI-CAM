@@ -15,7 +15,6 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
     private var sinkRevision: UInt64 = 0
     private var sinkEarliestHostTime: TimeInterval = 0
     private var recorder: TimeLapseRecordingCoordinator?
-    private var enhancedRecorder: EnhancedMicrophoneRecorder?
     private var horizonProcessor: HorizonLockFrameProcessor?
     private var horizonSink: HorizonLockMediaSink?
     private var horizonTransformObserver: (@Sendable (HorizonLockTransform) -> Void)?
@@ -45,10 +44,6 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
 
     func setVideoClock(_ clock: CMClock?) {
         lock.withLock { videoClock = clock; latestVideoHostSeconds = nil; videoFormat = nil }
-    }
-
-    func setEnhancedRecorder(_ recorder: EnhancedMicrophoneRecorder?) {
-        lock.withLock { enhancedRecorder = recorder }
     }
 
     func setHorizonLock(
@@ -95,7 +90,6 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
     func detachAll() {
         lock.lock()
         recorder = nil
-        enhancedRecorder = nil
         horizonProcessor = nil
         horizonSink = nil
         horizonTransformObserver = nil
@@ -113,7 +107,6 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
         let earliest = sinkEarliestHostTime
         let clock = videoClock
         let recorder = self.recorder
-        let enhancedRecorder = self.enhancedRecorder
         let horizonProcessor = self.horizonProcessor
         let horizonSink = self.horizonSink
         let horizonTransformObserver = self.horizonTransformObserver
@@ -161,7 +154,6 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
             // IP11V1013A: an untransformed direct writer shares this sensor tap.
             horizonSink?.appendVideo(deliveredSampleBuffer)
             recorder?.append(deliveredSampleBuffer)
-            enhancedRecorder?.appendVideo(deliveredSampleBuffer)
         }
     }
 
@@ -190,7 +182,7 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
         guard pts.isNumeric else { return }
         lock.lock()
         let clock = videoClock
-        let recording = enhancedRecorder != nil
+        let recording = false
         lock.unlock()
         let converted = clock.map { CMSyncConvertTime(pts, from: $0, to: CMClockGetHostTimeClock()) } ?? pts
         guard converted.isNumeric else { return }

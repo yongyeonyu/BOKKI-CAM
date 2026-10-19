@@ -242,7 +242,6 @@ struct CameraControlsView: View {
     let configuredOverlayGridSlots: Set<CameraOverlayGridSlot>
     let configuredOverlayPhotoSlots: Set<CameraOverlayGridSlot>
     let multiPhotoCompositionFOV: MultiPhotoCompositionFOV
-    let enhancedMicrophoneStatus: String
     let modeSwitchOnly: Bool
     let onCapture: () -> Void
     let onFlipCamera: () -> Void
@@ -335,7 +334,6 @@ struct CameraControlsView: View {
         configuredOverlayGridSlots: Set<CameraOverlayGridSlot> = [],
         configuredOverlayPhotoSlots: Set<CameraOverlayGridSlot> = [],
         multiPhotoCompositionFOV: MultiPhotoCompositionFOV = .ultraWide,
-        enhancedMicrophoneStatus: String = "",
         modeSwitchOnly: Bool = false,
         onCapture: @escaping () -> Void = {},
         onFlipCamera: @escaping () -> Void = {},
@@ -393,7 +391,6 @@ struct CameraControlsView: View {
         self.configuredOverlayGridSlots = configuredOverlayGridSlots
         self.configuredOverlayPhotoSlots = configuredOverlayPhotoSlots
         self.multiPhotoCompositionFOV = multiPhotoCompositionFOV
-        self.enhancedMicrophoneStatus = enhancedMicrophoneStatus
         self.modeSwitchOnly = modeSwitchOnly
         self.onCapture = onCapture
         self.onFlipCamera = onFlipCamera

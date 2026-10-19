@@ -61,12 +61,12 @@ final class MultiCameraScreenRecording {
         set { backend.onInterruption = newValue }
     }
 
-    func start(includeAudio: Bool, usesOmni: Bool, savePerRouteWAV: Bool,
+    func start(includeAudio: Bool, savePerRouteWAV: Bool,
                hasPostOnlyEffects: Bool) async throws {
         guard !hasPostOnlyEffects else {
             throw CaptureError.unsupported("Screen recording saves visible effects. Multi-camera software depth and regional LUT post-processing are unavailable. Change these settings to record.")
         }
-        guard !includeAudio || (!usesOmni && !savePerRouteWAV) else {
+        guard !includeAudio || !savePerRouteWAV else {
             throw CaptureError.unsupported("PIP + HUD screen recording uses the system microphone. Omni mixing and per-microphone WAV are unavailable. Change these settings to record.")
         }
         let output = try await Task.detached(priority: .userInitiated) {

@@ -686,7 +686,6 @@ extension CameraCaptureController {
                     baseline.shakeStabilizationStrength = .off
                     baseline.videoStabilizationChoice = nil
                     baseline.stabilization = physicalShake ? .off : .auto
-                    baseline.enhancedMicrophoneEnabled = false
                     baseline.timeLapseIntervalSeconds = 0
                     baseline.videoResolution = .hd1080
                     baseline.frameRate = 30
@@ -1226,7 +1225,6 @@ extension CameraCaptureController {
             baseline.lensID = wide.id
             baseline.zoomFactor = wide.minimumZoomFactor
             baseline.horizonLockMode = .off
-            baseline.enhancedMicrophoneEnabled = false
             baseline.timeLapseIntervalSeconds = 0
             baseline.hdrEnabled = false
             baseline.videoCodec = .hevc

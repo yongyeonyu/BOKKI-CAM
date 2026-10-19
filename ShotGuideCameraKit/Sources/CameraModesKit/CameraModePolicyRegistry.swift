@@ -87,7 +87,6 @@ public enum SingleCameraGraphPolicy {
     public static func descriptor(
         for settings: CaptureSettings,
         livePhotoEnabled: Bool,
-        enhancedMicrophoneEnabled: Bool,
         horizonLockEnabled: Bool,
         sharesMovieData: Bool = false
     ) -> SingleCameraGraphDescriptor {
@@ -96,8 +95,7 @@ public enum SingleCameraGraphPolicy {
         // IP11V1013A: only the plain Video writer can share its preview source.
         let usesSharedMovieData = sharesMovieData && mode == .video
         let usesDirectTimeLapseWriter = mode == .timeLapse
-        let usesEnhancedAudioWriter = mode == .video
-            && (enhancedMicrophoneEnabled || horizonLockEnabled)
+        let usesEnhancedAudioWriter = mode == .video && horizonLockEnabled
         // Photo Horizon Lock preview needs live frames for the rotatable renderer.
         let photoHorizonPreview = mode.isPhotoMode && horizonLockEnabled
 

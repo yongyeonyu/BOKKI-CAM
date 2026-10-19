@@ -193,10 +193,6 @@ actor CameraCaptureService {
     private var audioWaveformMeter: AudioWaveformMeter?
     private var audioWaveformDelegate: AudioWaveformSampleBufferDelegate?
     private var audioWaveformRouteID: String?
-    private var enhancedAudioDelegates: [EnhancedMicrophoneAudioDelegate] = []
-    private var enhancedAudioOutputs: [AVCaptureAudioDataOutput] = []
-    private var enhancedRecorder: EnhancedMicrophoneRecorder?
-    private var enhancedMicrophoneObserver: (@Sendable (String) -> Void)?
     private var horizonLockProcessor: HorizonLockFrameProcessor?
     private var horizonExposureBaselines: [String: (format: AVCaptureDevice.Format, duration: CMTime)] = [:]
     private var horizonLowLightTask: Task<Void, Never>?
@@ -270,7 +266,6 @@ actor CameraCaptureService {
     private static let focusTimeoutNanoseconds: UInt64 = 3_000_000_000
     private static let movieStartTimeoutNanoseconds: UInt64 = 10_000_000_000
     private static let movieStopTimeoutNanoseconds: UInt64 = 30_000_000_000
-    private static let enhancedMicrophoneReadyTimeoutNanoseconds: UInt64 = 2_000_000_000
 
     nonisolated static func requestsDepthData(for mode: CameraMode) -> Bool {
         mode == .portrait
@@ -370,24 +365,11 @@ actor CameraCaptureService {
         timeLapseRecorder?.cancel()
         horizonLockRecorder?.cancel()
         horizonLockProcessor?.stop()
-        enhancedRecorder?.cancel()
-        enhancedRecorder = nil
-        for delegate in enhancedAudioDelegates {
-            delegate.setRecorder(nil)
-            delegate.setHorizonLockSink(nil)
-            delegate.setExternal(false, enabled: false)
-        }
-        for output in enhancedAudioOutputs {
-            output.setSampleBufferDelegate(nil, queue: nil)
-        }
-        enhancedAudioOutputs.removeAll()
-        enhancedAudioDelegates.removeAll()
         audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
         audioWaveformDelegate = nil
         horizonLockAudioDelegate = nil
         movieDelegate = nil
         photoDelegate = nil
-        enhancedMicrophoneObserver = nil
         horizonLockTransformObserver = nil
         horizonLockFailureObserver = nil
         videoDataMultiplexer.setHorizonLock(processor: nil, sink: nil, transformObserver: nil)
@@ -606,8 +588,7 @@ actor CameraCaptureService {
         // the hardware result learned from the still-photo graph so the
         // capability matrix remains stable while the user is in Video mode.
         result.supportsLivePhoto = hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported
-        result.supportsProRes = (currentSettings.singleCameraMode == .video && currentSettings.enhancedMicrophoneEnabled
-            ? videoDataOutput.availableVideoCodecTypes : movieOutput.availableVideoCodecTypes).contains(.proRes422)
+        result.supportsProRes = movieOutput.availableVideoCodecTypes.contains(.proRes422)
         result.supportsAudio = CameraHardwareDiscovery.defaultAudioDevice() != nil
         result.supportsVideoStabilization = devices.contains {
             $0.activeFormat.isVideoStabilizationModeSupported(.auto)
@@ -968,15 +949,12 @@ actor CameraCaptureService {
         CoreMotionHorizonLockSource.cancelPrefetch()
         timeLapseRecorder?.cancel()
         timeLapseRecorder = nil
-        enhancedRecorder?.cancel()
-        enhancedRecorder = nil
         horizonLockRecorder?.cancel()
         horizonLockRecorder = nil
         cancelHorizonLockReadinessWatch()
         horizonLockProcessor?.stop()
         horizonLockProcessor = nil
         horizonLockAudioDelegate = nil
-        clearEnhancedAudioRoutes()
         videoFrameSink = nil
         videoFrameQueue = nil
         videoDataMultiplexer.detachAll()
@@ -1029,7 +1007,7 @@ actor CameraCaptureService {
         var result = capability
         let usesDataRecording = currentSettings.mode == .timeLapse
             || (currentSettings.singleCameraMode == .video && (currentSettings.horizonLockMode.isEnabled
-                || currentSettings.enhancedMicrophoneEnabled || currentSettings.timeLapseIntervalSeconds > 0))
+                || currentSettings.timeLapseIntervalSeconds > 0))
         let recordingOutput: AVCaptureOutput = usesDataRecording ? videoDataOutput : movieOutput
         let stabilizationConnection = recordingOutput.connection(with: .video)
         result.preferredVideoStabilizationModeRawValue = stabilizationConnection?.preferredVideoStabilizationMode.rawValue
@@ -1437,11 +1415,6 @@ actor CameraCaptureService {
                 )
             } ?? preferredVideoFormatSelection(for: device, settings: formatRequest)
         }
-        if requested.enhancedMicrophoneEnabled, formatSelection.selectedFormat == nil {
-            return HorizonLockSupportResolution(
-                support: .unsupported(mode, reason: "Enhanced Microphone and Horizon Lock do not support this format."),
-                videoFormatSelection: formatSelection)
-        }
         let format = formatSelection.selectedFormat ?? device.activeFormat
         let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
         let requestedFrameRate = formatRequest.frameRate
@@ -1740,12 +1713,7 @@ actor CameraCaptureService {
 
     func setAudioWaveformMeter(_ meter: AudioWaveformMeter) {
         audioWaveformMeter = meter
-        for delegate in enhancedAudioDelegates { delegate.setMeter(meter) }
         configureAudioWaveformDelegate()
-    }
-
-    func setEnhancedMicrophoneObserver(_ observer: @escaping @Sendable (String) -> Void) {
-        enhancedMicrophoneObserver = observer
     }
 
     func requestAudioAuthorization() async -> Bool {
@@ -1948,7 +1916,7 @@ actor CameraCaptureService {
         guard recordingSettings?.mode != .timeLapse else {
             throw CaptureError.unsupported("Photo during time-lapse recording")
         }
-        guard movieOutput.isRecording || enhancedRecorder != nil || horizonLockRecorder != nil,
+        guard movieOutput.isRecording || horizonLockRecorder != nil,
               let recordingSettings else {
             throw CaptureError.notRecording
         }
@@ -2762,7 +2730,7 @@ actor CameraCaptureService {
             throw error(for: authorizationState())
         }
         guard !movieOutput.isRecording, timeLapseRecorder == nil,
-              enhancedRecorder == nil, horizonLockRecorder == nil else {
+              horizonLockRecorder == nil else {
             throw CaptureError.alreadyRecording
         }
         let horizonSupport = horizonLockSupport(for: requested)
@@ -2803,7 +2771,7 @@ actor CameraCaptureService {
         guard session.isRunning else { throw CaptureError.notConfigured }
         var movieOutputConfiguredForRecording = false
         if requested.singleCameraMode == .video, requested.effectiveVideoStabilizationChoice == .action {
-            let usesDataOutput = requested.enhancedMicrophoneEnabled || requested.timeLapseIntervalSeconds > 0
+            let usesDataOutput = requested.timeLapseIntervalSeconds > 0
             let output: AVCaptureOutput = usesDataOutput ? videoDataOutput : movieOutput
             if !usesDataOutput {
                 // The ordinary movie connection does not receive its requested
@@ -2855,10 +2823,6 @@ actor CameraCaptureService {
                 ])
                 throw CaptureError.unsupported("Action stabilization is unavailable for this active sensor, format and recording output.")
             }
-        }
-        if requested.singleCameraMode == .video && requested.enhancedMicrophoneEnabled
-            && requested.timeLapseIntervalSeconds == 0 {
-            try await waitForEnhancedMicrophoneReadiness()
         }
         let metadataSnapshot = enrichedMetadataSnapshot(
             metadataSnapshot,
@@ -3012,55 +2976,35 @@ actor CameraCaptureService {
                 ? VideoFramingGeometry.landscapeRatio(requested.aspectRatio)
                 : Self.aspectCropRatio(for: requested.aspectRatio)
             let forceLandscapeAspect = requested.forcesLandscapeVideoOutput
-            if requested.singleCameraMode == .video && requested.enhancedMicrophoneEnabled {
-                guard !enhancedAudioDelegates.isEmpty else {
-                    throw CaptureError.configurationFailed("Enhanced microphone input")
-                }
-                let enhanced = try HorizonLockEnhancedRecorder(
-                    outputURL: renderedURL,
-                    videoSettings: videoSettings,
-                    metadata: metadataSnapshot.quickTimeMetadataItems,
-                    trackTransform: CGAffineTransform(
-                        rotationAngle: effectiveCaptureRotationAngle() * .pi / 180
-                    )
-                )
-                recorder = enhanced
-                horizonLockRecorder = enhanced
-                for delegate in enhancedAudioDelegates {
-                    delegate.setRecorder(nil)
-                    delegate.setHorizonLockSink(enhanced)
-                }
+            let direct = try HorizonLockRecorder(
+                outputURL: renderedURL,
+                videoSettings: videoSettings,
+                metadata: metadataSnapshot.quickTimeMetadataItems,
+                includeAudio: requested.includeAudio,
+                trackTransform: CGAffineTransform(
+                    rotationAngle: effectiveCaptureRotationAngle() * .pi / 180
+                ),
+                finalDisplayAspectRatio: finalAspectCrop,
+                forceLandscape: forceLandscapeAspect
+            )
+            if requested.mode != .cinematic {
+                // OISAU1014A: the processor determines the cropped raster
+                // on its first frame. Buffer that raster without blocking
+                // camera delivery on the encoder's first submission.
+                let buffered = try BufferedMovieMediaSink(recorder: direct,
+                    frameRate: horizonSupport.frameRate)
+                recorder = buffered
+                horizonLockRecorder = buffered
             } else {
-                let direct = try HorizonLockRecorder(
-                    outputURL: renderedURL,
-                    videoSettings: videoSettings,
-                    metadata: metadataSnapshot.quickTimeMetadataItems,
-                    includeAudio: requested.includeAudio,
-                    trackTransform: CGAffineTransform(
-                        rotationAngle: effectiveCaptureRotationAngle() * .pi / 180
-                    ),
-                    finalDisplayAspectRatio: finalAspectCrop,
-                    forceLandscape: forceLandscapeAspect
-                )
-                if requested.mode != .cinematic {
-                    // OISAU1014A: the processor determines the cropped raster
-                    // on its first frame. Buffer that raster without blocking
-                    // camera delivery on the encoder's first submission.
-                    let buffered = try BufferedMovieMediaSink(recorder: direct,
-                        frameRate: horizonSupport.frameRate)
-                    recorder = buffered
-                    horizonLockRecorder = buffered
-                } else {
-                    recorder = direct
-                    horizonLockRecorder = direct
-                }
-                if requested.mode == .cinematic {
-                    // Native capture is not recording until its didStart callback.
-                    // Keep preparation frames out of the corrected take.
-                    direct.setPaused(true)
-                }
-                configureAudioWaveformDelegate()
+                recorder = direct
+                horizonLockRecorder = direct
             }
+            if requested.mode == .cinematic {
+                // Native capture is not recording until its didStart callback.
+                // Keep preparation frames out of the corrected take.
+                direct.setPaused(true)
+            }
+            configureAudioWaveformDelegate()
             videoDataMultiplexer.setHorizonLock(
                 processor: processor,
                 sink: recorder,
@@ -3073,92 +3017,6 @@ actor CameraCaptureService {
                 lifecycle = .recording
                 return
             }
-        }
-        if requested.singleCameraMode == .video && requested.enhancedMicrophoneEnabled
-            && requested.timeLapseIntervalSeconds == 0 {
-            guard !enhancedAudioDelegates.isEmpty else {
-                throw CaptureError.configurationFailed("Enhanced microphone input")
-            }
-            try prepareTimeLapseVideoDataOutput()
-            let requestedCodec = requested.videoCodec.avCodec
-            let availableCodecs = videoDataOutput.availableVideoCodecTypes
-            let requestedCodecAdvertised = availableCodecs.contains(requestedCodec)
-            let recommendedVideoSettings = requestedCodecAdvertised
-                ? videoDataOutput.recommendedVideoSettings(
-                    forVideoCodecType: requestedCodec,
-                    assetWriterOutputFileType: .mov
-                )
-                : nil
-            let activeFormat = currentVideoInput?.device.activeFormat
-            let activeDimensions = activeFormat.map {
-                CMVideoFormatDescriptionGetDimensions($0.formatDescription)
-            }
-            CameraDiagnostics.shared.record("enhanced_microphone_video_codec_probe", fields: [
-                "requested_codec": requested.videoCodec.rawValue,
-                "avfoundation_codec": requestedCodec.rawValue,
-                "available_codecs": availableCodecs.map(\.rawValue).sorted().joined(separator: ","),
-                "requested_codec_advertised": String(requestedCodecAdvertised),
-                "recommended_settings_queried": String(requestedCodecAdvertised),
-                "recommended_settings_returned": String(recommendedVideoSettings != nil),
-                "active_format_dimensions": activeDimensions.map {
-                    "\($0.width)x\($0.height)"
-                } ?? "unavailable",
-                "active_format_subtype": activeFormat.map {
-                    String(CMFormatDescriptionGetMediaSubType($0.formatDescription))
-                } ?? "unavailable",
-                "video_data_output_attached": String(
-                    session.outputs.contains { $0 === videoDataOutput }
-                ),
-                "video_data_output_connection": String(
-                    videoDataOutput.connection(with: .video) != nil
-                ),
-                "video_data_output_connection_count": String(videoDataOutput.connections.count),
-                "session_type": session is AVCaptureMultiCamSession ? "multi_cam" : "standard",
-                "session_input_count": String(session.inputs.count),
-                "session_output_count": String(session.outputs.count)
-            ])
-            let writerSettings: [String: Any]
-            if let recommendedVideoSettings {
-                writerSettings = recommendedVideoSettings
-            } else if availableCodecs.isEmpty, session is AVCaptureMultiCamSession,
-                      !requested.hdrEnabled, requestedCodec == .hevc || requestedCodec == .h264,
-                      let activeDimensions, activeDimensions.width > 0, activeDimensions.height > 0 {
-                // MultiCam can deliver raw frames without advertising encoder
-                // recommendations. The asset writer validates this exact format.
-                writerSettings = [AVVideoCodecKey: requestedCodec,
-                    AVVideoWidthKey: Int(activeDimensions.width),
-                    AVVideoHeightKey: Int(activeDimensions.height)]
-                CameraDiagnostics.shared.record("enhanced_microphone_writer_settings_fallback", fields: [
-                    "reason": "multicam_codec_list_unavailable",
-                    "codec": requestedCodec.rawValue,
-                    "width": String(activeDimensions.width),
-                    "height": String(activeDimensions.height)
-                ])
-            } else {
-                throw CaptureError.unsupported("Enhanced microphone video codec")
-            }
-            let videoSettings = qualityAdjustedVideoSettings(
-                writerSettings, codec: requested.videoCodec, settings: requested
-            )
-            let recorder = try EnhancedMicrophoneRecorder(
-                outputURL: url, videoSettings: videoSettings,
-                metadata: metadataSnapshot.quickTimeMetadataItems,
-                transform: CGAffineTransform(rotationAngle: effectiveCaptureRotationAngle() * .pi / 180),
-                // Video timestamps arrive in the session's synchronization clock
-                // while the audio tap uses the host clock. Hand the video clock
-                // over so the recorder can put both tracks on one timeline
-                // instead of letting their lengths drift apart.
-                videoClock: session.synchronizationClock,
-                expectedAudioRouteIDs: Set(enhancedAudioDelegates.map(\.routeID))
-            )
-            enhancedRecorder = recorder
-            for delegate in enhancedAudioDelegates { delegate.setRecorder(recorder) }
-            videoDataMultiplexer.setEnhancedRecorder(recorder)
-            recordingLifecycleGeneration &+= 1
-            recordingSettings = requested
-            recordingURL = url
-            lifecycle = .recording
-            return
         }
         if requested.mode == .timeLapse
             || (requested.singleCameraMode == .video && requested.timeLapseIntervalSeconds > 0) {
@@ -3291,10 +3149,6 @@ actor CameraCaptureService {
                 sink: nil,
                 transformObserver: nil
             )
-            for delegate in enhancedAudioDelegates {
-                delegate.setHorizonLockSink(nil)
-                delegate.setRecorder(nil)
-            }
             horizonLockAudioDelegate?.setSink(nil)
             // A callback can hold a snapshot of the old processor/sink even
             // after the multiplexer has been detached. Drain both serial
@@ -3367,41 +3221,6 @@ actor CameraCaptureService {
                 return result
             } catch {
                 if recordingLifecycleGeneration == recorderGeneration { lifecycle = .failed }
-                throw error
-            }
-        }
-        if let recorder = enhancedRecorder, let settings = recordingSettings {
-            let snapshot = recordingMetadataSnapshot
-            lifecycle = .processing
-            // Drain before detaching: the capture pipeline still holds ~0.8 s of
-            // footage that was captured before the stop request, and it can only
-            // reach the recorder while the recorder is still attached.
-            await recorder.drainToPresent()
-            videoDataMultiplexer.setEnhancedRecorder(nil)
-            for delegate in enhancedAudioDelegates { delegate.setRecorder(nil) }
-            enhancedRecorder = nil
-            recordingSettings = nil
-            recordingURL = nil
-            recordingMetadataSnapshot = nil
-            defer { restoreIdlePreviewConfiguration(for: settings) }
-            do {
-                let rawURL = try await recorder.finish()
-                airPodsVideoOrigin = recorder.audioVideoHostOrigin
-                let url = try await Self.applyVideoAspectCropIfNeeded(at: rawURL, aspect: settings.aspectRatio, forceLandscape: settings.singleCameraMode == .video && settings.forcesLandscapeVideoOutput)
-                var metadata = try await Self.validateRecordingTrackReadback(at: url, expectsAudio: true)
-                metadata["enhancedMicrophone"] = "realtime_voice_priority"
-                metadata["audioRouteCount"] = String(enhancedAudioDelegates.count)
-                var result = CaptureResult(
-                    kind: .video, fileURL: url, mode: .video,
-                    capturedAt: snapshot?.capturedAt ?? Date(), metadata: metadata
-                )
-                if settings.saveToPhotos {
-                    result.savedToPhotos = try await saveVideoToLibrary(url, metadataSnapshot: snapshot)
-                }
-                lifecycle = .ready
-                return result
-            } catch {
-                lifecycle = .failed
                 throw error
             }
         }
@@ -4056,11 +3875,6 @@ actor CameraCaptureService {
             lifecycle = .paused
             return
         }
-        if let enhancedRecorder {
-            enhancedRecorder.setPaused(true)
-            lifecycle = .paused
-            return
-        }
         guard recordingSettings?.mode != .timeLapse else {
             throw CaptureError.unsupported("Time-lapse paused")
         }
@@ -4074,11 +3888,6 @@ actor CameraCaptureService {
         if let horizonLockRecorder {
             horizonLockRecorder.setPaused(false)
             if recordingSettings?.mode == .cinematic, movieOutput.isRecordingPaused { movieOutput.resumeRecording() }
-            lifecycle = .recording
-            return
-        }
-        if let enhancedRecorder {
-            enhancedRecorder.setPaused(false)
             lifecycle = .recording
             return
         }
@@ -4449,7 +4258,7 @@ actor CameraCaptureService {
         sensorRotationOverrides: [MultiCameraRole: Double] = [:]
     ) {
         guard angle.isFinite, timeLapseRecorder == nil,
-              enhancedRecorder == nil, horizonLockRecorder == nil else { return }
+              horizonLockRecorder == nil else { return }
         // Horizon Lock owns orientation itself: it bakes the continuous roll
         // (and, for the level modes, the cardinal reference) into the frame
         // pixels. Re-applying a 90° cardinal video rotation here on every
@@ -4551,57 +4360,26 @@ actor CameraCaptureService {
         guard horizonSupport.isSupported else {
             throw CaptureError.unsupported(horizonSupport.reason ?? "Horizon Lock")
         }
-        let enhanced = settings.singleCameraMode == .video && settings.enhancedMicrophoneEnabled
-        if enhanced, horizonSupportResolution.videoFormatSelection == nil {
-            let resolvedDevice = horizonSupportResolution.resolvedDevice ?? resolveDevice(for: settings)
-            if let resolvedDevice {
-                horizonSupportResolution = HorizonLockSupportResolution(
-                    support: horizonSupportResolution.support,
-                    resolvedDevice: resolvedDevice,
-                    videoFormatSelection: preferredVideoFormatSelection(
-                        for: resolvedDevice.device,
-                        settings: settings
-                    )
-                )
-            }
-        }
-        let format = enhanced ? horizonSupportResolution.videoFormatSelection?.selectedFormat : nil
-        let wantsDirectional = enhanced && AVCaptureMultiCamSession.isMultiCamSupported
-            && format?.isMultiCamSupported == true
-        replaceSessionIfNeeded(multiCam: wantsDirectional)
+        replaceSessionIfNeeded(multiCam: false)
         do {
             try configureSessionGraphPreservingRecording(
                 for: settings,
                 preparesRecording: preparesRecording,
                 horizonSupportResolution: horizonSupportResolution
             )
-            if let multiCam = session as? AVCaptureMultiCamSession, multiCam.hardwareCost > 1 {
-                throw CaptureError.unsupported("Enhanced audio hardware budget")
-            }
         } catch {
             let configurationError = error
-            do {
-                guard session is AVCaptureMultiCamSession else { throw configurationError }
-                CameraDiagnostics.shared.record(error: error, event: "enhanced_audio_single_input_fallback")
-                replaceSessionIfNeeded(multiCam: false)
-                try configureSessionGraph(
-                    for: settings,
-                    preparesRecording: preparesRecording,
-                    horizonSupportResolution: horizonSupportResolution
-                )
-            } catch {
-                if let previousSettings {
-                    replaceSessionIfNeeded(multiCam: wasMultiCam)
-                    currentSettings = previousSettings
-                    do {
-                        try configureSessionGraph(for: previousSettings)
-                        if wasRunning && !session.isRunning { sessionRuntime.startRunning() }
-                    } catch {
-                        CameraDiagnostics.shared.record(error: error, event: "video_graph_restore_failed")
-                    }
+            if let previousSettings {
+                replaceSessionIfNeeded(multiCam: wasMultiCam)
+                currentSettings = previousSettings
+                do {
+                    try configureSessionGraph(for: previousSettings)
+                    if wasRunning && !session.isRunning { sessionRuntime.startRunning() }
+                } catch {
+                    CameraDiagnostics.shared.record(error: error, event: "video_graph_restore_failed")
                 }
-                throw configurationError
             }
+            throw configurationError
         }
         lastConfiguredSettings = settings
         if wasRunning && !session.isRunning { sessionRuntime.startRunning() }
@@ -4677,7 +4455,6 @@ actor CameraCaptureService {
         videoDataMultiplexer.setHorizonLock(processor: nil, sink: horizonLockRecorder, transformObserver: nil)
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
         audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
-        clearEnhancedAudioRoutes()
         actionPreviewMultiplexer.setSink(nil)
         // The runtime tears down the old graph before atomically swapping the
         // session. Preview layers may still hold the stripped old session.
@@ -4773,9 +4550,8 @@ actor CameraCaptureService {
         }
         let sharedMovieData = usesSharedHighRateMovieData(for: settings)
         let graph = CaptureGraphDescriptor.forSettings(settings, sharesMovieData: sharedMovieData)
-        let enhanced = settings.singleCameraMode == .video && settings.enhancedMicrophoneEnabled
         let horizon = settings.singleCameraMode == .video && settings.horizonLockMode.isEnabled
-        let hasVideoDataConsumer = videoFrameSink != nil || timeLapseRecorder != nil || enhanced || horizon || sharedMovieData
+        let hasVideoDataConsumer = videoFrameSink != nil || timeLapseRecorder != nil || horizon || sharedMovieData
         lifecycle = .configuring
         let graphBeginUptime = ProcessInfo.processInfo.systemUptime
 
@@ -4809,7 +4585,6 @@ actor CameraCaptureService {
                 lifecycle = .failed
             }
         }
-        clearEnhancedAudioRoutes()
         // ACTLAT1006: reconnect recording first. Leaving the proxy attached
         // while re-adding the main output can leave its greedy video port unbound.
         actionPreviewMultiplexer.setSink(nil)
@@ -4823,7 +4598,7 @@ actor CameraCaptureService {
             }
         }
         let fastPreviewProxy = wantsFastIndependentVideoPreview(for: settings)
-        let manualDimensions = enhanced || horizon || fastPreviewProxy || sharedMovieData
+        let manualDimensions = horizon || fastPreviewProxy || sharedMovieData
         if manualDimensions || (videoDataOutput.deliversPreviewSizedOutputBuffers && !fastPreviewProxy) {
             // Set the native-size policy while detached; never encode a preview proxy as 4K.
             if session.outputs.contains(where: { $0 === videoDataOutput }) { session.removeOutput(videoDataOutput) }
@@ -4879,7 +4654,7 @@ actor CameraCaptureService {
         )
         try configureOutput(
             movieOutput,
-            enabled: graph.movieOutput && !enhanced && !horizon,
+            enabled: graph.movieOutput && !horizon,
             name: "Movie output"
         )
         // The output channel layout must match the input's multichannel mode
@@ -4895,7 +4670,7 @@ actor CameraCaptureService {
             : kAudioChannelLayoutTag_Unknown
         try configureOutput(
             audioDataOutput,
-            enabled: needsAudio && currentAudioInput != nil && !enhanced,
+            enabled: needsAudio && currentAudioInput != nil,
             name: "Audio waveform output"
         )
 
@@ -4932,14 +4707,7 @@ actor CameraCaptureService {
             hasVideoDataConsumer ? videoDataMultiplexer : nil,
             queue: hasVideoDataConsumer ? videoFrameQueue ?? frameQueue : nil
         )
-        if enhanced, let currentAudioInput {
-            configureEnhancedAudioRoutes(input: currentAudioInput)
-            guard !enhancedAudioDelegates.isEmpty else {
-                throw CaptureError.configurationFailed("Enhanced microphone input")
-            }
-        } else {
-            configureAudioWaveformDelegate()
-        }
+        configureAudioWaveformDelegate()
         if settings.mode == .cinematic,
            session.outputs.contains(where: { $0 === depthDataOutput }) {
             depthDataOutput.setDelegate(nil, callbackQueue: nil)
@@ -4990,13 +4758,12 @@ actor CameraCaptureService {
             if let dimensions = selectedPhotoDimensions(for: settings, device: device) {
                 photoOutput.maxPhotoDimensions = dimensions
             }
-            if !graph.movieOutput && !enhanced && !sharedMovieData {
+            if !graph.movieOutput && !sharedMovieData {
                 hardwareSupportsLivePhoto = photoOutput.isLivePhotoCaptureSupported
             }
             photoOutput.isLivePhotoCaptureEnabled = settings.livePhotoEnabled
                 && !graph.movieOutput
                 && !sharedMovieData
-                && !enhanced
                 && settings.photoCodec != .raw
                 && (hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported)
             let requestsDepthData = Self.requestsDepthData(for: settings.mode)
@@ -5008,7 +4775,7 @@ actor CameraCaptureService {
         }
         configureVideoConnections(
             mirrorFrontCamera: settings.mirrorFrontCamera && settings.position == .front,
-            stabilization: settings.mode == .timeLapse || enhanced || horizon
+            stabilization: settings.mode == .timeLapse || horizon
                 ? settings.stabilization
                 : nil
         )
@@ -5020,7 +4787,7 @@ actor CameraCaptureService {
         configureVideoDataOutputBufferPolicy(
             for: device,
             previewSized: hasVideoDataConsumer && videoFrameSink != nil
-                && timeLapseRecorder == nil && !enhanced && !horizon && !sharedMovieData,
+                && timeLapseRecorder == nil && !horizon && !sharedMovieData,
             horizonLocked: horizon
         )
         configureActionPreviewOutput()
@@ -5131,7 +4898,7 @@ actor CameraCaptureService {
                 actionPreviewMultiplexer.setSink(nil)
                 CameraDiagnostics.shared.record(error: error, event: "action_preview_binding_commit_failed")
                 if actionPreviewOutput.isAttached(to: session), !movieOutput.isRecording,
-                   enhancedRecorder == nil, horizonLockRecorder == nil, timeLapseRecorder == nil {
+                   horizonLockRecorder == nil, timeLapseRecorder == nil {
                     let wasRunning = session.isRunning
                     do {
                         try rebuildWithoutActionPreview(for: currentSettings, error: error)
@@ -5149,7 +4916,6 @@ actor CameraCaptureService {
                 for: device,
                 previewSized: hasVideoDataConsumer && videoFrameSink != nil && timeLapseRecorder == nil
                     && !usesSharedHighRateMovieData(for: currentSettings)
-                    && !(currentSettings.singleCameraMode == .video && currentSettings.enhancedMicrophoneEnabled)
                     && !((currentSettings.singleCameraMode == .video || currentSettings.mode == .cinematic) && currentSettings.horizonLockMode.isEnabled),
                 horizonLocked: (currentSettings.singleCameraMode == .video || currentSettings.mode == .cinematic)
                     && currentSettings.horizonLockMode.isEnabled
@@ -5172,17 +4938,15 @@ actor CameraCaptureService {
 
     private func requiresVideoDataOutput(for settings: ShotGuideCaptureSettings) -> Bool {
         videoFrameSink != nil || timeLapseRecorder != nil || usesSharedHighRateMovieData(for: settings)
-            || (settings.singleCameraMode == .video && settings.enhancedMicrophoneEnabled)
             || ((settings.singleCameraMode == .video || settings.mode == .cinematic) && settings.horizonLockMode.isEnabled)
             || (settings.mode.isPhotoMode && settings.horizonLockMode.isEnabled)
     }
 
     private var wantsDedicatedActionPreview: Bool {
-        let choice = currentSettings.effectiveVideoStabilizationChoice
-        return videoFrameSink != nil && currentSettings.singleCameraMode == .video
-            && currentSettings.enhancedMicrophoneEnabled && !currentSettings.horizonLockMode.isEnabled
-            && actionPreviewRejectedSettings != currentSettings
-            && (choice == .action || choice == .high)
+        // The dedicated Action preview only served Enhanced Microphone recordings (a data-output
+        // writer). With that mode removed, standard video records through the movie output, so
+        // no separate preview graph is ever wanted here.
+        return false
     }
 
     private func usesSharedHighRateMovieData(for settings: ShotGuideCaptureSettings) -> Bool {
@@ -5190,7 +4954,6 @@ actor CameraCaptureService {
         // MovieFileOutput, no re-encode); the depth monitor must not change recording quality.
         return VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
             mode: settings.singleCameraMode,
-            enhancedMicrophoneEnabled: settings.enhancedMicrophoneEnabled,
             horizonLockEnabled: settings.horizonLockMode.isEnabled,
             timeLapseIntervalSeconds: settings.timeLapseIntervalSeconds, requestedFPS: settings.frameRate,
             requestedWidth: settings.videoResolution.width, requestedHeight: settings.videoResolution.height)
@@ -5199,7 +4962,7 @@ actor CameraCaptureService {
     private func wantsFastIndependentVideoPreview(for settings: ShotGuideCaptureSettings) -> Bool {
         let choice = settings.effectiveVideoStabilizationChoice
         return !usesSharedHighRateMovieData(for: settings) && videoFrameSink != nil
-            && settings.singleCameraMode == .video && !settings.enhancedMicrophoneEnabled
+            && settings.singleCameraMode == .video
             && !settings.horizonLockMode.isEnabled && settings.timeLapseIntervalSeconds == 0
             && timeLapseRecorder == nil && (choice == .action || choice == .high)
     }
@@ -6155,8 +5918,7 @@ actor CameraCaptureService {
            VideoFormatSelectionPolicy.requiresExactFullSensorVideoFormat(
                width: settings.videoResolution.width,
                height: settings.videoResolution.height,
-               for: settings.mode,
-               enhancedMicrophoneEnabled: settings.enhancedMicrophoneEnabled
+               for: settings.mode
            ) {
             // The 4032×3024 full-sensor video format is a best-effort request,
             // NOT a hard requirement. Throwing here blocked returning to Video
@@ -6439,12 +6201,11 @@ actor CameraCaptureService {
             targetHeight: target.map { Int($0.height) },
             requestedFrameRate: settings.frameRate,
             wantsHDR: settings.hdrEnabled,
-            requiresMultiCam: settings.singleCameraMode == .video && settings.enhancedMicrophoneEnabled,
+            requiresMultiCam: false,
             requiresExactDimensions: VideoFormatSelectionPolicy.requiresExactFullSensorVideoFormat(
                 width: settings.videoResolution.width,
                 height: settings.videoResolution.height,
-                for: settings.mode,
-                enhancedMicrophoneEnabled: settings.enhancedMicrophoneEnabled
+                for: settings.mode
             )
         )
         // Resolution/FPS alone can select a Log-only format. Native preview and
@@ -7012,7 +6773,6 @@ actor CameraCaptureService {
         let carriesRecordingSamples = VideoModeStabilizationPolicy.videoDataOutputCarriesRecordingSamples(
             for: currentSettings.singleCameraMode,
             horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
-            enhancedMicrophoneEnabled: currentSettings.enhancedMicrophoneEnabled,
             timeLapseIntervalSeconds: currentSettings.timeLapseIntervalSeconds
         ) || usesSharedHighRateMovieData(for: currentSettings)
         for output in session.outputs {
@@ -7093,8 +6853,7 @@ actor CameraCaptureService {
                     "preferred_mode": String(readback.preferredModeRawValue),
                     "active_mode": String(readback.activeModeRawValue),
                     "recording_preference": recordingPreference?.rawValue ?? "unchanged",
-                    "preview_only": String(!currentSettings.enhancedMicrophoneEnabled
-                        && !currentSettings.horizonLockMode.isEnabled
+                    "preview_only": String(!currentSettings.horizonLockMode.isEnabled
                         && currentSettings.timeLapseIntervalSeconds == 0),
                     "path": "videoDataOutput"
                 ])
@@ -7598,13 +7357,7 @@ actor CameraCaptureService {
 
     private func addAudioInputIfNeeded() throws {
         if currentAudioInput != nil {
-            if currentSettings.singleCameraMode == .video && currentSettings.enhancedMicrophoneEnabled {
-                if enhancedAudioDelegates.isEmpty, let currentAudioInput {
-                    session.beginConfiguration()
-                    configureEnhancedAudioRoutes(input: currentAudioInput)
-                    session.commitConfiguration()
-                }
-            } else { configureAudioWaveformDelegate() }
+            configureAudioWaveformDelegate()
             refreshMicrophoneDirection()
             return
         }
@@ -7613,7 +7366,6 @@ actor CameraCaptureService {
             throw CaptureError.configurationFailed("Microphone input")
         }
         session.beginConfiguration()
-        let enhanced = currentSettings.singleCameraMode == .video && currentSettings.enhancedMicrophoneEnabled
         session.addInput(input)
         if currentSettings.singleCameraMode == .video {
             CaptureMicrophoneConfiguration.apply(currentSettings.effectiveMicrophoneMode,
@@ -7633,147 +7385,14 @@ actor CameraCaptureService {
             : kAudioChannelLayoutTag_Unknown
         session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = !AirPodsTrackRecorder.shared.isActive
         ensureBluetoothCapableAudioSession()
-        if !enhanced, !session.outputs.contains(where: { $0 === audioDataOutput }),
+        if !session.outputs.contains(where: { $0 === audioDataOutput }),
            session.canAddOutput(audioDataOutput) {
             session.addOutput(audioDataOutput)
         }
-        if enhanced { configureEnhancedAudioRoutes(input: input) }
         session.commitConfiguration()
         currentAudioInput = input
-        if !enhanced { configureAudioWaveformDelegate() }
+        configureAudioWaveformDelegate()
         refreshMicrophoneDirection()
-    }
-
-    private func clearEnhancedAudioRoutes() {
-        for delegate in enhancedAudioDelegates {
-            delegate.setRecorder(nil)
-            delegate.setHorizonLockSink(nil)
-            delegate.setExternal(false, enabled: false)
-        }
-        for output in enhancedAudioOutputs {
-            output.setSampleBufferDelegate(nil, queue: nil)
-            if session.outputs.contains(where: { $0 === output }) { session.removeOutput(output) }
-        }
-        enhancedAudioOutputs.removeAll()
-        enhancedAudioDelegates.removeAll()
-    }
-
-    private func configureEnhancedAudioRoutes(input: AVCaptureDeviceInput) {
-        // OMNRST1001: entering enhanced capture retires the standard route too.
-        // Otherwise OFF reuses its cached ID, skips the meter reset, and leaves
-        // enhanced snapshots mixed into every standard waveform publication.
-        audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
-        audioWaveformDelegate = nil
-        horizonLockAudioDelegate = nil
-        audioWaveformRouteID = nil
-        audioWaveformMeter?.reset()
-        var ports: [(String, String, AVCaptureInput.Port)] = []
-        var seen = Set<ObjectIdentifier>()
-        if session is AVCaptureMultiCamSession {
-            for (id, label, position) in [("front", "Front", AVCaptureDevice.Position.front),
-                                          ("back", "Rear", .back), ("omni", "Omni", .unspecified)] {
-                if let port = input.ports(for: .audio, sourceDeviceType: .microphone,
-                                          sourceDevicePosition: position).first,
-                   seen.insert(ObjectIdentifier(port)).inserted {
-                    ports.append((id, label, port))
-                }
-            }
-        }
-        if ports.isEmpty, let port = input.ports.first(where: { $0.mediaType == .audio }) {
-            ports.append(("omni", "Omni", port))
-        }
-        for (id, label, port) in ports {
-            let output = AVCaptureAudioDataOutput()
-            guard session.canAddOutput(output) else { continue }
-            session.addOutputWithNoConnections(output)
-            let connection = AVCaptureConnection(inputPorts: [port], output: output)
-            guard session.canAddConnection(connection) else {
-                session.removeOutput(output)
-                continue
-            }
-            session.addConnection(connection)
-            let delegate = EnhancedMicrophoneAudioDelegate(
-                routeID: "enhanced.\(id)", label: label, meter: audioWaveformMeter
-            )
-            output.setSampleBufferDelegate(delegate, queue: audioWaveformQueue)
-            enhancedAudioOutputs.append(output)
-            enhancedAudioDelegates.append(delegate)
-        }
-        let routeIDs = enhancedAudioDelegates.map(\.routeID)
-        let complete = EnhancedMicrophonePresentation.hasAllBuiltInRoutes(routeIDs)
-        enhancedMicrophoneObserver?(complete
-            ? "Preparing 3 microphone waveforms"
-            : "3-mic recording unavailable · \(routeIDs.count)/3 inputs")
-        CameraDiagnostics.shared.record("enhanced_microphone_routes_configured", fields: [
-            "session": session is AVCaptureMultiCamSession ? "multi" : "single",
-            "route_ids": routeIDs.sorted().joined(separator: ","),
-            "required_count": "3",
-            "complete": String(complete)
-        ])
-    }
-
-    private func waitForEnhancedMicrophoneReadiness() async throws {
-        let configuredRouteIDs = enhancedAudioDelegates.map(\.routeID)
-        let audioSession = AVAudioSession.sharedInstance()
-        let externalAvailable = audioSession.currentRoute.inputs.contains {
-            $0.portType != .builtInMic
-        } || audioSession.availableInputs?.contains {
-            $0.portType != .builtInMic
-        } == true
-        guard externalAvailable || EnhancedMicrophonePresentation.hasAllBuiltInRoutes(configuredRouteIDs) else {
-            enhancedMicrophoneObserver?(
-                "3-mic recording unavailable · \(configuredRouteIDs.count)/3 inputs"
-            )
-            throw CaptureError.unsupported(
-                "Enhanced Microphone requires Front, Rear, and Omni inputs at the selected format."
-            )
-        }
-
-        let deadline = DispatchTime.now().uptimeNanoseconds
-            &+ Self.enhancedMicrophoneReadyTimeoutNanoseconds
-        var lastLiveCount = -1
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            try Task.checkCancellation()
-            let liveRouteIDs = Set(enhancedAudioDelegates.compactMap { $0.liveRouteID() })
-            let externalLive = liveRouteIDs.contains("enhanced.external")
-            if externalLive || EnhancedMicrophonePresentation.hasAllBuiltInRoutes(liveRouteIDs) {
-                enhancedMicrophoneObserver?(
-                    externalLive ? "External microphone waveform live" : "3 microphone waveforms live"
-                )
-                CameraDiagnostics.shared.record("enhanced_microphone_routes_live", fields: [
-                    "route_ids": liveRouteIDs.sorted().joined(separator: ","),
-                    "route_count": String(liveRouteIDs.count),
-                    "external": String(externalLive)
-                ])
-                return
-            }
-            if liveRouteIDs.count != lastLiveCount {
-                lastLiveCount = liveRouteIDs.count
-                enhancedMicrophoneObserver?(externalAvailable
-                    ? "Preparing external microphone waveform"
-                    : "Preparing microphone waveforms · \(lastLiveCount)/3")
-            }
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
-
-        let liveRouteIDs = Set(enhancedAudioDelegates.compactMap { $0.liveRouteID() })
-        let externalExpected = externalAvailable || audioSession.currentRoute.inputs.contains {
-            $0.portType != .builtInMic
-        }
-        enhancedMicrophoneObserver?(externalExpected
-            ? "External microphone signal unavailable"
-            : "3-mic signal unavailable · \(liveRouteIDs.count)/3 live")
-        CameraDiagnostics.shared.record("enhanced_microphone_routes_not_live", fields: [
-            "configured_route_ids": configuredRouteIDs.sorted().joined(separator: ","),
-            "live_route_ids": liveRouteIDs.sorted().joined(separator: ","),
-            "required_count": externalExpected ? "1" : "3",
-            "external": String(externalExpected)
-        ])
-        throw CaptureError.configurationFailed(
-            externalExpected
-                ? "The external microphone signal is not ready."
-                : "Front, Rear, and Omni microphone signals are not all ready."
-        )
     }
 
     private var bluetoothAudioOptionApplications: [TimeInterval] = []
@@ -7857,20 +7476,17 @@ actor CameraCaptureService {
                 let right = externalPriority.firstIndex(of: $1.portType) ?? externalPriority.count
                 return left == right ? $0.uid < $1.uid : left < right
             }.first
-        let enhanced = currentSettings.enhancedMicrophoneEnabled
         do {
             if applyPreferences {
                 if let external {
                     if audioSession.preferredInput?.uid != external.uid { try audioSession.setPreferredInput(external) }
                 } else if let builtIn = audioSession.availableInputs?.first(where: { $0.portType == .builtInMic }) {
                     if audioSession.preferredInput?.uid != builtIn.uid { try audioSession.setPreferredInput(builtIn) }
-                    if !enhanced || !(session is AVCaptureMultiCamSession) {
-                        let direction: AVAudioSession.Orientation = currentSettings.position == .front ? .front : .back
-                        if let source = builtIn.dataSources?.first(where: { $0.orientation == direction }),
-                           builtIn.selectedDataSource?.dataSourceID != source.dataSourceID,
-                           builtIn.preferredDataSource?.dataSourceID != source.dataSourceID {
-                            try builtIn.setPreferredDataSource(source)
-                        }
+                    let direction: AVAudioSession.Orientation = currentSettings.position == .front ? .front : .back
+                    if let source = builtIn.dataSources?.first(where: { $0.orientation == direction }),
+                       builtIn.selectedDataSource?.dataSourceID != source.dataSourceID,
+                       builtIn.preferredDataSource?.dataSourceID != source.dataSourceID {
+                        try builtIn.setPreferredDataSource(source)
                     }
                 }
                 // Most built-in routes share one capture device. USB changes can expose a new device.
@@ -7879,7 +7495,6 @@ actor CameraCaptureService {
                    let replacement = try? AVCaptureDeviceInput(device: device),
                    let previous = currentAudioInput {
                     session.beginConfiguration()
-                    if enhanced { clearEnhancedAudioRoutes() }
                     session.removeInput(previous)
                     if session.canAddInput(replacement) {
                         replacement.multichannelAudioMode = .none
@@ -7889,33 +7504,14 @@ actor CameraCaptureService {
                     } else {
                         session.addInput(previous)
                     }
-                    if enhanced, let currentAudioInput {
-                        configureEnhancedAudioRoutes(input: currentAudioInput)
-                        for delegate in enhancedAudioDelegates {
-                            delegate.setRecorder(horizonLockRecorder == nil ? enhancedRecorder : nil)
-                            delegate.setHorizonLockSink(horizonLockRecorder)
-                        }
-                    }
                     session.commitConfiguration()
                 }
             }
             let actualExternal = audioSession.currentRoute.inputs.contains { $0.portType != .builtInMic }
-            if enhanced {
-                // An external route may be delivered on all directional ports. Mix it only once.
-                let externalRoute = enhancedAudioDelegates.first { $0.routeID == "enhanced.omni" }
-                    ?? enhancedAudioDelegates.first
-                for delegate in enhancedAudioDelegates {
-                    delegate.setExternal(actualExternal, enabled: !actualExternal || delegate === externalRoute)
-                }
-                let routeIDs = enhancedAudioDelegates.map(\.routeID)
-                enhancedMicrophoneObserver?(actualExternal ? "External microphone · Voice priority"
-                    : EnhancedMicrophonePresentation.hasAllBuiltInRoutes(routeIDs)
-                        ? "Preparing 3 microphone waveforms"
-                        : "3-mic recording unavailable · \(routeIDs.count)/3 inputs")
-            } else { configureAudioWaveformDelegate() }
+            configureAudioWaveformDelegate()
             if applyPreferences {
                 CameraDiagnostics.shared.record("video_microphone_direction_applied", fields: [
-                    "enhanced": String(enhanced), "external": String(actualExternal),
+                    "external": String(actualExternal),
                     "requested": currentSettings.position.rawValue,
                     "actual_source": audioSession.currentRoute.inputs.first?.selectedDataSource?.dataSourceName ?? "system",
                     "preferred_source": audioSession.preferredInput?.preferredDataSource?.dataSourceName ?? "system",
@@ -7928,7 +7524,6 @@ actor CameraCaptureService {
                 ])
             }
         } catch {
-            enhancedMicrophoneObserver?("System microphone · Route fallback")
             CameraDiagnostics.shared.record(error: error, event: "video_microphone_direction_fallback")
         }
     }
@@ -7964,8 +7559,7 @@ actor CameraCaptureService {
             audioWaveformRouteID = route.id
             CameraDiagnostics.shared.record("microphone_waveform_route_changed", fields: [
                 "previous_route": previousRoute ?? "none",
-                "route": route.id,
-                "enhanced": String(currentSettings.enhancedMicrophoneEnabled)
+                "route": route.id
             ])
         }
         if (currentSettings.singleCameraMode == .video || currentSettings.mode == .cinematic),
@@ -8495,8 +8089,7 @@ actor CameraCaptureService {
               settings.videoResolution.dimensions != nil else {
             return nil
         }
-        let enhanced = settings.singleCameraMode == .video && settings.enhancedMicrophoneEnabled
-        if !enhanced, settings.videoResolution.isAutomatic { return nil }
+        if settings.videoResolution.isAutomatic { return nil }
         // The capability probe must demand both the requested resolution and
         // the requested frame rate.
         //
@@ -8542,9 +8135,7 @@ actor CameraCaptureService {
             "requested_frame_rate": String(settings.frameRate),
             "from_device_type": defaultDevice.deviceType.rawValue,
             "to_device_type": fallback.device.deviceType.rawValue,
-            "reason": enhanced
-                ? "automatic_device_missing_enhanced_microphone_format"
-                : "automatic_device_missing_exact_format"
+            "reason": "automatic_device_missing_exact_format"
         ])
         return ResolvedCameraDevice(
             device: fallback.device,
