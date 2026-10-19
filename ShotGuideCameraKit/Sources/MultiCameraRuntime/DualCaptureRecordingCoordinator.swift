@@ -362,7 +362,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     }
 
     public func finish() async throws -> DualCaptureRecordingResult {
-        let finishContext = try lock.withLock {
+        var finishContext = try lock.withLock {
             guard !self.didFinish else {
                 throw captureErrorFactory("The multi-camera recording has already finished.")
             }
@@ -390,7 +390,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             )
         }
         let recordingStart = finishContext.commonStart
-        let writers = finishContext.writers
+        var writers = finishContext.writers
 
         let videoDrainBeganAt = ProcessInfo.processInfo.systemUptime
         guard await waitForGroup(videoAppendGroup, timeout: 5) else {
@@ -404,7 +404,30 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             0,
             (ProcessInfo.processInfo.systemUptime - videoDrainBeganAt) * 1_000
         )
-        let appendError = lock.withLock { startupError }
+        // MCLOCK1019: an append that was in flight when finish() began can still rotate the
+        // segment. Re-read the writers, inputs and segment URLs after the video drain so a
+        // rotated-in writer is finished and its segment is not missing from the result.
+        let (appendError, refreshed) = lock.withLock {
+            (startupError, (
+                frontVideoInput: self.frontInput,
+                backVideoInput: self.backInput,
+                frontAudioInput: self.frontAudioInput,
+                backAudioInput: self.backAudioInput,
+                stemInputs: self.stemInputs,
+                frontSegmentURLs: self.frontSegmentURLs,
+                backSegmentURLs: self.backSegmentURLs,
+                writers: [self.frontWriter, self.backWriter].compactMap { $0 }
+                    + Array(self.stemWriters.values)))
+        }
+        finishContext.frontVideoInput = refreshed.frontVideoInput
+        finishContext.backVideoInput = refreshed.backVideoInput
+        finishContext.frontAudioInput = refreshed.frontAudioInput
+        finishContext.backAudioInput = refreshed.backAudioInput
+        finishContext.stemInputs = refreshed.stemInputs
+        finishContext.frontSegmentURLs = refreshed.frontSegmentURLs
+        finishContext.backSegmentURLs = refreshed.backSegmentURLs
+        finishContext.writers = refreshed.writers
+        writers = refreshed.writers
         if let appendError {
             writers.forEach { RecordingWriterFinishOwner.cancelPreservingOutput($0) }
             throw appendError
