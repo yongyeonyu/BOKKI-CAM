@@ -92,14 +92,14 @@ public enum CompositedVideoWriter {
     ) async throws {
         let descriptions = try await mainVideoTrack.load(.formatDescriptions)
         guard let sourceFormat = descriptions.first else {
-            throw ExportError("선택된 메인 카메라의 출력 형식을 읽을 수 없습니다.")
+            throw ExportError("The output format of the selected main camera could not be read.")
         }
         let codec: AVVideoCodecType
         switch CMFormatDescriptionGetMediaSubType(sourceFormat) {
         case kCMVideoCodecType_H264: codec = .h264
         case kCMVideoCodecType_HEVC: codec = .hevc
         default:
-            throw ExportError("선택된 메인 카메라의 코덱을 합성 인코더가 지원하지 않습니다.")
+            throw ExportError("The composite encoder does not support the codec of the selected main camera.")
         }
         let extensions = CMFormatDescriptionGetExtensions(sourceFormat) as NSDictionary? ?? [:]
         let transferFunction = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String
@@ -112,7 +112,7 @@ public enum CompositedVideoWriter {
         reader.timeRange = CMTimeRange(start: .zero, duration: duration)
         let videoTracks = try await composition.loadTracks(withMediaType: .video)
         guard !videoTracks.isEmpty else {
-            throw ExportError("PiP 합성 입력에 영상 트랙이 없습니다.")
+            throw ExportError("The PiP composite input has no video track.")
         }
         let videoOutput = AVAssetReaderVideoCompositionOutput(
             videoTracks: videoTracks,
@@ -123,7 +123,7 @@ public enum CompositedVideoWriter {
         videoOutput.alwaysCopiesSampleData = false
         videoOutput.videoComposition = videoComposition
         guard reader.canAdd(videoOutput) else {
-            throw ExportError("PiP 영상 reader 출력을 추가할 수 없습니다.")
+            throw ExportError("The PiP video reader output could not be added.")
         }
         reader.add(videoOutput)
 
@@ -134,7 +134,7 @@ public enum CompositedVideoWriter {
             let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
             output.alwaysCopiesSampleData = false
             guard reader.canAdd(output) else {
-                throw ExportError("PiP 오디오 reader 출력을 추가할 수 없습니다.")
+                throw ExportError("The PiP audio reader output could not be added.")
             }
             reader.add(output)
             audioOutput = output
@@ -209,21 +209,21 @@ public enum CompositedVideoWriter {
             ]
         )
         guard writer.canAdd(videoInput) else {
-            throw ExportError("PiP 영상 writer 입력을 추가할 수 없습니다.")
+            throw ExportError("The PiP video writer input could not be added.")
         }
         writer.add(videoInput)
         if let audioInput {
             guard writer.canAdd(audioInput) else {
-                throw ExportError("PiP 오디오 writer 입력을 추가할 수 없습니다.")
+                throw ExportError("The PiP audio writer input could not be added.")
             }
             writer.add(audioInput)
         }
         guard writer.startWriting() else {
-            throw writer.error ?? ExportError("PiP writer를 시작할 수 없습니다.")
+            throw writer.error ?? ExportError("The PiP writer could not be started.")
         }
         guard reader.startReading() else {
             writer.cancelWriting()
-            throw reader.error ?? ExportError("PiP reader를 시작할 수 없습니다.")
+            throw reader.error ?? ExportError("The PiP reader could not be started.")
         }
         writer.startSession(atSourceTime: .zero)
         diagnostics?("writer_started", ["duration_seconds": String(duration.seconds),
@@ -262,7 +262,7 @@ public enum CompositedVideoWriter {
                     }
                 }
                 guard streams.reader.status == .completed else {
-                    throw streams.reader.error ?? ExportError("PiP reader가 완료되지 않았습니다.")
+                    throw streams.reader.error ?? ExportError("The PiP reader did not complete.")
                 }
                 try Task.checkCancellation()
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -271,7 +271,7 @@ public enum CompositedVideoWriter {
                         if streams.writer.status == .completed {
                             continuation.resume()
                         } else {
-                            continuation.resume(throwing: streams.writer.error ?? ExportError("PiP 파일을 마무리하지 못했습니다."))
+                            continuation.resume(throwing: streams.writer.error ?? ExportError("The PiP file could not be finalized."))
                         }
                     }
                 }
@@ -305,7 +305,7 @@ public enum CompositedVideoWriter {
             guard let sample = nextSample else { break }
             if videoFrames == 0 { streams.diagnostics?("first_video_read", [:]) }
             guard let imageBuffer = CMSampleBufferGetImageBuffer(sample) else {
-                throw ExportError("PiP 합성 결과 프레임에 픽셀 버퍼가 없습니다.")
+                throw ExportError("The PiP composite result frame has no pixel buffer.")
             }
             let waitStart = clock.now
             var waitLogged = false
@@ -327,7 +327,7 @@ public enum CompositedVideoWriter {
             let presentationTime = CMSampleBufferGetPresentationTimeStamp(sample)
             let appendStart = clock.now
             guard streams.videoAdaptor.append(imageBuffer, withPresentationTime: presentationTime) else {
-                throw streams.writer.error ?? ExportError("PiP 영상 프레임을 저장할 수 없습니다.")
+                throw streams.writer.error ?? ExportError("The PiP video frame could not be saved.")
             }
             appendDuration += appendStart.duration(to: clock.now)
             videoFrames += 1
@@ -390,7 +390,7 @@ public enum CompositedVideoWriter {
             waitDuration += waitStart.duration(to: clock.now)
             let appendStart = clock.now
             guard input.append(sample) else {
-                throw streams.writer.error ?? ExportError("PiP 오디오 샘플을 저장할 수 없습니다.")
+                throw streams.writer.error ?? ExportError("The PiP audio sample could not be saved.")
             }
             appendDuration += appendStart.duration(to: clock.now)
             audioSamples += 1

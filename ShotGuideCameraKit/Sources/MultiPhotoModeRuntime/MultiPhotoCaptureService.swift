@@ -32,21 +32,21 @@ public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .multiCamUnavailable: return "MultiCam을 사용할 수 없습니다."
-        case .noSupportedPlan: return "지원되는 멀티 사진 촬영 계획이 없습니다."
-        case .deviceNotFound(let id): return "카메라를 찾을 수 없습니다: \(id)"
-        case .cannotAddInput(let id): return "카메라 입력을 추가할 수 없습니다: \(id)"
-        case .cannotAddOutput(let id): return "사진 출력을 추가할 수 없습니다: \(id)"
-        case .hardwareBudgetExceeded(let cost): return "카메라 하드웨어 비용이 한도를 초과했습니다: \(cost)"
-        case .memoryLimitExceeded: return "촬영 결과가 메모리 한도를 초과했습니다."
-        case .operationInProgress: return "다른 멀티 카메라 작업이 진행 중입니다."
-        case .captureTimedOut: return "멀티 사진 촬영 응답 시간이 초과되었습니다."
-        case .captureOutputNotReady(let id): return "사진 출력이 촬영 준비 상태가 아닙니다: \(id)"
-        case .captureFocusNotReady(let roles): return "초점·노출이 아직 안정되지 않았습니다. 카메라를 고정하고 다시 촬영해 주세요: \(roles)"
-        case .previewLayerUnavailable(let role): return "미리보기 레이어가 없습니다: \(role)"
-        case .videoPortUnavailable(let id): return "카메라 비디오 포트가 없습니다: \(id)"
-        case .roleDeviceMismatch(let role, let id): return "카메라 역할과 센서가 일치하지 않습니다: \(role), \(id)"
-        case .noSupportedFormat(let id): return "MultiCam 지원 포맷이 없습니다: \(id)"
+        case .multiCamUnavailable: return "MultiCam is not available."
+        case .noSupportedPlan: return "There is no supported multi-photo capture plan."
+        case .deviceNotFound(let id): return "The camera could not be found: \(id)"
+        case .cannotAddInput(let id): return "The camera input could not be added: \(id)"
+        case .cannotAddOutput(let id): return "The photo output could not be added: \(id)"
+        case .hardwareBudgetExceeded(let cost): return "The camera hardware cost exceeds the limit: \(cost)"
+        case .memoryLimitExceeded: return "The capture result exceeded the memory limit."
+        case .operationInProgress: return "Another multi-camera job is in progress."
+        case .captureTimedOut: return "The multi-photo capture response timed out."
+        case .captureOutputNotReady(let id): return "The photo output is not ready to capture: \(id)"
+        case .captureFocusNotReady(let roles): return "Focus and exposure have not settled yet. Hold the camera steady and capture again: \(roles)"
+        case .previewLayerUnavailable(let role): return "There is no preview layer: \(role)"
+        case .videoPortUnavailable(let id): return "The camera has no video port: \(id)"
+        case .roleDeviceMismatch(let role, let id): return "The camera role and sensor do not match: \(role), \(id)"
+        case .noSupportedFormat(let id): return "There is no MultiCam-supported format: \(id)"
         case .captureFailed(let message): return message
         }
     }
@@ -1684,7 +1684,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
         guard let presentationStart = orderedCapturedPhotos.map(\.presentationTimestamp.nanoseconds).min()
             .map(CaptureClock.init(nanoseconds:)) else {
-            throw MultiPhotoCaptureError.captureFailed("촬영 결과가 없습니다.")
+            throw MultiPhotoCaptureError.captureFailed("There is no capture result.")
         }
         var assets: [MultiPhotoAsset] = []
         var dataByAssetID: [String: Data] = [:]
@@ -1804,7 +1804,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         assetID: staged.take.takeID,
                         role: .backWide,
                         stage: "composition",
-                        message: "후면 3개 카메라의 exact simultaneous 촬영 결과가 아니어서 합성하지 않았습니다."
+                        message: "The rear three-camera result was not an exact simultaneous capture, so it was not composited."
                     ))
                 } else if lutConfiguration.identifier?.isEmpty == false,
                           !Self.hasCompleteCompositionLUTInputs(
@@ -1817,7 +1817,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         assetID: staged.take.takeID,
                         role: .backWide,
                         stage: "composition",
-                        message: "LUT 처리본이 누락되어 원본과 혼합하지 않고 합성을 건너뛰었습니다."
+                        message: "The LUT-processed version was missing, so compositing was skipped instead of mixing with the original."
                     ))
                 } else {
                     let capturedCompositionAssets = staged.take.assets.filter {
@@ -1831,7 +1831,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             assetID: staged.take.takeID,
                             role: .backWide,
                             stage: "composition",
-                            message: "합성 입력 카메라 role 또는 원본 데이터가 중복되거나 누락되었습니다."
+                            message: "The composite input camera roles or original data are duplicated or missing."
                         ))
                         return MultiPhotoMemoryResult(
                             take: staged.take,
@@ -1866,7 +1866,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                                     assetID: staged.take.takeID,
                                     role: .backTelephoto,
                                     stage: "composition",
-                                    message: "망원 reference-only fallback: \(expansion.fallbackReason ?? "expansion_unavailable")"
+                                    message: "Telephoto reference-only fallback: \(expansion.fallbackReason ?? "expansion_unavailable")"
                                 ))
                                 return MultiPhotoMemoryResult(
                                     take: staged.take,
@@ -1917,7 +1917,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                                     assetID: staged.take.takeID,
                                     role: .backUltraWide,
                                     stage: "composition",
-                                    message: "초광각 reference-only fallback: \(fusion.fallbackReason ?? "fusion_unavailable")"
+                                    message: "Ultra-wide reference-only fallback: \(fusion.fallbackReason ?? "fusion_unavailable")"
                                 ))
                                 return MultiPhotoMemoryResult(
                                     take: staged.take,
@@ -2092,7 +2092,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     assetID: asset.id,
                     role: asset.role,
                     stage: "lut_derivative",
-                    message: "원본 데이터가 없습니다."
+                    message: "There is no original data."
                 ))
                 continue
             }
@@ -2524,7 +2524,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             guard configuredPreviewInputs.count == phase.roles.count,
                   phase.roles.allSatisfy({ previewDataOutputs[$0] != nil }) else {
                 throw MultiPhotoCaptureError.captureFailed(
-                    "미리보기 delta 전환 뒤 역할 구성이 일치하지 않습니다."
+                    "The role configuration does not match after the preview delta transition."
                 )
             }
             let currentInputByRole = Dictionary(
@@ -2536,7 +2536,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     && previewDataOutputs[role] === preservedDataOutputByRole[role]
             }), preservedConnectionIDs.isSubset(of: currentConnectionIDs) else {
                 throw MultiPhotoCaptureError.captureFailed(
-                    "미리보기 delta 전환이 공통 역할 객체를 보존하지 못했습니다."
+                    "The preview delta transition did not preserve the common role objects."
                 )
             }
             let commitStartedUptime = DispatchTime.now().uptimeNanoseconds
@@ -2906,7 +2906,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let device = configured.device
         guard device.isFocusPointOfInterestSupported || device.isExposurePointOfInterestSupported else {
             throw MultiPhotoCaptureError.captureFailed(
-                "\(role.rawValue) 카메라가 초점·노출 위치 지정을 지원하지 않습니다."
+                "The \(role.rawValue) camera does not support focus and exposure point selection."
             )
         }
         try device.lockForConfiguration()
@@ -3081,7 +3081,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private func lockFocusExposureOnQueue(_ device: AVCaptureDevice) throws {
         guard device.isFocusModeSupported(.locked),
               device.isExposureModeSupported(.locked) else {
-            throw MultiPhotoCaptureError.captureFailed("AE/AF LOCK을 지원하지 않습니다.")
+            throw MultiPhotoCaptureError.captureFailed("AE/AF LOCK is not supported.")
         }
         try device.lockForConfiguration()
         device.focusMode = .locked
@@ -4815,13 +4815,13 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         return
                     }
                     guard phase.roles.count == phase.deviceIDs.count else {
-                        continuation.resume(throwing: MultiPhotoCaptureError.captureFailed("사진 역할과 장치 구성이 일치하지 않습니다."))
+                        continuation.resume(throwing: MultiPhotoCaptureError.captureFailed("The photo roles and device configuration do not match."))
                         return
                     }
                     let outputs = self.configuredOutputs
                     guard outputs.count == phase.roles.count else {
                         continuation.resume(throwing: MultiPhotoCaptureError.captureFailed(
-                            "사진 출력 구성이 일치하지 않습니다."
+                            "The photo output configuration does not match."
                         ))
                         return
                     }

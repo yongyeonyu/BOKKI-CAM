@@ -18,9 +18,9 @@ public enum FocusStackMergeError: Error, Equatable, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidImageData: "초점 합성 프레임을 읽을 수 없습니다."
-        case .jpegEncodingFailed: "초점 합성 JPEG를 인코딩할 수 없습니다."
-        case .heifEncodingFailed: "초점 합성 HEIF를 인코딩할 수 없습니다."
+        case .invalidImageData: "The focus stack frames could not be read."
+        case .jpegEncodingFailed: "The focus stack JPEG could not be encoded."
+        case .heifEncodingFailed: "The focus stack HEIF could not be encoded."
         }
     }
 }

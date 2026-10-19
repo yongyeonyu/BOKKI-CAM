@@ -32,7 +32,7 @@ enum MultiPhotoCaptureGraphReadiness {
         guard session.isRunning else { return .waiting("session_not_running") }
         guard phase.roles.count == phase.deviceIDs.count,
               outputs.count == phase.roles.count else {
-            return .failed(.captureFailed("사진 역할과 출력 구성이 일치하지 않습니다."))
+            return .failed(.captureFailed("The photo roles and output configuration do not match."))
         }
         guard !hasActiveDelegates else { return .waiting("previous_delegate_active") }
         for (index, configured) in outputs.enumerated() {

@@ -77,7 +77,7 @@ private final class ClearScenePCMStream {
     static func firstAudioPTS(source: DualCaptureAudioOutputSource) async throws -> Double {
         let asset = AVURLAsset(url: source.sourceURL)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
-            throw CaptureError.captureFailed("최종 믹스 route \(source.routeID)의 오디오가 없습니다.")
+            throw CaptureError.captureFailed("The final mix route \(source.routeID) has no audio.")
         }
         let timeRange = try await track.load(.timeRange)
         return timeRange.start.isNumeric ? timeRange.start.seconds : 0
@@ -89,7 +89,7 @@ private final class ClearScenePCMStream {
     ) async throws -> ClearScenePCMStream {
         let asset = AVURLAsset(url: source.sourceURL)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
-            throw CaptureError.captureFailed("최종 믹스 route \(source.routeID)의 오디오가 없습니다.")
+            throw CaptureError.captureFailed("The final mix route \(source.routeID) has no audio.")
         }
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(
@@ -106,12 +106,12 @@ private final class ClearScenePCMStream {
         )
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else {
-            throw CaptureError.captureFailed("최종 믹스 route \(source.routeID) reader를 구성할 수 없습니다.")
+            throw CaptureError.captureFailed("The final mix route \(source.routeID) reader could not be configured.")
         }
         reader.add(output)
         guard reader.startReading() else {
             throw reader.error
-                ?? CaptureError.captureFailed("최종 믹스 route \(source.routeID) reader를 시작할 수 없습니다.")
+                ?? CaptureError.captureFailed("The final mix route \(source.routeID) reader could not be started.")
         }
         return ClearScenePCMStream(
             routeID: source.routeID,
@@ -147,7 +147,7 @@ private final class ClearScenePCMStream {
         guard let sampleBuffer = output.copyNextSampleBuffer() else {
             finished = true
             if reader.status == .failed {
-                throw reader.error ?? CaptureError.captureFailed("최종 믹스 route 읽기에 실패했습니다.")
+                throw reader.error ?? CaptureError.captureFailed("Reading the final mix route failed.")
             }
             return
         }
@@ -164,7 +164,7 @@ private final class ClearScenePCMStream {
             )
         }
         guard copyStatus == kCMBlockBufferNoErr else {
-            throw CaptureError.captureFailed("최종 믹스 PCM buffer를 복사할 수 없습니다.")
+            throw CaptureError.captureFailed("The final mix PCM buffer could not be copied.")
         }
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let exactStartFrame = timestamp.isNumeric
@@ -222,7 +222,7 @@ enum AudioCompanionMovieReadbackValidator {
         guard videoTracks.count == 1, audioTracks.count == 1,
               let videoTrack = videoTracks.first,
               let audioTrack = audioTracks.first else {
-            throw CaptureError.captureFailed("오디오 동반 MOV의 track 구성이 올바르지 않습니다.")
+            throw CaptureError.captureFailed("The track layout of the audio companion MOV is not valid.")
         }
         let audioDescriptions = try await audioTrack.load(.formatDescriptions)
         guard let audioDescription = audioDescriptions.first,
@@ -231,7 +231,7 @@ enum AudioCompanionMovieReadbackValidator {
               )?.pointee,
               stream.mFormatID == kAudioFormatLinearPCM,
               stream.mBitsPerChannel == 24 else {
-            throw CaptureError.captureFailed("오디오 동반 MOV가 24-bit PCM이 아닙니다.")
+            throw CaptureError.captureFailed("The audio companion MOV is not 24-bit PCM.")
         }
         let audioRange = try await audioTrack.load(.timeRange)
         let videoRange = try await videoTrack.load(.timeRange)
@@ -243,20 +243,20 @@ enum AudioCompanionMovieReadbackValidator {
               videoRange.duration.isNumeric,
               audioRange.duration.seconds > 0,
               abs(audioRange.duration.seconds - videoRange.duration.seconds) <= 0.35 else {
-            throw CaptureError.captureFailed("오디오 동반 MOV의 공통 PTS 또는 길이가 올바르지 않습니다.")
+            throw CaptureError.captureFailed("The common PTS or duration of the audio companion MOV is not valid.")
         }
 
         let audioReader = try AVAssetReader(asset: asset)
         let audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
         guard audioReader.canAdd(audioOutput) else {
-            throw CaptureError.captureFailed("오디오 동반 MOV의 audio readback을 구성할 수 없습니다.")
+            throw CaptureError.captureFailed("The audio readback of the audio companion MOV could not be configured.")
         }
         audioReader.add(audioOutput)
         guard audioReader.startReading(),
               let firstAudioSample = audioOutput.copyNextSampleBuffer(),
               abs(CMSampleBufferGetPresentationTimeStamp(firstAudioSample).seconds) <= 0.005 else {
             throw audioReader.error
-                ?? CaptureError.captureFailed("오디오 동반 MOV의 첫 audio sample을 확인할 수 없습니다.")
+                ?? CaptureError.captureFailed("The first audio sample of the audio companion MOV could not be verified.")
         }
         audioReader.cancelReading()
 
@@ -268,14 +268,14 @@ enum AudioCompanionMovieReadbackValidator {
             ]
         )
         guard videoReader.canAdd(videoOutput) else {
-            throw CaptureError.captureFailed("오디오 동반 MOV의 video readback을 구성할 수 없습니다.")
+            throw CaptureError.captureFailed("The video readback of the audio companion MOV could not be configured.")
         }
         videoReader.add(videoOutput)
         guard videoReader.startReading(),
               let firstVideoSample = videoOutput.copyNextSampleBuffer(),
               let pixelBuffer = CMSampleBufferGetImageBuffer(firstVideoSample) else {
             throw videoReader.error
-                ?? CaptureError.captureFailed("오디오 동반 MOV의 첫 video frame을 확인할 수 없습니다.")
+                ?? CaptureError.captureFailed("The first video frame of the audio companion MOV could not be verified.")
         }
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer {
@@ -283,7 +283,7 @@ enum AudioCompanionMovieReadbackValidator {
             videoReader.cancelReading()
         }
         guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
-            throw CaptureError.captureFailed("오디오 동반 MOV의 pixel을 읽을 수 없습니다.")
+            throw CaptureError.captureFailed("The pixels of the audio companion MOV could not be read.")
         }
         let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
         let x = 16
@@ -293,11 +293,11 @@ enum AudioCompanionMovieReadbackValidator {
         switch background {
         case .black:
             guard channels.allSatisfy({ $0 < 16 }) else {
-                throw CaptureError.captureFailed("미배정 route MOV가 순수 검정 화면이 아닙니다.")
+                throw CaptureError.captureFailed("The unassigned route MOV is not a pure black frame.")
             }
         case .white:
             guard channels.allSatisfy({ $0 > 235 }) else {
-                throw CaptureError.captureFailed("최종 mix MOV가 순수 흰 화면이 아닙니다.")
+                throw CaptureError.captureFailed("The final mix MOV is not a pure white frame.")
             }
         }
         return AudioCompanionMovieReadback(
@@ -323,7 +323,7 @@ actor AudioCompanionMovieProcessor {
             backgroundGray: 0,
             displayLines: displayLines,
             metadataSnapshot: metadataSnapshot,
-            context: "미사용 마이크 동반 MOV"
+            context: "Unused microphone companion MOV"
         )
         _ = try await AudioCompanionMovieReadbackValidator.validate(
             at: outputURL,
@@ -356,7 +356,7 @@ actor AudioCompanionMovieProcessor {
         displayLines: [String] = []
     ) async throws -> FinalMixMovieResult {
         guard !sources.isEmpty else {
-            throw CaptureError.captureFailed("최종 믹스에 사용할 실제 마이크 입력이 없습니다.")
+            throw CaptureError.captureFailed("There is no actual microphone input for the final mix.")
         }
         let beganAt = ProcessInfo.processInfo.systemUptime
         let clearSceneURL = outputURL.deletingLastPathComponent()
@@ -409,7 +409,7 @@ actor AudioCompanionMovieProcessor {
                     .map { "\($0.key)=\($0.value)" }
                     .joined(separator: ",")
             ]),
-            context: "최종 믹스 동반 MOV"
+            context: "Final mix companion MOV"
         )
         _ = try await AudioCompanionMovieReadbackValidator.validate(
             at: outputURL,
@@ -449,7 +449,7 @@ actor AudioCompanionMovieProcessor {
             routeStartSeconds.append(try await ClearScenePCMStream.firstAudioPTS(source: source))
         }
         guard let commonOriginSeconds = routeStartSeconds.min(), commonOriginSeconds.isFinite else {
-            throw CaptureError.captureFailed("최종 믹스의 공통 오디오 시작 시각을 계산할 수 없습니다.")
+            throw CaptureError.captureFailed("The common audio start time of the final mix could not be calculated.")
         }
         return commonOriginSeconds
     }
@@ -465,7 +465,7 @@ actor AudioCompanionMovieProcessor {
                 && seenURLs.insert($0.sourceURL).inserted
         }
         guard !uniqueSources.isEmpty else {
-            throw CaptureError.captureFailed("최종 믹스에 사용할 고유 마이크 입력이 없습니다.")
+            throw CaptureError.captureFailed("There is no unique microphone input for the final mix.")
         }
         // OMNMX1015A: Every distinct delivered input contributes to the mix.
         return (uniqueSources, uniqueSources)
@@ -500,7 +500,7 @@ actor AudioCompanionMovieProcessor {
             channels: 2,
             interleaved: false
         ) else {
-            throw CaptureError.captureFailed("ClearScene 출력 포맷을 구성할 수 없습니다.")
+            throw CaptureError.captureFailed("The ClearScene output format could not be configured.")
         }
         try? FileManager.default.removeItem(at: outputURL)
         let outputFile = try AVAudioFile(
@@ -537,7 +537,7 @@ actor AudioCompanionMovieProcessor {
                     frameCapacity: AVAudioFrameCount(frameCount)
                   ),
                   let channels = buffer.floatChannelData else {
-                throw CaptureError.captureFailed("ClearScene PCM 출력 buffer를 만들 수 없습니다.")
+                throw CaptureError.captureFailed("The ClearScene PCM output buffer could not be created.")
             }
             buffer.frameLength = AVAudioFrameCount(frameCount)
             for frame in 0..<frameCount {
@@ -574,7 +574,7 @@ actor AudioCompanionMovieProcessor {
             let fused = ClearSceneSynchronizedMixer.process(routeBlocks)
             maximumInputRouteCount = max(maximumInputRouteCount, fused.decision.inputRouteCount)
             guard fused.samples.count == validFrameCount * 2 else {
-                throw CaptureError.captureFailed("ClearScene PCM block을 구성할 수 없습니다.")
+                throw CaptureError.captureFailed("The ClearScene PCM block could not be configured.")
             }
             pendingOutputSamples.append(contentsOf: fused.samples)
             if pendingOutputSamples.count >= outputBatchFrameCount * 2 {
@@ -597,7 +597,7 @@ actor AudioCompanionMovieProcessor {
         }
         try flushOutput()
         guard processedFrames > 0 else {
-            throw CaptureError.captureFailed("ClearScene 최종 믹스에 유효한 PCM frame이 없습니다.")
+            throw CaptureError.captureFailed("The ClearScene final mix has no valid PCM frames.")
         }
         return ClearSceneFinalMixReport(
             rawInputRouteCount: uniqueSources.count,
@@ -632,7 +632,7 @@ actor AudioCompanionMovieProcessor {
         for sourceURL in uniqueSourceURLs {
             let asset = AVURLAsset(url: sourceURL)
             guard let sourceTrack = try await asset.loadTracks(withMediaType: .audio).first else {
-                throw CaptureError.captureFailed("\(context)의 오디오 트랙을 찾을 수 없습니다.")
+                throw CaptureError.captureFailed("The audio track of \(context) could not be found.")
             }
             let sourceRange = try await sourceTrack.load(.timeRange)
             guard sourceRange.duration.isNumeric, sourceRange.duration.seconds > 0,
@@ -640,7 +640,7 @@ actor AudioCompanionMovieProcessor {
                     withMediaType: .audio,
                     preferredTrackID: kCMPersistentTrackID_Invalid
                   ) else {
-                throw CaptureError.captureFailed("\(context)의 오디오 길이가 올바르지 않습니다.")
+                throw CaptureError.captureFailed("The audio duration of \(context) is not valid.")
             }
             try compositionTrack.insertTimeRange(sourceRange, of: sourceTrack, at: .zero)
             compositionTracks.append(compositionTrack)
@@ -649,7 +649,7 @@ actor AudioCompanionMovieProcessor {
             }
         }
         guard !compositionTracks.isEmpty, duration.isNumeric, duration.seconds > 0 else {
-            throw CaptureError.captureFailed("\(context)의 유효한 오디오 입력이 없습니다.")
+            throw CaptureError.captureFailed("\(context) has no valid audio input.")
         }
 
         let audioMix = AVMutableAudioMix()
@@ -676,7 +676,7 @@ actor AudioCompanionMovieProcessor {
         audioOutput.audioMix = audioMix
         audioOutput.alwaysCopiesSampleData = false
         guard reader.canAdd(audioOutput) else {
-            throw CaptureError.captureFailed("\(context) reader를 구성할 수 없습니다.")
+            throw CaptureError.captureFailed("The \(context) reader could not be configured.")
         }
         reader.add(audioOutput)
 
@@ -721,16 +721,16 @@ actor AudioCompanionMovieProcessor {
         )
         audioInput.expectsMediaDataInRealTime = false
         guard writer.canAdd(videoInput), writer.canAdd(audioInput) else {
-            throw CaptureError.captureFailed("\(context) writer를 구성할 수 없습니다.")
+            throw CaptureError.captureFailed("The \(context) writer could not be configured.")
         }
         writer.add(videoInput)
         writer.add(audioInput)
         guard writer.startWriting() else {
-            throw writer.error ?? CaptureError.captureFailed("\(context) writer를 시작할 수 없습니다.")
+            throw writer.error ?? CaptureError.captureFailed("The \(context) writer could not be started.")
         }
         guard reader.startReading() else {
             writer.cancelWriting()
-            throw reader.error ?? CaptureError.captureFailed("\(context) reader를 시작할 수 없습니다.")
+            throw reader.error ?? CaptureError.captureFailed("The \(context) reader could not be started.")
         }
         writer.startSession(atSourceTime: .zero)
         var didComplete = false
@@ -773,21 +773,21 @@ actor AudioCompanionMovieProcessor {
                 audioInput,
                 writer: writer,
                 reader: reader,
-                context: "\(context) 오디오"
+                context: "\(context) audio"
             )
             guard audioInput.append(sampleBuffer) else {
-                throw writer.error ?? CaptureError.captureFailed("\(context)에 오디오를 기록할 수 없습니다.")
+                throw writer.error ?? CaptureError.captureFailed("Audio could not be written to \(context).")
             }
         }
         guard reader.status == .completed else {
-            throw reader.error ?? CaptureError.captureFailed("\(context) 읽기가 완료되지 않았습니다.")
+            throw reader.error ?? CaptureError.captureFailed("Reading \(context) did not complete.")
         }
         audioInput.markAsFinished()
         writer.endSession(atSourceTime: duration)
         try Task.checkCancellation()
         await writer.finishWriting()
         guard writer.status == .completed else {
-            throw writer.error ?? CaptureError.captureFailed("\(context)가 완료되지 않았습니다.")
+            throw writer.error ?? CaptureError.captureFailed("\(context) did not complete.")
         }
         didComplete = true
     }
@@ -805,10 +805,10 @@ actor AudioCompanionMovieProcessor {
             input,
             writer: writer,
             reader: reader,
-            context: "영상"
+            context: "Video"
         )
         guard adaptor.append(buffer, withPresentationTime: time) else {
-            throw CaptureError.captureFailed("\(context)의 단색 화면을 기록할 수 없습니다.")
+            throw CaptureError.captureFailed("The solid-color frame of \(context) could not be written.")
         }
     }
 
@@ -825,11 +825,11 @@ actor AudioCompanionMovieProcessor {
             if writer?.status == .failed || writer?.status == .cancelled
                 || reader?.status == .failed || reader?.status == .cancelled {
                 throw writer?.error ?? reader?.error
-                    ?? CaptureError.captureFailed("\(context) 입력이 중단되었습니다.")
+                    ?? CaptureError.captureFailed("The \(context) input was interrupted.")
             }
             guard clock.now < deadline else {
                 throw CaptureError.captureFailed(
-                    "\(context) 입력 대기가 5초를 초과했습니다."
+                    "Waiting for the \(context) input exceeded 5 seconds."
                 )
             }
             try await Task.sleep(for: .milliseconds(2))
@@ -935,7 +935,7 @@ actor AudioCompanionMovieProcessor {
             &pixelBuffer
         )
         guard status == kCVReturnSuccess, let pixelBuffer else {
-            throw CaptureError.captureFailed("\(context) frame buffer를 만들 수 없습니다.")
+            throw CaptureError.captureFailed("The \(context) frame buffer could not be created.")
         }
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
@@ -950,7 +950,7 @@ actor AudioCompanionMovieProcessor {
                 bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue
                     | CGImageAlphaInfo.premultipliedFirst.rawValue
               ) else {
-            throw CaptureError.captureFailed("\(context) 화면을 만들 수 없습니다.")
+            throw CaptureError.captureFailed("The \(context) frame could not be created.")
         }
         context.setFillColor(CGColor(gray: min(max(gray, 0), 1), alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 1_280, height: 720))

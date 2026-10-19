@@ -1747,11 +1747,11 @@ public enum TelephotoPanoramaExpansionError: Error, LocalizedError, Equatable, S
 
     public var errorDescription: String? {
         switch self {
-        case .referenceUnavailable: "망원 reference 원본이 없습니다."
-        case .invalidOutputDimensions: "망원 확장 출력 canvas 크기가 유효하지 않습니다."
-        case .noAuxiliarySource: "확장에 사용할 광각 또는 초광각 원본이 없습니다."
-        case .renderFailed: "망원 기준 확장 렌더링에 실패했습니다."
-        case .encodingFailed: "망원 기준 확장 인코딩에 실패했습니다."
+        case .referenceUnavailable: "There is no telephoto reference original."
+        case .invalidOutputDimensions: "The telephoto expansion output canvas size is not valid."
+        case .noAuxiliarySource: "There is no wide or ultra-wide original to use for the expansion."
+        case .renderFailed: "Telephoto-based expansion rendering failed."
+        case .encodingFailed: "Telephoto-based expansion encoding failed."
         }
     }
 }

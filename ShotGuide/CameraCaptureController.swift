@@ -259,7 +259,7 @@ final class CameraCaptureController {
         let lensConfiguration = configuration.lensConfiguration
         guard let verticalLensID = lensConfiguration.verticalLensID,
               let horizontalLensID = lensConfiguration.horizontalLensID else {
-            return .unavailable("세로·가로 렌즈를 각각 선택해야 합니다.")
+            return .unavailable("Both the portrait and landscape lenses must be selected.")
         }
         let requestedSourceResolution = sharedDualAspectSourceResolution(
             configuration: configuration, formats: capability.formats,
@@ -337,11 +337,11 @@ final class CameraCaptureController {
             hardwareCost: nil,
             systemPressureCost: nil,
             reason: !lensSelectionIsShared
-                ? "공통 센서는 세로·가로에 같은 물리 렌즈를 적용해야 합니다."
+                ? "A shared sensor must apply the same physical lens to portrait and landscape."
                 : !activeLensMatchesSelection
-                ? "공통 센서에 선택한 물리 렌즈가 적용되지 않았습니다."
+                ? "The selected physical lens was not applied to the shared sensor."
                 : appliedResolution == nil
-                ? "공통 센서의 실제 적용 포맷을 읽을 수 없습니다."
+                ? "The applied format of the shared sensor could not be read."
                 : nil,
             sourcePolicy: .sharedSensorCrop,
             appliedConfiguration: readback
@@ -451,7 +451,7 @@ final class CameraCaptureController {
     private(set) var thermalWarningMessage: String?
     private(set) var diagnosticsExportStatus: String?
     private(set) var diagnosticsShareURL: URL?
-    private(set) var locationTaggingStatus = "위치 태그 꺼짐"
+    private(set) var locationTaggingStatus = "Location tag off"
     private(set) var rideLocation: RideLocationSnapshot?
     private(set) var rideTrack: [RideCoordinate] = []
     private(set) var rideTelemetry: RideTelemetryState?
@@ -676,7 +676,7 @@ final class CameraCaptureController {
         didSet { if !isCameraUIOnly { Self.saveDualAspectPreviewConfiguration(dualAspectPreviewConfiguration) } }
     }
     var dualAspectLensSupport = DualAspectLensSupportReport.unavailable(
-        "세로·가로 렌즈를 각각 선택해야 합니다."
+        "Both the portrait and landscape lenses must be selected."
     )
     var activeDualPane: MultiCamPreviewPane = .back
     private(set) var dualPreviewGeneration = 0
@@ -2531,7 +2531,7 @@ final class CameraCaptureController {
     }
 
     func exportDiagnostics() {
-        diagnosticsExportStatus = "진단 로그를 준비하고 있습니다."
+        diagnosticsExportStatus = "Preparing diagnostic logs."
         CameraDiagnostics.shared.record("diagnostics_export_requested", fields: [
             "mode": settings.mode.rawValue,
             "access_state": String(describing: accessState)
@@ -2545,7 +2545,7 @@ final class CameraCaptureController {
                         try ShotGuideDiagnosticsICloudExporter.export(packageURL: packageURL)
                     }.value
                     diagnosticsShareURL = nil
-                    publishDiagnosticsStatus("BOKKI CAM 진단 로그를 iCloud Drive에 저장했습니다. 동기화 중입니다.")
+                    publishDiagnosticsStatus("The BOKKI CAM diagnostic logs were saved to iCloud Drive. Syncing now.")
                     CameraDiagnostics.shared.record("diagnostics_icloud_export_queued", fields: [
                         "filename": result.destinationURL.lastPathComponent,
                         "folder": ShotGuideDiagnosticsICloudExporter.folderName,
@@ -2558,7 +2558,7 @@ final class CameraCaptureController {
                     monitorDiagnosticsUpload(at: result.destinationURL)
                 } catch {
                     diagnosticsShareURL = packageURL
-                    publishDiagnosticsStatus("iCloud Drive를 사용할 수 없어 로컬 공유 화면을 열었습니다.")
+                    publishDiagnosticsStatus("iCloud Drive is not available, so the local share sheet was opened.")
                     CameraDiagnostics.shared.record(
                         error: error,
                         event: "diagnostics_icloud_export_failed",
@@ -3891,7 +3891,7 @@ final class CameraCaptureController {
     ) {
         guard settings.mode == .multiPhoto, activeCaptureGraph == .multiPhoto else { return }
         let error = CaptureError.configurationFailed(
-            fields["error"] ?? "멀티 카메라 미리보기 순환에 실패했습니다."
+            fields["error"] ?? "Cycling the multi-camera preview failed."
         )
         publishError(error)
         recoverCameraGraph(after: error, source: "multi_photo_service_\(event)")
@@ -4083,7 +4083,7 @@ final class CameraCaptureController {
         }
         guard settings.mode != .dualAspect || dualAspectLensCaptureEnabled || isRecording else {
             publishError(CaptureError.unsupported(
-                dualAspectLensSupport.reason ?? "선택한 렌즈 조합을 사용할 수 없습니다."
+                dualAspectLensSupport.reason ?? "The selected lens combination cannot be used."
             ))
             return
         }
@@ -4342,7 +4342,7 @@ final class CameraCaptureController {
               selectedPlan.kind != .unavailable,
               hasActiveCaptureSession else {
             publishError(CaptureError.unsupported(
-                selectedPlan.reason ?? "선택한 카메라 촬영 조합을 구성할 수 없습니다."
+                selectedPlan.reason ?? "The selected camera capture combination could not be configured."
             ))
             return
         }
@@ -4478,7 +4478,7 @@ final class CameraCaptureController {
                     requestedRoles: captureRoles,
                     capturedRoles: staged.take.assets.map(\.role)
                 ) else {
-                    throw CaptureError.captureFailed("후면 멀티사진 촬영 결과가 요청한 카메라 구성과 일치하지 않습니다.")
+                    throw CaptureError.captureFailed("The rear multi-photo capture result does not match the requested camera configuration.")
                 }
                 CameraDiagnostics.shared.record("multi_photo_originals_staged", fields: [
                     "take_id": staged.take.takeID,
@@ -4923,7 +4923,7 @@ final class CameraCaptureController {
             var assetFiles: [String: String] = [:]
             for asset in staged.take.assets {
                 guard let data = staged.dataByAssetID[asset.id] else {
-                    throw CaptureError.saveFailed("멀티 사진 원본 데이터가 없습니다.")
+                    throw CaptureError.saveFailed("There is no multi-photo original data.")
                 }
                 let filename = asset.role.rawValue + ".photo"
                 try data.write(
@@ -5317,7 +5317,7 @@ final class CameraCaptureController {
     private static func requestPhotoLibrarySaveAuthorization() async throws {
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard status == .authorized || status == .limited else {
-            throw CaptureError.saveFailed("사진 보관함 권한이 필요합니다. 촬영 원본은 앱에 안전하게 보관되어 있습니다.")
+            throw CaptureError.saveFailed("Photos permission is required. The captured originals are kept safely in the app.")
         }
     }
 
@@ -5494,7 +5494,7 @@ final class CameraCaptureController {
 
     func capturePhotoDuringRecording() {
         guard settings.mode.supportsPhotoDuringRecording else {
-            publishError(CaptureError.unsupported("현재 모드에서는 녹화 중 사진 촬영을 지원하지 않습니다."))
+            publishError(CaptureError.unsupported("Photos during recording are not supported in the current mode."))
             return
         }
         guard isRecording, !isBusy, !photoDuringRecordingInFlight else { return }
@@ -5575,7 +5575,7 @@ final class CameraCaptureController {
                     )
                     recentThumbnail = UIImage(data: output)
                 } else {
-                    throw CaptureError.captureFailed("녹화 중 사진 원본이 없습니다.")
+                    throw CaptureError.captureFailed("There is no photo original from the recording.")
                 }
             } catch {
                 publishError(error)
@@ -5619,7 +5619,7 @@ final class CameraCaptureController {
                         )
                     } catch let error as FocusStackMergeError {
                         let description = error == .heifEncodingFailed
-                            ? "RAW burst 합성 HEIF를 인코딩할 수 없습니다."
+                            ? "The RAW burst composite HEIF could not be encoded."
                             : error.localizedDescription
                         throw CaptureError.captureFailed(description)
                     }
@@ -5719,7 +5719,7 @@ final class CameraCaptureController {
 
     func selectSensorRAW() {
         guard sensorRAWCaptureAvailable else {
-            publishError(CaptureError.unsupported("Apple ProRAW는 지원되는 iPhone Pro의 Photo 모드에서 사용할 수 있습니다."))
+            publishError(CaptureError.unsupported("Apple ProRAW is available in Photo mode on supported iPhone Pro models."))
             return
         }
         selectedLUTIdentifier = "identity"
@@ -6337,7 +6337,7 @@ final class CameraCaptureController {
                         accessState = .unavailable
                         publishError(CaptureError.unsupported(
                             availableMultiPhotoPlan.reason
-                                ?? "이 기기에서 후면 3개 카메라 촬영 조합을 구성할 수 없습니다."
+                                ?? "The three rear camera capture combination cannot be configured on this device."
                         ))
                         return
                     }
@@ -6398,7 +6398,7 @@ final class CameraCaptureController {
                     guard report.isSupported else {
                         hasActiveCaptureSession = false
                         accessState = .unavailable
-                        publishError(CaptureError.unsupported(report.reason ?? "선택한 렌즈 조합을 사용할 수 없습니다."))
+                        publishError(CaptureError.unsupported(report.reason ?? "The selected lens combination cannot be used."))
                         return
                     }
                     let plan = try await prepareCaptureGraph(
@@ -6458,7 +6458,7 @@ final class CameraCaptureController {
                         Self.saveSettings(fallback)
                         capability = fallbackCapability.preservingCoordinatedModeSupport(from: capability)
                         publishError(CaptureError.unsupported(
-                            dualReport.reason ?? "이 기기의 전·후면 카메라 조합은 MultiCam을 지원하지 않습니다."
+                            dualReport.reason ?? "The front and back camera combination of this device does not support MultiCam."
                         ))
                         try await finishStartup(graph: .single, plan: plan)
                         return
@@ -6994,7 +6994,7 @@ final class CameraCaptureController {
                 pendingRecoverySettings = requestedSettings
                 recoveryModeAvailable = requestedSettings.mode
                 publishDiagnosticsStatus(
-                    "\(requestedSettings.mode.title)을 시작하지 못해 사진 모드로 복구했습니다. 다시 시도할 수 있습니다."
+                    "\(requestedSettings.mode.title) could not be started, so Photo mode was restored. You can try again."
                 )
             }
             CameraDiagnostics.shared.record("camera_start_fallback_to_photo_succeeded", fields: [
@@ -7768,7 +7768,7 @@ final class CameraCaptureController {
     ) throws -> [String: String] {
         guard let profile = requestedReliabilitySoakProfile else { return [:] }
         guard let applied, let readback = take.readback else {
-            throw CaptureError.captureFailed("듀얼 녹화의 실제 포맷 또는 미디어 readback이 없습니다.")
+            throw CaptureError.captureFailed("The dual recording has no actual format or media readback.")
         }
 
         let expectedDuration = Double(CameraDiagnostics.reliabilitySoakDurationSeconds())
@@ -7866,7 +7866,7 @@ final class CameraCaptureController {
         CameraDiagnostics.shared.record("reliability_soak_media_validation", fields: fields)
         guard failures.isEmpty else {
             throw CaptureError.captureFailed(
-                "듀얼 녹화 실기기 readback 실패: \(failures.joined(separator: ", "))"
+                "Dual recording device readback failed: \(failures.joined(separator: ", "))"
             )
         }
         return fields
@@ -8072,7 +8072,7 @@ final class CameraCaptureController {
                 "reason": "software_encoder_runtime_unavailable",
                 "fallback": "hevc"
             ])
-            publishDiagnosticsStatus("AV1 인코더를 사용할 수 없어 녹화 전에 HEVC로 전환했습니다.")
+            publishDiagnosticsStatus("The AV1 encoder is not available, so HEVC was used before recording.")
         }
         if captureSettings.mode == .slowMotion || captureSettings.mode == .timeLapse {
             captureSettings.videoCodec = .hevc
@@ -8192,7 +8192,7 @@ final class CameraCaptureController {
                 } else if usesIndependentDualAspect {
                     guard dualAspectLensCaptureEnabled else {
                         throw CaptureError.unsupported(
-                            dualAspectLensSupport.reason ?? "선택한 렌즈 조합을 사용할 수 없습니다."
+                            dualAspectLensSupport.reason ?? "The selected lens combination cannot be used."
                         )
                     }
                     try await dualAspectLensService.startRecording(
@@ -8555,7 +8555,7 @@ final class CameraCaptureController {
                         let native = try await captureService.stopRecording(deferPostProcessing: true)
                         backendRecordingStopped = true
                         guard let source = native.fileURL else {
-                            throw CaptureError.saveFailed("녹화 원본 파일이 없습니다.")
+                            throw CaptureError.saveFailed("There is no recording original file.")
                         }
                         let staged = try stageSingleVideoForDeferredSave(source, moveSource: true)
                         directory = staged.directory
@@ -8709,7 +8709,7 @@ final class CameraCaptureController {
                     let manifestURL = take.frontVideoURL.deletingLastPathComponent()
                         .appendingPathComponent("sync.json")
                     guard let captureConfiguration = dualAspectConfigurationSnapshot else {
-                        throw CaptureError.captureFailed("Dual Aspect 녹화 설정 snapshot이 없습니다.")
+                        throw CaptureError.captureFailed("There is no Dual Aspect recording settings snapshot.")
                     }
                     let lensConfiguration = captureConfiguration.lensConfiguration
                     let appliedReadback = take.manifest.appliedConfiguration
@@ -9266,7 +9266,7 @@ final class CameraCaptureController {
                     if requestedReliabilitySoakProfile != nil,
                        !audioOutputFailures.isEmpty {
                         throw CaptureError.captureFailed(
-                            "오디오 파생 결과가 완결되지 않았습니다: \(audioOutputFailures.keys.sorted().joined(separator: ","))"
+                            "The audio derivatives did not complete: \(audioOutputFailures.keys.sorted().joined(separator: ","))"
                         )
                     }
                     result = CaptureResult(
@@ -9338,7 +9338,7 @@ final class CameraCaptureController {
                             do {
                                 guard let captureConfiguration = dualAspectConfigurationSnapshot else {
                                     throw CaptureError.captureFailed(
-                                        "Dual Aspect 녹화 설정 snapshot이 없습니다."
+                                        "There is no Dual Aspect recording settings snapshot."
                                     )
                                 }
                                 let staged = try stageSingleVideoForDeferredSave(sourceURL)
@@ -9407,7 +9407,7 @@ final class CameraCaptureController {
                         var preservedSourceURL = sourceURL
                         do {
                             guard let captureConfiguration = dualAspectConfigurationSnapshot else {
-                                throw CaptureError.captureFailed("Dual Aspect 녹화 설정 snapshot이 없습니다.")
+                                throw CaptureError.captureFailed("There is no Dual Aspect recording settings snapshot.")
                             }
                             let set = try await dualAspectProcessor.process(
                                 sourceURL: sourceURL,
@@ -9725,7 +9725,7 @@ final class CameraCaptureController {
                     if requestedReliabilitySoakProfile != nil {
                         soakFields["staging_removed"] = String(removed)
                         guard removed else {
-                            throw CaptureError.captureFailed("soak 촬영물 staging을 제거하지 못했습니다.")
+                            throw CaptureError.captureFailed("The soak capture staging could not be removed.")
                         }
                     }
                     if removed {
@@ -9734,7 +9734,7 @@ final class CameraCaptureController {
                 }
                 if requestedReliabilitySoakProfile != nil,
                    soakFields["result"] != "pass" {
-                    throw CaptureError.captureFailed("soak 미디어 readback 완료값이 없습니다.")
+                    throw CaptureError.captureFailed("There is no soak media readback completion value.")
                 }
                 recentResult = result
                 if !prioritizeDurableSave { scheduleRecentVideoThumbnail(for: result) }
@@ -10065,7 +10065,7 @@ final class CameraCaptureController {
                             "outputRole": "finalMix",
                             "audioRouteIDs": finalMixSources.map(\.routeID).joined(separator: ",")
                         ]),
-                        displayLines: fileLines + ["이 녹음은 합성으로 생성되었습니다."]
+                        displayLines: fileLines + ["This recording was generated synthetically."]
                     )
                 } catch {
                     failures["finalMix"] = String(describing: error)
@@ -10560,7 +10560,7 @@ final class CameraCaptureController {
             PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
         }
         guard let created = fetchPhotoAlbum(named: title) else {
-            throw CaptureError.saveFailed("ShotGuide MultiCam 앨범을 만들 수 없습니다.")
+            throw CaptureError.saveFailed("The ShotGuide MultiCam album could not be created.")
         }
         return created
     }
@@ -10725,7 +10725,7 @@ final class CameraCaptureController {
             + (journal.audioRenderPlan?.finalMixSources.map(\.sourceURL) ?? [])
         guard !journal.videoURLs.isEmpty,
               sourceURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else {
-            throw CaptureError.saveFailed("사진 보관함 저장 또는 오디오 처리 원본이 없습니다.")
+            throw CaptureError.saveFailed("There is no original for Photos saving or audio processing.")
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
@@ -11005,7 +11005,7 @@ final class CameraCaptureController {
             }
         }
         guard status == .authorized || status == .limited else {
-            let error = CaptureError.saveFailed("사진 보관함 권한이 없습니다.")
+            let error = CaptureError.saveFailed("There is no Photos permission.")
             for artifact in artifacts {
                 job = job.recording(
                     error: String(describing: error),
@@ -11101,7 +11101,7 @@ final class CameraCaptureController {
                         )
                         guard let identifier = identifiers[artifact.url.path] else {
                             throw CaptureError.saveFailed(
-                                "미디어의 사진 보관함 저장 결과를 확인할 수 없습니다."
+                                "The Photos save result for the media could not be verified."
                             )
                         }
                         job = job.recording(
@@ -11226,7 +11226,7 @@ final class CameraCaptureController {
             }
         }
         guard status == .authorized || status == .limited else {
-            throw CaptureError.saveFailed("사진 보관함 권한이 없습니다.")
+            throw CaptureError.saveFailed("There is no Photos permission.")
         }
         var identifiers: [String] = []
         var mutationError: Error?
@@ -11240,7 +11240,7 @@ final class CameraCaptureController {
                 options.shouldMoveFile = false
                 request.addResource(with: .video, fileURL: url, options: options)
                 guard let placeholder = request.placeholderForCreatedAsset else {
-                    mutationError = CaptureError.saveFailed("동영상 자산 식별자를 만들 수 없습니다.")
+                    mutationError = CaptureError.saveFailed("The video asset identifier could not be created.")
                     return
                 }
                 identifiers.append(placeholder.localIdentifier)
@@ -11249,7 +11249,7 @@ final class CameraCaptureController {
         if let mutationError { throw mutationError }
         let readback = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
         guard readback.count == identifiers.count else {
-            throw CaptureError.saveFailed("동영상의 사진 보관함 저장 결과를 확인할 수 없습니다.")
+            throw CaptureError.saveFailed("The Photos save result for the video could not be verified.")
         }
         CameraPerformanceProbe.shared.saved(identifiers)
         return identifiers

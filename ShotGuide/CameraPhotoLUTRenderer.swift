@@ -71,7 +71,7 @@ enum CameraLUTRenderer {
         qualityContext: CameraProcessingQualityContext? = nil
     ) throws -> CameraLUTProcessingResult {
         guard item.cube.descriptor.dimension == .threeD else {
-            throw CaptureError.unsupported("1D LUT은 사진 저장 처리에 아직 사용할 수 없습니다.")
+            throw CaptureError.unsupported("A 1D LUT cannot be used for photo saving yet.")
         }
         let resolvedQuality: CameraResolvedQualityContext? = qualityContext.flatMap { context in
             guard let source = CIImage(
@@ -113,7 +113,7 @@ enum CameraLUTRenderer {
                 occlusionConfidence: resolvedQuality?.occlusionConfidence ?? 1
             )
         case .raw:
-            throw CaptureError.unsupported("RAW 원본에는 LUT를 직접 합성하지 않습니다.")
+            throw CaptureError.unsupported("LUTs are not applied directly to RAW originals.")
         }
         return CameraLUTProcessingResult(
             data: processed.data,

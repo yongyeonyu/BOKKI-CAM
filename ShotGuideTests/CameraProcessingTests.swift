@@ -1328,7 +1328,7 @@ final class CameraProcessingTests: XCTestCase {
                 hudContext: .init(style: .dashboard, measurementSystem: .metric, timeline: timeline,
                     commonStartSeconds: 100, layout: layout))
             XCTFail("A valid GPS track with a missing map must retain strict map validation")
-        } catch { XCTAssertTrue(String(describing: error).contains("HUD 지도 준비")) }
+        } catch { XCTAssertTrue(String(describing: error).contains("HUD maps need to be prepared")) }
     }
 
     func testHUDEDG1008DockedHUDCoversOutputEdgeAtEveryResolutionAndScale() throws {
@@ -6207,7 +6207,7 @@ final class CameraProcessingTests: XCTestCase {
                 )
             ],
             outputURL: outputURL,
-            displayLines: ["back.mov", "front.mov", "이 녹음은 합성으로 생성되었습니다."]
+            displayLines: ["back.mov", "front.mov", "This recording was generated synthetically."]
         )
         XCTAssertEqual(renderedURL, outputURL)
         let asset = AVURLAsset(url: renderedURL)

@@ -35,23 +35,23 @@ public enum AudioStemBoundaryAligner {
         public var errorDescription: String? {
             switch self {
             case .invalidExpectedDuration:
-                "오디오 stem 경계 길이는 유한한 양수여야 합니다."
+                "The audio stem boundary length must be a finite positive number."
             case let .processingFailed(reason):
-                "오디오 stem 경계 정렬에 실패했습니다: \(reason)"
+                "Audio stem boundary alignment failed: \(reason)"
             case let .unreadableSource(reason):
-                "오디오 stem을 열 수 없습니다: \(reason)"
+                "The audio stem could not be opened: \(reason)"
             case let .unsupportedFormat(reason):
-                "오디오 stem 형식은 PCM trim을 지원하지 않습니다: \(reason)"
+                "The audio stem format does not support PCM trimming: \(reason)"
             case .emptySource:
-                "오디오 stem에 PCM 프레임이 없습니다."
+                "The audio stem has no PCM frames."
             case .boundaryBelowOneFrame:
-                "오디오 stem 경계가 한 PCM 프레임보다 짧습니다."
+                "The audio stem boundary is shorter than one PCM frame."
             case .invalidFrameCount:
-                "오디오 stem 경계의 PCM 프레임 수를 계산할 수 없습니다."
+                "The PCM frame count of the audio stem boundary could not be calculated."
             case .incompleteRead:
-                "오디오 stem을 요청한 경계까지 읽지 못했습니다."
+                "The audio stem could not be read up to the requested boundary."
             case .outputMismatch:
-                "정렬된 오디오 stem의 PCM 형식 또는 길이가 원본 설정과 다릅니다."
+                "The PCM format or duration of the aligned audio stem differs from the source settings."
             }
         }
     }
@@ -109,7 +109,7 @@ public enum AudioStemBoundaryAligner {
         let sourceFormat = source.fileFormat
         let description = sourceFormat.streamDescription
         guard description.pointee.mFormatID == kAudioFormatLinearPCM else {
-            throw AlignmentError.unsupportedFormat("linear PCM이 아닙니다.")
+            throw AlignmentError.unsupportedFormat("It is not linear PCM.")
         }
         let pcm = description.pointee
         let isFloat = pcm.mFormatFlags & kAudioFormatFlagIsFloat != 0
@@ -120,21 +120,21 @@ public enum AudioStemBoundaryAligner {
             case 32: processingCommonFormat = .pcmFormatFloat32
             case 64: processingCommonFormat = .pcmFormatFloat64
             default:
-                throw AlignmentError.unsupportedFormat("지원하지 않는 부동소수점 PCM 깊이 \(bitsPerChannel)bit")
+                throw AlignmentError.unsupportedFormat("Unsupported floating-point PCM depth \(bitsPerChannel)bit")
             }
         } else {
             switch bitsPerChannel {
             case 8, 24, 32: processingCommonFormat = .pcmFormatInt32
             case 16: processingCommonFormat = .pcmFormatInt16
             default:
-                throw AlignmentError.unsupportedFormat("지원하지 않는 정수 PCM 깊이 \(bitsPerChannel)bit")
+                throw AlignmentError.unsupportedFormat("Unsupported integer PCM depth \(bitsPerChannel)bit")
             }
         }
 
         let sampleRate = pcm.mSampleRate
         let channelCount = Int(pcm.mChannelsPerFrame)
         guard sampleRate.isFinite, sampleRate > 0, channelCount > 0 else {
-            throw AlignmentError.unsupportedFormat("유효하지 않은 sample rate 또는 channel count")
+            throw AlignmentError.unsupportedFormat("Invalid sample rate or channel count")
         }
         let originalFrameCount = source.length
         guard originalFrameCount > 0 else { throw AlignmentError.emptySource }
@@ -172,7 +172,7 @@ public enum AudioStemBoundaryAligner {
             processingFormat = reopened.processingFormat
             guard processingFormat.sampleRate == sampleRate,
                   Int(processingFormat.channelCount) == channelCount else {
-                throw AlignmentError.unsupportedFormat("PCM processing format이 source와 다릅니다.")
+                throw AlignmentError.unsupportedFormat("The PCM processing format differs from the source.")
             }
             return try writeTrimmedCopy(
                 source: reopened,
@@ -229,7 +229,7 @@ public enum AudioStemBoundaryAligner {
                 pcmFormat: processingFormat,
                 frameCapacity: AVAudioFrameCount(min(expectedFrames, 8_192))
             ) else {
-                throw AlignmentError.unsupportedFormat("PCM buffer를 만들 수 없습니다.")
+                throw AlignmentError.unsupportedFormat("The PCM buffer could not be created.")
             }
             var remaining = expectedFrames
             while remaining > 0 {

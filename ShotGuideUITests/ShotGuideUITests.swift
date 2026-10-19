@@ -5501,7 +5501,7 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testSensorMenuResolutionShowsLastOptionAndPreservesSelectionOnSimulator() throws {
-        try XCTSkipUnless(isSimulator, "영상 센서 메뉴는 simulator demo에서 검증합니다.")
+        try XCTSkipUnless(isSimulator, "Video 센서 메뉴는 simulator demo에서 검증합니다.")
         app.launchArguments = [
             "-ShotGuideControlsExpanded",
             "-ShotGuideCameraDemo",
@@ -8081,7 +8081,7 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testSlowMotionAndTimeLapseSensorMenusDoNotMoveModeRailOnRealDevice() throws {
-        try XCTSkipIf(isSimulator, "영상 센서 메뉴와 mode rail 분리는 실제 iPhone에서 검증합니다.")
+        try XCTSkipIf(isSimulator, "Video 센서 메뉴와 mode rail 분리는 실제 iPhone에서 검증합니다.")
 
         for modeID in ["slowMotion", "timeLapse"] {
             app?.terminate()
@@ -10845,7 +10845,7 @@ final class ShotGuideUITests: XCTestCase {
         tile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertNotNil(
             waitForValueChange(in: tile, from: selectedValue, timeout: 5),
-            "영상 탭이 광각 role focus 상태를 갱신하지 않았습니다."
+            "Video 탭이 광각 role focus 상태를 갱신하지 않았습니다."
         )
         XCTAssertTrue((tile.value as? String)?.contains("focus=") == true)
 

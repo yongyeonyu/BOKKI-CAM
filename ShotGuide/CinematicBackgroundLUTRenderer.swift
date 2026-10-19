@@ -31,7 +31,7 @@ enum CinematicBackgroundLUTRenderer {
     ) throws -> (data: Data, maskSource: String) {
         guard codec != .raw,
               let source = orientedSourceImage(from: imageData) else {
-            throw CaptureError.captureFailed("배경 LUT 사진을 열 수 없습니다.")
+            throw CaptureError.captureFailed("The background LUT photo could not be opened.")
         }
         if let regionalLUT {
             guard regionalLUT.hasEffect else {
@@ -52,7 +52,7 @@ enum CinematicBackgroundLUTRenderer {
                 portraitEffectsMatte: portraitEffectsMatte,
                 usesSoftwareRenderer: usesSoftwareRenderer
             ) else {
-                throw CaptureError.captureFailed("영역 LUT 심도 마스크를 만들 수 없습니다.")
+                throw CaptureError.captureFailed("The regional LUT depth mask could not be created.")
             }
             let personMask = CameraMaskCompositor.normalizedMask(resolvedMask.mask, to: source.extent)
                 .applyingFilter("CIColorInvert")
@@ -62,7 +62,7 @@ enum CinematicBackgroundLUTRenderer {
                 personMask: personMask,
                 colorContract: .displayP3SDR
             ) else {
-                throw CaptureError.captureFailed("영역 LUT를 적용할 수 없습니다.")
+                throw CaptureError.captureFailed("The regional LUT could not be applied.")
             }
             return (
                 data: try encodedData(
@@ -81,7 +81,7 @@ enum CinematicBackgroundLUTRenderer {
             colorContract: .displayP3SDR,
             qualityContext: qualityContext
         ) else {
-            throw CaptureError.captureFailed("배경 LUT를 적용할 수 없습니다.")
+            throw CaptureError.captureFailed("The background LUT could not be applied.")
         }
 
         guard let resolvedMask = backgroundMask(
@@ -96,12 +96,12 @@ enum CinematicBackgroundLUTRenderer {
                 filtered: filtered,
                 backgroundMask: resolvedMask.mask
               ) else {
-            throw CaptureError.captureFailed("배경 심도 마스크를 만들 수 없습니다.")
+            throw CaptureError.captureFailed("The background depth mask could not be created.")
         }
 
         let context = renderContext(usesSoftwareRenderer: usesSoftwareRenderer)
         guard let outputImage = context.createCGImage(blended, from: blended.extent) else {
-            throw CaptureError.captureFailed("배경 LUT 사진을 렌더링할 수 없습니다.")
+            throw CaptureError.captureFailed("The background LUT photo could not be rendered.")
         }
         let output = NSMutableData()
         let type = codec == .heif ? UTType.heic : UTType.jpeg
@@ -110,12 +110,12 @@ enum CinematicBackgroundLUTRenderer {
             type.identifier as CFString,
             1,
             nil
-        ) else { throw CaptureError.captureFailed("배경 LUT 사진 인코더를 만들 수 없습니다.") }
+        ) else { throw CaptureError.captureFailed("The background LUT photo encoder could not be created.") }
         CGImageDestinationAddImage(destination, outputImage, [
             kCGImageDestinationLossyCompressionQuality: 0.95
         ] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
-            throw CaptureError.captureFailed("배경 LUT 사진을 저장할 수 없습니다.")
+            throw CaptureError.captureFailed("The background LUT photo could not be saved.")
         }
         return (output as Data, resolvedMask.source)
     }
@@ -224,7 +224,7 @@ enum CinematicBackgroundLUTRenderer {
             backgroundMask: resolvedMask.mask,
             fNumber: fNumber
         ) else {
-            throw CaptureError.captureFailed("소프트웨어 조리개 배경 렌더링을 완료하지 못했습니다.")
+            throw CaptureError.captureFailed("The software aperture background rendering did not complete.")
         }
         return (
             data: try encodedData(
@@ -245,7 +245,7 @@ enum CinematicBackgroundLUTRenderer {
     ) throws -> Data {
         let context = renderContext(usesSoftwareRenderer: usesSoftwareRenderer)
         guard let outputImage = context.createCGImage(image, from: image.extent) else {
-            throw CaptureError.captureFailed("영역 LUT 사진을 렌더링할 수 없습니다.")
+            throw CaptureError.captureFailed("The regional LUT photo could not be rendered.")
         }
         let output = NSMutableData()
         let type = codec == .heif ? UTType.heic : UTType.jpeg
@@ -254,7 +254,7 @@ enum CinematicBackgroundLUTRenderer {
             type.identifier as CFString,
             1,
             nil
-        ) else { throw CaptureError.captureFailed("영역 LUT 사진 인코더를 만들 수 없습니다.") }
+        ) else { throw CaptureError.captureFailed("The regional LUT photo encoder could not be created.") }
         var properties: [CFString: Any] = [:]
         if let container = CGImageSourceCreateWithData(sourceData as CFData, nil),
            let sourceProperties = CGImageSourceCopyPropertiesAtIndex(container, 0, nil)
@@ -264,7 +264,7 @@ enum CinematicBackgroundLUTRenderer {
         }
         CGImageDestinationAddImage(destination, outputImage, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
-            throw CaptureError.captureFailed("영역 LUT 사진을 저장할 수 없습니다.")
+            throw CaptureError.captureFailed("The regional LUT photo could not be saved.")
         }
         return output as Data
     }

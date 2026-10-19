@@ -208,7 +208,7 @@ actor DualAspectVideoProcessor {
     ) async throws -> DualAspectDerivative {
         let asset = AVURLAsset(url: sourceURL)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
-            throw CaptureError.captureFailed("동시비율 원본 영상 트랙을 찾을 수 없습니다.")
+            throw CaptureError.captureFailed("The simultaneous-ratio source video track could not be found.")
         }
         let naturalSize = try await videoTrack.load(.naturalSize)
         let preferredTransform = try await videoTrack.load(.preferredTransform)
@@ -221,7 +221,7 @@ actor DualAspectVideoProcessor {
             .standardized
         guard displayRect.width > 0, displayRect.height > 0, assetDuration.isNumeric,
               let firstVideoMediaSegment = videoMediaSegments.first else {
-            throw CaptureError.captureFailed("동시비율 원본 영상의 크기 또는 시간이 유효하지 않습니다.")
+            throw CaptureError.captureFailed("The size or duration of the simultaneous-ratio source video is not valid.")
         }
         let crop = Self.framedCropRect(
             source: displayRect,
@@ -236,7 +236,7 @@ actor DualAspectVideoProcessor {
         }
         let videoDuration = CMTimeSubtract(videoEndTime, firstVideoMediaTime)
         guard videoDuration.isNumeric, videoDuration > .zero else {
-            throw CaptureError.captureFailed("동시비율 원본 영상에 사용할 미디어 구간이 없습니다.")
+            throw CaptureError.captureFailed("The simultaneous-ratio source video has no usable media range.")
         }
         let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
         let audioMediaSegments: [AVAssetTrackSegment]
@@ -254,7 +254,7 @@ actor DualAspectVideoProcessor {
         guard let compositionVideo = composition.addMutableTrack(
             withMediaType: .video,
             preferredTrackID: kCMPersistentTrackID_Invalid
-        ) else { throw CaptureError.captureFailed("동시비율 영상 트랙을 만들 수 없습니다.") }
+        ) else { throw CaptureError.captureFailed("The simultaneous-ratio video track could not be created.") }
         for segment in videoMediaSegments {
             let mediaRange = segment.timeMapping.target
             let destinationStart = CMTimeSubtract(mediaRange.start, compositionOrigin)
@@ -378,7 +378,7 @@ actor DualAspectVideoProcessor {
         guard let exporter = AVAssetExportSession(
             asset: composition,
             presetName: AVAssetExportPresetHEVCHighestQuality
-        ) else { throw CaptureError.captureFailed("동시비율 영상 인코더를 만들 수 없습니다.") }
+        ) else { throw CaptureError.captureFailed("The simultaneous-ratio video encoder could not be created.") }
         exporter.videoComposition = videoComposition
         exporter.metadata = metadataSnapshot?.quickTimeMetadataItems ?? []
         try await exporter.export(to: outputURL, as: .mov)
@@ -493,14 +493,14 @@ actor DualAspectVideoProcessor {
     ) async throws {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-            throw CaptureError.captureFailed("동시비율 결과 영상 트랙을 확인할 수 없습니다.")
+            throw CaptureError.captureFailed("The simultaneous-ratio result video track could not be verified.")
         }
         let readback: MovieTrackReadback
         do {
             readback = try await MediaTrackReadback.validateMovie(
                 at: url,
                 expectsAudio: expectsAudio,
-                label: "동시비율 결과"
+                label: "Simultaneous-ratio result"
             )
         } catch {
             CameraMediaReadbackAdapter.recordSkewFailure(error)
@@ -521,7 +521,7 @@ actor DualAspectVideoProcessor {
               hasExpectedRaster,
               abs(naturalSize.width - expectedSize.width) < 1,
               abs(naturalSize.height - expectedSize.height) < 1 else {
-            throw CaptureError.captureFailed("동시비율 결과 영상이 실제 방향 또는 identity transform 조건을 만족하지 않습니다.")
+            throw CaptureError.captureFailed("The simultaneous-ratio result video does not satisfy the actual orientation or identity transform condition.")
         }
         let videoStart = readback.video.minimumPresentationSeconds
         let audioStart = readback.firstAudioPresentationSeconds

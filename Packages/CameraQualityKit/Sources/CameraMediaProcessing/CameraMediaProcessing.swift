@@ -45,9 +45,9 @@ public enum CameraEncodedImageProcessingError: Error, Equatable, LocalizedError,
 
     public var errorDescription: String? {
         switch self {
-        case .invalidImageData: "이미지 데이터를 해석할 수 없습니다."
-        case .encodingFailed: "파생 이미지 인코딩에 실패했습니다."
-        case .unsupportedTenBitDataEncoding: "10-bit HEIF는 파일 출력 경로를 사용해야 합니다."
+        case .invalidImageData: "The image data could not be interpreted."
+        case .encodingFailed: "Encoding the derived image failed."
+        case .unsupportedTenBitDataEncoding: "10-bit HEIF must use the file output path."
         }
     }
 }
@@ -174,11 +174,11 @@ public enum MultiPhotoImageProcessingError: Error, LocalizedError, Equatable, Se
 
     public var errorDescription: String? {
         switch self {
-        case .missingLUTIdentifier: "LUT 식별자가 없습니다."
-        case .unknownLUT(let identifier): "LUT를 찾을 수 없습니다: \(identifier)"
-        case .invalidImageData: "이미지 데이터를 해석할 수 없습니다."
-        case .encodingFailed: "파생 이미지 인코딩에 실패했습니다."
-        case .unsupportedColorContract: "요청한 색공간·비트 심도 조합을 지원하지 않습니다."
+        case .missingLUTIdentifier: "There is no LUT identifier."
+        case .unknownLUT(let identifier): "The LUT could not be found: \(identifier)"
+        case .invalidImageData: "The image data could not be interpreted."
+        case .encodingFailed: "Encoding the derived image failed."
+        case .unsupportedColorContract: "The requested combination of color space and bit depth is not supported."
         }
     }
 }

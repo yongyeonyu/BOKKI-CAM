@@ -124,41 +124,41 @@ public enum MediaTrackReadbackError: Error, Equatable, LocalizedError, Sendable 
         switch self {
         case .missingTrack(let kind, let label):
             switch kind {
-            case .video: "\(label) 영상 트랙이 없습니다."
-            case .audio: "\(label) 오디오 트랙이 없습니다."
+            case .video: "The \(label) has no video track."
+            case .audio: "The \(label) has no audio track."
             }
         case .assetLoad(let label, let reason):
-            "\(label) 미디어를 읽을 수 없습니다: \(reason)"
+            "The \(label) media could not be read: \(reason)"
         case .invalidAssetDuration(let label):
-            "\(label) 재생 시간이 유효하지 않습니다."
+            "The \(label) duration is not valid."
         case .invalidTrackTimeRange(let label):
-            "\(label) 트랙 시간이 유효하지 않습니다."
+            "The \(label) track time is not valid."
         case .readerSetup(let label, let reason):
-            reason.isEmpty ? "\(label) sample reader를 구성할 수 없습니다." : reason
+            reason.isEmpty ? "The \(label) sample reader could not be configured." : reason
         case .readerStart(let label, let reason):
-            reason.isEmpty ? "\(label) sample reader를 시작할 수 없습니다." : reason
+            reason.isEmpty ? "The \(label) sample reader could not be started." : reason
         case .invalidSamplePTS(let label):
-            "\(label) sample PTS가 유효하지 않습니다."
+            "The \(label) sample PTS is not valid."
         case .incompleteReadback(let label, let reason):
-            reason.isEmpty ? "\(label) sample readback이 완료되지 않았습니다." : reason
+            reason.isEmpty ? "The \(label) sample readback did not complete." : reason
         case .emptyTrack(let label):
-            "\(label) sample이 없습니다."
+            "The \(label) has no samples."
         case .sampleStartPTSNotZero(let label):
-            "\(label) sample 시작 PTS가 0 기준이 아닙니다."
+            "The \(label) sample start PTS is not zero-based."
         case .samplePTSRegression(let label):
-            "\(label) sample PTS가 역행했습니다."
+            "The \(label) sample PTS went backwards."
         case .videoForwardPTSGap(let label, let gapSeconds, let maximumAllowedSeconds):
-            "\(label) 영상 sample 간격 또는 hold 시간이 허용 범위를 넘었습니다 (\(gapSeconds)초 > \(maximumAllowedSeconds)초)."
+            "The \(label) video sample gap or hold time exceeded the allowed range (\(gapSeconds) s > \(maximumAllowedSeconds) s)."
         case .invalidVideoForwardGapLimit(let label):
-            "\(label) 영상 sample 간격 기준이 유효하지 않습니다."
+            "The \(label) video sample gap threshold is not valid."
         case .sampleRangeMismatch(let label):
-            "\(label) sample PTS와 트랙 범위가 일치하지 않습니다."
+            "The \(label) sample PTS does not match the track range."
         case .audioDurationMismatch(let label):
-            "\(label)와 영상 길이가 일치하지 않습니다."
+            "The \(label) does not match the video duration."
         case .audioVideoSkew(let evidence):
             switch evidence.kind {
-            case .start: "\(evidence.label) 오디오와 영상 시작 PTS가 일치하지 않습니다."
-            case .end: "\(evidence.label) 오디오와 영상 길이가 일치하지 않습니다."
+            case .start: "The \(evidence.label) audio and video start PTS do not match."
+            case .end: "The \(evidence.label) audio and video durations do not match."
             }
         }
     }
@@ -222,20 +222,20 @@ public enum MediaTrackReadback {
         let videoReadback = try await timeline(
             asset: asset,
             track: videoTrack,
-            label: "\(label) 영상",
+            label: "\(label) video",
             measureForwardGaps: maximumVideoForwardPTSGapSeconds != nil
         )
         let video = videoReadback.timeline
         try validate(
             video,
-            label: "\(label) 영상",
+            label: "\(label) video",
             regressionToleranceSeconds: videoRegressionToleranceSeconds
         )
         if let maximumVideoForwardPTSGapSeconds,
            let maximumForwardGap = videoReadback.maximumForwardGapSeconds,
            maximumForwardGap > maximumVideoForwardPTSGapSeconds {
             throw MediaTrackReadbackError.videoForwardPTSGap(
-                label: "\(label) 영상",
+                label: "\(label) video",
                 gapSeconds: maximumForwardGap,
                 maximumAllowedSeconds: maximumVideoForwardPTSGapSeconds
             )
@@ -245,12 +245,12 @@ public enum MediaTrackReadback {
             let trackReadback = try await timeline(
                 asset: asset,
                 track: track,
-                label: "\(label) 오디오 \(index + 1)"
+                label: "\(label) audio \(index + 1)"
             )
             let summary = trackReadback.timeline
             try validate(
                 summary,
-                label: "\(label) 오디오 \(index + 1)",
+                label: "\(label) audio \(index + 1)",
                 regressionToleranceSeconds: audioRegressionToleranceSeconds
             )
             audio.append(summary)

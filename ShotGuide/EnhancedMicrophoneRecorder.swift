@@ -19,13 +19,13 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         var errorDescription: String? {
             switch self {
             case .alreadyFinished:
-                return "Enhanced microphone recorder가 이미 종료되었습니다."
+                return "The Enhanced microphone recorder has already finished."
             case .invalidSample(let message):
                 return message
             case .missingVideo:
-                return "Enhanced microphone recording에 유효한 영상이 없습니다."
+                return "The Enhanced microphone recording has no valid video."
             case .missingAudio:
-                return "Enhanced microphone recording에 유효한 오디오가 없습니다."
+                return "The Enhanced microphone recording has no valid audio."
             case .writer(let message):
                 return message
             case .boundedBufferOverflow(let message):
@@ -218,7 +218,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         self.epochSourceSeconds = self.createdAtHostSeconds
 
         if FileManager.default.fileExists(atPath: outputURL.path) {
-            throw RecorderError.writer("Enhanced microphone output URL이 이미 존재합니다.")
+            throw RecorderError.writer("The Enhanced microphone output URL already exists.")
         }
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         guard writer.canApply(outputSettings: videoSettings, forMediaType: .video) else {
@@ -254,7 +254,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
               let sourceSeconds = hostVideoSeconds(
                   CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
               ) else {
-            recordFailure(RecorderError.invalidSample("Enhanced microphone video sample의 timing 또는 format이 없습니다."))
+            recordFailure(RecorderError.invalidSample("The Enhanced microphone video sample has no timing or format."))
             return
         }
 
@@ -329,7 +329,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
                 try startWriter(sourceFormat: sourceFormat)
             }
             guard let retimed = retimedVideoSample(sampleBuffer, outputSeconds: outputSeconds) else {
-                recordFailure(RecorderError.invalidSample("Enhanced microphone video timing을 보정할 수 없습니다."))
+                recordFailure(RecorderError.invalidSample("The Enhanced microphone video timing could not be corrected."))
                 return
             }
             pendingVideo.append(retimed)
@@ -372,18 +372,18 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         }
         guard !didFinish, !paused, failure == nil else { return }
         guard !routeID.isEmpty else {
-            recordFailure(RecorderError.invalidSample("Enhanced microphone audio routeID가 비어 있습니다."))
+            recordFailure(RecorderError.invalidSample("The Enhanced microphone audio route ID is empty."))
             return
         }
         guard !normalized.samples.isEmpty else {
-            recordFailure(RecorderError.invalidSample("Enhanced microphone audio sample이 비어 있습니다."))
+            recordFailure(RecorderError.invalidSample("The Enhanced microphone audio sample is empty."))
             return
         }
 
         guard let sourceSeconds = numericSeconds(
             CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         ) else {
-            recordFailure(RecorderError.invalidSample("Enhanced microphone audio sample의 timing이 없습니다."))
+            recordFailure(RecorderError.invalidSample("The Enhanced microphone audio sample has no timing."))
             return
         }
         // The microphone tap is nearly live (measured ~0.07 s behind) while the
@@ -613,7 +613,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         }
         guard !hasPendingMedia else {
             cleanup(writer)
-            throw RecorderError.boundedBufferOverflow("Enhanced microphone media writer가 종료 전에 pending buffer를 비우지 못했습니다.")
+            throw RecorderError.boundedBufferOverflow("The Enhanced microphone media writer did not drain pending buffers before finishing.")
         }
 
         initialVideoInput.markAsFinished()
@@ -625,7 +625,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         guard writer.status == .completed else {
             let error = writer.error.map {
                 RecorderError.writer($0.localizedDescription)
-            } ?? RecorderError.writer("Enhanced microphone writer가 완료되지 않았습니다.")
+            } ?? RecorderError.writer("The Enhanced microphone writer did not complete.")
             cleanup(writer)
             throw error
         }
@@ -836,7 +836,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
 
     private func startWriter(sourceFormat: CMFormatDescription) throws {
         guard let writer else {
-            throw RecorderError.writer("Enhanced microphone writer가 없습니다.")
+            throw RecorderError.writer("There is no Enhanced microphone writer.")
         }
 
         // OMNASP1009: capture connections can physically rotate the buffer.
@@ -880,13 +880,13 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         audioInput.expectsMediaDataInRealTime = true
 
         guard writer.canAdd(videoInput), writer.canAdd(audioInput) else {
-            throw RecorderError.writer("Enhanced microphone writer 입력을 추가할 수 없습니다.")
+            throw RecorderError.writer("The Enhanced microphone writer input could not be added.")
         }
         writer.add(videoInput)
         writer.add(audioInput)
         guard writer.startWriting() else {
             throw RecorderError.writer(
-                writer.error?.localizedDescription ?? "Enhanced microphone writer를 시작할 수 없습니다."
+                writer.error?.localizedDescription ?? "The Enhanced microphone writer could not be started."
             )
         }
         writer.startSession(atSourceTime: .zero)
@@ -904,26 +904,26 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
               var streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(
                   formatDescription
               )?.pointee else {
-            throw RecorderError.invalidSample("Enhanced microphone audio sample의 PCM format이 없습니다.")
+            throw RecorderError.invalidSample("The Enhanced microphone audio sample has no PCM format.")
         }
         guard streamDescription.mFormatID == kAudioFormatLinearPCM,
               streamDescription.mSampleRate.isFinite,
               (8_000...192_000).contains(streamDescription.mSampleRate),
               streamDescription.mChannelsPerFrame > 0,
               streamDescription.mChannelsPerFrame <= 2 else {
-            throw RecorderError.invalidSample("Enhanced microphone은 1~2채널 linear PCM audio만 지원합니다.")
+            throw RecorderError.invalidSample("Enhanced microphone supports only 1 or 2 channel linear PCM audio.")
         }
 
         let inputFrameCount = CMSampleBufferGetNumSamples(sampleBuffer)
         guard inputFrameCount <= 65_536 else {
-            throw RecorderError.invalidSample("Enhanced microphone audio sample frame 수가 너무 큽니다.")
+            throw RecorderError.invalidSample("The Enhanced microphone audio sample frame count is too large.")
         }
         guard let sourceFormat = AVAudioFormat(streamDescription: &streamDescription),
               let sourceBuffer = AVAudioPCMBuffer(
                   pcmFormat: sourceFormat,
                   frameCapacity: AVAudioFrameCount(inputFrameCount)
               ) else {
-            throw RecorderError.invalidSample("Enhanced microphone source PCM buffer를 구성할 수 없습니다.")
+            throw RecorderError.invalidSample("The Enhanced microphone source PCM buffer could not be configured.")
         }
         sourceBuffer.frameLength = AVAudioFrameCount(inputFrameCount)
         let copyStatus = CMSampleBufferCopyPCMDataIntoAudioBufferList(
@@ -933,7 +933,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             into: sourceBuffer.mutableAudioBufferList
         )
         guard copyStatus == noErr else {
-            throw RecorderError.invalidSample("Enhanced microphone PCM data를 복사할 수 없습니다.")
+            throw RecorderError.invalidSample("The Enhanced microphone PCM data could not be copied.")
         }
 
         guard let destinationFormat = AVAudioFormat(
@@ -942,7 +942,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             channels: AVAudioChannelCount(Self.channelCount),
             interleaved: true
         ) else {
-            throw RecorderError.invalidSample("Enhanced microphone resampler를 구성할 수 없습니다.")
+            throw RecorderError.invalidSample("The Enhanced microphone resampler could not be configured.")
         }
 
         let signature = AudioFormatSignature(
@@ -962,7 +962,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
                 from: sourceFormat,
                 to: destinationFormat
             ) else {
-                throw RecorderError.invalidSample("Enhanced microphone resampler를 구성할 수 없습니다.")
+                throw RecorderError.invalidSample("The Enhanced microphone resampler could not be configured.")
             }
             converter = newConverter
             converter.primeMethod = .none
@@ -982,7 +982,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             pcmFormat: destinationFormat,
             frameCapacity: outputCapacity
         ) else {
-            throw RecorderError.invalidSample("Enhanced microphone output PCM buffer를 구성할 수 없습니다.")
+            throw RecorderError.invalidSample("The Enhanced microphone output PCM buffer could not be configured.")
         }
         var suppliedInput = false
         var conversionError: NSError?
@@ -999,19 +999,19 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         guard conversionStatus == .haveData || conversionStatus == .inputRanDry,
               outputBuffer.frameLength > 0 else {
             throw RecorderError.invalidSample(
-                "Enhanced microphone PCM resampling에 실패했습니다: \(conversionError?.localizedDescription ?? "알 수 없는 converter 오류")"
+                "Enhanced microphone PCM resampling failed: \(conversionError?.localizedDescription ?? "unknown converter error")"
             )
         }
 
         let frameCount = Int(outputBuffer.frameLength)
         guard frameCount > 0 else {
-            throw RecorderError.invalidSample("Enhanced microphone resampling 결과가 비어 있습니다.")
+            throw RecorderError.invalidSample("The Enhanced microphone resampling result is empty.")
         }
         let outputList = UnsafeMutableAudioBufferListPointer(outputBuffer.mutableAudioBufferList)
         guard outputList.count == 1,
               outputList[0].mNumberChannels == UInt32(Self.channelCount),
               let data = outputList[0].mData else {
-            throw RecorderError.invalidSample("Enhanced microphone stereo PCM output이 interleaved가 아닙니다.")
+            throw RecorderError.invalidSample("The Enhanced microphone stereo PCM output is not interleaved.")
         }
         let pointer = data.assumingMemoryBound(to: Float.self)
         let samples = Array(
@@ -1120,7 +1120,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
                     milliseconds: (ProcessInfo.processInfo.systemUptime - dspStart) * 1_000)
             }
             guard fused.samples.count >= frameCount * Self.channelCount else {
-                recordFailure(RecorderError.invalidSample("Enhanced microphone fusion 결과가 비어 있습니다."))
+                recordFailure(RecorderError.invalidSample("The Enhanced microphone fusion result is empty."))
                 return
             }
             enqueueMixedAudio(
@@ -1171,7 +1171,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
         pendingAudioFrames += chunk.frameCount
         lastScheduledAudioEndFrame = adjustedStartFrame + Int64(chunk.frameCount)
         guard pendingAudioFrames <= Self.maximumPendingAudioFrames else {
-            recordFailure(RecorderError.boundedBufferOverflow("Enhanced microphone audio writer back pressure가 한도를 초과했습니다."))
+            recordFailure(RecorderError.boundedBufferOverflow("The Enhanced microphone audio writer back pressure exceeded the limit."))
             return
         }
         flushPendingAudio()
@@ -1184,7 +1184,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             let sample = pendingVideo[0]
             guard videoInput.append(sample) else {
                 recordFailure(RecorderError.writer(
-                    writer?.error?.localizedDescription ?? "Enhanced microphone video sample append에 실패했습니다."
+                    writer?.error?.localizedDescription ?? "Appending an Enhanced microphone video sample failed."
                 ))
                 return
             }
@@ -1212,7 +1212,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             }
             guard audioInput.append(sample) else {
                 recordFailure(RecorderError.writer(
-                    writer?.error?.localizedDescription ?? "Enhanced microphone audio sample append에 실패했습니다."
+                    writer?.error?.localizedDescription ?? "Appending an Enhanced microphone audio sample failed."
                 ))
                 return
             }
@@ -1252,7 +1252,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
                 formatDescriptionOut: &formatDescription
             )
             guard status == noErr, let formatDescription else {
-                throw RecorderError.writer("Enhanced microphone output PCM format을 구성할 수 없습니다.")
+                throw RecorderError.writer("The Enhanced microphone output PCM format could not be configured.")
             }
             mixedAudioFormatDescription = formatDescription
         }
@@ -1271,7 +1271,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             blockBufferOut: &blockBuffer
         )
         guard status == kCMBlockBufferNoErr, let blockBuffer else {
-            throw RecorderError.writer("Enhanced microphone PCM block buffer를 구성할 수 없습니다.")
+            throw RecorderError.writer("The Enhanced microphone PCM block buffer could not be configured.")
         }
         status = data.withUnsafeBytes { bytes in
             guard let source = bytes.baseAddress else { return kCMBlockBufferBadCustomBlockSourceErr }
@@ -1283,7 +1283,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             )
         }
         guard status == kCMBlockBufferNoErr else {
-            throw RecorderError.writer("Enhanced microphone PCM block buffer에 데이터를 쓸 수 없습니다.")
+            throw RecorderError.writer("Data could not be written to the Enhanced microphone PCM block buffer.")
         }
 
         var timing = CMSampleTimingInfo(
@@ -1305,7 +1305,7 @@ final class EnhancedMicrophoneRecorder: @unchecked Sendable {
             sampleBufferOut: &sample
         )
         guard status == noErr, let sample else {
-            throw RecorderError.writer("Enhanced microphone output audio sample을 구성할 수 없습니다.")
+            throw RecorderError.writer("The Enhanced microphone output audio sample could not be configured.")
         }
         return sample
     }

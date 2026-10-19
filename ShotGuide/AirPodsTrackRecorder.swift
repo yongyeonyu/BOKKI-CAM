@@ -36,14 +36,14 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .alreadyRecording: "AirPods 오디오 녹음이 이미 진행 중입니다."
-            case .noBluetoothInput: "사용 가능한 Bluetooth 마이크 입력이 없습니다."
-            case .permissionDenied: "마이크 권한이 허용되지 않았습니다."
-            case .unsupportedRoute(let reason): "오디오 입력 경로를 설정할 수 없습니다: \(reason)"
-            case .engine(let reason): "오디오 엔진을 시작할 수 없습니다: \(reason)"
-            case .file(let reason): "오디오 파일을 기록할 수 없습니다: \(reason)"
-            case .noAudioWritten: "저장된 오디오 프레임이 없어 take를 완료할 수 없습니다."
-            case .notRecording: "진행 중인 AirPods 오디오 take가 없습니다."
+            case .alreadyRecording: "AirPods audio recording is already in progress."
+            case .noBluetoothInput: "No Bluetooth microphone input is available."
+            case .permissionDenied: "Microphone permission has not been granted."
+            case .unsupportedRoute(let reason): "The audio input route could not be set: \(reason)"
+            case .engine(let reason): "The audio engine could not be started: \(reason)"
+            case .file(let reason): "The audio file could not be written: \(reason)"
+            case .noAudioWritten: "The take could not be completed because no audio frames were saved."
+            case .notRecording: "There is no AirPods audio take in progress."
             }
         }
     }
@@ -314,8 +314,8 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
             roles: roles,
             fallbackReason: fallbackReason,
             message: mode == .dualRoute
-                ? "iPhone과 AirPods 입력을 별도 트랙으로 녹음합니다."
-                : "AirPods 입력만 별도 녹음합니다. \(fallbackReason ?? "")"
+                ? "Recording the iPhone and AirPods inputs as separate tracks."
+                : "Recording only the AirPods input separately. \(fallbackReason ?? "")"
         )
         mutateTake { $0.fallbackReason = fallbackReason }
         paused = false
@@ -338,7 +338,7 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
             mutateTake { $0.pauseIntervals.append(PauseInterval(hostStartSeconds: now, hostEndSeconds: now)) }
         }
         paused = true
-        updateStatus("AirPods 오디오 녹음 일시 정지")
+        updateStatus("AirPods audio recording paused")
         persistJournal(allowEmpty: true)
     }
 
@@ -362,7 +362,7 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
             }
         }
         paused = false
-        updateStatus("AirPods 오디오 녹음 재개")
+        updateStatus("AirPods audio recording resumed")
         persistJournal(allowEmpty: true)
     }
 
@@ -402,7 +402,7 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
             updateStatus(current.failure ?? "Audio take failed")
             return current
         }
-        updateStatus("AirPods 오디오 take 저장 완료")
+        updateStatus("AirPods audio take saved")
         return current
     }
 
@@ -519,7 +519,7 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
                 let failure = RecorderError.file(error.localizedDescription).localizedDescription
                 mutateTake { $0.failure = failure }
                 writeFailurePending = true
-                updateStatus("AirPods 오디오 파일 쓰기 오류: \(error.localizedDescription)")
+                updateStatus("AirPods audio file write error: \(error.localizedDescription)")
                 persistJournal(allowEmpty: true)
                 DispatchQueue.main.async { [weak self] in
                     Task { @MainActor [weak self] in self?.stopAfterWriteFailure() }
@@ -598,11 +598,11 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
             bluetoothDisconnected = true
             routeChangePendingReason = "bluetoothDisconnected"
         } else if bluetoothDisconnected {
-            updateStatus("AirPods가 다시 연결되었습니다. 다음 take에서 사용할 수 있습니다.")
+            updateStatus("AirPods reconnected. They can be used in the next take.")
         }
         guard !paused else {
             if bluetoothDisconnected {
-                updateStatus("AirPods 연결이 끊겼습니다. 재개하면 iPhone 마이크로 계속 녹음합니다.")
+                updateStatus("AirPods disconnected. Resuming will continue recording with the iPhone microphone.")
             }
             persistJournal(allowEmpty: true)
             return
@@ -618,7 +618,7 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         let channels = currentChannelsForFrozenInputs()
         guard !channels.isEmpty else {
             mutateTake { $0.failure = "No microphone input remains after AirPods disconnection; video is preserved." }
-            updateStatus("AirPods 마이크 연결이 끊겼습니다. 영상 녹음은 계속됩니다.")
+            updateStatus("The AirPods microphone disconnected. Video recording continues.")
             routeChangePendingReason = "bluetoothDisconnected"
             stopEngineAndCloseSegments()
             persistJournal(allowEmpty: true)
@@ -630,16 +630,16 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
             try configureEngine(channels: channels, discontinuity: oldReason)
             routeChangePendingReason = nil
             if bluetoothDisconnected && btPresent {
-                updateStatus("AirPods가 다시 연결되었습니다. 다음 take에서 사용할 수 있습니다.")
+                updateStatus("AirPods reconnected. They can be used in the next take.")
             } else {
                 updateStatus(btPresent && channels.count > 1
-                    ? "iPhone과 AirPods 입력을 별도 녹음합니다."
-                    : "AirPods 연결이 끊겨 iPhone 마이크 트랙으로 계속 녹음합니다.")
+                    ? "Recording the iPhone and AirPods inputs separately."
+                    : "AirPods disconnected. Continuing on the iPhone microphone track.")
             }
         } catch {
             routeChangePendingReason = "engineReconfigurationFailed"
             mutateTake { $0.failure = "Microphone recovery failed: " + error.localizedDescription }
-            updateStatus("오디오 경로 변경 후 입력을 재개하지 못했습니다: \(error.localizedDescription)")
+            updateStatus("The input could not be resumed after the audio route change: \(error.localizedDescription)")
         }
         persistJournal(allowEmpty: true)
     }
@@ -690,7 +690,7 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
             let failure = "Journal write failed: \(error.localizedDescription)"
             mutateTake { $0.failure = failure }
             writeFailurePending = true
-            updateStatus("AirPods take journal 저장 오류: \(error.localizedDescription)")
+            updateStatus("AirPods take journal save error: \(error.localizedDescription)")
             DispatchQueue.main.async { [weak self] in
                 Task { @MainActor [weak self] in self?.stopAfterWriteFailure() }
             }

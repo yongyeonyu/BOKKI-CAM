@@ -71,9 +71,9 @@ public enum PanoramaCaptureError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .insufficientFrames:
-            return "파노라마를 만들 만큼 이동하지 않았습니다."
+            return "The camera did not move enough to make a panorama."
         case .renderFailed:
-            return "파노라마 이미지를 생성하지 못했습니다."
+            return "The panorama image could not be created."
         }
     }
 }

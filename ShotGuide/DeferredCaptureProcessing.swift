@@ -1385,20 +1385,31 @@ actor DeferredCaptureProcessing {
         if let plan = job.airPodsAudioPlan, plan.take.failure == nil,
            !job.slowMotion, !job.timeLapse, targets.count == 1, let first = targets.first,
            job.correctedPiPCommonStartOffsetSeconds == nil, job.correctedVideoOffsetsFromCommonStart == nil {
-            await exportAirPodsWAV(video: first.url, plan: plan)
+            await exportAirPodsWAV(video: first.url, plan: plan,
+                                   capturedAt: stableCreationDate(for: first.url, job: job))
         }
         return job
     }
 
     /// Documents is visible in the Files app (UIFileSharingEnabled / LSSupportsOpeningDocumentsInPlace).
-    private func exportAirPodsWAV(video: URL, plan: AirPodsMovieAudioPlan) async {
+    private static let airPodsWAVStampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter
+    }()
+
+    private func exportAirPodsWAV(video: URL, plan: AirPodsMovieAudioPlan, capturedAt: Date) async {
         do {
             let documents = try fileManager.url(for: .documentDirectory, in: .userDomainMask,
                                                 appropriateFor: nil, create: true)
             let folder = documents.appendingPathComponent("AirPods Audio", isDirectory: true)
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-            let movieName = photoLibraryFilename(for: video) as NSString
-            let destination = folder.appendingPathComponent(movieName.deletingPathExtension + ".wav")
+            // AIRWAV1019: a readable name from the take's capture time. Photos shows the movie
+            // with its date and time, and the internal Photos filename (ShotGuide-<hash>-...) is
+            // not visible to the user. The same capture time gives the same name on a retry.
+            let stamp = Self.airPodsWAVStampFormatter.string(from: capturedAt)
+            let destination = folder.appendingPathComponent("BOKKI-\(stamp).wav")
             guard !fileManager.fileExists(atPath: destination.path) else { return }
             let scratch = folder.appendingPathComponent(".\(UUID().uuidString).wav")
             defer { try? fileManager.removeItem(at: scratch) }

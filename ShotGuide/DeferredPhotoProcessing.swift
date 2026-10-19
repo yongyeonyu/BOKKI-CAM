@@ -33,29 +33,29 @@ enum DeferredPhotoProcessingError: Error, LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .invalidTakeID:
-            return "사진 처리 작업 식별자가 유효하지 않습니다."
+            return "The photo processing job identifier is not valid."
         case .missingJob(let takeID):
-            return "사진 처리 작업을 찾을 수 없습니다: \(takeID)"
+            return "The photo processing job could not be found: \(takeID)"
         case .missingOriginalData:
-            return "사진 원본 데이터가 없습니다."
+            return "There is no original photo data."
         case .invalidJob(let detail):
-            return "사진 처리 작업이 유효하지 않습니다: \(detail)"
+            return "The photo processing job is not valid: \(detail)"
         case .photosAuthorizationRequired:
-            return "Photos 접근 권한이 필요합니다."
+            return "Photos access permission is required."
         case .photoLibrarySaveFailed(let detail):
-            return "Photos 원본 저장에 실패했습니다: \(detail)"
+            return "Saving the original to Photos failed: \(detail)"
         case .photoLibraryReadbackFailed(let detail):
-            return "Photos 저장 결과를 확인할 수 없습니다: \(detail)"
+            return "The Photos save result could not be verified: \(detail)"
         case .missingLUT(let identifier):
-            return "LUT 스냅샷을 찾을 수 없습니다: \(identifier)"
+            return "The LUT snapshot could not be found: \(identifier)"
         case .unsupportedRawLUT:
-            return "RAW 원본에는 LUT 파생 이미지를 만들 수 없습니다."
+            return "A LUT derivative image cannot be created for a RAW original."
         case .compositionUnavailable(let detail):
-            return "멀티사진 합성 결과를 만들 수 없습니다: \(detail)"
+            return "The multi-photo composite could not be created: \(detail)"
         case .livePhotoPairUnavailable(let detail):
-            return "Live Photo 쌍을 보존할 수 없습니다: \(detail)"
+            return "The Live Photo pair could not be preserved: \(detail)"
         case .unsupportedSchemaVersion(let version):
-            return "지원하지 않는 사진 처리 작업 버전입니다: \(version)"
+            return "Unsupported photo processing job version: \(version)"
         }
     }
 }

@@ -1806,7 +1806,7 @@ actor CameraCaptureService {
             throw error(for: authorizationState())
         }
         guard !requested.mode.requiresVideoRecording else {
-            throw CaptureError.unsupported("사진 모드가 아님")
+            throw CaptureError.unsupported("Not in Photo mode")
         }
         // Preserve the latest interactive focus/exposure points when a
         // caller passes a settings snapshot that predates the tap gesture.
@@ -1946,7 +1946,7 @@ actor CameraCaptureService {
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> CaptureResult {
         guard recordingSettings?.mode != .timeLapse else {
-            throw CaptureError.unsupported("타임랩스 촬영 중 사진")
+            throw CaptureError.unsupported("Photo during time-lapse recording")
         }
         guard movieOutput.isRecording || enhancedRecorder != nil || horizonLockRecorder != nil,
               let recordingSettings else {
@@ -1984,7 +1984,7 @@ actor CameraCaptureService {
     ) async throws -> [CaptureResult] {
         var requested = settings ?? currentSettings
         guard !requested.mode.requiresVideoRecording else {
-            throw CaptureError.unsupported("사진 모드가 아님")
+            throw CaptureError.unsupported("Not in Photo mode")
         }
         requested.livePhotoEnabled = false
         requested.timerDuration = 0
@@ -2029,7 +2029,7 @@ actor CameraCaptureService {
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> Bool {
         guard let data = result.photoPayload?.imageData ?? result.data else {
-            throw CaptureError.saveFailed("복구할 사진 원본이 없습니다.")
+            throw CaptureError.saveFailed("There is no photo original to recover.")
         }
         return try await savePhotoToLibrary(
             data,
@@ -2121,7 +2121,7 @@ actor CameraCaptureService {
     ) async throws -> CaptureResult {
         let nativeCaptureStarted = ProcessInfo.processInfo.systemUptime
         guard photoDelegate == nil else {
-            throw CaptureError.captureFailed("사진 촬영이 이미 진행 중입니다.")
+            throw CaptureError.captureFailed("A photo capture is already in progress.")
         }
         let livePhotoURL = settings.livePhotoEnabled && photoOutput.isLivePhotoCaptureEnabled
             ? FileManager.default.temporaryDirectory.appendingPathComponent("ShotGuide-Live-\(UUID().uuidString).mov")
@@ -2363,7 +2363,7 @@ actor CameraCaptureService {
                 }
             )
         } catch FocusStackCaptureRuntimeError.noFrames {
-            throw CaptureError.captureFailed("초점 합성 프레임을 촬영할 수 없습니다.")
+            throw CaptureError.captureFailed("The focus stack frames could not be captured.")
         }
 
         switch outcome {
@@ -2469,7 +2469,7 @@ actor CameraCaptureService {
     ) async throws {
         guard device.isFocusModeSupported(.locked),
               device.isLockingFocusWithCustomLensPositionSupported else {
-            throw CaptureError.unsupported("이 카메라는 사용자 지정 초점 위치 잠금을 지원하지 않습니다.")
+            throw CaptureError.unsupported("This camera does not support locking a custom focus position.")
         }
         try Task.checkCancellation()
         try device.lockForConfiguration()
@@ -2505,7 +2505,7 @@ actor CameraCaptureService {
             "timeout_seconds": "3"
         ])
         completeFocusLock(
-            .failure(CaptureError.captureFailed("초점 위치 적용 시간이 초과되었습니다."))
+            .failure(CaptureError.captureFailed("Applying the focus position timed out."))
         )
     }
 
@@ -2890,7 +2890,7 @@ actor CameraCaptureService {
                 let activeRate = currentVideoInput.map { 1 / $0.device.activeVideoMinFrameDuration.seconds } ?? 0
                 writerSettings.frameRate = configuredCaptureFrameRate > 0 ? configuredCaptureFrameRate : activeRate
                 guard writerSettings.frameRate.isFinite, writerSettings.frameRate > 0 else {
-                    throw CaptureError.captureFailed("현재 카메라 프레임 속도를 확인할 수 없습니다.")
+                    throw CaptureError.captureFailed("The current camera frame rate could not be determined.")
                 }
             }
             var encodingSettings = qualityAdjustedVideoSettings(recommended, codec: requested.videoCodec, settings: writerSettings)
@@ -3452,7 +3452,7 @@ actor CameraCaptureService {
                 case .notRecording:
                     throw CaptureError.notRecording
                 case .noFrames:
-                    throw CaptureError.captureFailed("타임랩스에 기록할 유효한 프레임이 없습니다.")
+                    throw CaptureError.captureFailed("There are no valid frames to record for the time-lapse.")
                 case .captureFailed(let message):
                     throw CaptureError.captureFailed(message)
                 }
@@ -3695,7 +3695,7 @@ actor CameraCaptureService {
         guard let targetLandscapeRatio = forceLandscape
             ? VideoFramingGeometry.landscapeRatio(aspect) : aspectCropRatio(for: aspect) else { return try originalOrFailure() }
         func originalOrFailure() throws -> URL {
-            if forceLandscape { throw CaptureError.captureFailed("가로 구도 저장에 실패했습니다. 원본 파일은 유지됩니다.") }
+            if forceLandscape { throw CaptureError.captureFailed("Saving the landscape framing failed. The original file is kept.") }
             return url
         }
         let asset = AVURLAsset(url: url)
@@ -3819,11 +3819,11 @@ actor CameraCaptureService {
             let readback = try await MediaTrackReadback.validateMovie(
                 at: url,
                 expectsAudio: expectsAudio,
-                label: "녹화"
+                label: "Recording"
             )
             let asset = AVURLAsset(url: url)
             guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-                throw CaptureError.captureFailed("녹화 영상 트랙이 없습니다.")
+                throw CaptureError.captureFailed("The recording has no video track.")
             }
             async let naturalSize = track.load(.naturalSize)
             async let nominalFrameRate = track.load(.nominalFrameRate)
@@ -3925,7 +3925,7 @@ actor CameraCaptureService {
     private static func validateVideoFrameDecode(at url: URL) async throws {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-            throw CaptureError.captureFailed("녹화 영상 트랙을 디코드할 수 없습니다.")
+            throw CaptureError.captureFailed("The recording video track could not be decoded.")
         }
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(
@@ -3936,14 +3936,14 @@ actor CameraCaptureService {
         )
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else {
-            throw CaptureError.captureFailed("녹화 영상 디코더를 구성할 수 없습니다.")
+            throw CaptureError.captureFailed("The recording video decoder could not be configured.")
         }
         reader.add(output)
         guard reader.startReading(),
               let sample = output.copyNextSampleBuffer(),
               CMSampleBufferGetNumSamples(sample) > 0,
               CMSampleBufferGetImageBuffer(sample) != nil else {
-            throw reader.error ?? CaptureError.captureFailed("녹화 첫 영상 frame 디코드에 실패했습니다.")
+            throw reader.error ?? CaptureError.captureFailed("Decoding the first frame of the recording failed.")
         }
         reader.cancelReading()
     }
@@ -3998,7 +3998,7 @@ actor CameraCaptureService {
         let outputURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ShotGuide-\(result.mode.rawValue)-\(UUID().uuidString).mov")
         guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
-            throw CaptureError.captureFailed("동영상 속도 변환을 시작할 수 없습니다.")
+            throw CaptureError.captureFailed("The video speed conversion could not be started.")
         }
         if let recordingMetadataSnapshot {
             exporter.metadata = recordingMetadataSnapshot.quickTimeMetadataItems
@@ -4062,7 +4062,7 @@ actor CameraCaptureService {
             return
         }
         guard recordingSettings?.mode != .timeLapse else {
-            throw CaptureError.unsupported("타임랩스 일시정지")
+            throw CaptureError.unsupported("Time-lapse paused")
         }
         guard movieOutput.isRecording else { throw CaptureError.notRecording }
         guard !movieOutput.isRecordingPaused else { return }
@@ -4083,7 +4083,7 @@ actor CameraCaptureService {
             return
         }
         guard recordingSettings?.mode != .timeLapse else {
-            throw CaptureError.unsupported("타임랩스 일시정지")
+            throw CaptureError.unsupported("Time-lapse paused")
         }
         guard movieOutput.isRecording else { throw CaptureError.notRecording }
         guard movieOutput.isRecordingPaused else { return }
@@ -4103,7 +4103,7 @@ actor CameraCaptureService {
 
     func selectLens(id: String) throws {
         guard let lens = capability.lenses.first(where: { $0.id == id }) else {
-            throw CaptureError.unsupported("렌즈 \(id)")
+            throw CaptureError.unsupported("Lens \(id)")
         }
         var settings = currentSettings
         settings.position = lens.position
@@ -4234,7 +4234,7 @@ actor CameraCaptureService {
         guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
         if currentSettings.exposureControlMode == .manual { return }
         guard device.isExposurePointOfInterestSupported else {
-            throw CaptureError.unsupported("노출 위치")
+            throw CaptureError.unsupported("Exposure point")
         }
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
@@ -4250,16 +4250,16 @@ actor CameraCaptureService {
     @discardableResult
     func setExposureBias(_ bias: Float) async throws -> Float {
         guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
-        guard bias.isFinite else { throw CaptureError.unsupported("노출 보정 값") }
+        guard bias.isFinite else { throw CaptureError.unsupported("Exposure bias value") }
         guard device.isExposureModeSupported(.continuousAutoExposure)
             || device.isExposureModeSupported(.autoExpose)
             || device.isExposureModeSupported(.locked) else {
-            throw CaptureError.unsupported("노출 보정")
+            throw CaptureError.unsupported("Exposure bias")
         }
         let minimum = device.minExposureTargetBias
         let maximum = device.maxExposureTargetBias
         guard minimum.isFinite, maximum.isFinite, minimum <= maximum else {
-            throw CaptureError.unsupported("노출 보정 범위")
+            throw CaptureError.unsupported("Exposure bias range")
         }
         let clamped = min(max(bias, minimum), maximum)
         try device.lockForConfiguration()
@@ -4292,7 +4292,7 @@ actor CameraCaptureService {
         defer { device.unlockForConfiguration() }
         if locked {
             guard device.isFocusModeSupported(.locked), device.isExposureModeSupported(.locked) else {
-                throw CaptureError.unsupported("AE/AF 잠금")
+                throw CaptureError.unsupported("AE/AF lock")
             }
             device.focusMode = .locked
             device.exposureMode = .locked
@@ -4312,19 +4312,19 @@ actor CameraCaptureService {
     @discardableResult
     func setSimulatedAperture(_ aperture: Float) throws -> CaptureCapability {
         guard aperture.isFinite else {
-            throw CaptureError.unsupported("시네마틱 조리개")
+            throw CaptureError.unsupported("Cinematic aperture")
         }
         guard currentSettings.mode == .cinematic,
               let input = currentVideoInput,
               input.isCinematicVideoCaptureEnabled,
               let device = currentVideoInput?.device,
               device.activeFormat.isCinematicVideoCaptureSupported else {
-            throw CaptureError.unsupported("시네마틱 조리개")
+            throw CaptureError.unsupported("Cinematic aperture")
         }
         let minimum = device.activeFormat.minSimulatedAperture
         let maximum = device.activeFormat.maxSimulatedAperture
         guard minimum.isFinite, maximum.isFinite, minimum <= maximum else {
-            throw CaptureError.unsupported("시네마틱 조리개 범위")
+            throw CaptureError.unsupported("Cinematic aperture range")
         }
         let applied = min(max(aperture, minimum), maximum)
         try device.lockForConfiguration()
@@ -4369,7 +4369,7 @@ actor CameraCaptureService {
               let input = currentVideoInput,
               input.isCinematicVideoCaptureEnabled,
               let device = currentVideoInput?.device else {
-            throw CaptureError.unsupported("시네마틱 초점")
+            throw CaptureError.unsupported("Cinematic focus")
         }
         let point = currentSettings.focusPoint ?? CGPoint(x: 0.5, y: 0.5)
         try device.lockForConfiguration()
@@ -4390,7 +4390,7 @@ actor CameraCaptureService {
               let input = currentVideoInput,
               input.isCinematicVideoCaptureEnabled,
               let device = currentVideoInput?.device else {
-            throw CaptureError.unsupported("시네마틱 피사체 추적")
+            throw CaptureError.unsupported("Cinematic subject tracking")
         }
 
         let point = CGPoint(
@@ -4522,7 +4522,7 @@ actor CameraCaptureService {
 
     func setTorchLevel(_ level: Float) throws {
         guard let device = currentVideoInput?.device, device.hasTorch else {
-            throw CaptureError.unsupported("토치")
+            throw CaptureError.unsupported("Torch")
         }
         let clamped = min(max(level, 0), 1)
         try device.lockForConfiguration()
@@ -4865,22 +4865,22 @@ actor CameraCaptureService {
         if currentVideoInput?.device.uniqueID != device.uniqueID {
             if let currentVideoInput { session.removeInput(currentVideoInput) }
             guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else {
-                throw CaptureError.configurationFailed("카메라 입력")
+                throw CaptureError.configurationFailed("Camera input")
             }
             session.addInput(input)
             currentVideoInput = input
         }
 
-        try configureOutput(photoOutput, enabled: graph.photoOutput, name: "사진 출력")
+        try configureOutput(photoOutput, enabled: graph.photoOutput, name: "Photo output")
         try configureOutput(
             videoDataOutput,
             enabled: hasVideoDataConsumer,
-            name: "센서 프레임 출력"
+            name: "Sensor frame output"
         )
         try configureOutput(
             movieOutput,
             enabled: graph.movieOutput && !enhanced && !horizon,
-            name: "동영상 출력"
+            name: "Movie output"
         )
         // The output channel layout must match the input's multichannel mode
         // before commit. Per AVCaptureAudioDataOutput: with a non-FOA input the
@@ -4896,10 +4896,10 @@ actor CameraCaptureService {
         try configureOutput(
             audioDataOutput,
             enabled: needsAudio && currentAudioInput != nil && !enhanced,
-            name: "오디오 웨이브폼 출력"
+            name: "Audio waveform output"
         )
 
-        try configureOutput(metadataOutput, enabled: graph.metadataOutput, name: "시네마틱 메타데이터 출력")
+        try configureOutput(metadataOutput, enabled: graph.metadataOutput, name: "Cinematic metadata output")
         // QRLIVE1018A: photo modes scan QR codes from the preview; Cinematic sets its own types later.
         if graph.metadataOutput, settings.mode != .cinematic {
             let types: [AVMetadataObject.ObjectType] = metadataOutput.availableMetadataObjectTypes.contains(.qr) ? [.qr] : []
@@ -6277,7 +6277,7 @@ actor CameraCaptureService {
                     "format": formatDescription(device.activeFormat),
                     "session_preset": session.sessionPreset.rawValue
                 ])
-                throw CaptureError.unsupported("시네마틱 비디오")
+                throw CaptureError.unsupported("Cinematic video")
             }
             if let range = device.activeFormat.videoFrameRateRangeForCinematicVideo {
                 let requestedFrameRate = settings.frameRate > 0 ? settings.frameRate : range.maxFrameRate
@@ -7409,14 +7409,14 @@ actor CameraCaptureService {
         defer { session.commitConfiguration() }
         if !wasAttached {
             guard session.canAddOutput(videoDataOutput) else {
-                throw CaptureError.captureFailed("타임랩스 센서 프레임 출력 연결을 구성할 수 없습니다.")
+                throw CaptureError.captureFailed("The time-lapse sensor frame output connection could not be configured.")
             }
             session.addOutput(videoDataOutput)
             didAttach = true
         }
         guard let connection = videoDataOutput.connection(with: .video) else {
             if didAttach { session.removeOutput(videoDataOutput) }
-            throw CaptureError.captureFailed("타임랩스 센서 프레임 연결을 확인할 수 없습니다.")
+            throw CaptureError.captureFailed("The time-lapse sensor frame connection could not be verified.")
         }
         do {
             try useSensorNativeRotationIfNeeded(
@@ -7430,7 +7430,7 @@ actor CameraCaptureService {
         }
         if mirrorFrontCamera && !connection.isVideoMirroringSupported {
             if didAttach { session.removeOutput(videoDataOutput) }
-            throw CaptureError.unsupported("타임랩스 전면 미러링")
+            throw CaptureError.unsupported("Time-lapse front mirroring")
         }
         configureVideoConnections(
             mirrorFrontCamera: mirrorFrontCamera,
@@ -7610,7 +7610,7 @@ actor CameraCaptureService {
         }
         guard let input = preparedAudioInput ?? CameraHardwareDiscovery.makeDefaultAudioInput(),
               session.canAddInput(input) else {
-            throw CaptureError.configurationFailed("마이크 입력")
+            throw CaptureError.configurationFailed("Microphone input")
         }
         session.beginConfiguration()
         let enhanced = currentSettings.singleCameraMode == .video && currentSettings.enhancedMicrophoneEnabled
@@ -8154,11 +8154,34 @@ actor CameraCaptureService {
         if movieStartContinuation != nil {
             let startError = error.map {
                 CaptureError.captureFailed($0.localizedDescription)
-            } ?? CaptureError.captureFailed("녹화가 시작되기 전에 종료되었습니다.")
+            } ?? CaptureError.captureFailed("Recording ended before it started.")
             completeMovieStart(.failure(startError), generation: generation)
         }
         guard movieContinuation != nil else {
-            if let recordingURL {
+            // UNSOL1019: the system ended the take with no stop pending (storage full, limit
+            // reached, interruption). A movie that AVFoundation finished cleanly (no error) is
+            // real footage: keep it and put it in Photos instead of deleting it. Anything else
+            // is a failed start and is removed as before.
+            let finishedCleanly = error == nil && url.map { FileManager.default.fileExists(atPath: $0.path) } == true
+            if finishedCleanly, let url = recordingURL ?? url {
+                let snapshot = recordingMetadataSnapshot
+                let saveToPhotos = recordingSettings?.saveToPhotos ?? true
+                CameraDiagnostics.shared.record("movie_finished_unsolicited_preserved", fields: [
+                    "save_to_photos": String(saveToPhotos)
+                ])
+                if saveToPhotos {
+                    Task { [weak self] in
+                        guard let self else { return }
+                        do {
+                            _ = try await self.saveVideoToLibrary(url, metadataSnapshot: snapshot)
+                            CameraDiagnostics.shared.record("movie_finished_unsolicited_saved")
+                        } catch {
+                            // The file stays in app storage; nothing is deleted on a failed save.
+                            CameraDiagnostics.shared.record(error: error, event: "movie_finished_unsolicited_save_failed")
+                        }
+                    }
+                }
+            } else if let recordingURL {
                 Self.removeFailedRecording(at: recordingURL, stage: "start")
             }
             movieDelegate = nil
@@ -8190,7 +8213,7 @@ actor CameraCaptureService {
                 metadata: metadata
             ))
         } else {
-            result = .failure(CaptureError.captureFailed("동영상 파일이 생성되지 않았습니다."))
+            result = .failure(CaptureError.captureFailed("The movie file was not created."))
         }
         completeMovieRecording(result)
     }
@@ -8203,7 +8226,7 @@ actor CameraCaptureService {
             "movie_output_recording": String(movieOutput.isRecording)
         ])
         completeMovieRecording(
-            .failure(CaptureError.captureFailed("동영상 녹화 종료 시간이 초과되었습니다."))
+            .failure(CaptureError.captureFailed("Stopping the movie recording timed out."))
         )
     }
 
@@ -8214,7 +8237,7 @@ actor CameraCaptureService {
             "timeout_seconds": "10"
         ])
         completeMovieStart(
-            .failure(CaptureError.captureFailed("동영상 녹화 시작 시간이 초과되었습니다.")),
+            .failure(CaptureError.captureFailed("Starting the movie recording timed out.")),
             generation: generation
         )
     }
@@ -8241,7 +8264,7 @@ actor CameraCaptureService {
             "timeout_seconds": "30"
         ])
         completePhotoCapture(
-            .failure(CaptureError.captureFailed("사진 촬영 처리 시간이 초과되었습니다."))
+            .failure(CaptureError.captureFailed("Photo capture processing timed out."))
         )
     }
 

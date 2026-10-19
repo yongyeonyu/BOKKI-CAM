@@ -114,7 +114,7 @@ final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
         guard let data = photo.fileDataRepresentation() else {
-            processingError = MultiPhotoCaptureError.captureFailed("사진 데이터가 없습니다.")
+            processingError = MultiPhotoCaptureError.captureFailed("There is no photo data.")
             return
         }
         self.data = data
@@ -147,7 +147,7 @@ final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
                 orientationResolution: orientationResolution
             ))
         } else {
-            result = .failure(MultiPhotoCaptureError.captureFailed("사진 데이터가 없습니다."))
+            result = .failure(MultiPhotoCaptureError.captureFailed("There is no photo data."))
         }
         lock.unlock()
         completion(result)

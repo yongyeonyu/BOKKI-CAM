@@ -288,7 +288,7 @@ actor CameraPhotoLibraryImporter {
             StagedPhotoLibraryMedia(job: job, directory: directory)
         ])
         guard let identifier = identifiers[job.id] else {
-            throw CaptureError.saveFailed("미디어의 사진 보관함 저장 결과를 확인할 수 없습니다.")
+            throw CaptureError.saveFailed("The Photos save result for the media could not be verified.")
         }
         return identifier
     }
@@ -323,7 +323,7 @@ actor CameraPhotoLibraryImporter {
                 identifiers[item.job.id] = existing
             } else {
                 guard FileManager.default.fileExists(atPath: item.directory.appendingPathComponent(item.job.payloadFilename).path) else {
-                    throw CaptureError.saveFailed("대기 중인 미디어 원본을 읽을 수 없습니다.")
+                    throw CaptureError.saveFailed("The pending media original could not be read.")
                 }
                 unresolved.append(item)
             }
@@ -362,7 +362,7 @@ actor CameraPhotoLibraryImporter {
                     request.addResource(with: .pairedVideo, fileURL: pairedURL, options: pairedOptions)
                 }
                 guard let placeholder = request.placeholderForCreatedAsset else {
-                    mutationError = CaptureError.saveFailed("미디어 자산 식별자를 만들 수 없습니다.")
+                    mutationError = CaptureError.saveFailed("The media asset identifier could not be created.")
                     return
                 }
                 identifiers[job.id] = placeholder.localIdentifier
@@ -372,7 +372,7 @@ actor CameraPhotoLibraryImporter {
         for item in unresolved {
             guard let identifier = identifiers[item.job.id],
                   PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject != nil else {
-                throw CaptureError.saveFailed("미디어의 사진 보관함 저장 결과를 확인할 수 없습니다.")
+                throw CaptureError.saveFailed("The Photos save result for the media could not be verified.")
             }
             if recentPhotoLibraryImports[item.job.id] == nil {
                 recentPhotoLibraryImportOrder.append(item.job.id)

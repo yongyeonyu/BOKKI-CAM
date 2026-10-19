@@ -23,7 +23,7 @@ actor CameraDenoisedVideoProcessor {
     ) async throws -> URL {
         let asset = AVURLAsset(url: sourceURL)
         guard let sourceTrack = try await asset.loadTracks(withMediaType: .video).first else {
-            throw CaptureError.captureFailed("노이즈 제거 원본 영상 트랙을 찾을 수 없습니다.")
+            throw CaptureError.captureFailed("The source video track for noise reduction could not be found.")
         }
         let size = try await sourceTrack.load(.naturalSize)
         let width = max(2, Int(abs(size.width).rounded()))
@@ -72,7 +72,7 @@ actor CameraDenoisedVideoProcessor {
                     "rendered_luma": String(format: "%.2f", renderedLuma),
                     "source_luma": sourceLuma.map { String(format: "%.2f", $0) } ?? "unsampled"
                 ])
-                throw CaptureError.captureFailed("노이즈 제거 결과가 검은 화면이라 원본을 유지합니다.")
+                throw CaptureError.captureFailed("The noise reduction result is a black frame, so the original is kept.")
             }
             CameraDiagnostics.shared.record("video_denoise_dark_source_accepted", fields: [
                 "rendered_luma": String(format: "%.2f", renderedLuma),
@@ -173,7 +173,7 @@ actor CameraDenoisedVideoProcessor {
             do {
                 let asset = AVURLAsset(url: sourceURL)
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-                    throw CaptureError.captureFailed("노이즈 제거 원본 영상 트랙을 찾을 수 없습니다.")
+                    throw CaptureError.captureFailed("The source video track for noise reduction could not be found.")
                 }
                 return try await renderVideo(
                     asset: asset,
@@ -226,7 +226,7 @@ actor CameraDenoisedVideoProcessor {
         )
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else {
-            throw CaptureError.captureFailed("노이즈 제거 reader를 구성할 수 없습니다.")
+            throw CaptureError.captureFailed("The noise reduction reader could not be configured.")
         }
         reader.add(output)
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
@@ -250,16 +250,16 @@ actor CameraDenoisedVideoProcessor {
             ]
         )
         guard writer.canAdd(input) else {
-            throw CaptureError.captureFailed("노이즈 제거 writer를 구성할 수 없습니다.")
+            throw CaptureError.captureFailed("The noise reduction writer could not be configured.")
         }
         writer.add(input)
         guard reader.startReading(), writer.startWriting() else {
             throw reader.error ?? writer.error
-                ?? CaptureError.captureFailed("노이즈 제거 처리를 시작할 수 없습니다.")
+                ?? CaptureError.captureFailed("Noise reduction processing could not be started.")
         }
         writer.startSession(atSourceTime: .zero)
         guard let pixelBufferPool = adaptor.pixelBufferPool else {
-            throw CaptureError.captureFailed("노이즈 제거 출력 buffer pool을 만들 수 없습니다.")
+            throw CaptureError.captureFailed("The noise reduction output buffer pool could not be created.")
         }
         let profile = NoiseProfileSnapshot.captureStart(
             captureID: UUID().uuidString,
@@ -278,10 +278,10 @@ actor CameraDenoisedVideoProcessor {
             while !input.isReadyForMoreMediaData {
                 try Task.checkCancellation()
                 if writer.status == .failed || writer.status == .cancelled || writer.status == .completed {
-                    throw writer.error ?? CaptureError.captureFailed("노이즈 제거 writer가 종료되었습니다.")
+                    throw writer.error ?? CaptureError.captureFailed("The noise reduction writer has finished.")
                 }
                 if reader.status == .failed || reader.status == .cancelled {
-                    throw reader.error ?? CaptureError.captureFailed("노이즈 제거 reader가 종료되었습니다.")
+                    throw reader.error ?? CaptureError.captureFailed("The noise reduction reader has finished.")
                 }
                 try await Task.sleep(for: .milliseconds(2))
             }
@@ -312,7 +312,7 @@ actor CameraDenoisedVideoProcessor {
                 var buffer: CVPixelBuffer?
                 guard CVPixelBufferPoolCreatePixelBuffer(nil, pixelBufferPool, &buffer) == kCVReturnSuccess,
                       let buffer else {
-                    throw CaptureError.captureFailed("노이즈 제거 출력 buffer를 만들 수 없습니다.")
+                    throw CaptureError.captureFailed("The noise reduction output buffer could not be created.")
                 }
                 context.render(
                     result.image,
@@ -321,7 +321,7 @@ actor CameraDenoisedVideoProcessor {
                     colorSpace: CGColorSpaceCreateDeviceRGB()
                 )
                 guard adaptor.append(buffer, withPresentationTime: outputPTS) else {
-                    throw writer.error ?? CaptureError.captureFailed("노이즈 제거 frame을 기록할 수 없습니다.")
+                    throw writer.error ?? CaptureError.captureFailed("A noise reduction frame could not be written.")
                 }
                 renderedFrameCount += 1
                 previous = current
@@ -335,7 +335,7 @@ actor CameraDenoisedVideoProcessor {
         }
         guard reader.status == .completed, writer.status == .completed else {
             throw reader.error ?? writer.error
-                ?? CaptureError.captureFailed("노이즈 제거 영상 기록을 완료하지 못했습니다.")
+                ?? CaptureError.captureFailed("Noise reduction video writing did not complete.")
         }
         return renderedFrameCount
     }
@@ -348,14 +348,14 @@ actor CameraDenoisedVideoProcessor {
     ) async throws {
         let videoAsset = AVURLAsset(url: videoURL)
         guard let video = try await videoAsset.loadTracks(withMediaType: .video).first else {
-            throw CaptureError.captureFailed("노이즈 제거 결과 트랙이 없습니다.")
+            throw CaptureError.captureFailed("The noise reduction result has no track.")
         }
         let duration = try await videoAsset.load(.duration)
         let composition = AVMutableComposition()
         guard let compositionVideo = composition.addMutableTrack(
             withMediaType: .video,
             preferredTrackID: kCMPersistentTrackID_Invalid
-        ) else { throw CaptureError.captureFailed("노이즈 제거 결과를 병합할 수 없습니다.") }
+        ) else { throw CaptureError.captureFailed("The noise reduction result could not be merged.") }
         try compositionVideo.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: video, at: .zero)
         compositionVideo.preferredTransform = try await video.load(.preferredTransform)
         if let audioURL {
@@ -375,7 +375,7 @@ actor CameraDenoisedVideoProcessor {
         }
         try? FileManager.default.removeItem(at: outputURL)
         guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else {
-            throw CaptureError.captureFailed("노이즈 제거 결과 exporter를 만들 수 없습니다.")
+            throw CaptureError.captureFailed("The noise reduction result exporter could not be created.")
         }
         exporter.metadata = metadataSnapshot?.addingMediaFields([
             "videoNoiseReduction": "temporal_v1",

@@ -1339,11 +1339,11 @@ public enum RearUltraWideFusionError: Error, LocalizedError, Equatable, Sendable
 
     public var errorDescription: String? {
         switch self {
-        case .referenceUnavailable: "초광각 reference 원본이 없습니다."
-        case .invalidOutputDimensions: "초광각 reference canvas 크기가 유효하지 않습니다."
-        case .invalidAuxiliaryImage(let role): "보조 렌즈 원본을 해석할 수 없습니다: \(role.rawValue)"
-        case .renderFailed: "초광각 detail fusion 렌더링에 실패했습니다."
-        case .encodingFailed: "초광각 detail fusion 인코딩에 실패했습니다."
+        case .referenceUnavailable: "There is no ultra-wide reference original."
+        case .invalidOutputDimensions: "The ultra-wide reference canvas size is not valid."
+        case .invalidAuxiliaryImage(let role): "The auxiliary lens original could not be interpreted: \(role.rawValue)"
+        case .renderFailed: "Ultra-wide detail fusion rendering failed."
+        case .encodingFailed: "Ultra-wide detail fusion encoding failed."
         }
     }
 }

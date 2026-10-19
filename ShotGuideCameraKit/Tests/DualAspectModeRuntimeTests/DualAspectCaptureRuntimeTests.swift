@@ -42,7 +42,7 @@ final class DualAspectCaptureRuntimeTests: XCTestCase {
             _ = try await runtime.start(request: request)
             XCTFail("A second start must be rejected while the first checkpoint is suspended.")
         } catch DualAspectRuntimeError.configurationFailed(let reason) {
-            XCTAssertEqual(reason, "Dual Aspect 독립 센서 그래프가 이미 실행 중입니다.")
+            XCTAssertEqual(reason, "The Dual Aspect independent sensor graph is already running.")
         } catch {
             XCTFail("Unexpected second-start error: \(error)")
         }

@@ -129,7 +129,7 @@ actor RideHUDVideoProcessor {
     static func mapSnapshotSize(sourceURL: URL, layout: RideHUDVideoLayout) async throws -> CGSize? {
         guard let dashboard = layout.dashboardLayout else { return nil }
         guard let track = try await AVURLAsset(url: sourceURL).loadTracks(withMediaType: .video).first else {
-            throw CaptureError.captureFailed("HUD 합성용 영상 트랙을 찾을 수 없습니다.")
+            throw CaptureError.captureFailed("The HUD source video track could not be found.")
         }
         let naturalSize = try await track.load(.naturalSize)
         let transform = try await track.load(.preferredTransform)
@@ -176,19 +176,19 @@ actor RideHUDVideoProcessor {
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> RideHUDVideoResult {
         guard timeline.hasPresentation else {
-            throw CaptureError.captureFailed("HUD 텔레메트리 샘플이 없습니다.")
+            throw CaptureError.captureFailed("There are no HUD telemetry samples.")
         }
         let asset = AVURLAsset(url: sourceURL)
         guard try await asset.loadTracks(withMediaType: .video).first != nil else {
-            throw CaptureError.captureFailed("HUD 합성용 영상 트랙을 찾을 수 없습니다.")
+            throw CaptureError.captureFailed("The HUD source video track could not be found.")
         }
         let duration = try await asset.load(.duration)
         guard duration.isNumeric, duration.seconds > 0 else {
-            throw CaptureError.captureFailed("HUD 합성용 영상 길이가 유효하지 않습니다.")
+            throw CaptureError.captureFailed("The HUD source video duration is not valid.")
         }
         if style == .dashboard, layout.dashboardLayout != nil,
            !timeline.samples.isEmpty, mapSnapshots == nil {
-            throw CaptureError.captureFailed("HUD 지도 준비가 필요합니다. 앱을 열어 처리를 재개해 주세요.")
+            throw CaptureError.captureFailed("HUD maps need to be prepared. Open the app to resume processing.")
         }
         let sourceAudio = try await asset.loadTracks(withMediaType: .audio).first
         let renderContext = context
@@ -215,7 +215,7 @@ actor RideHUDVideoProcessor {
             asset: asset,
             presetName: AVAssetExportPresetHEVCHighestQuality
         ) else {
-            throw CaptureError.captureFailed("HUD 합성 영상 인코더를 만들 수 없습니다.")
+            throw CaptureError.captureFailed("The HUD composite video encoder could not be created.")
         }
         exporter.videoComposition = videoComposition
         exporter.metadata = metadataSnapshot?.addingMediaFields([
@@ -419,11 +419,11 @@ actor RideHUDVideoProcessor {
             color: UIColor.white.withAlphaComponent(opacity),
             alignment: .left
         )
-        drawMetric("고도", value: altitude.map { String(format: "%.0f", $0) } ?? "--", unit: measurementSystem.altitudeUnit, frame: CGRect(x: 24, y: 195, width: 190, height: 100), opacity: opacity)
-        drawMetric("경사도", value: state?.gradePercent.map { String(format: "%.0f", $0) } ?? "--", unit: "%", frame: CGRect(x: 24, y: 330, width: 190, height: 100), opacity: opacity)
-        drawMetric("총 거리", value: distance.map { String(format: "%.2f", $0) } ?? "--", unit: measurementSystem.distanceUnit, frame: CGRect(x: 24, y: 465, width: 220, height: 100), opacity: opacity)
-        drawMetric("속도", value: speed.map { String(format: "%.1f", $0) } ?? "--", unit: measurementSystem.speedUnit, frame: CGRect(x: 320, y: 160, width: 196, height: 100), opacity: opacity, alignment: .right)
-        drawMetric("페이스", value: pace.map(formatPace) ?? "--", unit: "/\(measurementSystem.distanceUnit)", frame: CGRect(x: 310, y: 305, width: 206, height: 100), opacity: opacity, alignment: .right)
+        drawMetric("Elevation", value: altitude.map { String(format: "%.0f", $0) } ?? "--", unit: measurementSystem.altitudeUnit, frame: CGRect(x: 24, y: 195, width: 190, height: 100), opacity: opacity)
+        drawMetric("Grade", value: state?.gradePercent.map { String(format: "%.0f", $0) } ?? "--", unit: "%", frame: CGRect(x: 24, y: 330, width: 190, height: 100), opacity: opacity)
+        drawMetric("Total distance", value: distance.map { String(format: "%.2f", $0) } ?? "--", unit: measurementSystem.distanceUnit, frame: CGRect(x: 24, y: 465, width: 220, height: 100), opacity: opacity)
+        drawMetric("Speed", value: speed.map { String(format: "%.1f", $0) } ?? "--", unit: measurementSystem.speedUnit, frame: CGRect(x: 320, y: 160, width: 196, height: 100), opacity: opacity, alignment: .right)
+        drawMetric("Pace", value: pace.map(formatPace) ?? "--", unit: "/\(measurementSystem.distanceUnit)", frame: CGRect(x: 310, y: 305, width: 206, height: 100), opacity: opacity, alignment: .right)
     }
 
     private static func drawMetric(
@@ -485,7 +485,7 @@ actor RideHUDVideoProcessor {
               duration.isNumeric,
               abs(duration.seconds - expectedDuration) <= 0.35,
               !expectsAudio || audioTracks.count == 1 else {
-            throw CaptureError.captureFailed("HUD 합성 영상 readback이 원본 트랙과 일치하지 않습니다.")
+            throw CaptureError.captureFailed("The HUD composite video readback does not match the source track.")
         }
     }
 }

@@ -364,7 +364,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     public func finish() async throws -> DualCaptureRecordingResult {
         let finishContext = try lock.withLock {
             guard !self.didFinish else {
-                throw captureErrorFactory("멀티캠 녹화가 이미 종료되었습니다.")
+                throw captureErrorFactory("The multi-camera recording has already finished.")
             }
             self.didFinish = true
             if let startupError = self.startupError, !self.didStart { throw startupError }
@@ -372,7 +372,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                   let commonStart = self.commonStart,
                   let frontFirst = self.frontFirst,
                   let backFirst = self.backFirst else {
-                throw captureErrorFactory("멀티캠의 양쪽 첫 프레임을 받지 못했습니다.")
+                throw captureErrorFactory("The first frames from both multi-camera sides were not received.")
             }
             return (
                 commonStart: commonStart,
@@ -396,7 +396,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         guard await waitForGroup(videoAppendGroup, timeout: 5) else {
             writers.forEach { RecordingWriterFinishOwner.cancelPreservingOutput($0) }
             _ = await waitForGroup(videoAppendGroup, timeout: 1)
-            let error = captureErrorFactory("멀티캠 영상 writer 입력 종료가 5초를 초과했습니다.")
+            let error = captureErrorFactory("Finishing the multi-camera video writer input took longer than 5 seconds.")
             record(error: error, event: "multicam_video_append_drain_timed_out")
             throw error
         }
@@ -415,7 +415,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 
         guard await waitForGroup(audioAppendGroup, timeout: 5) else {
             writers.forEach { RecordingWriterFinishOwner.cancelPreservingOutput($0) }
-            let error = captureErrorFactory("멀티캠 오디오 writer 입력 종료가 5초를 초과했습니다.")
+            let error = captureErrorFactory("Finishing the multi-camera audio writer input took longer than 5 seconds.")
             record(error: error, event: "multicam_audio_append_drain_timed_out")
             throw error
         }
@@ -464,7 +464,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         if let incomplete = writers.first(where: { $0.status != AVAssetWriter.Status.completed }) {
             let error = incomplete.error
                 ?? captureErrorFactory(
-                    "멀티캠 writer가 완료되지 않았습니다: \(incomplete.status.rawValue)"
+                    "The multi-camera writer did not complete: \(incomplete.status.rawValue)"
                 )
             record(error: error, event: "multicam_writer_finish_failed")
             throw error
@@ -472,7 +472,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
 
         guard let frontFirstSample = statistics.frontWrittenFirst,
               let backFirstSample = statistics.backWrittenFirst else {
-            throw captureErrorFactory("멀티캠의 실제 기록 영상 첫 프레임을 받지 못했습니다.")
+            throw captureErrorFactory("The first actually recorded multi-camera video frame was not received.")
         }
 
         let mediaFinalizeBeganAt = ProcessInfo.processInfo.systemUptime
@@ -598,7 +598,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             if !missingRequired.isEmpty {
                 // RVWAP1015A: a late required input cannot be added after
                 // startWriting. Fail explicitly rather than save a silent take.
-                startupError = captureErrorFactory("멀티캠 필수 오디오 입력이 준비되지 않았습니다. 녹화를 다시 시작해 주세요.")
+                startupError = captureErrorFactory("The required multi-camera audio input is not ready. Please start recording again.")
                 record("multicam_required_audio_start_failed", fields: [
                     "missing_required_route_count": String(missingRequired.count),
                     "grace_milliseconds": "750"
@@ -817,7 +817,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             frontInput.expectsMediaDataInRealTime = true
             backInput.expectsMediaDataInRealTime = true
             guard frontWriter.canAdd(frontInput), backWriter.canAdd(backInput) else {
-                throw captureErrorFactory("멀티캠 영상 writer 입력을 추가할 수 없습니다.")
+                throw captureErrorFactory("The multi-camera video writer input could not be added.")
             }
             frontWriter.add(frontInput)
             backWriter.add(backInput)
@@ -836,7 +836,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 )
                 input.expectsMediaDataInRealTime = true
                 guard frontWriter.canAdd(input) else {
-                    throw captureErrorFactory("전면 영상 오디오 입력을 추가할 수 없습니다.")
+                    throw captureErrorFactory("The front video audio input could not be added.")
                 }
                 frontWriter.add(input)
                 frontAudioInput = input
@@ -852,7 +852,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 )
                 input.expectsMediaDataInRealTime = true
                 guard backWriter.canAdd(input) else {
-                    throw captureErrorFactory("후면 영상 오디오 입력을 추가할 수 없습니다.")
+                    throw captureErrorFactory("The back video audio input could not be added.")
                 }
                 backWriter.add(input)
                 backAudioInput = input
@@ -874,7 +874,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 )
                 input.expectsMediaDataInRealTime = true
                 guard writer.canAdd(input) else {
-                    throw captureErrorFactory("마이크 WAV 입력을 추가할 수 없습니다.")
+                    throw captureErrorFactory("The microphone WAV input could not be added.")
                 }
                 writer.add(input)
                 stemWriters[route.routeID] = writer
@@ -888,14 +888,14 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             let firstSampleEpoch = (retainedFirstSamples + [requestedCaptureStart].compactMap { $0 })
                 .filter(\.isNumeric).max() ?? max(frontFirst, backFirst)
             guard frontWriter.startWriting() else {
-                throw frontWriter.error ?? captureErrorFactory("전면 영상 writer를 시작할 수 없습니다.")
+                throw frontWriter.error ?? captureErrorFactory("The front video writer could not be started.")
             }
             guard backWriter.startWriting() else {
-                throw backWriter.error ?? captureErrorFactory("후면 영상 writer를 시작할 수 없습니다.")
+                throw backWriter.error ?? captureErrorFactory("The back video writer could not be started.")
             }
             for writer in stemWriters.values {
                 guard writer.startWriting() else {
-                    throw writer.error ?? captureErrorFactory("마이크 WAV writer를 시작할 수 없습니다.")
+                    throw writer.error ?? captureErrorFactory("The microphone WAV writer could not be started.")
                 }
             }
             // ACTPER1005: a stabilized frame may arrive seconds after its PTS.
@@ -1211,7 +1211,17 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             videoAppendFailureReasons[reason, default: 0] += 1
             // RVWAP1015A: a rejected native frame must not produce a successful
             // movie with a frozen/absent video interval and continued audio.
-            startupError = startupError ?? captureErrorFactory("멀티캠 영상 입력 실패: \(reason). 촬영 파일은 보존합니다.")
+            if startupError == nil {
+                // MCDIAG1019: say what failed and how far into the take, so a lost take is
+                // explainable from the log (back-pressure vs. a writer or conversion failure).
+                record("multicam_video_append_rejected", fields: [
+                    "side": "\(side)",
+                    "reason": reason,
+                    "attempts": String(videoAppendAttempts),
+                    "back_pressure_drops": String(videoBackPressureDrops)
+                ])
+            }
+            startupError = startupError ?? captureErrorFactory("Multi-camera video input failed: \(reason). The recording file is kept.")
         }
         pressureTransition = observeStoragePressureLocked(
             now: ProcessInfo.processInfo.systemUptime
@@ -1300,7 +1310,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     ) throws {
         guard let timestamp = sampleTimestamp(sampleBuffer),
               let sampleFormat = CMSampleBufferGetFormatDescription(sampleBuffer) else {
-            throw captureErrorFactory("세그먼트 전환 sample 형식을 확인할 수 없습니다.")
+            throw captureErrorFactory("The segment transition sample format could not be determined.")
         }
         let currentWriter: AVAssetWriter
         let currentVideoInput: AVAssetWriterInput
@@ -1323,7 +1333,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                   let base = baseFrontSegmentProfile,
                   let current = frontSegmentProfile else {
                 lock.unlock()
-                throw captureErrorFactory("전면 세그먼트 상태가 준비되지 않았습니다.")
+                throw captureErrorFactory("The front segment state is not ready.")
             }
             currentWriter = writer
             currentVideoInput = input
@@ -1342,7 +1352,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                   let base = baseBackSegmentProfile,
                   let current = backSegmentProfile else {
                 lock.unlock()
-                throw captureErrorFactory("후면 세그먼트 상태가 준비되지 않았습니다.")
+                throw captureErrorFactory("The back segment state is not ready.")
             }
             currentWriter = writer
             currentVideoInput = input
@@ -1362,13 +1372,21 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         currentVideoInput.markAsFinished()
         currentAudioInput?.markAsFinished()
         let finished = DispatchSemaphore(value: 0)
+        let rotationWaitStarted = ProcessInfo.processInfo.systemUptime
         currentWriter.finishWriting { finished.signal() }
         guard finished.wait(timeout: .now() + 5) == .success else {
-            throw captureErrorFactory("멀티캠 세그먼트 writer 종료가 5초를 초과했습니다.")
+            throw captureErrorFactory("The multi-camera segment writer took longer than 5 seconds to finish.")
+        }
+        // MCDIAG1019: this wait happens with the writer lock held; log it when it is noticeable.
+        let rotationWait = ProcessInfo.processInfo.systemUptime - rotationWaitStarted
+        if rotationWait > 0.25 {
+            record("multicam_segment_rotation_wait", fields: [
+                "side": "\(side)", "seconds": String(format: "%.2f", rotationWait)
+            ])
         }
         guard currentWriter.status == .completed else {
             throw currentWriter.error
-                ?? captureErrorFactory("멀티캠 세그먼트 writer가 완료되지 않았습니다.")
+                ?? captureErrorFactory("The multi-camera segment writer did not complete.")
         }
 
         let next = try makeVideoSegmentWriter(
@@ -1495,7 +1513,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         )
         input.expectsMediaDataInRealTime = true
         guard writer.canAdd(input) else {
-            throw captureErrorFactory("멀티캠 세그먼트 영상 입력을 추가할 수 없습니다.")
+            throw captureErrorFactory("The multi-camera segment video input could not be added.")
         }
         writer.add(input)
 
@@ -1508,13 +1526,13 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             )
             candidate.expectsMediaDataInRealTime = true
             guard writer.canAdd(candidate) else {
-                throw captureErrorFactory("멀티캠 세그먼트 오디오 입력을 추가할 수 없습니다.")
+                throw captureErrorFactory("The multi-camera segment audio input could not be added.")
             }
             writer.add(candidate)
             audioInput = candidate
         }
         guard writer.startWriting() else {
-            throw writer.error ?? captureErrorFactory("멀티캠 세그먼트 writer를 시작할 수 없습니다.")
+            throw writer.error ?? captureErrorFactory("The multi-camera segment writer could not be started.")
         }
         writer.startSession(atSourceTime: startTime)
         return (writer, input, adaptor, audioInput)
@@ -1643,7 +1661,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private func finishWriters(_ writers: [AVAssetWriter]) async throws {
         let completed = await RecordingWriterFinishOwner(writers: writers).finish()
         guard completed || writers.allSatisfy({ $0.status == .completed }) else {
-            let error = captureErrorFactory("멀티캠 파일 마감 콜백이 30초를 초과했습니다. 완료된 촬영 파일은 보존합니다.")
+            let error = captureErrorFactory("The multi-camera file finalization callback exceeded 30 seconds. The completed recording file is kept.")
             record(error: error, event: "multicam_writer_finish_timed_out")
             throw error
         }
@@ -1664,7 +1682,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         side: String
     ) async throws {
         guard !segments.isEmpty else {
-            throw captureErrorFactory("\(side) 세그먼트가 없습니다.")
+            throw captureErrorFactory("The \(side) segment is missing.")
         }
         try? FileManager.default.removeItem(at: destination)
         if segments.count == 1 {
@@ -1682,7 +1700,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             withMediaType: .video,
             preferredTrackID: kCMPersistentTrackID_Invalid
         ) else {
-            throw captureErrorFactory("\(side) 세그먼트 병합 영상 트랙을 만들 수 없습니다.")
+            throw captureErrorFactory("The \(side) segment merge video track could not be created.")
         }
         var compositionAudio: AVMutableCompositionTrack?
         var cursor = CMTime.zero
@@ -1696,11 +1714,11 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         for segment in segments {
             let asset = AVURLAsset(url: segment)
             guard let video = try await asset.loadTracks(withMediaType: .video).first else {
-                throw captureErrorFactory("\(side) 세그먼트 영상 트랙이 없습니다.")
+                throw captureErrorFactory("The \(side) segment has no video track.")
             }
             let range = try await video.load(.timeRange)
             guard range.duration.isNumeric, range.duration.seconds > 0 else {
-                throw captureErrorFactory("\(side) 세그먼트 시간이 올바르지 않습니다.")
+                throw captureErrorFactory("The \(side) segment duration is not valid.")
             }
             try compositionVideo.insertTimeRange(range, of: video, at: cursor)
             if let audio = try await asset.loadTracks(withMediaType: .audio).first {
@@ -1782,7 +1800,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 .applying(preferredTransform)
                 .standardized
             guard displayRect.width > 0, displayRect.height > 0 else {
-                throw captureErrorFactory("\(side) 세그먼트 방향 정보가 올바르지 않습니다.")
+                throw captureErrorFactory("The \(side) segment orientation information is not valid.")
             }
             videoRanges.append((
                 CMTimeRange(start: cursor, duration: range.duration),
@@ -1805,7 +1823,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     guard exporter.status == .completed else {
                         throw exporter.error
                             ?? captureErrorFactory(
-                                "\(side) 세그먼트 passthrough 병합이 완료되지 않았습니다."
+                                "The \(side) segment passthrough merge did not complete."
                             )
                     }
                     for segment in segments {
@@ -1871,7 +1889,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             asset: composition,
             presetName: AVAssetExportPresetHighestQuality
         ) else {
-            throw captureErrorFactory("\(side) 세그먼트 병합 exporter를 만들 수 없습니다.")
+            throw captureErrorFactory("The \(side) segment merge exporter could not be created.")
         }
         exporter.videoComposition = videoComposition
         let metadata = side == "front" ? frontMetadataItems([:]) : backMetadataItems([:])
@@ -1879,7 +1897,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         try await exporter.export(to: destination, as: .mov)
         guard exporter.status == .completed else {
             throw exporter.error
-                ?? captureErrorFactory("\(side) 세그먼트 병합이 완료되지 않았습니다.")
+                ?? captureErrorFactory("The \(side) segment merge did not complete.")
         }
         for segment in segments {
             try? FileManager.default.removeItem(at: segment)
@@ -1897,7 +1915,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private func alignMovieAudioToVideo(at url: URL, side: String) async throws {
         let asset = AVURLAsset(url: url)
         guard let video = try await asset.loadTracks(withMediaType: .video).first else {
-            throw captureErrorFactory("\(side) 영상 트랙이 없습니다.")
+            throw captureErrorFactory("The \(side) video has no video track.")
         }
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         guard !audioTracks.isEmpty else { return }
@@ -1909,7 +1927,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
               videoRange.duration.seconds > 0,
               videoStartSeconds.isFinite,
               videoEndSeconds.isFinite else {
-            throw captureErrorFactory("\(side) 영상 트랙 시간이 올바르지 않습니다.")
+            throw captureErrorFactory("The \(side) video track time is not valid.")
         }
 
         var audioRanges: [(AVAssetTrack, CMTimeRange)] = []
@@ -1924,7 +1942,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                   audioStartSeconds.isFinite,
                   audioEndSeconds.isFinite,
                   audioEndSeconds > audioStartSeconds else {
-                throw captureErrorFactory("\(side) 오디오 트랙 시간이 올바르지 않습니다.")
+                throw captureErrorFactory("The \(side) audio track time is not valid.")
             }
             audioRanges.append((audio, range))
             longestAudioEndSeconds = max(longestAudioEndSeconds, audioEndSeconds)
@@ -1937,7 +1955,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             withMediaType: .video,
             preferredTrackID: kCMPersistentTrackID_Invalid
         ) else {
-            throw captureErrorFactory("\(side) 오디오 정렬 영상 트랙을 만들 수 없습니다.")
+            throw captureErrorFactory("The \(side) audio-aligned video track could not be created.")
         }
         try compositionVideo.insertTimeRange(videoRange, of: video, at: .zero)
         compositionVideo.preferredTransform = try await video.load(.preferredTransform)
@@ -1953,7 +1971,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 withMediaType: .audio,
                 preferredTrackID: kCMPersistentTrackID_Invalid
             ) else {
-                throw captureErrorFactory("\(side) 오디오 정렬 트랙을 만들 수 없습니다.")
+                throw captureErrorFactory("The \(side) audio-aligned track could not be created.")
             }
             let clippedRange = CMTimeRange(
                 start: CMTime(seconds: sourceStartSeconds, preferredTimescale: 600),
@@ -1974,7 +1992,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             trimmedAudioTrackCount += 1
         }
         guard trimmedAudioTrackCount > 0 else {
-            throw captureErrorFactory("\(side) 오디오 정렬 결과가 비어 있습니다.")
+            throw captureErrorFactory("The \(side) audio alignment result is empty.")
         }
 
         let temporaryURL = url.deletingLastPathComponent().appendingPathComponent(
@@ -1985,13 +2003,13 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             asset: composition,
             presetName: AVAssetExportPresetPassthrough
         ) else {
-            throw captureErrorFactory("\(side) 오디오 정렬 exporter를 만들 수 없습니다.")
+            throw captureErrorFactory("The \(side) audio alignment exporter could not be created.")
         }
         exporter.metadata = try await asset.load(.metadata)
         try await exporter.export(to: temporaryURL, as: .mov)
         guard exporter.status == .completed else {
             throw exporter.error
-                ?? captureErrorFactory("\(side) 오디오 정렬 export가 완료되지 않았습니다.")
+                ?? captureErrorFactory("The \(side) audio alignment export did not complete.")
         }
         _ = try FileManager.default.replaceItemAt(url, withItemAt: temporaryURL)
         record("multicam_recording_audio_aligned", fields: [

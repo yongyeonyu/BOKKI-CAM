@@ -18,7 +18,7 @@ public enum TimeLapseRecordingError: Error, Equatable, LocalizedError, Sendable 
         case .notRecording:
             "No recording is in progress."
         case .noFrames:
-            "타임랩스에 기록할 유효한 프레임이 없습니다."
+            "There are no valid frames to record for the time-lapse."
         case .captureFailed(let message):
             message
         }
@@ -192,7 +192,7 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         }
         guard writer.status == .completed else {
             let error = TimeLapseRecordingError.captureFailed(
-                writer.error?.localizedDescription ?? "타임랩스 writer가 완료되지 않았습니다."
+                writer.error?.localizedDescription ?? "The time-lapse writer did not complete."
             )
             RecordingWriterFinishOwner.cancelPreservingOutput(writer)
             throw error
@@ -282,11 +282,11 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         input.expectsMediaDataInRealTime = true
         input.transform = videoTransform(angle: rotationAngle, format: format)
         guard writer.canAdd(input) else {
-            throw TimeLapseRecordingError.captureFailed("타임랩스 writer 입력을 추가할 수 없습니다.")
+            throw TimeLapseRecordingError.captureFailed("The time-lapse writer input could not be added.")
         }
         writer.add(input)
         guard writer.startWriting() else {
-            throw writer.error ?? TimeLapseRecordingError.captureFailed("타임랩스 writer를 시작할 수 없습니다.")
+            throw writer.error ?? TimeLapseRecordingError.captureFailed("The time-lapse writer could not be started.")
         }
         writer.startSession(atSourceTime: .zero)
         self.writer = writer

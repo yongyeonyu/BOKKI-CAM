@@ -79,11 +79,11 @@ private final class CinematicDisparityMaskProvider: CinematicDisparityMaskProvid
         )
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else {
-            throw CaptureError.captureFailed("시네마틱 disparity reader를 구성할 수 없습니다.")
+            throw CaptureError.captureFailed("The Cinematic disparity reader could not be configured.")
         }
         reader.add(output)
         guard reader.startReading() else {
-            throw reader.error ?? CaptureError.captureFailed("시네마틱 disparity를 읽을 수 없습니다.")
+            throw reader.error ?? CaptureError.captureFailed("The Cinematic disparity could not be read.")
         }
     }
 
@@ -151,7 +151,7 @@ actor CameraLUTVideoProcessor {
         }
         let asset = AVURLAsset(url: sourceURL)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
-            throw CaptureError.captureFailed("LUT 영상 트랙을 찾을 수 없습니다.")
+            throw CaptureError.captureFailed("The LUT video track could not be found.")
         }
         let colorProfile = CameraVideoColorProfile.read(
             from: try await videoTrack.load(.formatDescriptions).first
@@ -343,7 +343,7 @@ actor CameraLUTVideoProcessor {
         guard let exporter = AVAssetExportSession(
             asset: asset,
             presetName: AVAssetExportPresetHEVCHighestQuality
-        ) else { throw CaptureError.captureFailed("LUT 영상 인코더를 만들 수 없습니다.") }
+        ) else { throw CaptureError.captureFailed("The LUT video encoder could not be created.") }
         exporter.videoComposition = videoComposition
         exporter.metadata = metadataSnapshot?.addingMediaFields([
             "lutIdentifier": regionalLUT?.metadataIdentifier ?? item.id,
@@ -375,7 +375,7 @@ actor CameraLUTVideoProcessor {
         }
         if maskReadback.hasUnavailable {
             try? FileManager.default.removeItem(at: outputURL)
-            throw CaptureError.captureFailed("LUT 영상 렌더링 또는 마스크를 확보하지 못해 영상을 저장하지 못했습니다.")
+            throw CaptureError.captureFailed("The video could not be saved because LUT rendering or its mask was not available.")
         }
         return CameraLUTVideoResult(
             sourceURL: sourceURL,

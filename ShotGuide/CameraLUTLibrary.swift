@@ -64,14 +64,14 @@ actor CameraLUTLibrary {
             suffix += 1
         }
         guard let data = text.data(using: .utf8) else {
-            throw CaptureError.captureFailed("LUT 파일을 UTF-8로 저장할 수 없습니다.")
+            throw CaptureError.captureFailed("The LUT file could not be saved as UTF-8.")
         }
         try data.write(to: destination, options: .atomic)
         cached = nil
         let items = try load()
         let importedIdentifier = "user-\(destination.deletingPathExtension().lastPathComponent)"
         guard items.contains(where: { $0.id == importedIdentifier }) else {
-            throw CaptureError.captureFailed("가져온 LUT를 라이브러리에서 확인할 수 없습니다.")
+            throw CaptureError.captureFailed("The imported LUT could not be found in the library.")
         }
         return CameraLUTImportResult(
             items: items,

@@ -94,7 +94,7 @@ public final class MultiCameraCaptureGraphRuntime {
                         from: backInput.videoMinFrameDurationOverride
                       ), abs(appliedBackRate - backFrameRate) <= 0.1 else {
                     throw MultiCameraModeRuntimeError.configurationFailed(
-                        "MultiCam 입력 FPS 상한 적용 결과가 요청과 다릅니다."
+                        "The result of applying the MultiCam input FPS cap differs from the request."
                     )
                 }
             },
@@ -144,7 +144,7 @@ public final class MultiCameraCaptureGraphRuntime {
                     from: input.videoMinFrameDurationOverride
                 ), abs(appliedRate - frameRate) <= 0.1 else {
                     throw MultiCameraModeRuntimeError.configurationFailed(
-                        "공유 센서 입력 FPS 상한 적용 결과가 요청과 다릅니다."
+                        "The result of applying the shared sensor input FPS cap differs from the request."
                     )
                 }
             },
@@ -223,7 +223,7 @@ public final class MultiCameraCaptureGraphRuntime {
         on device: AVCaptureDevice
     ) throws {
         guard frameRate.isFinite, frameRate > 0 else {
-            throw MultiCameraModeRuntimeError.unsupported("유효하지 않은 FPS \(frameRate)")
+            throw MultiCameraModeRuntimeError.unsupported("Invalid FPS \(frameRate)")
         }
         guard format.videoSupportedFrameRateRanges.contains(where: {
             $0.minFrameRate <= frameRate && $0.maxFrameRate >= frameRate
@@ -249,7 +249,7 @@ public final class MultiCameraCaptureGraphRuntime {
               let appliedRate = MultiCameraVideoFormatPolicy.frameRate(from: device.activeVideoMinFrameDuration),
               abs(appliedRate - frameRate) <= 0.1 else {
             throw MultiCameraModeRuntimeError.configurationFailed(
-                "\(device.localizedName)의 activeFormat/FPS 적용 결과가 요청과 다릅니다."
+                "The result of applying activeFormat/FPS on \(device.localizedName) differs from the request."
             )
         }
     }

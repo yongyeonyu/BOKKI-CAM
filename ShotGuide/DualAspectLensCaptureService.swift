@@ -376,16 +376,16 @@ actor DualAspectLensCaptureService {
 
     private static func reason(for issue: DualAspectRuntimeSupportIssue) -> String {
         switch issue {
-        case .lensesRequired: "세로·가로 렌즈를 각각 선택해야 합니다."
-        case .deviceNotFound: "선택한 물리 렌즈를 현재 기기에서 찾을 수 없습니다."
-        case .sharedSourceMismatch: "공통 센서 crop 모드는 하나의 동일한 source를 선택해야 합니다."
+        case .lensesRequired: "Both the portrait and landscape lenses must be selected."
+        case .deviceNotFound: "The selected physical lens could not be found on this device."
+        case .sharedSourceMismatch: "Shared sensor crop mode must use one and the same source."
         case .duplicateIndependentSource:
-            "독립 센서 모드에서는 동일 physical device를 두 pane에 사용할 수 없습니다. 공통 센서 crop으로 전환하세요."
-        case .multiCamUnavailable: "이 기기는 독립 센서 다중 카메라를 지원하지 않습니다."
-        case .noMultiCamFormats: "선택한 렌즈가 독립 센서용 비디오 포맷을 제공하지 않습니다."
+            "Independent sensor mode cannot use the same physical device for both panes. Switch to shared sensor crop."
+        case .multiCamUnavailable: "This device does not support independent sensor multi-camera."
+        case .noMultiCamFormats: "The selected lens does not offer a video format for independent sensors."
         case .unsupportedDeviceSet:
-            "선택한 전면·후면 또는 후면·후면 렌즈 조합은 이 기기에서 동시에 사용할 수 없습니다."
-        case .costExceeded: "선택한 독립 센서 렌즈의 하드웨어 비용이 한도를 초과합니다."
+            "The selected front/back or back/back lens combination cannot be used at the same time on this device."
+        case .costExceeded: "The hardware cost of the selected independent sensor lenses exceeds the limit."
         }
     }
 
@@ -402,7 +402,7 @@ actor DualAspectLensCaptureService {
         case .alreadyRecording: return CaptureError.alreadyRecording
         case .notRecording: return CaptureError.notRecording
         case .recordingMustStopFirst:
-            return CaptureError.captureFailed("녹화 중인 Dual Aspect 렌즈 그래프는 먼저 녹화를 종료해야 합니다.")
+            return CaptureError.captureFailed("Stop the recording before changing the Dual Aspect lens graph.")
         case .captureFailed(let message): return CaptureError.captureFailed(message)
         }
     }

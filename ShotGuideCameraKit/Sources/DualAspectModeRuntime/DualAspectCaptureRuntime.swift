@@ -321,7 +321,7 @@ public actor DualAspectCaptureRuntime {
         checkpoint: DualAspectOperationCheckpoint = { try Task.checkCancellation() }
     ) async throws -> DualAspectRuntimeSupportReport {
         guard activeStartID == nil, !configured, !isRecording else {
-            throw DualAspectRuntimeError.configurationFailed("Dual Aspect 독립 센서 그래프가 이미 실행 중입니다.")
+            throw DualAspectRuntimeError.configurationFailed("The Dual Aspect independent sensor graph is already running.")
         }
         nextStartID &+= 1
         let startID = nextStartID
@@ -370,17 +370,17 @@ public actor DualAspectCaptureRuntime {
         }
         guard sourcePolicy == .independentSensors else {
             throw DualAspectRuntimeError.configurationFailed(
-                "공통 센서 crop은 single sensor graph에서 처리해야 합니다."
+                "Shared sensor crop must be handled by the single sensor graph."
             )
         }
         let devices = Self.physicalVideoDevices(in: discoverySession.devices)
         try await validateStartCheckpoint(checkpoint, operationID: startID)
         guard let vertical = devices.first(where: { $0.uniqueID == verticalLensID }),
               let horizontal = devices.first(where: { $0.uniqueID == horizontalLensID }) else {
-            throw DualAspectRuntimeError.unsupported("선택한 물리 렌즈를 찾을 수 없습니다.")
+            throw DualAspectRuntimeError.unsupported("The selected physical lens could not be found.")
         }
         guard !configured, !isRecording else {
-            throw DualAspectRuntimeError.configurationFailed("Dual Aspect 독립 센서 그래프가 이미 실행 중입니다.")
+            throw DualAspectRuntimeError.configurationFailed("The Dual Aspect independent sensor graph is already running.")
         }
         appliedConfiguration = nil
         self.verticalResolution = verticalResolution
@@ -482,7 +482,7 @@ public actor DualAspectCaptureRuntime {
         guard configuredReport.hardwareCost.map({ $0 <= 1 }) ?? true,
               configuredReport.systemPressureCost.map({ $0 <= 1 }) ?? true else {
             try stop()
-            throw DualAspectRuntimeError.unsupported("선택한 독립 센서 렌즈의 하드웨어 비용이 한도를 초과합니다.")
+            throw DualAspectRuntimeError.unsupported("The hardware cost of the selected independent sensor lenses exceeds the limit.")
         }
         let verticalPreviewDelegate = DualAspectPreviewSampleBufferDelegate(frameSink: verticalFrameSink)
         let horizontalPreviewDelegate = DualAspectPreviewSampleBufferDelegate(frameSink: horizontalFrameSink)
@@ -495,7 +495,7 @@ public actor DualAspectCaptureRuntime {
         session.startRunning()
         guard session.isRunning else {
             try stop()
-            throw DualAspectRuntimeError.configurationFailed("Dual Aspect 독립 센서 세션을 시작할 수 없습니다.")
+            throw DualAspectRuntimeError.configurationFailed("The Dual Aspect independent sensor session could not be started.")
         }
         recordDiagnostic("dual_aspect_lens_graph_started", [
             "vertical_lens_id": verticalLensID,
@@ -790,7 +790,7 @@ public actor DualAspectCaptureRuntime {
         }
         guard session.canAddInput(verticalInput), session.canAddInput(horizontalInput),
               session.canAddOutput(verticalOutput), session.canAddOutput(horizontalOutput) else {
-            throw DualAspectRuntimeError.unsupported("Dual Aspect 독립 센서 그래프를 구성할 수 없습니다.")
+            throw DualAspectRuntimeError.unsupported("The Dual Aspect independent sensor graph could not be configured.")
         }
         session.addInputWithNoConnections(verticalInput)
         session.addInputWithNoConnections(horizontalInput)
@@ -1002,11 +1002,11 @@ public actor DualAspectCaptureRuntime {
         rotationAngle: CGFloat
     ) throws -> AVCaptureConnection {
         guard let port = input.ports.first(where: { $0.mediaType == .video }) else {
-            throw DualAspectRuntimeError.unsupported("독립 센서 비디오 포트를 찾을 수 없습니다.")
+            throw DualAspectRuntimeError.unsupported("The independent sensor video port could not be found.")
         }
         let connection = AVCaptureConnection(inputPorts: [port], output: output)
         guard session.canAddConnection(connection) else {
-            throw DualAspectRuntimeError.unsupported("독립 센서 preview connection을 구성할 수 없습니다.")
+            throw DualAspectRuntimeError.unsupported("The independent sensor preview connection could not be configured.")
         }
         if connection.isVideoRotationAngleSupported(rotationAngle) {
             connection.videoRotationAngle = rotationAngle
@@ -1094,7 +1094,7 @@ public actor DualAspectCaptureRuntime {
     ) throws -> ConfiguredFormat {
         let candidates = device.formats.filter(\.isMultiCamSupported)
         guard !candidates.isEmpty else {
-            throw DualAspectRuntimeError.unsupported("선택한 렌즈가 다중 카메라 비디오 포맷을 지원하지 않습니다.")
+            throw DualAspectRuntimeError.unsupported("The selected lens does not support a multi-camera video format.")
         }
         let requestedFrameRate = Self.normalizedFrameRate(
             frameRate,
@@ -1159,7 +1159,7 @@ public actor DualAspectCaptureRuntime {
             return Self.maximumFrameRate(for: lhs) > Self.maximumFrameRate(for: rhs)
         }.first
         guard let candidate else {
-            throw DualAspectRuntimeError.unsupported("선택한 렌즈의 비디오 포맷을 구성할 수 없습니다.")
+            throw DualAspectRuntimeError.unsupported("The video format of the selected lens could not be configured.")
         }
         let appliedFrameRate = Self.clampedFrameRate(requestedFrameRate, for: candidate)
         let dimensions = CMVideoFormatDescriptionGetDimensions(candidate.formatDescription)
@@ -1182,7 +1182,7 @@ public actor DualAspectCaptureRuntime {
         device.activeVideoMaxFrameDuration = duration
         guard device.activeFormat === candidate else {
             throw DualAspectRuntimeError.configurationFailed(
-                "\(device.localizedName)의 activeFormat 적용 결과가 요청 포맷과 다릅니다."
+                "The result of applying activeFormat on \(device.localizedName) differs from the requested format."
             )
         }
         let actualFrameRate = CMTimeGetSeconds(device.activeVideoMinFrameDuration)

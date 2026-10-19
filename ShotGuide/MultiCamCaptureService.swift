@@ -372,7 +372,7 @@ actor MultiCamCaptureService {
         let resourceCosts = graph.resourceCostSnapshot()
         let base: DualCaptureCapabilityReport
         if !discovery.isSupportedPair {
-            base = .unavailable("선택한 MultiCam 센서 조합은 동시에 사용할 수 없습니다.")
+            base = .unavailable("The selected MultiCam sensor combination cannot be used at the same time.")
         } else {
             let decision = DualCaptureSupportPolicy.evaluate(
                 isMultiCamSupported: AVCaptureMultiCamSession.isMultiCamSupported,
@@ -386,17 +386,17 @@ actor MultiCamCaptureService {
             let reason: String?
             switch decision.issue {
             case .multiCameraUnavailable:
-                reason = "이 기기는 멀티캠을 지원하지 않습니다."
+                reason = "This device does not support multi-camera."
             case .camerasMissing:
-                reason = "전면과 후면 카메라가 모두 필요합니다."
+                reason = "Both the front and back cameras are required."
             case .independentOutputsUnavailable:
-                reason = "동시 영상 출력을 구성할 수 없습니다."
+                reason = "The simultaneous video outputs could not be configured."
             case .hardwareCostExceeded:
-                reason = "카메라 하드웨어 비용이 한도를 초과합니다."
+                reason = "The camera hardware cost exceeds the limit."
             case .systemPressureExceeded:
-                reason = "현재 시스템 압력으로 멀티캠을 시작할 수 없습니다."
+                reason = "Multi-camera cannot start under the current system pressure."
             case .audioUnavailable:
-                reason = "마이크 없이 영상만 사용할 수 있습니다."
+                reason = "Only video can be used without a microphone."
             case nil:
                 reason = nil
             }
@@ -411,7 +411,7 @@ actor MultiCamCaptureService {
                 hardwareCost: decision.hardwareCost,
                 systemPressureCost: decision.systemPressureCost,
                 reason: reason
-            ) : .unavailable(reason ?? "멀티캠을 시작할 수 없습니다.")
+            ) : .unavailable(reason ?? "Multi-camera could not be started.")
         }
         let report = base.isSupported ? DualCaptureCapabilityReport(
             isSupported: true,
@@ -479,12 +479,12 @@ actor MultiCamCaptureService {
             "processing_mode": configuration.processingMode.rawValue
         ])
         guard AVCaptureMultiCamSession.isMultiCamSupported else {
-            throw CaptureError.unsupported("이 기기는 멀티캠을 지원하지 않습니다.")
+            throw CaptureError.unsupported("This device does not support multi-camera.")
         }
         guard configuration.processingMode == .hardwareOnly
             || MTLCreateSystemDefaultDevice() != nil else {
             let error = CaptureError.unsupported(
-                "이 기기에서는 SW + HW 멀티카메라 표시를 사용할 수 없습니다. HW only를 선택하세요."
+                "SW + HW multi-camera display is not available on this device. Choose HW only."
             )
             CameraDiagnostics.shared.record(error: error, event: "multicam_processing_mode_unavailable", fields: [
                 "processing_mode": configuration.processingMode.rawValue,
@@ -495,7 +495,7 @@ actor MultiCamCaptureService {
         guard configuration.encoderTopology != .hardwareSoftware,
               configuration.encoderTopology != .softwareHardware else {
             throw CaptureError.unsupported(
-                "iOS AVAssetWriter 공개 API는 스트림별 HW·SW 인코더 강제 배정을 지원하지 않습니다. 자동 인코더를 사용하세요."
+                "The public iOS AVAssetWriter API cannot force a hardware or software encoder per stream. Use the automatic encoder."
             )
         }
         try await requestAuthorization()
@@ -573,7 +573,7 @@ actor MultiCamCaptureService {
                 stabilizationApplied = true
                 let stabilizedReport = capabilityReport()
                 guard stabilizedReport.isSupported else {
-                    throw CaptureError.unsupported(stabilizedReport.reason ?? "멀티캠 비용 한도를 초과했습니다.")
+                    throw CaptureError.unsupported(stabilizedReport.reason ?? "The multi-camera cost limit was exceeded.")
                 }
                 CameraDiagnostics.shared.record("multicam_configuration_retained", fields: [
                     "processing_mode": configuration.processingMode.rawValue,
@@ -601,7 +601,7 @@ actor MultiCamCaptureService {
             if configured,
                (frontDeviceID != nil && frontInput?.device.uniqueID != frontDeviceID
                 || backDeviceID != nil && backInput?.device.uniqueID != backDeviceID) {
-                throw CaptureError.configurationFailed("카메라 변경 전에 MultiCam graph를 종료해야 합니다.")
+                throw CaptureError.configurationFailed("The MultiCam graph must be stopped before changing cameras.")
             }
             try await checkpoint()
             // Keep candidate formats out of both native and software previews.
@@ -670,7 +670,7 @@ actor MultiCamCaptureService {
         stabilizationApplied = true
         let report = capabilityReport()
         guard report.isSupported else {
-            throw CaptureError.unsupported(report.reason ?? "멀티캠 비용 한도를 초과했습니다.")
+            throw CaptureError.unsupported(report.reason ?? "The multi-camera cost limit was exceeded.")
         }
         try await checkpoint()
         if !session.isRunning { session.startRunning() }
@@ -678,7 +678,7 @@ actor MultiCamCaptureService {
         guard session.isRunning else {
             let resourceCosts = graph.resourceCostSnapshot()
             let error = CaptureError.configurationFailed(
-                "MultiCam 세션이 시작되지 않았습니다. 하드웨어 비용 \(resourceCosts.hardwareCost), 시스템 압력 \(resourceCosts.systemPressureCost)."
+                "The MultiCam session did not start. Hardware cost \(resourceCosts.hardwareCost), system pressure \(resourceCosts.systemPressureCost)."
             )
             CameraDiagnostics.shared.record(error: error, event: "multicam_session_start_failed", fields: [
                 "hardware_cost": String(resourceCosts.hardwareCost),
@@ -1185,7 +1185,7 @@ actor MultiCamCaptureService {
         case .back: backInput?.device
         }
         guard let device else { throw CaptureError.notConfigured }
-        guard device.hasTorch else { throw CaptureError.unsupported("선택 카메라 토치") }
+        guard device.hasTorch else { throw CaptureError.unsupported("Selected camera torch") }
         let clamped = min(max(level, 0), 1)
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
@@ -1293,7 +1293,7 @@ actor MultiCamCaptureService {
         // native writers, using the exact connections that feed their delegates.
         guard let frontVideoConnection = frontOutput.connection(with: .video),
               let backVideoConnection = backOutput.connection(with: .video) else {
-            throw CaptureError.configurationFailed("멀티캠 영상 출력 연결을 찾을 수 없습니다.")
+            throw CaptureError.configurationFailed("The multi-camera video output connection could not be found.")
         }
         let frontTargetOrientation = frontSensorDriver.previewOrientationTargetSnapshot
         let backTargetOrientation = backSensorDriver.previewOrientationTargetSnapshot
@@ -2016,7 +2016,7 @@ actor MultiCamCaptureService {
                     at: fileURL,
                     expectedDurationSeconds: expectedStemDuration,
                     // WAVFIX1004: use the same Front/Rear/Aux name as the meter.
-                    label: "\(waveformLabel(for: stem.role)) 마이크 WAV"
+                    label: "\(waveformLabel(for: stem.role)) microphone WAV"
                 )
                 audioStemReadbackCount += 1
                 audioStemSampleCount += readback.sampleCount
@@ -2111,16 +2111,16 @@ actor MultiCamCaptureService {
             let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
             let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
             guard fileSize > 0 else {
-                throw CaptureError.captureFailed("\(side) 영상 파일이 비어 있습니다.")
+                throw CaptureError.captureFailed("The \(side) video file is empty.")
             }
             let asset = AVURLAsset(url: url)
             guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-                throw CaptureError.captureFailed("\(side) 영상 트랙이 없습니다.")
+                throw CaptureError.captureFailed("The \(side) video has no video track.")
             }
             let readback = try await MediaTrackReadback.validateMovie(
                 at: url,
                 expectsAudio: expectsAudio,
-                label: "\(side) 녹화",
+                label: "\(side) recording",
                 // MCFRZ1015A: endpoint A/V skew alone misses an internal video hole.
                 maximumVideoForwardPTSGapSeconds: 1
             )
@@ -2332,10 +2332,10 @@ actor MultiCamCaptureService {
             preferredBackDeviceID: backDeviceID
         )
         guard let front = discovery.front, let back = discovery.back else {
-            throw CaptureError.unsupported("선택한 MultiCam 센서 조합을 찾지 못했습니다.")
+            throw CaptureError.unsupported("The selected MultiCam sensor combination could not be found.")
         }
         guard discovery.isSupportedPair else {
-            throw CaptureError.unsupported("선택한 MultiCam 센서 조합은 동시에 사용할 수 없습니다.")
+            throw CaptureError.unsupported("The selected MultiCam sensor combination cannot be used at the same time.")
         }
         do {
             try graph.configureIfNeeded(
@@ -2802,7 +2802,7 @@ actor MultiCamCaptureService {
         guard let negotiated,
               let negotiatedFrontFormat = frontInventory.format(matching: negotiated.front.formatID),
               let negotiatedBackFormat = backInventory.format(matching: negotiated.back.formatID) else {
-            throw CaptureError.unsupported("요청한 전·후면 MultiCam 해상도와 FPS를 적용할 수 없습니다.")
+            throw CaptureError.unsupported("The requested front and back MultiCam resolution and FPS cannot be applied.")
         }
         let negotiatedFrontOption = DualCaptureVideoOption(
             resolution: CaptureVideoResolution(
@@ -3075,7 +3075,7 @@ actor MultiCamCaptureService {
             )
         }
         guard let selected else {
-            throw CaptureError.unsupported("MultiCam 비용 한도 안에서 전·후면 독립 포맷 조합을 적용할 수 없습니다.")
+            throw CaptureError.unsupported("Independent front and back formats cannot be applied within the MultiCam cost limit.")
         }
         let selectedFrontFormatID = frontInventory.id(for: selected.frontFormat) ?? "unknown"
         let selectedBackFormatID = backInventory.id(for: selected.backFormat) ?? "unknown"
@@ -3457,13 +3457,13 @@ actor MultiCamCaptureService {
             let message: String
             switch reason {
             case "graph_input_output_unavailable":
-                message = "전면·후면 멀티캠 그래프를 구성할 수 없습니다."
+                message = "The front and back multi-camera graph could not be configured."
             case "video_input_port_missing":
-                message = "비디오 입력 포트를 찾을 수 없습니다."
+                message = "The video input port could not be found."
             case "video_connection_unavailable":
-                message = "멀티캠 비디오 연결을 구성할 수 없습니다."
+                message = "The multi-camera video connection could not be configured."
             case "no_multicam_format":
-                message = "선택한 센서에 MultiCam 지원 포맷이 없습니다."
+                message = "The selected sensor has no MultiCam-supported format."
             default:
                 message = reason
             }

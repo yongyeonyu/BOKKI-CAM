@@ -17,17 +17,17 @@ public enum CameraLUTRenderError: Error, Equatable, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .unsupportedOneDimensionalLUT:
-            "1D LUT은 이미지 renderer에서 지원하지 않습니다."
+            "A 1D LUT is not supported by the image renderer."
         case .invalidColorContract:
-            "요청한 색공간·비트 심도·다이내믹 레인지 조합을 사용할 수 없습니다."
+            "The requested combination of color space, bit depth and dynamic range is not available."
         case .colorSpaceUnavailable(let gamut, let transferFunction):
-            "색공간을 만들 수 없습니다: \(gamut.rawValue)/\(transferFunction.rawValue)"
+            "The color space could not be created: \(gamut.rawValue)/\(transferFunction.rawValue)"
         case .filterUnavailable:
-            "Core Image LUT filter를 만들 수 없습니다."
+            "The Core Image LUT filter could not be created."
         case .outputUnavailable:
-            "LUT 처리 결과를 만들 수 없습니다."
+            "The LUT processing result could not be created."
         case .tenBitEncodingRequiresFileDestination:
-            "10-bit HEIF는 파일 destination으로 인코딩해야 합니다."
+            "10-bit HEIF must be encoded to a file destination."
         }
     }
 }

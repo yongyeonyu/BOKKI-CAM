@@ -52,7 +52,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
         guard let data = photo.fileDataRepresentation() else {
-            processingError = CaptureError.captureFailed("사진 데이터가 없습니다.")
+            processingError = CaptureError.captureFailed("There is no photo data.")
             return
         }
         photoData = data
@@ -158,7 +158,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
         guard let data = deferredPhotoProxy?.fileDataRepresentation() else {
-            processingError = CaptureError.captureFailed("지연 처리 사진 데이터가 없습니다.")
+            processingError = CaptureError.captureFailed("There is no deferred photo data.")
             return
         }
         photoData = data
@@ -177,7 +177,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
         guard let photoData else {
-            completion(.failure(CaptureError.captureFailed("사진 데이터가 없습니다.")))
+            completion(.failure(CaptureError.captureFailed("There is no photo data.")))
             return
         }
         var resultMetadata = metadata

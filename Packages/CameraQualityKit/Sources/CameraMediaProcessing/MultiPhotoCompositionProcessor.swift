@@ -14,12 +14,12 @@ public enum MultiPhotoCompositionError: Error, LocalizedError, Equatable, Sendab
 
     public var errorDescription: String? {
         switch self {
-        case .missingRole(let role): "멀티사진 원본이 없습니다: \(role.rawValue)"
-        case .calibrationUnavailable: "멀티카메라 calibration profile이 없습니다."
-        case .invalidImageData(let role): "멀티사진 원본을 해석할 수 없습니다: \(role.rawValue)"
-        case .renderFailed: "멀티카메라 합성 렌더링에 실패했습니다."
-        case .encodingFailed: "멀티카메라 합성 이미지 인코딩에 실패했습니다."
-        case .memoryLimitExceeded: "멀티카메라 합성 결과가 메모리 한도를 초과했습니다."
+        case .missingRole(let role): "The multi-photo original is missing: \(role.rawValue)"
+        case .calibrationUnavailable: "There is no multi-camera calibration profile."
+        case .invalidImageData(let role): "The multi-photo original could not be interpreted: \(role.rawValue)"
+        case .renderFailed: "Multi-camera composite rendering failed."
+        case .encodingFailed: "Encoding the multi-camera composite image failed."
+        case .memoryLimitExceeded: "The multi-camera composite result exceeded the memory limit."
         }
     }
 }

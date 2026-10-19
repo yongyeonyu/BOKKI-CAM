@@ -20,13 +20,13 @@ public enum MediaTrackGeometryError: Error, Equatable, LocalizedError, Sendable 
     public var errorDescription: String? {
         switch self {
         case .nonFinite(let component):
-            "영상 geometry \(component.rawValue)가 유한하지 않습니다."
+            "The video geometry \(component.rawValue) is not finite."
         case .zero(let component):
-            "영상 geometry \(component.rawValue)가 0입니다."
+            "The video geometry \(component.rawValue) is zero."
         case .negative(let component):
-            "영상 geometry \(component.rawValue)가 음수입니다."
+            "The video geometry \(component.rawValue) is negative."
         case .integerRangeExceeded(let component):
-            "영상 geometry \(component.rawValue)가 Int 범위를 벗어났습니다."
+            "The video geometry \(component.rawValue) is outside the Int range."
         }
     }
 }

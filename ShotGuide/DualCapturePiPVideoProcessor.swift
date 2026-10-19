@@ -31,7 +31,7 @@ actor DualCapturePiPVideoProcessor {
            hudContext.layout.dashboardLayout != nil,
            !hudContext.timeline.samples.isEmpty,
            hudContext.mapSnapshots == nil {
-            throw CaptureError.captureFailed("HUD 지도 준비가 필요합니다. 앱을 열어 처리를 재개해 주세요.")
+            throw CaptureError.captureFailed("HUD maps need to be prepared. Open the app to resume processing.")
         }
         let startConfiguration = configurationTimeline.first?.configuration ?? configuration
         let mainURL = startConfiguration.mainPane == .front ? frontURL : backURL
@@ -40,7 +40,7 @@ actor DualCapturePiPVideoProcessor {
         let subAsset = AVURLAsset(url: subURL)
         guard let mainSource = try await mainAsset.loadTracks(withMediaType: .video).first,
               let subSource = try await subAsset.loadTracks(withMediaType: .video).first else {
-            throw CaptureError.captureFailed("PiP 원본 영상 트랙을 찾을 수 없습니다.")
+            throw CaptureError.captureFailed("The PiP source video track could not be found.")
         }
         let audioAsset = finalMixAudioURL.map(AVURLAsset.init(url:)) ?? mainAsset
         let audioSource = try await audioAsset.loadTracks(withMediaType: .audio).first
@@ -65,7 +65,7 @@ actor DualCapturePiPVideoProcessor {
         } else {
             guard let mainRange = try await Self.firstContinuousMediaRange(on: mainSource),
                   let subRange = try await Self.firstContinuousMediaRange(on: subSource) else {
-                throw CaptureError.captureFailed("PiP 원본 영상에 연속으로 디코딩 가능한 구간이 없습니다.")
+                throw CaptureError.captureFailed("The PiP source video has no continuously decodable range.")
             }
             mainTimeRange = mainRange
             subTimeRange = subRange
@@ -151,7 +151,7 @@ actor DualCapturePiPVideoProcessor {
                 frontDuration: (startConfiguration.mainPane == .front ? mainTimeRange : subTimeRange).duration.seconds
             )
             guard let window else {
-                throw CaptureError.captureFailed("PiP 원본 영상에 공통 녹화 구간이 없습니다.")
+                throw CaptureError.captureFailed("The PiP source videos have no common recording range.")
             }
             compositionTimelineOriginSeconds = window.commonStartSeconds
             resolvedHUDContext = hudContext?.rebased(by: window.commonStartSeconds)
@@ -173,7 +173,7 @@ actor DualCapturePiPVideoProcessor {
                 guard let audioTimeRange,
                       audioTimeRange.start.isNumeric,
                       audioTimeRange.end.isNumeric else {
-                    throw CaptureError.captureFailed("PiP 오디오 구간을 읽을 수 없습니다.")
+                    throw CaptureError.captureFailed("The PiP audio range could not be read.")
                 }
                 let audioOffset = finalMixAudioURL == nil
                     ? 0
@@ -194,7 +194,7 @@ actor DualCapturePiPVideoProcessor {
                       destinationStartSeconds.isFinite,
                       availableSeconds.isFinite,
                       availableSeconds > 0 else {
-                    throw CaptureError.captureFailed("오디오가 PiP 영상 구간과 겹치지 않습니다.")
+                    throw CaptureError.captureFailed("The audio does not overlap the PiP video range.")
                 }
                 audioSourceRange = CMTimeRange(
                     start: CMTime(seconds: sourceStartSeconds, preferredTimescale: timescale),
@@ -216,7 +216,7 @@ actor DualCapturePiPVideoProcessor {
         ), let subTrack = composition.addMutableTrack(
             withMediaType: .video,
             preferredTrackID: kCMPersistentTrackID_Invalid
-        ) else { throw CaptureError.captureFailed("PiP 영상 트랙을 만들 수 없습니다.") }
+        ) else { throw CaptureError.captureFailed("The PiP video track could not be created.") }
         try mainTrack.insertTimeRange(mainSourceRange, of: mainSource, at: .zero)
         try subTrack.insertTimeRange(subSourceRange, of: subSource, at: .zero)
 
@@ -246,7 +246,7 @@ actor DualCapturePiPVideoProcessor {
         )
         let mainFormatDescriptions = try await mainSource.load(.formatDescriptions)
         guard let mainFormatDescription = mainFormatDescriptions.first else {
-            throw CaptureError.captureFailed("선택된 메인 카메라의 출력 형식을 읽을 수 없습니다.")
+            throw CaptureError.captureFailed("The output format of the selected main camera could not be read.")
         }
         let mainFormatExtensions = CMFormatDescriptionGetExtensions(mainFormatDescription) as NSDictionary? ?? [:]
         let mainTransferFunction = mainFormatExtensions[
@@ -348,7 +348,7 @@ actor DualCapturePiPVideoProcessor {
         }
         let outputAsset = AVURLAsset(url: outputURL)
         guard try await !outputAsset.loadTracks(withMediaType: .video).isEmpty else {
-            throw CaptureError.captureFailed("PiP 결과 영상 검증에 실패했습니다.")
+            throw CaptureError.captureFailed("PiP result video validation failed.")
         }
         return outputURL
     }
@@ -589,7 +589,7 @@ class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unchecked Sendabl
                 subTrackID: nil
             )
             request.finish(with: CaptureError.captureFailed(
-                "PiP 프레임을 구성할 수 없습니다. compositionTime=\(request.compositionTime.seconds), instructionMissing=true"
+                "The PiP frame could not be composed. compositionTime=\(request.compositionTime.seconds), instructionMissing=true"
             ))
             return
         }
@@ -611,7 +611,7 @@ class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unchecked Sendabl
                 subTrackID: instruction.subTrackID
             )
             request.finish(with: CaptureError.captureFailed(
-                "PiP 프레임을 구성할 수 없습니다. compositionTime=\(compositionSeconds), " +
+                "The PiP frame could not be composed. compositionTime=\(compositionSeconds), " +
                     "mainFrameMissing=\(mainMissing), subFrameMissing=\(subMissing), " +
                     "destinationMissing=\(destinationMissing)"
             ))
