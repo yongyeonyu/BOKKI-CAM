@@ -4,6 +4,7 @@
 - 파이프라인 측정 중 확인된 것: 실패 로그에서 영상 프레임 하나의 거부는 여전히 녹화를 실패시킵니다(RVWAP1015A 정책 유지, 결정 사항으로 남김). 외부 요인으로 끝난 영상은 보존하고 사진 앱에 저장합니다(UNSOL1019).
 - 검증: 아이폰 11 Pro에서 ShotGuideTests 819개 실행, 실패 11개. 이 중 `testQueuedMicrophonePrerollUsesRawEpoch…`는 원본 74d961f에서도 같은 4개 단언으로 실패함(기존 실패). `testACTPER1005MultiCameraRecords…`와 `testRESOPT1002…`는 단독 실행 시 두 번 모두 통과(기기 부하로 인한 간헐 실패). 나머지는 이전 기준선과 같은 항목입니다.
 - 명령/증거: /Users/u_mo_c/SG2801-devlogs/REMOVE1019/(full3.log, rr1.log, rr2.log, base74/r.log). 완료한 스크립트 재실행 금지.
+- TestFlight 1.0.3(37): main c3e7ebf(빌드 번호 37). Release archive→export→upload 성공(delivery 8f5ff100)→Apple VALID(빌드 ID 8f5ff100-a89a-4bc7-8212-e19c4a688cc4, 1.0.3 train 확인)→BOKKI CAM Internal 그룹 153빌드, internalBuildState=IN_BETA_TESTING(API). 웹 TestFlight 화면 readback은 미실행.
 
 ## TFREL1019B — TestFlight 1.0.3(36) 완료 (2026-10-19)
 - main 508144e(향상된 마이크 제거와 Mic Auto/All, AirPods WAV, 멀티캠 경로 변경 오류 수정, 리뷰 수정, 개인정보 매니페스트 디스크 용량 선언). 정상 Release archive→export→upload 성공(delivery 2cd1be6f)→Apple VALID(빌드 ID 2cd1be6f-f53c-4d25-953a-996fc2c07d25, 1.0.3 train 확인)→BOKKI CAM Internal 그룹 152빌드, internalBuildState=IN_BETA_TESTING, 테스터 1명(API). 웹 TestFlight 화면 readback은 미실행.
