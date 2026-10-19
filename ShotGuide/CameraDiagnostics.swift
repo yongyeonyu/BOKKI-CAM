@@ -335,13 +335,7 @@ private enum RuntimeResourceProbe {
     }
 
     private static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
-        switch state {
-        case .nominal: return "nominal"
-        case .fair: return "fair"
-        case .serious: return "serious"
-        case .critical: return "critical"
-        @unknown default: return "unknown"
-        }
+        state.shotGuideName
     }
 }
 
@@ -864,13 +858,7 @@ final class CameraDiagnostics: @unchecked Sendable {
     }
 
     private static func thermalStateName(_ state: ProcessInfo.ThermalState) -> String {
-        switch state {
-        case .nominal: return "nominal"
-        case .fair: return "fair"
-        case .serious: return "serious"
-        case .critical: return "critical"
-        @unknown default: return "unknown"
-        }
+        state.shotGuideName
     }
 
     private static func batteryStateName(_ state: UIDevice.BatteryState) -> String {

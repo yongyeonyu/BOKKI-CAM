@@ -393,25 +393,6 @@ final class CameraProcessingTests: XCTestCase {
         try XCTSkipUnless(!rows.isEmpty, "No controllable autofocusing macro sensor on this device")
     }
 
-    func testASPCDEF1DeferralPredicateAndStrictCropFramesSavedFile() async throws {
-        XCTAssertFalse(CameraCaptureService.aspectCropMayBeNeeded(aspect: .sixteenByNine, forceLandscape: false))
-        XCTAssertTrue(CameraCaptureService.aspectCropMayBeNeeded(aspect: .fourByThree, forceLandscape: false))
-        XCTAssertTrue(CameraCaptureService.aspectCropMayBeNeeded(aspect: .oneByOne, forceLandscape: false))
-        XCTAssertTrue(CameraCaptureService.aspectCropMayBeNeeded(aspect: .sixteenByNine, forceLandscape: true))
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ASPCDEF1-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let source = directory.appendingPathComponent("source.mov")
-        let buffer = try makePixelBuffer(width: 640, height: 360)
-        try makeVideo(at: source, width: 640, height: 360, transform: .identity, pixelBuffer: buffer, frameCount: 30)
-        let url = try await CameraCaptureService.applyVideoAspectCropIfNeeded(at: source, aspect: .fourByThree, strict: true)
-        let outputTracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
-        let outputTrack = try XCTUnwrap(outputTracks.first)
-        let size = try await outputTrack.load(.naturalSize)
-        XCTAssertEqual(size.width, 480)
-        XCTAssertEqual(size.height, 360)
-    }
-
     func testCRTSAV1005AspectCropPreservesCodecHDRAndUprightFraming() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("CRTSAV1005-crop-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

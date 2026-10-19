@@ -1222,9 +1222,9 @@ enum OverlayGridStoreError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .emptyDocument:
-            "빈 오버레이는 저장할 수 없습니다."
+            "An empty overlay cannot be saved."
         case .unsupportedVersion(let version):
-            "지원하지 않는 오버레이 저장 형식입니다. (버전 \(version))"
+            "Unsupported overlay storage format (version \(version))."
         }
     }
 }
@@ -1329,9 +1329,9 @@ enum OverlayGridPhotoStoreError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidImage:
-            "선택한 항목을 사진으로 읽을 수 없습니다."
+            "The selected item could not be read as a photo."
         case .unsupportedVersion(let version):
-            "지원하지 않는 오버레이 사진 저장 형식입니다. (버전 \(version))"
+            "Unsupported overlay photo storage format (version \(version))."
         }
     }
 }
@@ -1375,8 +1375,19 @@ struct OverlayGridPhotoStore {
                 try? fileManager.removeItem(at: url)
                 continue
             }
-            guard decoded.fileName(for: slot) == expectedName,
-                  isDecodableImage(at: url) else {
+            guard decoded.fileName(for: slot) == expectedName else {
+                try? fileManager.removeItem(at: url)
+                continue
+            }
+            if !isDecodableImage(at: url) {
+                // PHOTOJOB1019: an existing file whose bytes cannot be read right now (for
+                // example data protection while the device is locked) is not corrupt. Keep
+                // the file and its manifest entry; only unreadable-as-image content is removed.
+                if fileManager.fileExists(atPath: url.path),
+                   (try? Data(contentsOf: url, options: .mappedIfSafe)) == nil {
+                    validEntries.append(.init(slot: slot, fileName: expectedName))
+                    continue
+                }
                 try? fileManager.removeItem(at: url)
                 continue
             }

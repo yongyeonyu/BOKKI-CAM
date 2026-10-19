@@ -1,0 +1,454 @@
+import enum CameraCore.RecordingPhotoLibraryPolicy
+import enum CameraCore.RecordingControlPhase
+import enum CameraCore.RecordingCaptureActionPolicy
+import enum CameraCore.AppScreenRecordingPolicy
+import enum CameraCore.CaptureLUTPublicationPolicy
+import enum CameraCore.RideHUDMapCameraPolicy
+import enum CameraCore.RideHUDMapOrientation
+@preconcurrency import AVFoundation
+import struct CameraCore.PhotoQRCodePayload
+import Observation
+import AVKit
+import os
+import CoreVideo
+import CameraHardwareKit
+import CameraInteractionKit
+import CameraMediaProcessing
+import CameraPreviewKit
+import CameraSessionRuntime
+import SingleCameraModeRuntime
+import enum CameraCore.CameraMode
+import enum CameraCore.HorizonLockMode
+import enum CameraCore.CameraPhysicalOrientation
+import struct CameraCore.CaptureGeneration
+import struct CameraCore.CaptureGraphPlan
+import enum CameraCore.CaptureOutputStoragePolicy
+import struct CameraCore.CaptureGraphSignature
+import struct CameraCore.CaptureReadiness
+import enum CameraCore.CaptureResourceReadiness
+import enum CameraCore.MultiCameraRole
+import struct CameraCore.CaptureClock
+import struct CameraCore.MultiPhotoLUTConfiguration
+import struct CameraCore.MultiPhotoCapturePlan
+import struct CameraCore.MultiPhotoPreviewPlan
+import struct CameraCore.MultiPhotoCaptureManifest
+import struct CameraCore.MultiPhotoTake
+import struct CameraCore.MultiPhotoPhaseTiming
+import struct CameraCore.MultiPhotoDimensions
+import struct CameraCore.MultiPhotoCalibrationProfile
+import enum CameraCore.MultiPhotoCompositionFOV
+import struct CameraCore.MultiPhotoCompositionRequest
+import CameraModesKit
+import CameraUI
+import CameraContracts
+import DeviceHealthKit
+import MultiCameraModes
+import MultiCameraModeRuntime
+import Combine
+import LUTKit
+import VideoModes
+@preconcurrency import CoreLocation
+import CoreMotion
+import CryptoKit
+import class MultiPhotoModeRuntime.MultiPhotoCaptureService
+import struct MultiPhotoModeRuntime.MultiPhotoFocusState
+import struct MultiPhotoModeRuntime.MultiPhotoMemoryResult
+import struct MultiPhotoModeRuntime.MultiPhotoProcessingProgress
+import struct MultiPhotoModeRuntime.MultiPhotoStagedResult
+import enum MultiPhotoModeRuntime.MultiPhotoProductionResultPolicy
+import enum DualCameraEngine.DualEncoderTopology
+import enum DualCameraEngine.VideoEncodingQualityFloor
+import enum DualCameraEngine.VideoPerformancePolicy
+import enum ImagePipeline.MultiPhotoOutputFormat
+import ImageIO
+import struct LUTKit.LUTLibrary
+import Photos
+import SensorEngine
+import SwiftUI
+import UIKit
+
+// RFTOP1019A: static settings persistence moved out of CameraCaptureController.swift unchanged.
+extension CameraCaptureController {
+    static func loadSettings(defaults: UserDefaults = .standard) -> ShotGuideCaptureSettings {
+        var settings = ShotGuideCaptureSettings.default
+        settings.creatorSingleSensor = defaults.object(forKey: "camera.creator.singleSensor") == nil
+            ? nil : defaults.bool(forKey: "camera.creator.singleSensor")
+        settings.multiCamProcessingModeBeforeHorizon = defaults.string(forKey: "camera.video.processingModeBeforeHorizon")
+            .flatMap(MultiCamProcessingMode.init(rawValue:))
+        settings.videoStabilizationChoice = defaults.string(forKey: "camera.video.stabilizationChoice")
+            .flatMap(VideoStabilizationChoice.init(rawValue:))
+        if let mode = defaults.string(forKey: "camera.mode").flatMap(CameraMode.init(rawValue:)) {
+            settings.mode = Self.migratingRemovedCameraMode(mode)
+        }
+        settings.depthMonitorEnabled = defaults.bool(forKey: "camera.depthMonitor")
+        if let position = defaults.string(forKey: "camera.position").flatMap(CameraLensPosition.init(rawValue:)) {
+            settings.position = position
+        }
+        let gridSelection = CameraGridSelectionMigration.resolve(
+            overlaySlotRawValue: (defaults.object(forKey: "camera.overlayGridSlot") as? NSNumber)?.intValue,
+            presetRawValue: defaults.string(forKey: "camera.gridPreset"),
+            legacyEnabled: defaults.object(forKey: "camera.grid") as? Bool,
+            nByNDimension: (defaults.object(forKey: "camera.grid.dimension") as? NSNumber)?.intValue
+        )
+        settings.gridPreset = gridSelection.preset
+        settings.overlayGridSlot = gridSelection.overlaySlot
+        settings.nByNGridDimension = gridSelection.nByNDimension
+        settings.levelEnabled = defaults.object(forKey: "camera.level") as? Bool ?? settings.levelEnabled
+        if defaults.object(forKey: "camera.hdr") != nil {
+            settings.hdrEnabled = defaults.bool(forKey: "camera.hdr")
+        }
+        settings.livePhotoEnabled = defaults.object(forKey: "camera.livePhoto") as? Bool ?? settings.livePhotoEnabled
+        settings.mirrorFrontCamera = defaults.object(forKey: "camera.mirrorFront") as? Bool ?? settings.mirrorFrontCamera
+        settings.focusExposureLocked = defaults.object(forKey: "camera.focusExposureLocked") as? Bool ?? settings.focusExposureLocked
+        // MACAUT1008: legacy macro preference is no longer read; capture is automatic.
+        settings.portraitLightingEffect = defaults.string(forKey: "camera.portrait.lighting.effect").flatMap(PortraitLightingEffect.init(rawValue:)) ?? .natural
+        settings.portraitLightingIntensity = min(max((defaults.object(forKey: "camera.portrait.lighting.intensity") as? NSNumber)?.floatValue ?? 1, 0), 1)
+        settings.simulatedAperture = (defaults.object(forKey: "camera.cinematic.aperture") as? NSNumber)?.floatValue
+            ?? settings.simulatedAperture
+        if let focusBehavior = defaults.string(forKey: "camera.cinematic.focusBehavior")
+            .flatMap(CaptureCinematicFocusBehavior.init(rawValue:)) {
+            settings.cinematicFocusBehavior = focusBehavior
+        }
+        if let exposureMode = defaults.string(forKey: "camera.pro.exposureMode")
+            .flatMap(CaptureExposureControlMode.init(rawValue:)) {
+            settings.exposureControlMode = exposureMode
+        }
+        settings.manualISO = (defaults.object(forKey: "camera.pro.iso") as? NSNumber)?.floatValue
+            ?? settings.manualISO
+        settings.manualExposureDurationSeconds = (defaults.object(forKey: "camera.pro.shutter") as? NSNumber)?.doubleValue
+            ?? settings.manualExposureDurationSeconds
+        if let focusMode = defaults.string(forKey: "camera.pro.focusMode")
+            .flatMap(CaptureFocusControlMode.init(rawValue:)) {
+            settings.focusControlMode = focusMode
+        }
+        settings.manualFocusPosition = (defaults.object(forKey: "camera.pro.focusPosition") as? NSNumber)?.floatValue
+            ?? settings.manualFocusPosition
+        if let whiteBalanceMode = defaults.string(forKey: "camera.pro.whiteBalanceMode")
+            .flatMap(CaptureWhiteBalanceControlMode.init(rawValue:)) {
+            settings.whiteBalanceControlMode = whiteBalanceMode
+        }
+        settings.whiteBalanceTemperature = (defaults.object(forKey: "camera.pro.temperature") as? NSNumber)?.floatValue
+            ?? settings.whiteBalanceTemperature
+        settings.whiteBalanceTint = (defaults.object(forKey: "camera.pro.tint") as? NSNumber)?.floatValue
+            ?? settings.whiteBalanceTint
+        [
+            "camera.pro.histogram",
+            "camera.pro.zebra",
+            "camera.pro.focusPeaking",
+            "camera.pro.waveform",
+            "camera.pro.rgbParade",
+            "camera.pro.vectorscope"
+        ].forEach { defaults.removeObject(forKey: $0) }
+        settings.frontScreenLightEnabled = defaults.object(forKey: "camera.frontScreenLight") as? Bool
+            ?? settings.frontScreenLightEnabled
+        if let resolution = defaults.string(forKey: "camera.photo.resolution")
+            .flatMap(CapturePhotoResolution.init(rawValue:)) {
+            settings.photoResolution = resolution
+        }
+        if let policy = defaults.string(forKey: "camera.video.performancePolicy")
+            .flatMap(VideoPerformancePolicy.init(rawValue:)) {
+            settings.videoPerformancePolicy = policy
+        }
+        if let quality = defaults.string(forKey: "camera.video.encodingQuality")
+            .flatMap(VideoEncodingQualityFloor.init(rawValue:)) {
+            settings.videoEncodingQuality = quality
+        }
+        if let topology = defaults.string(forKey: "camera.video.encoderTopology")
+            .flatMap(DualEncoderTopology.init(rawValue:)) {
+            settings.dualEncoderTopology = topology
+        }
+        if let processingMode = defaults.string(forKey: "camera.video.multiCamProcessingMode")
+            .flatMap(MultiCamProcessingMode.init(rawValue:)) {
+            settings.multiCamProcessingMode = processingMode
+        }
+        if let resolution = defaults.string(forKey: "camera.video.resolution")
+            .flatMap(CaptureVideoResolution.init(rawValue:)) {
+            settings.videoResolution = resolution.isAutomatic ? .hd1080 : resolution
+        }
+        if defaults.object(forKey: "camera.video.frameRate") != nil {
+            settings.frameRate = defaults.double(forKey: "camera.video.frameRate")
+        }
+        if let resolution = defaults.string(forKey: "camera.video.dual.front.resolution")
+            .flatMap(CaptureVideoResolution.init(rawValue:)) {
+            settings.dualFrontVideoResolution = resolution
+        }
+        settings.dualFrontFrameRate = (defaults.object(forKey: "camera.video.dual.front.frameRate") as? NSNumber)?.doubleValue
+            ?? settings.dualFrontFrameRate
+        if let resolution = defaults.string(forKey: "camera.video.dual.back.resolution")
+            .flatMap(CaptureVideoResolution.init(rawValue:)) {
+            settings.dualBackVideoResolution = resolution
+        }
+        settings.dualBackFrameRate = (defaults.object(forKey: "camera.video.dual.back.frameRate") as? NSNumber)?.doubleValue
+            ?? settings.dualBackFrameRate
+        settings.dualFrontLensID = defaults.string(forKey: "camera.video.dual.front.lensID")
+        settings.dualBackLensID = defaults.string(forKey: "camera.video.dual.back.lensID")
+        let storedInterval = defaults.double(forKey: "camera.timeLapse.interval")
+        if defaults.object(forKey: "camera.timeLapse.interval") != nil,
+           [0, 0.5, 1, 2, 5, 10, 30].contains(storedInterval) {
+            // 0.5 was the old Time Lapse default, before interval capture was
+            // folded into Video. It was never an explicit Video menu choice.
+            settings.timeLapseIntervalSeconds = storedInterval == 0.5 && settings.mode != .timeLapse
+                ? 0 : storedInterval
+        }
+        settings.videoCaptureFraming = defaults.string(forKey: "camera.video.captureFraming")
+            .flatMap(VideoCaptureFraming.init(rawValue:)) ?? .automatic
+        settings.locationTaggingEnabled = defaults.object(
+            forKey: "camera.metadata.locationTagging"
+        ) as? Bool ?? false
+        if let storedRideHUD = defaults.object(forKey: "camera.rideHUD.enabled") as? Bool {
+            settings.rideHUDEnabled = storedRideHUD
+        } else {
+            settings.rideHUDEnabled = settings.locationTaggingEnabled
+        }
+        if let style = defaults.string(forKey: "camera.rideHUD.style")
+            .flatMap(RideHUDStyle.init(rawValue:)) {
+            settings.rideHUDStyle = style
+        }
+        if let policy = defaults.string(forKey: "camera.rideHUD.derivedOutput")
+            .flatMap(RideHUDDerivedOutputPolicy.init(rawValue:)) {
+            settings.rideHUDDerivedOutput = policy
+        }
+        let needsOriginalFirstMigration = !defaults.bool(forKey: "camera.output.originalFirst2701")
+        if needsOriginalFirstMigration,
+           shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) {
+            defaults.set(CaptureOutputStoragePolicy.originalAndProcessed.rawValue, forKey: "camera.output.storagePolicy")
+            defaults.set(true, forKey: "camera.output.originalFirst2701")
+        }
+        if needsOriginalFirstMigration {
+            settings.outputStoragePolicy = .originalAndProcessed
+        } else if let policy = defaults.string(forKey: "camera.output.storagePolicy")
+            .flatMap(CaptureOutputStoragePolicy.init(rawValue:)) {
+            settings.outputStoragePolicy = policy
+        }
+        settings.savePerRouteWAV = defaults.object(
+            forKey: "camera.audio.savePerRouteWAV"
+        ) as? Bool ?? false
+        if defaults.object(forKey: "camera.audio.enhancedMicrophoneEnabled") != nil {
+            settings.enhancedMicrophoneEnabled = defaults.bool(
+                forKey: "camera.audio.enhancedMicrophoneEnabled"
+            )
+        }
+        // HZDFLT2701: Horizon Lock is opt-in for each fresh app launch.
+        // Read the previous activation only to restore the processing mode it
+        // temporarily forced. No observer ever receives an enabled launch value.
+        settings.horizonLockMode = defaults.string(forKey: "camera.video.horizonLockMode")
+            .flatMap(HorizonLockMode.init(rawValue:)) ?? .off
+        settings.resetHorizonForLaunch()
+        settings.aspectRatio = .fourByThree
+        // Save to Photos and location tagging are no longer user-toggleable
+        // (removed from Advanced Settings): captures always save to the album
+        // and always carry a location tag.
+        settings.saveToPhotos = true
+        settings.locationTaggingEnabled = true
+        // Enhanced microphone is now a per-mode top-bar toggle again, so the
+        // persisted user value is honored rather than forced on.
+        settings.enforceAudioPolicy()
+        defaults.removeObject(forKey: "camera.video.includeAudio")
+        defaults.removeObject(forKey: "camera.includeAudio")
+        return settingsByEnforcingHorizonLockHDRCompatibility(settings)
+    }
+
+    // RESUME1007: inject launch arguments for isolated preference tests; production retains its guard.
+    static func saveSettings(
+        _ settings: ShotGuideCaptureSettings,
+        defaults: UserDefaults = .standard,
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) {
+        guard shouldPersistCapturePreferences(arguments: arguments) else { return }
+        defaults.removeObject(forKey: "camera.video.includeAudio")
+        defaults.removeObject(forKey: "camera.includeAudio")
+        defaults.set(settings.creatorSingleSensor, forKey: "camera.creator.singleSensor")
+        defaults.set(settings.mode.rawValue, forKey: "camera.mode")
+        defaults.set(settings.position.rawValue, forKey: "camera.position")
+        defaults.set(settings.depthMonitorEnabled, forKey: "camera.depthMonitor")
+        defaults.set(settings.videoStabilizationChoice?.rawValue, forKey: "camera.video.stabilizationChoice")
+        defaults.set(settings.multiCamProcessingModeBeforeHorizon?.rawValue, forKey: "camera.video.processingModeBeforeHorizon")
+        defaults.set(settings.gridEnabled, forKey: "camera.grid")
+        defaults.set(settings.gridPreset.rawValue, forKey: "camera.gridPreset")
+        if let overlayGridSlot = settings.overlayGridSlot {
+            defaults.set(overlayGridSlot.rawValue, forKey: "camera.overlayGridSlot")
+        } else {
+            defaults.removeObject(forKey: "camera.overlayGridSlot")
+        }
+        if let nByNGridDimension = settings.resolvedNByNGridDimension {
+            defaults.set(nByNGridDimension, forKey: "camera.grid.dimension")
+        } else {
+            defaults.removeObject(forKey: "camera.grid.dimension")
+        }
+        defaults.set(settings.levelEnabled, forKey: "camera.level")
+        defaults.set(settings.hdrEnabled, forKey: "camera.hdr")
+        defaults.set(settings.livePhotoEnabled, forKey: "camera.livePhoto")
+        defaults.set(settings.mirrorFrontCamera, forKey: "camera.mirrorFront")
+        defaults.set(settings.focusExposureLocked, forKey: "camera.focusExposureLocked")
+        defaults.set(settings.portraitLightingEffect.rawValue, forKey: "camera.portrait.lighting.effect")
+        defaults.set(settings.portraitLightingIntensity, forKey: "camera.portrait.lighting.intensity")
+        defaults.set(settings.simulatedAperture, forKey: "camera.cinematic.aperture")
+        defaults.set(settings.cinematicFocusBehavior.rawValue, forKey: "camera.cinematic.focusBehavior")
+        defaults.set(settings.exposureControlMode.rawValue, forKey: "camera.pro.exposureMode")
+        defaults.set(settings.manualISO, forKey: "camera.pro.iso")
+        defaults.set(settings.manualExposureDurationSeconds, forKey: "camera.pro.shutter")
+        defaults.set(settings.focusControlMode.rawValue, forKey: "camera.pro.focusMode")
+        defaults.set(settings.manualFocusPosition, forKey: "camera.pro.focusPosition")
+        defaults.set(settings.whiteBalanceControlMode.rawValue, forKey: "camera.pro.whiteBalanceMode")
+        defaults.set(settings.whiteBalanceTemperature, forKey: "camera.pro.temperature")
+        defaults.set(settings.whiteBalanceTint, forKey: "camera.pro.tint")
+        defaults.set(settings.frontScreenLightEnabled, forKey: "camera.frontScreenLight")
+        defaults.set(settings.photoResolution.rawValue, forKey: "camera.photo.resolution")
+        defaults.set(settings.videoPerformancePolicy.rawValue, forKey: "camera.video.performancePolicy")
+        defaults.set(settings.videoEncodingQuality.rawValue, forKey: "camera.video.encodingQuality")
+        defaults.set(settings.dualEncoderTopology.rawValue, forKey: "camera.video.encoderTopology")
+        defaults.set(settings.multiCamProcessingMode.rawValue, forKey: "camera.video.multiCamProcessingMode")
+        defaults.set(settings.videoResolution.rawValue, forKey: "camera.video.resolution")
+        defaults.set(settings.frameRate, forKey: "camera.video.frameRate")
+        defaults.set(settings.dualFrontVideoResolution.rawValue, forKey: "camera.video.dual.front.resolution")
+        defaults.set(settings.dualFrontFrameRate, forKey: "camera.video.dual.front.frameRate")
+        defaults.set(settings.dualBackVideoResolution.rawValue, forKey: "camera.video.dual.back.resolution")
+        defaults.set(settings.dualBackFrameRate, forKey: "camera.video.dual.back.frameRate")
+        defaults.set(settings.dualFrontLensID, forKey: "camera.video.dual.front.lensID")
+        if let dualBackLensID = settings.dualBackLensID {
+            defaults.set(dualBackLensID, forKey: "camera.video.dual.back.lensID")
+        } else {
+            defaults.removeObject(forKey: "camera.video.dual.back.lensID")
+        }
+        defaults.set(settings.timeLapseIntervalSeconds, forKey: "camera.timeLapse.interval")
+        defaults.set(settings.videoCaptureFraming.rawValue, forKey: "camera.video.captureFraming")
+        defaults.set(
+            settings.locationTaggingEnabled,
+            forKey: "camera.metadata.locationTagging"
+        )
+        defaults.set(settings.rideHUDEnabled, forKey: "camera.rideHUD.enabled")
+        defaults.set(settings.rideHUDStyle.rawValue, forKey: "camera.rideHUD.style")
+        defaults.set(
+            settings.rideHUDDerivedOutput.rawValue,
+            forKey: "camera.rideHUD.derivedOutput"
+        )
+        defaults.set(
+            settings.outputStoragePolicy.rawValue,
+            forKey: "camera.output.storagePolicy"
+        )
+        defaults.set(
+            settings.savePerRouteWAV,
+            forKey: "camera.audio.savePerRouteWAV"
+        )
+        defaults.set(settings.enhancedMicrophoneEnabled, forKey: "camera.audio.enhancedMicrophoneEnabled")
+        defaults.set(settings.horizonLockMode.rawValue, forKey: "camera.video.horizonLockMode")
+        defaults.removeObject(forKey: "camera.aspectRatio")
+    }
+
+    static let modeVideoFormatMemoryKey = "camera.video.modeFormats"
+
+    /// Per-(mode, camera position, lens) key for the format memory so each
+    /// mode AND each camera remembers its own resolution/frame-rate instead of
+    /// carrying one value across camera swaps.
+    static func modeCameraMemoryKey(for settings: ShotGuideCaptureSettings) -> String {
+        modeCameraMemoryKey(
+            mode: settings.mode,
+            position: settings.position,
+            lensID: settings.lensID
+        )
+    }
+
+    static func modeCameraMemoryKey(
+        mode: CameraMode,
+        position: CameraLensPosition,
+        lensID: String?
+    ) -> String {
+        "\(mode.rawValue)|\(position.rawValue)|\(lensID ?? "auto")"
+    }
+
+    nonisolated static func preferredDefaultVideoFormat(
+        in capability: CaptureCapability,
+        hdrEnabled: Bool = false
+    ) -> (lensID: String, resolution: CaptureVideoResolution, frameRate: Double)? {
+        guard let lens = capability.lenses.first(where: {
+            $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice
+                && abs($0.nativeZoomFactor - 1) < 0.01
+        }), let format = capability.formats.filter({
+            $0.deviceID == lens.id && $0.maximumFrameRate.isFinite && $0.maximumFrameRate > 0
+                && $0.supportsStandardVideoColor(hdrEnabled: hdrEnabled)
+        }).max(by: {
+            let aPixels = Int64($0.width) * Int64($0.height)
+            let bPixels = Int64($1.width) * Int64($1.height)
+            return aPixels == bPixels
+                ? $0.maximumFrameRate < $1.maximumFrameRate
+                : aPixels < bPixels
+        }) else { return nil }
+        return (lens.id, CaptureVideoResolution(width: format.width, height: format.height),
+                format.maximumFrameRate)
+    }
+
+    static func loadModeVideoFormatMemory(
+        defaults: UserDefaults = .standard
+    ) -> [String: CameraModeVideoFormatMemory] {
+        guard let data = defaults.data(forKey: modeVideoFormatMemoryKey),
+              let memory = try? JSONDecoder().decode(
+                  [String: CameraModeVideoFormatMemory].self,
+                  from: data
+              ) else { return [:] }
+        return memory
+    }
+
+    static func saveModeVideoFormatMemory(
+        _ memory: [String: CameraModeVideoFormatMemory],
+        defaults: UserDefaults = .standard
+    ) {
+        guard shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
+        guard let data = try? JSONEncoder().encode(memory) else { return }
+        defaults.set(data, forKey: modeVideoFormatMemoryKey)
+    }
+
+    static func loadDualPreviewConfiguration(
+        defaults: UserDefaults = .standard
+    ) -> MultiCamPreviewConfiguration {
+        guard let data = defaults.data(forKey: "camera.multicam.previewConfiguration"),
+              let configuration = try? JSONDecoder().decode(
+                MultiCamPreviewConfiguration.self,
+                from: data
+              ) else { return .backMain }
+        return configuration
+    }
+
+    static func saveDualPreviewConfiguration(
+        _ configuration: MultiCamPreviewConfiguration,
+        defaults: UserDefaults = .standard
+    ) {
+        // MAPNEO1002: real-camera UI fixtures must not persist preview settings.
+        guard shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
+        guard let data = try? JSONEncoder().encode(configuration) else { return }
+        defaults.set(data, forKey: "camera.multicam.previewConfiguration")
+    }
+
+    static func loadDualAspectPreviewConfiguration(
+        defaults: UserDefaults = .standard
+    ) -> DualAspectPreviewConfiguration {
+        guard let data = defaults.data(forKey: "camera.dualAspect.previewConfiguration"),
+              let configuration = try? JSONDecoder().decode(
+                DualAspectPreviewConfiguration.self,
+                from: data
+              ) else {
+            return DualAspectPreviewConfiguration(
+                verticalResolution: .automatic, horizontalResolution: .automatic,
+                verticalFrameRate: 0, horizontalFrameRate: 0
+            )
+        }
+        var restored = configuration
+        if restored.verticalOrientation == .landscapeRight,
+           restored.horizontalOrientation == .portraitUpsideDown,
+           defaults.string(forKey: "camera.multicam.rotation.front") == nil,
+           defaults.string(forKey: "camera.multicam.rotation.back") == nil {
+            restored.verticalOrientation = .portrait
+            restored.horizontalOrientation = .landscapeRight
+        }
+        return restored
+    }
+
+    static func saveDualAspectPreviewConfiguration(
+        _ configuration: DualAspectPreviewConfiguration,
+        defaults: UserDefaults = .standard
+    ) {
+        // MAPNEO1002: real-camera UI fixtures must not persist preview settings.
+        guard shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
+        guard let data = try? JSONEncoder().encode(configuration) else { return }
+        defaults.set(data, forKey: "camera.dualAspect.previewConfiguration")
+    }
+}

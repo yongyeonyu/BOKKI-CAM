@@ -1662,7 +1662,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         side: String
     ) async throws {
         guard !segments.isEmpty else {
-            throw captureErrorFactory("(side) 세그먼트가 없습니다.")
+            throw captureErrorFactory("\(side) 세그먼트가 없습니다.")
         }
         try? FileManager.default.removeItem(at: destination)
         if segments.count == 1 {
@@ -1680,7 +1680,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             withMediaType: .video,
             preferredTrackID: kCMPersistentTrackID_Invalid
         ) else {
-            throw captureErrorFactory("(side) 세그먼트 병합 영상 트랙을 만들 수 없습니다.")
+            throw captureErrorFactory("\(side) 세그먼트 병합 영상 트랙을 만들 수 없습니다.")
         }
         var compositionAudio: AVMutableCompositionTrack?
         var cursor = CMTime.zero
@@ -1694,11 +1694,11 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         for segment in segments {
             let asset = AVURLAsset(url: segment)
             guard let video = try await asset.loadTracks(withMediaType: .video).first else {
-                throw captureErrorFactory("(side) 세그먼트 영상 트랙이 없습니다.")
+                throw captureErrorFactory("\(side) 세그먼트 영상 트랙이 없습니다.")
             }
             let range = try await video.load(.timeRange)
             guard range.duration.isNumeric, range.duration.seconds > 0 else {
-                throw captureErrorFactory("(side) 세그먼트 시간이 올바르지 않습니다.")
+                throw captureErrorFactory("\(side) 세그먼트 시간이 올바르지 않습니다.")
             }
             try compositionVideo.insertTimeRange(range, of: video, at: cursor)
             if let audio = try await asset.loadTracks(withMediaType: .audio).first {
@@ -1780,7 +1780,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 .applying(preferredTransform)
                 .standardized
             guard displayRect.width > 0, displayRect.height > 0 else {
-                throw captureErrorFactory("(side) 세그먼트 방향 정보가 올바르지 않습니다.")
+                throw captureErrorFactory("\(side) 세그먼트 방향 정보가 올바르지 않습니다.")
             }
             videoRanges.append((
                 CMTimeRange(start: cursor, duration: range.duration),
@@ -1803,7 +1803,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     guard exporter.status == .completed else {
                         throw exporter.error
                             ?? captureErrorFactory(
-                                "(side) 세그먼트 passthrough 병합이 완료되지 않았습니다."
+                                "\(side) 세그먼트 passthrough 병합이 완료되지 않았습니다."
                             )
                     }
                     for segment in segments {
@@ -1869,7 +1869,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             asset: composition,
             presetName: AVAssetExportPresetHighestQuality
         ) else {
-            throw captureErrorFactory("(side) 세그먼트 병합 exporter를 만들 수 없습니다.")
+            throw captureErrorFactory("\(side) 세그먼트 병합 exporter를 만들 수 없습니다.")
         }
         exporter.videoComposition = videoComposition
         let metadata = side == "front" ? frontMetadataItems([:]) : backMetadataItems([:])
@@ -1877,7 +1877,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         try await exporter.export(to: destination, as: .mov)
         guard exporter.status == .completed else {
             throw exporter.error
-                ?? captureErrorFactory("(side) 세그먼트 병합이 완료되지 않았습니다.")
+                ?? captureErrorFactory("\(side) 세그먼트 병합이 완료되지 않았습니다.")
         }
         for segment in segments {
             try? FileManager.default.removeItem(at: segment)

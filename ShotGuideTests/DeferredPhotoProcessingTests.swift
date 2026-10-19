@@ -1197,6 +1197,36 @@ final class DeferredPhotoProcessingTests: XCTestCase {
         removeJobDirectory(takeID)
     }
 
+    // PHOTOJOB1019: a single-photo enqueue that throws before its manifest exists must not
+    // leave an unreadable job directory behind (it would count as pending work forever).
+    @MainActor
+    func testPHOTOJOB1019FailedSinglePhotoEnqueueLeavesNoJobDirectory() async throws {
+        let processing = DeferredPhotoProcessing()
+        let probeID = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: makeTestImageData(), mode: .photo),
+            lutCube: LUTCatalog.identity3D(size: 2), intensity: 0, codec: .jpeg,
+            backgroundOnly: false, metadataSnapshot: nil, saveToPhotos: false)
+        defer { removeJobDirectory(probeID) }
+        let root = try jobDirectory(probeID).deletingLastPathComponent()
+        let before = Set(try FileManager.default.contentsOfDirectory(atPath: root.path))
+
+        let missingMovie = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PHOTOJOB1019-missing-\(UUID().uuidString).mov")
+        var failed = false
+        do {
+            _ = try await processing.enqueueSinglePhoto(
+                nativeResult: CaptureResult(kind: .photo, data: makeTestImageData(),
+                                            pairedVideoURL: missingMovie, mode: .photo),
+                lutCube: LUTCatalog.identity3D(size: 2), intensity: 0, codec: .jpeg,
+                backgroundOnly: false, metadataSnapshot: nil, saveToPhotos: false)
+        } catch {
+            failed = true
+        }
+        XCTAssertTrue(failed, "A missing paired video must fail the enqueue")
+        let after = Set(try FileManager.default.contentsOfDirectory(atPath: root.path))
+        XCTAssertEqual(after, before, "The failed enqueue must not leave a job directory")
+    }
+
     private func removeJobDirectory(_ takeID: String) {
         guard let directory = try? jobDirectory(takeID) else { return }
         try? FileManager.default.removeItem(at: directory)

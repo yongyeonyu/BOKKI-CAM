@@ -408,14 +408,6 @@ actor DualAspectLensCaptureService {
     }
 
     private func makeTakeDirectory() throws -> URL {
-        let root = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        ).appendingPathComponent("ShotGuide/DualCaptures", isDirectory: true)
-        let directory = root.appendingPathComponent("Take-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
+        try DualCaptureTakeStorage.makeTakeDirectory()
     }
 }

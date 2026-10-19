@@ -398,6 +398,11 @@ actor DeferredPhotoProcessing {
         await acquireTakeLock(takeID)
         defer { releaseTakeLock(takeID) }
         let directory = try jobDirectory(for: takeID, create: true)
+        // PHOTOJOB1019: this call just created the directory under a fresh take ID, and it has no
+        // manifest until persist succeeds. If anything throws before then, remove it; otherwise it
+        // is an unreadable orphan that counts as pending work forever and is never reclaimed.
+        var enqueueCommitted = false
+        defer { if !enqueueCommitted { try? FileManager.default.removeItem(at: directory) } }
         let originalsDirectory = directory.appendingPathComponent("originals", isDirectory: true)
         try FileManager.default.createDirectory(at: originalsDirectory, withIntermediateDirectories: true)
         let filename = "ShotGuide-\(safeFilename(takeID))-original.\(Self.fileExtension(for: data))"
@@ -475,6 +480,7 @@ actor DeferredPhotoProcessing {
             missingLUTIdentifier: nil
         )
         try Self.persist(job, at: directory)
+        enqueueCommitted = true
         return takeID
     }
 

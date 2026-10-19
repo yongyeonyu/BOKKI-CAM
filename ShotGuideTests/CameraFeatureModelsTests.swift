@@ -2044,6 +2044,26 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(try store.load(), .empty)
     }
 
+    // PHOTOJOB1019: a photo file that exists but cannot be read right now (data protection while
+    // locked, for example) must keep its file and manifest entry; only readable-but-corrupt files go.
+    func testPHOTOJOB1019UnreadableOverlayPhotoIsKeptNotDeleted() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PHOTOJOB1019-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: directory.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let store = OverlayGridPhotoStore(manifestURL: directory.appendingPathComponent("manifest.json"))
+        let library = try store.replace(try makeJPEGFixture(), in: .one, library: .empty)
+        let photoURL = store.photoFileURL(for: .one)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: photoURL.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: photoURL.path) }
+
+        let reloaded = try store.load()
+        XCTAssertEqual(reloaded.configuredSlots, library.configuredSlots)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: photoURL.path))
+    }
+
     func testModePickerCommitsOnlyFinalSnappedModeOnce() {
         var reducer = ModePickerInteractionReducer()
         let gestureID = UUID()

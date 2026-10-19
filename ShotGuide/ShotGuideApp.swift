@@ -8,6 +8,9 @@ struct ShotGuideApp: App {
     private let lockedCaptureImporter = LockedCaptureImporter()
     @Environment(\.scenePhase) private var scenePhase
     @State private var presentsCamera = false
+    // STARTIO1019: GuideEditorView.init loads guide, overlay and HUD files on the main thread.
+    // body re-runs on every scene-phase change, so build the view once on first activation.
+    @State private var guideEditor: GuideEditorView?
 
     init() {
         if CameraPerformanceProbe.enabled { CameraPerformanceProbe.shared.markAppStart() }
@@ -21,8 +24,8 @@ struct ShotGuideApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if presentsCamera {
-                    GuideEditorView()
+                if presentsCamera, let guideEditor {
+                    guideEditor
                         .task { await lockedCaptureImporter.start() }
                 } else {
                     Color.clear
@@ -33,6 +36,7 @@ struct ShotGuideApp: App {
                     CaptureIdleScheduler.cancelCurrentWork()
                     CaptureIdleScheduler.resumePriorityWhenActive()
                     BackgroundCompositionCoordinator.resumeForegroundOnlyWork()
+                    if guideEditor == nil { guideEditor = GuideEditorView() }
                     presentsCamera = true
                 } else if phase == .background {
                     // REVCOD2901: drain queued diagnostics before a possible suspension/kill.

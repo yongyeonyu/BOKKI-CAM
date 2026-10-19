@@ -31,6 +31,22 @@ final class MovieRecordingDelegate: NSObject, AVCaptureFileOutputRecordingDelega
         from connections: [AVCaptureConnection],
         error: Error?
     ) {
+        // CAPERR1019: AVFoundation can report an error for a movie it nevertheless finished
+        // and made playable (for example when storage fills up or a limit is reached).
+        // That take is valid footage, so it must not be treated as a failure and deleted.
+        if let error, Self.reportsSuccessfullyFinishedRecording(error) {
+            CameraDiagnostics.shared.record("movie_recording_finished_despite_error", fields: [
+                "error_domain": (error as NSError).domain,
+                "error_code": String((error as NSError).code)
+            ])
+            didFinish(outputFileURL, nil)
+            return
+        }
         didFinish(outputFileURL, error)
+    }
+
+    /// True when the error's userInfo says the recording was finished successfully.
+    nonisolated static func reportsSuccessfullyFinishedRecording(_ error: Error) -> Bool {
+        (error as NSError).userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
     }
 }
