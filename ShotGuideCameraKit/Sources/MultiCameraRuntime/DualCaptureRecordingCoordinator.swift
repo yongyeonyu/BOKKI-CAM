@@ -1020,8 +1020,10 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     ) -> DualCaptureAudioAppendResult {
         var targetCount = 0
         var acceptedCount = 0
-        let (frontStart, backStart, audioStart) = lock.withLock {
-            (frontSegmentStart, backSegmentStart, commonStart)
+        // MCLOCK1019: segment rotation replaces the audio inputs under `lock`; read them in
+        // the same snapshot as the segment starts so a rotation cannot hand us a finished input.
+        let (frontStart, backStart, audioStart, frontAudioInput, backAudioInput, stemInputs) = lock.withLock {
+            (frontSegmentStart, backSegmentStart, commonStart, self.frontAudioInput, self.backAudioInput, self.stemInputs)
         }
         if routeID == frontAudioRouteID, let frontAudioInput {
             targetCount += 1

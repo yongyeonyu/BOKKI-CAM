@@ -31,14 +31,20 @@ enum CaptureMicrophoneConfiguration {
             // Stereo keeps the movie's existing 2-channel AAC writers; first-order
             // ambisonics would need 4-channel writers in Video mode.
             let stereo = input.isMultichannelAudioModeSupported(.stereo)
-            input.multichannelAudioMode = stereo ? .stereo : .none
-            if stereo, input.isWindNoiseRemovalSupported {
+            let wanted: AVCaptureMultichannelAudioMode = stereo ? .stereo : .none
+            if input.multichannelAudioMode != wanted { input.multichannelAudioMode = wanted }
+            if stereo, input.isWindNoiseRemovalSupported, !input.isWindNoiseRemovalEnabled {
                 input.isWindNoiseRemovalEnabled = true
             }
             var audioZoom = false
             if #available(iOS 26.4, *), stereo, input.isAudioZoomSupported {
-                input.isAudioZoomEnabled = true
+                if !input.isAudioZoomEnabled { input.isAudioZoomEnabled = true }
                 audioZoom = true
+            }
+            // All must not stay pinned to the directional pattern Auto chose earlier.
+            if let selected = AVAudioSession.sharedInstance().availableInputs?
+                .first(where: { $0.portType == .builtInMic })?.selectedDataSource {
+                try? selected.setPreferredPolarPattern(nil)
             }
             CameraDiagnostics.shared.record("microphone_mode_applied", fields: [
                 "requested": "all",
@@ -47,7 +53,7 @@ enum CaptureMicrophoneConfiguration {
                 "audio_zoom": String(audioZoom)
             ])
         case .auto:
-            input.multichannelAudioMode = .none
+            if input.multichannelAudioMode != .none { input.multichannelAudioMode = .none }
             let source = selectBuiltInDataSource(facing: cameraPosition)
             CameraDiagnostics.shared.record("microphone_mode_applied", fields: [
                 "requested": "auto",
@@ -67,6 +73,13 @@ enum CaptureMicrophoneConfiguration {
               let sources = builtIn.dataSources else { return nil }
         let wanted: AVAudioSession.Orientation = position == .front ? .front : .back
         guard let source = sources.first(where: { $0.orientation == wanted }) else { return nil }
+        // Already selected: avoid a redundant route change (they re-trigger route observers).
+        if builtIn.selectedDataSource?.dataSourceID == source.dataSourceID,
+           audioSession.preferredInput?.uid == builtIn.uid,
+           source.supportedPolarPatterns?.contains(.cardioid) != true
+               || source.selectedPolarPattern == .cardioid {
+            return source.dataSourceName
+        }
         do {
             if source.supportedPolarPatterns?.contains(.cardioid) == true {
                 try source.setPreferredPolarPattern(.cardioid)

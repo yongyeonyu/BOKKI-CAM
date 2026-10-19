@@ -339,6 +339,13 @@ actor CameraCaptureService {
     private func refreshMicrophoneDirectionAfterRouteChange(requestPreferences: Bool) {
         guard session.isRunning else { return }
         refreshMicrophoneDirection(requestPreferences: requestPreferences)
+        // MICAUTO1019: apply() backs off while AirPods/a headset own the route; once they are
+        // gone the chosen Auto/All mode must come back without waiting for a graph rebuild.
+        if currentSettings.singleCameraMode == .video, let input = currentAudioInput {
+            CaptureMicrophoneConfiguration.apply(currentSettings.effectiveMicrophoneMode,
+                cameraPosition: currentSettings.position, to: input,
+                externalRouteActive: AirPodsTrackRecorder.shared.isActive)
+        }
     }
 
     deinit {
