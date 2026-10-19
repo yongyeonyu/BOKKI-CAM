@@ -866,7 +866,8 @@ struct CameraControlsView: View {
     /// through the capture pipeline: standard video, cinematic, and the
     /// multi-cam modes (creator, dual capture).
     private var enhancedMicrophoneModeSupported: Bool {
-        mode == .video || mode == .cinematic || mode == .creator || mode == .dualCapture
+        // MICAUTO1019: Auto/All applies to the single-camera Video session.
+        mode == .video
     }
 
     /// APRALL2801: the aperture control is offered in every capture mode. In
@@ -1057,18 +1058,19 @@ struct CameraControlsView: View {
 
             // EISON1015A: EIS is automatic. Removing its slot lets
             // EvenlySpacedFittingRow redistribute all remaining controls.
-            // 6. Enhanced Microphone
+            // 6. MICAUTO1019: microphone Auto (follows the camera side) / All (combined
+            // built-in mics). Replaces the removed Enhanced Microphone toggle in place.
             Button {
-                settings.enhancedMicrophoneEnabled.toggle()
+                settings.microphoneMode = settings.effectiveMicrophoneMode == .auto ? .all : .auto
                 notifySettingsChanged()
             } label: {
-                Image(systemName: settings.enhancedMicrophoneEnabled ? "mic.badge.plus" : "mic")
-                    .foregroundStyle(settings.enhancedMicrophoneEnabled ? .yellow : .white)
+                Image(systemName: settings.effectiveMicrophoneMode == .all ? "mic.and.signal.meter.fill" : "mic")
+                    .foregroundStyle(settings.effectiveMicrophoneMode == .all ? .yellow : .white)
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
-            .accessibilityLabel("Enhanced Microphone")
-            .accessibilityValue(settings.enhancedMicrophoneEnabled ? "on" : "off")
-            .accessibilityIdentifier("shotguide.camera.enhancedMic")
+            .accessibilityLabel("Microphone")
+            .accessibilityValue(settings.effectiveMicrophoneMode.title)
+            .accessibilityIdentifier("shotguide.camera.microphoneMode")
             .disabled(!micSupported || isRecording)
             .opacity(micSupported ? 1 : 0.3)
 

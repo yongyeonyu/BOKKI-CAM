@@ -87,30 +87,8 @@ public enum AirPodsMovieAudio {
                 preferredTrackID: kCMPersistentTrackID_Invalid) else {
                 throw RenderError("Cannot create an independent microphone track.")
             }
-            var inserted = false
-            for segment in track.segments {
-                guard segment.sampleRate.isFinite, segment.sampleRate > 0, segment.frameCount > 0,
-                      segment.hostStartSeconds.isFinite else { continue }
-                let audio = AVURLAsset(url: segment.fileURL)
-                guard let input = try await audio.loadTracks(withMediaType: .audio).first else {
-                    throw RenderError("A microphone segment is missing its audio track.")
-                }
-                let available = try await input.load(.timeRange)
-                let segmentEnd = segment.hostStartSeconds + min(Double(segment.frameCount) / segment.sampleRate,
-                                                                 available.duration.seconds)
-                for span in timeline {
-                    let start = max(segment.hostStartSeconds, span.sourceHostStartTime,
-                                    span.sourceHostStartTime + outputStartOffset - span.outputStartTime)
-                    let stop = min(segmentEnd, span.sourceHostEndTime,
-                                   span.sourceHostStartTime + duration.seconds / durationMultiplier + outputStartOffset - span.outputStartTime)
-                    guard stop > start else { continue }
-                    let inputStart = available.start.seconds + start - segment.hostStartSeconds
-                    let outputStart = span.outputStartTime + start - span.sourceHostStartTime - outputStartOffset
-                    try target.insertTimeRange(CMTimeRange(start: time(inputStart), duration: time(stop - start)),
-                                               of: input, at: time(max(0, outputStart)))
-                    inserted = true
-                }
-            }
+            let inserted = try await insertAligned(track, into: target, timeline: timeline,
+                outputStartOffset: outputStartOffset, sourceSeconds: duration.seconds / durationMultiplier)
             if inserted {
                 if durationMultiplier != 1 {
                     target.scaleTimeRange(CMTimeRange(start: .zero,
@@ -155,6 +133,112 @@ public enum AirPodsMovieAudio {
         }
         guard names == writtenRoles else {
             throw RenderError("Saved microphone track names do not match the recorded sources.")
+        }
+        return destination
+    }
+
+    /// Inserts one recorded microphone track into `target`, aligned to the video timeline
+    /// (pauses removed, clipped to the video's span). Returns whether any samples overlapped.
+    static func insertAligned(_ track: AirPodsAudioJournal.Track, into target: AVMutableCompositionTrack,
+                              timeline: [AudioTimelineSegment], outputStartOffset: Double,
+                              sourceSeconds: Double) async throws -> Bool {
+        var inserted = false
+        for segment in track.segments {
+            guard segment.sampleRate.isFinite, segment.sampleRate > 0, segment.frameCount > 0,
+                  segment.hostStartSeconds.isFinite else { continue }
+            let audio = AVURLAsset(url: segment.fileURL)
+            guard let input = try await audio.loadTracks(withMediaType: .audio).first else {
+                throw RenderError("A microphone segment is missing its audio track.")
+            }
+            let available = try await input.load(.timeRange)
+            let segmentEnd = segment.hostStartSeconds + min(Double(segment.frameCount) / segment.sampleRate,
+                                                             available.duration.seconds)
+            for span in timeline {
+                let start = max(segment.hostStartSeconds, span.sourceHostStartTime,
+                                span.sourceHostStartTime + outputStartOffset - span.outputStartTime)
+                let stop = min(segmentEnd, span.sourceHostEndTime,
+                               span.sourceHostStartTime + sourceSeconds + outputStartOffset - span.outputStartTime)
+                guard stop > start else { continue }
+                let inputStart = available.start.seconds + start - segment.hostStartSeconds
+                let outputStart = span.outputStartTime + start - span.sourceHostStartTime - outputStartOffset
+                try target.insertTimeRange(CMTimeRange(start: time(inputStart), duration: time(stop - start)),
+                                           of: input, at: time(max(0, outputStart)))
+                inserted = true
+            }
+        }
+        return inserted
+    }
+
+    /// AIRWAV1019: writes the AirPods microphone alone as a 16-bit PCM WAV that starts at the
+    /// video's first frame and lasts as long as the video, so it lines up when both are placed
+    /// at zero in an editor. The movie itself is not changed.
+    public static func renderAirPodsWAV(video: URL, destination: URL, plan: AirPodsMovieAudioPlan) async throws -> URL {
+        if let failure = plan.take.failure { throw RenderError(failure) }
+        guard let videoOrigin = plan.videoHostStartSeconds, videoOrigin.isFinite else {
+            throw RenderError("The recording has no verified audio/video clock anchor.")
+        }
+        guard let airPods = plan.take.tracks.first(where: { $0.role == .AirPods }) else {
+            throw RenderError("This recording has no AirPods track.")
+        }
+        let duration = try await AVURLAsset(url: video).load(.duration)
+        guard duration.isNumeric, duration.seconds > 0 else {
+            throw RenderError("The recorded video has no valid duration.")
+        }
+        let pauses = plan.take.pauseIntervals.map {
+            AudioPauseInterval(hostStartTime: $0.hostStartSeconds, hostEndTime: $0.hostEndSeconds)
+        }
+        let end = airPods.segments.map { $0.hostStartSeconds + Double($0.frameCount) / $0.sampleRate }
+            .filter(\.isFinite).max() ?? videoOrigin
+        let timeline = AudioTimelinePolicy.segments(recordingStartHostTime: videoOrigin,
+            recordingEndHostTime: max(end, videoOrigin + duration.seconds), pauses: pauses)
+        let composition = AVMutableComposition()
+        guard let target = composition.addMutableTrack(withMediaType: .audio,
+            preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw RenderError("Cannot create the AirPods audio track.")
+        }
+        guard try await insertAligned(airPods, into: target, timeline: timeline,
+                                      outputStartOffset: 0, sourceSeconds: duration.seconds) else {
+            throw RenderError("No AirPods samples overlap this video.")
+        }
+        let sampleRate = airPods.segments.first?.sampleRate ?? 48_000
+        let pcm: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+        let reader = try AVAssetReader(asset: composition)
+        reader.timeRange = CMTimeRange(start: .zero, duration: duration)
+        let output = AVAssetReaderAudioMixOutput(audioTracks: [target], audioSettings: pcm)
+        guard reader.canAdd(output) else { throw RenderError("Cannot read the AirPods audio.") }
+        reader.add(output)
+        try? FileManager.default.removeItem(at: destination)
+        let writer = try AVAssetWriter(outputURL: destination, fileType: .wav)
+        let input = AVAssetWriterInput(mediaType: .audio, outputSettings: pcm)
+        input.expectsMediaDataInRealTime = false
+        guard writer.canAdd(input) else { throw RenderError("Cannot write the AirPods WAV.") }
+        writer.add(input)
+        guard reader.startReading(), writer.startWriting() else {
+            throw RenderError(reader.error?.localizedDescription ?? writer.error?.localizedDescription
+                ?? "Cannot start the AirPods WAV export.")
+        }
+        writer.startSession(atSourceTime: .zero)
+        while let buffer = output.copyNextSampleBuffer() {
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(nanoseconds: 2_000_000)
+            }
+            guard input.append(buffer) else {
+                throw RenderError(writer.error?.localizedDescription ?? "AirPods WAV write failed.")
+            }
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard reader.status == .completed, writer.status == .completed else {
+            throw RenderError(reader.error?.localizedDescription ?? writer.error?.localizedDescription
+                ?? "The AirPods WAV export did not complete.")
         }
         return destination
     }

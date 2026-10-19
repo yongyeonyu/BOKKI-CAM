@@ -1,0 +1,76 @@
+@preconcurrency import AVFoundation
+import Foundation
+
+// MICAUTO1019: applies the Auto / All microphone choice to the single-camera Video
+// session's audio input. Nothing here changes the camera session type or the video
+// format, so the selected resolution and frame rate are kept on every device.
+enum CaptureMicrophoneConfiguration {
+    /// Configures `input` for Video mode. While AirPods (Bluetooth) or another external
+    /// input owns the route, iOS ignores built-in multichannel modes, so the input stays `.none`.
+    static func apply(
+        _ mode: CaptureMicrophoneMode,
+        cameraPosition: CameraLensPosition,
+        to input: AVCaptureDeviceInput,
+        externalRouteActive: Bool
+    ) {
+        guard !externalRouteActive else {
+            input.multichannelAudioMode = .none
+            CameraDiagnostics.shared.record("microphone_mode_applied", fields: [
+                "requested": mode.rawValue, "applied": "external_route"
+            ])
+            return
+        }
+        switch mode {
+        case .all:
+            // Stereo keeps the movie's existing 2-channel AAC writers; first-order
+            // ambisonics would need 4-channel writers in Video mode.
+            let stereo = input.isMultichannelAudioModeSupported(.stereo)
+            input.multichannelAudioMode = stereo ? .stereo : .none
+            if stereo, input.isWindNoiseRemovalSupported {
+                input.isWindNoiseRemovalEnabled = true
+            }
+            var audioZoom = false
+            if #available(iOS 26.4, *), stereo, input.isAudioZoomSupported {
+                input.isAudioZoomEnabled = true
+                audioZoom = true
+            }
+            CameraDiagnostics.shared.record("microphone_mode_applied", fields: [
+                "requested": "all",
+                "applied": stereo ? "stereo" : "mono_unsupported",
+                "wind_noise_removal": String(stereo && input.isWindNoiseRemovalSupported),
+                "audio_zoom": String(audioZoom)
+            ])
+        case .auto:
+            input.multichannelAudioMode = .none
+            let source = selectBuiltInDataSource(facing: cameraPosition)
+            CameraDiagnostics.shared.record("microphone_mode_applied", fields: [
+                "requested": "auto",
+                "camera_position": cameraPosition.rawValue,
+                "applied": source ?? "system_default"
+            ])
+        }
+    }
+
+    /// Selects the built-in microphone on the side the camera faces, with a directional
+    /// (cardioid) pattern when offered. Returns the selected data source name, or nil when
+    /// the device does not expose a matching source (the system default is kept).
+    @discardableResult
+    static func selectBuiltInDataSource(facing position: CameraLensPosition) -> String? {
+        let audioSession = AVAudioSession.sharedInstance()
+        guard let builtIn = audioSession.availableInputs?.first(where: { $0.portType == .builtInMic }),
+              let sources = builtIn.dataSources else { return nil }
+        let wanted: AVAudioSession.Orientation = position == .front ? .front : .back
+        guard let source = sources.first(where: { $0.orientation == wanted }) else { return nil }
+        do {
+            if source.supportedPolarPatterns?.contains(.cardioid) == true {
+                try source.setPreferredPolarPattern(.cardioid)
+            }
+            try builtIn.setPreferredDataSource(source)
+            try audioSession.setPreferredInput(builtIn)
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "microphone_data_source_failed")
+            return nil
+        }
+        return source.dataSourceName
+    }
+}

@@ -585,15 +585,10 @@ final class CameraFeatureModelsTests: XCTestCase {
         var requested = previous
         requested.videoResolution = CaptureVideoResolution(width: 4032, height: 3024)
         controller.applySettings(requested)
-        XCTAssertNotNil(controller.microphoneFormatConflict)
-        XCTAssertTrue(controller.hasSupportedMicrophoneAlternative)
-        XCTAssertTrue(controller.settings.enhancedMicrophoneEnabled)
-        XCTAssertEqual(controller.settings.videoResolution, previous.videoResolution)
-        XCTAssertEqual(controller.settings.frameRate, 30)
-        controller.resolveMicrophoneFormatConflict(useEnhanced: nil)
+        // MICAUTO1019: with Enhanced Microphone removed, the microphone never blocks a
+        // format choice, so no conflict is raised and the request stays enhanced-off.
         XCTAssertNil(controller.microphoneFormatConflict)
-        XCTAssertEqual(controller.settings.videoResolution, previous.videoResolution)
-        XCTAssertTrue(controller.settings.enhancedMicrophoneEnabled)
+        XCTAssertFalse(controller.settings.enhancedMicrophoneEnabled)
     }
 
     @MainActor
@@ -960,7 +955,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(resolved.mode, .video)
         XCTAssertEqual(resolved.horizonLockMode, .off)
         XCTAssertFalse(resolved.hdrEnabled)
-        XCTAssertTrue(resolved.enhancedMicrophoneEnabled)
+        // MICAUTO1019: Enhanced Microphone is removed; a stored YES is ignored.
+        XCTAssertFalse(resolved.enhancedMicrophoneEnabled)
     }
 
     func testTMPEX913A1RegionalPreferencesKeepIndependentLUTStrengths() throws {
@@ -2062,6 +2058,29 @@ final class CameraFeatureModelsTests: XCTestCase {
         let reloaded = try store.load()
         XCTAssertEqual(reloaded.configuredSlots, library.configuredSlots)
         XCTAssertTrue(FileManager.default.fileExists(atPath: photoURL.path))
+    }
+
+    // MICAUTO1019: Enhanced Microphone is removed (it forced multi-cam formats), and the
+    // Auto/All microphone choice defaults to Auto and survives a save/load round trip.
+    @MainActor
+    func testMICAUTO1019MicrophoneModeDefaultsToAutoAndEnhancedMicrophoneStaysOff() throws {
+        let suite = "MICAUTO1019-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "camera.audio.enhancedMicrophoneEnabled")
+
+        let loaded = CameraCaptureController.loadSettings(defaults: defaults)
+        XCTAssertFalse(loaded.enhancedMicrophoneEnabled)
+        XCTAssertEqual(loaded.effectiveMicrophoneMode, .auto)
+
+        var settings = loaded
+        settings.enhancedMicrophoneEnabled = true
+        settings.enforceAudioPolicy()
+        XCTAssertFalse(settings.enhancedMicrophoneEnabled)
+
+        settings.microphoneMode = .all
+        CameraCaptureController.saveSettings(settings, defaults: defaults, arguments: [])
+        XCTAssertEqual(CameraCaptureController.loadSettings(defaults: defaults).effectiveMicrophoneMode, .all)
     }
 
     func testModePickerCommitsOnlyFinalSnappedModeOnce() {
@@ -4642,25 +4661,26 @@ final class CameraFeatureModelsTests: XCTestCase {
         }
     }
 
+    // MICAUTO1019: Enhanced Microphone is removed, so a stored "on" never comes back.
+    // The microphone choice that replaced it keeps the opt-in suppression contract.
     @MainActor
     func testEnhancedMicrophonePreferenceDefaultsOffAndRoundTrips() throws {
         let name = "MICEN913A1.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         XCTAssertFalse(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
+        defaults.set(true, forKey: "camera.audio.enhancedMicrophoneEnabled")
+        XCTAssertFalse(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
         var settings = ShotGuideCaptureSettings.default
-        settings.enhancedMicrophoneEnabled = true
+        settings.microphoneMode = .all
         CameraCaptureController.saveSettings(settings, defaults: defaults, arguments: [])
-        XCTAssertTrue(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
+        XCTAssertEqual(CameraCaptureController.loadSettings(defaults: defaults).effectiveMicrophoneMode, .all)
         // RESUME1007: even an isolated suite must honor the opt-in suppression contract.
         var suppressed = settings
-        suppressed.enhancedMicrophoneEnabled = false
+        suppressed.microphoneMode = .auto
         CameraCaptureController.saveSettings(suppressed, defaults: defaults,
             arguments: ["-ShotGuideUITestNoPreferencePersistence"])
-        XCTAssertTrue(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
-        settings.enhancedMicrophoneEnabled = false
-        CameraCaptureController.saveSettings(settings, defaults: defaults, arguments: [])
-        XCTAssertFalse(CameraCaptureController.loadSettings(defaults: defaults).enhancedMicrophoneEnabled)
+        XCTAssertEqual(CameraCaptureController.loadSettings(defaults: defaults).effectiveMicrophoneMode, .all)
     }
 
     func testEnhancedMicrophonePresentationDoesNotInventLiveInputs() {
@@ -4723,13 +4743,13 @@ final class CameraFeatureModelsTests: XCTestCase {
     func testEnhancedMicrophoneWriterIsLimitedToNormalVideo() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
+        // MICAUTO1019: a requested Enhanced Microphone no longer changes the Video graph;
+        // it keeps the native movie output like an ordinary take.
+        let ordinaryVideo = CaptureGraphDescriptor.forSettings(settings)
+        XCTAssertTrue(ordinaryVideo.movieOutput)
         settings.enhancedMicrophoneEnabled = true
-        let enhanced = CaptureGraphDescriptor.forSettings(settings)
-        XCTAssertFalse(enhanced.movieOutput)
-        XCTAssertTrue(enhanced.videoDataOutput)
-        XCTAssertTrue(enhanced.audioInput)
+        XCTAssertEqual(CaptureGraphDescriptor.forSettings(settings), ordinaryVideo)
         settings.enhancedMicrophoneEnabled = false
-        XCTAssertTrue(CaptureGraphDescriptor.forSettings(settings).movieOutput)
         for mode in CameraMode.allCases where mode != .video {
             settings.mode = mode
             let ordinary = CaptureGraphDescriptor.forSettings(settings)

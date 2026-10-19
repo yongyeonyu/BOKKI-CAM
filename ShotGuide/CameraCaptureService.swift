@@ -4800,7 +4800,8 @@ actor CameraCaptureService {
         actionPreviewOutput.detach(from: session)
         if let currentAudioInput {
             if settings.singleCameraMode == .video {
-                currentAudioInput.multichannelAudioMode = .none
+                CaptureMicrophoneConfiguration.apply(settings.effectiveMicrophoneMode, cameraPosition: settings.position,
+                    to: currentAudioInput, externalRouteActive: AirPodsTrackRecorder.shared.isActive)
             } else if currentAudioInput.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
                 currentAudioInput.multichannelAudioMode = .firstOrderAmbisonics
             }
@@ -4834,8 +4835,11 @@ actor CameraCaptureService {
                   CameraHardwareDiscovery.authorizationState(for: .audio) == .authorized,
                   let input = preparedAudioInput ?? CameraHardwareDiscovery.makeDefaultAudioInput(),
                   session.canAddInput(input) {
-            if settings.singleCameraMode == .video { input.multichannelAudioMode = .none }
             session.addInput(input)
+            if settings.singleCameraMode == .video {
+                CaptureMicrophoneConfiguration.apply(settings.effectiveMicrophoneMode, cameraPosition: settings.position,
+                    to: input, externalRouteActive: AirPodsTrackRecorder.shared.isActive)
+            }
             currentAudioInput = input
             if !AirPodsTrackRecorder.shared.isActive, settings.singleCameraMode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
                 input.multichannelAudioMode = .firstOrderAmbisonics
@@ -7594,8 +7598,12 @@ actor CameraCaptureService {
         }
         session.beginConfiguration()
         let enhanced = currentSettings.singleCameraMode == .video && currentSettings.enhancedMicrophoneEnabled
-        if currentSettings.singleCameraMode == .video { input.multichannelAudioMode = .none }
         session.addInput(input)
+        if currentSettings.singleCameraMode == .video {
+            CaptureMicrophoneConfiguration.apply(currentSettings.effectiveMicrophoneMode,
+                cameraPosition: currentSettings.position, to: input,
+                externalRouteActive: AirPodsTrackRecorder.shared.isActive)
+        }
         if !AirPodsTrackRecorder.shared.isActive, currentSettings.singleCameraMode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
             input.multichannelAudioMode = .firstOrderAmbisonics
         }

@@ -1878,6 +1878,17 @@ struct RideTelemetryReducer: Sendable {
     }
 }
 
+/// MICAUTO1019: `.auto` uses the built-in microphone on the side the active camera faces
+/// (back camera -> back mic, front camera -> front mic). `.all` combines the built-in
+/// microphones (stereo where supported) with wind noise removal and audio zoom when the
+/// device supports them. Both keep the normal single-camera session, so resolution is unchanged.
+enum CaptureMicrophoneMode: String, Codable, CaseIterable, Sendable {
+    case auto
+    case all
+
+    var title: String { self == .auto ? "Auto" : "All" }
+}
+
 struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     // Optional for compatibility with previously saved settings documents.
     var creatorSingleSensor: Bool? = nil
@@ -1994,6 +2005,10 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var frontScreenLightEnabled: Bool
     var includeAudio: Bool
     var enhancedMicrophoneEnabled: Bool
+    /// MICAUTO1019: built-in microphone selection for the movie's own audio track.
+    /// `nil` (older saved settings) means `.auto`.
+    var microphoneMode: CaptureMicrophoneMode? = nil
+    var effectiveMicrophoneMode: CaptureMicrophoneMode { microphoneMode ?? .auto }
     var horizonLockMode: HorizonLockMode = .off
     /// Independent from `horizonLockMode` (roll levelling). Selects the
     /// AVFoundation hardware-stabilization mode; Horizon Lock takes precedence
@@ -2145,6 +2160,9 @@ extension ShotGuideCaptureSettings {
 
     mutating func enforceAudioPolicy() {
         includeAudio = mode.resolvedAudioInclusion(requested: includeAudio)
+        // MICAUTO1019: Enhanced Microphone is removed. It forced a multi-camera session
+        // (and multi-cam-only formats, lowering resolution) just to get per-mic routes.
+        enhancedMicrophoneEnabled = false
     }
 
     func enforcingAudioPolicy() -> ShotGuideCaptureSettings {

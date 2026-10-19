@@ -3120,6 +3120,7 @@ final class CameraCaptureController {
     private func applyValidatedSettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool) {
         let updated = updated.enforcingAudioPolicy()
         guard !isRecording || (updated.enhancedMicrophoneEnabled == settings.enhancedMicrophoneEnabled
+            && updated.effectiveMicrophoneMode == settings.effectiveMicrophoneMode
             && updated.horizonLockMode == settings.horizonLockMode) else { return }
         let previous = settings
         let manualControlsChanged = previous.exposureControlMode != updated.exposureControlMode
@@ -3163,6 +3164,8 @@ final class CameraCaptureController {
             || previous.videoStabilizationChoice != updated.videoStabilizationChoice
             || previous.includeAudio != updated.includeAudio
             || previous.enhancedMicrophoneEnabled != updated.enhancedMicrophoneEnabled
+            // MICAUTO1019: Auto/All reconfigures the audio input only, never the video format.
+            || previous.effectiveMicrophoneMode != updated.effectiveMicrophoneMode
             || previous.horizonLockMode != updated.horizonLockMode
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
             || (updated.mode == .cinematic

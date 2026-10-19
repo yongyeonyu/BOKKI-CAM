@@ -1378,7 +1378,35 @@ actor DeferredCaptureProcessing {
             job.completedOutputs["\(target.key).final"] = target.url
             try writeJournal(job)
         }
+        // AIRWAV1019: with AirPods, also keep the AirPods microphone as its own WAV in the
+        // Files app, named like the saved movie. A WAV failure never fails the video.
+        if let plan = job.airPodsAudioPlan, plan.take.failure == nil,
+           !job.slowMotion, !job.timeLapse, let first = targets.first {
+            await exportAirPodsWAV(video: first.url, plan: plan)
+        }
         return job
+    }
+
+    /// Documents is visible in the Files app (UIFileSharingEnabled / LSSupportsOpeningDocumentsInPlace).
+    private func exportAirPodsWAV(video: URL, plan: AirPodsMovieAudioPlan) async {
+        do {
+            let documents = try fileManager.url(for: .documentDirectory, in: .userDomainMask,
+                                                appropriateFor: nil, create: true)
+            let folder = documents.appendingPathComponent("AirPods Audio", isDirectory: true)
+            try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+            let movieName = photoLibraryFilename(for: video) as NSString
+            let destination = folder.appendingPathComponent(movieName.deletingPathExtension + ".wav")
+            guard !fileManager.fileExists(atPath: destination.path) else { return }
+            let scratch = folder.appendingPathComponent(".\(UUID().uuidString).wav")
+            defer { try? fileManager.removeItem(at: scratch) }
+            _ = try await AirPodsMovieAudio.renderAirPodsWAV(video: video, destination: scratch, plan: plan)
+            try fileManager.moveItem(at: scratch, to: destination)
+            CameraDiagnostics.shared.record("airpods_wav_saved", fields: [
+                "filename": destination.lastPathComponent
+            ])
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "airpods_wav_failed")
+        }
     }
 
     /// Keep graded sensor checkpoints local until a requested composition is
