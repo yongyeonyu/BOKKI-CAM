@@ -265,7 +265,8 @@ final class ShotGuideUITests: XCTestCase {
             launchAndAssertSurface(); dismissDeviceStatusAlertIfNeeded()
             let capture = app.buttons["shotguide.capture"]
             XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
-            XCTAssertEqual(app.buttons["shotguide.camera.enhancedMic"].value as? String, enabled ? "on" : "off")
+            // MICAUTO1019: Enhanced Microphone is removed; the mic slot is now Auto/All.
+            XCTAssertEqual(app.buttons["shotguide.camera.microphoneMode"].value as? String, "Auto")
             let readback = app.descendants(matching: .any)["shotguide.capture.reliabilityReadback"].firstMatch
             XCTAssertTrue(readback.waitForExistence(timeout: 5))
             capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -2236,6 +2237,7 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testOMNRST1001StandardMicrophoneRecoversAfterEnhancedToggle() throws {
+        throw XCTSkip("MICAUTO1019: Enhanced Microphone was removed; Auto/All keeps one standard session.")
         try XCTSkipIf(isSimulator, "Requires real capture inputs and audio samples")
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = [
@@ -6269,7 +6271,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
         XCTAssertFalse(app.buttons["shotguide.camera.shakeStabilization"].exists)
         let horizon = app.buttons["shotguide.camera.horizonLock"]
-        let microphone = app.buttons["shotguide.camera.enhancedMic"]
+        let microphone = app.buttons["shotguide.camera.microphoneMode"]
         XCTAssertTrue(horizon.isHittable && microphone.isHittable)
         XCTAssertLessThanOrEqual(horizon.frame.maxX, microphone.frame.minX)
         keepScreenshot("EISON1015A-top-bar-without-hand")
@@ -9484,6 +9486,7 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testEnhancedMicrophoneVideoShutterCapturesValidatedMovieOnRealDevice() throws {
+        throw XCTSkip("MICAUTO1019: Enhanced Microphone was removed.")
         try assertValidatedVideoSave(enhancedMicrophoneEnabled: true)
     }
 
@@ -9521,6 +9524,7 @@ final class ShotGuideUITests: XCTestCase {
     }
 
     func testFMTMIC2701CombinationMenuOnRealDevice() throws {
+        throw XCTSkip("MICAUTO1019: Enhanced Microphone was removed, so no microphone-driven format restriction exists.")
         try XCTSkipIf(isSimulator, "Requires physical format capabilities")
         configureCaptureValidationOrientation()
         app = XCUIApplication()
@@ -9752,12 +9756,10 @@ final class ShotGuideUITests: XCTestCase {
             keepScreenshot("CRTONE2801-single-sensor-prompt")
         }
 
-        let enhancedMicrophone = app.buttons["shotguide.camera.enhancedMic"]
-        XCTAssertTrue(enhancedMicrophone.waitForExistence(timeout: 5))
-        XCTAssertEqual(
-            enhancedMicrophone.value as? String,
-            enhancedMicrophoneEnabled ? "on" : "off"
-        )
+        // MICAUTO1019: Enhanced Microphone is removed; the mic slot reports Auto/All.
+        let microphoneMode = app.buttons["shotguide.camera.microphoneMode"]
+        XCTAssertTrue(microphoneMode.waitForExistence(timeout: 5))
+        XCTAssertEqual(microphoneMode.value as? String, "Auto")
 
         let capture = app.buttons["shotguide.capture"]
         let readback = app.descendants(matching: .any)

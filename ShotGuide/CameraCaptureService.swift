@@ -328,8 +328,17 @@ actor CameraCaptureService {
                          "input_channels": String(AVAudioSession.sharedInstance().inputNumberOfChannels)]
                     ) { current, _ in current })
             }
-            Task { await self?.refreshMicrophoneDirection(requestPreferences: hardwareChanged) }
+            Task { await self?.refreshMicrophoneDirectionAfterRouteChange(requestPreferences: hardwareChanged) }
         }
+    }
+
+    /// MCAUD1019: route changes are system-wide. While the multi-camera session owns the
+    /// microphones (the single session is stopped), re-taking the app audio session here
+    /// collapsed its per-direction built-in routes (3 -> 1 channel) and the multi-camera
+    /// session failed with -11800/-12780. Only the running single session reacts.
+    private func refreshMicrophoneDirectionAfterRouteChange(requestPreferences: Bool) {
+        guard session.isRunning else { return }
+        refreshMicrophoneDirection(requestPreferences: requestPreferences)
     }
 
     deinit {

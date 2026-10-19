@@ -1380,8 +1380,11 @@ actor DeferredCaptureProcessing {
         }
         // AIRWAV1019: with AirPods, also keep the AirPods microphone as its own WAV in the
         // Files app, named like the saved movie. A WAV failure never fails the video.
+        // Single-sensor takes only: dual/PiP takes carry corrected start offsets that the WAV
+        // does not apply, so it would drift from the movie's embedded AirPods audio.
         if let plan = job.airPodsAudioPlan, plan.take.failure == nil,
-           !job.slowMotion, !job.timeLapse, let first = targets.first {
+           !job.slowMotion, !job.timeLapse, targets.count == 1, let first = targets.first,
+           job.correctedPiPCommonStartOffsetSeconds == nil, job.correctedVideoOffsetsFromCommonStart == nil {
             await exportAirPodsWAV(video: first.url, plan: plan)
         }
         return job
@@ -1404,6 +1407,9 @@ actor DeferredCaptureProcessing {
             CameraDiagnostics.shared.record("airpods_wav_saved", fields: [
                 "filename": destination.lastPathComponent
             ])
+        } catch is CancellationError {
+            // Leave the WAV for the next run of this job; the AirPods tracks are still staged.
+            CameraDiagnostics.shared.record("airpods_wav_cancelled")
         } catch {
             CameraDiagnostics.shared.record(error: error, event: "airpods_wav_failed")
         }

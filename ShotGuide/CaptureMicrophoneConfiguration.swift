@@ -13,10 +13,16 @@ enum CaptureMicrophoneConfiguration {
         to input: AVCaptureDeviceInput,
         externalRouteActive: Bool
     ) {
-        guard !externalRouteActive else {
+        // MICAUTO1019: AirPods/headset connected but not yet recording separately still own
+        // the route; forcing the built-in mic here would be undone right away by the
+        // microphone direction refresh (two route changes per graph setup).
+        let audioSession = AVAudioSession.sharedInstance()
+        let externalInputAvailable = (audioSession.availableInputs ?? []).contains { $0.portType != .builtInMic }
+            || audioSession.currentRoute.inputs.contains { $0.portType != .builtInMic }
+        guard !externalRouteActive, !externalInputAvailable else {
             input.multichannelAudioMode = .none
             CameraDiagnostics.shared.record("microphone_mode_applied", fields: [
-                "requested": mode.rawValue, "applied": "external_route"
+                "requested": mode.rawValue, "applied": externalRouteActive ? "external_route" : "external_input_available"
             ])
             return
         }
