@@ -1978,3 +1978,9 @@ python3 baseline-safety/seal.py
 - 이동만 수행: CameraPreview(2)·ShotGuideCameraView(2)·CameraFeatureModels(2)·MultiPhotoCaptureService·MultiPhotoPreview·CameraControlsView·DeferredPhotoProcessing에서 독립 타입 묶음 10개를 새 파일로 분리(`MultiCamPreviewModels`, `DualAspectPreviewModels`, `CameraAdvancedSettingsViews`, `CameraFramingOverlays`, `CaptureResolutionModels`, `VideoCombinationFormatPolicy`, `MultiPhotoCaptureServiceModels`, `MultiPhotoPreviewSupportViews`, `CameraExposureStatusControl`, `DeferredPhotoProcessingSupport`). 파일 간 접근을 위해 `private`→internal 확대(`MultiPhotoPreviewSurfaceCoordinator` 포함).
 - 검증: `xcodebuild -scheme ShotGuide -destination generic/platform=iOS build` 및 `build-for-testing` 성공(`~/SG2801-devlogs/REF10/dd`). 실기기 테스트는 미실행(아이폰11 점유 중) — 성능·동작 통과 주장 없음.
 - 실기기(iPhone 11 Pro) `ShotGuideTests` 전체: 819건 중 알려진 실패만 남음(AudioWaveformMeter·Korean labels·ACTPER1005×4·OMNMX1015A·QueuedMicrophonePreroll·IP11V1013A). RESOPT1002·TMPEX913B4는 첫 실행에서 실패(LMDB MAP_FULL 환경 로그 동반)했으나 단독 재실행 통과. 로그 `~/SG2801-devlogs/REF10/test.log`.
+
+## KNOWNFAIL1020: 알려진 실패 9건 정리 (테스트 수정, 앱 동작 변경 없음)
+- 앱 정책이 바뀐 뒤 낡은 기대값을 현재 정책(근거 ID)에 맞춤: `testAudioWaveformMeterCapsRouteCardinality`(OMNMX1015A 0.1s 발행 간격), `testQueuedMicrophonePrerollUsesRawEpoch…`(MCTIM1015A 영상 첫 샘플 epoch), `testACTPER1005VideoAndCreator…`(EISON1015A: 효과 선택은 항상 auto), `testACTPER1005MultiCamera…`(Action→automatic).
+- `testOMNMX1015A…`: 페이로드 없는 마커 샘플을 건너뜀. `testIP11V1013A…`: 컴파일 플래그 대신 앱의 `CameraPerformanceProbe.recordingAcceptanceCompiled`와 비교.
+- `testKoreanDualCameraResolutionLabelsAreCompact` 삭제(앱은 영어 전용). `testACTPER1005Records…`·`…StabilizedPreview…`는 옵트인 인자 `-ShotGuideUITestPerformanceStabilization`이 없으면 skip.
+- 아이폰11 실기기: 대상 8개 테스트 통과(2건 skip). 첫 시도는 다른 세션의 카메라 사용(cameraUnavailable·system pressure)으로 실패해 비는 시간에 재실행. 로그 `~/SG2801-devlogs/REF10/fix*.log`.

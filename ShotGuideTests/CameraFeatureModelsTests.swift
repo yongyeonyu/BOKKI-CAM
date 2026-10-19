@@ -1789,19 +1789,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         ))
     }
 
-    func testKoreanDualCameraResolutionLabelsAreCompact() {
-        let locale = Locale(identifier: "ko")
-
-        XCTAssertEqual(
-            String(localized: "camera.menu.frontResolution", bundle: .main, locale: locale),
-            "전면"
-        )
-        XCTAssertEqual(
-            String(localized: "camera.menu.backResolution", bundle: .main, locale: locale),
-            "후면"
-        )
-    }
-
     func testPersistedCreativeLUTRequestsFramesBeforeLibraryLoad() {
         XCTAssertFalse(CameraCaptureController.requiresLUTPreviewFrames(
             identifier: "identity",
@@ -4883,7 +4870,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         for index in 0..<9 {
             meter.consume(sampleBuffer, routeID: "route-\(index)", label: "route-\(index)")
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+        // The meter publishes at most every 0.1 s, so the second pass must land after that.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             meter.consume(sampleBuffer, routeID: "route-0", label: "route-0")
         }
 

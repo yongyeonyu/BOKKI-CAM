@@ -5,11 +5,10 @@ final class SoakPreferenceIsolationTests: XCTestCase {
     func testIP11V1013AQueueIsolationDoesNotRequireRecordingRepeatProbe() {
         let arguments = ["-ShotGuideUITestIsolatePendingWork", "-ShotGuideUITestNoPreferencePersistence",
                          "-ShotGuideUITestPerformance", "-ShotGuideUITestModeBenchmark"]
-        #if SHOTGUIDE_RECORDING_ACCEPTANCE
-        XCTAssertTrue(CameraPerformanceProbe.isolatesPendingWork(arguments: arguments))
-        #else
-        XCTAssertFalse(CameraPerformanceProbe.isolatesPendingWork(arguments: arguments))
-        #endif
+        XCTAssertEqual(
+            CameraPerformanceProbe.isolatesPendingWork(arguments: arguments),
+            CameraPerformanceProbe.recordingAcceptanceCompiled
+        )
         XCTAssertFalse(arguments.contains("-ShotGuideUITestRecordingRepeat"))
         XCTAssertFalse(CameraPerformanceProbe.isolatesPendingWork(arguments: ["-ShotGuideUITestIsolatePendingWork"]))
         XCTAssertFalse(CameraPerformanceProbe.isolatesPendingWork(arguments: []))

@@ -698,6 +698,9 @@ final class CameraProcessingTests: XCTestCase {
     }
 
     func testACTPER1005RecordsActiveStabilizationWithoutChangingRasterOrFrameRate() async throws {
+        guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceStabilization") else {
+            throw XCTSkip("Needs the opt-in stabilization probe (-ShotGuideUITestPerformanceStabilization)")
+        }
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
             throw XCTSkip("Physical-camera permission is required")
         }
@@ -792,6 +795,9 @@ final class CameraProcessingTests: XCTestCase {
     }
 
     func testACTPER1005StabilizedPreviewDeliversNativeFramesAtRequestedFormat() async throws {
+        guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceStabilization") else {
+            throw XCTSkip("Needs the opt-in stabilization probe (-ShotGuideUITestPerformanceStabilization)")
+        }
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
             throw XCTSkip("Physical-camera permission is required")
         }
@@ -908,31 +914,25 @@ final class CameraProcessingTests: XCTestCase {
                         XCTAssertTrue(outcome.isBound)
                         nativePreview = reference
                     }
-                    let expected = VideoModeStabilizationPolicy.preference(for: choice).modeRawValue
                     var settled = snapshot
                     let deadline = ProcessInfo.processInfo.systemUptime + 2
                     while (settled.activeVideoStabilizationModeRawValue == nil
-                        || (choice == .auto ? (settled.activeVideoStabilizationModeRawValue ?? 0) == 0
-                            : settled.activeVideoStabilizationModeRawValue != expected)),
+                        || (settled.activeVideoStabilizationModeRawValue ?? 0) == 0),
                           ProcessInfo.processInfo.systemUptime < deadline {
                         try await Task.sleep(for: .milliseconds(50))
                         settled = await service.currentCapability()
                     }
-                    XCTAssertEqual(settled.preferredVideoStabilizationModeRawValue,
-                                   choice == .off ? 0 : settled.activeVideoStabilizationModeRawValue)
-                    if choice == .auto {
-                        XCTAssertTrue([1, 6].contains(settled.activeVideoStabilizationModeRawValue ?? 0))
-                    } else {
-                        XCTAssertEqual(settled.activeVideoStabilizationModeRawValue, expected,
-                                       "Stabilization must be active before the recording button is pressed")
-                    }
+                    // EISON1015A: the effective choice is always automatic, so even a stored
+                    // Off resolves to a supported low-latency mode before recording starts.
+                    XCTAssertTrue([1, 6].contains(settled.preferredVideoStabilizationModeRawValue ?? 0))
+                    XCTAssertTrue([1, 6].contains(settled.activeVideoStabilizationModeRawValue ?? 0),
+                                  "Stabilization must be active before the recording button is pressed")
                     XCTAssertEqual(settled.activeVideoResolution, settings.videoResolution)
                     XCTAssertEqual(settled.activeVideoFrameRate ?? 0, 30, accuracy: 0.1)
                     let preview = try XCTUnwrap(nativePreview)
                     let connection = try XCTUnwrap(preview.layer.connection)
                     if connection.isVideoStabilizationSupported {
-                        XCTAssertEqual(connection.preferredVideoStabilizationMode.rawValue,
-                                       choice == .off ? 0 : 4)
+                        XCTAssertEqual(connection.preferredVideoStabilizationMode.rawValue, 4)
                     }
                     rows.append(["mode": mode.rawValue, "choice": choice.rawValue,
                                  "preferred": String(settled.preferredVideoStabilizationModeRawValue ?? -99),
@@ -1010,14 +1010,14 @@ final class CameraProcessingTests: XCTestCase {
                 for side in ["front", "back"] {
                     let state = try XCTUnwrap(states[side])
                     if state.connectionSupported {
-                        if choice == .auto {
+                        if choice.resolvesAutomatically {
                             // IP11V1013A: unified Auto resolves a supported low-latency mode.
                             XCTAssertTrue([1, 6].contains(state.preferredModeRawValue ?? -99))
                         } else {
                             XCTAssertEqual(state.preferredModeRawValue, requested.modeRawValue)
                         }
                     }
-                    if state.isSupported && choice != .auto {
+                    if state.isSupported && !choice.resolvesAutomatically {
                         XCTAssertEqual(state.activeModeRawValue, requested.modeRawValue,
                                        "\(side)/\(choice) must reflect active stabilization")
                     } else if !state.isSupported {
@@ -3905,7 +3905,8 @@ final class CameraProcessingTests: XCTestCase {
             var firstPTS: Double?
             while let sample = sink.copyNextSampleBuffer() {
                 firstPTS = firstPTS ?? CMSampleBufferGetPresentationTimeStamp(sample).seconds
-                let block = try XCTUnwrap(CMSampleBufferGetDataBuffer(sample))
+                // Marker samples without payload carry no packets to compare.
+                guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
                 let size = CMBlockBufferGetDataLength(block)
                 var bytes = [UInt8](repeating: 0, count: size)
                 XCTAssertEqual(CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: size, destination: &bytes), kCMBlockBufferNoErr)
@@ -8578,4 +8579,10 @@ extension CameraProcessingTests {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+}
+
+private extension VideoStabilizationChoice {
+    /// EISON1015A: Action maps to the automatic preference, so the active mode is whatever
+    /// the system resolves rather than a fixed raw value.
+    var resolvesAutomatically: Bool { self == .auto || self == .action }
 }

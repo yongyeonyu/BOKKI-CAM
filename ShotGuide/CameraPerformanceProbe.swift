@@ -17,6 +17,15 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         isolatesPendingWork(arguments: ProcessInfo.processInfo.arguments)
     }
 
+    /// True when this build of the app carries the recording-acceptance probes.
+    static var recordingAcceptanceCompiled: Bool {
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        true
+        #else
+        false
+        #endif
+    }
+
     static func isolatesPendingWork(arguments: [String]) -> Bool {
         #if SHOTGUIDE_RECORDING_ACCEPTANCE
         // IP11V1013A: queue isolation must not select a different capture probe.

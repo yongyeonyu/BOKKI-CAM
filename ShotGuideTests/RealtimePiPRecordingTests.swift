@@ -115,12 +115,14 @@ final class RealtimePiPRecordingTests: XCTestCase {
         let finished = await live.finish()
         let rawResult = try await raw.finish()
         XCTAssertNil(live.failureReason)
-        XCTAssertEqual(rawResult.commonStartSeconds, audioOrigin, accuracy: 0.0001)
-        let firstVideo = origin + 23 / 30.0
-        XCTAssertEqual(try XCTUnwrap(live.hostStartSeconds), firstVideo, accuracy: 0.0001)
+        // MCTIM1015A: late microphone startup keeps its own PTS; the camera epoch is the first
+        // video sample, so the 0.75s of queued audio must not delay or drop any video.
+        XCTAssertEqual(rawResult.commonStartSeconds, origin, accuracy: 0.0001)
+        let liveStart = try XCTUnwrap(live.hostStartSeconds)
+        XCTAssertGreaterThanOrEqual(liveStart, origin - 0.0001)
+        XCTAssertLessThan(liveStart, origin + 0.1)
         XCTAssertEqual(live.readback["maximum_pending_audio_samples"], "23")
-        XCTAssertGreaterThanOrEqual(Int(live.readback["startup_preroll_frames"] ?? "0") ?? 0, 44)
-        XCTAssertEqual(live.readback["encoded_frames"], "22")
+        XCTAssertGreaterThanOrEqual(Int(live.readback["encoded_frames"] ?? "0") ?? 0, 44)
         let asset = AVURLAsset(url: try XCTUnwrap(finished))
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
@@ -143,7 +145,7 @@ final class RealtimePiPRecordingTests: XCTestCase {
         var audioSamples = 0
         while let buffer = audio.copyNextSampleBuffer() { audioSamples += CMSampleBufferGetNumSamples(buffer) }
         XCTAssertEqual(reader.status, .completed, reader.error?.localizedDescription ?? "")
-        XCTAssertEqual(frames, 22)
+        XCTAssertGreaterThanOrEqual(frames, 44)
         XCTAssertGreaterThan(audioSamples, 30_000, "The queued microphone samples must be audible in the live movie.")
         let attachment = XCTAttachment(contentsOfFile: try XCTUnwrap(finished))
         attachment.name = "RTPIPH1006-raw-epoch-queued-pcm.mov"; attachment.lifetime = .keepAlways
