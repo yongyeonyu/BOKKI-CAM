@@ -1,3 +1,10 @@
+## TFREL1019B — TestFlight 1.0.3(36) 완료 (2026-10-19)
+- main 508144e(향상된 마이크 제거와 Mic Auto/All, AirPods WAV, 멀티캠 경로 변경 오류 수정, 리뷰 수정, 개인정보 매니페스트 디스크 용량 선언). 정상 Release archive→export→upload 성공(delivery 2cd1be6f)→Apple VALID(빌드 ID 2cd1be6f-f53c-4d25-953a-996fc2c07d25, 1.0.3 train 확인)→BOKKI CAM Internal 그룹 152빌드, internalBuildState=IN_BETA_TESTING, 테스터 1명(API). 웹 TestFlight 화면 readback은 미실행.
+- 검증: 아이폰 11 Pro 유닛 274개 중 기존 실패 2개(한국어 라벨 카탈로그, 파형 타이밍)만 실패. 멀티캠 녹화 프로브는 아이폰 18에서 2회 성공(수정 전 `-11800` 재현 로그 확인). 아이폰 18 테스트 중 다른 세션의 기기 사용과 겹쳐 멀티캠 테스트 8개가 시스템 압력으로 시작하지 못했고, 아이폰 11 Pro에서 재실행해 통과. 실기기에서의 녹음 품질·WAV 싱크·해상도 유지는 사용자 확인 대기.
+- 실수 기록: 빌드 번호만으로 조회해 8월의 옛 "빌드 36"(다른 train)을 새 빌드로 오인하고 Internal 그룹에 추가 요청함. 그 항목은 이미 그룹에 있었고 개수 변화 없음. 이후 version+train(1.0.3)으로 새 빌드를 확인해 추가.
+- 미수정(리뷰 보고서 docs/review-2026-10-19): 외부 요인으로 녹화가 끝날 때 영상 삭제, 멀티캠 append 거부 정책(RVWAP1015A), 세그먼트 교체 락 대기, 향상된 마이크 죽은 코드, 한글 CaptureError 문구 약 60개, WAV 파일명이 사진 앱 표시와 다름.
+- 명령/증거: /Users/u_mo_c/SG2801-devlogs/TF36/(archive.log·export.log·upload.log·asc.py). 완료한 스크립트 재실행 금지.
+
 ## TFREL1019A — TestFlight 1.0.3(35) 완료 (2026-10-19)
 - main dcbf169(녹화 버튼 Restart/Restart queued/Starting 영어 라벨, 메뉴 라벨 영어화, 후면 깊이 모니터 버튼을 현재 센서 기준으로 비활성화해 아이폰 11에서 후면 깊이를 켜지 못하게 함, 정지 후 비디오 크롭 지연 ASPCDEF1, RESTART1019A UI 테스트 추가) + 04ab15e(빌드 35). 정상 Release archive→export→upload 성공→Apple VALID(빌드 ID 4e52161d-cd95-4b29-806c-d4078e68b234)→BOKKI CAM Internal 그룹 빌드 목록 readback, internalBuildState=IN_BETA_TESTING, 테스터 1명(API). 사용자가 TestFlight에서 빌드 35를 내려받아 정상 설치를 확인(2026-10-19, 테스터 화면 노출 확인). 웹 화면 캡처 readback은 미실행.
 - 검증: 지연 크롭 단위 테스트 2개 아이폰 11 Pro 통과. 10초 2사이클 A/B(같은 바이너리): 정지→유휴 인라인 393/306ms vs 지연 355/300ms, 정지→전체 저장 1117/926 vs 1290/905ms로 측정 가능한 개선 없음 — 지연 크롭의 성능 효과는 미검증이며 기록상 개선으로 주장하지 않음. 측정 중 앱이 멈춘 원인은 기기 화면 잠금(자동 잠금)으로 보이며 자동 잠금 해제 후 정상 완료. 진단 로그상 재장전(stop_to_rearm)은 0.27~0.34초.
