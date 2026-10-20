@@ -173,11 +173,6 @@ actor CameraCaptureService {
     private var pendingHorizonPhotoRoll: Double?
     private var movieOutput = AVCaptureMovieFileOutput()
     private var videoDataOutput = AVCaptureVideoDataOutput()
-    private let actionPreviewOutput = ActionPreviewOutputRuntime()
-    private let actionPreviewMultiplexer = CameraVideoDataMultiplexer(diagnosticLabel: "action_preview")
-    private let actionPreviewQueue = DispatchQueue(label: "com.taption.shotguide.camera.action-preview", qos: .userInteractive)
-    private var actionPreviewRejectedSettings: ShotGuideCaptureSettings?
-    private var actionPreviewGraphCommitFailed = false
     private var depthDataOutput = AVCaptureDepthDataOutput()
     private var audioDataOutput = AVCaptureAudioDataOutput()
     private var metadataOutput = AVCaptureMetadataOutput()
@@ -376,8 +371,6 @@ actor CameraCaptureService {
         videoDataMultiplexer.detachAll()
         videoDataMultiplexer.setSink(nil)
         videoDataMultiplexer.setVideoClock(nil)
-        actionPreviewMultiplexer.setSink(nil)
-        actionPreviewOutput.output.setSampleBufferDelegate(nil, queue: nil)
         videoFrameSink = nil
         videoFrameQueue = nil
         videoFrameSinkGeneration = nil
@@ -833,7 +826,6 @@ actor CameraCaptureService {
             videoFrameSinkGeneration = generation
             videoFrameSink = nextVideoFrameSink
             videoFrameQueue = nil
-            actionPreviewMultiplexer.setSink(nil)
             videoDataMultiplexer.setSink(nextVideoFrameSink, generation: generation)
             videoFrameSinkRebindRequestedCount &+= 1
             videoFrameSinkRebindAppliedCount &+= 1
@@ -960,7 +952,6 @@ actor CameraCaptureService {
         videoDataMultiplexer.detachAll()
         videoDataMultiplexer.setSink(nil)
         videoDataMultiplexer.setHorizonLock(processor: nil, sink: nil, transformObserver: nil)
-        actionPreviewMultiplexer.setSink(nil)
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
         depthDataOutput.setDelegate(nil, callbackQueue: nil)
         audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
@@ -1242,7 +1233,6 @@ actor CameraCaptureService {
         videoFrameSink = nil
         videoFrameQueue = nil
         videoDataMultiplexer.setSink(nil)
-        actionPreviewMultiplexer.setSink(nil)
         if detachesOutputs {
             updateVideoDataDelegate()
             updatePreviewDepthOutput()
@@ -4393,35 +4383,8 @@ actor CameraCaptureService {
         for settings: ShotGuideCaptureSettings, preparesRecording: Bool,
         horizonSupportResolution: HorizonLockSupportResolution
     ) throws {
-        do {
-            try configureSessionGraph(for: settings, preparesRecording: preparesRecording,
-                horizonSupportResolution: horizonSupportResolution)
-        } catch {
-            guard actionPreviewGraphCommitFailed else { throw error }
-            try rebuildWithoutActionPreview(for: settings, preparesRecording: preparesRecording,
-                horizonSupportResolution: horizonSupportResolution, error: error)
-        }
-    }
-
-    private func rebuildWithoutActionPreview(
-        for settings: ShotGuideCaptureSettings, preparesRecording: Bool = false,
-        horizonSupportResolution: HorizonLockSupportResolution? = nil, error: Error
-    ) throws {
-        let sink = videoFrameSink
-        let queue = videoFrameQueue
-        let generation = videoFrameSinkGeneration
-        actionPreviewRejectedSettings = settings
-        reset()
-        requiresGraphReplacement = false
-        currentSettings = settings
-        videoFrameSink = sink
-        videoFrameQueue = queue
-        videoFrameSinkGeneration = generation
-        videoDataMultiplexer.setSink(sink, generation: generation)
-        CameraDiagnostics.shared.record(error: error, event: "action_preview_optional_graph_rejected")
         try configureSessionGraph(for: settings, preparesRecording: preparesRecording,
             horizonSupportResolution: horizonSupportResolution)
-        lastConfiguredSettings = settings
     }
 
     // CRASH1001A: outputs carry Fig session identity. Never attach an output
@@ -4431,9 +4394,6 @@ actor CameraCaptureService {
         photoOutput = AVCapturePhotoOutput()
         movieOutput = AVCaptureMovieFileOutput()
         videoDataOutput = AVCaptureVideoDataOutput()
-        actionPreviewOutput.reset()
-        actionPreviewMultiplexer.setSink(nil)
-        actionPreviewMultiplexer.detachAll()
         depthDataOutput = AVCaptureDepthDataOutput()
         audioDataOutput = AVCaptureAudioDataOutput()
         metadataOutput = AVCaptureMetadataOutput()
@@ -4455,7 +4415,6 @@ actor CameraCaptureService {
         videoDataMultiplexer.setHorizonLock(processor: nil, sink: horizonLockRecorder, transformObserver: nil)
         videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
         audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
-        actionPreviewMultiplexer.setSink(nil)
         // The runtime tears down the old graph before atomically swapping the
         // session. Preview layers may still hold the stripped old session.
         sessionRuntime.replaceSessionIfNeeded(multiCam: multiCam)
@@ -4472,7 +4431,6 @@ actor CameraCaptureService {
         preparesRecording: Bool = false,
         horizonSupportResolution preflightedHorizonSupportResolution: HorizonLockSupportResolution? = nil
     ) throws {
-        actionPreviewGraphCommitFailed = false
         // MODSW1015A: graph build timing (resolve / pre-begin / build / commit).
         let graphTimingStart = ProcessInfo.processInfo.systemUptime
         if requiresGraphReplacement {
@@ -4585,10 +4543,6 @@ actor CameraCaptureService {
                 lifecycle = .failed
             }
         }
-        // ACTLAT1006: reconnect recording first. Leaving the proxy attached
-        // while re-adding the main output can leave its greedy video port unbound.
-        actionPreviewMultiplexer.setSink(nil)
-        actionPreviewOutput.detach(from: session)
         if let currentAudioInput {
             if settings.singleCameraMode == .video {
                 CaptureMicrophoneConfiguration.apply(settings.effectiveMicrophoneMode, cameraPosition: settings.position,
@@ -4790,17 +4744,12 @@ actor CameraCaptureService {
                 && timeLapseRecorder == nil && !horizon && !sharedMovieData,
             horizonLocked: horizon
         )
-        configureActionPreviewOutput()
         try configureHorizonLockProcessor(for: settings)
         configureCaptureControls(for: device)
         // Commit exactly once; the failure path retires this graph before reuse.
         configurationCommitAttempted = true
         let graphCommitUptime = ProcessInfo.processInfo.systemUptime
-        do { try Self.commitCatchingObjCException(session) }
-        catch {
-            actionPreviewGraphCommitFailed = actionPreviewOutput.isAttached(to: session)
-            throw error
-        }
+        try Self.commitCatchingObjCException(session)
         configurationCommitted = true
         let graphDoneUptime = ProcessInfo.processInfo.systemUptime
         CameraDiagnostics.shared.record("single_graph_phase_timing", fields: [
@@ -4856,9 +4805,7 @@ actor CameraCaptureService {
             if restartFrontPhoto, isConfigured { sessionRuntime.startRunning() }
         }
 
-        let dedicatedPreviewNeedsConfiguration = actionPreviewOutput.requiresConfiguration(
-            in: session, input: currentVideoInput, enabled: wantsDedicatedActionPreview)
-        if isConfigured, outputAttached != hasVideoDataConsumer || dedicatedPreviewNeedsConfiguration {
+        if isConfigured, outputAttached != hasVideoDataConsumer {
             if !hasVideoDataConsumer {
                 videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
             }
@@ -4890,23 +4837,11 @@ actor CameraCaptureService {
                 session.removeOutput(videoDataOutput)
                 outputAttached = false
             }
-            configureActionPreviewOutput()
             do { try Self.commitCatchingObjCException(session) }
             catch {
                 requiresGraphReplacement = true
                 isConfigured = false
-                actionPreviewMultiplexer.setSink(nil)
-                CameraDiagnostics.shared.record(error: error, event: "action_preview_binding_commit_failed")
-                if actionPreviewOutput.isAttached(to: session), !movieOutput.isRecording,
-                   horizonLockRecorder == nil, timeLapseRecorder == nil {
-                    let wasRunning = session.isRunning
-                    do {
-                        try rebuildWithoutActionPreview(for: currentSettings, error: error)
-                        if wasRunning { sessionRuntime.startRunning() }
-                    } catch {
-                        CameraDiagnostics.shared.record(error: error, event: "action_preview_graph_recovery_failed")
-                    }
-                }
+                CameraDiagnostics.shared.record(error: error, event: "video_data_binding_commit_failed")
             }
         }
 
@@ -4926,7 +4861,7 @@ actor CameraCaptureService {
             hasVideoDataConsumer && outputAttached ? videoDataMultiplexer : nil,
             queue: hasVideoDataConsumer && outputAttached ? videoFrameQueue ?? frameQueue : nil
         )
-        updateActionPreviewSink()
+        videoDataMultiplexer.setSink(videoFrameSink, generation: videoFrameSinkGeneration)
         if wasOutputAttached != outputAttached {
             CameraDiagnostics.shared.record("video_data_output_attachment_changed", fields: [
                 "mode": currentSettings.mode.rawValue,
@@ -4940,13 +4875,6 @@ actor CameraCaptureService {
         videoFrameSink != nil || timeLapseRecorder != nil || usesSharedHighRateMovieData(for: settings)
             || ((settings.singleCameraMode == .video || settings.mode == .cinematic) && settings.horizonLockMode.isEnabled)
             || (settings.mode.isPhotoMode && settings.horizonLockMode.isEnabled)
-    }
-
-    private var wantsDedicatedActionPreview: Bool {
-        // The dedicated Action preview only served Enhanced Microphone recordings (a data-output
-        // writer). With that mode removed, standard video records through the movie output, so
-        // no separate preview graph is ever wanted here.
-        return false
     }
 
     private func usesSharedHighRateMovieData(for settings: ShotGuideCaptureSettings) -> Bool {
@@ -4965,44 +4893,6 @@ actor CameraCaptureService {
             && settings.singleCameraMode == .video
             && !settings.horizonLockMode.isEnabled && settings.timeLapseIntervalSeconds == 0
             && timeLapseRecorder == nil && (choice == .action || choice == .high)
-    }
-
-    // ACTLAT1006: invoked inside the existing graph transaction. Unsupported
-    // shared-port/hardware configurations retain their original recording path.
-    private func configureActionPreviewOutput() {
-        let enabled = actionPreviewOutput.configure(in: session, input: currentVideoInput,
-            enabled: wantsDedicatedActionPreview, delegate: actionPreviewMultiplexer,
-            queue: actionPreviewQueue,
-            pixelFormat: videoDataOutput.videoSettings[kCVPixelBufferPixelFormatTypeKey as String] as? OSType)
-        if enabled, let connection = actionPreviewOutput.output.connection(with: .video) {
-            _ = VideoCaptureConnectionRuntime.apply(
-                rotationAngle: CGFloat(sensorOrientationSnapshot.map { previewRotationAngle(for: $0) }
-                    ?? Double(videoRotationAngle)),
-                mirrored: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
-                stabilization: actionPreviewOutput.stabilizationPreference, to: connection)
-        }
-        updateActionPreviewSink()
-        CameraDiagnostics.shared.record("action_preview_output_configured", fields: [
-            "enabled": String(enabled), "recording_choice": currentSettings.effectiveVideoStabilizationChoice.rawValue,
-            "reason": actionPreviewOutput.rejectionReason
-                ?? (actionPreviewRejectedSettings == currentSettings ? "optional_preview_graph_rejected"
-                    : (enabled ? "independent_preview_proxy" : "not_required")),
-            "hardware_cost": String(session.hardwareCost),
-            "recording_connection_present": String(videoDataOutput.connection(with: .video) != nil),
-            "preferred_mode": actionPreviewOutput.output.connection(with: .video).map {
-                String($0.preferredVideoStabilizationMode.rawValue)
-            } ?? "unavailable",
-            "active_mode": actionPreviewOutput.output.connection(with: .video).map {
-                String($0.activeVideoStabilizationMode.rawValue)
-            } ?? "unavailable"
-        ])
-    }
-
-    private func updateActionPreviewSink() {
-        let dedicated = actionPreviewOutput.isAttached(to: session)
-        actionPreviewMultiplexer.setVideoClock(multiplexerVideoClock)
-        actionPreviewMultiplexer.setSink(dedicated ? videoFrameSink : nil, generation: videoFrameSinkGeneration)
-        videoDataMultiplexer.setSink(dedicated ? nil : videoFrameSink, generation: videoFrameSinkGeneration)
     }
 
     private func videoDataOutputBindingIsCurrent() -> Bool {
@@ -6687,8 +6577,7 @@ actor CameraCaptureService {
             "movie_recording": String(movieOutput.isRecording),
             "horizon_recording": String(horizonLockRecorder != nil)
         ]
-        for (name, output) in [("movie", movieOutput as AVCaptureOutput), ("data", videoDataOutput as AVCaptureOutput),
-                               ("preview", actionPreviewOutput.output as AVCaptureOutput)] {
+        for (name, output) in [("movie", movieOutput as AVCaptureOutput), ("data", videoDataOutput as AVCaptureOutput)] {
             fields[name + "_attached"] = String(session.outputs.contains { $0 === output })
             if let connection = output.connection(with: .video) {
                 fields[name + "_supported"] = String(connection.isVideoStabilizationSupported)
@@ -6697,9 +6586,6 @@ actor CameraCaptureService {
             }
         }
         fields["data_preview_sized"] = String(videoDataOutput.deliversPreviewSizedOutputBuffers)
-        fields["preview_rejection_reason"] = actionPreviewOutput.rejectionReason
-            ?? (actionPreviewRejectedSettings == currentSettings ? "optional_preview_graph_rejected" : "none")
-        fields["preview_fast_preference"] = actionPreviewOutput.stabilizationPreference?.rawValue ?? "none"
         fields["hardware_cost"] = String(session.hardwareCost)
         if let device = currentVideoInput?.device {
             let size = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
@@ -6722,7 +6608,7 @@ actor CameraCaptureService {
               arguments.contains("-ShotGuideUITestPerformanceStabilization"),
               arguments.contains("-ShotGuideUITestNoPreferencePersistence") else { return }
         if captureMatched {
-            let output = actionPreviewOutput.isAttached(to: session) ? actionPreviewOutput.output : videoDataOutput
+            let output = videoDataOutput
             guard let connection = output.connection(with: .video) else { return }
             // STBAUT1011: test-only comparison against the former system Auto.
             // Normal capture always resolves Auto through the low-latency policy.
@@ -6777,8 +6663,7 @@ actor CameraCaptureService {
         ) || usesSharedHighRateMovieData(for: currentSettings)
         for output in session.outputs {
             guard let connection = output.connection(with: .video) else { continue }
-            let isDedicatedPreview = output === actionPreviewOutput.output
-            let isVideoDataOutput = output === videoDataOutput || isDedicatedPreview
+            let isVideoDataOutput = output === videoDataOutput
             let rotationAngle: CGFloat
             if isVideoDataOutput {
                 rotationAngle = CGFloat(
@@ -6801,7 +6686,7 @@ actor CameraCaptureService {
                     choice: currentSettings.effectiveVideoStabilizationChoice
                 )
                 : nil
-            let preference: VideoConnectionStabilizationPreference? = isDedicatedPreview ? actionPreviewOutput.stabilizationPreference : recordingPreference.map { requested in
+            let preference: VideoConnectionStabilizationPreference? = recordingPreference.map { requested in
                 // ACTLAT1006: MovieFileOutput retains Action. The independent
                 // display output can use causal hardware EIS without lookahead.
                 VideoModeStabilizationPolicy.previewDataPreference(

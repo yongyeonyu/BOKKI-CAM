@@ -1984,3 +1984,8 @@ python3 baseline-safety/seal.py
 - `testOMNMX1015A…`: 페이로드 없는 마커 샘플을 건너뜀. `testIP11V1013A…`: 컴파일 플래그 대신 앱의 `CameraPerformanceProbe.recordingAcceptanceCompiled`와 비교.
 - `testKoreanDualCameraResolutionLabelsAreCompact` 삭제(앱은 영어 전용). `testACTPER1005Records…`·`…StabilizedPreview…`는 옵트인 인자 `-ShotGuideUITestPerformanceStabilization`이 없으면 skip.
 - 아이폰11 실기기: 대상 8개 테스트 통과(2건 skip). 첫 시도는 다른 세션의 카메라 사용(cameraUnavailable·system pressure)으로 실패해 비는 시간에 재실행. 로그 `~/SG2801-devlogs/REF10/fix*.log`.
+
+## REM1020: 액션 미리보기 코드 제거 + 멀티캠 세그먼트 회전 측정
+- 도달 불가였던 ACTLAT1006 전용 미리보기 그래프(`ActionPreviewOutputRuntime`, 재구성·싱크 경로)를 `CameraCaptureService`에서 제거. `videoDataMultiplexer` 싱크 바인딩은 그대로 유지.
+- 아이폰11 Pro `ShotGuideTests` 전체: 819건, 41 skip, 실패 0.
+- MCROT1020(합성 1080p30 두 카메라 10초, HEVC): appendVideo 호출 p50 2.5ms / p99 5.0ms / max 17.2ms, 33ms 초과 0건, `multicam_segment_rotation_wait`(>0.25s) 이벤트 0건 → 락 구조 변경 불필요. 4K·실카메라·오디오 동반 조건은 미측정.
