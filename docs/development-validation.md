@@ -2081,3 +2081,9 @@ python3 baseline-safety/seal.py
 - 테스트: `SensorCatalogStore` 주입(`store:`)으로 유닛 테스트가 기기 저장본에 의존하지 않게 하고, 카탈로그 프로브는 격리 폴더를 사용, 데모 렌즈·누락 센서 갱신 테스트 추가, `testRESTART1020`에 시간 상한(정지 5초·수락 2초) 추가, 빈 `photoCameraControls` 제거.
 - 제안만(미구현): 고정(pin)한 값을 화면에서 구분하는 표시 — UIMIN1017A에 따라 사용자 결정.
 - 검증(소스 동일): iPhone 18 Pro Max 조용한 조건 전체 833건·41 skip·실패 2(`testAPRAUT1007…` 조리개 값 nil — 단독 통과 이력 있음, `testHFR1020…` 전체 실행 중 호스트 앱과 겹칠 때만 실패). 4K@120 20초 녹화를 **라이브 프리뷰를 붙인 채** 2회: 모두 통과(길이 20.04/20.07초, 120fps, 프리뷰 프레임 2620/2744). 같은 소스의 iPhone 11 Pro 전체 실행은 다른 세션과 기기 사용이 겹쳐 무효(82건 실패, 지도·카메라 경쟁) — 단독 재실행 미완.
+
+## TFREL1020C: TestFlight 1.0.3 (41)
+- 소스 `52e6d76`(`546705e` 리뷰 반영 + 빌드 번호 41). `xcodebuild archive`(Release, generic iOS) → `-exportArchive`(app-store-connect, 팀 4FWG8XXYM7) → `xcrun altool --upload-app`, Delivery UUID/build ID `34791732-ae67-4444-81b8-d68256a1d151`, 1.0.3 트레인 VALID. 산출물 `~/SG2801-devlogs/TF41/`.
+- BOKKI CAM Internal 그룹(`6a07ae25-4122-4f8d-b215-16874a39683b`) 추가 204, 그룹 빌드 목록 최상단·`IN_BETA_TESTING`(API 기준, 테스터 앱 화면은 미확인), '테스트할 내용' ko/en-US 입력.
+- 빌드 41 = 빌드 40 + 네이티브 비율만 표시 + 코드 리뷰 반영(멀티캠 저장 선택 무시, 포맷 메뉴·카탈로그 보강).
+- App Review: 제출은 여전히 빌드 39(WAITING_FOR_REVIEW). 41로 교체하려면 제출 취소 후 재제출(대기열 초기화) 필요 — 사용자 결정 대기.
