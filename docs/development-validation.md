@@ -2035,3 +2035,9 @@ python3 baseline-safety/seal.py
 - 변경: 4:3 선택 시 센서 4:3 포맷만 보이던 제한(NATIVE43)과 자동 4:3 래스터 치환·4:3 비활성 처리를 제거. 모든 화면 비율에서 같은 해상도·프레임 목록을 표시하고, 비네이티브 비율은 녹화 후 크롭(`applyVideoAspectCropIfNeeded`)으로 처리.
 - 검증(아이폰11 Pro): `ShotGuideTests` 822건, 42 skip, 실패 0. `testASPECT1020…`: 3840x2160 선택 + 4:3 → 출력 2880x2160(4:3), 3초 클립 stop 대기 2.30초(크롭 재인코딩 비용). 네이티브 4:3 래스터(예: 4032x3024)는 크롭이 없어 정지가 빠름.
 - 비용: 비네이티브 4:3은 정지 후 크롭 재인코딩(4K 약 2~3초, HEVC 재인코딩 1회) 발생.
+
+## UIFMT1020B: Video 포맷 목록을 기기가 지원하는 전체로 (4K 120 등)
+- 원인: 후면 기본 렌즈는 여러 렌즈를 묶은 합친 카메라(Triple 등)라 4K 120/1080p 120·240 포맷이 AVFoundation에 없고, 1x 렌즈 하나(Back Camera)에만 있음. 시스템 카메라는 이를 모두 보여주지만 우리 목록은 현재 렌즈 기준이라 120이 빠졌음(iPhone 18 Pro Max 실측: Back Camera 4K 최대 120fps, 합친 카메라 4K 60).
+- 변경: 해상도·프레임 목록 = 현재 카메라 면(후면/전면)의 전 렌즈 포맷 합집합(`unionOptions`). 현재 렌즈가 못 하는 조합을 고르면 그것을 지원하는 단일 렌즈로 자동 전환(`lensSupporting`: 단일 렌즈 우선, 1x에 가까운 순) 하고, 렌즈만 바뀌는 변경은 선택한 해상도·프레임이 새 렌즈에서 유효하면 그대로 유지(`selectMaximumCombinationFormat(keepingValidSelection:)`). 해상도 탭의 기본 프레임은 현재 렌즈의 최고값, 그 해상도를 현재 렌즈가 지원하지 않으면 전체 최고값.
+- 검증: `testUnionOptionsListFormatsFromEveryLensAndPickTheLensThatRecordsThem`(유닛), `testHFR1020…`(iPhone 18 Pro Max 실녹화: Back Camera, 4K@120 요청 → 저장 3840x2160@120.0, 가로·세로는 촬영 방향에 따라 2160x3840), iPhone 11 Pro `ShotGuideTests` 826건·43 skip·실패 0(다른 세션과 기기 사용이 겹친 첫 실행은 지도·카메라 테스트가 대량 실패해 단독으로 재실행). 화면 탭 동작은 UI 자동화 불가로 육안 확인 전.
+- 부수 효과: 줌 프리셋 탭처럼 렌즈만 바뀌는 변경도 유효한 해상도·프레임을 유지(이전엔 매번 최대값으로 재설정).

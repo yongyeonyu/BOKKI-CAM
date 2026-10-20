@@ -2942,7 +2942,12 @@ final class CameraCaptureController {
         } else {
             var resolved = updated
             if selectMaximum {
-                guard selectMaximumCombinationFormat(&resolved) else { return }
+                // UIFMT1020B: a lens-only change (zoom preset, or a format that needs another lens)
+                // keeps the chosen resolution and frame rate when the new lens records them.
+                let lensOnlyChange = settings.mode == updated.mode && settings.position == updated.position
+                    && settings.horizonLockMode == updated.horizonLockMode
+                    && settings.hdrEnabled == updated.hdrEnabled
+                guard selectMaximumCombinationFormat(&resolved, keepingValidSelection: lensOnlyChange) else { return }
                 if !resolved.horizonLockMode.isEnabled { horizonUnlockedVideoFormat = nil }
             } else if settings.mode == .video, updated.mode == .video,
                       settings.horizonLockMode.isEnabled, !updated.horizonLockMode.isEnabled {
@@ -2960,8 +2965,17 @@ final class CameraCaptureController {
         }
     }
 
-    private func selectMaximumCombinationFormat(_ candidate: inout ShotGuideCaptureSettings) -> Bool {
+    private func selectMaximumCombinationFormat(
+        _ candidate: inout ShotGuideCaptureSettings, keepingValidSelection: Bool = false
+    ) -> Bool {
         var options = VideoCombinationFormatPolicy.options(settings: candidate, capability: capability)
+        if keepingValidSelection, !candidate.videoResolution.isAutomatic, options.contains(where: {
+            $0.resolution.width == candidate.videoResolution.width
+                && $0.resolution.height == candidate.videoResolution.height
+                && Int($0.frameRate.rounded()) == Int(candidate.frameRate.rounded())
+        }) {
+            return true
+        }
         // A virtual camera may not expose a MultiCam format. Keep the currently
         // observed physical sensor instead of borrowing another lens's formats.
         if options.isEmpty, candidate.lensID == nil,

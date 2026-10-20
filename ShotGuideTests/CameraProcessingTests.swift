@@ -289,6 +289,81 @@ final class CameraProcessingTests: XCTestCase {
         print("ASPECT1020\n" + rows.joined(separator: "\n"))
     }
 
+    /// VFMT1020B: raw AVFoundation view of every >=4K format with 100+ fps, per back/front device, and whether the
+    /// app's color-space filter keeps it. Used to explain 4K120 that the system Camera offers but the app list lacks.
+    func testVFMT1020B4K120RawFormats() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera,
+                          .builtInUltraWideCamera, .builtInTelephotoCamera, .builtInTrueDepthCamera],
+            mediaType: .video, position: .unspecified)
+        var rows: [String] = []
+        for device in discovery.devices {
+            for format in device.formats {
+                let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                guard d.width >= 3840, format.videoSupportedFrameRateRanges.contains(where: { $0.maxFrameRate >= 100 }) else { continue }
+                let spaces = format.supportedColorSpaces.map(\.rawValue)
+                let kept = CameraCaptureColorSpacePolicy.preferred(
+                    supported: format.supportedColorSpaces, hdrEnabled: false) != nil
+                let fourcc = String(format: "%c%c%c%c",
+                    (CMFormatDescriptionGetMediaSubType(format.formatDescription) >> 24) & 255,
+                    (CMFormatDescriptionGetMediaSubType(format.formatDescription) >> 16) & 255,
+                    (CMFormatDescriptionGetMediaSubType(format.formatDescription) >> 8) & 255,
+                    CMFormatDescriptionGetMediaSubType(format.formatDescription) & 255)
+                rows.append("\(device.localizedName) \(d.width)x\(d.height) fps=\(format.videoSupportedFrameRateRanges.map { "\($0.minFrameRate)-\($0.maxFrameRate)" }) pix=\(fourcc) hdr=\(format.isVideoHDRSupported) spaces=\(spaces) appKeeps=\(kept) multicam=\(format.isMultiCamSupported) stab=\(format.isVideoStabilizationModeSupported(.standard))")
+            }
+        }
+        print("VFMT1020B\n" + rows.joined(separator: "\n"))
+        let attachment = XCTAttachment(string: rows.joined(separator: "\n"))
+        attachment.name = "VFMT1020B"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    /// UIFMT1020B: the best 100+ fps 4K combination the phone offers records at that rate on the lens that provides it.
+    func testHFR1020FourKHighFrameRateRecordsOnTheLensThatOffersIt() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+            "Existing camera permission required")
+        let service = CameraCaptureService()
+        do {
+            var settings = ShotGuideCaptureSettings.default
+            settings.mode = .video; settings.position = .back; settings.lensID = nil
+            settings.videoResolution = CaptureVideoResolution(width: 1920, height: 1080); settings.frameRate = 30
+            settings.videoCodec = .hevc; settings.aspectRatio = .sixteenByNine
+            settings.hdrEnabled = false; settings.horizonLockMode = .off
+            settings.includeAudio = false; settings.saveToPhotos = false
+            var started = false
+            for _ in 0..<4 where !started {
+                do { _ = try await service.start(settings: settings); started = true }
+                catch CaptureError.cameraUnavailable { await service.reset(); try await Task.sleep(for: .seconds(3)) }
+            }
+            XCTAssertTrue(started, "camera never became available")
+            let capability = await service.currentCapability()
+            let union = VideoCombinationFormatPolicy.unionOptions(settings: settings, capability: capability)
+            guard let best = union.filter({ $0.resolution == .uhd4K }).max(by: { $0.frameRate < $1.frameRate }),
+                  best.frameRate >= 100 else {
+                throw XCTSkip("This device offers no 4K 100+ fps combination")
+            }
+            let lens = try XCTUnwrap(VideoCombinationFormatPolicy.lensSupporting(
+                resolution: .uhd4K, frameRate: best.frameRate, settings: settings, capability: capability))
+            settings.lensID = lens.id; settings.zoomFactor = lens.minimumZoomFactor
+            settings.videoResolution = .uhd4K; settings.frameRate = best.frameRate
+            _ = try await service.reconfigure(settings: settings)
+            try await service.startRecording(settings: settings)
+            try await Task.sleep(for: .seconds(3))
+            let result = try await service.stopRecording(deferPostProcessing: true)
+            let asset = AVURLAsset(url: try XCTUnwrap(result.fileURL))
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let size = try await track.load(.naturalSize)
+            let fps = try await track.load(.nominalFrameRate)
+            print("HFR1020 lens=\(lens.localizedName) requested=4K@\(best.frameRate) saved=\(Int(size.width))x\(Int(size.height))@\(fps)")
+            XCTAssertEqual(Int(max(size.width, size.height)), 3840)
+            XCTAssertEqual(Int(min(size.width, size.height)), 2160)
+            XCTAssertEqual(Double(fps), best.frameRate, accuracy: 2)
+            await service.reset()
+        } catch { await service.reset(); throw error }
+    }
+
     /// RESTART1020: service-level stop -> next-take-ready timing on a real camera (no UI automation).
     /// Measures stopRecording() and the following startRecording() for 1080p and 4K Video takes.
     func testRESTART1020StopToNextTakeAcceptedTiming() async throws {

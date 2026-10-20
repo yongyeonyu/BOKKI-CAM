@@ -36,7 +36,8 @@ struct CameraFormatSettingsPanel: View {
 
     private var videoResolutionChoices: [CaptureVideoResolution] {
         if mode == .video {
-            let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+            // UIFMT1020B: everything this camera side offers, whichever lens provides it.
+            let options = VideoCombinationFormatPolicy.unionOptions(settings: settings, capability: capability)
             return Array(CaptureVideoResolution.sortedUnique(options.map(\.resolution)).reversed())
         }
         // Other modes use the observed active sensor's supported formats.
@@ -51,7 +52,7 @@ struct CameraFormatSettingsPanel: View {
     // Frame-rate choices for the active lens (video modes), high→low.
     private var videoFrameRateChoices: [Double] {
         if mode == .video {
-            return Array(Set(VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+            return Array(Set(VideoCombinationFormatPolicy.unionOptions(settings: settings, capability: capability)
                 .filter { sameVideoResolution($0.resolution, settings.videoResolution) }
                 .map(\.frameRate))).sorted(by: >)
         }
@@ -76,6 +77,17 @@ struct CameraFormatSettingsPanel: View {
         }).sorted(by: >)
     }
 
+    // UIFMT1020B: a combination the current lens cannot record (e.g. 4K 120 on the combined
+    // multi-lens camera) is recorded on the single lens that offers it.
+    private func switchLensForSelectedCombination() {
+        guard mode == .video,
+              let lens = VideoCombinationFormatPolicy.lensSupporting(
+                resolution: settings.videoResolution, frameRate: settings.frameRate,
+                settings: settings, capability: capability) else { return }
+        settings.lensID = lens.id
+        settings.zoomFactor = lens.minimumZoomFactor
+    }
+
     // Unified format popover: Resolution + Aspect + (video) Frame rate.
     var body: some View {
         let isVideo = mode.requiresVideoRecording && !settings.usesMultiCamSession
@@ -89,10 +101,14 @@ struct CameraFormatSettingsPanel: View {
                     ) {
                         settings.videoResolution = resolution
                         let maximumFrameRate: Double? = if mode == .video {
+                            // Prefer the best rate the current lens already records at this resolution;
+                            // fall back to any lens when it does not offer the resolution at all.
                             VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
                                 .filter { sameVideoResolution($0.resolution, resolution) }
-                                .map(\.frameRate)
-                                .max()
+                                .map(\.frameRate).max()
+                                ?? VideoCombinationFormatPolicy.unionOptions(settings: settings, capability: capability)
+                                    .filter { sameVideoResolution($0.resolution, resolution) }
+                                    .map(\.frameRate).max()
                         } else {
                             standardVideoFormats.filter({
                                 (capability.activeVideoDeviceID == nil
@@ -106,6 +122,7 @@ struct CameraFormatSettingsPanel: View {
                         if let highest = maximumFrameRate {
                             settings.frameRate = highest
                         }
+                        switchLensForSelectedCombination()
                         notifySettingsChanged()
                     }
                     .accessibilityIdentifier("shotguide.camera.videoResolution.\(resolution.rawValue)")
@@ -177,6 +194,7 @@ struct CameraFormatSettingsPanel: View {
                         selected: Int(settings.frameRate) == Int(rate)
                     ) {
                         settings.frameRate = rate
+                        switchLensForSelectedCombination()
                         notifySettingsChanged()
                     }
                     .accessibilityIdentifier("shotguide.camera.frameRate.\(Int(rate))")

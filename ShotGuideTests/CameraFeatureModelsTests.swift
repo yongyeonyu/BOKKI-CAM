@@ -5905,6 +5905,35 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
                 .map { "\($0.width)x\($0.height)@\($0.frameRate)" }))
     }
 
+    // UIFMT1020B: the union of all lenses is listed, and a combination only another lens records switches lens.
+    func testUnionOptionsListFormatsFromEveryLensAndPickTheLensThatRecordsThem() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.position = .back
+        settings.lensID = "triple"
+        var capability = CaptureCapability()
+        capability.formats = [
+            format("triple-4k60", 3840, 2160, 60, lens: "triple"),
+            format("wide-4k120", 3840, 2160, 120, lens: "wide")
+        ]
+        capability.lenses = [
+            CameraLens(id: "triple", position: .back, kind: .wide, localizedName: "Triple", minimumZoomFactor: 0.5,
+                       maximumZoomFactor: 10, supportsFlash: true, supportsTorch: true, supportsDepth: false,
+                       nativeZoomFactor: 1, isVirtualDevice: true, minimumFocusDistanceMillimeters: 100),
+            CameraLens(id: "wide", position: .back, kind: .wide, localizedName: "Wide", minimumZoomFactor: 1,
+                       maximumZoomFactor: 5, supportsFlash: true, supportsTorch: true, supportsDepth: false,
+                       nativeZoomFactor: 1, isVirtualDevice: false, minimumFocusDistanceMillimeters: 100)
+        ]
+        XCTAssertFalse(VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+            .contains { $0.frameRate == 120 })
+        XCTAssertTrue(VideoCombinationFormatPolicy.unionOptions(settings: settings, capability: capability)
+            .contains { $0.resolution == .uhd4K && $0.frameRate == 120 })
+        XCTAssertEqual(VideoCombinationFormatPolicy.lensSupporting(
+            resolution: .uhd4K, frameRate: 120, settings: settings, capability: capability)?.id, "wide")
+        XCTAssertNil(VideoCombinationFormatPolicy.lensSupporting(
+            resolution: .uhd4K, frameRate: 60, settings: settings, capability: capability))
+    }
+
     func testHorizonKeepsNativeFourByThreeAndRejectsOverBudgetFPS() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
