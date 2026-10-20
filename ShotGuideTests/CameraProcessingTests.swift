@@ -214,6 +214,9 @@ final class CameraProcessingTests: XCTestCase {
             && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
             "Existing camera/microphone permission required")
         var rows: [String] = []
+        if let mic = AVCaptureDevice.default(for: .audio), let input = try? AVCaptureDeviceInput(device: mic) {
+            rows.append("device_input stereo_supported=\(input.isMultichannelAudioModeSupported(.stereo)) wind_noise_supported=\(input.isWindNoiseRemovalSupported)")
+        }
         for resolution in [CaptureVideoResolution(width: 1920, height: 1080), .uhd4K] {
             for mode in [CaptureMicrophoneMode.auto, .all] {
                 let service = CameraCaptureService()
@@ -227,7 +230,13 @@ final class CameraProcessingTests: XCTestCase {
                     settings.microphoneMode = mode
                     await service.setVideoRotationAngle(0, physicalOrientation: .landscapeRight,
                                                         usesHorizonLevelRotation: false)
-                    _ = try await service.start(settings: settings)
+                    // The hosting app's own launch-time camera session can still hold the camera.
+                    var started = false
+                    for _ in 0..<4 where !started {
+                        do { _ = try await service.start(settings: settings); started = true }
+                        catch CaptureError.cameraUnavailable { await service.reset(); try await Task.sleep(for: .seconds(3)) }
+                    }
+                    XCTAssertTrue(started, "camera never became available")
                     try await Task.sleep(for: .seconds(1))
                     try await service.startRecording(settings: settings)
                     try await Task.sleep(for: .seconds(3))
@@ -254,6 +263,12 @@ final class CameraProcessingTests: XCTestCase {
                     await service.reset()
                     throw error
                 }
+            }
+        }
+        CameraDiagnostics.shared.flush()
+        if let log = try? String(contentsOf: CameraDiagnostics.shared.logURL, encoding: .utf8) {
+            for line in log.split(separator: "\n") where line.contains("microphone_mode_applied") {
+                rows.append("diag " + String(line.suffix(260)))
             }
         }
         let attachment = XCTAttachment(string: rows.joined(separator: "\n"))
@@ -760,6 +775,8 @@ final class CameraProcessingTests: XCTestCase {
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
             throw XCTSkip("Physical-camera permission is required")
         }
+        // The hosting app starts its own camera session at launch; let it settle first.
+        try await Task.sleep(for: .seconds(5))
         let service = CameraCaptureService()
         var rows: [[String: String]] = []
         do {

@@ -1996,6 +1996,9 @@ python3 baseline-safety/seal.py
 - BOKKI CAM Internal 그룹(`6a07ae25-4122-4f8d-b215-16874a39683b`)에 추가(204). 그룹 빌드 목록 최상단에 38 노출, 그룹 테스터 1명, buildBetaDetail `internalBuildState=IN_BETA_TESTING`. 테스터 앱 화면 노출은 API로만 확인(웹/앱 화면 미확인).
 - 포함: 파일 분할 리팩토링, 테스트 정렬, 액션 미리보기 코드 제거, 멀티캠 `finish()` 스냅샷 수정(534b484).
 
-## MICRES1020: 마이크 Auto/All 실녹화 해상도 확인 (미완료)
-- `testMICRES1020MicrophoneModeKeepsVideoResolution` 추가(1080p·4K × Auto·All, 3초 녹화, 영상 크기·오디오 트랙·채널 수 기록).
-- 아이폰11 실행 2회 모두 `cameraUnavailable`(다른 세션 사용 후에도 동일, 폰 화면 잠금 추정)로 측정 못함. `RestartTimingUITests`도 "Timed out while enabling automation mode"로 실행 못함. 폰 잠금 해제 + 설정 > 개발자 > UI 자동화 활성화 후 재실행 필요.
+## MICRES1020: 마이크 Auto/All 실녹화 해상도 확인 (아이폰11 Pro 실기기)
+- `testMICRES1020…`: 1080p·4K × Auto·All, 후면 HEVC 30fps, 3초 녹화. **영상 해상도 4건 모두 요청값과 동일**(1920x1080, 3840x2160), 오디오 트랙 1개씩 존재.
+- 진단 로그: All → `applied=stereo, audio_zoom=true, wind_noise_removal=false`(아이폰11 Pro는 바람소리 제거 미지원, 스테레오 지원=true). Auto → 후면 내장 마이크 데이터 소스 선택.
+- **미해결 관찰:** All에서 stereo가 적용됐는데도 저장 파일의 오디오 채널 수는 1(Auto도 1). 실제 스테레오 기록 여부는 이 헤드리스 측정으로 확정 못 함 → 직접 청취/채널 확인 또는 추가 조사 필요.
+- 실행 요령: 호스트 앱이 시작 때 자체 카메라 세션을 열어 첫 테스트가 `cameraUnavailable`이 될 수 있어 재시도(3초×4)·대기를 넣음. 프로브 테스트는 xctestrun의 `CommandLineArguments`(`-ShotGuideUITestPerformance`, `…ManualStart`, `…NoPreferencePersistence`, `…PerformanceStabilization`)로 실행: `testACTPER1005Records…`·`…StabilizedPreview…` 통과.
+- `RestartTimingUITests`는 여전히 "Timed out while enabling automation mode"(UI 자동화 승인 필요)로 미실행.
