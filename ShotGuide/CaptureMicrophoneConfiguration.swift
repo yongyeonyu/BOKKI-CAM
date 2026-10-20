@@ -41,10 +41,12 @@ enum CaptureMicrophoneConfiguration {
                 if !input.isAudioZoomEnabled { input.isAudioZoomEnabled = true }
                 audioZoom = true
             }
-            // All must not stay pinned to the directional pattern Auto chose earlier.
+            // All must not stay pinned to the directional pattern Auto chose earlier. A source that
+            // offers a stereo pattern delivers the two-channel capture the capture-level mode asks for.
             if let selected = AVAudioSession.sharedInstance().availableInputs?
                 .first(where: { $0.portType == .builtInMic })?.selectedDataSource {
-                try? selected.setPreferredPolarPattern(nil)
+                let useStereoPattern = stereo && selected.supportedPolarPatterns?.contains(.stereo) == true
+                try? selected.setPreferredPolarPattern(useStereoPattern ? .stereo : nil)
             }
             CameraDiagnostics.shared.record("microphone_mode_applied", fields: [
                 "requested": "all",
@@ -73,17 +75,20 @@ enum CaptureMicrophoneConfiguration {
               let sources = builtIn.dataSources else { return nil }
         let wanted: AVAudioSession.Orientation = position == .front ? .front : .back
         guard let source = sources.first(where: { $0.orientation == wanted }) else { return nil }
+        // Directional pattern for Auto: cardioid, else subcardioid (iPhone 11 Pro offers only
+        // the latter). Without one, a pattern left over from All (stereo) is cleared.
+        let patterns = source.supportedPolarPatterns ?? []
+        let directional: AVAudioSession.PolarPattern? = patterns.contains(.cardioid) ? .cardioid
+            : (patterns.contains(.subcardioid) ? .subcardioid : nil)
+        let patternSettled = directional.map { source.selectedPolarPattern == $0 }
+            ?? (source.selectedPolarPattern != .stereo)
         // Already selected: avoid a redundant route change (they re-trigger route observers).
         if builtIn.selectedDataSource?.dataSourceID == source.dataSourceID,
-           audioSession.preferredInput?.uid == builtIn.uid,
-           source.supportedPolarPatterns?.contains(.cardioid) != true
-               || source.selectedPolarPattern == .cardioid {
+           audioSession.preferredInput?.uid == builtIn.uid, patternSettled {
             return source.dataSourceName
         }
         do {
-            if source.supportedPolarPatterns?.contains(.cardioid) == true {
-                try source.setPreferredPolarPattern(.cardioid)
-            }
+            try source.setPreferredPolarPattern(directional)
             try builtIn.setPreferredDataSource(source)
             try audioSession.setPreferredInput(builtIn)
         } catch {

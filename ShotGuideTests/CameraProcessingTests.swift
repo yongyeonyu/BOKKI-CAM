@@ -214,7 +214,9 @@ final class CameraProcessingTests: XCTestCase {
             && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
             "Existing camera/microphone permission required")
         var rows: [String] = []
+        var stereoSupported = false
         if let mic = AVCaptureDevice.default(for: .audio), let input = try? AVCaptureDeviceInput(device: mic) {
+            stereoSupported = input.isMultichannelAudioModeSupported(.stereo)
             rows.append("device_input stereo_supported=\(input.isMultichannelAudioModeSupported(.stereo)) wind_noise_supported=\(input.isWindNoiseRemovalSupported)")
         }
         for resolution in [CaptureVideoResolution(width: 1920, height: 1080), .uhd4K] {
@@ -238,6 +240,14 @@ final class CameraProcessingTests: XCTestCase {
                     }
                     XCTAssertTrue(started, "camera never became available")
                     try await Task.sleep(for: .seconds(1))
+                    do {
+                        let audioSession = AVAudioSession.sharedInstance()
+                        let source = audioSession.currentRoute.inputs.first?.selectedDataSource
+                        let connectionChannels = service.session.outputs.compactMap {
+                            $0.connection(with: .audio)?.audioChannels.count
+                        }
+                        rows.append("pre_record mic=\(mode) session_input_channels=\(audioSession.inputNumberOfChannels) source=\(source?.dataSourceName ?? "nil") pattern=\(source?.selectedPolarPattern?.rawValue ?? "nil") supported=\((source?.supportedPolarPatterns ?? []).map(\.rawValue)) connection_channels=\(connectionChannels)")
+                    }
                     try await service.startRecording(settings: settings)
                     try await Task.sleep(for: .seconds(3))
                     let result = try await service.stopRecording(deferPostProcessing: true)
@@ -257,6 +267,8 @@ final class CameraProcessingTests: XCTestCase {
                     XCTAssertEqual(Int(size.width), resolution.width, "mic \(mode) changed the video width")
                     XCTAssertEqual(Int(size.height), resolution.height, "mic \(mode) changed the video height")
                     XCTAssertFalse(audio.isEmpty, "mic \(mode) recorded no audio")
+                    if mode == .all, stereoSupported { XCTAssertEqual(channels, 2, "All must record stereo") }
+                    if mode == .auto { XCTAssertEqual(channels, 1, "Auto must stay on the directional mono source") }
                     rows.append("\(resolution.width)x\(resolution.height) mic=\(mode) video=\(Int(size.width))x\(Int(size.height)) audio_tracks=\(audio.count) channels=\(channels)")
                     await service.reset()
                 } catch {
@@ -341,7 +353,8 @@ final class CameraProcessingTests: XCTestCase {
                 } catch { await service.stop(); throw error }
             }
         }
-        XCTAssertTrue(rows.contains { $0["omni"] == "true" && $0["state"] == "PASS" }, "Must record an actual supported Omni take")
+        // Omni (Enhanced Microphone) was removed; the row list only carries the standard take now.
+        XCTAssertTrue(rows.contains { $0["state"] == "PASS" }, "Must record an actual supported take")
         let attachment = XCTAttachment(string: String(decoding: try JSONSerialization.data(withJSONObject: rows,
             options: [.prettyPrinted, .sortedKeys]), as: UTF8.self))
         attachment.name = "OMNASP1009-actual-camera-microphone-readback"; attachment.lifetime = .keepAlways; add(attachment)

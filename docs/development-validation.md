@@ -1999,6 +1999,8 @@ python3 baseline-safety/seal.py
 ## MICRES1020: 마이크 Auto/All 실녹화 해상도 확인 (아이폰11 Pro 실기기)
 - `testMICRES1020…`: 1080p·4K × Auto·All, 후면 HEVC 30fps, 3초 녹화. **영상 해상도 4건 모두 요청값과 동일**(1920x1080, 3840x2160), 오디오 트랙 1개씩 존재.
 - 진단 로그: All → `applied=stereo, audio_zoom=true, wind_noise_removal=false`(아이폰11 Pro는 바람소리 제거 미지원, 스테레오 지원=true). Auto → 후면 내장 마이크 데이터 소스 선택.
-- **미해결 관찰:** All에서 stereo가 적용됐는데도 저장 파일의 오디오 채널 수는 1(Auto도 1). 실제 스테레오 기록 여부는 이 헤드리스 측정으로 확정 못 함 → 직접 청취/채널 확인 또는 추가 조사 필요.
+- **수정(MICSTEREO1020):** All에서 stereo 모드만으로는 채널이 1개였음(마이크 소스 극성 패턴이 Omnidirectional). `All`일 때 소스가 `Stereo` 극성 패턴을 지원하면 그것을 선택하도록 수정 → 연결 채널 2, 저장 파일 오디오 2채널. `Auto`는 cardioid가 없는 기기(iPhone 11 Pro)에서 `Subcardioid`를 선택하고 All의 stereo 패턴을 해제하도록 수정(수정 전: 한 번 All을 쓰면 Auto도 stereo가 유지됨). 실기기 결과: Auto 1ch, All 2ch, 1080p·4K 해상도 동일.
 - 실행 요령: 호스트 앱이 시작 때 자체 카메라 세션을 열어 첫 테스트가 `cameraUnavailable`이 될 수 있어 재시도(3초×4)·대기를 넣음. 프로브 테스트는 xctestrun의 `CommandLineArguments`(`-ShotGuideUITestPerformance`, `…ManualStart`, `…NoPreferencePersistence`, `…PerformanceStabilization`)로 실행: `testACTPER1005Records…`·`…StabilizedPreview…` 통과.
 - `RestartTimingUITests`는 여전히 "Timed out while enabling automation mode"(UI 자동화 승인 필요)로 미실행.
+
+- 실행 인자(`-ShotGuideUITestPerformance*`)를 켠 전체 실행(820건): 추가로 켜지는 옵트인 프로브 중 `testACTPER1005MultiCameraRecords…`는 `The MultiCam session did not start. Hardware cost 0.5, system pressure 0.17`(하드웨어 한계), `testOMNASP1009…`는 제거된 Omni 가정 때문에 실패 → 후자는 단정문 수정. 인자 없는 일반 실행은 819건 실패 0건(액션 미리보기 제거 시점).
