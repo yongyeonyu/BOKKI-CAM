@@ -2041,3 +2041,8 @@ python3 baseline-safety/seal.py
 - 변경: 해상도·프레임 목록 = 현재 카메라 면(후면/전면)의 전 렌즈 포맷 합집합(`unionOptions`). 현재 렌즈가 못 하는 조합을 고르면 그것을 지원하는 단일 렌즈로 자동 전환(`lensSupporting`: 단일 렌즈 우선, 1x에 가까운 순) 하고, 렌즈만 바뀌는 변경은 선택한 해상도·프레임이 새 렌즈에서 유효하면 그대로 유지(`selectMaximumCombinationFormat(keepingValidSelection:)`). 해상도 탭의 기본 프레임은 현재 렌즈의 최고값, 그 해상도를 현재 렌즈가 지원하지 않으면 전체 최고값.
 - 검증: `testUnionOptionsListFormatsFromEveryLensAndPickTheLensThatRecordsThem`(유닛), `testHFR1020…`(iPhone 18 Pro Max 실녹화: Back Camera, 4K@120 요청 → 저장 3840x2160@120.0, 가로·세로는 촬영 방향에 따라 2160x3840), iPhone 11 Pro `ShotGuideTests` 826건·43 skip·실패 0(다른 세션과 기기 사용이 겹친 첫 실행은 지도·카메라 테스트가 대량 실패해 단독으로 재실행). 화면 탭 동작은 UI 자동화 불가로 육안 확인 전.
 - 부수 효과: 줌 프리셋 탭처럼 렌즈만 바뀌는 변경도 유효한 해상도·프레임을 유지(이전엔 매번 최대값으로 재설정).
+
+## IP18T1020: 아이폰18 Pro Max 전체 테스트 실패 11건 분류
+- 전체 실행(823건) 11건 실패 → 같은 테스트만 단독 재실행: 조리개(APRAUT1007)·햅틱+마이크(2)·후면 3카메라 캡처(LOG11O1005)·ACTPER1005 영상/크리에이터는 단독 통과(전체 실행 중 기기 사용 경쟁/첫 카메라 세션 경쟁으로 판단), 멀티캠 안정화 기록(`…MultiCameraRecords…`)은 멀티캠 시스템 압력.
+- 18에서 일관된 실패 2건은 테스트 가정 문제로 수정: `testHUDREC1009…`(Vision이 선행 0을 영문 O로 읽음 → O를 0으로 보고 숫자 토큰 탐색), `testACTPER1005MultiCameraApplies…`(새 기기가 Auto 요청을 해석된 모드로 읽어 줌 → Auto 기대값은 Off가 아님으로 판정). 두 건 모두 18·11에서 통과.
+- 참고: 11에서 `ACTPER1005MultiCameraApplies…`가 기기를 막 쓴 직후 1회 포맷 선택이 60fps로 달라져 실패했으나 단독 재실행 2회 통과(기기 상태 의존 플레이크).

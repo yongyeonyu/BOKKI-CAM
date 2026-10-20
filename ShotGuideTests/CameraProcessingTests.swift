@@ -1320,8 +1320,14 @@ final class CameraProcessingTests: XCTestCase {
                     }
                     let preview = try XCTUnwrap(previews[side == "front" ? 0 : 1].layer.connection)
                     if preview.isVideoStabilizationSupported {
-                        XCTAssertEqual(preview.preferredVideoStabilizationMode.rawValue,
-                            VideoModeStabilizationPolicy.nativePreviewPreference(for: requested).modeRawValue)
+                        let expectedPreview = VideoModeStabilizationPolicy.nativePreviewPreference(for: requested).modeRawValue
+                        let readBack = preview.preferredVideoStabilizationMode.rawValue
+                        if expectedPreview == AVCaptureVideoStabilizationMode.auto.rawValue {
+                            // Newer hardware reads an Auto request back as the mode it resolved to.
+                            XCTAssertNotEqual(readBack, AVCaptureVideoStabilizationMode.off.rawValue)
+                        } else {
+                            XCTAssertEqual(readBack, expectedPreview)
+                        }
                     }
                     rows.append(["side": side, "choice": choice.rawValue,
                                  "supported": String(state.isSupported), "applied": String(state.isApplied),

@@ -249,8 +249,10 @@ final class RideHUDLayoutTests: XCTestCase {
                 request.recognitionLanguages = ["en-US"]; request.usesLanguageCorrection = false
                 try VNImageRequestHandler(cgImage: image).perform([request])
                 let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-                // HUDREC1009: Vision can read the unit slash as "1"; inspect the value token.
-                let numericToken = text.split(whereSeparator: \.isWhitespace).first { $0.first?.isNumber == true }
+                // HUDREC1009: Vision can read the unit slash as "1" and a leading zero as the letter O
+                // (newer OS builds); inspect the first token that holds a digit, with O read as 0.
+                let numericToken = text.replacingOccurrences(of: "O", with: "0")
+                    .split(whereSeparator: \.isWhitespace).first { $0.contains(where: \.isNumber) }
                 let recognizedDigits = numericToken.map { String($0.filter(\.isNumber)) } ?? ""
                 XCTAssertEqual(recognizedDigits, digits, text)
                 print("HUDREC1009 saved \(system.rawValue) \(widget): \(text)")
