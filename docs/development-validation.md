@@ -2014,3 +2014,8 @@ python3 baseline-safety/seal.py
 ## MCROT1020B: 4K30 + 오디오 멀티캠 세그먼트 회전 보류 측정 (아이폰11 Pro, 합성 프레임)
 - `testMCROT1020B4KSegmentRotationHoldWithAudio`: 3840x2160 HEVC 30fps 두 카메라 + 공유 PCM 마이크 10초(세그먼트 3초 단위 회전). 콜백 호출 900회: p50 0.6ms / p99 6.7ms / max 85.6ms, 33ms 초과 1회, `multicam_segment_rotation_wait`(>0.25s) 이벤트 없음 → 락 구조 변경 불필요(단발 85ms 보류는 센서 버퍼 깊이 안). 1080p는 최대 19ms. 실카메라 하드웨어 부하·열 상태는 미반영.
 - 결정(사용자 선택): 멀티캠 프레임 1장 거부 시 테이크 실패 정책 유지. TestFlight 빌드 39의 '테스트할 내용'(ko·en-US) 입력, ddd 빌드 폴더 삭제.
+
+## RESTART1020: 정지 → 다음 촬영 수락 시간 (서비스 레벨, 아이폰11 Pro 실카메라)
+- UI 자동화(`RestartTimingUITests`)는 이번에도 "Timed out while enabling automation mode"로 못 돌려, 같은 서비스 경로를 직접 호출하는 `testRESTART1020StopToNextTakeAcceptedTiming`로 대체(후면 HEVC 30fps, 10초 테이크 3회, `deferPostProcessing: true`).
+- 1080p: stopRecording 358~418ms, 다음 startRecording 수락 44~59ms. 4K: stopRecording 396~433ms, 수락 34~61ms. 정지 후 약 0.4초에 다음 촬영이 가능(후처리는 뒤로 미룸).
+- 한계: 화면 탭 지연·UI 갱신 시간은 포함하지 않으며(UI 측정은 자동화 승인 필요), 후처리 완료 시간·열 상태는 별개.

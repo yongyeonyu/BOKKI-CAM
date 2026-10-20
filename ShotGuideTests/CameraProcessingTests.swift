@@ -206,6 +206,57 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(output.data, data)
     }
 
+    /// RESTART1020: service-level stop -> next-take-ready timing on a real camera (no UI automation).
+    /// Measures stopRecording() and the following startRecording() for 1080p and 4K Video takes.
+    func testRESTART1020StopToNextTakeAcceptedTiming() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+            "Existing camera permission required")
+        var rows: [String] = []
+        for resolution in [CaptureVideoResolution(width: 1920, height: 1080), .uhd4K] {
+            let service = CameraCaptureService()
+            do {
+                var settings = ShotGuideCaptureSettings.default
+                settings.mode = .video; settings.position = .back; settings.lensID = nil
+                settings.videoResolution = resolution; settings.frameRate = 30; settings.videoCodec = .hevc
+                settings.aspectRatio = .sixteenByNine; settings.videoCaptureFraming = .landscape
+                settings.hdrEnabled = false; settings.horizonLockMode = .off
+                settings.includeAudio = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+                settings.saveToPhotos = false
+                await service.setVideoRotationAngle(0, physicalOrientation: .landscapeRight,
+                                                    usesHorizonLevelRotation: false)
+                var started = false
+                for _ in 0..<4 where !started {
+                    do { _ = try await service.start(settings: settings); started = true }
+                    catch CaptureError.cameraUnavailable { await service.reset(); try await Task.sleep(for: .seconds(3)) }
+                }
+                XCTAssertTrue(started, "camera never became available")
+                try await Task.sleep(for: .seconds(1))
+                for take in 0..<3 {
+                    try await service.startRecording(settings: settings)
+                    try await Task.sleep(for: .seconds(10))
+                    let stopBegan = ProcessInfo.processInfo.systemUptime
+                    _ = try await service.stopRecording(deferPostProcessing: true)
+                    let stopMs = (ProcessInfo.processInfo.systemUptime - stopBegan) * 1_000
+                    let restartBegan = ProcessInfo.processInfo.systemUptime
+                    try await service.startRecording(settings: settings)
+                    let restartMs = (ProcessInfo.processInfo.systemUptime - restartBegan) * 1_000
+                    rows.append(String(format: "%dx%d take=%d stop_ms=%.0f next_start_accepted_ms=%.0f",
+                        resolution.width, resolution.height, take, stopMs, restartMs))
+                    _ = try await service.stopRecording(deferPostProcessing: true)
+                }
+                await service.reset()
+            } catch {
+                await service.reset()
+                throw error
+            }
+        }
+        let attachment = XCTAttachment(string: rows.joined(separator: "\n"))
+        attachment.name = "RESTART1020"; attachment.lifetime = .keepAlways
+        add(attachment)
+        print("RESTART1020\n" + rows.joined(separator: "\n"))
+    }
+
     /// MICRES1020: Mic Auto/All must never change the recorded video resolution. Real device only;
     /// skipped without existing camera and microphone permission for the test host.
     func testMICRES1020MicrophoneModeKeepsVideoResolution() async throws {
