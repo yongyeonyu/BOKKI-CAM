@@ -2010,3 +2010,7 @@ python3 baseline-safety/seal.py
 - 소스 `112ad91`(빌드 39). Delivery UUID/build ID `95148203-9a70-41e2-98ad-594dd3807cc9`, 1.0.3 트레인, VALID. BOKKI CAM Internal 그룹 추가(204), 그룹 목록 최상단·`IN_BETA_TESTING` 확인(API 기준). 산출물 `~/SG2801-devlogs/TF39/`.
 - App Store Connect 1.0.3: 대기 중이던 제출(빌드 34, 10/18 제출)을 취소(`canceled`→`COMPLETE`) 후 빌드 39로 교체, 전 로케일 설명에서 제거된 Enhanced Microphone 문구를 Auto/All·AirPods WAV로 교체(ko·en-US 상세 재작성), 프로모션 문구(ko·en-US) 갱신, 심사 메모(UIFileSharingEnabled·DiskSpace API 사유 포함) 갱신, 새 reviewSubmission 생성·제출 → `WAITING_FOR_REVIEW`. whatsNew는 첫 릴리스라 ASC가 편집을 거부(STATE_ERROR)해 입력하지 않음.
 - 주의: 취소·재제출로 10/18부터의 대기열 순번은 초기화됨.
+
+## MCROT1020B: 4K30 + 오디오 멀티캠 세그먼트 회전 보류 측정 (아이폰11 Pro, 합성 프레임)
+- `testMCROT1020B4KSegmentRotationHoldWithAudio`: 3840x2160 HEVC 30fps 두 카메라 + 공유 PCM 마이크 10초(세그먼트 3초 단위 회전). 콜백 호출 900회: p50 0.6ms / p99 6.7ms / max 85.6ms, 33ms 초과 1회, `multicam_segment_rotation_wait`(>0.25s) 이벤트 없음 → 락 구조 변경 불필요(단발 85ms 보류는 센서 버퍼 깊이 안). 1080p는 최대 19ms. 실카메라 하드웨어 부하·열 상태는 미반영.
+- 결정(사용자 선택): 멀티캠 프레임 1장 거부 시 테이크 실패 정책 유지. TestFlight 빌드 39의 '테스트할 내용'(ko·en-US) 입력, ddd 빌드 폴더 삭제.

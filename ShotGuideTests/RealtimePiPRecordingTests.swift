@@ -112,6 +112,56 @@ final class RealtimePiPRecordingTests: XCTestCase {
         print("MCROT1020 \(report)")
     }
 
+    /// MCROT1020B: same measurement at 4K30 with a shared PCM microphone route (the heaviest realistic writer load).
+    /// Reports the numbers; the only hard check is that the take finishes cleanly.
+    func testMCROT1020B4KSegmentRotationHoldWithAudio() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MCROT1020-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let route = DualCaptureAudioRouteDescriptor(routeID: "shared", role: .aggregate, sourcePosition: "unspecified")
+        var events: [String] = []
+        let eventLock = NSLock()
+        let coordinator = DualCaptureRecordingCoordinator(
+            frontURL: directory.appendingPathComponent("front.mov"),
+            backURL: directory.appendingPathComponent("back.mov"), audioRoutes: [route],
+            frontAudioRouteID: route.routeID, backAudioRouteID: route.routeID, stemURLs: [:],
+            videoCodec: .hevc, hdrEnabled: false, frontFrameRate: 30, backFrameRate: 30,
+            videoRotationAngle: 0,
+            diagnosticRecorder: { event, fields in
+                guard event == "multicam_segment_rotation_wait" else { return }
+                eventLock.lock(); events.append("\(event) \(fields)"); eventLock.unlock()
+            })
+        let front = try solidBuffer(width: 3840, height: 2160, color: CIColor(red: 0, green: 0, blue: 1))
+        let back = try solidBuffer(width: 3840, height: 2160, color: CIColor(red: 1, green: 0, blue: 0))
+        let origin = CMClockGetTime(CMClockGetHostTimeClock()).seconds + 0.2
+        var callMillis: [Double] = []
+        let frames = 300
+        for frame in 0..<frames {
+            let seconds = origin + Double(frame) / 30
+            for (buffer, side) in [(front, DualCaptureCameraSide.front), (back, .back)] {
+                let started = ProcessInfo.processInfo.systemUptime
+                coordinator.appendVideo(try sample(buffer, at: seconds), side: side)
+                callMillis.append((ProcessInfo.processInfo.systemUptime - started) * 1_000)
+            }
+            if let packet = try? pcmSample(at: seconds) {
+                let started = ProcessInfo.processInfo.systemUptime
+                _ = coordinator.appendAudio(packet, routeID: route.routeID)
+                callMillis.append((ProcessInfo.processInfo.systemUptime - started) * 1_000)
+            }
+            try await Task.sleep(for: .milliseconds(33))
+        }
+        _ = try await coordinator.finish()
+        let sorted = callMillis.sorted()
+        let report = String(format: "calls=%d p50_ms=%.1f p99_ms=%.1f max_ms=%.1f over_33ms=%d\nrotation_wait_events=%d\n%@",
+            sorted.count, sorted[sorted.count / 2], sorted[Int(Double(sorted.count) * 0.99)], sorted.last ?? 0,
+            sorted.filter { $0 > 33 }.count, events.count, events.joined(separator: "\n"))
+        let attachment = XCTAttachment(string: report)
+        attachment.name = "MCROT1020-report"; attachment.lifetime = .keepAlways
+        add(attachment)
+        print("MCROT1020B \(report)")
+    }
+
     func testQueuedMicrophonePrerollUsesRawEpochWithoutFillingVideoPairQueue() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("RTPIPH1006-preroll-\(UUID().uuidString)")
