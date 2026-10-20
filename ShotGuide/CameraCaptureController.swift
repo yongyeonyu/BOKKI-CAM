@@ -1473,7 +1473,8 @@ final class CameraCaptureController {
         }
         #endif
         if restoresModeJSON, CameraModeSettingsStore.shared.profile(for: .video) != nil {
-            needsInitialVideoDefaults = resetsFormatDefaults
+            // The reset starts Video on the rear camera; a user whose Video was on the front camera stays there.
+            needsInitialVideoDefaults = resetsFormatDefaults && settings.position == .back
         }
         settings.enforceAudioPolicy()
         pendingRecoverySettings = launchRecovery.pendingSettings
@@ -2986,6 +2987,8 @@ final class CameraCaptureController {
             $0.resolution.width == candidate.videoResolution.width
                 && $0.resolution.height == candidate.videoResolution.height
                 && Int($0.frameRate.rounded()) == Int(candidate.frameRate.rounded())
+                // A raster without the chosen aspect would need the post-record crop; pick a native one instead.
+                && VideoCombinationFormatPolicy.isNativeAspect(width: $0.width, height: $0.height, aspect: candidate.aspectRatio)
         }) {
             return true
         }

@@ -92,11 +92,12 @@ struct CameraFormatSettingsPanel: View {
         .init(resolution: settings.videoResolution, frameRate: settings.frameRate, aspect: settings.aspectRatio)
     }
 
-    private func apply(_ selection: VideoFormatTable.Selection) {
+    private func apply(_ selection: VideoFormatTable.Selection, switchLens: Bool = true) {
         settings.videoResolution = selection.resolution
         settings.frameRate = selection.frameRate
-        settings.aspectRatio = selection.aspect
-        switchLensForSelectedCombination()
+        // Horizon lock offers its own aspect set (4:3 / 1:1) and crops itself; never leave that set.
+        if !settings.horizonLockMode.isEnabled { settings.aspectRatio = selection.aspect }
+        if switchLens { switchLensForSelectedCombination() }
         notifySettingsChanged()
     }
 
@@ -160,7 +161,8 @@ struct CameraFormatSettingsPanel: View {
         guard mode == .video, !settings.horizonLockMode.isEnabled else { return }
         let native = formatTable.aspects(pins: .init())
         guard !native.isEmpty, !native.contains(settings.aspectRatio), let first = native.first else { return }
-        apply(formatTable.selecting(aspect: first, current: currentSelection))
+        // Opening the menu must not move the camera: no lens switch here.
+        apply(formatTable.selecting(aspect: first, current: currentSelection), switchLens: false)
     }
 
     private func selectVideoResolution(_ resolution: CaptureVideoResolution) {

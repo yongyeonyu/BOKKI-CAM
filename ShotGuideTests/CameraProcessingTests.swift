@@ -413,6 +413,57 @@ final class CameraProcessingTests: XCTestCase {
         } catch { await service.reset(); throw error }
     }
 
+    /// UIFMT1020B: same long take with a live preview consumer attached (the real app's condition).
+    func testHFR1020LongFourKTakeWithLivePreviewKeepsUpWithTheWriter() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+            "Existing camera permission required")
+        let service = CameraCaptureService()
+        do {
+            var settings = ShotGuideCaptureSettings.default
+            settings.mode = .video; settings.position = .back; settings.lensID = nil
+            settings.videoResolution = CaptureVideoResolution(width: 1920, height: 1080); settings.frameRate = 30
+            settings.videoCodec = .hevc; settings.aspectRatio = .sixteenByNine
+            settings.hdrEnabled = false; settings.horizonLockMode = .off
+            settings.includeAudio = false; settings.saveToPhotos = false
+            var started = false
+            for _ in 0..<4 where !started {
+                do { _ = try await service.start(settings: settings); started = true }
+                catch CaptureError.cameraUnavailable { await service.reset(); try await Task.sleep(for: .seconds(3)) }
+            }
+            XCTAssertTrue(started, "camera never became available")
+            let capability = await service.currentCapability()
+            let union = VideoCombinationFormatPolicy.unionOptions(settings: settings, capability: capability)
+            guard let best = union.filter({ $0.resolution == .uhd4K }).max(by: { $0.frameRate < $1.frameRate }),
+                  best.frameRate >= 100 else {
+                throw XCTSkip("This device offers no 4K 100+ fps combination")
+            }
+            let lens = try XCTUnwrap(VideoCombinationFormatPolicy.lensSupporting(
+                resolution: .uhd4K, frameRate: best.frameRate, settings: settings, capability: capability))
+            settings.lensID = lens.id; settings.zoomFactor = lens.minimumZoomFactor
+            settings.videoResolution = .uhd4K; settings.frameRate = best.frameRate
+            // The app always shows a live preview while recording: attach a preview consumer like the UI does.
+            let driver = CameraSensorDriver(bufferLimit: 2, diagnosticLabel: "HFR1020")
+            _ = try await service.reconfigure(settings: settings, videoFrameSink: driver, generation: .init(rawValue: 1))
+            try await service.startRecording(settings: settings)
+            try await Task.sleep(for: .seconds(20))
+            let result = try await service.stopRecording(deferPostProcessing: true)
+            let asset = AVURLAsset(url: try XCTUnwrap(result.fileURL))
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let size = try await track.load(.naturalSize)
+            let fps = try await track.load(.nominalFrameRate)
+            print("HFR1020PREVIEW lens=\(lens.localizedName) requested=4K@\(best.frameRate) saved=\(Int(size.width))x\(Int(size.height))@\(fps)")
+            XCTAssertEqual(Int(max(size.width, size.height)), 3840)
+            XCTAssertEqual(Int(min(size.width, size.height)), 2160)
+            XCTAssertEqual(Double(fps), best.frameRate, accuracy: 2)
+            let seconds = try await asset.load(.duration).seconds
+            print("HFR1020PREVIEW frames=\(driver.currentFrameSnapshot()?.sequence ?? 0) duration=\(seconds)")
+            XCTAssertGreaterThan(seconds, 18)
+            await service.reset()
+        } catch { await service.reset(); throw error }
+    }
+
     /// MCSENS1020: which physical/virtual sensors the multi-camera feature can use and what each offers.
     func testMCSENS1020MultiCamSensorsAndFormats() async throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
@@ -467,11 +518,14 @@ final class CameraProcessingTests: XCTestCase {
             do { _ = try await service.start(settings: settings); started = true }
             catch CaptureError.cameraUnavailable { await service.reset(); try await Task.sleep(for: .seconds(3)) }
         }
+        XCTAssertTrue(started, "camera never became available")
         let capability = await service.currentCapability()
         await service.reset()
-        let store = SensorCatalogStore()
+        // An isolated store: the app's own catalog (same container) must not decide this test.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("SENSORCAT-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SensorCatalogStore(directory: directory)
         store.surveyIfNeeded(capability)
-        try await Task.sleep(for: .seconds(1))
         let catalog = try XCTUnwrap(store.current)
         XCTAssertTrue(catalog.isCurrent(deviceModel: SensorCatalogStore.currentDeviceModel(),
                                          osVersion: ProcessInfo.processInfo.operatingSystemVersionString))
@@ -517,6 +571,8 @@ final class CameraProcessingTests: XCTestCase {
                     let restartBegan = ProcessInfo.processInfo.systemUptime
                     try await service.startRecording(settings: settings)
                     let restartMs = (ProcessInfo.processInfo.systemUptime - restartBegan) * 1_000
+                    XCTAssertLessThan(stopMs, 5_000, "Stopping a take must not take 5 s or more")
+                    XCTAssertLessThan(restartMs, 2_000, "The next take must be accepted within 2 s")
                     rows.append(String(format: "%dx%d take=%d stop_ms=%.0f next_start_accepted_ms=%.0f",
                         resolution.width, resolution.height, take, stopMs, restartMs))
                     _ = try await service.stopRecording(deferPostProcessing: true)

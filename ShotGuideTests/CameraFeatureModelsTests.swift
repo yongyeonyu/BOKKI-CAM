@@ -5929,14 +5929,16 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
                        maximumZoomFactor: 5, supportsFlash: true, supportsTorch: true, supportsDepth: false,
                        nativeZoomFactor: 1, isVirtualDevice: false, minimumFocusDistanceMillimeters: 100)
         ]
+        let emptyStore = SensorCatalogStore(
+            directory: FileManager.default.temporaryDirectory.appendingPathComponent("SENSORCAT-\(UUID().uuidString)"))
         XCTAssertFalse(VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
             .contains { $0.frameRate == 120 })
-        XCTAssertTrue(VideoCombinationFormatPolicy.unionOptions(settings: settings, capability: capability)
+        XCTAssertTrue(VideoCombinationFormatPolicy.unionOptions(settings: settings, capability: capability, store: emptyStore)
             .contains { $0.resolution == .uhd4K && $0.frameRate == 120 })
         XCTAssertEqual(VideoCombinationFormatPolicy.lensSupporting(
-            resolution: .uhd4K, frameRate: 120, settings: settings, capability: capability)?.id, "wide")
+            resolution: .uhd4K, frameRate: 120, settings: settings, capability: capability, store: emptyStore)?.id, "wide")
         XCTAssertNil(VideoCombinationFormatPolicy.lensSupporting(
-            resolution: .uhd4K, frameRate: 60, settings: settings, capability: capability))
+            resolution: .uhd4K, frameRate: 60, settings: settings, capability: capability, store: emptyStore))
     }
 
     // UIFMT1020C: the sensor catalog stores single-lens sensors only and round-trips through disk.
@@ -6041,6 +6043,42 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
                        .init(resolution: CaptureVideoResolution(width: 1920, height: 1080), frameRate: 240, aspect: .sixteenByNine))
         // An aspect with no native raster (1:1 here) is cropped from the current one.
         XCTAssertEqual(table.selecting(aspect: .oneByOne, current: from4K).resolution, uhd)
+    }
+
+    // UIFMT1020C: demo fixtures never become the stored catalog; a catalog that misses a live sensor is refreshed.
+    func testSensorCatalogIgnoresDemoLensesAndRefreshesWhenASensorIsMissing() throws {
+        func lens(_ id: String) -> CameraLens {
+            CameraLens(id: id, position: .back, kind: .wide, localizedName: id, minimumZoomFactor: 1,
+                       maximumZoomFactor: 5, supportsFlash: true, supportsTorch: true, supportsDepth: false,
+                       nativeZoomFactor: 1, isVirtualDevice: false, minimumFocusDistanceMillimeters: 100)
+        }
+        func format(_ id: String, lens: String) -> CameraFormat {
+            CameraFormat(id: id, deviceID: lens, position: .back, width: 1920, height: 1080,
+                         minimumFrameRate: 24, maximumFrameRate: 60, pixelFormatType: 0, supportsHDR: false,
+                         supportsMultiCam: false, supportsCinematicVideo: false, supportsSpatialVideo: false)
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("SENSORCAT-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SensorCatalogStore(directory: directory, deviceModel: "iPhoneTest1,1", osVersion: "iOS 99")
+
+        var demo = CaptureCapability()
+        demo.lenses = [lens("demo-back")]
+        demo.formats = [format("demo-f", lens: "demo-back")]
+        store.surveyIfNeeded(demo)
+        XCTAssertNil(store.current, "A UI-test fixture must not be stored as the device catalog")
+
+        var first = CaptureCapability()
+        first.lenses = [lens("wide")]
+        first.formats = [format("wide-f", lens: "wide")]
+        store.surveyIfNeeded(first)
+        XCTAssertEqual(store.current?.sensors.map(\.id), ["wide"])
+
+        var both = first
+        both.lenses.append(lens("tele"))
+        both.formats.append(format("tele-f", lens: "tele"))
+        store.surveyIfNeeded(both)
+        XCTAssertEqual(Set(store.current?.sensors.map(\.id) ?? []), ["wide", "tele"])
+        XCTAssertEqual(store.formats(sensorIDs: ["tele"]).count, 1)
     }
 
     func testHorizonKeepsNativeFourByThreeAndRejectsOverBudgetFPS() {

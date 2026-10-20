@@ -2545,11 +2545,14 @@ actor MultiCamCaptureService {
             .map(Array.init)
             .filter { set in set.allSatisfy { !$0.isVirtualDevice } }
         let descriptors = supportedSets.map { $0.map(Self.descriptor) }
+        // A saved choice that points at a combined multi-lens camera (offered by earlier builds) is ignored,
+        // otherwise the pair selection would find no match and multi-camera could not start.
+        let physicalIDs = Set(physicalDevices.map(\.uniqueID))
         let selectedIDs = DualCaptureDevicePairSelector.select(
             availableDevices: physicalDevices.map(Self.descriptor),
             supportedSets: descriptors,
-            preferredFrontID: preferredFrontDeviceID,
-            preferredBackID: preferredBackDeviceID
+            preferredFrontID: preferredFrontDeviceID.flatMap { physicalIDs.contains($0) ? $0 : nil },
+            preferredBackID: preferredBackDeviceID.flatMap { physicalIDs.contains($0) ? $0 : nil }
         )
         let devicesByID = Dictionary(uniqueKeysWithValues: physicalDevices.map { ($0.uniqueID, $0) })
         let isSupportedPair: Bool = {

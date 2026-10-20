@@ -137,6 +137,6 @@ struct VideoFormatTable: Equatable {
         }
         guard let row = kept ?? best(of: nativeToAspect.isEmpty ? candidates : nativeToAspect) else { return current }
         return Selection(resolution: row.resolution, frameRate: newRate,
-                         aspect: aspect(for: row, current: current.aspect, cropAllowed: kept != nil))
+                         aspect: aspect(for: row, current: current.aspect, cropAllowed: false))
     }
 }

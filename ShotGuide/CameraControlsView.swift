@@ -1256,13 +1256,6 @@ struct CameraControlsView: View {
         .padding(.bottom, CameraUIControlMetrics.expandedPanelBottomSpacing)
     }
 
-    private var photoCameraControls: some View {
-        VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
-            // Flash, Timer and Live Photo live in the top bar; removed here to
-            // avoid duplicating those controls in the settings menu.
-            // UIMIN1018B: Portrait lighting, intensity and blur are set from the mode row.
-        }
-    }
 
 
     private var lensStripPresets: [CameraZoomPreset] {

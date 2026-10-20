@@ -60,16 +60,21 @@ enum VideoCombinationFormatPolicy {
 
     /// UIFMT1020B/C: every combination the real camera sensors of this side offer, read from the stored
     /// sensor catalog (single-lens sensors only; the combined multi-lens cameras are never listed).
-    static func unionOptions(settings: ShotGuideCaptureSettings, capability: CaptureCapability) -> [DualCaptureVideoOption] {
+    static func unionOptions(
+        settings: ShotGuideCaptureSettings, capability: CaptureCapability,
+        store: SensorCatalogStore = .shared
+    ) -> [DualCaptureVideoOption] {
         collectOptions(settings: settings, formats: physicalSensorFormats(
-            capability: capability, position: settings.position), deviceID: nil)
+            capability: capability, position: settings.position, store: store), deviceID: nil)
     }
 
     /// Formats of the real single-lens sensors at `position`: the stored catalog when it has them, otherwise
     /// the live discovery filtered to single-lens sensors.
-    static func physicalSensorFormats(capability: CaptureCapability, position: CameraLensPosition) -> [CameraFormat] {
+    static func physicalSensorFormats(
+        capability: CaptureCapability, position: CameraLensPosition, store: SensorCatalogStore = .shared
+    ) -> [CameraFormat] {
         let ids = Set(capability.lenses.filter { !$0.isVirtualDevice && $0.position == position }.map(\.id))
-        let stored = SensorCatalogStore.shared.formats(sensorIDs: ids).filter { $0.position == position }
+        let stored = store.formats(sensorIDs: ids).filter { $0.position == position }
         if !stored.isEmpty { return stored }
         return capability.formats.filter { ids.contains($0.deviceID) && $0.position == position }
     }
@@ -78,7 +83,8 @@ enum VideoCombinationFormatPolicy {
     /// already supports it (or no lens does).
     static func lensSupporting(
         resolution: CaptureVideoResolution, frameRate: Double,
-        settings: ShotGuideCaptureSettings, capability: CaptureCapability
+        settings: ShotGuideCaptureSettings, capability: CaptureCapability,
+        store: SensorCatalogStore = .shared
     ) -> CameraLens? {
         func matches(_ option: DualCaptureVideoOption) -> Bool {
             option.resolution.width == resolution.width && option.resolution.height == resolution.height
@@ -89,7 +95,7 @@ enum VideoCombinationFormatPolicy {
            collectOptions(settings: settings, formats: capability.formats, deviceID: currentID).contains(where: matches) {
             return nil
         }
-        let physical = physicalSensorFormats(capability: capability, position: settings.position)
+        let physical = physicalSensorFormats(capability: capability, position: settings.position, store: store)
         let candidates = capability.lenses.filter { lens in
             !lens.isVirtualDevice && lens.position == settings.position
                 && collectOptions(settings: settings, formats: physical, deviceID: lens.id).contains(where: matches)

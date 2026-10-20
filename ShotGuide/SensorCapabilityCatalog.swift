@@ -88,7 +88,10 @@ final class SensorCatalogStore: @unchecked Sendable {
     private let fileURL: URL
     private let deviceModel: String
     private let osVersion: String
-    private var catalog: SensorCapabilityCatalog?
+    private var catalog: SensorCapabilityCatalog? {
+        didSet { formatCache.removeAll() }
+    }
+    private var formatCache: [Set<String>: [CameraFormat]] = [:]
     private var didLoad = false
     private let writeQueue = DispatchQueue(label: "com.taption.shotguide.sensor-catalog", qos: .utility)
 
@@ -122,16 +125,35 @@ final class SensorCatalogStore: @unchecked Sendable {
 
     /// Stored formats of the given sensors; empty when no catalog exists or it lacks those sensors.
     func formats(sensorIDs: Set<String>) -> [CameraFormat] {
-        guard !sensorIDs.isEmpty, let catalog = current else { return [] }
-        return catalog.formats(sensorIDs: sensorIDs)
+        guard !sensorIDs.isEmpty else { return [] }
+        lock.lock(); defer { lock.unlock() }
+        loadLocked()
+        guard let catalog else { return [] }
+        // The menu asks on every render; convert the stored records once per sensor set.
+        if let cached = formatCache[sensorIDs] { return cached }
+        let converted = catalog.formats(sensorIDs: sensorIDs)
+        formatCache[sensorIDs] = converted
+        return converted
     }
 
     /// Surveys the device the first time real hardware is discovered (or after a device-model / iOS
     /// change) and stores the result. Cheap once a current catalog exists.
     func surveyIfNeeded(_ capability: CaptureCapability) {
+        // UI-test fixtures use demo lenses; they must never become the device's stored catalog.
+        guard !capability.lenses.contains(where: { $0.id.hasPrefix("demo") }) else { return }
         lock.lock(); defer { lock.unlock() }
         loadLocked()
-        if let catalog, catalog.isCurrent(deviceModel: deviceModel, osVersion: osVersion) { return }
+        let liveSensorIDs = Set(capability.lenses.filter { !$0.isVirtualDevice }.map(\.id))
+        if let catalog, catalog.isCurrent(deviceModel: deviceModel, osVersion: osVersion),
+           liveSensorIDs.isSubset(of: Set(catalog.sensors.map(\.id))) {
+            // Also refresh when a live sensor offers more formats than were stored (an incomplete first survey).
+            var stored: [String: Int] = [:], live: [String: Int] = [:]
+            for format in catalog.formats { stored[format.sensorID, default: 0] += 1 }
+            for format in capability.formats where liveSensorIDs.contains(format.deviceID) {
+                live[format.deviceID, default: 0] += 1
+            }
+            if !live.contains(where: { $0.value > (stored[$0.key] ?? 0) }) { return }
+        }
         guard let fresh = SensorCapabilityCatalog.survey(
             capability: capability, deviceModel: deviceModel, osVersion: osVersion) else { return }
         catalog = fresh
@@ -142,6 +164,11 @@ final class SensorCatalogStore: @unchecked Sendable {
                     at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let data = try JSONEncoder().encode(fresh)
                 try data.write(to: url, options: .atomic)
+                // Re-creatable from the hardware, so it does not belong in a backup.
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                var mutableURL = url
+                try? mutableURL.setResourceValues(values)
                 CameraDiagnostics.shared.record("sensor_catalog_saved", fields: [
                     "device_model": fresh.deviceModel, "sensors": String(fresh.sensors.count),
                     "formats": String(fresh.formats.count)
