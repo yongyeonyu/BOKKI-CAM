@@ -390,7 +390,10 @@ final class CameraCaptureController {
     private(set) var isModeTransitioning = false {
         didSet { scheduleDeferredCameraControlIfReady() }
     }
-    private(set) var capability = CaptureCapability.unavailable
+    private(set) var capability = CaptureCapability.unavailable {
+        // UIFMT1020C: survey the real sensors once (and again only after a device / iOS change).
+        didSet { SensorCatalogStore.shared.surveyIfNeeded(capability) }
+    }
     @ObservationIgnored private let modePreferencesCoordinator = CameraModePreferencesCoordinator()
     private var restoringModePreferences = false
     private var pendingModeProfile: CameraModeSettingsProfile?
@@ -1427,6 +1430,16 @@ final class CameraCaptureController {
         // Restore the last mode before publishing the first UI frame. Runtime
         // graph preparation still checks hardware/resources and handles failures.
         modeVideoFormatMemory = Self.loadModeVideoFormatMemory()
+        // UIFMT1020D: once after this update, forget the remembered per-mode formats so every mode starts
+        // from the largest-resolution / highest-frame-rate default; later choices are remembered again.
+        var resetsFormatDefaults = false
+        if Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments),
+           UserDefaults.standard.integer(forKey: "camera.formatDefaultsVersion") < 2 {
+            modeVideoFormatMemory = [:]
+            Self.saveModeVideoFormatMemory([:])
+            UserDefaults.standard.set(2, forKey: "camera.formatDefaultsVersion")
+            resetsFormatDefaults = true
+        }
         // Applied after `loadSettings` because it collapses an automatic
         // resolution to 1080p, which is not the device maximum.
         if !restoresModeJSON || (CameraModeSettingsStore.shared.lastProfile == nil
@@ -1460,7 +1473,7 @@ final class CameraCaptureController {
         }
         #endif
         if restoresModeJSON, CameraModeSettingsStore.shared.profile(for: .video) != nil {
-            needsInitialVideoDefaults = false
+            needsInitialVideoDefaults = resetsFormatDefaults
         }
         settings.enforceAudioPolicy()
         pendingRecoverySettings = launchRecovery.pendingSettings
@@ -2743,7 +2756,7 @@ final class CameraCaptureController {
         )
         updated.applyModeSelection(selection)
         if resolvedMode == .video, needsInitialVideoDefaults,
-           let selection = Self.preferredDefaultVideoFormat(in: capability, hdrEnabled: updated.hdrEnabled) {
+           let selection = Self.preferredDefaultVideoFormat(in: capability, hdrEnabled: updated.hdrEnabled, aspect: updated.aspectRatio) {
             updated.position = .back
             updated.lensID = selection.lensID
             updated.zoomFactor = 1
@@ -2983,7 +2996,12 @@ final class CameraCaptureController {
             candidate.lensID = physicalID
             options = VideoCombinationFormatPolicy.options(settings: candidate, capability: capability)
         }
-        guard let maximum = options.first else {
+        // UIFMT1020D: the default is the largest raster that already has the chosen aspect ratio (no
+        // post-record crop), then the highest frame rate that raster supports.
+        let nativeOptions = options.filter {
+            VideoCombinationFormatPolicy.isNativeAspect(width: $0.width, height: $0.height, aspect: candidate.aspectRatio)
+        }
+        guard let maximum = nativeOptions.first ?? options.first else {
             CameraDiagnostics.shared.record("video_combination_selection_failed", fields: [
                 "request_id": "VIDENT2701", "from_mode": settings.mode.rawValue,
                 "requested_lens": candidate.lensID ?? "automatic",
@@ -6128,7 +6146,7 @@ final class CameraCaptureController {
                         capability = try await discoverAuthorizedCapabilities()
                         guard isLifecycleActive, lifecycleGeneration == generation else { return }
                     }
-                    if let selection = Self.preferredDefaultVideoFormat(in: capability, hdrEnabled: settings.hdrEnabled) {
+                    if let selection = Self.preferredDefaultVideoFormat(in: capability, hdrEnabled: settings.hdrEnabled, aspect: settings.aspectRatio) {
                         var initialSettings = settings
                         initialSettings.position = .back
                         initialSettings.lensID = selection.lensID
@@ -12552,12 +12570,16 @@ final class CameraCaptureController {
         for position: CameraLensPosition,
         lensID: String?
     ) -> CameraFormat? {
-        capability.formats
+        let candidates = capability.formats
             .filter { format in
                 format.position.rawValue == position.rawValue
                     && (lensID == nil || format.deviceID == lensID)
                     && format.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled)
             }
+        let native = candidates.filter {
+            VideoCombinationFormatPolicy.isNativeAspect(width: $0.width, height: $0.height, aspect: settings.aspectRatio)
+        }
+        return (native.isEmpty ? candidates : native)
             .max { a, b in
                 let aPixels = Int64(a.width) * Int64(a.height)
                 let bPixels = Int64(b.width) * Int64(b.height)

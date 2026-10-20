@@ -2046,3 +2046,11 @@ python3 baseline-safety/seal.py
 - 전체 실행(823건) 11건 실패 → 같은 테스트만 단독 재실행: 조리개(APRAUT1007)·햅틱+마이크(2)·후면 3카메라 캡처(LOG11O1005)·ACTPER1005 영상/크리에이터는 단독 통과(전체 실행 중 기기 사용 경쟁/첫 카메라 세션 경쟁으로 판단), 멀티캠 안정화 기록(`…MultiCameraRecords…`)은 멀티캠 시스템 압력.
 - 18에서 일관된 실패 2건은 테스트 가정 문제로 수정: `testHUDREC1009…`(Vision이 선행 0을 영문 O로 읽음 → O를 0으로 보고 숫자 토큰 탐색), `testACTPER1005MultiCameraApplies…`(새 기기가 Auto 요청을 해석된 모드로 읽어 줌 → Auto 기대값은 Off가 아님으로 판정). 두 건 모두 18·11에서 통과.
 - 참고: 11에서 `ACTPER1005MultiCameraApplies…`가 기기를 막 쓴 직후 1회 포맷 선택이 60fps로 달라져 실패했으나 단독 재실행 2회 통과(기기 상태 의존 플레이크).
+
+## UIFMT1020C~E: 센서 카탈로그 · 멀티캠 실제 센서만 · 모드별 기본값 · 비율/해상도/프레임 연동 필터
+- **센서 카탈로그(C):** `SensorCapabilityCatalog`/`SensorCatalogStore` — 처음 실제 카메라를 발견할 때 단일 렌즈 센서(합친 Dual/Triple 제외)의 포맷(해상도·프레임 범위·멀티캠 지원·색공간·안정화)을 `Application Support/ShotGuide/sensor-catalog.json`에 저장, 기기 모델·iOS 빌드가 바뀔 때만 다시 조사. Video 목록(`unionOptions`)은 저장본에서 읽고(없으면 라이브의 단일 렌즈 포맷), 컨트롤러 `capability`의 `didSet`이 조사를 트리거. 실기기: iPhone 11 Pro(센서 4개, 포맷 188), iPhone 18 Pro Max(센서 5개 — Front Ultra Wide 포함, 포맷 334) 모두 합친 카메라 없음.
+- **멀티캠:** 쌍 선택(`discoverCameraPair`)과 `supportedBackCameraIDs`에서 가상(합친) 기기와 그것을 포함한 세트를 제외 → 후면 Back Camera / Telephoto / Ultra Wide만. 멀티캠 프레임 목록의 허수 `1`fps 제거(24 미만 경계값 제외). 실기기 확인: 두 기기 모두 `supportedBackCameraIDs = Back Camera, Back Telephoto, Back Ultra Wide`, 앱 목록 1080p@[24,25,30,60]·1920x1440@[24,25,30,60]·4K@[24,25,30].
+- **1080 미만 접기(D):** 짧은 변 ≥1080인 해상도는 메인 목록, 1280x720 이하는 'Lower Resolutions ▸'(2개 이상일 때만 접고 1개면 그대로 표시).
+- **기본값(D):** 화면 비율에 맞는 래스터 중 최대 해상도 → 그 해상도의 최고 프레임(`selectMaximumCombinationFormat`, `preferredDefaultVideoFormat`, `highestResolutionFormat`). 이 업데이트 후 첫 실행에 모드별 기억 포맷을 한 번 초기화(`camera.formatDefaultsVersion` 2).
+- **연동 필터(E):** `VideoFormatTable` — 비율·해상도·프레임 중 누른 값을 고정(pin)하고 나머지 두 목록은 센서에 실제 있는 조합만 표시(안 맞는 것은 숨김), 고정값을 다시 누르면 해제. 고르면 나머지가 가능한 조합으로 자동 보정(비율→최대 해상도/최고 프레임, 해상도→프레임 유지 또는 최고, 프레임→해당 프레임 가능한 래스터). 네이티브가 없는 비율(예: 후면 1:1)은 현재 래스터를 크롭. 화면 탭 동작은 UI 자동화 불가로 육안 확인 전.
+- **검증:** iPhone 11 Pro `ShotGuideTests` 831건·43 skip·실패 0(최종 소스). iPhone 18 Pro Max: 새 유닛(표 필터·카탈로그·기본값 등) 통과, HFR(4K@120)·4:3 크롭 실녹화 통과. 18에서 오디오를 켠 녹화 프로브(MICRES·RESTART)는 테스트 중 호스트 앱이 멀티카메라를 열어 카메라를 빼앗는 경쟁으로 불안정(앞선 18 실행에서는 통과) — 제품 결함이 아닌 테스트 환경 경쟁으로 판단하나 이번 최종 소스에서는 18 오디오 녹화 프로브 재통과를 확인하지 못함.

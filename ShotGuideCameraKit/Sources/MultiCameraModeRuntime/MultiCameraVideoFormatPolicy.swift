@@ -319,9 +319,10 @@ public enum MultiCameraVideoFormatPolicy {
     private static func videoOptionFrameRates(
         for formats: [MultiCameraSensorVideoFormat]
     ) -> [Double] {
+        // A format's lower bound is often 1 fps; only rates a camera is actually run at are offered.
         Set(standardVideoOptionFrameRates + formats.flatMap { format in
             format.frameRateRanges.flatMap { [$0.minimum, $0.maximum] }
-        }.filter { $0.isFinite && $0 > 0 }).sorted()
+        }.filter { $0.isFinite && $0 >= 24 }).sorted()
     }
 
     private static func videoOptions(

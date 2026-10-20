@@ -55,13 +55,23 @@ enum VideoCombinationFormatPolicy {
 
     static func options(settings: ShotGuideCaptureSettings, capability: CaptureCapability) -> [DualCaptureVideoOption] {
         guard let deviceID = settings.lensID ?? capability.activeVideoDeviceID else { return [] }
-        return collectOptions(settings: settings, capability: capability, deviceID: deviceID)
+        return collectOptions(settings: settings, formats: capability.formats, deviceID: deviceID)
     }
 
-    /// UIFMT1020B: every combination the phone offers for the current camera side, across all of its
-    /// lenses (a combined multi-lens camera exposes fewer formats than a single lens, e.g. 4K 120).
+    /// UIFMT1020B/C: every combination the real camera sensors of this side offer, read from the stored
+    /// sensor catalog (single-lens sensors only; the combined multi-lens cameras are never listed).
     static func unionOptions(settings: ShotGuideCaptureSettings, capability: CaptureCapability) -> [DualCaptureVideoOption] {
-        collectOptions(settings: settings, capability: capability, deviceID: nil)
+        collectOptions(settings: settings, formats: physicalSensorFormats(
+            capability: capability, position: settings.position), deviceID: nil)
+    }
+
+    /// Formats of the real single-lens sensors at `position`: the stored catalog when it has them, otherwise
+    /// the live discovery filtered to single-lens sensors.
+    static func physicalSensorFormats(capability: CaptureCapability, position: CameraLensPosition) -> [CameraFormat] {
+        let ids = Set(capability.lenses.filter { !$0.isVirtualDevice && $0.position == position }.map(\.id))
+        let stored = SensorCatalogStore.shared.formats(sensorIDs: ids).filter { $0.position == position }
+        if !stored.isEmpty { return stored }
+        return capability.formats.filter { ids.contains($0.deviceID) && $0.position == position }
     }
 
     /// The lens to switch to so that the combination can be recorded, or nil when the current lens
@@ -70,23 +80,27 @@ enum VideoCombinationFormatPolicy {
         resolution: CaptureVideoResolution, frameRate: Double,
         settings: ShotGuideCaptureSettings, capability: CaptureCapability
     ) -> CameraLens? {
-        func offers(_ deviceID: String?) -> Bool {
-            collectOptions(settings: settings, capability: capability, deviceID: deviceID).contains {
-                $0.resolution.width == resolution.width && $0.resolution.height == resolution.height
-                    && Int($0.frameRate.rounded()) == Int(frameRate.rounded())
-            }
+        func matches(_ option: DualCaptureVideoOption) -> Bool {
+            option.resolution.width == resolution.width && option.resolution.height == resolution.height
+                && Int(option.frameRate.rounded()) == Int(frameRate.rounded())
         }
-        if offers(settings.lensID ?? capability.activeVideoDeviceID) { return nil }
-        let candidates = capability.lenses.filter { $0.position == settings.position && offers($0.id) }
-        let preferred = candidates.sorted {
-            if $0.isVirtualDevice != $1.isVirtualDevice { return !$0.isVirtualDevice }
-            return abs($0.minimumZoomFactor - 1) < abs($1.minimumZoomFactor - 1)
+        let currentID = settings.lensID ?? capability.activeVideoDeviceID
+        if let currentID,
+           collectOptions(settings: settings, formats: capability.formats, deviceID: currentID).contains(where: matches) {
+            return nil
         }
-        return preferred.first
+        let physical = physicalSensorFormats(capability: capability, position: settings.position)
+        let candidates = capability.lenses.filter { lens in
+            !lens.isVirtualDevice && lens.position == settings.position
+                && collectOptions(settings: settings, formats: physical, deviceID: lens.id).contains(where: matches)
+        }
+        return candidates.min {
+            abs($0.minimumZoomFactor - 1) < abs($1.minimumZoomFactor - 1)
+        }
     }
 
     private static func collectOptions(
-        settings: ShotGuideCaptureSettings, capability: CaptureCapability, deviceID: String?
+        settings: ShotGuideCaptureSettings, formats: [CameraFormat], deviceID: String?
     ) -> [DualCaptureVideoOption] {
         guard actionHorizonLockStatus(for: settings) == .available else { return [] }
         if settings.singleCameraMode == .video, settings.effectiveVideoStabilizationChoice == .action,
@@ -94,7 +108,7 @@ enum VideoCombinationFormatPolicy {
         let stabilization = stabilizationMode(for: settings)
         let isAction = settings.singleCameraMode == .video && settings.effectiveVideoStabilizationChoice == .action
         var result = Set<DualCaptureVideoOption>()
-        for format in capability.formats where (deviceID == nil || format.deviceID == deviceID) && format.position == settings.position {
+        for format in formats where (deviceID == nil || format.deviceID == deviceID) && format.position == settings.position {
             guard format.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled),
                   stabilization.map({ format.supportedStabilizationModes.contains($0.rawValue) }) ?? true else { continue }
             let resolution = CaptureVideoResolution(width: format.width, height: format.height)
@@ -118,6 +132,19 @@ enum VideoCombinationFormatPolicy {
             if $0.frameRate != $1.frameRate { return $0.frameRate > $1.frameRate }
             return $0.width > $1.width
         }
+    }
+
+    /// True when the sensor format already has the aspect (orientation-independent, 1% tolerance).
+    static func isNativeAspect(width: Int, height: Int, aspect: CameraAspectRatio) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        let target: Double
+        switch aspect {
+        case .fourByThree: target = 4.0 / 3.0
+        case .sixteenByNine, .nineBySixteen: target = 16.0 / 9.0
+        case .oneByOne: return false
+        }
+        let ratio = Double(max(width, height)) / Double(min(width, height))
+        return abs(ratio - target) < 0.01 * target
     }
 
     static func selectedPhysicalSensorID(settings: ShotGuideCaptureSettings, capability: CaptureCapability) -> String? {

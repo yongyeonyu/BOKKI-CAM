@@ -5770,10 +5770,15 @@ final class CameraFeatureModelsTests: XCTestCase {
                          supportsSpatialVideo: false)
         ]
 
+        // UIFMT1020D: with 16:9 selected the native 16:9 raster wins (no post-record crop)...
         let selected = CameraCaptureController.preferredDefaultVideoFormat(in: capability)
         XCTAssertEqual(selected?.lensID, "wide")
-        XCTAssertEqual(selected?.resolution, CaptureVideoResolution(width: 4224, height: 3024))
-        XCTAssertEqual(selected?.frameRate, 60)
+        XCTAssertEqual(selected?.resolution, CaptureVideoResolution(width: 1920, height: 1080))
+        XCTAssertEqual(selected?.frameRate, 240)
+        // ...and when no raster has the aspect, the largest raster with its highest rate is used.
+        let square = CameraCaptureController.preferredDefaultVideoFormat(in: capability, aspect: .oneByOne)
+        XCTAssertEqual(square?.resolution, CaptureVideoResolution(width: 4224, height: 3024))
+        XCTAssertEqual(square?.frameRate, 60)
     }
 
     func testLaunchDefaultsForceMultiVideoMode() {
@@ -5932,6 +5937,109 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
             resolution: .uhd4K, frameRate: 120, settings: settings, capability: capability)?.id, "wide")
         XCTAssertNil(VideoCombinationFormatPolicy.lensSupporting(
             resolution: .uhd4K, frameRate: 60, settings: settings, capability: capability))
+    }
+
+    // UIFMT1020C: the sensor catalog stores single-lens sensors only and round-trips through disk.
+    func testSensorCatalogSurveysOnlySingleLensSensorsAndPersistsPerDeviceAndOS() throws {
+        var capability = CaptureCapability()
+        capability.formats = [
+            format("triple-4k60", 3840, 2160, 60, lens: "triple"),
+            format("wide-4k120", 3840, 2160, 120, lens: "wide")
+        ]
+        capability.lenses = [
+            CameraLens(id: "triple", position: .back, kind: .wide, localizedName: "Triple", minimumZoomFactor: 0.5,
+                       maximumZoomFactor: 10, supportsFlash: true, supportsTorch: true, supportsDepth: false,
+                       nativeZoomFactor: 1, isVirtualDevice: true, minimumFocusDistanceMillimeters: 100),
+            CameraLens(id: "wide", position: .back, kind: .wide, localizedName: "Wide", minimumZoomFactor: 1,
+                       maximumZoomFactor: 5, supportsFlash: true, supportsTorch: true, supportsDepth: false,
+                       nativeZoomFactor: 1, isVirtualDevice: false, minimumFocusDistanceMillimeters: 100)
+        ]
+        let catalog = try XCTUnwrap(SensorCapabilityCatalog.survey(
+            capability: capability, deviceModel: "iPhoneTest1,1", osVersion: "iOS 99"))
+        XCTAssertEqual(catalog.sensors.map(\.id), ["wide"])
+        XCTAssertEqual(catalog.formats.map(\.sensorID), ["wide"])
+        XCTAssertEqual(catalog.formats(sensorIDs: ["wide"]).first?.maximumFrameRate, 120)
+        XCTAssertTrue(catalog.isCurrent(deviceModel: "iPhoneTest1,1", osVersion: "iOS 99"))
+        XCTAssertFalse(catalog.isCurrent(deviceModel: "iPhoneTest1,1", osVersion: "iOS 100"))
+        XCTAssertFalse(catalog.isCurrent(deviceModel: "iPhoneTest2,1", osVersion: "iOS 99"))
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("SENSORCAT-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SensorCatalogStore(directory: directory, deviceModel: "iPhoneTest1,1", osVersion: "iOS 99")
+        XCTAssertNil(store.current)
+        store.surveyIfNeeded(capability)
+        let saved = expectation(description: "catalog written")
+        DispatchQueue.global().async {
+            while !FileManager.default.fileExists(atPath: directory.appendingPathComponent("sensor-catalog.json").path) {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 5)
+        // A new process (store) for the same model and OS reads it back; another OS build ignores it.
+        XCTAssertEqual(SensorCatalogStore(directory: directory, deviceModel: "iPhoneTest1,1", osVersion: "iOS 99")
+            .formats(sensorIDs: ["wide"]).count, 1)
+        XCTAssertNil(SensorCatalogStore(directory: directory, deviceModel: "iPhoneTest1,1", osVersion: "iOS 100").current)
+    }
+
+    // UIFMT1020D: the default is the largest raster with the chosen aspect, then its highest frame rate.
+    func testPreferredDefaultVideoFormatPrefersNativeAspectThenHighestFrameRate() {
+        var capability = CaptureCapability()
+        capability.lenses = [CameraLens(id: "wide", position: .back, kind: .wide, localizedName: "Wide",
+            minimumZoomFactor: 1, maximumZoomFactor: 5, supportsFlash: true, supportsTorch: true,
+            supportsDepth: false, nativeZoomFactor: 1, isVirtualDevice: false, minimumFocusDistanceMillimeters: 100)]
+        capability.formats = [
+            format("full", 4032, 3024, 30, lens: "wide"), format("4k30", 3840, 2160, 30, lens: "wide"),
+            format("4k120", 3840, 2160, 120, lens: "wide"), format("hd", 1920, 1080, 240, lens: "wide")
+        ]
+        let sixteenNine = CameraCaptureController.preferredDefaultVideoFormat(in: capability, aspect: .sixteenByNine)
+        XCTAssertEqual(sixteenNine?.resolution, .uhd4K)
+        XCTAssertEqual(sixteenNine?.frameRate, 120)
+        let fourThree = CameraCaptureController.preferredDefaultVideoFormat(in: capability, aspect: .fourByThree)
+        XCTAssertEqual(fourThree?.resolution, CaptureVideoResolution(width: 4032, height: 3024))
+        XCTAssertEqual(fourThree?.frameRate, 30)
+        XCTAssertTrue(VideoCombinationFormatPolicy.isNativeAspect(width: 3840, height: 2160, aspect: .sixteenByNine))
+        XCTAssertFalse(VideoCombinationFormatPolicy.isNativeAspect(width: 4032, height: 3024, aspect: .sixteenByNine))
+    }
+
+    // UIFMT1020E: aspect, resolution and frame rate filter each other from one sensor table.
+    func testVideoFormatTableFiltersAspectResolutionAndFrameRateAgainstEachOther() {
+        let table = VideoFormatTable(rows: [
+            .init(width: 4032, height: 3024, frameRate: 30), .init(width: 3840, height: 2160, frameRate: 30),
+            .init(width: 3840, height: 2160, frameRate: 60), .init(width: 3840, height: 2160, frameRate: 120),
+            .init(width: 1920, height: 1440, frameRate: 60), .init(width: 1920, height: 1080, frameRate: 240),
+            .init(width: 1920, height: 1080, frameRate: 60), .init(width: 1280, height: 720, frameRate: 240)
+        ])
+        let uhd = CaptureVideoResolution.uhd4K
+        // Nothing pinned: everything is listed.
+        XCTAssertEqual(table.resolutions(pins: .init()).count, 5)
+        XCTAssertEqual(table.aspects(pins: .init(), including: .sixteenByNine), CameraAspectRatio.allCases)
+        // Aspect pinned: only rasters with that aspect, and only their frame rates.
+        XCTAssertEqual(Set(table.resolutions(pins: .init(aspect: .fourByThree)).map(\.width)), [4032, 1920])
+        XCTAssertEqual(table.frameRates(pins: .init(aspect: .fourByThree)), [60, 30])
+        // Frame rate pinned: only the rasters that run at it.
+        XCTAssertEqual(table.resolutions(pins: .init(frameRate: 120)), [uhd])
+        XCTAssertEqual(Set(table.resolutions(pins: .init(frameRate: 240)).map(\.width)), [1920, 1280])
+        // Resolution pinned: its frame rates and its native aspects.
+        XCTAssertEqual(table.frameRates(pins: .init(resolution: uhd)), [120, 60, 30])
+        let aspectsFor4032 = table.aspects(pins: .init(resolution: CaptureVideoResolution(width: 4032, height: 3024)),
+                                           including: .sixteenByNine)
+        XCTAssertTrue(aspectsFor4032.contains(.fourByThree))
+        XCTAssertFalse(aspectsFor4032.contains(.oneByOne))
+        // A tap changes only what it must: aspect 4:3 from 4K60 -> largest 4:3 raster.
+        let from4K = VideoFormatTable.Selection(resolution: uhd, frameRate: 60, aspect: .sixteenByNine)
+        XCTAssertEqual(table.selecting(aspect: .fourByThree, current: from4K),
+                       .init(resolution: CaptureVideoResolution(width: 4032, height: 3024), frameRate: 30, aspect: .fourByThree))
+        // Resolution 4K from a 4:3 raster keeps the rate when it exists and takes the raster's aspect.
+        let from4032 = VideoFormatTable.Selection(
+            resolution: CaptureVideoResolution(width: 4032, height: 3024), frameRate: 30, aspect: .fourByThree)
+        XCTAssertEqual(table.selecting(resolution: uhd, current: from4032),
+                       .init(resolution: uhd, frameRate: 30, aspect: .sixteenByNine))
+        // 240 fps from 4K60: 4K cannot do it, so the largest 16:9 raster that can is used.
+        XCTAssertEqual(table.selecting(frameRate: 240, current: from4K),
+                       .init(resolution: CaptureVideoResolution(width: 1920, height: 1080), frameRate: 240, aspect: .sixteenByNine))
+        // An aspect with no native raster (1:1 here) is cropped from the current one.
+        XCTAssertEqual(table.selecting(aspect: .oneByOne, current: from4K).resolution, uhd)
     }
 
     func testHorizonKeepsNativeFourByThreeAndRejectsOverBudgetFPS() {

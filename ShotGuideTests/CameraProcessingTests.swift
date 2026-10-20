@@ -364,6 +364,75 @@ final class CameraProcessingTests: XCTestCase {
         } catch { await service.reset(); throw error }
     }
 
+    /// MCSENS1020: which physical/virtual sensors the multi-camera feature can use and what each offers.
+    func testMCSENS1020MultiCamSensorsAndFormats() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        try XCTSkipUnless(AVCaptureMultiCamSession.isMultiCamSupported, "MultiCam not supported")
+        var rows: [String] = []
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera,
+                          .builtInUltraWideCamera, .builtInTelephotoCamera, .builtInTrueDepthCamera],
+            mediaType: .video, position: .unspecified)
+        for device in discovery.devices {
+            var byDims: [String: Set<Int>] = [:]
+            for format in device.formats where format.isMultiCamSupported {
+                let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                let key = "\(d.width)x\(d.height)"
+                for r in format.videoSupportedFrameRateRanges { byDims[key, default: []].insert(Int(r.maxFrameRate.rounded())) }
+            }
+            let text = byDims.keys.sorted().map { "\($0)@\(byDims[$0]!.sorted())" }.joined(separator: " ")
+            rows.append("device \(device.localizedName) \(device.position == .front ? "front" : "back") virtual=\(device.isVirtualDevice) multicamFormats: \(text.isEmpty ? "none" : text)")
+        }
+        for set in discovery.supportedMultiCamDeviceSets {
+            rows.append("supportedSet: " + set.map(\.localizedName).sorted().joined(separator: " + "))
+        }
+        let service = MultiCamCaptureService()
+        let backIDs = await service.supportedBackCameraIDs()
+        let names = Dictionary(uniqueKeysWithValues: discovery.devices.map { ($0.uniqueID, $0.localizedName) })
+        rows.append("supportedBackCameraIDs: " + backIDs.map { names[$0] ?? $0 }.joined(separator: ", "))
+        let snapshot = await service.supportedVideoOptionsSnapshot()
+        func list(_ o: [DualCaptureVideoOption]) -> String {
+            var m: [String: Set<Int>] = [:]
+            for x in o { m["\(x.width)x\(x.height)", default: []].insert(Int(x.frameRate.rounded())) }
+            return m.keys.sorted().map { "\($0)@\(m[$0]!.sorted())" }.joined(separator: " ")
+        }
+        rows.append("app common: " + list(snapshot.common))
+        rows.append("app front: " + list(snapshot.front))
+        rows.append("app back: " + list(snapshot.back))
+        print("MCSENS1020\n" + rows.joined(separator: "\n"))
+        let attachment = XCTAttachment(string: rows.joined(separator: "\n"))
+        attachment.name = "MCSENS1020"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    /// SENCAT1020: after the app has discovered its cameras the sensor catalog exists, belongs to this device
+    /// model and iOS build, and lists real single-lens sensors only.
+    func testSENCAT1020CatalogIsSurveyedForThisDeviceAndHasOnlyRealSensors() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+            "Existing camera permission required")
+        let service = CameraCaptureService()
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video; settings.includeAudio = false; settings.saveToPhotos = false
+        var started = false
+        for _ in 0..<4 where !started {
+            do { _ = try await service.start(settings: settings); started = true }
+            catch CaptureError.cameraUnavailable { await service.reset(); try await Task.sleep(for: .seconds(3)) }
+        }
+        let capability = await service.currentCapability()
+        await service.reset()
+        let store = SensorCatalogStore()
+        store.surveyIfNeeded(capability)
+        try await Task.sleep(for: .seconds(1))
+        let catalog = try XCTUnwrap(store.current)
+        XCTAssertTrue(catalog.isCurrent(deviceModel: SensorCatalogStore.currentDeviceModel(),
+                                         osVersion: ProcessInfo.processInfo.operatingSystemVersionString))
+        XCTAssertFalse(catalog.sensors.isEmpty)
+        let virtualIDs = Set(capability.lenses.filter(\.isVirtualDevice).map(\.id))
+        XCTAssertTrue(catalog.sensors.allSatisfy { !virtualIDs.contains($0.id) })
+        XCTAssertTrue(catalog.formats.allSatisfy { f in catalog.sensors.contains { $0.id == f.sensorID } })
+        print("SENCAT1020 model=\(catalog.deviceModel) os=\(catalog.osVersion) sensors=\(catalog.sensors.map(\.name)) formats=\(catalog.formats.count)")
+    }
+
     /// RESTART1020: service-level stop -> next-take-ready timing on a real camera (no UI automation).
     /// Measures stopRecording() and the following startRecording() for 1080p and 4K Video takes.
     func testRESTART1020StopToNextTakeAcceptedTiming() async throws {

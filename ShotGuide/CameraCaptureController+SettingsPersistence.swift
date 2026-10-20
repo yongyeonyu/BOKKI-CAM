@@ -355,15 +355,22 @@ extension CameraCaptureController {
 
     nonisolated static func preferredDefaultVideoFormat(
         in capability: CaptureCapability,
-        hdrEnabled: Bool = false
+        hdrEnabled: Bool = false,
+        aspect: CameraAspectRatio = .sixteenByNine
     ) -> (lensID: String, resolution: CaptureVideoResolution, frameRate: Double)? {
         guard let lens = capability.lenses.first(where: {
             $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice
                 && abs($0.nativeZoomFactor - 1) < 0.01
-        }), let format = capability.formats.filter({
+        }) else { return nil }
+        let usable = capability.formats.filter {
             $0.deviceID == lens.id && $0.maximumFrameRate.isFinite && $0.maximumFrameRate > 0
                 && $0.supportsStandardVideoColor(hdrEnabled: hdrEnabled)
-        }).max(by: {
+        }
+        // UIFMT1020D: prefer rasters that already have the aspect ratio (no post-record crop).
+        let native = usable.filter {
+            VideoCombinationFormatPolicy.isNativeAspect(width: $0.width, height: $0.height, aspect: aspect)
+        }
+        guard let format = (native.isEmpty ? usable : native).max(by: {
             let aPixels = Int64($0.width) * Int64($0.height)
             let bPixels = Int64($1.width) * Int64($1.height)
             return aPixels == bPixels

@@ -2538,15 +2538,20 @@ actor MultiCamCaptureService {
         preferredBackDeviceID: String? = nil
     ) -> CameraPairDiscovery {
         let discovery = CameraHardwareDiscovery.discoverySession()
-        let supportedSets = discovery.supportedMultiCamDeviceSets.map(Array.init)
+        // UIFMT1020C: multi-camera uses the real single-lens sensors only. The combined multi-lens
+        // cameras (Dual / Triple) and any set that contains one are never offered.
+        let physicalDevices = discovery.devices.filter { !$0.isVirtualDevice }
+        let supportedSets = discovery.supportedMultiCamDeviceSets
+            .map(Array.init)
+            .filter { set in set.allSatisfy { !$0.isVirtualDevice } }
         let descriptors = supportedSets.map { $0.map(Self.descriptor) }
         let selectedIDs = DualCaptureDevicePairSelector.select(
-            availableDevices: discovery.devices.map(Self.descriptor),
+            availableDevices: physicalDevices.map(Self.descriptor),
             supportedSets: descriptors,
             preferredFrontID: preferredFrontDeviceID,
             preferredBackID: preferredBackDeviceID
         )
-        let devicesByID = Dictionary(uniqueKeysWithValues: discovery.devices.map { ($0.uniqueID, $0) })
+        let devicesByID = Dictionary(uniqueKeysWithValues: physicalDevices.map { ($0.uniqueID, $0) })
         let isSupportedPair: Bool = {
             guard let selectedIDs,
                   let front = devicesByID[selectedIDs.frontID],
@@ -2563,7 +2568,7 @@ actor MultiCamCaptureService {
             supportedSets.flatMap { set in
                 set.filter { $0.position == .back }.map(\.uniqueID)
             }
-            + discovery.devices.filter { device in
+            + physicalDevices.filter { device in
                 device.position == .back
                     && device.formats.contains(where: \.isMultiCamSupported)
             }.map(\.uniqueID)
@@ -2572,12 +2577,12 @@ actor MultiCamCaptureService {
             "set\(index)=[\(set.map(Self.deviceSummary).sorted().joined(separator: ","))]"
         }.joined(separator: ";")
         return CameraPairDiscovery(
-            devices: discovery.devices,
+            devices: physicalDevices,
             front: selectedIDs.flatMap { devicesByID[$0.frontID] },
             back: selectedIDs.flatMap { devicesByID[$0.backID] },
             isSupportedPair: isSupportedPair,
             supportedBackCameraIDs: supportedBackCameraIDs,
-            deviceSummary: discovery.devices.map(Self.deviceSummary).joined(separator: ";"),
+            deviceSummary: physicalDevices.map(Self.deviceSummary).joined(separator: ";"),
             supportedSetSummary: setSummary.isEmpty ? "none" : setSummary
         )
     }
