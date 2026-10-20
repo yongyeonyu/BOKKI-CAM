@@ -2019,3 +2019,8 @@ python3 baseline-safety/seal.py
 - UI 자동화(`RestartTimingUITests`)는 이번에도 "Timed out while enabling automation mode"로 못 돌려, 같은 서비스 경로를 직접 호출하는 `testRESTART1020StopToNextTakeAcceptedTiming`로 대체(후면 HEVC 30fps, 10초 테이크 3회, `deferPostProcessing: true`).
 - 1080p: stopRecording 358~418ms, 다음 startRecording 수락 44~59ms. 4K: stopRecording 396~433ms, 수락 34~61ms. 정지 후 약 0.4초에 다음 촬영이 가능(후처리는 뒤로 미룸).
 - 한계: 화면 탭 지연·UI 갱신 시간은 포함하지 않으며(UI 측정은 자동화 승인 필요), 후처리 완료 시간·열 상태는 별개.
+
+## UIPAN1020A: 설정 패널 통합 (모드별 항목을 섹션으로 한곳에)
+- 사용자 결정: 섹션으로 전부 표시(해당 모드가 아니면 흐리게·비활성), 상단에 이미 있는 조작은 패널에서 제외(플래시·타이머·라이브·포커스·화이트밸런스·EV·마이크·수평고정·LUT·깊이·조리개는 이미 제외, 코덱만 설정 유지 — 상단 포맷 칩은 표시 전용), 기존 순서·영문 이름 유지.
+- 구성: General(Output storage) · Video(Codec) · Multi-Camera(Audio files, Background composition, 성능·품질·인코더·처리 방식) · Dual Aspect(Dual Recording) · Creator(Creator Prompter) · Multi Photo(Composition FOV) · Cinematic(상태·포커스) · Analysis(분석 토글·마이크 위젯·전면 화면 조명) · 진단·버전. 새 컨트롤 추가 없음, 접근성 식별자 유지.
+- 검증: iPhone 11 Pro `ShotGuideTests` 822건, 42 skip, 실패 0. 화면 배치·비활성 표시는 UI 자동화 불가로 육안 확인 전(사용자 확인 필요).

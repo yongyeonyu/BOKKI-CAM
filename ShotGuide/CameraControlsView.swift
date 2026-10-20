@@ -1141,20 +1141,30 @@ struct CameraControlsView: View {
     private func expandedPanel(maxHeight: CGFloat) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
-                settingMenu(
-                    title: cameraUIString("camera.output.storagePolicy"),
-                    value: outputStoragePolicyTitle
-                ) {
-                    ForEach(CaptureOutputStoragePolicy.allCases, id: \.self) { policy in
-                        Button(outputStoragePolicyTitle(policy)) {
-                            settings.outputStoragePolicy = policy
-                            notifySettingsChanged()
+                // UIPAN1020A: every mode's settings live in one panel. Sections that do not apply to
+                // the current mode stay visible but dimmed and disabled.
+                panelSection("General", enabled: true) {
+                    settingMenu(
+                        title: cameraUIString("camera.output.storagePolicy"),
+                        value: outputStoragePolicyTitle
+                    ) {
+                        ForEach(CaptureOutputStoragePolicy.allCases, id: \.self) { policy in
+                            Button(outputStoragePolicyTitle(policy)) {
+                                settings.outputStoragePolicy = policy
+                                notifySettingsChanged()
+                            }
                         }
                     }
+                    .accessibilityIdentifier("shotguide.camera.output.storagePolicy")
+                    .disabled(isRecording)
                 }
-                .accessibilityIdentifier("shotguide.camera.output.storagePolicy")
-                .disabled(isRecording)
-                if settings.mode == .dualAspect {
+                panelSection("Video", enabled: mode.requiresVideoRecording) {
+                    videoFormatControls
+                }
+                panelSection("Multi-Camera", enabled: settings.usesMultiCamSession) {
+                    multiCamOptionControls
+                }
+                panelSection("Dual Aspect", enabled: settings.mode == .dualAspect) {
                     actionButton(
                         title: "Dual Recording",
                         symbol: "rectangle.split.2x1",
@@ -1163,7 +1173,7 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier("shotguide.camera.dualRecording.settings")
                     .disabled(isRecording)
                 }
-                if mode == .creator {
+                panelSection("Creator", enabled: mode == .creator) {
                     actionButton(
                         title: "Creator Prompter",
                         symbol: "text.bubble",
@@ -1172,7 +1182,7 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier("shotguide.camera.creatorPrompt.settings")
                     .disabled(isRecording)
                 }
-                if mode == .multiPhoto {
+                panelSection("Multi Photo", enabled: mode == .multiPhoto) {
                     settingMenu(
                         title: "Composition FOV",
                         value: multiPhotoCompositionFOVTitle(multiPhotoCompositionFOV)
@@ -1186,54 +1196,10 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier("shotguide.camera.multiPhotoCompositionFOV")
                     .disabled(isRecording)
                 }
-                if settings.usesMultiCamSession {
-                    settingMenu(
-                        title: cameraUIString("camera.output.audioFiles"),
-                        value: audioFileStorageTitle
-                    ) {
-                        Button(cameraUIString("camera.output.movOnly")) {
-                            settings.savePerRouteWAV = false
-                            notifySettingsChanged()
-                        }
-                        Button(cameraUIString("camera.output.movAndWAV")) {
-                            settings.savePerRouteWAV = true
-                            notifySettingsChanged()
-                        }
-                    }
-                    .disabled(isRecording)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Toggle(
-                            LocalizedStringKey("camera.processing.backgroundComposition"),
-                            isOn: Binding(
-                                get: { CameraModeSettingsStore.backgroundCompositionEnabled },
-                                set: { enabled in
-                                    CameraModeSettingsStore.backgroundCompositionEnabled = enabled
-                                    settings.backgroundCompositionEnabled = enabled
-                                    notifySettingsChanged()
-                                }
-                            )
-                        )
-                        .accessibilityIdentifier("shotguide.camera.backgroundComposition")
-                        Text(LocalizedStringKey("camera.processing.backgroundComposition.detail"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .disabled(isRecording)
+                panelSection("Cinematic", enabled: mode == .cinematic) {
+                    cinematicControls
                 }
-                if mode.isPhotoMode {
-                    photoCameraControls
-                } else {
-                    // Exposure is controlled from the top-bar EV control; the
-                    // duplicate settings-menu tile was removed.
-                    videoFormatControls
-                    if mode == .cinematic {
-                        cinematicControls
-                    }
-                }
-                if showsProControls {
+                panelSection("Analysis", enabled: showsProControls) {
                     proControls
                 }
                 // Advanced Settings merged into this panel (button removed).
@@ -1420,7 +1386,48 @@ struct CameraControlsView: View {
                 }
                 // UIMIN1018A: time-lapse interval is set from the sensor menu only.
             }
-            if settings.usesMultiCamSession {
+        }
+        .disabled(isRecording)
+    }
+
+    private var multiCamOptionControls: some View {
+        VStack(spacing: 10) {
+            settingMenu(
+                title: cameraUIString("camera.output.audioFiles"),
+                value: audioFileStorageTitle
+            ) {
+                Button(cameraUIString("camera.output.movOnly")) {
+                    settings.savePerRouteWAV = false
+                    notifySettingsChanged()
+                }
+                Button(cameraUIString("camera.output.movAndWAV")) {
+                    settings.savePerRouteWAV = true
+                    notifySettingsChanged()
+                }
+            }
+            .disabled(isRecording)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(
+                    LocalizedStringKey("camera.processing.backgroundComposition"),
+                    isOn: Binding(
+                        get: { CameraModeSettingsStore.backgroundCompositionEnabled },
+                        set: { enabled in
+                            CameraModeSettingsStore.backgroundCompositionEnabled = enabled
+                            settings.backgroundCompositionEnabled = enabled
+                            notifySettingsChanged()
+                        }
+                    )
+                )
+                .accessibilityIdentifier("shotguide.camera.backgroundComposition")
+                Text(LocalizedStringKey("camera.processing.backgroundComposition.detail"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .disabled(isRecording)
+            VStack(spacing: 10) {
                 // UIPAN1018A: one full-width row per setting; three side-by-side tiles truncated.
                 VStack(spacing: 10) {
                     VStack(spacing: 10) {
@@ -1476,7 +1483,22 @@ struct CameraControlsView: View {
                 }
             }
         }
-        .disabled(isRecording)
+    }
+
+    private func panelSection<Content: View>(
+        _ title: String, enabled: Bool, @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.6))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+            content()
+                .disabled(!enabled)
+                .opacity(enabled ? 1 : 0.4)
+        }
+        .accessibilityElement(children: .contain)
     }
 
     private var cinematicControls: some View {
