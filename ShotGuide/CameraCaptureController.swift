@@ -2827,22 +2827,6 @@ final class CameraCaptureController {
                 updated.multiCamProcessingModeBeforeHorizon = nil
             }
         }
-        // NATIVE43 (MODSW1015A): 4:3 video is recorded from a native 4:3 sensor format, never cropped
-        // afterwards (the crop re-encode cost ≈3 s on 4K plus a second HEVC generation). A stored
-        // non-4:3 raster is replaced by the best native 4:3 combination and the change is announced.
-        if let native = VideoCombinationFormatPolicy.nativeFourByThreeReplacement(for: updated, capability: capability) {
-            CameraDiagnostics.shared.record("video_native_four_by_three_selected", fields: [
-                "previous_resolution": updated.videoResolution.rawValue,
-                "previous_frame_rate": String(updated.frameRate),
-                "resolution": native.resolution.rawValue,
-                "frame_rate": String(native.frameRate)
-            ])
-            updated.videoResolution = native.resolution
-            updated.frameRate = native.frameRate
-            publishDiagnosticsStatus(
-                "4:3 video records natively at \(native.resolution.width)×\(native.resolution.height) · \(Int(native.frameRate.rounded())) FPS (no crop)."
-            )
-        }
         let requestedSettings = updated
         updated = Self.settingsByEnforcingHorizonLockHDRCompatibility(updated)
         let didAutoDisableHorizonLockHDR = requestedSettings.hdrEnabled && !updated.hdrEnabled

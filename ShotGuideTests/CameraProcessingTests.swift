@@ -248,6 +248,47 @@ final class CameraProcessingTests: XCTestCase {
         attachment.name = "VFMT1020"; attachment.lifetime = .keepAlways; add(attachment)
     }
 
+    /// UIFMT1020A: a 4:3 take from a 16:9 sensor format (4K) must come out 4:3 after the post-record crop.
+    func testASPECT1020FourByThreeFromSixteenByNineFormatIsCropped() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+            "Existing camera permission required")
+        let service = CameraCaptureService()
+        var rows: [String] = []
+        do {
+            var settings = ShotGuideCaptureSettings.default
+            settings.mode = .video; settings.position = .back; settings.lensID = nil
+            settings.videoResolution = .uhd4K; settings.frameRate = 30; settings.videoCodec = .hevc
+            settings.aspectRatio = .fourByThree; settings.videoCaptureFraming = .landscape
+            settings.hdrEnabled = false; settings.horizonLockMode = .off
+            settings.includeAudio = false; settings.saveToPhotos = false
+            await service.setVideoRotationAngle(0, physicalOrientation: .landscapeRight,
+                                                usesHorizonLevelRotation: false)
+            var started = false
+            for _ in 0..<4 where !started {
+                do { _ = try await service.start(settings: settings); started = true }
+                catch CaptureError.cameraUnavailable { await service.reset(); try await Task.sleep(for: .seconds(3)) }
+            }
+            XCTAssertTrue(started, "camera never became available")
+            try await Task.sleep(for: .seconds(1))
+            try await service.startRecording(settings: settings)
+            try await Task.sleep(for: .seconds(3))
+            let began = ProcessInfo.processInfo.systemUptime
+            let result = try await service.stopRecording()
+            let stopSeconds = ProcessInfo.processInfo.systemUptime - began
+            let asset = AVURLAsset(url: try XCTUnwrap(result.fileURL))
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let track = try XCTUnwrap(tracks.first)
+            let size = try await track.load(.naturalSize)
+            let transform = try await track.load(.preferredTransform)
+            let presented = CGRect(origin: .zero, size: size).applying(transform).standardized.size
+            rows.append("requested=3840x2160 aspect=4:3 presented=\(Int(presented.width))x\(Int(presented.height)) stop_seconds=\(String(format: "%.2f", stopSeconds))")
+            XCTAssertEqual(presented.width / presented.height, 4.0 / 3.0, accuracy: 0.01)
+            await service.reset()
+        } catch { await service.reset(); throw error }
+        print("ASPECT1020\n" + rows.joined(separator: "\n"))
+    }
+
     /// RESTART1020: service-level stop -> next-take-ready timing on a real camera (no UI automation).
     /// Measures stopRecording() and the following startRecording() for 1080p and 4K Video takes.
     func testRESTART1020StopToNextTakeAcceptedTiming() async throws {
