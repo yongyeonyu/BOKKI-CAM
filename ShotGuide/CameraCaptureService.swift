@@ -4547,8 +4547,11 @@ actor CameraCaptureService {
             if settings.singleCameraMode == .video {
                 CaptureMicrophoneConfiguration.apply(settings.effectiveMicrophoneMode, cameraPosition: settings.position,
                     to: currentAudioInput, externalRouteActive: AirPodsTrackRecorder.shared.isActive)
-            } else if currentAudioInput.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
-                currentAudioInput.multichannelAudioMode = .firstOrderAmbisonics
+            } else {
+                CaptureMicrophoneConfiguration.clearStereoPattern()
+                if currentAudioInput.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
+                    currentAudioInput.multichannelAudioMode = .firstOrderAmbisonics
+                }
             }
         }
         let fastPreviewProxy = wantsFastIndependentVideoPreview(for: settings)
@@ -4584,6 +4587,8 @@ actor CameraCaptureService {
             if settings.singleCameraMode == .video {
                 CaptureMicrophoneConfiguration.apply(settings.effectiveMicrophoneMode, cameraPosition: settings.position,
                     to: input, externalRouteActive: AirPodsTrackRecorder.shared.isActive)
+            } else {
+                CaptureMicrophoneConfiguration.clearStereoPattern()
             }
             currentAudioInput = input
             if !AirPodsTrackRecorder.shared.isActive, settings.singleCameraMode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
@@ -7256,6 +7261,8 @@ actor CameraCaptureService {
             CaptureMicrophoneConfiguration.apply(currentSettings.effectiveMicrophoneMode,
                 cameraPosition: currentSettings.position, to: input,
                 externalRouteActive: AirPodsTrackRecorder.shared.isActive)
+        } else {
+            CaptureMicrophoneConfiguration.clearStereoPattern()
         }
         if !AirPodsTrackRecorder.shared.isActive, currentSettings.singleCameraMode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
             input.multichannelAudioMode = .firstOrderAmbisonics

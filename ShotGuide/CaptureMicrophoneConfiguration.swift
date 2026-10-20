@@ -65,6 +65,15 @@ enum CaptureMicrophoneConfiguration {
         }
     }
 
+    /// Other modes (ambisonic capture) must not inherit the stereo pattern an earlier Video "All"
+    /// take left on the shared audio session.
+    static func clearStereoPattern() {
+        guard let selected = AVAudioSession.sharedInstance().availableInputs?
+            .first(where: { $0.portType == .builtInMic })?.selectedDataSource,
+              selected.selectedPolarPattern == .stereo else { return }
+        try? selected.setPreferredPolarPattern(nil)
+    }
+
     /// Selects the built-in microphone on the side the camera faces, with a directional
     /// (cardioid) pattern when offered. Returns the selected data source name, or nil when
     /// the device does not expose a matching source (the system default is kept).
