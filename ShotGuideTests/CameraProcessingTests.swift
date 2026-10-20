@@ -206,6 +206,48 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(output.data, data)
     }
 
+    /// VFMT1020: lists the Video-mode resolution/frame-rate options per lens, aspect and HDR state.
+    func testVFMT1020VideoOptionsPerLens() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+            "Existing camera permission required")
+        let service = CameraCaptureService()
+        var rows: [String] = []
+        do {
+            var settings = ShotGuideCaptureSettings.default
+            settings.mode = .video; settings.position = .back; settings.lensID = nil
+            settings.videoResolution = CaptureVideoResolution(width: 1920, height: 1080); settings.frameRate = 30
+            settings.videoCodec = .hevc; settings.aspectRatio = .sixteenByNine
+            settings.hdrEnabled = false; settings.horizonLockMode = .off; settings.includeAudio = false
+            var started = false
+            for _ in 0..<4 where !started {
+                do { _ = try await service.start(settings: settings); started = true }
+                catch CaptureError.cameraUnavailable { await service.reset(); try await Task.sleep(for: .seconds(3)) }
+            }
+            let capability = await service.currentCapability()
+            rows.append("formats_total=\(capability.formats.count) lenses=\(capability.lenses.map { "\($0.localizedName)|\($0.position)|virtual=\($0.isVirtualDevice)" })")
+            for position in [CameraLensPosition.back, .front] {
+                for lens in capability.lenses where lens.position == position {
+                    for aspect in [CameraAspectRatio.sixteenByNine, .fourByThree] {
+                        for hdr in [false, true] {
+                            var s = settings
+                            s.position = position; s.lensID = lens.id; s.aspectRatio = aspect; s.hdrEnabled = hdr
+                            let options = VideoCombinationFormatPolicy.options(settings: s, capability: capability)
+                            var byResolution: [String: [Int]] = [:]
+                            for o in options { byResolution["\(o.width)x\(o.height)", default: []].append(Int(o.frameRate.rounded())) }
+                            let text = byResolution.keys.sorted().map { "\($0):\(Set(byResolution[$0]!).sorted())" }.joined(separator: " ")
+                            rows.append("\(position) \(lens.localizedName) virtual=\(lens.isVirtualDevice) aspect=\(aspect) hdr=\(hdr) -> \(text)")
+                        }
+                    }
+                }
+            }
+            await service.reset()
+        } catch { await service.reset(); throw error }
+        print("VFMT1020\n" + rows.joined(separator: "\n"))
+        let attachment = XCTAttachment(string: rows.joined(separator: "\n"))
+        attachment.name = "VFMT1020"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
     /// RESTART1020: service-level stop -> next-take-ready timing on a real camera (no UI automation).
     /// Measures stopRecording() and the following startRecording() for 1080p and 4K Video takes.
     func testRESTART1020StopToNextTakeAcceptedTiming() async throws {

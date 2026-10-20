@@ -2024,3 +2024,9 @@ python3 baseline-safety/seal.py
 - 사용자 결정: 섹션으로 전부 표시(해당 모드가 아니면 흐리게·비활성), 상단에 이미 있는 조작은 패널에서 제외(플래시·타이머·라이브·포커스·화이트밸런스·EV·마이크·수평고정·LUT·깊이·조리개는 이미 제외, 코덱만 설정 유지 — 상단 포맷 칩은 표시 전용), 기존 순서·영문 이름 유지.
 - 구성: General(Output storage) · Video(Codec) · Multi-Camera(Audio files, Background composition, 성능·품질·인코더·처리 방식) · Dual Aspect(Dual Recording) · Creator(Creator Prompter) · Multi Photo(Composition FOV) · Cinematic(상태·포커스) · Analysis(분석 토글·마이크 위젯·전면 화면 조명) · 진단·버전. 새 컨트롤 추가 없음, 접근성 식별자 유지.
 - 검증: iPhone 11 Pro `ShotGuideTests` 822건, 42 skip, 실패 0. 화면 배치·비활성 표시는 UI 자동화 불가로 육안 확인 전(사용자 확인 필요).
+
+## VFMT1020: Video 해상도/프레임 목록 비교 (이전 빌드 vs 현재)
+- `testVFMT1020VideoOptionsPerLens`: 렌즈·화면 비율(16:9/4:3)·HDR별 `VideoCombinationFormatPolicy.options` 목록을 출력.
+- iPhone 11 Pro에서 `74d961f`(세션 시작)와 현재(`1f0961d`+프로브)를 비교: 32줄 **완전 동일**. 마이크 모드(Auto/All)는 목록 계산에 관여하지 않음(코드·실측 모두 확인).
+- 목록이 달라 보이는 조건: ① 4:3은 센서 4:3 포맷만(빌드 28, NATIVE43), ② 가상 렌즈(Triple/Dual/Dual Wide)는 아이폰11 Pro에서 4K 30fps·1080p/720p 60fps까지만, 물리 렌즈는 4K 60·1080p 120/240까지, ③ 수평 고정은 하드웨어 예산 초과 조합 제외.
+- iPhone 18 Pro Max에서는 가상 렌즈도 4K 60fps까지 나오고 1080p/720p 120/240은 물리 렌즈에서만 나옴.
