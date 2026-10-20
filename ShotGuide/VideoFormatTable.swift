@@ -67,17 +67,15 @@ struct VideoFormatTable: Equatable {
         return Array(Set(rates)).sorted(by: >)
     }
 
-    /// Aspect ratios that exist for the pinned resolution / frame rate. Without those pins every aspect is
-    /// offered, because any raster can be cropped to it.
-    func aspects(pins: Pins, including current: CameraAspectRatio) -> [CameraAspectRatio] {
-        guard pins.resolution != nil || pins.frameRate != nil else { return CameraAspectRatio.allCases }
+    /// Aspect ratios this camera records natively (no crop), narrowed by the pinned resolution / frame rate.
+    /// An aspect with no native raster is not offered at all.
+    func aspects(pins: Pins) -> [CameraAspectRatio] {
         let candidates = matching(aspect: nil, resolution: pins.resolution, frameRate: pins.frameRate)
-        let available = CameraAspectRatio.allCases.filter { aspect in
-            aspect == current || candidates.contains {
+        return CameraAspectRatio.allCases.filter { aspect in
+            candidates.contains {
                 VideoCombinationFormatPolicy.isNativeAspect(width: $0.width, height: $0.height, aspect: aspect)
             }
         }
-        return available
     }
 
     // MARK: selection after a tap

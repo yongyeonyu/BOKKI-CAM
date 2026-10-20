@@ -2054,3 +2054,9 @@ python3 baseline-safety/seal.py
 - **기본값(D):** 화면 비율에 맞는 래스터 중 최대 해상도 → 그 해상도의 최고 프레임(`selectMaximumCombinationFormat`, `preferredDefaultVideoFormat`, `highestResolutionFormat`). 이 업데이트 후 첫 실행에 모드별 기억 포맷을 한 번 초기화(`camera.formatDefaultsVersion` 2).
 - **연동 필터(E):** `VideoFormatTable` — 비율·해상도·프레임 중 누른 값을 고정(pin)하고 나머지 두 목록은 센서에 실제 있는 조합만 표시(안 맞는 것은 숨김), 고정값을 다시 누르면 해제. 고르면 나머지가 가능한 조합으로 자동 보정(비율→최대 해상도/최고 프레임, 해상도→프레임 유지 또는 최고, 프레임→해당 프레임 가능한 래스터). 네이티브가 없는 비율(예: 후면 1:1)은 현재 래스터를 크롭. 화면 탭 동작은 UI 자동화 불가로 육안 확인 전.
 - **검증:** iPhone 11 Pro `ShotGuideTests` 831건·43 skip·실패 0(최종 소스). iPhone 18 Pro Max: 새 유닛(표 필터·카탈로그·기본값 등) 통과, HFR(4K@120)·4:3 크롭 실녹화 통과. 18에서 오디오를 켠 녹화 프로브(MICRES·RESTART)는 테스트 중 호스트 앱이 멀티카메라를 열어 카메라를 빼앗는 경쟁으로 불안정(앞선 18 실행에서는 통과) — 제품 결함이 아닌 테스트 환경 경쟁으로 판단하나 이번 최종 소스에서는 18 오디오 녹화 프로브 재통과를 확인하지 못함.
+
+## UIFMT1020F: 네이티브 비율만 표시 + TestFlight 1.0.3 (40)
+- 비율 목록은 이 카메라가 크롭 없이 기록하는(네이티브 래스터가 있는) 비율만 표시(`VideoFormatTable.aspects(pins:)`), 해상도/프레임을 고정하면 그에 맞는 네이티브 비율로 더 좁아짐. 네이티브가 없는 비율(후면 1:1 등)은 표시하지 않고, 저장된 비율이 목록에 없으면 메뉴를 열 때 가장 가까운 네이티브 비율로 이동(`normalizeVideoAspectToNative`). 수평 고정 중에는 기존 제한 목록 유지.
+- 검증: iPhone 11 Pro `VideoCombinationFormatPolicyTests`·`CameraFeatureModelsTests` 261건 통과(`testPRVCRS1003…` 1회 일시 실패, 단독 재실행 통과).
+- TestFlight 1.0.3(40): 소스 `9e1262d`(빌드 번호 40), Delivery UUID/build ID `853da213-b9ff-4a4a-9c2e-54607d309d6d`, 트레인 1.0.3 VALID, BOKKI CAM Internal 그룹(`6a07ae25-…`) 추가 204·그룹 빌드 목록 최상단·`IN_BETA_TESTING`(API 기준), '테스트할 내용' ko/en-US 입력. 산출물 `~/SG2801-devlogs/TF40/`. 빌드 40에는 설정 패널 통합·4:3 전체 포맷→연동 필터·4K 120·센서 카탈로그·멀티캠 실제 센서·모드별 기본값이 포함되고, **네이티브 비율만 표시(F)는 40 이후 커밋**(다음 빌드).
+- App Review: 제출은 여전히 빌드 39(WAITING_FOR_REVIEW) — 40으로 교체하려면 제출 취소 후 재제출(대기열 초기화)이 필요해 사용자 결정 대기.

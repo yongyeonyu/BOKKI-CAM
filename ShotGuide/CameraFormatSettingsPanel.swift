@@ -154,6 +154,15 @@ struct CameraFormatSettingsPanel: View {
         .accessibilityIdentifier("shotguide.camera.videoResolution.\(resolution.rawValue)")
     }
 
+    // UIFMT1020F: only native aspects are offered, so a stored aspect this camera cannot record natively
+    // (for example 1:1 on the rear camera) moves to the nearest native one.
+    private func normalizeVideoAspectToNative() {
+        guard mode == .video, !settings.horizonLockMode.isEnabled else { return }
+        let native = formatTable.aspects(pins: .init())
+        guard !native.isEmpty, !native.contains(settings.aspectRatio), let first = native.first else { return }
+        apply(formatTable.selecting(aspect: first, current: currentSelection))
+    }
+
     private func selectVideoResolution(_ resolution: CaptureVideoResolution) {
         if let pinned = pinnedResolution, sameVideoResolution(pinned, resolution) {
             pinnedResolution = nil
@@ -278,7 +287,7 @@ struct CameraFormatSettingsPanel: View {
             ForEach(settings.horizonLockMode.isEnabled
                     ? (mode == .video ? [.fourByThree, .oneByOne] : [.fourByThree])
                     : (mode == .video && isVideo
-                        ? formatTable.aspects(pins: pins, including: settings.aspectRatio)
+                        ? formatTable.aspects(pins: pins)
                         : CameraAspectRatio.allCases)) { ratio in
                 popoverRow(title: ratio.rawValue, selected: settings.aspectRatio == ratio) {
                     if mode == .video, isVideo, !settings.horizonLockMode.isEnabled {
@@ -312,6 +321,7 @@ struct CameraFormatSettingsPanel: View {
             }
         }
         .foregroundStyle(.white)
+        .onAppear { normalizeVideoAspectToNative() }
     }
 
     private func sameVideoResolution(_ a: CaptureVideoResolution, _ b: CaptureVideoResolution) -> Bool {

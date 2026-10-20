@@ -6013,7 +6013,10 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         let uhd = CaptureVideoResolution.uhd4K
         // Nothing pinned: everything is listed.
         XCTAssertEqual(table.resolutions(pins: .init()).count, 5)
-        XCTAssertEqual(table.aspects(pins: .init(), including: .sixteenByNine), CameraAspectRatio.allCases)
+        // Only aspects with a native raster are offered; 1:1 has none here.
+        XCTAssertFalse(table.aspects(pins: .init()).contains(.oneByOne))
+        XCTAssertTrue(table.aspects(pins: .init()).contains(.sixteenByNine))
+        XCTAssertTrue(table.aspects(pins: .init()).contains(.fourByThree))
         // Aspect pinned: only rasters with that aspect, and only their frame rates.
         XCTAssertEqual(Set(table.resolutions(pins: .init(aspect: .fourByThree)).map(\.width)), [4032, 1920])
         XCTAssertEqual(table.frameRates(pins: .init(aspect: .fourByThree)), [60, 30])
@@ -6022,10 +6025,8 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         XCTAssertEqual(Set(table.resolutions(pins: .init(frameRate: 240)).map(\.width)), [1920, 1280])
         // Resolution pinned: its frame rates and its native aspects.
         XCTAssertEqual(table.frameRates(pins: .init(resolution: uhd)), [120, 60, 30])
-        let aspectsFor4032 = table.aspects(pins: .init(resolution: CaptureVideoResolution(width: 4032, height: 3024)),
-                                           including: .sixteenByNine)
-        XCTAssertTrue(aspectsFor4032.contains(.fourByThree))
-        XCTAssertFalse(aspectsFor4032.contains(.oneByOne))
+        let aspectsFor4032 = table.aspects(pins: .init(resolution: CaptureVideoResolution(width: 4032, height: 3024)))
+        XCTAssertEqual(aspectsFor4032, [.fourByThree])
         // A tap changes only what it must: aspect 4:3 from 4K60 -> largest 4:3 raster.
         let from4K = VideoFormatTable.Selection(resolution: uhd, frameRate: 60, aspect: .sixteenByNine)
         XCTAssertEqual(table.selecting(aspect: .fourByThree, current: from4K),
