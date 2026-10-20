@@ -2060,3 +2060,14 @@ python3 baseline-safety/seal.py
 - 검증: iPhone 11 Pro `VideoCombinationFormatPolicyTests`·`CameraFeatureModelsTests` 261건 통과(`testPRVCRS1003…` 1회 일시 실패, 단독 재실행 통과).
 - TestFlight 1.0.3(40): 소스 `9e1262d`(빌드 번호 40), Delivery UUID/build ID `853da213-b9ff-4a4a-9c2e-54607d309d6d`, 트레인 1.0.3 VALID, BOKKI CAM Internal 그룹(`6a07ae25-…`) 추가 204·그룹 빌드 목록 최상단·`IN_BETA_TESTING`(API 기준), '테스트할 내용' ko/en-US 입력. 산출물 `~/SG2801-devlogs/TF40/`. 빌드 40에는 설정 패널 통합·4:3 전체 포맷→연동 필터·4K 120·센서 카탈로그·멀티캠 실제 센서·모드별 기본값이 포함되고, **네이티브 비율만 표시(F)는 40 이후 커밋**(다음 빌드).
 - App Review: 제출은 여전히 빌드 39(WAITING_FOR_REVIEW) — 40으로 교체하려면 제출 취소 후 재제출(대기열 초기화)이 필요해 사용자 결정 대기.
+
+## IP18FINAL1020: 아이폰18 Pro Max(iOS 27.2) 전 기능 최종 점검 (소스 `0922468`)
+- `ShotGuideTests` 전체: 831건, 40 skip, 6 실패(예상 밖 2). 실패는 모두 단독/조용한 조건에서 재확인: 햅틱+마이크 2건(앞선 테스트가 남긴 오디오 세션 상태 때문에 순서 의존, 단독 통과 이력), `testMCROTA1009…`(프레임레이트 25 vs 30 / 첫 프레임 쌍 실패가 간헐, 재실행 통과), `testHFR1020…`(다른 카메라 세션과 겹치면 `Horizon video writer backlog…`/`cameraUnavailable`).
+- 호스트 앱이 자체 카메라 세션을 열지 않는 조용한 조건(`-ShotGuideUITestPerformanceManualStart` 등)에서 전부 통과: 
+  - 4K@120 실녹화(Back Camera, 3초 3/3, **20초 2/2** — 길이 20.0초·120fps, 쓰기 백로그 없음).
+  - 마이크: Auto → Subcardioid 1채널, All → Stereo 2채널, 1080p·4K 해상도 동일(`wind_noise_supported=true`).
+  - 정지→다음 촬영 수락: 1080p stop 223~250ms·수락 22~53ms, 4K stop 319~332ms·수락 28~33ms.
+  - 4K 16:9 포맷 + 4:3 → 2880x2160(크롭, stop 1.46초).
+  - 멀티캠 센서: `supportedBackCameraIDs = Back Camera, Telephoto, Ultra Wide`(합친 카메라 제외), 앱 목록 1080p@[24,25,30,60]·1920x1440@[24,25,30,60]·4K@[24,25,30].
+  - 센서 카탈로그: iPhone19,7 / iOS 27.2 빌드로 센서 5개(전면 Front Ultra Wide 포함)·포맷 334건 저장.
+- 한계: 4K 120은 쓰기 경로가 무거워 다른 카메라 작업과 겹치면 실패할 수 있음(조용한 조건 20초까지 확인, 더 긴 테이크·열 상태 미확인). 화면 탭 동작(설정 패널 통합, 연동 필터, 낮은 해상도 접기)은 UI 자동화 불가로 육안 확인 전.
