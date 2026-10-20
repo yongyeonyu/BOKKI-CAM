@@ -1989,3 +1989,9 @@ python3 baseline-safety/seal.py
 - 도달 불가였던 ACTLAT1006 전용 미리보기 그래프(`ActionPreviewOutputRuntime`, 재구성·싱크 경로)를 `CameraCaptureService`에서 제거. `videoDataMultiplexer` 싱크 바인딩은 그대로 유지.
 - 아이폰11 Pro `ShotGuideTests` 전체: 819건, 41 skip, 실패 0.
 - MCROT1020(합성 1080p30 두 카메라 10초, HEVC): appendVideo 호출 p50 2.5ms / p99 5.0ms / max 17.2ms, 33ms 초과 0건, `multicam_segment_rotation_wait`(>0.25s) 이벤트 0건 → 락 구조 변경 불필요. 4K·실카메라·오디오 동반 조건은 미측정.
+
+## TFREL1020A: TestFlight 1.0.3 (38)
+- 소스 `140342a`(5152211 + 빌드 번호 38). `xcodebuild archive`(Release, generic iOS) → `-exportArchive`(app-store-connect, 팀 4FWG8XXYM7) → `xcrun altool --upload-app`, Delivery UUID `fa6ed74c-af2a-483a-852f-84adae82a4d5`. 산출물 `~/SG2801-devlogs/TF38/`.
+- 빌드 선택은 번호와 트레인 모두 확인: build ID = Delivery UUID, version 38, preReleaseVersion 1.0.3, processingState VALID.
+- BOKKI CAM Internal 그룹(`6a07ae25-4122-4f8d-b215-16874a39683b`)에 추가(204). 그룹 빌드 목록 최상단에 38 노출, 그룹 테스터 1명, buildBetaDetail `internalBuildState=IN_BETA_TESTING`. 테스터 앱 화면 노출은 API로만 확인(웹/앱 화면 미확인).
+- 포함: 파일 분할 리팩토링, 테스트 정렬, 액션 미리보기 코드 제거, 멀티캠 `finish()` 스냅샷 수정(534b484).
