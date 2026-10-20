@@ -206,6 +206,62 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertEqual(output.data, data)
     }
 
+    /// MICRES1020: Mic Auto/All must never change the recorded video resolution. Real device only;
+    /// skipped without existing camera and microphone permission for the test host.
+    func testMICRES1020MicrophoneModeKeepsVideoResolution() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil)
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+            "Existing camera/microphone permission required")
+        var rows: [String] = []
+        for resolution in [CaptureVideoResolution(width: 1920, height: 1080), .uhd4K] {
+            for mode in [CaptureMicrophoneMode.auto, .all] {
+                let service = CameraCaptureService()
+                do {
+                    var settings = ShotGuideCaptureSettings.default
+                    settings.mode = .video; settings.position = .back; settings.lensID = nil
+                    settings.videoResolution = resolution; settings.frameRate = 30; settings.videoCodec = .hevc
+                    settings.aspectRatio = .sixteenByNine; settings.videoCaptureFraming = .landscape
+                    settings.hdrEnabled = false; settings.horizonLockMode = .off
+                    settings.includeAudio = true; settings.saveToPhotos = false
+                    settings.microphoneMode = mode
+                    await service.setVideoRotationAngle(0, physicalOrientation: .landscapeRight,
+                                                        usesHorizonLevelRotation: false)
+                    _ = try await service.start(settings: settings)
+                    try await Task.sleep(for: .seconds(1))
+                    try await service.startRecording(settings: settings)
+                    try await Task.sleep(for: .seconds(3))
+                    let result = try await service.stopRecording(deferPostProcessing: true)
+                    let asset = AVURLAsset(url: try XCTUnwrap(result.fileURL))
+                    let videoTracks = try await asset.loadTracks(withMediaType: .video)
+                    let video = try XCTUnwrap(videoTracks.first)
+                    let size = try await video.load(.naturalSize)
+                    let audio = try await asset.loadTracks(withMediaType: .audio)
+                    var channels = 0
+                    if let audioTrack = audio.first {
+                        let formats = try await audioTrack.load(.formatDescriptions)
+                        if let format = formats.first,
+                           let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format) {
+                            channels = Int(asbd.pointee.mChannelsPerFrame)
+                        }
+                    }
+                    XCTAssertEqual(Int(size.width), resolution.width, "mic \(mode) changed the video width")
+                    XCTAssertEqual(Int(size.height), resolution.height, "mic \(mode) changed the video height")
+                    XCTAssertFalse(audio.isEmpty, "mic \(mode) recorded no audio")
+                    rows.append("\(resolution.width)x\(resolution.height) mic=\(mode) video=\(Int(size.width))x\(Int(size.height)) audio_tracks=\(audio.count) channels=\(channels)")
+                    await service.reset()
+                } catch {
+                    await service.reset()
+                    throw error
+                }
+            }
+        }
+        let attachment = XCTAttachment(string: rows.joined(separator: "\n"))
+        attachment.name = "MICRES1020"; attachment.lifetime = .keepAlways
+        add(attachment)
+        print("MICRES1020\n" + rows.joined(separator: "\n"))
+    }
+
     // OMNASP1009: actual camera/microphone capture without the UI automation authentication gate.
     func testOMNASP1009ActualOmniOnAndOffSavePortraitFourByThreeAtSupportedResolutions() async throws {
         let args = ProcessInfo.processInfo.arguments

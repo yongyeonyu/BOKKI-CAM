@@ -1995,3 +1995,7 @@ python3 baseline-safety/seal.py
 - 빌드 선택은 번호와 트레인 모두 확인: build ID = Delivery UUID, version 38, preReleaseVersion 1.0.3, processingState VALID.
 - BOKKI CAM Internal 그룹(`6a07ae25-4122-4f8d-b215-16874a39683b`)에 추가(204). 그룹 빌드 목록 최상단에 38 노출, 그룹 테스터 1명, buildBetaDetail `internalBuildState=IN_BETA_TESTING`. 테스터 앱 화면 노출은 API로만 확인(웹/앱 화면 미확인).
 - 포함: 파일 분할 리팩토링, 테스트 정렬, 액션 미리보기 코드 제거, 멀티캠 `finish()` 스냅샷 수정(534b484).
+
+## MICRES1020: 마이크 Auto/All 실녹화 해상도 확인 (미완료)
+- `testMICRES1020MicrophoneModeKeepsVideoResolution` 추가(1080p·4K × Auto·All, 3초 녹화, 영상 크기·오디오 트랙·채널 수 기록).
+- 아이폰11 실행 2회 모두 `cameraUnavailable`(다른 세션 사용 후에도 동일, 폰 화면 잠금 추정)로 측정 못함. `RestartTimingUITests`도 "Timed out while enabling automation mode"로 실행 못함. 폰 잠금 해제 + 설정 > 개발자 > UI 자동화 활성화 후 재실행 필요.
