@@ -4942,11 +4942,17 @@ actor CameraCaptureService {
     private func usesSharedHighRateMovieData(for settings: ShotGuideCaptureSettings) -> Bool {
         // VIDNR1018A: video modes keep their native ISP recording path (wide camera,
         // MovieFileOutput, no re-encode); the depth monitor must not change recording quality.
+        // SPDOPT1021: same crop ratio the recorder gets (line ~2914), so a take that would be re-exported
+        // after Stop is written cropped instead.
+        let landscapeCropRatio = settings.forcesLandscapeVideoOutput
+            ? VideoFramingGeometry.landscapeRatio(settings.aspectRatio)
+            : Self.aspectCropRatio(for: settings.aspectRatio)
         return VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
             mode: settings.singleCameraMode,
             horizonLockEnabled: settings.horizonLockMode.isEnabled,
             timeLapseIntervalSeconds: settings.timeLapseIntervalSeconds, requestedFPS: settings.frameRate,
-            requestedWidth: settings.videoResolution.width, requestedHeight: settings.videoResolution.height)
+            requestedWidth: settings.videoResolution.width, requestedHeight: settings.videoResolution.height,
+            requestedLandscapeCropRatio: landscapeCropRatio.map(Double.init))
     }
 
     private func wantsFastIndependentVideoPreview(for settings: ShotGuideCaptureSettings) -> Bool {

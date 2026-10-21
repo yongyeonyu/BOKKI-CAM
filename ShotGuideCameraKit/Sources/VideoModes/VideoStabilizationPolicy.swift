@@ -132,7 +132,8 @@ public enum VideoModeStabilizationPolicy {
     public static func requiresSharedHighRateMovieData(
         mode: CameraMode,
         horizonLockEnabled: Bool, timeLapseIntervalSeconds: Double, requestedFPS: Double,
-        requestedWidth: Int = 0, requestedHeight: Int = 0
+        requestedWidth: Int = 0, requestedHeight: Int = 0,
+        requestedLandscapeCropRatio: Double? = nil
     ) -> Bool {
         mode == .video
             && !horizonLockEnabled && timeLapseIntervalSeconds == 0
@@ -141,7 +142,23 @@ public enum VideoModeStabilizationPolicy {
                 // OISAU1014A: a full-sensor 12MP/30 stream also loses cadence
                 // when MovieFileOutput and the preview tap encode separate inputs.
                 || (requestedWidth > 0 && requestedHeight > 0
-                    && Double(requestedWidth) * Double(requestedHeight) > 3840 * 2160))
+                    && Double(requestedWidth) * Double(requestedHeight) > 3840 * 2160)
+                // SPDOPT1021: a 4K take that needs an aspect crop was re-exported in full after
+                // Stop (1.3-2.0 s on A13). The shared writer crops while encoding, so Stop finishes at once.
+                || needsWriterAspectCrop(
+                    width: requestedWidth, height: requestedHeight, landscapeRatio: requestedLandscapeCropRatio))
+    }
+
+    /// SPDOPT1021: true for a 4K-or-larger source whose centre crop to `landscapeRatio` (width / height of the
+    /// landscape raster) removes pixels. Below 4K the post-Stop export is under 0.2 s, so it stays on MovieFileOutput.
+    public static func needsWriterAspectCrop(width: Int, height: Int, landscapeRatio: Double?) -> Bool {
+        guard let landscapeRatio, landscapeRatio.isFinite, landscapeRatio > 0,
+              width > 0, height > 0,
+              Double(width) * Double(height) >= 3840 * 2160 else { return false }
+        let croppedWidth = min(Double(width), Double(height) * landscapeRatio)
+        let croppedHeight = min(Double(height), Double(width) / landscapeRatio)
+        func even(_ value: Double) -> Int { Int(value / 2) * 2 }
+        return even(croppedWidth) < width || even(croppedHeight) < height
     }
 
     /// ACTPER1005: native preview connections may accept a stabilization
