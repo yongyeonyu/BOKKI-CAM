@@ -237,11 +237,10 @@ struct CreatorTeleprompterSettingsView: View {
         if data.starts(with: [0xFE, 0xFF]) {
             return String(data: data.dropFirst(2), encoding: .utf16BigEndian)
         }
-        if let utf8 = String(data: data, encoding: .utf8) {
-            return utf8.hasPrefix("\u{FEFF}") ? String(utf8.dropFirst()) : utf8
-        }
-        return String(data: data, encoding: .utf16LittleEndian)
-            ?? String(data: data, encoding: .utf16BigEndian)
+        // BOM-less data that is not UTF-8 is rejected rather than guessed as UTF-16,
+        // which would silently turn CP949/Windows-1252 bytes into garbled text.
+        guard let utf8 = String(data: data, encoding: .utf8) else { return nil }
+        return utf8.hasPrefix("\u{FEFF}") ? String(utf8.dropFirst()) : utf8
     }
 
     private enum PromptImportError: LocalizedError {

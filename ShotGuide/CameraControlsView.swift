@@ -200,7 +200,6 @@ enum ShotGuideCameraControlMetrics {
 struct CameraControlsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var quickTakeGestureStarted = false
-    @State private var recordingIndicatorPulse = false
     @GestureState private var modePickerDragInProgress = false
     @State private var modePickerDragging = false
     @State private var modePickerInteraction = ModePickerInteractionReducer()
@@ -257,7 +256,6 @@ struct CameraControlsView: View {
     /// yellow when a colour LUT is active.
     var lutIsActive: Bool = false
     @Binding var processingOptions: CameraProcessingOptions
-    let onAdvancedSettings: () -> Void
     let onDualRecordingSettings: () -> Void
     let onCreatorSettings: () -> Void
     let onGuides: () -> Void
@@ -346,7 +344,6 @@ struct CameraControlsView: View {
         onLUT: @escaping () -> Void = {},
         lutIsActive: Bool = false,
         processingOptions: Binding<CameraProcessingOptions> = .constant(CameraProcessingOptions()),
-        onAdvancedSettings: @escaping () -> Void = {},
         onDualRecordingSettings: @escaping () -> Void = {},
         onCreatorSettings: @escaping () -> Void = {},
         onGuides: @escaping () -> Void = {},
@@ -403,7 +400,6 @@ struct CameraControlsView: View {
         self.onLUT = onLUT
         self.lutIsActive = lutIsActive
         self._processingOptions = processingOptions
-        self.onAdvancedSettings = onAdvancedSettings
         self.onDualRecordingSettings = onDualRecordingSettings
         self.onCreatorSettings = onCreatorSettings
         self.onGuides = onGuides
@@ -720,11 +716,6 @@ struct CameraControlsView: View {
         }
     }
 
-    @ViewBuilder
-    private var topFormatTrailingControl_OLD_UNUSED: some View {
-        EmptyView()
-    }
-
     private var dualVideoSummaryControl: some View {
         VStack(alignment: .center, spacing: 1) {
             Text(dualVideoSummaryLine(for: .front))
@@ -778,14 +769,6 @@ struct CameraControlsView: View {
             shutterBinding: Binding(get: { settings.manualExposureDurationSeconds },
                                     set: { settings.manualExposureDurationSeconds = $0; notifySettingsChanged() })
         )
-    }
-
-    private var availablePhotoCodecs: [CapturePhotoCodec] {
-        guard capability.hasFrontCamera || capability.hasBackCamera else { return [] }
-        var codecs: [CapturePhotoCodec] = [.jpeg]
-        if capability.photoQuality.supportsHEIF { codecs.insert(.heif, at: 0) }
-        if capability.supportsRAW { codecs.append(.raw) }
-        return codecs
     }
 
     private var videoCodecChoices: [CaptureVideoCodec] {
@@ -1348,21 +1331,6 @@ struct CameraControlsView: View {
         .frame(minHeight: 28)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.camera.captureInfoRow")
-    }
-
-    private var topLeftFormatPopover: some View {
-        CameraFormatSettingsPanel(
-            mode: $mode,
-            settings: $settings,
-            isRecording: $isRecording,
-            isVideoFormatPopoverPresented: $isVideoFormatPopoverPresented,
-            showLowPhotoResolutions: $showLowPhotoResolutions,
-            capability: capability,
-            outputIsPortrait: outputIsPortrait,
-            videoResolutionLabel: videoResolutionLabel,
-            resolutionOnly: Self.resolutionOnly,
-            notifySettingsChanged: notifySettingsChanged
-        )
     }
 
     private var videoFormatControls: some View {
@@ -2047,6 +2015,7 @@ struct CameraControlsView: View {
                 .onEnded { value in
                     if quickTakeGestureStarted {
                         quickTakeGestureStarted = false
+                        guard !isCaptureDisabled else { return }
                         onCapture()
                     } else if case .second(true, _) = value {
                         quickTakeGestureStarted = false
@@ -2300,30 +2269,6 @@ struct CameraControlsView: View {
         default:
             13
         }
-    }
-
-    private func adjustmentTile<Content: View>(
-        title: String,
-        value: String,
-        symbol: String,
-        action: @escaping () -> Void,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: CameraSettingsUIStyle.rowSpacing) {
-            Button(action: action) {
-                Label {
-                    Text("\(title)  \(value)")
-                        .font(CameraSettingsUIStyle.rowFont)
-                } icon: {
-                    Image(systemName: symbol)
-                }
-            }
-            content()
-        }
-        .padding(.horizontal, CameraSettingsUIStyle.rowHorizontalPadding)
-        .padding(.vertical, CameraSettingsUIStyle.rowVerticalPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cameraSettingsRowSurface()
     }
 
     private func compactToggle(title: String, symbol: String, isOn: Binding<Bool>) -> some View {
@@ -2590,25 +2535,6 @@ struct CameraControlsView: View {
         }
     }
 
-    private func processingQualityTitle(_ quality: CameraProcessingQuality) -> String {
-        switch quality {
-        case .economy: return "Economy"
-        case .balanced: return "Balanced"
-        case .enhanced: return "Enhanced"
-        case .maximum: return "Maximum"
-        }
-    }
-
-    private func processingStyleTitle(_ style: CameraProcessingStyle) -> String {
-        switch style {
-        case .natural: return "Natural"
-        case .warm: return "Warm"
-        case .cool: return "Cool"
-        case .highContrast: return "High Contrast"
-        case .monochrome: return "Monochrome"
-        }
-    }
-
     private var cinematicApertureRange: ClosedRange<Double> {
         let minimum = cinematicApertureMinimum
         let maximum = cinematicApertureMaximum
@@ -2636,21 +2562,6 @@ struct CameraControlsView: View {
         return statusDefault.isFinite && statusDefault > 0
             ? statusDefault
             : (capability.cinematicDefaultAperture > 0 ? capability.cinematicDefaultAperture : 4.5)
-    }
-
-    private var cinematicApertureTitle: String {
-        let requested = cinematicApertureBinding.wrappedValue
-        let applied = cinematicAppliedAperture
-        let requestedTitle = ApertureControlScale.title(requested)
-        guard applied > 0, abs(Double(applied) - requested) >= 0.005 else {
-            return requestedTitle
-        }
-        return "\(requestedTitle) → \(ApertureControlScale.title(Double(applied)))"
-    }
-
-    private var cinematicRequestedAperture: Float {
-        let requested = capability.cinematicStatus.requestedAperture
-        return requested.isFinite && requested > 0 ? requested : settings.simulatedAperture
     }
 
     private var cinematicAppliedAperture: Float {
@@ -2782,10 +2693,6 @@ struct CameraControlsView: View {
         notifySettingsChanged()
     }
 
-    private var photoFormatTitle: String {
-        "\(photoCodecTitle) \(photoResolutionTitle)"
-    }
-
     private var outputStoragePolicyTitle: String {
         outputStoragePolicyTitle(settings.outputStoragePolicy)
     }
@@ -2811,27 +2718,8 @@ struct CameraControlsView: View {
         min(max(Double(settings.portraitLightingIntensity), 0), 1)
     }
 
-    private var portraitLightingIntensityTitle: String {
-        "\(Int((portraitLightingIntensityValue * 100).rounded()))%"
-    }
 
 
-
-
-    private func portraitLightingReasonTitle(_ rawValue: String) -> String {
-        switch rawValue {
-        case PortraitLightingUnavailableReason.depthUnavailable.rawValue:
-            return "Depth unavailable"
-        case PortraitLightingUnavailableReason.personMaskUnavailable.rawValue:
-            return "Person mask unavailable"
-        case PortraitLightingUnavailableReason.invalidSource.rawValue:
-            return "Invalid source"
-        case PortraitLightingUnavailableReason.unsupportedCodec.rawValue:
-            return "Unsupported codec"
-        default:
-            return rawValue.replacingOccurrences(of: "_", with: " ")
-        }
-    }
 
     private var photoCodecTitle: String {
         settings.photoCodec.rawValue.uppercased()
@@ -2950,15 +2838,6 @@ struct CameraControlsView: View {
         }
     }
 
-    private func setPhotoCodec(_ codec: CapturePhotoCodec) {
-        settings.photoCodec = codec
-        if codec == .raw {
-            settings.livePhotoEnabled = false
-            settings.aspectRatio = .fourByThree
-        }
-        notifySettingsChanged()
-    }
-
     private var exposureText: String {
         let value = settings.clampedExposure
         if value == 0 { return "0" }
@@ -2970,20 +2849,6 @@ struct CameraControlsView: View {
             get: { settings.clampedExposure },
             set: {
                 settings.exposureBias = Float($0)
-                notifySettingsChanged()
-            }
-        )
-    }
-
-    private var livePhotoBinding: Binding<Bool> {
-        Binding(
-            get: { settings.livePhotoEnabled },
-            set: {
-                settings.livePhotoEnabled = $0
-                if $0 {
-                    settings.aspectRatio = .fourByThree
-                    if settings.photoCodec == .raw { settings.photoCodec = .heif }
-                }
                 notifySettingsChanged()
             }
         )
@@ -3137,14 +3002,3 @@ struct CameraControlsView: View {
             .ignoresSafeArea()
         }
 }
-
-/// Viewfinder brightness.
-///
-/// Screen brightness is the only thing that actually helps when the
-/// viewfinder is unreadable outdoors. Exposure compensation - already in this
-/// panel - changes the captured image instead, which does not make the screen
-/// easier to see. This is scoped to the panel: the system level is captured
-/// when the tile appears and restored when it disappears, so dismissing the
-/// panel never leaves the device dimmed.
-
-

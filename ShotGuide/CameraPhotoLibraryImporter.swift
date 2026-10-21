@@ -138,7 +138,8 @@ actor CameraPhotoLibraryImporter {
                     firstError = firstError ?? error
                 }
             }
-            if let firstError { throw firstError }
+            // Report per-item results when at least one item was saved.
+            if let firstError, identifiers.isEmpty { throw firstError }
         }
         let results = pending.map { item -> (saved: Bool, identifier: String?) in
             let identifier = identifiers[item.job.id]
@@ -446,6 +447,10 @@ actor CameraPhotoLibraryImporter {
                 capturedAt.addingTimeInterval(-1) as NSDate,
                 capturedAt.addingTimeInterval(1) as NSDate
             )
+        } else {
+            // Without a capture time, only the newest assets can be the one just saved.
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            options.fetchLimit = 200
         }
         let assets = PHAsset.fetchAssets(with: options)
         var identifier: String?

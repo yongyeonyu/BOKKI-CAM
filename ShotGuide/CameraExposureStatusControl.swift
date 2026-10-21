@@ -34,7 +34,6 @@ struct ExposureStatusControl: View {
     let shutterTitle: (Double) -> String
     let shutterBinding: Binding<Double>
     @State private var isPresented = false
-    private var disabled: Bool { false }
 
     var body: some View {
         Button {
@@ -48,7 +47,6 @@ struct ExposureStatusControl: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(disabled)
         .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {

@@ -50,6 +50,10 @@ extension GuideLayer {
     }
 
     func replacing(transform: GuideTransform? = nil, style: GuideStyle? = nil) -> GuideLayer {
+        // A style-only change must not rebuild a line from the 0.03-clamped editor transform.
+        if transform == nil, case let .line(id, value) = self {
+            return .line(id: id, value: .init(start: value.start, end: value.end, style: style ?? value.style))
+        }
         let transform = transform ?? editorTransform
         let style = style ?? editorStyle
         switch self {

@@ -182,7 +182,7 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
         guard pts.isNumeric else { return }
         lock.lock()
         let clock = videoClock
-        let recording = false
+        let recording = recorder != nil
         lock.unlock()
         let converted = clock.map { CMSyncConvertTime(pts, from: $0, to: CMClockGetHostTimeClock()) } ?? pts
         guard converted.isNumeric else { return }

@@ -58,11 +58,11 @@ struct GuidePickerView: View {
     let store: GuideStore
     @Binding var document: GuideDocument
     let onDismiss: () -> Void
+    @State private var documents: [GuideDocument] = []
 
     var body: some View {
         NavigationStack {
             List {
-                let documents = (try? store.load()) ?? []
                 if documents.isEmpty {
                     ContentUnavailableView("No Saved Guides", systemImage: "square.stack.3d.up")
                 } else {
@@ -74,6 +74,7 @@ struct GuidePickerView: View {
                     }
                 }
             }
+            .onAppear { documents = (try? store.load()) ?? [] }
             .navigationTitle("Guides")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -91,7 +92,19 @@ extension GuideColor {
         var green = CGFloat.zero
         var blue = CGFloat.zero
         var alpha: CGFloat = 1
-        uiColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        if !uiColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha),
+           let converted = uiColor.cgColor.converted(
+               to: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+               intent: .defaultIntent,
+               options: nil
+           ),
+           let components = converted.components,
+           components.count >= 4 {
+            red = components[0]
+            green = components[1]
+            blue = components[2]
+            alpha = components[3]
+        }
         self.init(red: red, green: green, blue: blue, alpha: alpha)
     }
 }

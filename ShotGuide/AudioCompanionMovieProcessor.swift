@@ -325,10 +325,15 @@ actor AudioCompanionMovieProcessor {
             metadataSnapshot: metadataSnapshot,
             context: "Unused microphone companion MOV"
         )
-        _ = try await AudioCompanionMovieReadbackValidator.validate(
-            at: outputURL,
-            background: .black
-        )
+        do {
+            _ = try await AudioCompanionMovieReadbackValidator.validate(
+                at: outputURL,
+                background: .black
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw error
+        }
         return UnusedAudioCompanionMovie(wavURL: wavURL, movieURL: outputURL)
     }
 
@@ -411,10 +416,15 @@ actor AudioCompanionMovieProcessor {
             ]),
             context: "Final mix companion MOV"
         )
-        _ = try await AudioCompanionMovieReadbackValidator.validate(
-            at: outputURL,
-            background: .white
-        )
+        do {
+            _ = try await AudioCompanionMovieReadbackValidator.validate(
+                at: outputURL,
+                background: .white
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw error
+        }
         let completedAt = ProcessInfo.processInfo.systemUptime
         CameraDiagnostics.shared.record("clearscene_final_mix_movie_completed", fields: [
             "mix_milliseconds": String(
@@ -479,7 +489,6 @@ actor AudioCompanionMovieProcessor {
         let selection = try selectClearSceneSources(sources)
         let uniqueSources = selection.unique
         let selectedSources = selection.selected
-        let overflowRouteIDs = uniqueSources.dropFirst(selectedSources.count).map(\.routeID)
         var routeStartSeconds: [Double] = []
         for source in selectedSources {
             try Task.checkCancellation()
@@ -519,10 +528,8 @@ actor AudioCompanionMovieProcessor {
         var voiceSelections: [String: Int] = [:]
         var ambientSelections: [String: Int] = [:]
         var duplicateRouteDetections = 0
-        var droppedRouteIDs = Set(overflowRouteIDs)
-        var fallbackReasons: [String: Int] = overflowRouteIDs.isEmpty
-            ? [:]
-            : ["route_cap_3_dropped": 1]
+        var droppedRouteIDs = Set<String>()
+        var fallbackReasons: [String: Int] = [:]
         var noiseAttenuationBlocks = 0
         var singleReferenceBlocks = 0
         var outputWriteCount = 0

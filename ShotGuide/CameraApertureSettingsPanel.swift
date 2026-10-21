@@ -92,6 +92,7 @@ struct CameraApertureSettingsPanel: View {
             .toggleStyle(.switch)
             .tint(.yellow)
             .accessibilityIdentifier("shotguide.camera.softwareApertureToggle")
+            .disabled(isRecording)
 
             // APRFIX1015: dragging in Auto explicitly selects Manual. Keeping the
             // editor disabled prevented its setter from ever enabling the override.

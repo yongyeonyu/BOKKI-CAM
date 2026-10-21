@@ -7,6 +7,9 @@ import Synchronization
 public final class CaptureLifecycleTaskCoordinator {
     public var generation = 0
     public var shutdownTask: Task<Void, Never>?
+    // SENSINIT1021: bounded retries of a start that failed while the session was interrupted.
+    public var startupRetryAttempts = 0
+    public var startupRetryTask: Task<Void, Never>?
 
     @ObservationIgnored nonisolated private let startupSlot = Mutex<Task<Void, Never>?>(nil)
 
@@ -19,6 +22,11 @@ public final class CaptureLifecycleTaskCoordinator {
     /// Preserve direct assignment: generation and cancellation remain caller decisions.
     public func installStartup(_ task: Task<Void, Never>?) {
         startupSlot.withLock { $0 = task }
+    }
+
+    public func cancelStartupRetry() {
+        startupRetryTask?.cancel()
+        startupRetryTask = nil
     }
 
     public nonisolated func cancelStartup() {

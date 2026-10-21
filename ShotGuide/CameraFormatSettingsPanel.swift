@@ -127,25 +127,14 @@ struct CameraFormatSettingsPanel: View {
                 return
             }
             settings.videoResolution = resolution
-            let maximumFrameRate: Double? = if mode == .video {
-                // Prefer the best rate the current lens already records at this resolution;
-                // fall back to any lens when it does not offer the resolution at all.
-                VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
-                    .filter { sameVideoResolution($0.resolution, resolution) }
-                    .map(\.frameRate).max()
-                    ?? VideoCombinationFormatPolicy.unionOptions(settings: settings, capability: capability)
-                        .filter { sameVideoResolution($0.resolution, resolution) }
-                        .map(\.frameRate).max()
-            } else {
-                standardVideoFormats.filter({
-                    (capability.activeVideoDeviceID == nil
-                        || $0.deviceID == capability.activeVideoDeviceID)
-                        && sameVideoResolution(
-                            CaptureVideoResolution(width: $0.width, height: $0.height),
-                            resolution
-                        )
-                }).map(\.maximumFrameRate).filter({ $0.isFinite && $0 > 0 }).max()
-            }
+            let maximumFrameRate: Double? = standardVideoFormats.filter({
+                (capability.activeVideoDeviceID == nil
+                    || $0.deviceID == capability.activeVideoDeviceID)
+                    && sameVideoResolution(
+                        CaptureVideoResolution(width: $0.width, height: $0.height),
+                        resolution
+                    )
+            }).map(\.maximumFrameRate).filter({ $0.isFinite && $0 > 0 }).max()
             if let highest = maximumFrameRate {
                 settings.frameRate = highest
             }

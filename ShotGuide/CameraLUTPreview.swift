@@ -264,6 +264,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     /// faster than the policy refresh anyway.
     private let cadenceLock = NSLock()
     private var cadenceResolvedUptime: TimeInterval = 0
+    private var cachedResolvedCadence: CameraPreviewProcessingCadence?
     private static let cadenceRefreshInterval: TimeInterval = 0.5
     private var watchdogTimer: Timer?
     // OMNMX1015A: A suspended camera is not a stalled sensor.
@@ -1024,17 +1025,22 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private func resolvedCadence(at uptime: TimeInterval) -> CameraPreviewProcessingCadence {
         cadenceLock.lock()
         if uptime - cadenceResolvedUptime < Self.cadenceRefreshInterval {
-            let cached = processingCadence
-            cadenceLock.unlock()
-            return cached
+            if let cached = cachedResolvedCadence {
+                cadenceLock.unlock()
+                return cached
+            }
         }
         cadenceResolvedUptime = uptime
         cadenceLock.unlock()
         let processInfo = ProcessInfo.processInfo
-        return CameraPreviewProcessingCadence.resolve(
+        let resolved = CameraPreviewProcessingCadence.resolve(
             thermalState: processInfo.thermalState,
             lowPowerMode: processInfo.isLowPowerModeEnabled
         )
+        cadenceLock.lock()
+        cachedResolvedCadence = resolved
+        cadenceLock.unlock()
+        return resolved
     }
 
     private func scheduleSegmentation(

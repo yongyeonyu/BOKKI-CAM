@@ -36,7 +36,8 @@ final class ActionCaptureRequest: ObservableObject {
 
     func enqueue() {
         // Repeated presses while opening the camera represent one capture.
-        guard id == nil else { return }
+        // An expired request that was never finished must not block a new press.
+        guard id == nil || deadline.map({ .now >= $0 }) == true else { return }
         deadline = .now.advanced(by: .seconds(30))
         id = UUID()
     }

@@ -306,9 +306,9 @@ extension DualCaptureTake {
         let desiredRouteIDs = configuredRouteIDs.isEmpty
             ? manifest.audioStems.map(\.routeID)
             : configuredRouteIDs
-        let stemByRouteID = Dictionary(uniqueKeysWithValues: manifest.audioStems.map {
+        let stemByRouteID = Dictionary(manifest.audioStems.map {
             ($0.routeID, $0)
-        })
+        }, uniquingKeysWith: { first, _ in first })
         var seenURLs = Set<URL>()
         return desiredRouteIDs.compactMap { routeID in
             guard let stem = stemByRouteID[routeID] else { return nil }
@@ -339,15 +339,15 @@ extension DualCaptureTake {
     var exportedPerRouteWAVs: [String: URL] {
         guard manifest.recordingConfiguration?.audio.savePerRouteWAV == true else { return [:] }
         let routeOrder = manifest.recordingConfiguration?.audio.finalMixRouteIDs ?? []
-        let stemByRouteID = Dictionary(uniqueKeysWithValues: manifest.audioStems.map {
+        let stemByRouteID = Dictionary(manifest.audioStems.map {
             ($0.routeID, $0)
-        })
+        }, uniquingKeysWith: { first, _ in first })
         let orderedStems = routeOrder.isEmpty
             ? manifest.audioStems
             : routeOrder.compactMap { stemByRouteID[$0] }
-        return Dictionary(uniqueKeysWithValues: orderedStems.compactMap { stem in
+        return Dictionary(orderedStems.compactMap { stem in
             stem.fileURL.map { (stem.routeID, $0) }
-        })
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     var audioRenderPlan: DualCaptureAudioRenderPlan {

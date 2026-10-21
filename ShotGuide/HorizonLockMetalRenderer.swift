@@ -139,8 +139,9 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
             return false
         }
 
+        var allEncoded = true
         if let sourceChroma = sourceTextures.chroma, let destinationChroma = destinationTextures.chroma {
-            encode(
+            allEncoded = encode(
                 commandBuffer: commandBuffer,
                 source: sourceTextures.luma,
                 destination: destinationTextures.luma,
@@ -149,8 +150,8 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
                 sine: sine,
                 translationX: txLuma,
                 translationY: tyLuma
-            )
-            encode(
+            ) && allEncoded
+            allEncoded = encode(
                 commandBuffer: commandBuffer,
                 source: sourceChroma,
                 destination: destinationChroma,
@@ -160,9 +161,9 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
                 // Chroma plane is half resolution, so its pixel offset is half.
                 translationX: txLuma / 2,
                 translationY: tyLuma / 2
-            )
+            ) && allEncoded
         } else {
-            encode(
+            allEncoded = encode(
                 commandBuffer: commandBuffer,
                 source: sourceTextures.luma,
                 destination: destinationTextures.luma,
@@ -171,7 +172,7 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
                 sine: sine,
                 translationX: txLuma,
                 translationY: tyLuma
-            )
+            ) && allEncoded
         }
         commandBuffer.commit()
         // The destination is handed to the preview and the writer as soon as
@@ -181,7 +182,7 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         // The command buffer retains no references, so keep the CVMetalTextures alive
         // through the GPU wait above.
         withExtendedLifetime((sourceTextures.holders, destinationTextures.holders)) {}
-        guard commandBuffer.status == .completed else {
+        guard allEncoded, commandBuffer.status == .completed else {
             lastFallbackReason = .commandBufferFailed
             return false
         }
@@ -198,7 +199,7 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         sine: Float,
         translationX: Float,
         translationY: Float
-    ) {
+    ) -> Bool {
         var uniforms = Uniforms(
             srcWidth: Float(source.width),
             srcHeight: Float(source.height),
@@ -215,7 +216,7 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         // contents would only cost bandwidth.
         descriptor.colorAttachments[0].loadAction = .dontCare
         descriptor.colorAttachments[0].storeAction = .store
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else { return }
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else { return false }
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentBytes(
             &uniforms,
@@ -225,6 +226,7 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         encoder.setFragmentTexture(source, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
+        return true
     }
 
     private func textures(from buffer: CVPixelBuffer) -> PlaneTextures? {

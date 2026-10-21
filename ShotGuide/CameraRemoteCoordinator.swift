@@ -97,7 +97,7 @@ final class CameraRemoteCoordinator: NSObject {
         case "flip":
             camera.flipCamera()
         case "zoom":
-            guard let zoom = message["value"] as? Double else { return }
+            guard let zoom = message["value"] as? Double, zoom.isFinite, zoom > 0 else { return }
             var settings = camera.settings
             settings.zoomFactor = zoom
             camera.applySettings(settings)

@@ -266,6 +266,9 @@ actor DeferredPhotoProcessing {
         defer { releaseTakeLock(takeID) }
         // A delivered capture must reach durable storage even if its UI task was cancelled.
         let directory = try jobDirectory(for: takeID, create: true)
+        // A job directory without a manifest is an unreadable orphan that counts as pending forever.
+        var enqueueCommitted = false
+        defer { if !enqueueCommitted { try? FileManager.default.removeItem(at: directory) } }
         let originalsDirectory = directory.appendingPathComponent("originals", isDirectory: true)
         try FileManager.default.createDirectory(at: originalsDirectory, withIntermediateDirectories: true)
 
@@ -313,6 +316,7 @@ actor DeferredPhotoProcessing {
             missingLUTIdentifier: missingLUTIdentifier
         )
         try Self.persist(job, at: directory)
+        enqueueCommitted = true
         return takeID
     }
 
@@ -2200,6 +2204,7 @@ actor DeferredPhotoProcessing {
             guard reader.canAdd(output) else { continue }
             reader.add(output)
             guard reader.startReading() else { continue }
+            defer { reader.cancelReading() }
             while let group = adaptor.nextTimedMetadataGroup() {
                 for item in group.items where metadataIdentifierMatches(
                     item,

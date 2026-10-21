@@ -164,14 +164,6 @@ struct DualPreviewLayoutBar: View {
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
-    private func symbol(for mode: MultiCamPreviewLayoutMode) -> String {
-        switch mode {
-        case .pictureInPicture: "pip"
-        case .speaker: "rectangle.split.2x1"
-        case .equalSplit: "rectangle.split.1x2"
-        }
-    }
-
     private var rideHUDMenu: some View {
         CameraBoundedScrollContent(maxHeight: 420) {
             Button(action: toggleRideHUDAndDismiss) {
@@ -251,14 +243,6 @@ struct DualPreviewLayoutBar: View {
         switch style {
         case .speedometer: "gauge.with.dots.needle.67percent"
         case .dashboard: "rectangle.grid.1x2"
-        }
-    }
-
-    private func label(for mode: MultiCamPreviewLayoutMode) -> String {
-        switch mode {
-        case .pictureInPicture: cameraUIString("camera.dual.layout.pictureInPicture")
-        case .speaker: cameraUIString("camera.dual.layout.speaker")
-        case .equalSplit: cameraUIString("camera.dual.layout.equalSplit")
         }
     }
 

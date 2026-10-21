@@ -77,6 +77,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var showingDualRecordingSettings = false
     @State private var controlsExpanded = false
     @State private var focusPoint: CGPoint?
+    @State private var focusClearTask: Task<Void, Never>?
     @StateObject private var previewCustomization = CameraPreviewCustomization()
     @State private var showingCreatorSettings = false
     @State private var showingLUTPicker = false
@@ -929,7 +930,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
                 multiPhotoLayoutMenu(safeTop: safeTop, cameraLayout: cameraLayout, isCreatorPromptEditing: isCreatorPromptEditing)
                     .zIndex(5)
-                dualAspectLayoutOrderMenu(safeTop: safeTop, cameraLayout: cameraLayout)
 
                 if camera.settings.mode == .creator {
                     CreatorTeleprompterOverlay(
@@ -1594,9 +1594,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .captureDevicePoint(fromLayerPoint: sourcePoint) else { return }
                     focusPoint = location
                     camera.focusAndExpose(atDevicePoint: devicePoint)
-                    Task {
+                    focusClearTask?.cancel()
+                    focusClearTask = Task { @MainActor in
                         try? await Task.sleep(for: .seconds(1))
-                        await MainActor.run { focusPoint = nil }
+                        guard !Task.isCancelled else { return }
+                        focusPoint = nil
                     }
                 }
             }
@@ -3182,14 +3184,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .padding(.top, max(0, cameraLayout.contextBarTop - safeTop))
             .padding(.horizontal, 18)
         }
-    }
-
-    @ViewBuilder
-    private func dualAspectLayoutOrderMenu(
-        safeTop: CGFloat,
-        cameraLayout: CameraUILayoutSnapshot
-    ) -> some View {
-        EmptyView()
     }
 
     private func setRideHUDEnabled(_ enabled: Bool) {

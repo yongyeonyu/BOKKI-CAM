@@ -512,10 +512,17 @@ actor MultiCamCaptureService {
         let nextStabilization = stabilization ?? previousStabilization
         var stabilizationCommitted = false
         var stabilizationApplied = false
+        let previousRequestedConfiguration = requestedVideoConfiguration
+        let previousAppliedConfiguration = appliedVideoConfiguration
         defer {
             if !stabilizationCommitted {
                 requestedStabilization = previousStabilization
-                if stabilizationApplied { applyStabilizationToConnections() }
+                if stabilizationApplied {
+                    // Warm reuse was rejected after the retained configuration was recorded.
+                    requestedVideoConfiguration = previousRequestedConfiguration
+                    appliedVideoConfiguration = previousAppliedConfiguration
+                    applyStabilizationToConnections()
+                }
             }
         }
         let reuseResourceDecision = resourceDecision()

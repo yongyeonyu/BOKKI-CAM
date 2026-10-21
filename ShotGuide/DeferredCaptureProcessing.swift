@@ -498,66 +498,6 @@ actor DeferredCaptureProcessing {
         }
     }
 
-    /// Returns true when no retryable work failed during this pass. A
-    /// permanently blocked job remains journaled for foreground recovery.
-    func processPending() async -> Bool {
-        var succeeded = true
-        let newURLs = journalURLs(named: "deferred-processing.json")
-        for url in newURLs {
-            guard !Task.isCancelled else { return false }
-            guard let job = try? loadJob(at: url) else {
-                succeeded = false
-                continue
-            }
-            let isForeground = await MainActor.run { UIApplication.shared.applicationState == .active }
-            if !isForeground && !job.backgroundCompositionEnabled { continue }
-            if compositionJobs.contains(job.id) { continue }
-            if job.blockedReason != nil {
-                succeeded = false
-                continue
-            }
-            do {
-                try await acquireProcessingSlot(priority: false)
-                defer { releaseProcessingSlot() }
-                // Reload after waiting: foreground work may have advanced or
-                // retired this journal while the render slot was occupied.
-                guard !priorityQueueJobs.contains(job.id), !compositionJobs.contains(job.id), !scheduledCompositionJobs.contains(job.id),
-                      let current = loadNewJob(withID: job.id) else { continue }
-                try await process(job: current)
-            } catch {
-                if Task.isCancelled { return false }
-                persistFailure(at: url, error: error)
-                succeeded = false
-            }
-        }
-
-        let newDirectories = Set(newURLs.map { $0.deletingLastPathComponent().path })
-        for url in journalURLs(named: "photo-library-pending.json") {
-            guard !Task.isCancelled else { return false }
-            guard !newDirectories.contains(url.deletingLastPathComponent().path),
-                  existingNewJournal(forLegacyURL: url) == nil else {
-                continue
-            }
-            do {
-                let job = try migrateLegacyJournal(at: url)
-                try await acquireProcessingSlot(priority: false)
-                defer { releaseProcessingSlot() }
-                // Reload after waiting: foreground work may have advanced or
-                // retired this journal while the render slot was occupied.
-                guard !priorityQueueJobs.contains(job.id), !compositionJobs.contains(job.id), !scheduledCompositionJobs.contains(job.id),
-                      let current = loadNewJob(withID: job.id) else { continue }
-                try await process(job: current)
-            } catch {
-                if Task.isCancelled { return false }
-                if let newURL = existingNewJournal(forLegacyURL: url) {
-                    persistFailure(at: newURL, error: error)
-                }
-                succeeded = false
-            }
-        }
-        return succeeded
-    }
-
     func hasPendingJobs() -> Bool {
         let journals = journalURLs(named: "deferred-processing.json")
         if journals.contains(where: { url in
@@ -1005,6 +945,8 @@ actor DeferredCaptureProcessing {
             return snapshots
         } catch let error as ProcessingError {
             throw error
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw ProcessingError.mapCacheCorrupted(error.localizedDescription)
         }
@@ -2856,25 +2798,6 @@ actor DeferredCaptureProcessing {
 
     nonisolated static func failureStage(_ attempts: Int) -> String {
         CaptureProcessingRetryState<UUID>.failureStage(after: attempts)
-    }
-
-    func autoRetryFailedJobs() async {
-        let jobs = journalURLs(named: "deferred-processing.json").compactMap { try? loadJob(at: $0) }
-            .filter { !$0.idleCompleted }
-        for job in jobs {
-            let foreground = await MainActor.run { UIApplication.shared.applicationState == .active }
-            if !foreground && !job.backgroundCompositionEnabled { continue }
-            while !Task.isCancelled,
-                  autoRetryAttempts.canRetry(job.id),
-                  let current = loadNewJob(withID: job.id), queueItem(for: current).canRetry {
-                guard let attempt = autoRetryAttempts.reserveAttempt(for: job.id) else { break }
-                try? await Task.sleep(for: .seconds(attempt.delaySeconds))
-                CameraDiagnostics.shared.record("processing_queue_auto_retry", fields: [
-                    "kind": "video", "job": job.id.uuidString, "attempt": String(attempt.number)
-                ])
-                try? await retryQueueJob(job.id, isUserInitiated: false)
-            }
-        }
     }
 
     /// QRETRY2801: removes a queued job and its working files. Active jobs are kept.

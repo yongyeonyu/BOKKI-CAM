@@ -747,6 +747,7 @@ struct OverlayGridEditorView: View {
         )
         paths = previous.paths
         selectedPathIndex = previous.selectedPathIndex
+        selectedPointHandle = nil
     }
 
     private func redo() {
@@ -756,12 +757,14 @@ struct OverlayGridEditorView: View {
         )
         paths = next.paths
         selectedPathIndex = next.selectedPathIndex
+        selectedPointHandle = nil
     }
 
     private func deleteSelectedPath() {
         guard let selectedPathIndex, paths.indices.contains(selectedPathIndex) else { return }
         pushUndoState()
         paths.remove(at: selectedPathIndex)
+        selectedPointHandle = nil
         self.selectedPathIndex = paths.isEmpty ? nil : min(selectedPathIndex, paths.count - 1)
     }
 

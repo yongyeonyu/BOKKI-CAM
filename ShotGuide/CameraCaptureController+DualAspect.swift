@@ -372,11 +372,14 @@ extension CameraCaptureController {
         let sourcePolicy = configuration.sourcePolicy
         Task { [weak self] in
             guard let self else { return }
-            dualAspectLensSupport = await dualAspectLensService.supportReport(
+            let report = await dualAspectLensService.supportReport(
                 verticalLensID: configuration.verticalLensID,
                 horizontalLensID: configuration.horizontalLensID,
                 sourcePolicy: sourcePolicy
             )
+            // A slower earlier request must not overwrite the newer lens choice.
+            guard dualAspectPreviewConfiguration.lensConfiguration == configuration else { return }
+            dualAspectLensSupport = report
         }
     }
 

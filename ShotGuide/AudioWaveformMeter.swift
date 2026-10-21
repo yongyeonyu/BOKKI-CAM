@@ -220,7 +220,7 @@ final class AudioWaveformMeter: @unchecked Sendable {
             totalLengthOut: &totalLength,
             dataPointerOut: &bytes
         )
-        if status == kCMBlockBufferNoErr, let bytes, totalLength >= length {
+        if status == kCMBlockBufferNoErr, let bytes, totalLength >= length, lengthAtOffset >= length {
             return measureBytes(
                 UnsafeRawPointer(bytes),
                 byteCount: length,

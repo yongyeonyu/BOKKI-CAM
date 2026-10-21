@@ -276,6 +276,7 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
             stopEngineAndCloseSegments()
             setActive(false)
             take = nil
+            airPodsChannelIndex = nil
             do {
                 try session.setCategory(.playAndRecord, mode: .videoRecording, options: [.allowBluetoothHFP])
                 try session.setPreferredInput(bluetooth)
@@ -612,7 +613,8 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
            let builtIn = AVAudioSession.sharedInstance().availableInputs?.first(where: { $0.uid == builtInUID }) {
             do { try AVAudioSession.sharedInstance().setPreferredInput(builtIn) }
             catch {
-                mutateTake { $0.failure = "Built-in microphone recovery failed: " + error.localizedDescription }
+                // Non-fatal: a failure flag would drop all later audio. The empty-channel guard below still fails the take.
+                updateStatus("Built-in microphone recovery failed: \(error.localizedDescription)")
             }
         }
         let channels = currentChannelsForFrozenInputs()

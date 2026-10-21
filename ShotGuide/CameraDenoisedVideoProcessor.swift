@@ -257,6 +257,10 @@ actor CameraDenoisedVideoProcessor {
             throw reader.error ?? writer.error
                 ?? CaptureError.captureFailed("Noise reduction processing could not be started.")
         }
+        defer {
+            if writer.status == .writing { writer.cancelWriting() }
+            if reader.status == .reading { reader.cancelReading() }
+        }
         writer.startSession(atSourceTime: .zero)
         guard let pixelBufferPool = adaptor.pixelBufferPool else {
             throw CaptureError.captureFailed("The noise reduction output buffer pool could not be created.")

@@ -197,14 +197,14 @@ private struct CameraLUTReferenceThumbnailView: View {
         .clipped()
         .accessibilityHidden(true)
         .task(id: renderKey) {
-            guard let referenceData = UIImage(named: "LUTReference")?.pngData(),
-                  let renderedData = await CameraLUTReferenceThumbnailRenderer.shared.render(
-                    item: item,
-                    intensity: intensity,
-                    referenceData: referenceData
-                  ),
-                  !Task.isCancelled else { return }
-            renderedImage = UIImage(data: renderedData)
+            guard let referenceData = UIImage(named: "LUTReference")?.pngData() else { return }
+            let renderedData = await CameraLUTReferenceThumbnailRenderer.shared.render(
+                item: item,
+                intensity: intensity,
+                referenceData: referenceData
+            )
+            guard !Task.isCancelled else { return }
+            renderedImage = renderedData.flatMap { UIImage(data: $0) }
         }
     }
 }

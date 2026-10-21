@@ -251,16 +251,6 @@ struct MultiPhotoLibrarySaveSummary {
     )
 }
 
-private extension Array where Element == CameraMode {
-    mutating func insert(_ element: CameraMode, after anchor: CameraMode) {
-        guard let index = firstIndex(of: anchor) else {
-            append(element)
-            return
-        }
-        insert(element, at: index + 1)
-    }
-}
-
 /// Keeps the camera's recent thumbnail synchronized with the device Photos
 /// library without changing the capture service's save path.
 final class RecentPhotoLibrarySync: NSObject, PHPhotoLibraryChangeObserver {

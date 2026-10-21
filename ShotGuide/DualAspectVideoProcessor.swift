@@ -78,6 +78,10 @@ actor DualAspectVideoProcessor {
         let directory = try makeDirectory(captureID: captureID)
         let masterURL = directory.appendingPathComponent("master.mov")
         try FileManager.default.copyItem(at: sourceURL, to: masterURL)
+        var completed = false
+        defer {
+            if !completed { try? FileManager.default.removeItem(at: directory) }
+        }
 
         let verticalURL = directory.appendingPathComponent("vertical-9x16.mov")
         let horizontalURL = directory.appendingPathComponent("horizontal-16x9.mov")
@@ -137,6 +141,7 @@ actor DualAspectVideoProcessor {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(set).write(to: manifestURL, options: .atomic)
+        completed = true
         try? FileManager.default.removeItem(at: sourceURL)
         return set
     }

@@ -9,6 +9,7 @@ struct GuideCanvasEditorView: View {
 
     @State private var selectedID: UUID?
     @State private var showingPicker = false
+    @State private var dragStartTransform: GuideTransform?
     @State private var showingAdd = false
     @State private var saveError: String?
 
@@ -121,9 +122,10 @@ struct GuideCanvasEditorView: View {
     }
 
     private func moveGesture(for layer: GuideLayer, size: CGSize) -> some Gesture {
-        let initial = layer.editorTransform
         return DragGesture(minimumDistance: 2).onChanged { value in
             guard selectedID == layer.id else { return }
+            let initial = dragStartTransform ?? layer.editorTransform
+            dragStartTransform = initial
             let halfWidth = initial.size.width / 2
             let halfHeight = initial.size.height / 2
             let center = NormalizedPoint(
@@ -132,17 +134,20 @@ struct GuideCanvasEditorView: View {
             )
             replace(layer, transform: .init(center: center, size: initial.size, rotation: initial.rotation))
         }
+        .onEnded { _ in dragStartTransform = nil }
     }
 
     private func resizeGesture(for layer: GuideLayer, size: CGSize) -> some Gesture {
-        let initial = layer.editorTransform
         return DragGesture(minimumDistance: 0).onChanged { value in
+            let initial = dragStartTransform ?? layer.editorTransform
+            dragStartTransform = initial
             let maximumWidth = 2 * min(initial.center.x, 1 - initial.center.x)
             let maximumHeight = 2 * min(initial.center.y, 1 - initial.center.y)
             let width = min(maximumWidth, max(0.03, initial.size.width + value.translation.width / size.width))
             let height = min(maximumHeight, max(0.03, initial.size.height + value.translation.height / size.height))
             replace(layer, transform: .init(center: initial.center, size: .init(width: width, height: height), rotation: initial.rotation))
         }
+        .onEnded { _ in dragStartTransform = nil }
     }
 
     private var controls: some View {

@@ -722,8 +722,7 @@ struct RideHUDMapSnapshotProvider {
                     let gate = SnapshotContinuationGate(continuation)
                     cancellation.set(gate: gate)
                     DispatchQueue.main.async {
-                        guard !Task.isCancelled,
-                              !cancellation.isCancelled,
+                        guard !cancellation.isCancelled,
                               UIApplication.shared.applicationState == .active else {
                             cancellation.stopObserving()
                             gate.resume(throwing: cancellation.isCancelled

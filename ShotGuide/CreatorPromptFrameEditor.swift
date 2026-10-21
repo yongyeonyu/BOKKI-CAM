@@ -10,8 +10,9 @@ enum CreatorPromptOverlayFrame {
     static let minimumHeightFraction = 0.12
 
     static func parse(_ raw: String) -> CameraOverlayKit.NormalizedRect? {
-        let parts = raw.split(separator: ",").compactMap { Double($0) }
-        guard parts.count == 4, parts.allSatisfy(\.isFinite),
+        let tokens = raw.split(separator: ",")
+        let parts = tokens.compactMap { Double($0) }
+        guard tokens.count == 4, parts.count == 4, parts.allSatisfy(\.isFinite),
               parts[2] > 0, parts[3] > 0 else { return nil }
         return CameraOverlayKit.NormalizedRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
     }

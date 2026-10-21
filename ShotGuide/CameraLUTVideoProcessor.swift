@@ -87,6 +87,8 @@ private final class CinematicDisparityMaskProvider: CinematicDisparityMaskProvid
         }
     }
 
+    deinit { reader.cancelReading() }
+
     func backgroundMask(at time: CMTime, extent: CGRect) -> CIImage? {
         lock.lock()
         defer { lock.unlock() }

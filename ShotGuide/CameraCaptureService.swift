@@ -759,10 +759,7 @@ actor CameraCaptureService {
             sessionRuntime.startRunning()
         }
         try await checkpoint()
-        guard session.isRunning else {
-            lifecycle = .failed
-            throw CaptureError.cameraUnavailable
-        }
+        try await waitForRunningSession(phase: "start", mode: settings.mode, checkpoint: checkpoint)
         refreshMicrophoneDirection()
         beginHorizonLockReadinessWatch()
         try await checkpoint()
@@ -780,6 +777,53 @@ actor CameraCaptureService {
         try await checkpoint()
         lifecycle = .ready
         return discovered
+    }
+
+    // SENSINIT1021: a session that is interrupted the moment it starts (the app is not yet
+    // foreground active, or another client still holds the camera) usually becomes usable
+    // within a second or two. Wait that long instead of failing at once; the controller
+    // retries the same settings if the grace runs out.
+    private func waitForRunningSession(
+        phase: String,
+        mode: CameraMode,
+        checkpoint: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: SingleCameraStartReadinessPolicy.interruptionGrace)
+        let initial = SingleCameraStartReadinessPolicy.classify(
+            sessionRunning: session.isRunning,
+            sessionInterrupted: session.isInterrupted
+        )
+        var state = initial
+        var polls = 0
+        while state != .running, clock.now < deadline {
+            try await checkpoint()
+            try await Task.sleep(for: SingleCameraStartReadinessPolicy.pollInterval)
+            polls += 1
+            state = SingleCameraStartReadinessPolicy.classify(
+                sessionRunning: session.isRunning,
+                sessionInterrupted: session.isInterrupted
+            )
+        }
+        if polls > 0 {
+            CameraDiagnostics.shared.record("single_session_start_readiness_wait", fields: [
+                "phase": phase,
+                "mode": mode.rawValue,
+                "initial_state": initial.rawValue,
+                "final_state": state.rawValue,
+                "polls": String(polls)
+            ])
+        }
+        guard state == .running else {
+            lifecycle = .failed
+            CameraDiagnostics.shared.record("single_session_start_running_timeout", fields: [
+                "phase": phase,
+                "mode": mode.rawValue,
+                "state": state.rawValue,
+                "grace_ms": String(Int(SingleCameraStartReadinessPolicy.interruptionGrace / .milliseconds(1)))
+            ])
+            throw CaptureError.cameraUnavailable
+        }
     }
 
     /// Rebuilds the active single-camera graph in place. Authorization and
@@ -878,10 +922,7 @@ actor CameraCaptureService {
         if !session.isRunning { sessionRuntime.startRunning() }
         markPhase("start_running")
         try await checkpoint()
-        guard session.isRunning else {
-            lifecycle = .failed
-            throw CaptureError.cameraUnavailable
-        }
+        try await waitForRunningSession(phase: "reconfigure", mode: settings.mode, checkpoint: checkpoint)
         beginHorizonLockReadinessWatch()
         try await checkpoint()
         let discovered = discoverCapabilities()
@@ -901,6 +942,8 @@ actor CameraCaptureService {
 
     func stop() {
         zoomOperationGeneration &+= 1
+        horizonLowLightTask?.cancel()
+        horizonLowLightTask = nil
         sessionRuntime.stopRunning()
         releaseHorizonAudioSession()
         cancelHorizonLockReadinessWatch()
@@ -913,6 +956,8 @@ actor CameraCaptureService {
     func reset() {
         recordingLifecycleGeneration &+= 1
         zoomOperationGeneration &+= 1
+        horizonLowLightTask?.cancel()
+        horizonLowLightTask = nil
         if movieContinuation != nil {
             CameraDiagnostics.shared.record("recording_stop_cancelled_for_graph_reset")
             completeMovieRecording(.failure(CaptureError.cancelled))
@@ -1946,6 +1991,7 @@ actor CameraCaptureService {
         }
         requested.livePhotoEnabled = false
         requested.timerDuration = 0
+        pendingHorizonPhotoRoll = nil
         try configureSession(for: requested)
         let metadataSnapshot = enrichedMetadataSnapshot(
             metadataSnapshot,
@@ -2668,8 +2714,11 @@ actor CameraCaptureService {
     func setExternalAudioSessionManaged(_ managed: Bool) {
         if managed {
             releaseHorizonAudioSession()
-            airPodsSavedAudioMode = currentAudioInput?.multichannelAudioMode
-            airPodsSavedBluetoothHQ = session.configuresApplicationAudioSessionForBluetoothHighQualityRecording
+            // A repeated call must keep the originally saved values.
+            if airPodsSavedBluetoothHQ == nil {
+                airPodsSavedAudioMode = currentAudioInput?.multichannelAudioMode
+                airPodsSavedBluetoothHQ = session.configuresApplicationAudioSessionForBluetoothHighQualityRecording
+            }
             currentAudioInput?.multichannelAudioMode = .none
             audioDataOutput.spatialAudioChannelLayoutTag = kAudioChannelLayoutTag_Unknown
             session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = false
@@ -2710,8 +2759,6 @@ actor CameraCaptureService {
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws {
         var requested = settings ?? currentSettings
-        airPodsVideoOrigin = nil
-        airPodsCorrectedVideoOrigin = nil
         requested.enforceAudioPolicy()
         if requested.mode == .timeLapse {
             requested.videoCodec = .hevc
@@ -2723,6 +2770,8 @@ actor CameraCaptureService {
               horizonLockRecorder == nil else {
             throw CaptureError.alreadyRecording
         }
+        airPodsVideoOrigin = nil
+        airPodsCorrectedVideoOrigin = nil
         let horizonSupport = horizonLockSupport(for: requested)
         guard horizonSupport.isSupported else {
             throw CaptureError.unsupported(horizonSupport.reason ?? "Horizon Lock")
@@ -2871,9 +2920,17 @@ actor CameraCaptureService {
             // cold encoder setup otherwise discards the first ~7 camera frames.
             let formatDeadline = ContinuousClock.now.advanced(by: .seconds(1))
             while videoDataMultiplexer.latestVideoFormat == nil, ContinuousClock.now < formatDeadline {
-                try await Task.sleep(for: .milliseconds(10))
+                do {
+                    try await Task.sleep(for: .milliseconds(10))
+                } catch {
+                    recorder.cancel()
+                    throw error
+                }
             }
-            guard let format = videoDataMultiplexer.latestVideoFormat else { throw CaptureError.cameraUnavailable }
+            guard let format = videoDataMultiplexer.latestVideoFormat else {
+                recorder.cancel()
+                throw CaptureError.cameraUnavailable
+            }
             let bufferedSink: BufferedMovieMediaSink
             do {
                 try recorder.prepareVideo(format: format.description, width: format.width, height: format.height)
@@ -4954,7 +5011,7 @@ actor CameraCaptureService {
         }
         session.beginConfiguration()
         configurePreviewDepthOutput(for: currentSettings, device: device)
-        session.commitConfiguration()
+        try? Self.commitCatchingObjCException(session)
         previewDepthOutputUpdateAppliedCount &+= 1
         CameraDiagnostics.shared.record("preview_depth_output_update", fields: [
             "outcome": "applied",
@@ -7005,7 +7062,7 @@ actor CameraCaptureService {
         let wasAttached = session.outputs.contains { $0 === videoDataOutput }
         session.beginConfiguration()
         var didAttach = false
-        defer { session.commitConfiguration() }
+        defer { try? Self.commitCatchingObjCException(session) }
         if !wasAttached {
             guard session.canAddOutput(videoDataOutput) else {
                 throw CaptureError.captureFailed("Horizon Lock video output cannot be attached.")
@@ -7055,7 +7112,7 @@ actor CameraCaptureService {
         let wasAttached = session.outputs.contains { $0 === videoDataOutput }
         session.beginConfiguration()
         var didAttach = false
-        defer { session.commitConfiguration() }
+        defer { try? Self.commitCatchingObjCException(session) }
         if !wasAttached {
             guard session.canAddOutput(videoDataOutput) else {
                 throw CaptureError.captureFailed("The time-lapse sensor frame output connection could not be configured.")
@@ -7281,7 +7338,7 @@ actor CameraCaptureService {
            session.canAddOutput(audioDataOutput) {
             session.addOutput(audioDataOutput)
         }
-        session.commitConfiguration()
+        try? Self.commitCatchingObjCException(session)
         currentAudioInput = input
         configureAudioWaveformDelegate()
         refreshMicrophoneDirection()
@@ -7396,7 +7453,7 @@ actor CameraCaptureService {
                     } else {
                         session.addInput(previous)
                     }
-                    session.commitConfiguration()
+                    try? Self.commitCatchingObjCException(session)
                 }
             }
             let actualExternal = audioSession.currentRoute.inputs.contains { $0.portType != .builtInMic }

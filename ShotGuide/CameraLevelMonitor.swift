@@ -169,11 +169,9 @@ final class CameraLevelMonitor: ObservableObject {
             guard let self, let motion else { return }
             let gravity = motion.gravity
             let acceleration = motion.userAcceleration
-            // ONE roll signal for everything: the crosshair rotation, the
-            // green/blue level judgment, AND the photo/preview levelling all use
-            // this same value, so they cannot disagree (the earlier bug: the
-            // crosshair used atan2(gx,-gy) but levelling used atan2(-gx,-gy),
-            // opposite x sign, so the cross read level while the frame was not).
+            // rawRoll (atan2(gx,-gy)) drives the crosshair rotation and the
+            // green/blue level judgment (sign-insensitive). Photo/preview
+            // levelling uses the opposite-sign levelRoll below; do not unify them.
             let rawRoll = atan2(gravity.x, -gravity.y)
             // Bubble, screen-relative in every orientation:
             //  X (screen left/right) = roll residual vs nearest cardinal, so it

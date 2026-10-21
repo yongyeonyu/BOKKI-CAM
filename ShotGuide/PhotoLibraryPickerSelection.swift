@@ -12,8 +12,12 @@ private struct PhotoLibraryPickedFile: Transferable, Sendable {
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .item) { received in
-            let destination = FileManager.default.temporaryDirectory
+            var destination = FileManager.default.temporaryDirectory
                 .appendingPathComponent("shotguide-picker-\(UUID().uuidString)")
+            // AVPlayer relies on the extension to recognise the container.
+            if !received.file.pathExtension.isEmpty {
+                destination.appendPathExtension(received.file.pathExtension)
+            }
             try FileManager.default.copyItem(at: received.file, to: destination)
             return PhotoLibraryPickedFile(url: destination)
         }

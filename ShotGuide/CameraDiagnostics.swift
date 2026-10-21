@@ -791,8 +791,6 @@ final class CameraDiagnostics: @unchecked Sendable {
     func makePackage(now: Date = Date()) throws -> URL {
         record("diagnostics_package_requested")
         flush()
-        lock.lock()
-        defer { lock.unlock() }
 
         let packageDirectory = logURL.deletingLastPathComponent()
             .appendingPathComponent("Exports", isDirectory: true)
@@ -801,14 +799,23 @@ final class CameraDiagnostics: @unchecked Sendable {
             "ShotGuideLogs-\(Self.filenameTimestamp(now)).jsonl",
             isDirectory: false
         )
-        if fileManager.fileExists(atPath: logURL.path) {
-            let logData = try Data(contentsOf: logURL)
+        // Hold the lock only for the raw read; sanitizing and writing happen outside it so
+        // shouldSample on the capture path is not blocked during an export.
+        let logData: Data? = {
+            lock.lock()
+            defer { lock.unlock() }
+            guard fileManager.fileExists(atPath: logURL.path) else { return nil }
+            return try? Data(contentsOf: logURL)
+        }()
+        if let logData {
             try CameraPrivacySanitizer.sanitizedDiagnosticLogData(logData)
                 .write(to: packageURL, options: .atomic)
         } else {
             try Data().write(to: packageURL, options: .atomic)
         }
+        lock.lock()
         prunePackagesLocked(in: packageDirectory)
+        lock.unlock()
         return packageURL
     }
 
@@ -987,6 +994,7 @@ enum ShotGuideDiagnosticsICloudExporter {
                     event: "diagnostics_icloud_export_failed",
                     fields: ["staging_path": stagingURL.path]
                 )
+                try? fileManager.removeItem(at: stagingURL)
                 throw error
             }
         }

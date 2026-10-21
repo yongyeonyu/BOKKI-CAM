@@ -718,7 +718,7 @@ final class CameraCaptureController {
     let cinematicSubjectStore = CinematicSubjectStore()
     /// QRLIVE1018A: QR codes currently visible in the photo-mode preview.
     private(set) var liveQRCodes: [PhotoQRCodePayload] = []
-    private var liveQRCodeTask: Task<Void, Never>?
+    @ObservationIgnored private var liveQRCodeTask: Task<Void, Never>?
     var multiPhotoPreviewLayout: MultiPhotoPreviewLayout = .rearThree {
         didSet {
             // MPHTST1004: physical UI tests must not replace the user's layout.
@@ -781,7 +781,7 @@ final class CameraCaptureController {
     /// microphone is connected. Level is live only during a take (the AirPods
     /// track recorder owns the Bluetooth input); otherwise it reads "Ready".
     private(set) var airPodsMicrophone: AudioWaveformSnapshot?
-    private var airPodsRouteObserver: NSObjectProtocol?
+    @ObservationIgnored private var airPodsRouteObserver: NSObjectProtocol?
     private var airPodsLevelSequence: UInt64 = 0
     /// MICWGT2901: iPhone built-in input of the dual-route AirPods take.
     private(set) var iPhoneTrackMicrophone: AudioWaveformSnapshot?
@@ -1826,6 +1826,7 @@ final class CameraCaptureController {
         exposureTask?.cancel()
         zoomTask?.cancel()
         cinematicSubjectTask?.cancel()
+        liveQRCodeTask?.cancel()
         dualResourceMonitorTask?.cancel()
         recordingStartCoordinator.cancel()
         pendingVideoSaveTask?.cancel()
@@ -1836,6 +1837,7 @@ final class CameraCaptureController {
         photoLibrarySync.stop()
         CoreMotionHorizonLockSource.cancelPrefetch()
         sessionObservers.forEach(NotificationCenter.default.removeObserver)
+        if let airPodsRouteObserver { NotificationCenter.default.removeObserver(airPodsRouteObserver) }
         Task { @MainActor in
             levelMonitor.stop()
             locationService.update(enabled: false, active: false)
@@ -2326,7 +2328,11 @@ final class CameraCaptureController {
         beginDeviceOrientationNotifications()
         endRecordingFinalizationBackgroundTask()
         endSensorShutdownBackgroundTask()
-        if !isLifecycleActive { runtimeRecoveryAttempts = 0; hasAttemptedSafeModeFallback = false }
+        if !isLifecycleActive {
+            runtimeRecoveryAttempts = 0
+            hasAttemptedSafeModeFallback = false
+            lifecycleTasks.startupRetryAttempts = 0
+        }
         isLifecycleActive = true
         updateLocationService(active: true)
         retryPendingDualCapturePhotoSavesIfNeeded()
@@ -2338,7 +2344,11 @@ final class CameraCaptureController {
         beginDeviceOrientationNotifications()
         endRecordingFinalizationBackgroundTask()
         endSensorShutdownBackgroundTask()
-        if !isLifecycleActive { runtimeRecoveryAttempts = 0; hasAttemptedSafeModeFallback = false }
+        if !isLifecycleActive {
+            runtimeRecoveryAttempts = 0
+            hasAttemptedSafeModeFallback = false
+            lifecycleTasks.startupRetryAttempts = 0
+        }
         isLifecycleActive = true
         updateLocationService(active: true)
         retryPendingDualCapturePhotoSavesIfNeeded()
@@ -2402,6 +2412,7 @@ final class CameraCaptureController {
         hasActiveCaptureSession = false
         activeCaptureGraph = .none
         lifecycleGeneration &+= 1
+        lifecycleTasks.cancelStartupRetry()
         invalidateCaptureTask(resetBusy: true)
         invalidateMultiPhotoProcessingPresentation()
         dualResourceMonitorTask?.cancel()
@@ -2486,6 +2497,7 @@ final class CameraCaptureController {
         let pendingStartup = startupTask
         pendingStartup?.cancel()
         startupTask = nil
+        lifecycleTasks.cancelStartupRetry()
         invalidateCaptureTask(resetBusy: true)
         invalidateMultiPhotoProcessingPresentation()
         dualResourceMonitorTask?.cancel()
@@ -3967,7 +3979,7 @@ final class CameraCaptureController {
                 try Task.checkCancellation()
                 reconcileExposureBias(applied)
             } catch is CancellationError {
-                CameraDiagnostics.shared.record("multi_photo_capture_cancelled")
+                CameraDiagnostics.shared.record("exposure_bias_cancelled")
             } catch {
                 let applied = await captureService.currentCaptureSettings().exposureBias
                 reconcileExposureBias(applied)
@@ -6530,7 +6542,8 @@ final class CameraCaptureController {
                 )
                 ready = await waitForAdvancingFrames(from: [sensorDriver])
             } else {
-                ready = previewSession.isRunning
+                // SENSINIT1021: a running session the system interrupted draws black; give it the start grace.
+                ready = await waitForRunningUninterruptedSession(previewSession)
             }
         case .multiCam:
             // A rebuilt graph clears pane overrides. Restore them before accepting
@@ -6718,6 +6731,7 @@ final class CameraCaptureController {
         hasCompletedInitialCameraCheck = true
         runtimeRecoveryAttempts = 0
         hasAttemptedSafeModeFallback = false
+        lifecycleTasks.startupRetryAttempts = 0
         let completedGraphRecovery = isGraphRecoveryInProgress
         isGraphRecoveryInProgress = false
         isModeTransitioning = false
@@ -6776,6 +6790,35 @@ final class CameraCaptureController {
             "advancing_counts": advancingCounts.map(String.init).joined(separator: ","),
             "initial_sequences": initialProgress.map { String($0.sequence) }.joined(separator: ","),
             "final_sequences": lastSequences.map(String.init).joined(separator: ",")
+        ])
+        return false
+    }
+
+    // SENSINIT1021: native-preview readiness. `isRunning` alone accepts a session that the
+    // system interrupted (app not yet active, camera held by another client), which draws black.
+    private func waitForRunningUninterruptedSession(
+        _ session: AVCaptureSession,
+        timeout: Duration = SingleCameraStartReadinessPolicy.interruptionGrace
+    ) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        var state = SingleCameraStartReadinessPolicy.classify(
+            sessionRunning: session.isRunning,
+            sessionInterrupted: session.isInterrupted
+        )
+        while state != .running, clock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: SingleCameraStartReadinessPolicy.pollInterval)
+            state = SingleCameraStartReadinessPolicy.classify(
+                sessionRunning: session.isRunning,
+                sessionInterrupted: session.isInterrupted
+            )
+        }
+        if state == .running { return true }
+        if Task.isCancelled { return false }
+        CameraDiagnostics.shared.record("camera_native_preview_readiness_timeout", fields: [
+            "state": state.rawValue,
+            "session_running": String(session.isRunning),
+            "session_interrupted": String(session.isInterrupted)
         ])
         return false
     }
@@ -6879,6 +6922,58 @@ final class CameraCaptureController {
             return
         default:
             break
+        }
+
+        // SENSINIT1021: a start that failed while the session was interrupted (the app was
+        // not yet active, or another client held the camera) is retried with the same
+        // settings before anything falls back to Photo or shows "No camera is available."
+        if case CaptureError.cameraUnavailable = error {
+            let attempt = lifecycleTasks.startupRetryAttempts + 1
+            if let delay = CaptureStartRetryPolicy.delay(forAttempt: attempt) {
+                lifecycleTasks.startupRetryAttempts = attempt
+                CameraDiagnostics.shared.record("camera_start_retry_scheduled", fields: [
+                    "attempt": String(attempt),
+                    "delay_ms": String(Int(delay / .milliseconds(1))),
+                    "mode": settings.mode.rawValue,
+                    "session_running": String(previewSession.isRunning),
+                    "session_interrupted": String(previewSession.isInterrupted)
+                ])
+                await resetAllCaptureResources(reason: "startup_retry")
+                guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                startupTask = nil
+                isBusy = false
+                isModeTransitioning = false
+                isGraphRecoveryInProgress = false
+                let retryGeneration = lifecycleGeneration
+                lifecycleTasks.cancelStartupRetry()
+                lifecycleTasks.startupRetryTask = Task { [weak self] in
+                    try? await Task.sleep(for: delay)
+                    guard let self, !Task.isCancelled else { return }
+                    lifecycleTasks.startupRetryTask = nil
+                    // A scene activation may already have restarted the camera; never double-start.
+                    guard isLifecycleActive, lifecycleGeneration == retryGeneration,
+                          startupTask == nil, !hasActiveCaptureSession else {
+                        CameraDiagnostics.shared.record("camera_start_retry_skipped", fields: [
+                            "attempt": String(attempt),
+                            "lifecycle_active": String(isLifecycleActive),
+                            "generation_changed": String(lifecycleGeneration != retryGeneration),
+                            "startup_pending": String(startupTask != nil),
+                            "session_active": String(hasActiveCaptureSession)
+                        ])
+                        return
+                    }
+                    CameraDiagnostics.shared.record("camera_start_retry_started", fields: [
+                        "attempt": String(attempt),
+                        "mode": settings.mode.rawValue
+                    ])
+                    startCapture(resourcesAlreadyReset: true)
+                }
+                return
+            }
+            CameraDiagnostics.shared.record("camera_start_retry_exhausted", fields: [
+                "attempts": String(lifecycleTasks.startupRetryAttempts),
+                "mode": settings.mode.rawValue
+            ])
         }
 
         if let previous = pendingMultiCameraRestore {
@@ -6990,6 +7085,8 @@ final class CameraCaptureController {
     func retryCameraStart() {
         runtimeRecoveryAttempts = 0
         hasAttemptedSafeModeFallback = false
+        lifecycleTasks.startupRetryAttempts = 0
+        lifecycleTasks.cancelStartupRetry()
         // MDMUIX1001: return to stored physical settings before retrying authorization.
         if isCameraUIOnly {
             settings = Self.loadSettings()
@@ -7916,6 +8013,7 @@ final class CameraCaptureController {
             "lifecycle_active": String(isLifecycleActive)
         ])
         guard hasActiveCaptureSession, activeCaptureGraph != .none else {
+            if requestedSettings != nil { isQuickTake = false }
             rejectCapture(for: (requestedSettings ?? settings).mode, reason: "camera_graph_not_ready")
             return
         }
@@ -7929,6 +8027,7 @@ final class CameraCaptureController {
                 for: (requestedSettings ?? settings).mode,
                 reason: recordingStartTask != nil ? "start_already_pending" : "mode_transitioning"
             )
+            if requestedSettings != nil { isQuickTake = false }
             return
         }
         recentVideoThumbnailTask?.cancel()

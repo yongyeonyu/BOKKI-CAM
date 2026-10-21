@@ -75,7 +75,7 @@ extension PortraitLightingRenderer {
         segmentationQuality: VNGeneratePersonSegmentationRequest.QualityLevel =
             CameraPersonMaskQualityPolicy.quality(for: .stillPhoto)
     ) -> (data: Data, status: PortraitLightingStatus) {
-        let amount = min(max(intensity, 0), 1)
+        let amount = intensity.isFinite ? min(max(intensity, 0), 1) : 0
         guard codec != .raw || effect == .natural || amount == 0 else {
             return (
                 imageData,
