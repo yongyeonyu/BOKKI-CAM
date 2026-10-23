@@ -15,9 +15,22 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "E50000000000000000000001"
+               BuildableName = "ShotGuideWatch.app"
+               ReferencedContainer = "container:BOKKI CAM.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "E10000000000000000000001"
                BuildableName = "ShotGuide.app"
-               ReferencedContainer = "container:ShotGuide.xcodeproj">
+               ReferencedContainer = "container:BOKKI CAM.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -28,30 +41,6 @@
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
       shouldUseLaunchSchemeArgsEnv = "YES"
       shouldAutocreateTestPlan = "YES">
-      <Testables>
-         <TestableReference skipped = "NO" parallelizable = "NO">
-            <BuildableReference BuildableIdentifier = "primary"
-               BlueprintIdentifier = "E20000000000000000000001"
-               BuildableName = "ShotGuideTests.xctest" BlueprintName = "ShotGuideTests"
-               ReferencedContainer = "container:ShotGuide.xcodeproj">
-            </BuildableReference>
-         </TestableReference>
-         <TestableReference
-            skipped = "NO">
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "E60000000000000000000001"
-               BuildableName = "ShotGuideUITests.xctest"
-               BlueprintName = "ShotGuideUITests"
-               ReferencedContainer = "container:ShotGuide.xcodeproj">
-            </BuildableReference>
-            <SelectedTests>
-               <Test
-                  Identifier = "ShotGuideUITests/testSESRACE925SessionChurnDoesNotCrashOnRealDevice()">
-               </Test>
-            </SelectedTests>
-         </TestableReference>
-      </Testables>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"
@@ -68,18 +57,11 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "E10000000000000000000001"
-            BuildableName = "ShotGuide.app"
-            ReferencedContainer = "container:ShotGuide.xcodeproj">
+            BlueprintIdentifier = "E50000000000000000000001"
+            BuildableName = "ShotGuideWatch.app"
+            ReferencedContainer = "container:BOKKI CAM.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
-      <EnvironmentVariables>
-         <EnvironmentVariable
-            key = "SHOTGUIDE_RUN_SESSION_CHURN"
-            value = "1"
-            isEnabled = "YES">
-         </EnvironmentVariable>
-      </EnvironmentVariables>
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"
@@ -91,9 +73,9 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "E10000000000000000000001"
-            BuildableName = "ShotGuide.app"
-            ReferencedContainer = "container:ShotGuide.xcodeproj">
+            BlueprintIdentifier = "E50000000000000000000001"
+            BuildableName = "ShotGuideWatch.app"
+            ReferencedContainer = "container:BOKKI CAM.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

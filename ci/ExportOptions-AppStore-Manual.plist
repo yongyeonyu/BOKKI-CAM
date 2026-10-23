@@ -18,13 +18,13 @@
 	<false/>
 	<key>provisioningProfiles</key>
 	<dict>
-		<key>com.taption.shotguide</key>
+		<key>com.bokkiyaw.cam</key>
 		<string>d7423d23-3ad2-46c7-9b85-1691d13c11b1</string>
-		<key>com.taption.shotguide.capture</key>
+		<key>com.bokkiyaw.cam.capture</key>
 		<string>f46c0343-f9f0-4fe8-87c2-2aa9942c0657</string>
-		<key>com.taption.shotguide.controls</key>
+		<key>com.bokkiyaw.cam.controls</key>
 		<string>4e1d0e8c-aed0-471f-9861-5f2ebf2474f2</string>
-		<key>com.taption.shotguide.watchkitapp</key>
+		<key>com.bokkiyaw.cam.watchkitapp</key>
 		<string>7ce925d3-b164-43ad-9ca9-fd58a07998cc</string>
 	</dict>
 </dict>

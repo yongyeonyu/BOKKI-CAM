@@ -17,7 +17,7 @@
                BlueprintIdentifier = "E10000000000000000000001"
                BuildableName = "ShotGuide.app"
                BlueprintName = "ShotGuide"
-               ReferencedContainer = "container:ShotGuide.xcodeproj">
+               ReferencedContainer = "container:BOKKI CAM.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
          <BuildActionEntry
@@ -31,7 +31,7 @@
                BlueprintIdentifier = "E60000000000000000000001"
                BuildableName = "ShotGuideUITests.xctest"
                BlueprintName = "ShotGuideUITests"
-               ReferencedContainer = "container:ShotGuide.xcodeproj">
+               ReferencedContainer = "container:BOKKI CAM.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>

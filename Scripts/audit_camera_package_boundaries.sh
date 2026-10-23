@@ -241,7 +241,7 @@ for module_name in StillModes MultiCameraModes MultiPhotoModeKit VideoModes; do
 done
 
 legacy_mode_bridges='(Photo|Video|Portrait|SpatialPhoto|SpatialVideo|Cinematic|Panorama|SlowMotion|TimeLapse|DualVideo|Creator|MultiPhoto|DualAspect)CameraModeBridge'
-legacy_bridge_matches="$(rg -n "$legacy_mode_bridges" ShotGuide ShotGuideCameraKit/Package.swift ShotGuide.xcodeproj/project.pbxproj || true)"
+legacy_bridge_matches="$(rg -n "$legacy_mode_bridges" ShotGuide ShotGuideCameraKit/Package.swift "BOKKI CAM.xcodeproj"/project.pbxproj || true)"
 if [[ -n "$legacy_bridge_matches" ]]; then
   print -u2 'Boundary violation: legacy mode bridge products must be removed after CameraModesKit adoption'
   print -u2 -r -- "$legacy_bridge_matches"

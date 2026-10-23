@@ -27,6 +27,7 @@
 - 코드 리뷰·미완료 검증 원문, temp.md/test.md, 개발 규칙과 명령은 유지했습니다. `.git`, 별도 저장소 `yyy-cam-support`, 공유 DerivedData, 실기기 자료, 배포 archive/IPA/dSYM은 삭제하지 않았습니다.
 - 삭제된 과거 경로가 test.md 등에 나오면 실행 당시 역사적 참조입니다. 필요 시 `git show 2b43a2b:<상대경로>`로 읽고, 현재 파일로 일괄 복원하지 마세요.
 - 정리 증거: `/private/tmp/SG2801-devlogs/CLNNC1015A/{cleanup.py,deletion-manifest.json,source-before.json,verification.json,commands.txt}`.
+- DOCS1024A(2026-10-24): 위에서 보존했던 별도 저장소 `yyy-cam-support`는 사용자 요청으로 정리했습니다. 지원 FAQ·개인정보처리방침 문안은 `docs/app-support-privacy.md`로 통합했고, 폴더는 휴지통으로 이동한 뒤 휴지통이 비워져 원본은 복구 불가입니다(문서가 유일한 문안 사본, 사이트 아이콘 PNG도 소실). NAMEFIX1024A로 문안의 옛 이름 YYY CAM은 앱 이름 BOKKI CAM으로 치환했고, POLICY1024A로 방침의 심박수·건강 정보 항목을 삭제했습니다(앱에 HealthKit·심박 코드 없음, 시행일 2026-09-27 유지). MAILFIX1024A로 문의 메일 주소를 `support@bokkiyaw.com`으로 교체했습니다. 배포용 정적 사이트는 아직 재생성하지 않았고, 기존 운영 사이트를 이 문안 기준으로 갱신해야 합니다.
 
 ## 최신 배포와 심사 — 아래는 마지막 확인 시점의 결과
 

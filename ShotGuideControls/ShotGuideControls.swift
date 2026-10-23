@@ -10,7 +10,7 @@ struct ShotGuideControls: WidgetBundle {
 
 struct ShotGuideCameraControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.taption.shotguide.camera-control") {
+        StaticControlConfiguration(kind: "com.bokkiyaw.cam.camera-control") {
             ControlWidgetButton(action: ShotGuideCameraCaptureIntent()) {
                 Label("Camera", systemImage: "camera.shutter.button.fill")
             }

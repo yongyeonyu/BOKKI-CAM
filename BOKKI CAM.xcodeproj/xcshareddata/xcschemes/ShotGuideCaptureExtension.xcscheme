@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Scheme
    LastUpgradeVersion = "2700"
-   version = "1.7">
+   version = "2.0">
    <BuildAction
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES"
@@ -15,9 +15,9 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "E50000000000000000000001"
-               BuildableName = "ShotGuideWatch.app"
-               ReferencedContainer = "container:ShotGuide.xcodeproj">
+               BlueprintIdentifier = "E30000000000000000000001"
+               BuildableName = "ShotGuideCaptureExtension.appex"
+               ReferencedContainer = "container:BOKKI CAM.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
          <BuildActionEntry
@@ -30,7 +30,7 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "E10000000000000000000001"
                BuildableName = "ShotGuide.app"
-               ReferencedContainer = "container:ShotGuide.xcodeproj">
+               ReferencedContainer = "container:BOKKI CAM.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -44,22 +44,24 @@
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"
-      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
-      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      selectedDebuggerIdentifier = ""
+      selectedLauncherIdentifier = "Xcode.IDEFoundation.Launcher.PosixSpawn"
       launchStyle = "0"
+      askForAppToLaunch = "Yes"
       useCustomWorkingDirectory = "NO"
       ignoresPersistentStateOnLaunch = "NO"
       debugDocumentVersioning = "YES"
       debugServiceExtension = "internal"
       allowLocationSimulation = "YES"
+      launchAutomaticallySubstyle = "2"
       queueDebuggingEnabled = "No">
       <BuildableProductRunnable
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "E50000000000000000000001"
-            BuildableName = "ShotGuideWatch.app"
-            ReferencedContainer = "container:ShotGuide.xcodeproj">
+            BlueprintIdentifier = "E10000000000000000000001"
+            BuildableName = "ShotGuide.app"
+            ReferencedContainer = "container:BOKKI CAM.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -68,14 +70,16 @@
       shouldUseLaunchSchemeArgsEnv = "YES"
       savedToolIdentifier = ""
       useCustomWorkingDirectory = "NO"
-      debugDocumentVersioning = "YES">
+      debugDocumentVersioning = "YES"
+      askForAppToLaunch = "Yes"
+      launchAutomaticallySubstyle = "2">
       <BuildableProductRunnable
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "E50000000000000000000001"
-            BuildableName = "ShotGuideWatch.app"
-            ReferencedContainer = "container:ShotGuide.xcodeproj">
+            BlueprintIdentifier = "E10000000000000000000001"
+            BuildableName = "ShotGuide.app"
+            ReferencedContainer = "container:BOKKI CAM.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

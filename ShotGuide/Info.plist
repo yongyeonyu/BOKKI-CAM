@@ -38,7 +38,7 @@
 	<string>BOKKI CAM lets you browse photos and videos in your photo library.</string>
 	<key>NSUbiquitousContainers</key>
 	<dict>
-		<key>iCloud.com.taption.shotguide</key>
+		<key>iCloud.com.bokkiyaw.cam</key>
 		<dict>
 			<key>NSUbiquitousContainerIsDocumentScopePublic</key>
 			<true/>
@@ -50,8 +50,8 @@
 	</dict>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>com.taption.shotguide.media-processing</string>
-		<string>com.taption.shotguide.continued-composition.*</string>
+		<string>com.bokkiyaw.cam.media-processing</string>
+		<string>com.bokkiyaw.cam.continued-composition.*</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>

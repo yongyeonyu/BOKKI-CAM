@@ -7,7 +7,10 @@ xcuserdata/
 temp.md
 
 # Independently managed support-site repository; preserve its own Git history.
-/yyy-cam-support/
+/site/
+
+# Legacy YYY CAM project snapshot (source of truth: github.com/yongyeonyu/YYY-CAM).
+/archive/
 
 # Regenerable Python bytecode from validation scripts.
 __pycache__/

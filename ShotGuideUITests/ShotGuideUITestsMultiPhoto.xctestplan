@@ -35,7 +35,7 @@
   ],
   "defaultOptions" : {
     "targetForVariableExpansion" : {
-      "containerPath" : "container:ShotGuide.xcodeproj",
+      "containerPath" : "container:BOKKI CAM.xcodeproj",
       "identifier" : "E10000000000000000000001",
       "name" : "ShotGuide"
     }
@@ -43,7 +43,7 @@
   "testTargets" : [
     {
       "target" : {
-        "containerPath" : "container:ShotGuide.xcodeproj",
+        "containerPath" : "container:BOKKI CAM.xcodeproj",
         "identifier" : "E60000000000000000000001",
         "name" : "ShotGuideUITests"
       },

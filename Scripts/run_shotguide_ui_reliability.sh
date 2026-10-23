@@ -165,7 +165,7 @@ if [[ "$run_performance" == "1" ]]; then
   performance_build_options=(-testPlan ShotGuideUITestsPerformance)
 fi
 xcodebuild \
-  -project ShotGuide.xcodeproj \
+  -project "BOKKI CAM.xcodeproj" \
   -scheme ShotGuideUITests \
   "${performance_build_options[@]}" \
   -destination "$destination" \
@@ -203,7 +203,7 @@ if [[ "$run_soak" == "1" ]]; then
       exit 2
     fi
     xcodebuild \
-      -project ShotGuide.xcodeproj \
+      -project "BOKKI CAM.xcodeproj" \
       -scheme ShotGuideUITests \
       -testPlan ShotGuideUITestsSoak \
       -destination "$destination" \
@@ -238,7 +238,7 @@ if [[ "$run_worst_case" == "1" ]]; then
   fi
   mkdir -p "${worst_case_result_bundle:h}"
   xcodebuild \
-    -project ShotGuide.xcodeproj \
+    -project "BOKKI CAM.xcodeproj" \
     -scheme ShotGuideUITests \
     -testPlan ShotGuideUITestsWorstCase \
     -destination "$destination" \
@@ -262,11 +262,11 @@ if [[ "$run_performance" == "1" ]]; then
   mkdir -p "${performance_result:h}"
   git rev-parse HEAD > "${performance_result}.revision.txt"
   git status --short >> "${performance_result}.revision.txt"
-  git diff -- ShotGuide ShotGuideTests ShotGuideUITests ShotGuideCameraKit Packages/CameraLUTKit ShotGuide.xcodeproj Scripts > "${performance_result}.patch"
+  git diff -- ShotGuide ShotGuideTests ShotGuideUITests ShotGuideCameraKit Packages/CameraLUTKit "BOKKI CAM.xcodeproj" Scripts > "${performance_result}.patch"
   python3 - "${performance_result}.patch" <<'PYCODE'
 import subprocess,sys
 paths = subprocess.check_output(['git','ls-files','--others','--exclude-standard','-z','--',
-    'ShotGuide','ShotGuideTests','ShotGuideUITests','ShotGuideCameraKit','Packages/CameraLUTKit','ShotGuide.xcodeproj','Scripts']).split(b'\0')
+    'ShotGuide','ShotGuideTests','ShotGuideUITests','ShotGuideCameraKit','Packages/CameraLUTKit','BOKKI CAM.xcodeproj','Scripts']).split(b'\0')
 with open(sys.argv[1], 'ab') as output:
     for path in filter(None, paths):
         diff = subprocess.run(['git','diff','--no-index','--','/dev/null',path.decode()], stdout=output)
@@ -275,7 +275,7 @@ with open(sys.argv[1], 'ab') as output:
 PYCODE
   print -r -- "scheme=ShotGuideUITests configuration=Debug destination=$destination derivedData=$derived_data_path parallel=NO swiftFlags=-Xfrontend,-disable-sandbox" >> "${performance_result}.revision.txt"
   performance_status=0
-  xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuideUITests \
+  xcodebuild -project "BOKKI CAM.xcodeproj" -scheme ShotGuideUITests \
     -testPlan ShotGuideUITestsPerformance -destination "$destination" \
     -derivedDataPath "$derived_data_path" -resultBundlePath "$performance_result" \
     -parallel-testing-enabled NO -maximum-concurrent-test-device-destinations 1 \

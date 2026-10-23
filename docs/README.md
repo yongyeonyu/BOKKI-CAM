@@ -8,6 +8,8 @@
 | [shotguide-session-protocol.md](shotguide-session-protocol.md) | 채팅 경계(ShotGuide 전용), 제품 결정 |
 | [New_Chat.md](../New_Chat.md) | 최신 Git/TestFlight·심사·남은 실기기 검증 인계 |
 | [camera-package-architecture.md](camera-package-architecture.md) | 패키지·모듈 구조 |
+| [project-identity-migration.md](project-identity-migration.md) | 프로젝트·번들 ID·GitHub 이름 이전 기록과 포털 후속 작업(MIGRATE1024A) |
+| [app-support-privacy.md](app-support-privacy.md) | 고객지원 FAQ·개인정보처리방침 문안(옛 `yyy-cam-support` 사이트 통합, DOCS1024A) |
 | [review-2026-10-16/overnight-summary.md](review-2026-10-16/overnight-summary.md) | NGT1016A 야간 점검·수정·실측 요약과 후속(AirPods·수평고정·멀티카메라/HUD·화질 보고서 포함) |
 | [review-2026-10-05/multidimensional-review.md](review-2026-10-05/multidimensional-review.md) | 현재 다방면 리뷰·패키지/비용 조치·검증 한계 |
 | [review-2026-10-05/pending-validation.md](review-2026-10-05/pending-validation.md) | 현재 남은 실기기 수락 우선순위 |
