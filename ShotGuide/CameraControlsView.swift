@@ -150,6 +150,75 @@ extension ShotGuideCaptureSettings {
     }
 }
 
+// MARK: - Mode transition indicator
+
+/// UXOPT09: 모드 레일이 새 모드를 이미 표시한 뒤에도 세션 재구성이 남아 있다는 사실을 보여 준다.
+///
+/// 실측(11 Pro)에서 같은 그래프 전환은 중앙값 0.75초, `multiPhoto`를 빠져나오는 전환은 2.0초가
+/// 걸린다. 그동안 레일은 목적지를 보여 주지만 프리뷰는 아직 살아나지 않는다. 이 표시는 새 컨트롤이
+/// 아니며 터치를 받지 않는다(`UIMIN1017A`).
+///
+/// 짧은 재구성(포맷 변경 등)에서 깜빡이지 않도록 150ms 이상 지속될 때만 나타난다.
+/// VoiceOver에는 내보내지 않는다 — 의미 없는 요소를 추가하지 않고, 캡처 버튼이 이미
+/// 비활성 상태로 전달된다.
+private struct ModeTransitionIndicator: View {
+    let isActive: Bool
+
+    @State private var isVisible = false
+    @State private var slides = false
+    /// 로그 중복을 막는 표시용 상태. `isVisible`과 따로 두는 이유는 사라지는 지연 동안
+    /// `isVisible`이 아직 참이기 때문이다.
+    @State private var wasVisible = false
+
+    private static let trackWidth: CGFloat = 72
+    private static let trackHeight: CGFloat = 2
+    private static let knobWidth: CGFloat = 26
+
+    var body: some View {
+        Capsule()
+            .fill(BokkiColors.stroke.color)
+            .frame(width: Self.trackWidth, height: Self.trackHeight)
+            .overlay(alignment: .leading) {
+                Capsule()
+                    .fill(BokkiColors.textPrimary.color)
+                    .frame(width: Self.knobWidth, height: Self.trackHeight)
+                    .offset(x: slides ? Self.trackWidth - Self.knobWidth : 0)
+                    .animation(
+                        .easeInOut(duration: 0.85).repeatForever(autoreverses: true),
+                        value: slides
+                    )
+            }
+            .clipShape(Capsule())
+            .opacity(isVisible ? 1 : 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: isActive) {
+                if isActive {
+                    // 150ms 넘게 이어지는 전환에만 나타난다. 아주 짧은 재구성에서 깜빡이지 않게
+                    // 하기 위한 값이고, 가장 짧은 실측 전환(0.52s)보다 충분히 작다.
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled else { return }
+                    isVisible = true
+                    slides = true
+                    if !wasVisible {
+                        wasVisible = true
+                        CameraDiagnostics.shared.record("camera_ui_mode_transition_indicator_shown")
+                    }
+                } else {
+                    // 사라지는 쪽도 늦춘다. 연달아 오는 전환 사이에서 깜빡이지 않는다.
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard !Task.isCancelled else { return }
+                    isVisible = false
+                    slides = false
+                    if wasVisible {
+                        wasVisible = false
+                        CameraDiagnostics.shared.record("camera_ui_mode_transition_indicator_hidden")
+                    }
+                }
+            }
+    }
+}
+
 // MARK: - Camera controls
 
 private struct ModePickerCenterPreferenceKey: PreferenceKey {
@@ -237,6 +306,9 @@ struct CameraControlsView: View {
     let recordingControlPhase: RecordingControlPhase
     let recordingRestartQueued: Bool
     let isCaptureReady: Bool
+    /// UXOPT09: a mode change is still reconfiguring the capture session. The mode label already
+    /// shows the destination, so without this the rail looks settled while the preview is not.
+    var isModeTransitioning: Bool = false
     let resourceHealth: CameraResourceHealth
     let configuredOverlayGridSlots: Set<CameraOverlayGridSlot>
     let configuredOverlayPhotoSlots: Set<CameraOverlayGridSlot>
@@ -328,6 +400,7 @@ struct CameraControlsView: View {
         recordingControlPhase: RecordingControlPhase = .idle,
         recordingRestartQueued: Bool = false,
         isCaptureReady: Bool = false,
+        isModeTransitioning: Bool = false,
         resourceHealth: CameraResourceHealth = .unavailable,
         configuredOverlayGridSlots: Set<CameraOverlayGridSlot> = [],
         configuredOverlayPhotoSlots: Set<CameraOverlayGridSlot> = [],
@@ -384,6 +457,7 @@ struct CameraControlsView: View {
         self.recordingControlPhase = recordingControlPhase
         self.recordingRestartQueued = recordingRestartQueued
         self.isCaptureReady = isCaptureReady
+        self.isModeTransitioning = isModeTransitioning
         self.resourceHealth = resourceHealth
         self.configuredOverlayGridSlots = configuredOverlayGridSlots
         self.configuredOverlayPhotoSlots = configuredOverlayPhotoSlots
@@ -676,9 +750,11 @@ struct CameraControlsView: View {
     // Values are still changed from the settings panel.
     private var singleCameraFormatChip: some View {
         let isVideo = mode.requiresVideoRecording && !settings.usesMultiCamSession
-        let label: String = isVideo
+        let base: String = isVideo
             ? "\(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle)"
             : photoResolutionTitle
+        // ACTMODE1024: Action narrows the field of view; say so on the readback.
+        let label = base + (isVideo ? stabilizationChipSuffix : "")
         return Text(label)
             .font(.caption2.weight(.semibold).monospacedDigit())
             .lineLimit(1)
@@ -932,19 +1008,189 @@ struct CameraControlsView: View {
         candidate.zoomFactor = target.minimumZoomFactor
     }
 
+    // MARK: - ACTMODE1024 stabilization control
+
+    /// What the Action state currently delivers, from the live connection
+    /// readback. `nil` means the intent is Off/On, or the readback has not
+    /// settled yet.
+    private var actionStabilizationState: VideoActionStabilizationState? {
+        guard settings.effectiveVideoStabilizationIntent == .action else { return nil }
+        if case .unsupported = VideoModeStabilizationPolicy.actionHorizonLockStatus(
+            horizonLockEnabled: settings.horizonLockMode.isEnabled) {
+            return .blocked(.horizonRollConflict)
+        }
+        guard let raw = capability.activeVideoStabilizationModeRawValue,
+              let applied = VideoConnectionStabilizationPreference(modeRawValue: raw) else {
+            return nil
+        }
+        switch applied {
+        case .cinematicExtendedEnhanced: return .active
+        case .off: return .unavailable
+        default: return .reduced(applied)
+        }
+    }
+
+    private var stabilizationSymbol: String {
+        switch settings.effectiveVideoStabilizationIntent {
+        case .off: "figure.walk"
+        case .on: "figure.walk.motion"
+        case .action: "figure.run"
+        }
+    }
+
+    private var stabilizationTint: Color {
+        switch actionStabilizationState {
+        case .blocked, .reduced: return .orange
+        case .unavailable: return .white.opacity(0.35)
+        default: break
+        }
+        return settings.effectiveVideoStabilizationIntent.isEnabled ? .yellow : .white
+    }
+
+    private var stabilizationAccessibilityValue: String {
+        switch actionStabilizationState {
+        case .active: return "action"
+        case .reduced: return "action, reduced"
+        case .blocked: return "action, unavailable with Horizon Lock"
+        case .unavailable: return "action unavailable on this format"
+        case nil:
+            // ACTMODE1024: before the connection readback settles, report the
+            // intent, not a generic "on" — VoiceOver must not hide Action.
+            switch settings.effectiveVideoStabilizationIntent {
+            case .off: return "off"
+            case .on: return "on"
+            case .action: return "action"
+            }
+        }
+    }
+
+    /// ACTMODE1024: shows the narrowed field of view on the existing resolution
+    /// chip. No crop factor is printed — AVFoundation exposes none, and parity
+    /// with Apple's Action mode is not claimed.
+    private var stabilizationChipSuffix: String {
+        guard settings.effectiveVideoStabilizationIntent == .action else { return "" }
+        switch actionStabilizationState {
+        case .blocked, .unavailable, .reduced: return " · ACT↓"
+        default: return " · ACT"
+        }
+    }
+
+    // MARK: - UXOPT1024S 컨트롤 상태
+
+    // 상단 행은 컨트롤마다 `.disabled(조건)` + `.opacity(조건 ? 1 : 0.3)`을 반복했고,
+    // 그 결과 같은 "안 됨"이 0.3 / 0.45 / 0.5 / 0.6으로 갈렸으며 **사유를 말하는 곳이
+    // 없었다**. 상태와 사유를 한 값으로 모아 `BokkiControlStatus`가 불투명도·입력 차단·
+    // 접근성 값을 정한다(MCOPT82901).
+
+    // 지원 조건은 함수 안의 지역값이 아니라 프로퍼티여야 상태 계산과 화면이 같은
+    // 판단을 공유한다. 두 곳에 적으면 반드시 어긋난다.
+    private var livePhotoSupported: Bool {
+        capability.supportsLivePhoto && mode.isPhotoMode && settings.photoCodec != .raw
+    }
+
+    private var timerSupported: Bool {
+        mode.isPhotoMode
+    }
+
+    // PHZLOCK91E: Horizon Lock is now offered in photo modes too. Video
+    // uses the per-frame pipeline; photo modes level the still post-capture
+    // (rotate + crop by the shutter-time roll). Shake stabilization stays
+    // video-only (it needs the live capture connection).
+    private var horizonSupported: Bool {
+        settings.singleCameraMode == .video || mode == .cinematic
+            || settings.usesMultiCamSession || mode.isPhotoMode
+    }
+
+    // EISDEF1024: the intent drives live video connections. Stills keep the
+    // system's still-image stabilization, so the control is video-only.
+    private var stabilizationSupported: Bool {
+        settings.singleCameraMode == .video || settings.usesMultiCamSession
+    }
+
+    /// 플래시(사진)·토치(영상). 전면 카메라나 일부 포맷에는 장치 자체가 없다.
+    private var lightStatus: BokkiControlStatus {
+        .whenSupported(currentLightSupported, reason: mode.requiresVideoRecording
+            ? "No torch for this camera"
+            : "No flash for this camera")
+    }
+
+    private var livePhotoStatus: BokkiControlStatus {
+        if isRecording { return .disabled("Unavailable while recording") }
+        return .whenSupported(livePhotoSupported, reason: settings.photoCodec == .raw
+            ? "Live Photo is off for RAW"
+            : "Live Photo needs a photo mode")
+    }
+
+    private var timerStatus: BokkiControlStatus {
+        if isRecording { return .disabled("Unavailable while recording") }
+        return .whenSupported(timerSupported, reason: "Timer works in photo modes only")
+    }
+
+    private var horizonLockStatus: BokkiControlStatus {
+        if isRecording { return .disabled("Unavailable while recording") }
+        return .whenSupported(horizonSupported, reason: "Horizon Lock is not available in this mode")
+    }
+
+    private var stabilizationStatus: BokkiControlStatus {
+        if isRecording { return .disabled("Unavailable while recording") }
+        return .whenSupported(stabilizationSupported, reason: "Stabilization applies to video only")
+    }
+
+    /// 후면 깊이는 LiDAR가 필요하고, 멀티캠 세션에서는 깊이 스트림을 붙일 수 없다.
+    /// 저장값이 켜져 있으면 지원 여부와 무관하게 끌 수 있어야 하므로 interactive로 둔다.
+    private var depthMonitorStatus: BokkiControlStatus {
+        if settings.usesMultiCamSession {
+            return .unsupported("Depth monitor is unavailable in a multi-camera session")
+        }
+        // LIDAR1024T: 토글은 그래프를 다시 만든다(깊이 카메라로 기기를 바꾼다). 녹화 중에는
+        // 기기를 바꿀 수 없으므로 다른 상단 컨트롤과 같은 규칙을 적용한다.
+        if isRecording { return .disabled("Unavailable while recording") }
+        // LIDAR1024T: 모니터는 오직 후면 LiDAR 깊이 카메라로만 전달된다. `supportsDepth`는
+        // 전면 TrueDepth·듀얼카메라 사진 경로에서도 참이므로 여기서는 쓸 수 없다(아이폰 11 Pro는
+        // 깊이를 보고하면서 깊이 카메라가 없어, 켜도 프레임이 오지 않는다).
+        guard settings.position == .back, capability.hasRearLiDARDepthDevice else {
+            if settings.depthMonitorEnabled { return .enabled }
+            return .unsupported(settings.position == .back
+                ? "Rear depth needs a LiDAR sensor"
+                : "Depth monitor is available on the rear camera only")
+        }
+        return .enabled
+    }
+
+    private var microphoneStatus: BokkiControlStatus {
+        if isRecording { return .disabled("Unavailable while recording") }
+        return .whenSupported(enhancedMicrophoneModeSupported, reason: "Microphone modes apply to video only")
+    }
+
+    private var focusStatus: BokkiControlStatus {
+        .whenSupported(capability.supportsManualFocus,
+                       reason: "Manual focus is not available on this lens")
+    }
+
+    private var whiteBalanceStatus: BokkiControlStatus {
+        .whenSupported(capability.supportsManualWhiteBalance,
+                       reason: "Manual white balance is not available on this lens")
+    }
+
+    /// 셔터는 상태가 둘뿐이다 — 누를 수 있거나, 시작/전환 처리 중이거나.
+    private var captureStatus: BokkiControlStatus {
+        isCaptureDisabled ? .busy : .enabled
+    }
+
+    private var photoDuringRecordingStatus: BokkiControlStatus {
+        if !mode.supportsPhotoDuringRecording {
+            return .unsupported(cameraUIString("camera.capture.photoDuringVideoUnsupported"))
+        }
+        return isCaptureDisabled ? .busy : .enabled
+    }
+
+    private var flipCameraStatus: BokkiControlStatus {
+        isRecording ? .disabled("Unavailable while recording") : .enabled
+    }
+
     private var topActionCapsule: some View {
         // Keep the same top-bar slots across modes. Cinematic uses the inactive
         // Live Photo slot for aperture, so adding it does not crowd other controls.
-        let livePhotoSupported = capability.supportsLivePhoto && mode.isPhotoMode && settings.photoCodec != .raw
-        let timerSupported = mode.isPhotoMode
-        // PHZLOCK91E: Horizon Lock is now offered in photo modes too. Video
-        // uses the per-frame pipeline; photo modes level the still post-capture
-        // (rotate + crop by the shutter-time roll). Shake stabilization stays
-        // video-only (it needs the live capture connection).
-        let horizonSupported = settings.singleCameraMode == .video || mode == .cinematic
-            || settings.usesMultiCamSession || mode.isPhotoMode
-        let micSupported = enhancedMicrophoneModeSupported
-
         return EvenlySpacedFittingRow {
             // 1. Flash / torch
             Button(action: cycleLightMode) {
@@ -952,8 +1198,7 @@ struct CameraControlsView: View {
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel(lightAccessibilityLabel)
-            .disabled(!currentLightSupported)
-            .opacity(currentLightSupported ? 1 : 0.3)
+            .bokkiControlStatus(lightStatus)
 
             // 2. Aperture (Cinematic = hardware simulated aperture; other modes =
             // APRALL2801 software depth-of-field) + Live Photo where supported.
@@ -972,8 +1217,7 @@ struct CameraControlsView: View {
                         .rotationEffect(.degrees(contentRotationDegrees))
                 }
                 .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
-                .disabled(!livePhotoSupported || isRecording)
-                .opacity(livePhotoSupported ? 1 : 0.3)
+                .bokkiControlStatus(livePhotoStatus)
             }
 
             // 3. Timer
@@ -995,12 +1239,10 @@ struct CameraControlsView: View {
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel(cameraUIString("camera.control.timer"))
-            .accessibilityValue(settings.timerDuration == 0
+            .accessibilityIdentifier("shotguide.camera.timer")
+            .bokkiControlStatus(timerStatus, value: settings.timerDuration == 0
                 ? cameraUIString("camera.value.off")
                 : "\(Int(settings.timerDuration))\(cameraUIString("camera.value.seconds"))")
-            .accessibilityIdentifier("shotguide.camera.timer")
-            .disabled(!timerSupported || isRecording)
-            .opacity(timerSupported ? 1 : 0.3)
 
             // 4. Horizon Lock
             Button {
@@ -1015,10 +1257,24 @@ struct CameraControlsView: View {
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel("Horizon Lock")
-            .accessibilityValue(settings.horizonLockMode.isEnabled ? "on" : "off")
             .accessibilityIdentifier("shotguide.camera.horizonLock")
-            .disabled(!horizonSupported || isRecording)
-            .opacity(horizonSupported ? 1 : 0.3)
+            .bokkiControlStatus(horizonLockStatus,
+                                value: settings.horizonLockMode.isEnabled ? "on" : "off")
+
+            // 4b. ACTMODE1024: Off → On → Action → Off in one control. The row
+            // has no room for a second child, so Action is the third state.
+            Button {
+                settings.videoStabilizationChoice =
+                    settings.effectiveVideoStabilizationIntent.next.persistedChoice
+                notifySettingsChanged()
+            } label: {
+                Image(systemName: stabilizationSymbol)
+                    .foregroundStyle(stabilizationTint)
+                    .rotationEffect(.degrees(contentRotationDegrees))
+            }
+            .accessibilityLabel("Stabilization")
+            .accessibilityIdentifier("shotguide.camera.stabilization")
+            .bokkiControlStatus(stabilizationStatus, value: stabilizationAccessibilityValue)
 
             // 5. Depth monitor (LiDAR / TrueDepth readback) — DPTMON1018A
             Button {
@@ -1030,14 +1286,12 @@ struct CameraControlsView: View {
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel("Depth monitor")
-            .accessibilityValue(settings.depthMonitorEnabled ? "on" : "off")
             .accessibilityIdentifier("shotguide.camera.depthMonitor")
             // Rear depth needs LiDAR; a persisted "on" stays switchable off.
-            .disabled((!capability.supportsDepth(at: settings.position) && !settings.depthMonitorEnabled) || settings.usesMultiCamSession)
-            .opacity(capability.supportsDepth(at: settings.position) && !settings.usesMultiCamSession ? 1 : 0.3)
+            .bokkiControlStatus(depthMonitorStatus, value: settings.depthMonitorEnabled ? "on" : "off")
 
-            // EISON1015A: EIS is automatic. Removing its slot lets
-            // EvenlySpacedFittingRow redistribute all remaining controls.
+            // ACTMODE1024: stabilization occupies the slot EISON1015A had freed,
+            // so EvenlySpacedFittingRow still distributes the same child count.
             // 6. MICAUTO1019: microphone Auto (follows the camera side) / All (combined
             // built-in mics). Replaces the removed Enhanced Microphone toggle in place.
             Button {
@@ -1049,10 +1303,8 @@ struct CameraControlsView: View {
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel("Microphone")
-            .accessibilityValue(settings.effectiveMicrophoneMode.title)
             .accessibilityIdentifier("shotguide.camera.microphoneMode")
-            .disabled(!micSupported || isRecording)
-            .opacity(micSupported ? 1 : 0.3)
+            .bokkiControlStatus(microphoneStatus, value: settings.effectiveMicrophoneMode.title)
 
             // 7. LUT / color filter (always available)
             Button(action: onLUT) {
@@ -1079,10 +1331,9 @@ struct CameraControlsView: View {
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel("Focus")
-            .accessibilityValue(settings.focusControlMode == .manual ? "manual" : "automatic")
             .accessibilityIdentifier("shotguide.camera.focus")
-            .disabled(!capability.supportsManualFocus)
-            .opacity(capability.supportsManualFocus ? 1 : 0.3)
+            .bokkiControlStatus(focusStatus,
+                                value: settings.focusControlMode == .manual ? "manual" : "automatic")
 
             // 7c. White balance
             CameraTopSelectionMenu(
@@ -1100,10 +1351,8 @@ struct CameraControlsView: View {
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel("White Balance")
-            .accessibilityValue(whiteBalanceModeTitle(settings.whiteBalanceControlMode))
             .accessibilityIdentifier("shotguide.camera.whiteBalance")
-            .disabled(!capability.supportsManualWhiteBalance)
-            .opacity(capability.supportsManualWhiteBalance ? 1 : 0.3)
+            .bokkiControlStatus(whiteBalanceStatus, value: whiteBalanceModeTitle(settings.whiteBalanceControlMode))
 
             // 8. Grid overlay (always available)
             gridSelectionPopoverButton
@@ -1126,7 +1375,7 @@ struct CameraControlsView: View {
             VStack(spacing: CameraSettingsUIStyle.sectionSpacing) {
                 // UIPAN1020A: every mode's settings live in one panel. Sections that do not apply to
                 // the current mode stay visible but dimmed and disabled.
-                panelSection("General", enabled: true) {
+                panelSection("General", enabled: true, reason: "") {
                     settingMenu(
                         title: cameraUIString("camera.output.storagePolicy"),
                         value: outputStoragePolicyTitle
@@ -1141,13 +1390,16 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier("shotguide.camera.output.storagePolicy")
                     .disabled(isRecording)
                 }
-                panelSection("Video", enabled: mode.requiresVideoRecording) {
+                panelSection("Video", enabled: mode.requiresVideoRecording,
+                            reason: "Video settings apply to video modes only") {
                     videoFormatControls
                 }
-                panelSection("Multi-Camera", enabled: settings.usesMultiCamSession) {
+                panelSection("Multi-Camera", enabled: settings.usesMultiCamSession,
+                            reason: "Multi-camera settings need a multi-camera mode") {
                     multiCamOptionControls
                 }
-                panelSection("Dual Aspect", enabled: settings.mode == .dualAspect) {
+                panelSection("Dual Aspect", enabled: settings.mode == .dualAspect,
+                            reason: "Dual recording settings apply to Dual Aspect") {
                     actionButton(
                         title: "Dual Recording",
                         symbol: "rectangle.split.2x1",
@@ -1156,7 +1408,8 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier("shotguide.camera.dualRecording.settings")
                     .disabled(isRecording)
                 }
-                panelSection("Creator", enabled: mode == .creator) {
+                panelSection("Creator", enabled: mode == .creator,
+                            reason: "Creator prompter settings apply to Creator") {
                     actionButton(
                         title: "Creator Prompter",
                         symbol: "text.bubble",
@@ -1165,7 +1418,8 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier("shotguide.camera.creatorPrompt.settings")
                     .disabled(isRecording)
                 }
-                panelSection("Multi Photo", enabled: mode == .multiPhoto) {
+                panelSection("Multi Photo", enabled: mode == .multiPhoto,
+                            reason: "Composition settings apply to Multi Photo") {
                     settingMenu(
                         title: "Composition FOV",
                         value: multiPhotoCompositionFOVTitle(multiPhotoCompositionFOV)
@@ -1179,10 +1433,12 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier("shotguide.camera.multiPhotoCompositionFOV")
                     .disabled(isRecording)
                 }
-                panelSection("Cinematic", enabled: mode == .cinematic) {
+                panelSection("Cinematic", enabled: mode == .cinematic,
+                            reason: "Cinematic settings apply to Cinematic") {
                     cinematicControls
                 }
-                panelSection("Analysis", enabled: showsProControls) {
+                panelSection("Analysis", enabled: showsProControls,
+                            reason: "Analysis controls are not available for this output") {
                     proControls
                 }
                 // Advanced Settings merged into this panel (button removed).
@@ -1446,18 +1702,31 @@ struct CameraControlsView: View {
         }
     }
 
+    /// UIPAN1020A: every mode's settings live in one panel. Sections that do not apply
+    /// to the current mode stay visible but dimmed and disabled.
+    ///
+    /// UXOPT1024S: 흐리게만 두면 "고장"으로 읽힌다. 적용되지 않는 이유를 한 줄로 적는다
+    /// (MCOPT82901). 사유는 섹션마다 다르므로 호출부가 넘긴다 — 기본값을 두면
+    /// 엉뚱한 사유가 조용히 붙는다.
     private func panelSection<Content: View>(
-        _ title: String, enabled: Bool, @ViewBuilder content: () -> Content
+        _ title: String, enabled: Bool, reason: String, @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let status = enabled ? BokkiControlStatus.enabled : .unsupported(reason)
+        return VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.6))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
+            if !enabled, !reason.isEmpty {
+                Text(reason)
+                    .font(.caption2)
+                    .foregroundStyle(BokkiColors.textTertiary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             content()
-                .disabled(!enabled)
-                .opacity(enabled ? 1 : 0.4)
+                .bokkiControlStatus(status)
         }
         .accessibilityElement(children: .contain)
     }
@@ -1604,6 +1873,12 @@ struct CameraControlsView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: CameraUIControlMetrics.modePickerHeight)
+        .overlay(alignment: .bottom) {
+            // UXOPT09: 진행 표시는 레일 아래에만 붙는다. 레이아웃 높이를 바꾸지 않고,
+            // 터치도 받지 않는다(제스처·버튼 히트 테스트에 관여하지 않는다).
+            ModeTransitionIndicator(isActive: isModeTransitioning)
+                .padding(.bottom, 1)
+        }
         .coordinateSpace(name: "modePickerViewport")
         .disabled(isRecording)
         .accessibilityElement(children: .contain)
@@ -2026,8 +2301,6 @@ struct CameraControlsView: View {
                 phase: recordingControlPhase, gestureAlreadyActive: quickTakeGestureStarted) ? .all : .none
         )
         .simultaneousGesture(bottomButtonModeDragGesture, including: .all)
-        .disabled(isCaptureDisabled)
-        .opacity(isCaptureDisabled ? 0.5 : 1)
         .accessibilityLabel(
             recordingControlPhase == .starting ? "Cancel recording start"
                 : recordingControlPhase == .finishing ? "Restart recording"
@@ -2040,9 +2313,13 @@ struct CameraControlsView: View {
                 ? cameraUIString("camera.capture.videoHint")
                 : cameraUIString("camera.capture.photoHint")
         )
-        .accessibilityValue(recordingRestartQueued ? "restart_queued"
-            : (recordingControlPhase == .idle ? (isCaptureDisabled ? "busy" : "idle") : recordingControlPhase.rawValue))
         .accessibilityIdentifier(CameraUIAccessibilityID.capture)
+        // UXOPT1024S: 처리 중에는 값이 "busy"이고 상태가 "in progress"라 둘을 합치면
+        // 같은 말을 두 번 한다. 상태가 이미 말하는 경우 값은 비운다.
+        .bokkiControlStatus(captureStatus, value: recordingRestartQueued ? "restart_queued"
+            : (recordingControlPhase == .idle
+                ? (isCaptureDisabled ? nil : "idle")
+                : recordingControlPhase.rawValue))
     }
 
     private var bottomControls: some View {
@@ -2143,23 +2420,9 @@ struct CameraControlsView: View {
                             .background(.black.opacity(0.42), in: Circle())
                     }
                     .accessibilityLabel(cameraUIString("camera.capture.photoDuringVideo"))
-                    .accessibilityValue(
-                        mode.supportsPhotoDuringRecording
-                            ? ""
-                            : cameraUIString("camera.capture.photoDuringVideoUnsupported")
-                    )
-                    .accessibilityHint(
-                        mode.supportsPhotoDuringRecording
-                            ? ""
-                            : cameraUIString("camera.capture.photoDuringVideoUnsupported")
-                    )
                     .accessibilityIdentifier(CameraUIAccessibilityID.photoDuringRecording)
-                    .disabled(isCaptureDisabled || !mode.supportsPhotoDuringRecording)
-                    .opacity(
-                        isCaptureDisabled || !mode.supportsPhotoDuringRecording
-                            ? 0.45
-                            : 1
-                    )
+                    // UXOPT1024S: 사유를 값·힌트에 두 번 적던 자리. 이제 상태가 한 번 말한다.
+                    .bokkiControlStatus(photoDuringRecordingStatus)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 22)
@@ -2178,9 +2441,9 @@ struct CameraControlsView: View {
                     }
                     .simultaneousGesture(bottomButtonModeDragGesture, including: .all)
                     .accessibilityLabel(cameraUIString("camera.capture.flip"))
-                    .accessibilityValue(settings.position == .front ? "front" : "back")
                     .accessibilityIdentifier("shotguide.camera.flip")
-                    .disabled(isRecording)
+                    .bokkiControlStatus(flipCameraStatus,
+                                        value: settings.position == .front ? "front" : "back")
                 }
                 .padding(.horizontal, 22)
             }

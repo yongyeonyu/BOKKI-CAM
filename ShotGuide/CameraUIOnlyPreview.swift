@@ -31,6 +31,7 @@ enum CameraUIOnlyPreview {
         capability.hasBackCamera = true
         capability.hasFrontCamera = true
         capability.supportsDepth = true
+        capability.hasRearLiDARDepthDevice = true
         capability.supportsRAW = true
         capability.supportsLivePhoto = true
         capability.supportsHDR = true

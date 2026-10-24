@@ -1968,3 +1968,537 @@ UINEXT1007/MACROF1007 Creator 실제 겹침: r3 Creator FPS screenshot25A74F43-1
 
 - 완료: source commit6468ba9 main push/clean 후 archive/export/upload 성공. Apple VALID, BOKKI CAM Internal 143빌드/테스터1명,27 Testing·테스터 화면 readback 완료. 기존 그룹/테스터/심사build26 보존. archive/IPA/두확장 서명·버전27·dSYM PASS, source drift0.
 - 최종 증거: /private/tmp/SG2801-devlogs/TFREL1015D/processing-readback.json·internal-readback.json·web-readback.json·archive-verification.json·ipa-verification.json·git-final.json. 기존 UI 수락 및11최신설치 미완료는 temp.md 유지.
+
+## DS1024A — 제품 계획 검토 + 디자인 시스템 1.0.0 (2026-10-24)
+- 요청: "제품 계획을 검토한 뒤 디자인 시스템을 구축". 계획 문서 부재 확인 후 유지 결정·출시 전 점검·temp 백로그·배포 상태로 재구성. 검토 문서 `docs/product-plan-review-2026-10-24.md`.
+- 산출물: `ShotGuideCameraKit/Sources/CameraUI/DesignSystem/` 6파일, `ShotGuideCameraKit/Tests/CameraUITests/BokkiDesignSystemTests.swift`(24검사), `docs/design-system.md`, `deliverables/design-system/index.html`, `docs/README.md` 목록 2행.
+- 구현 방식: 기존 `CameraUI` 타깃에 폴더로 추가(SwiftPM 소스 글롭) — `project.pbxproj` 수정 0. 화면 코드 변경 0(토큰 병존 단계, UIMIN1017A 준수).
+- 실측 근거(다크 표면 #05070A): text.primary 20.17:1, secondary 10.34:1, tertiary 6.46:1, disabled 3.47:1, record 5.92:1, attention 9.81:1, success 10.52:1, accent 12.43:1, guide 14.58:1. 라이트 표면 신호색: accent 1.54:1, attention 1.95:1, success 1.82:1(텍스트 사용 금지 근거). 신호 면 위 흰색 1.62:1 vs 잉크 12.43:1.
+- 코드 실측 분포(마이그레이션 기준): `.white.opacity` 91회/37종, `.black.opacity` 69회/27종, `.system(size:)` 75회/22종, `cornerRadius:` 59회/15종.
+- 검증 1: `xcodebuild -scheme CameraUI -destination 'generic/platform=iOS' build` → **BUILD SUCCEEDED**(Swift 6 언어 모드, 오류 0). DerivedData `/tmp/bokki-ds-dd`(검증 후 삭제).
+- 검증 2: 앱 전체 `xcodebuild -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" -destination 'generic/platform=iOS' build` → **BUILD SUCCEEDED**(2m55s, 오류 0, 신규 경고 0). DerivedData `/tmp/bokki-ds-app-dd`(삭제).
+- 검증 3: 토큰 검사 `Executed 24 tests, with 0 failures`. 패키지 전체 macOS 빌드는 `CameraHardwareKit`의 iOS 전용 API(`builtInUltraWideCamera` 등)로 실패(출시 전 점검 #14와 동일 한계)하므로, 디자인 시스템 5파일과 검사 1파일을 심볼릭 링크한 격리 하네스 `/tmp/bokki-ds-harness`에서 실행. 원본 파일을 링크하므로 사본 드리프트 없음.
+- 미검증: 실기기 렌더링, Dynamic Type 최대 크기, VoiceOver 낭독, 다크/라이트 전환 시 패널 색. 기존 화면 치환 0건이므로 회귀 위험은 토큰 추가에 한정.
+- Git: 커밋·푸시 미수행(사용자 요청 없음). 워크트리에 신규 5경로 + `docs/README.md` 2행 수정만 존재.
+
+## UXOPT1024A / TEST1024A — UX 최적화·테스트 계획 (2026-10-24)
+- 산출물: `docs/ux-optimization-plan.md`(UXOPT01~10, P0 3/P1 4/P2 3), `docs/testing-plan.md`(L0~L6, G1~G7, Phase 0~3), `docs/README.md` 2행 추가.
+- 코드 재확인(HEAD 8c0c425): 10-19 리뷰 이후 변동 3건 — ①포커스 링 경합 수정됨(`ShotGuideCameraView.swift:1598-1602` `focusClearTask` 취소·핸들) ②`guideEditor` 1회 생성(STARTIO1019)으로 재초기화 제거, 단 `init` 동기 IO는 유지(`:133-197`, 로드 155/163/177/197) ③`recordingDuration += 0.25` 유지(`CameraCaptureController.swift:9942`), `isWaveformEditing` 해제 경로 없음(선언 89, 변경 2545).
+- 신규 정적 게이트: `Scripts/audit_design_tokens.sh` + `Scripts/design-token-baseline.txt`. 실행 결과 white 93/93, black 72/72, font 75/75, radius 59/59, Color(red:) 27/27 → exit 0. 집계는 호출 지점 수(변수 인자 포함)이며 BRE `*`/ERE `+` 차이로 7건 누락되던 초기 측정을 정정.
+- 신규 테스트 러너: `Scripts/run_design_system_tests.sh` → 임시 디렉터리에 심볼릭 링크 하네스 생성 후 `swift test --disable-sandbox`, 종료 시 정리. 실행 결과 `Executed 24 tests, with 0 failures`, exit 0.
+- 수치 정합: 디자인 시스템 문서·계획 검토·HTML의 리터럴 수치를 ratchet 기준으로 통일(91/69/160 → 93/72/165).
+- 실행 불가 기록: `Scripts/audit_camera_package_boundaries.sh`는 이 Mac에서 `swift package describe`의 SwiftPM 샌드박스 실패(`sandbox_apply: Operation not permitted`)로 실행 불가. 해당 서브커맨드에 `--disable-sandbox` 없음(exit 64). 테스트 계획에서 보류 항목으로 표기했으며 통과로 처리하지 않음.
+- 실기기 검증 없음: P0 3항목 모두 미측정(아이폰 11 미연결). 계획 문서의 수용 기준은 전부 미충족 상태이며, 이 작업은 계획 수립까지다.
+
+## TESTDEV1024B — 패키지 전체 macOS 테스트 + 기기 서명 차단 진단 (2026-10-24)
+- 요청: "남은 항목 전부 실행" 후 아이폰 11 연결 통보. 이번 블록은 기기 실행을 막는 원인 확정과 호스트/패키지 검증까지다.
+- 패키지 플랫폼 분리: `CameraHardwareKit/CameraMacroFocusControl.swift`를 `#if os(iOS)` + macOS 스텁으로 분리(35줄, 공개 시그니처 2개 동일). 이 파일이 macOS 빌드를 막던 유일한 원인이었다.
+- 검증 1: `cd ShotGuideCameraKit && swift build --disable-sandbox` → **Build complete! (51.84초)**.
+- 검증 2: `swift test --disable-sandbox` → **XCTest 689건 + Swift Testing 60건 = 749검사, 실패 0**, 22개 테스트 번들. 로그 `/tmp/bokki_swift_test.log`, exit 0.
+- 낡은 기대값 2건 정정(소스 이력 확인 후):
+  - `CameraUIContractTests`: `expandedPanelMaximumHeight` 300→460, `expandedPanelLandscapeMaximumHeight` 100→160, 파생값 `expandedPanelHeight(900)` 300→460, 횡방향(1366×1024) 100→160. 근거 커밋 `c390672`(UIPAN1018A, 2026-10-18 "taller panel so a mode's rows fit without scrolling").
+  - `CameraModePolicyRegistryTests`: `metadataOutput == (mode == .cinematic)` → `(mode == .cinematic || mode.isPhotoMode)`. 근거 커밋 `8b7bb3c`(QRLIVE1018A, 사진 계열 라이브 프리뷰 QR 판독).
+  - 두 건 모두 소스가 의도적으로 바뀐 뒤 테스트가 따라오지 않은 것이며, 코드 회귀가 아니다. 숫자만 맞추지 않고 근거 커밋을 주석으로 남겼다.
+- 기기 실행 차단(신규): `xcodebuild test -destination "platform=iOS,id=00008030-001628201AD2802E"` → 프로비저닝 오류 4건. `iOS Team Provisioning Profile: *`(와일드카드)가 Background GPU Access·iCloud·`iCloud.com.bokkiyaw.cam`·ubiquity 컨테이너를 포함하지 않는다. `MIGRATE1024A`로 번들 ID를 `com.bokkiyaw.cam`으로 바꾼 뒤 전용 App ID/프로파일이 없다.
+- 차단 원인 확정: `defaults read com.apple.dt.Xcode DVTDeveloperAccountManagerAppleIDLists` → `IDE.Identifiers.Prod = ( )`, 즉 **Xcode에 Apple ID가 로그인되어 있지 않다**. 그래서 `-allowProvisioningUpdates`도 `error: No Accounts: Add a new account in Accounts settings.`로 실패했다. 키체인에는 인증서가 있다(`Apple Development: axony99@gmail.com`, `Apple Distribution: Yongyeon Yu (4FWG8XXYM7)`), 팀은 유료 팀(스토어 프로파일 다수 보유). 로그 `/tmp/bokki_device_sign.log`.
+- 시뮬레이터 대체 불가 확인: 앱 타깃이 `ShotGuide/PiPScreenCaptureFallback.swift:9`에서 `import ScreenCaptureKit`을 무조건 수행한다. `ScreenCaptureKit.framework`는 iPhoneOS SDK에만 있고 iPhoneSimulator SDK에는 없다 → **앱은 시뮬레이터로 빌드되지 않는다**. 시뮬레이터 시도 로그 `/tmp/bokki_sim_tests.log`(`Unable to resolve module dependency: 'ScreenCaptureKit'`). 따라서 `ShotGuideTests`는 실기기에서만 실행 가능하다.
+- 시뮬레이터 시도 중 매크로 오류(`ObservationMacros.ObservableMacro ... malformed response`)가 먼저 났고, 원인은 `-disable-sandbox` 누락이었다. 플래그를 넣자 매크로 오류는 0건이 되고 실제 원인(ScreenCaptureKit)이 드러났다. 소스 문제로 오진하지 않도록 기록한다.
+- 미검증: 실기기 단위 테스트 0건, UI 테스트 0건, P0 측정 0건. 서명이 풀리기 전까지 "기기 검증 완료"로 쓰지 않는다.
+- Git: 커밋·푸시 없음. 변경 파일은 위 테스트 2개와 문서뿐이며 제품 소스 변경 0(플랫폼 분리 1건 제외).
+
+## DEVUX1024C — 아이폰 11 실기기 단위·UI 테스트 + UXOPT03 10분 측정 (2026-10-24)
+- 전제: 대표님이 Xcode에 Apple ID(`axony99@gmail.com`) 로그인. `IDE.Identifiers.Prod` 1건 확인. 자동 서명이 `com.bokkiyaw.cam` 프로파일을 만들었고 기기 빌드 **BUILD SUCCEEDED**(1m39s).
+- 실기기: iPhone 11 Pro(iPhone12,3) / iOS 27.0.1(24A446) / UDID 00008030-001628201AD2802E / build 42 / app 1.0.3.
+- 단위 테스트: `-only-testing:ShotGuideTests` → **Executed 834 tests, with 46 tests skipped and 0 failures**, 568.85초, `TEST SUCCEEDED`. skip은 전부 옵트인 게이트(launch argument·권한)이며 실패가 아니다.
+- UI 자동화: 개발자 설정 활성화 확인. 단, `TEST_RUNNER_SHOTGUIDE_TEST_ALLVAL_PHYSICAL=1` 없이는 본문이 0.14초 만에 skip되고 `TEST SUCCEEDED`로 오인된다. 접두사 `TEST_RUNNER_`로 넘겨야 러너 환경변수가 전달된다.
+- PRVZM1015A 단정 결함(수정): `app.buttons["shotguide.camera.zoom.1.0"].isHittable`이 false. 원인 추적 결과 **제품 버그 아님** — 접근성 트리에서 `shotguide.camera.single.preview`가 `{{0,44},{375,734}}`, `shotguide.camera.overlayGrid.preview`가 `{{0,0},{375,812}}`로 화면 전체 프레임을 가져 컨트롤보다 위에 잡힌다. 실제 터치는 정상이다(좌표 탭으로 2.0 프리셋을 눌러 readback `Wide · 1x · Physical` → `Telephoto · 2x · Physical` 전이 확인). 셔터·모드 버튼도 `isHittable=false`로 동일하다.
+  - 조치: `isHittable` 대신 존재·윈도 내부·좌표 탭 후 readback 전이를 검사하는 기능 단정으로 교체(`tapCoordinate`, `waitForReadback` 헬퍼 추가). 수정 후 **passed (24.467초)**.
+  - 부수 발견(미수정): 접근성 프레임이 실제 시각 범위보다 넓어 VoiceOver 탐색 순서가 컨트롤보다 프리뷰를 앞세울 수 있다. 제품 동작 문제가 아니므로 이번 범위에서 손대지 않고 기록만 남긴다.
+- UXOPT03 10분 측정: 신규 `testUXOPT03RecordingElapsedTracksWallClock`(1920×1080@30, `-ShotGuideUITestSkipPhotoSave`). 표시값을 60초마다 읽어 실제 경과와 비교.
+  - 표본: `60/61, 120/121, 180/181, 240/241, 300/301, 360/361, 420/421, 480/481, 540/541, 600/601` (형식 `실제/표시`). 최종 실제 600.61초, 표시 601초.
+  - 편차는 전 구간 **1.0초 고정** — 탭과 타이머 노출 사이 지연분이며 시간에 따라 커지지 않는다. 틱 유실 누적은 재현되지 않았다. **passed (635.255초)**.
+  - 저장본 대조: 같은 세션 `recording_track_readback`의 `duration_seconds=602.316667`(video_end 602.316667, audio_end 602.301208, video_start 0.016667). 마지막 표시 601초는 정지 탭 0.6초 전 값이므로 차이 1.3초는 정지 명령 처리 지연분이다. 표시와 저장 길이를 **동시에** 읽는 직접 비교는 아직 아니다(정지 순간 표시가 사라짐).
+  - 표시 식별자 추가: `shotguide.camera.recordingDuration`(접근성 전용, 시각 변화 0). 계측을 위해 필요했다.
+- 부수 수정(테스트 단정): `testUXOPT03`의 표본 간격을 실행 길이에 맞춰 조정(`min(60, max(15, total/3))`). 60초 스모크에서 표본 1개만 생겨 실패했던 자기 단정을 고쳤다. 허용 오차는 2.0초(표시 1초 단위 + 기준 시각 지연).
+- 기기 산출물: 앱 컨테이너에 이전 UI 실행의 `tmp/ShotGuide-*.mov` 31개(최대 24.6MB)와 `Documents/{LOG11O1005,PIPMAX1003,PORGRD1005}` 픽스처가 남아 있다. 이번 10분 녹화 파일은 `-ShotGuideUITestSkipPhotoSave` 경로로 판독 후 폐기되어 남아 있지 않다. 사용자 앨범·설정은 건드리지 않았다.
+- 로그: `/tmp/bokki_dev_unit_full.log`(834), `/tmp/bokki_dev_ui6.log`(PRVZM 수정 후), `/tmp/bokki_uxopt03_smoke.log`(60초), `/tmp/bokki_uxopt03_600.log`(600초), `/tmp/camera-latest.jsonl`(기기 진단 로그 3.47MB, 5286행).
+- 미검증: UXOPT01·02 측정, UXOPT04 4경로 로그 실측, 아이폰 18 Pro Max 동일 실행, UI 플랜 전체(7종) 실행.
+
+## DEV18V1024D — 아이폰 18 Pro Max 검증 (2026-10-24)
+- 기기: iPhone 18 Pro Max(iPhone19,7) / iOS 27.2(24B5099f) / UDID 00008160-000E195A1140000A / build 42.
+- 1차 실행은 **정지**했다. `testRECICL1005NativeCinematicWarmStartRecordsSelected4KFormat`에서 15분간 무응답(409건 통과 시점). 원인: 18은 Cinematic을 지원해 실제 세션을 시작했는데 카메라 권한이 없어 `service.start`가 반환되지 않았다. 11에서는 "Cinematic 미지원"으로 1.3초 skip되어 이 경로를 타지 않았다.
+  - 조치: 같은 파일의 관례대로 권한 가드(`XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized)`)를 추가. 대표님이 18에서 카메라·마이크·사진을 모두 허용한 뒤 재실행.
+- 2차 실행(권한 승인 후): **Executed 834 tests, with 41 tests skipped and 3 failures (2 unexpected)**, 423.09초.
+- 실패 3건 격리 재실행 → **3건 모두 재현**. 환경 요인 아님.
+
+### 실패 1 — APRAUT1007 네이티브 조리개 판독 (테스트 계약 문제로 정정)
+- 증상: `XCTUnwrap failed: expected non-nil value of type "CameraDeviceApertureReading"` (0.030초).
+- 원인: 18에서 `DiscoverySession([wide, ultraWide, telephoto], .video, .unspecified)`가 **장치 1개만** 반환하고 그 장치의 `lensAperture`가 **0.0**이다. `CameraDeviceApertureReading(device:)`는 계약상 0이면 nil을 돌려준다(`CameraDeviceFormatSnapshot.swift:26`). 즉 타입 계약과 테스트 단정이 충돌했다.
+- 조치: 0인 장치는 근거에 `no-reading`으로 남기고 판독 대상에서 제외, 최소 1개 장치가 판독되면 통과하도록 수정. 수정 후 **passed**, 근거 행 `AVCaptureDeviceTypeBuiltInWideAngleCamera;aperture=0.0;no-reading`.
+- 남은 확인(제품): 18의 광각이 `lensAperture=0`을 보고하므로 조리개 UI가 f값을 표시하지 못할 수 있다. 같은 기기 로그에는 `photo_format_aperture_selection ... selected_variable_aperture=true, formats=72`가 있어 포맷 기반 가변 조리개는 인식된다. **화면 표시 여부는 미확인.**
+
+### 실패 2·3 — 4K 120fps 장시간(20초) 녹화 실패 (제품 결함 후보)
+- 증상: `testHFR1020LongFourKHighFrameRateTakeKeepsUpWithTheWriter`(21.806초), `testHFR1020LongFourKTakeWithLivePreviewKeepsUpWithTheWriter`(21.799초) 모두 `writer("Shared movie frame could not be copied at native dimensions.")`.
+- 대조: 같은 조건의 **짧은** 4K120 테이크 `testHFR1020FourKHighFrameRateRecordsOnTheLensThatOffersIt`는 **passed (4.716초)**, 저장 결과 `2160x3840@120.0`(Back Camera). 즉 4K120 자체는 동작하고 **20초 지속**에서만 실패한다.
+- 11에서는 두 테스트 모두 "This device offers no 4K 100+ fps combination"으로 skip. **18이 이 경로를 처음 실행한 기기**이므로 오늘 변경의 회귀가 아니라 잠복 경로가 노출된 것이다.
+- 발생 지점: `HorizonLockRecorder.copyVideo`(`HorizonLockRecorder.swift:886-925`)가 nil 반환 → `appendVideo`가 테이크 전체를 실패로 종료(`:783`). nil 분기는 ①풀 생성 실패(에러가 `try?`로 삼켜짐) ②`kCVPixelBufferPoolAllocationThresholdKey`(기본 `maximumVideoBuffers=12`) 초과 ③크기·플레인·락 불일치다. 어느 분기인지 메시지에 남지 않는다.
+- 기기 로그 정황: 같은 시각대에 `movie_recording_finished_despite_error`(AVFoundationErrorDomain **-11810**) 2건, `capture_session_interrupted(reason=3)` 반복.
+- 판단: **한 프레임 복사 실패가 테이크 전체를 실패시키는 설계**가 4K120 지속 구간에서 드러났다. 수정 방향은 ①실패 분기별 진단 메시지 ②백프레셔 시 프레임 드롭+카운트 기록(사용자 녹화 보존) ③풀 상한 재산정 중 선택이 필요하며, 녹화 동작을 바꾸므로 **대표님 승인 없이 손대지 않는다.**
+- 로그: `/tmp/bokki_18_unit_full.log`(1차 정지), `/tmp/bokki_18_unit_full2.log`(2차), `/tmp/bokki_18_retry3.log`(격리 재현), `/tmp/bokki_18_aperture.log`, `/tmp/camera18.jsonl`(기기 진단 3475행).
+- 미검증: 18에서 UI 테스트·UXOPT03 측정 미실행. 조리개 UI 표시 확인 미실행.
+
+## HFRDR1024E — 4K120 장시간 녹화 프레임 드롭 보존·복사 실패 분기 진단 (2026-10-24)
+- 기기: iPhone 18 Pro Max(iPhone19,7) / iOS 27.2 / UDID 00008160-000E195A1140000A / build 42.
+- 변경: `BufferedMovieMediaSink.appendVideo`가 `copyVideo` nil에 테이크를 실패시키지 않고 프레임만 드롭·카운트. `copyVideo`에 분기별 사유 코드, `shared_movie_encoder_queue_drained`에 `dropped_video_frames`·`drop_reasons` 추가. 버퍼 상한·fps·페이싱 정책 무변경.
+- 실행: `xcodebuild test -only-testing:.../testHFR1020LongFourKHighFrameRateTakeKeepsUpWithTheWriter -only-testing:.../testHFR1020LongFourKTakeWithLivePreviewKeepsUpWithTheWriter` → **1 통과 / 1 실패**(54.6초, 빌드 포함 1분 49초). 로그 `/tmp/bokki_18_hfrdr1.log`, 기기 진단 `/tmp/camera18_hfrdr1.jsonl`.
+
+### 통과 — 프리뷰가 붙은 실제 앱 조건
+- `testHFR1020LongFourKTakeWithLivePreviewKeepsUpWithTheWriter` **passed (21.897초)**.
+- `HFR1020PREVIEW lens=Back Camera requested=4K@120.0 saved=2160x3840@120.0`, `frames=2385 duration=20.015`.
+- 드레인: `failed=false unique_source_video_frames=2341 held=60 dropped_video_frames=0 peak=1`.
+- 즉 **20초 4K120 테이크가 프레임 손실 0으로 보존**됐다. 이전 실행에서는 같은 테스트가 `writer("Shared movie frame could not be copied at native dimensions.")`로 테이크 전체를 잃었다.
+
+### 실패(성격 변경) — 프리뷰 없는 하네스 조건
+- `testHFR1020LongFourKHighFrameRateTakeKeepsUpWithTheWriter` failed (23.589초), `CameraProcessingTests.swift:413` → `captureFailed("The Recording audio and video durations do not match.")` (`CameraMediaProcessing/MediaTrackReadback.swift:161`).
+- 더 이상 복사 실패가 아니다. 드레인은 `failed=false`, 드롭 4건뿐이다: `drop_reasons = geometry(3024x4032->2160x3840)=3; pool_allocation(-6689)=1`.
+  - `geometry` 3건: 풀이 2160x3840로 고정된 뒤 **사진 해상도(3024x4032) 프레임**이 영상 스트림에 섞여 들어왔다. 이전 코드에서는 이 첫 프레임이 테이크를 즉시 종료시켰다.
+  - `pool_allocation(-6689)` 1건: 풀 임계 초과 1회. 일시적이며 테이크를 잃지 않았다.
+- 실패 원인은 **소스 프레임 공급 부족**이다. 같은 테이크의 `horizon_lock_recording_finished`가 `received_video_frames=262 / written=258`, `video_delivery_lag`의 `frame_index`가 240에서 멈춘다(프리뷰 실행은 2370까지 진행). 즉 20초 구간에 약 2.2초 분량만 도착해 오디오(20초)와 길이가 맞지 않았다.
+- 이 테스트만 `reconfigure(settings:)`에 `videoFrameSink`를 넘기지 않는다(프리뷰 소비자 없음). 실제 앱은 항상 라이브 프리뷰가 붙으므로, 이 실패는 **앱 조건이 아닌 하네스 조건**에서 발생한다. 다만 "프리뷰 소비자가 없을 때 영상 공급이 끊긴다"는 사실 자체는 제품 관점에서 확인이 필요하다(백그라운드·PiP 전환 시 프리뷰가 떨어지는 경로).
+
+### 판정
+- 승인된 목표(프레임 드롭으로 테이크 보존 + 분기 진단)는 **달성**했다. 앱 조건 테스트가 20초 4K120을 드롭 0으로 통과했고, 드롭 사유가 로그로 확정된다.
+- 남은 1건은 원인이 다른 별개 문제(프리뷰 없는 조건의 소스 공급 부족)이며, 테스트 전제를 바꾸려면 승인이 필요하다. **`BUILD SUCCEEDED`·컴파일 성공은 통과 근거로 쓰지 않았다.**
+
+## DEVUI1024F — 아이폰 18 UI 자동화·조리개·경과시간 (2026-10-24)
+- 실행: `TEST_RUNNER_SHOTGUIDE_TEST_ALLVAL_PHYSICAL=1 TEST_RUNNER_UXOPT03_SECONDS=120` + 3개 UI 검사 → **2 통과 / 1 실패**(3분 29초). 로그 `/tmp/bokki_18_ui1.log`.
+- `testPRVZM1015APhysicalPreviewAndZoomRailDoNotOverlapOrShowCropBorder` **passed (22.576초)** — 11에서 고친 `isHittable` 단정이 18에서도 유효하다(좌표 탭 기반 기능 단정).
+- `testUXOPT03RecordingElapsedTracksWallClock` **passed (137.653초)** — `samples=["40/41","80/81","120/121"] final=120.166`. 11과 동일하게 **1초 고정 오프셋, 누적 드리프트 0**. 표시 경과시간이 벽시계를 따른다.
+- `testAPRAUT1007AutoApertureUsesLiveReadbackOnPhysicalDevice` failed (16.980초), `ShotGuideUITests.swift:1103` → `XCTAssertEqual failed: ("Auto f/4.00") is not equal to ("Auto f/1.80")`.
+
+### 조리개 결론 — 제품 표시는 정상
+- 1차 단정(`value BEGINSWITH "Auto f/"`)이 **15초 안에 통과**했다. 즉 18의 활성 비디오 장치는 `lensAperture`를 정상 보고하고, 상단 조리개 버튼이 **`Auto f/1.80` 라이브 값을 표시**한다.
+- 앞선 `DEV18V1024D`의 "조리개 UI가 f값을 못 보여줄 수 있다"는 우려는 **해소**됐다. 단위 검사에서 0.0을 보고한 장치는 `DiscoverySession`이 돌려준 다른 장치였고, 실제 활성 입력 장치와 다르다.
+- 실패 지점은 부차 단정이다. `shotguide.camera.aperture.adjustment.value`는 슬라이더 값, 즉 **저장된 수동 요청값**이고 기본값은 `simulatedAperture: 4.5`(`CameraFeatureModels.swift:1680`)다. 이 값은 하드웨어 가변 조리개 범위로 클램프된다(`CameraControlsView.swift:867-883`).
+  - 11: 하드웨어 범위가 고정 1.8 → 4.5가 1.8로 클램프 → `Auto f/1.80` == 라이브 1.80 → 통과.
+  - 18: 가변 범위 1.8~4.0 → 4.5가 **4.0으로 클램프** → `Auto f/4.00` != 라이브 1.80 → 실패.
+- 판정: **테스트 단정이 고정 조리개 하드웨어를 전제**한다. 가변 조리개 기기에서 "자동 라이브 값 == 저장된 수동 요청값"은 성립하지 않는 것이 정상이다(자동값은 하드웨어가 고른 값). 실제로 중요한 불변식인 "auto→manual 복귀 시 저장값 보존"은 같은 검사의 1108~1113행이 따로 검사한다.
+- 남은 결정: 이 단정을 (a) 보존 불변식만 남기고 정리 (b) 고정 조리개 기기로 한정 (c) 실패로 기록만 — 중 선택 필요. 부수 관찰: 18에서 사용자가 수동 조리개를 처음 켜면 f/4.0(최대 조임)에서 시작한다. 기본값 4.5가 범위 밖이라 생기는 현상이며, 별도 UX 판단 사항이다.
+
+### 공급 부족 원인 확정 — 세션 인터럽트(대표님 지시 조사)
+- 결론: **프리뷰 소비자 부재가 원인이 아니다.** 테이크 도중 `capture_session_interrupted(reason=3)`가 발생해 약 18초 동안 프레임이 끊겼다.
+- 근거(같은 로그, 초 단위 타임라인):
+  - 실패 테이크(세션 `DD83C6AC…`): `04:39:42 shared_video_data_movie_started fps=120` → `04:39:44 single_session_start_running_timeout` → `04:39:44 camera_start_retry_started` → `04:39:45 camera_frame_rate_policy_applied applied=30.0 phase=preview`(녹화 중 30fps 재적용) → `04:39:45 capture_session_interrupted reason=3` → 다음 `capture_session_interruption_ended`가 **`04:40:04`, 즉 stop 이후**. 실제 프레임은 인터럽트 전 약 2.2초분(262개)만 도착.
+  - 통과 테이크(세션 `9F213968…`): `04:51:49 movie_started fps=120` → 인터럽트 종료 → `04:52:09 stop`, `received_video_frames=2405`. 시작 타임아웃·재시도·30fps 재적용이 **없었다**.
+- 즉 두 실행의 차이는 프리뷰 유무가 아니라 **그 순간 세션이 인터럽트됐는지**다. `video_delivery_lag`의 `frame_index`가 240에서 멈춘 것도 같은 이유이며, 이 계측은 멀티플렉서 인스턴스마다 초기화되므로 단독 근거로 쓰지 않았다.
+- 앱은 이 상황을 이미 처리한다: `CameraCaptureController`가 `wasInterruptedNotification`에서 녹화 중이면 `stopRecording(deferPhotoLibrarySave: true)`로 **테이크를 정상 종료**한다(`CameraCaptureController.swift:11528-11533`). 반면 이 테스트는 `CameraCaptureService`를 직접 쓰므로 인터럽트 처리가 없어, 프레임이 끊긴 채 20초를 기다렸다가 오디오/비디오 길이 불일치로 실패한다.
+- 판정: **제품 결함 아님(환경 인터럽트 + 하네스 미처리)**. 다만 `camera_start_retry_started` 직후 녹화 중 `phase=preview 30fps`가 재적용되는 경로는 별도 확인 가치가 있다(저하 경로에서 촬영 fps가 조용히 낮아질 수 있음). 이번 범위에서는 손대지 않았다.
+
+### 최종 재실행 (HFRDR1024E 적용 후 전체)
+- 아이폰 11 Pro: `Executed 834 tests, with 44 tests skipped and 0 failures` (370.8초, `TEST SUCCEEDED`). 로그 `/tmp/bokki_11_regress_hfrdr1.log`.
+- 아이폰 18 Pro Max: `Executed 834 tests, with 40 tests skipped and 0 failures` (380.9초, `TEST SUCCEEDED`). 로그 `/tmp/bokki_18_full3.log`.
+- 18의 4K120 20초 두 검사가 **모두 통과**했다: `HFR1020LONG saved=2160x3840@120.0 duration=20.0367`, `HFR1020PREVIEW saved=2160x3840@120.0 frames=2427 duration=20.0167`. 앞선 실패는 세션 인터럽트였음이 재실행으로 확정됐다(같은 코드, 다른 결과).
+- 즉 `DEV18V1024D`의 실패 3건(조리개 계약 1 + 4K120 2)은 모두 해소되어 18은 **0실패**다.
+- 조리개 UI 검사 단정 정리(`ShotGuideUITests.swift:1103`)는 코드에 반영했으나 **기기 재검증은 미완**이다. 3회 연속 `Timed out while enabling automation mode`로 러너가 초기화되지 않았다(`/tmp/bokki_18_apra2.log`·`apra3.log`·`apra4.log`). 단정 실패가 아니라 환경 실패이며, 기기 잠금 해제·화면 켜짐 상태에서 재실행이 필요하다.
+
+## TFCFG1024A — TestFlight 자동 빌드업 구성 (2026-10-24)
+- 산출물: `Scripts/testflight.env`(설정), `Scripts/testflight/asc.py`(ASC REST 헬퍼), `Scripts/testflight_release.sh`(오케스트레이터), `.workbuddy-ai/skills/testflight-buildup/SKILL.md`(트리거), `docs/testflight-automation.md`(절차·함정), `AGENTS.md` 규칙 `TFCFG1024A`.
+
+### 인증 확인 — 통과
+- 키 `~/.appstoreconnect/private_keys/AuthKey_AGB82JKGT3.p8`, 권한 `600`, 저장소 밖. 스크립트가 저장소 내부 키를 거부하는 검사 포함.
+- `xcrun altool --list-apps --apiKey AGB82JKGT3 --apiIssuer 229c124e-…` → **정상 응답, 앱 레코드 7건**. Issuer ID·Key ID 조합이 유효하다.
+- REST도 검증: openssl로 직접 서명한 ES256(raw r||s) JWT로 `/v1/apps`, `/v1/betaGroups/…`, `/v1/apps/<id>/builds` 모두 200. `altool --generate-jwt`는 쓰지 않는다.
+
+### preflight 실측 (`./Scripts/testflight_release.sh --check`)
+- PASS 9 / FAIL 1. `PREFLIGHT FAILED — nothing was built or uploaded.` (exit 1)
+- PASS: 도구·프로젝트·공유 스킴·키 위치·키 권한·**자격 증명 유효**·베타 그룹 접근·현재 빌드 42(8개 구성)·공유 DerivedData 경합 없음.
+- FAIL: `no App Store Connect app record for com.bokkiyaw.cam`.
+- 경고: `group belongs to app 6804921457; it must be recreated on the com.bokkiyaw.cam record`.
+
+### 확인된 차단 요인 2건
+1. **ASC 앱 레코드 부재**: 계정의 레코드는 `6804921457` = `com.taption.shotguide`(구 번들)뿐. App ID `com.bokkiyaw.cam`(`QV6CUBB3AN`)는 포털에 있으나 ASC 앱 레코드는 별개다. `MIGRATE1024A`의 번들 변경으로 승계가 끊겼다.
+2. **베타 그룹 소속 불일치**: `GET /v1/betaGroups/6a07ae25-…/app` → `6804921457`. 베타 그룹은 앱 레코드 하나에 종속되므로 새 레코드 빌드에 붙일 수 없다. 그룹 재구성 필요(`docs/development-validation.md:6`의 "TestFlight 그룹 재구성"과 일치).
+- 부수 확인: 구 앱 레코드에 빌드 **163건**, 그중 `42`는 `7454113e`(2026-10-21 업로드, VALID). 즉 현재 프로젝트의 빌드 42는 **구 번들로 올라간 것**이고 `com.bokkiyaw.cam`으로는 아직 아무것도 올라가지 않았다.
+
+### 기존 자산 점검 (그대로 쓰면 실패하는 것들)
+- `ci/ExportOptions-AppStore.plist`: `destination: upload` → 헤드리스에서 Xcode XPC 부재로 실패. 사용하지 않는다.
+- `ci/ExportOptions-AppStore-Manual.plist`: 프로비저닝 프로파일 UUID 4개가 계정에 없음(`/v1/profiles` 8건 중 해당 없음). 수동 서명 export 불가.
+- 결론: **자동 서명 + `destination: export` + `altool`** 로 구성. 스크립트가 매 실행 시 ExportOptions를 생성한다.
+
+### 실행 검증 범위 — 솔직한 구분
+- 실행함: `--check`(위), `--dry-run`(명령 시퀀스 출력, 부작용 없음), `bash -n`·`py_compile` 구문 검사, ASC 읽기 전용 호출.
+- **실행하지 않음**: archive → export → upload. 앱 레코드가 없어 업로드가 불가능하고, `-exportArchive`는 배포용 인증서·프로파일을 계정에 만들 수 있어 승인 없이 실행하지 않았다.
+- 따라서 "빌드·업로드 자동 수행"은 **구성 완료·경로 검증 완료, 첫 실주행은 앱 레코드 생성 후**다. `BUILD SUCCEEDED`류의 중간 성공을 완료 근거로 쓰지 않는다.
+
+### 서명 차단 해소 — API 프로파일 고정 서명 (2026-10-24, TFCFG1024A 후속)
+- 경위: `--build-only` 첫 실주행(9분 10초, exit 70)이 archive는 성공하고 **export에서 실패**했다. 로그 `build/testflight/20261024T055754Z/run.log`.
+- 실패 원문: `error: exportArchive No Accounts — Add a new account in Accounts settings.` + `No profiles for 'com.bokkiyaw.cam' / '.controls' / '.capture' were found` → `** EXPORT FAILED **`.
+- 원인 1(Xcode 계정): `defaults read com.apple.dt.Xcode DVTDeveloperAccountManagerAppleIDLists` → `"IDE.Identifiers.Prod" => [ ]`, 즉 **로그인된 계정이 없다**. `-exportArchive`는 `altool`과 달리 API 키를 받지 않고 Xcode 계정을 요구한다.
+- 원인 2(더 깊음): 포털 조회 결과 확장 앱 ID가 **등록조차 안 돼 있었다**. `/v1/bundleIds` 전체에서 `com.bokkiyaw.cam`(`QV6CUBB3AN`)만 있고 `.controls`·`.capture`·`.watchkitapp`은 없음. 자동 서명은 계정이 있어야 이걸 만들므로 계정이 없으면 프로파일 생성 경로가 없다.
+- 원인 3(서명 정체): 아카이브 `Info.plist`의 `ApplicationProperties.SigningIdentity` = `Apple Development: axony99@gmail.com (5M6F7NN5SW)`. 즉 배포용이 아닌 개발 서명 아카이브였다.
+- 권한 확인(비파괴 프로브): `POST /v1/bundleIds`·`POST /v1/profiles`에 빈 속성을 보내 **409 검증 오류**를 받았다 → CREATE 권한 있음(403 아님). `POST /v1/apps`만 403으로 막힌다.
+- 조치(모두 멱등, 계정에서 되돌릴 수 있음):
+  1. App ID 등록 — `.controls` → `WSBTZQR2TD`, `.capture` → `HMV268LXQ4`, `.watchkitapp` → `U74H75RQPX`.
+  2. App Store 프로파일 생성(인증서 `VB6BC8HL7Y` = `Apple Distribution: Yongyeon Yu`, 로컬 인증서 serial `1F8CEC8D2F0CFA09…`와 동일) — `QU52NAZ49V`(앱, uuid `8669ee48…`), `YG36QCD6RB`(controls, `5f38c77f…`), `526N8QCV6H`(capture, `b4c84168…`), watchkitapp(`e00ab41e-5221-480b-b27f-6b27799e94aa`). 모두 `profileState=ACTIVE`.
+  3. 로컬 설치: `~/Library/MobileDevice/Provisioning Profiles/` + `~/Library/Developer/Xcode/UserData/Provisioning Profiles/` 양쪽에 uuid 이름으로 복사(권한 644).
+  4. `asc.py signing --ensure`로 자동화. 아카이브에 **실제로 들어 있는 번들**을 읽어 대상을 정하고, 없으면 만들고, 있으면 재사용한다. 재실행 실측에서 기존 3개는 재사용하고 watchkitapp 1개만 새로 만들었다(멱등 확인).
+- 수정 후 export 실측: `** EXPORT SUCCEEDED **`, `BOKKI CAM.ipa` 22,003,030 bytes.
+  - `codesign -dv` → `Authority=Apple Distribution: Yongyeon Yu (4FWG8XXYM7)`, `TeamIdentifier=4FWG8XXYM7`.
+  - 확장 2개도 같은 인증서, 각자 `embedded.mobileprovision` = `BOKKI CAM Controls App Store 20261024` / `BOKKI CAM Capture App Store 20261024`.
+  - 앱 프로파일: `BOKKI CAM App Store 20261024`, `get-task-allow=false`, `beta-reports-active=true`, iCloud 컨테이너 환경 `Production`, `com.apple.developer.background-tasks.continued-processing.gpu=true` 보존.
+- 함정 1건 자체 발견: `GET /v1/profiles`에 `include=bundleId,certificates`가 없으면 관계가 응답에서 빠져 **"프로파일 없음"으로 오판**한다. 첫 시도에서 실제로 3건 모두 MISSING으로 잘못 나왔고, include를 넣은 뒤 정상 판정됐다.
+- `--check` 재실측: **PASS 10 / FAIL 1**. 남은 FAIL은 ASC 앱 레코드 부재 하나뿐이고, 서명 항목은 `[PASS] App Store profiles present for every bundle in the project`로 바뀌었다.
+- 완료 판정은 여전히 하지 않는다: 업로드·`processingState=VALID`·그룹 노출 미확인. `EXPORT SUCCEEDED`는 중간 단계다.
+
+### 새 서명 경로 실주행 검증 (`--build-only`, 2026-10-24 15:13Z)
+- 명령: `./Scripts/testflight_release.sh --build-only` → 3분 42초, 정상 종료. artifact `build/testflight/20261024T061306Z/`.
+- `** ARCHIVE SUCCEEDED **` → `archive bundle=com.bokkiyaw.cam version=1.0.3 build=44`.
+- `asc.py signing --ensure` 로그: 인증서 `VB6BC8HL7Y`, 3개 번들 모두 기존 프로파일 **재사용**(재생성 없음) → `ExportOptions: 3 profile mapping(s), signingStyle=manual`.
+- `** EXPORT SUCCEEDED **` → `BOKKI CAM.ipa` 21MB. 이전 실패(`No Accounts`)가 재현되지 않았다.
+- IPA 실측(압축 해제 후):
+  - 앱: `Identifier=com.bokkiyaw.cam`, `Authority=Apple Distribution: Yongyeon Yu (4FWG8XXYM7)`, `TeamIdentifier=4FWG8XXYM7`, 프로파일 `BOKKI CAM App Store 20261024`, `get-task-allow=false`, `beta-reports-active=true`, `CFBundleVersion=44`.
+  - `ShotGuideControls.appex`: 동일 인증서, `BOKKI CAM Controls App Store 20261024`.
+  - `ShotGuideCaptureExtension.appex`: 동일 인증서, `BOKKI CAM Capture App Store 20261024`.
+- 즉 **서명·export 경로는 더 이상 차단 요인이 아니다.** 남은 것은 업로드가 도달할 ASC 앱 레코드와 그 앱의 내부 그룹뿐이다.
+- 이 실행은 업로드를 하지 않았으므로 완료가 아니다. 빌드 번호는 43 → **44**로 올라간 상태다(둘 다 업로드된 적 없음).
+
+### 기존 앱 레코드 수정 불가 — Apple 서버 응답으로 확정 (2026-10-24, 대표님 지시 "기존에 있는걸 수정해")
+- 지시: 새 앱 레코드를 만들지 말고 기존 레코드를 수정하는 방향.
+- 기존 레코드 실측: `6804921457` = **name `BOKKI CAM`**, bundle `com.taption.shotguide`, sku `COM_TAPTION_SHOTGUIDE_2026`, locale `en-US`. 즉 **이름은 이미 리브랜딩됐고 번들 ID만 구 값**이다. `MIGRATE1024A`에서 프로젝트 번들만 새 값으로 바뀌고 ASC 레코드는 승계되지 않은 상태가 그대로 남아 있다.
+- 시도 1(API): `apps` 리소스에 `bundleId` **관계가 존재하지 않는다**.
+  - `PATCH /v1/apps/6804921457` relationships.bundleId → `409 … 'bundleId' is not a relationship on the resource 'apps'`
+  - `GET /v1/apps/6804921457?include=bundleId` → `400 … 'bundleId' is not a valid relationship name`
+  - 빈 attributes PATCH는 200(무변경)이므로 UPDATE 권한 자체는 있다. 즉 **번들 ID는 생성 시 고정되는 읽기 전용 속성**이다.
+- 시도 2(altool, 업로드 없이 검증): 기존 레코드를 직접 지정하면 통과하는지 확인.
+  - `--apple-id` 없이: `Unable to find Apple ID for Bundle ID 'com.bokkiyaw.cam' … Either create this app in App Store Connect first, or provide the Apple ID directly with --apple-id <id>. (19)`
+  - `--apple-id 6804921457` 지정: **`VERIFY FAILED`** →
+    `This bundle is invalid. The bundle identifier cannot be changed from the current value, 'com.taption.shotguide'. If you want to change your bundle identifier, you will need to create a new application in App Store Connect. (90055)`
+- 판정: **기존 레코드의 번들 ID 변경은 애플이 서버에서 거부한다(코드 90055).** 웹 UI에서도 같은 제약이며, 애플이 안내하는 유일한 경로가 "새 애플리케이션 생성"이다. API `POST /v1/apps`는 `403`으로 막혀 있어 생성만 웹 UI여야 한다.
+- 참고(대안 검토): 번들을 구 값으로 되돌리는 선택지도 capability는 성립한다 — 두 App ID 모두 `ICLOUD`·`BACKGROUND_GPU_ACCESS`·`IN_APP_PURCHASE` 보유(`com.bokkiyaw.cam`=QV6CUBB3AN, `com.taption.shotguide`=H3RTVV23VQ). 다만 entitlements가 `iCloud.com.bokkiyaw.cam` 컨테이너를 요구하므로 구 App ID에 그 컨테이너를 붙이는 포털 작업이 추가로 필요하고, `MIGRATE1024A`의 번들 변경을 되돌리는 제품 결정이 된다. 권장하지 않는다.
+- 실무 함정: 새 레코드 이름을 `BOKKI CAM`으로 만들면 기존 레코드가 그 이름을 점유 중이라 거부될 수 있다(앱 이름은 플랫폼 내 유일). 그 경우 기존 레코드 이름을 먼저 바꾸거나(예: `BOKKI CAM Legacy`) 삭제해야 한다.
+- 이번 조치로 코드·설정 변경은 없다(진단만). 앱 레코드 생성 전까지 업로드는 불가능하다.
+
+### 레코드 생성 이후 자동 연결 — adopt-app.sh (2026-10-24, 대표님 A 선택)
+- 배경: A(새 레코드 생성)를 선택했지만 `POST /v1/apps`가 403이라 생성만 웹 UI다. 그 뒤 단계(레코드 탐색·그룹·설정 반영)를 사람이 다시 하지 않도록 스크립트로 고정했다.
+- 산출물 `Scripts/testflight/adopt-app.sh`: ①`resolve-app`으로 번들→레코드 ID 해석 ②그 앱의 베타 그룹 중 `TF_BETA_GROUP_NAME`과 같은 이름이 있으면 **재사용**, 없으면 생성 ③`Scripts/testflight.env`의 `TF_APP_ID`·`TF_BETA_GROUP_ID` 두 줄만 정확히 치환(개수 검증). 레코드가 없으면 **exit 3, 아무것도 변경하지 않음**.
+- `asc.py`에 `groups --app <id>` 추가(앱별 베타 그룹 목록). 실측: 기존 레코드 `6804921457` → `6a07ae25-…  BOKKI CAM Internal  internal=True` 1건, 경로 정상.
+- 검증(실제 설정 보호): `TF_ENV_FILE`로 임시 복사본을 지정해 두 경로를 모두 시험했다.
+  - 레코드 없음: `no App Store Connect app record for com.bokkiyaw.cam yet.` → **exit 3**.
+  - 레코드 있음(임시 파일의 번들을 `com.taption.shotguide`로 바꿔 시험): `app record: 6804921457`, `beta group: 6a07ae25-… (existing, reused)`, `wrote TF_APP_ID=… TF_BETA_GROUP_ID=…` → **exit 0**. 실제 `Scripts/testflight.env`는 `TF_APP_ID=""` 그대로임을 확인.
+- 도중에 버그 1건 자체 수정: `ASC="python3 $SCRIPT_DIR/asc.py"`처럼 명령 문자열을 만들어 쓰면 **저장소 경로의 공백 때문에 단어가 쪼개져** asc.py가 실행되지 않고 빈 결과가 나온다(레코드가 있는데도 "없음"으로 오판). 함수 `asc() { python3 "$SCRIPT_DIR/asc.py" "$@"; }`로 교체해 해결.
+- 대기 작업: 레코드가 나타나면 자동으로 adopt → `--check` → 실주행까지 이어지도록 40분 대기를 걸었다. 레코드가 끝내 없으면 아무것도 바꾸지 않고 종료한다.
+
+### TFLGCY1024G — 기존 레코드로 실제 업로드 성공 (2026-10-24)
+- 결과: **build 100, version 1.0.3, `com.taption.shotguide` → app `6804921457`**, 네 가지 검증 전부 충족.
+  - `UPLOAD SUCCEEDED with no errors`, Delivery UUID `887e4213-2792-44d1-85b5-b713a7825c94`, 전송 22,003,244 bytes / 5.254초.
+  - ASC `processingState` → **VALID** (1분 40초).
+  - `BOKKI CAM Internal`(`6a07ae25-…`) 그룹 빌드 목록 **맨 위에 `100 VALID 887e4213…`** 노출(assign `assigned`).
+  - `verification.json` 생성.
+- 빌드 산출물 실측: `Identifier=com.taption.shotguide`, `build 100`, `version 1.0.3`, `Authority=Apple Distribution: Yongyeon Yu (4FWG8XXYM7)`, `get-task-allow=false`, iCloud 컨테이너 `iCloud.com.taption.shotguide`, 확장 2개도 각자 프로파일로 배포 서명.
+- 왜 구 번들로 빌드했나: 새 번들 IPA는 이 레코드에 들어갈 수 없다(90055). 빌드 산출물에만 구 번들을 입히고 저장소는 새 번들을 유지했다.
+  - `PRODUCT_BUNDLE_IDENTIFIER` 16곳, `ShotGuide.entitlements` iCloud 컨테이너 2곳, `testflight.env`의 `TF_BUNDLE_ID`·`TF_APP_ID`만 임시 변경 → 업로드 후 **백업에서 복원**.
+  - 복원 검증: 세 파일 모두 백업과 `diff -q` 동일. `git diff`에 남은 변경은 기존 빌드번호 42→44뿐이고 번들은 전부 `com.bokkiyaw.cam`.
+- 빌드 번호: 기존 레코드에 `42~48`이 이미 VALID라 충돌. `--build 100`으로 회피(100 이상 비어 있음).
+- **스크립트 버그 1건 발견·수정**: 업로드 성공 직후 스크립트가 조용히 종료됐다(검증 단계 미실행, `verification.json` 없음).
+  - 원인: `DELIVERY_UUID="$(grep -oE … upload.log | head -1)"`. `set -o pipefail` 상태에서 `head -1`이 먼저 종료하면 grep이 SIGPIPE(141)로 죽고 파이프라인 상태가 실패가 되어 `set -e`가 스크립트를 끝낸다.
+  - 수정: `grep -m1 -oE … || true`. `head`를 없애 SIGPIPE 자체를 만들지 않는다.
+  - 이번 실행은 업로드 이후 단계(`wait-valid`·`assign`·`group-builds`·영수증)를 수동으로 이어서 수행했고, 수정 후 스크립트는 다음 실행부터 정상 진행한다.
+
+### UXVFY1024H — UXOPT04 편집 모드 4경로 화면·로그 실측 (2026-10-24)
+- 실행: 아이폰 18 Pro Max(iOS 27.2, `00008160-000E195A1140000A`), `testUXOPT04WaveformEditingEndsOnEveryPath`.
+  - 1차: **passed (122.888초)**, `TEST SUCCEEDED`. 로그 `/tmp/uxopt04_run1.log`, 진단 `/tmp/uxopt04_ip18.jsonl`.
+  - 2차(모드 레일 수정 후): **passed (95.311초)**, `TEST SUCCEEDED`. 로그 `/tmp/uxopt04_run2.log`, 진단 `/tmp/uxopt04_ip18_run2.jsonl`.
+- 기기 진단에서 같은 세션의 사유 4종 확인(2차 실행, UTC):
+
+| 시각 | reason | mode | recording | controls_expanded |
+|---|---|---|---|---|
+| 08:43:55 | `waveform_disabled` | video | false | true |
+| 08:44:20 | `waveform_unsupported` | dualCapture | false | false |
+| 08:44:45 | `recording_started` | video | true | false |
+| 08:45:06 | `scene_inactive` | video | false | true |
+
+- 판정 불변식: 편집 중에만 렌더되는 `shotguide.audio.waveform.<route>.resizeHandle.<routeID>`가 사라지는지로 봤다(`CameraAudioWaveformOverlay.swift:523`의 `if isEditing` 게이트, 식별자 조립은 `:541`). 진입 자체를 헬퍼가 `waitForExistence`로 먼저 단언하므로 "핸들이 애초에 없어서 통과"하는 거짓 통과는 아니다.
+- **로그의 `mode`는 종료 시점의 중간 모드다.** 레일 표시 순서는 `timeLapse, slowMotion, cinematic, video, dualCapture, multiPhoto, dualAspect, creator, photo, portrait, spatialPhoto, spatialVideo`(`ShotGuideUITests.swift`의 `cameraModeIDs`)이고, `video → photo`로 가는 도중 **첫 비디오-아닌 모드에서 즉시 해제**되므로 `dualCapture`가 찍힌다. 이후 레일은 계속 진행해 `photo`에 도달하고, 헬퍼 마지막의 `XCTAssertEqual(current, expected)`가 그 도달을 단언한다. 즉 사유 값이 기대와 다르게 보이는 것은 계측 위치 때문이며 결함이 아니다.
+- **1차 실행에서 발견한 테스트 결함과 수정**: 1차는 사유는 맞았으나 `mode`가 `multiPhoto`였고 로그에 `Computed hit point {-1, -1} after scrolling to visible`가 남았다. 스와이프 직후 낡은 액세서빌리티 프레임으로 탭한 것이 원인이다.
+  - 조치: 직접 만든 `selectVisibleMode`(스와이프 10회 + 화면 프레임 포함 검사)를 삭제하고 기존 `moveCameraModeOnRail(from:to:picker:)`로 교체. 이 헬퍼는 레일을 한 칸씩 끌면서 **픽커 값이 실제로 바뀌는지** 확인하고 방향을 매 반복 재계산한다.
+  - 2차에서 `{-1, -1}` 없이 통과, 최종 모드 `photo` 도달 확인.
+- 남은 것: 아이폰 11 Pro 동일 실행(2차 검증 기기). 녹화 중 오버레이 히트 테스트 차단은 별도 확인 필요.
+
+### UXCLD1024J — UXOPT01 콜드 스타트 첫 프레임 실측 (2026-10-24)
+- 목적: `docs/ux-optimization-plan.md` UXOPT01 수용 기준 "아이폰 11 Pro 콜드 스타트 3회 중앙값 ≤ 1.2s(첫 프리뷰 프레임)" 판정.
+- 조건: 아이폰 11 Pro(iPhone12,3, iOS 27.0.1), 유선 연결, 충전 중, 발열 nominal, Debug 빌드(현재 코드, build 44) 설치 후 `devicectl process launch --terminate-existing`로 5회 실행. 스크립트 `/tmp/uxopt01_cold_start.py`, 원본 출력 `/tmp/uxopt01_result.txt`.
+- **측정 방법**: 진단 로그의 `timestamp`는 초 단위로 잘려 1.2초 판정에 쓸 수 없다. 각 레코드의 `log_host_seconds`(부팅 후 경과, µs)를 쓰고, 기기 내부 구간은 그 차이로, 프로세스 기동부터는 맥 시계와의 오프셋을 복원해 **구간**으로 계산했다.
+  - 오프셋 복원: `timestamp_i − log_host_seconds_i = offset − frac_i`이므로 전체 레코드의 최댓값이 `offset`의 하한(오차 < 100ms, 8천 행·5시간 기준).
+  - `devicectl`은 런치 성공 뒤에 반환하므로 프로세스는 `t0`(호출 전)와 `t1`(반환) 사이에 exec됐다. 따라서 콜드 스타트는 한 점이 아니라 `[ready−t1, ready−t0]` 구간이다. 구간 폭 = RPC 시간(0.33~0.46초).
+- 결과(5회, 중앙값):
+
+| 구간 | 값 |
+|---|---|
+| 첫 로그 → 화면 표시(`camera_ui_screen_appeared`) | 0.129s |
+| 첫 로그 → 준비 완료(`camera_start_ready`) | **0.542s** |
+| 첫 로그 → 프리뷰 레이어 바인딩(`single_preview_layer_bound`) | **0.786s** |
+| 첫 로그 → 첫 프레임 readback(`single_preview_layer_readback`) | 1.040s |
+| 프로세스 기동 → 프리뷰 레이어 바인딩 | **1.581 ~ 2.009s** |
+
+- 회차별(기동→레이어): `[1.587,1.915]`, `[1.582,1.927]`, `[1.573,2.037]`, `[1.580,2.009]`, `[1.581,2.018]`. 기기 내부 값은 5회 모두 0.782~0.788로 흔들림 < 6ms.
+- **판정: 미달.** 하한 1.581s가 예산 1.2s를 넘는다. 즉 어떤 회차에서도 1.2s를 만족할 수 없다.
+- **병목의 위치**: 첫 로그 이전 구간이 0.795~1.223s로, 앱이 통제하는 구간(0.786s)보다 크거나 같다. 이 구간은 프로세스 기동(dyld·Swift 런타임)과 `CameraDiagnostics` 최초 사용 전 앱 초기화이며, **UXOPT01이 겨냥한 `GuideEditorView.init()`의 메인 스레드 IO가 아니다.** 따라서 계획된 변경만으로는 예산을 만족할 수 없다.
+  - 이 구간을 더 쪼개려면 `@main` 진입점에서 `log_host_seconds`를 한 줄 남기는 계측이 필요하다. 이번 측정에는 넣지 않았다(측정 대상 앱을 바꾸지 않기 위해).
+- 재현 함정 3건:
+  - `devicectl device process terminate`는 `--pid`가 필수다. 없으면 exit 64로 실패하고 앱이 계속 살아 있어 다음 `process launch`가 **무시**된다(새 세션이 안 생긴다).
+  - 화면이 잠긴 상태에서는 프로세스만 만들어지고 카메라 UI가 뜨지 않아 진단 세션이 기록되지 않는다. 이때 이전 세션을 다시 읽으면 값이 5회 모두 동일하게 나와 "측정 성공"처럼 보인다. 스크립트가 세션 수 증가를 확인해 이 경우를 실패로 처리한다.
+  - 앱이 실행 중이면 `process launch`는 no-op이다. `--terminate-existing`을 반드시 붙인다.
+
+### EISDEF1024 — HW 손떨림 방지 기본 ON·최대 모드 사다리 (2026-10-24)
+
+- 범위: 코드·패키지 테스트만 완료. **실기기 검증 미완**(다른 세션의 xcodebuild 3건이 기기·DerivedData를 점유 중이라 기기 테스트를 시작하지 않았다).
+- 패키지 테스트(호스트, `swift test --package-path ShotGuideCameraKit --disable-sandbox`):
+
+| 클래스 | 결과 |
+|---|---|
+| `VideoStabilizationResolutionTests` (신규) | **8 tests, 0 failures** |
+| `VideoStabilizationPolicyTests` (기존) | **15 tests, 0 failures** |
+| `UnifiedStabilizationTests` (기존) | **2 tests, 0 failures** |
+| `MultiCameraAutomaticStabilizationPolicyTests` (기존) | **5 tests, 0 failures** |
+
+- 빌드: `xcodebuild -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" -destination 'generic/platform=iOS' -configuration Debug CODE_SIGNING_ALLOWED=NO OTHER_SWIFT_FLAGS='$(inherited) -disable-sandbox' build` → **`** BUILD SUCCEEDED **`** (3분 14초).
+  - DerivedData는 `/private/tmp/EISDEF1024-derived`를 썼다. 표준 `/private/tmp/HZBLK92301-device-derived`는 **다른 세션 빌드 3건(TaptionPlan·BOKKI App·BOKKI CAM UI 테스트)이 동시에 점유**해 `build.db: database is locked`로 1차 실패했다. 동시 빌드가 끝나면 표준 경로로 재실행해 확인해야 한다.
+- 단위 테스트(`ShotGuideTests`)는 **실행하지 않았다.** 이 타깃은 `PiPScreenCaptureFallback.swift`의 `import ScreenCaptureKit` 때문에 시뮬레이터에서 빌드되지 않고, 실기기 실행은 서명·기기 점유가 필요하다. 따라서 `CameraFeatureModelsTests`의 EISDEF1024 5건은 **작성만 완료, 미실행**이다.
+- 검증 대기 항목(기기 없이는 판정 불가):
+  - 토글 `shotguide.camera.stabilization` 존재·값 `on`, Horizon/마이크 사이 순서, 아이폰 11 폭에서 잘림 없음
+  - `shake_stabilization_applied`의 `preferred_mode`/`active_mode` > 0
+  - `stabilization_resolved`의 `resolved`가 5 또는 3, `reason`, `degraded`
+  - 4K120에서 `stabilization_degraded reason=cadenceUnavailable`이면서 fps 120 유지, 4K60 HDR에서 HDR 유지
+  - Horizon ON에서 `translation_enabled=true`·`roll_enabled=true`, 수평 ±0.3°, 크롭 모서리 검은 영역 없음
+  - 토글 OFF 후 재실행 시 유지(`camera.video.stabilizationChoice=off`)
+  - `LGTIP1015A`: 아이폰 11 시작 지연 증가 ≤150ms, 4K120 3연속 thermal ≤fair
+- 되돌림 지점: Stage A `effectiveVideoStabilizationChoice { .auto }` 복원 / B 버튼 블록 삭제 / C `settleVideoStabilization` 호출 제거 / D `HorizonLockFrameProcessor.swift`의 `self.translationEnabled = false` 복원.
+
+## UXVFY1024L — UXOPT02 시작 실패 표면·재시도 버튼 기기 실측 (2026-10-24)
+- 대상: `testUXSTA1024KCameraStartFailureShowsStateAndRetryButton` (아이폰 18 Pro Max `00008160-000E195A1140000A`, iOS 27.2). 실패는 `-ShotGuideUITestCameraStartFailureSeconds 30`으로 유도했고, 설정 패널이 **열린 상태**(`-ShotGuideControlsExpanded`)에서 측정했다. 즉 가장 불리한 조건이다.
+- 결과: **테스트 통과**. `UXSTA_RETRY frame=(173.33, 538.67, 93.67, 34.33) hittable=true` — 수정 전에는 같은 프레임에서 `isHittable=false`였고 탭이 패널에 먹혔다.
+- 시간 판정(진단 로그 `camera_start_status_published`의 `since_request_ms` = `camera_start_requested` 기준):
+
+| 구간 | 실측 | 기준 | 판정 |
+|---|---|---|---|
+| 시작 요청 → 첫 상태 표시(preparing) | **186ms** | ≤ 1.5s | 통과 |
+| 시작 요청 → 예산 소진 + 재시도 버튼(failed) | **4,295ms** | ≤ 6s | 통과 |
+| 재시도 탭 → 새 창 첫 상태 표시 | **194ms** | ≤ 1.5s | 통과 |
+| 재시도 탭 → 새 창 예산 소진 | **4,376ms** | ≤ 6s | 통과 |
+
+- 로그 순서(같은 세션): `camera_start_requested` → `preparing`(since_request 186ms) → `retry_scheduled` 1·2·3(백오프 500/1000/2000ms, `spent_ms` 0→674→1866) → `retry_exhausted`(spent 4108ms) → `failed`(since_request 4295ms) → `camera_start_alert_suppressed` → `camera_start_fallback_to_photo_failed` → **`camera_start_status_cleared`(재시도 탭)** → 새 창에서 같은 순서가 `preparing`(194ms)·`failed`(4376ms)로 재현. 즉 재시도 버튼이 예산을 실제로 되돌린다.
+- 화면·로그 일치: `message_key=camera.start.reason.unavailable`이 화면 문자열과 같은 키를 가리킨다. `reason=camera_unavailable`.
+- 계측 보강 2건(이번 실측 중 발견):
+  1. `elapsed_ms`는 **첫 실패**부터의 거리라 "요청 후 1.5초" 기준을 잴 수 없었다. `startRequestedAt` + `since_request_ms` 필드를 추가해 기준을 직접 측정한다.
+  2. 재시도마다 `camera_start_requested`가 다시 남아 `since_request_ms`가 150ms로 리셋됐다. 실패 창이 열려 있으면(`startFailureBeganAt != nil`) 시계를 다시 잡지 않도록 고쳤다. 수정 전 값 150ms는 **오독을 부르는 값**이라 폐기했다.
+- 차단: **아이폰 11 Pro(`00008030-001628201AD2802E`)에서는 실행되지 않았다.** 두 번 시도 모두 `ShotGuideUITests-Runner … Timed out while enabling automation mode`(18:37, 18:52). 빌드·설치·서명은 정상이고 러너 초기화만 실패했다 — 기기 잠금/자동화 모드 활성화 상태 문제로 보이며 코드 문제가 아니다. 대표님이 기기 잠금을 풀고 한 번 실행해 주셔야 두 번째 기기 근거가 채워진다.
+- 명령/산출물: `/tmp/uxsta_test19.log`, `/tmp/uxsta19-logs/camera-latest.jsonl`(기기 `Library/Application Support/ShotGuide/Diagnostics/camera-latest.jsonl`을 `devicectl device copy from`으로 읽기 전용 복사), 추출 스크립트 `/tmp/uxsta_timeline.py`. `BUILD SUCCEEDED`는 통과 근거로 쓰지 않았다.
+
+## UXVFY1024M — UXOPT02·UXOPT04 아이폰 11 Pro 실측 (2026-10-24 21:14–21:22)
+- 배경: 18:37·18:52 두 번 `Timed out while enabling automation mode`로 막혔던 11 Pro가 이번에는 정상 실행됐다(기기 잠금 해제 후). 코드 변경 없이 같은 테스트를 그대로 돌렸다.
+- **UXOPT02 (11 Pro / iOS 27.0.1)** — 통과(23.320s). `UXSTA_RETRY frame=(140.67, 467.67, 93.67, 34.33) hittable=true`.
+  | 구간 | 18 Pro Max | **11 Pro** | 기준 |
+  |---|---|---|---|
+  | 요청 → 첫 상태 표시 | 186ms | **220ms** | ≤ 1.5s |
+  | 요청 → 재시도 버튼 | 4,295ms | **4,337ms** | ≤ 6s |
+  | 재시도 후 첫 표시 | 194ms | **273ms** | ≤ 1.5s |
+  | 재시도 후 예산 소진 | 4,376ms | — | ≤ 6s |
+  두 기기 모두 재시도 탭 → `camera_start_status_cleared` → 새 창 재개까지 같은 순서로 재현됐다. 백오프도 500/1000/2000ms, `spent_ms` 0→694→1860으로 동일하다.
+- **UXOPT04 (11 Pro)** — 통과(115.017s). 4경로 모두 편집 모드가 해제됐다(핸들 소멸 확인). 사유 로그:
+  | 경로 | 18 Pro Max | 11 Pro |
+  |---|---|---|
+  | ①웨이브폼 끄기 | `waveform_disabled` | `waveform_disabled` (video) |
+  | ②모드 전환 | `waveform_unsupported` | **`waveform_disabled`** (dualCapture) |
+  | ③녹화 시작 | `recording_started` | `recording_started` (video) |
+  | ④백그라운드 | `scene_inactive` | `scene_inactive` (video) |
+- **②의 사유가 기기마다 다른 이유(로그 확정)**: `video → dualCapture` 한 스텝에서 `camera_mode_change_requested` → `camera_ui_mode_changed` → `camera_ui_waveform_editing_ended`가 같은 초에 일어난다. 종료 조건 두 개(`supportsAudioWaveform` false / `settings.waveformEnabled` false)가 **동시에** 성립하고, 먼저 도달한 `.onChange`가 사유를 선점한다. 18 Pro Max는 전자, 11 Pro는 후자가 먼저 걸렸다.
+  - 근본 차이: `supportsAudioWaveform`(`ShotGuideCameraView.swift:2416`)은 `requiresVideoRecording && != timeLapse && !hidesForDashboard`만 본다. **멀티캠 오디오 제약을 반영하지 않아** dualCapture에서 뷰는 "지원"으로, 컨트롤러는 "불가"로 판단한다. 18 Pro Max는 `rideHUDEnabled`/`rideHUDStyle` 저장값 때문에 `hidesForDashboard`가 참이 되어 우연히 뷰도 false가 됐다.
+  - 이번 작업 범위 밖: 고치려면 `supportsAudioWaveform`에 멀티캠 조건을 넣어야 하고, 그러면 dualCapture에서 웨이브폼 UI 자체가 사라진다(화면 변화 = 별도 승인 필요). **해제 동작 자체는 두 기기 모두 정상**이므로 UXOPT04 수용 기준은 충족한다.
+- 명령/산출물: `/tmp/uxsta_test21.log`, `/tmp/uxsta21-logs/camera-latest.jsonl`, `/tmp/uxopt04_ip11.log`, `/tmp/uxopt04-ip11-logs/camera-latest.jsonl`, 추출 `/tmp/uxsta_timeline.py`·`/tmp/uxopt04_reasons.py`.
+
+## UXVFY1024N — UXOPT09 모드 전환 지연 실측 (2026-10-24, 아이폰 11 Pro)
+- 방법: `testUXOPT09ModeTransitionLatency`. 모드 레일을 앞으로만 한 칸씩 밀어 전환을 만들고, 판정은 기기 로그의 `log_host_seconds` 차이(`camera_mode_change_requested` → 첫 ready 이벤트)로 한다. 실행 2회(`/tmp/uxopt09_ip11_b.log`, `/tmp/uxopt09_ip11_c.log`), 콜드 스타트 5회, 표본 18개.
+- 결과: **두 기준 모두 미달 — 각각 약 2배.**
+
+| 분류 | n | 중앙값 | p90 | 최소 | 최대 | 계획 기준 | 배율 | 판정 |
+|---|---|---|---|---|---|---|---|---|
+| 같은 그래프 | 6 | **0.715s** | 0.959s | 0.518s | 0.959s | 0.35s | 2.04× | 미달 |
+| 교차 그래프 | 12 | **1.219s** | 2.035s | 0.658s | 2.098s | 0.60s | 2.03× | 미달 |
+
+- 전환별 중앙값(느린 순): `multiPhoto→creator` **1.998s**(n=4) · `dualCapture→multiPhoto` 1.219s(n=4) · `creator→portrait` 0.877s(n=3) · `photo→portrait` 0.713s(n=2) · `video→dualCapture` 0.709s(n=4) · `creator→photo` 0.553s(n=1).
+- 해석:
+  - **가장 느린 구간은 multiPhoto 그래프를 빠져나오는 길**(약 2.0초)이다. 교차 전환 12개 중 이 구간 4개가 상위 4개를 모두 차지한다. 반대로 multiCam으로 **들어가는** `video→dualCapture`는 0.71초로, 교차 전환 중 가장 빠르다. 즉 "교차라서 느리다"가 아니라 "multiPhoto를 정리하는 비용이 크다".
+  - 같은 그래프 전환도 0.52~0.96초로 편차가 크다. 세션 재구성 없이 화면만 바뀌는 구간(`creator→photo` 0.553s)이 가장 빠르고, `creator→portrait`는 0.877s로 두 배다.
+- 표본 수집 중 확인한 제약:
+  - 레일을 **뒤로** 미는 제스처는 값이 바뀌지 않았다(`mode_gesture_*`만 남고 `camera_mode_change_requested` 없음). 11 Pro에는 `cinematic`이 없어 왼쪽 끝에서 더 갈 곳이 없기 때문이다. 앞으로만 미는 방식으로 바꿔 해결.
+  - 한 번의 스와이프가 한 칸이 아닐 때가 있다(`creator→photo→portrait` 대신 `creator→portrait`). 그래서 같은 그래프 표본이 실행마다 1~2개씩만 나온다.
+- 판단: 계획의 0.35/0.6초는 **측정 없이 정해진 값**이었고, 실측은 그 두 배다. 구현을 바로 손대기 전에 ①목표를 실측 기반으로 다시 세울지 ②`multiPhoto` 종료 경로를 최적화할지 결정이 필요하다. UXOPT09의 본체(전환 중 진행 표시)는 수치와 무관하게 체감을 개선하므로 별도로 진행할 수 있다.
+- 명령/산출물: `/tmp/uxopt09_ip11_b.log`, `/tmp/uxopt09_ip11_c.log`, `/tmp/uxopt09b-logs/camera-latest.jsonl`, `/tmp/uxopt09c-logs/camera-latest.jsonl`, 집계 `/tmp/uxopt09_latency.py`.
+
+### UXVFY1024N 재확인 — 아이폰 11 Pro 3회차 (2026-10-24 21:38)
+- 대표님 지시 "아이폰11 다시 확인". 같은 계측기를 코드 변경 없이 한 번 더 돌렸다(`/tmp/uxopt09_ip11_d.log`). 이제 콜드 스타트 **8회 / 표본 31개**.
+- 재현성: 전환별 범위가 좁아 값이 흔들리지 않는다. `multiPhoto→creator` 7표본이 **1.766~2.218s**, `video→dualCapture` 7표본이 **0.658~0.769s**다.
+- 회차별 중앙값(같은 그래프 / 교차 그래프): 1회차 0.553 / 0.944(n=3/3) · 2회차 0.877 / 1.260(n=3/9) · 3회차 0.746 / 1.274(n=4/9). 1회차는 표본이 3개뿐이라 낮게 나왔다.
+- 통합 판정(표본 31):
+
+| 분류 | n | 중앙값 | 최소 | 최대 | 기준 | 배율 | 판정 |
+|---|---|---|---|---|---|---|---|
+| 같은 그래프 | 10 | **0.746s** | 0.518s | 1.272s | 0.35s | 2.13× | 미달 |
+| 교차 그래프 | 21 | **1.260s** | 0.658s | 2.218s | 0.60s | 2.10× | 미달 |
+
+- 전환별 통합 중앙값: `multiPhoto→creator` **1.961s**(n=7) · `dualCapture→multiPhoto` 1.260s(n=7) · `creator→portrait` 0.877s(n=5) · `photo→portrait` 0.874s(n=3) · `video→dualCapture` 0.721s(n=7) · `creator→photo` 0.539s(n=2).
+- 결론: **앞선 1회차 수치(0.715 / 1.219)는 표본을 늘리면 0.746 / 1.260으로 수렴한다.** 두 기준 모두 약 2.1배 초과이며, 원인은 여전히 `multiPhoto` 종료 경로(약 2.0초) 하나에 집중된다.
+- 집계 스크립트: `/tmp/uxopt09_runs.py`(회차별·통합·전환별 동시 출력).
+
+## UXVFY1024P — UXOPT09 전환 경로 분해: 웜 경로 vs 콜드 경로 (2026-10-24 22:40)
+- 목적: UXOPT09의 2.1배 초과가 "모든 전환이 느리다"인지 "특정 경로만 느리다"인지 가른다. 같은 로그(`/tmp/uxopt09d-logs`, 최근 3세션)에서 전환마다 어떤 경로로 갔는지 표시했다.
+- 결과: **같은 그래프 = 웜 재구성, 교차 그래프 = 콜드 스타트**로 정확히 갈린다.
+
+| 전환 | 시간 | 경로 | ready 이벤트 |
+|---|---|---|---|
+| video→dualCapture | 769 / 721 / 766ms | 콜드 | `camera_start_ready` |
+| dualCapture→multiPhoto | 772 / 1,274 / 1,447ms | 콜드 | `camera_start_ready` |
+| **multiPhoto→creator** | **2,218 / 1,955 / 1,779ms** | 콜드 | `camera_start_ready` |
+| creator→photo | 524ms | **웜** | `camera_warm_reconfiguration_started` |
+| creator→portrait | 617 / 1,272ms | **웜** | `camera_warm_reconfiguration_started` |
+| photo→portrait | 874ms | **웜** | `camera_warm_reconfiguration_started` |
+
+- 최악 1건(2,218ms)의 구간 분해:
+
+| 구간 | 시간 | 내용 |
+|---|---|---|
+| 요청 → 다중사진 미리보기 소멸 | 0–87ms | 모드 UI 전환, LUT 소스 대기 |
+| **다중사진 정리** | **87–410ms (323ms)** | `multi_photo_composition_preview_reset` → `camera_capture_resources_reset(settings_reconfiguration)`. `shutdownTask`가 이 정리를 기다린 뒤 시작한다 |
+| 단일 세션 구성 | 410–538ms (128ms) | `single_session_start_begin` → `single_session_configuration_completed` |
+| **`startRunning`** | **538–1,393ms (855ms)** | `single_session_start_running_requested` → `..._completed` |
+| **첫 프레임 대기** | **1,393–2,216ms (823ms)** | `waitForAdvancingFrames` — 세션이 running이 된 뒤 실제 프레임 2장이 올 때까지 |
+
+- 해석:
+  - **웜 경로(같은 그래프)도 중앙값 0.746s**로 목표 0.35s의 2.1배다. 즉 "교차 전환만 잡으면 된다"가 아니다. 목표치 자체가 현재 구조에서 도달 불가능한 값이다.
+  - 교차 전환 안에서는 `multiPhoto`를 **빠져나오는** 비용이 눈에 띈다(1.78~2.22s). 반대로 `multiPhoto`로 **들어가는** `dualCapture→multiPhoto`는 0.77~1.45s다. 정리(323ms) + 목적지 콜드 스타트가 겹치기 때문이다.
+  - `waitForAdvancingFrames`는 50ms 폴링에 2프레임이면 100~150ms면 끝난다. 823ms가 걸렸다는 것은 **`startRunning` 반환 후 첫 프레임이 그만큼 늦게 온다**는 뜻이다. 여기가 두 번째로 큰 덩어리다.
+- 권고: ①목표를 실측 기반(웜 ~0.75s, 콜드 ~1.25s)으로 재설정하고 ②실제 결함인 `multiPhoto` 종료 경로(약 2.0s)만 별도 항목으로 잡는다. 세션 수명주기 변경이라 승인과 회귀 검증이 필요하다.
+- 산출물: 위 표는 `/tmp/uxopt09d-logs/camera-latest.jsonl`에서 `camera_mode_change_requested` → ready 구간의 이벤트를 시간순으로 편집한 것이다.
+
+## UXVFY1024Q — UXOPT09 진행 표시 기기 검증 (2026-10-24 22:48–23:02)
+- 구현: `CameraControlsView` 모드 레일 아래 `ModeTransitionIndicator`. `camera.isModeTransitioning`을 받아 2pt 트랙 위 조각이 왕복한다.
+- 판정 방법: `camera_ui_mode_transition_indicator_shown`/`_hidden`을 **상태 기계로** 따라가, 각 전환의 ready 시점에 표시가 떠 있었는지 본다. (전환마다 `shown` 이벤트를 세는 방식은 연속 전환에서 로그가 중복 제거되어 과소 집계된다 — 처음에 9/12로 잘못 읽었고, 상태로 다시 재니 12/12였다.)
+- 결과(아이폰 11 Pro, 콜드 스타트 3회 × 2회 실행):
+
+| 실행 | 표시가 떠 있는 채로 ready | 전환 시간 범위 |
+|---|---|---|
+| 1차(`/tmp/uxopt09_ind1.log`) | **12/12** | 0.74–2.26s |
+| 2차(`/tmp/uxopt09_ind2.log`) | **13/13** | 0.60–2.08s |
+| 최종(150ms 지연 + 200ms 소멸 지연, `/tmp/uxopt09_ind3.log`) | **12/12** | 0.69–2.08s |
+
+- 타이밍 조정 근거: 나타남에 150ms 지연을 두는 이유는 아주 짧은 재구성(포맷 변경 등)에서 깜빡이지 않게 하기 위함이다. 가장 짧은 실측 전환(0.596s)보다 충분히 작아 모든 전환에서 보인다. 사라짐에 200ms를 두는 이유는 연속 전환 사이에서 깜빡이지 않게 하기 위함이다.
+- 회귀: `CameraChromeLayoutTests` 4개 통과(아이폰 11 Pro, 2.423s). 모드 레일 레이아웃·히트 테스트에 영향 없음. 표시는 `allowsHitTesting(false)`이고 `.frame(height:)`를 바꾸지 않는다.
+- 미검증: **대표님 화면 수락**. 2pt 표시가 프리뷰 위에서 어떻게 보이는지는 눈으로 확인해야 한다(UXOPT03과 함께 볼 항목).
+- 명령/산출물: `/tmp/uxopt09_ind1.log`, `/tmp/uxopt09_ind2.log`, `/tmp/uxopt09_ind3.log`, `/tmp/uxopt09ind3-logs/camera-latest.jsonl`, `/tmp/chrome_layout3.log`.
+
+## UXVFY1024R — UXOPT09 화면 증거(전환 중 캡처) (2026-10-24 23:05–23:10)
+- 목적: UXVFY1024Q가 남긴 "미검증: 대표님 화면 수락" 항목에 **실제 전환 중 화면**을 붙인다. 로그는 "표시가 떠 있었다"까지만 말하고, 어떻게 보이는지는 말하지 않는다.
+- 방법: `testUXOPT09ModeTransitionLatency`에 스크린샷 첨부를 추가. 제스처 직후에는 전환이 아직 시작되지 않아 표시가 없다(1차 시도 실패 원인). 가장 짧은 실측 전환(0.596s)보다 짧은 **0.35s 대기 후** `XCUIScreen.main.screenshot()`을 찍고 `XCTAttachment(lifetime: .keepAlways)`로 결과 번들에 남긴다.
+- 실행: 아이폰 11 Pro, `-resultBundlePath /private/tmp/uxopt09_shots3.xcresult` → **TEST SUCCEEDED**.
+- 확인된 것:
+  - 표시는 모드 레일의 **선택된 항목 바로 아래**, 앨범 원과 "Creative" 버튼 사이의 빈 공간에 놓인다. 모드 라벨을 가리지 않고, 프리뷰 상단 크롬과도 겹치지 않는다.
+  - 2pt 트랙은 배경 위에서 흐릿하게(대비 낮게) 보이고, 그 위 조각만 밝게 보인다. 즉 "진행 중"이라는 신호는 조각 쪽이 담당하고 트랙은 존재만 알린다 — 의도한 위계다.
+  - 크기: 트랙 72pt, 조각 26pt. 레일 항목 폭보다 좁아 인접 항목과 시각적으로 섞이지 않는다.
+- 판정: **화면 수락 대기**. 대표님이 "이 정도면 진행 중임을 알 수 있다"고 하면 UXOPT09 종료, 아니면 대비/크기를 조정한다.
+- 산출물: `docs/evidence/2026-10-24-uxopt09-mode-transition-indicator.png`(레일 크롭), `docs/evidence/2026-10-24-uxopt09-transition-fullscreen.png`(전체 화면, 문맥 확인용), `/private/tmp/uxopt09_shots3.xcresult`, `/private/tmp/rail2_big.png`(크롭 원본, 임시), `/tmp/uxopt09_shots3.log`.
+- 전체 화면에서 추가로 확인된 것: 전환 중에는 **프리뷰가 검게 비어 있다**. 표시는 그 빈 화면 아래에서 유일한 "진행 중" 신호다 — 즉 이 표시는 장식이 아니라 그 순간 화면이 살아 있음을 알리는 유일한 단서다. 프리뷰 공백 자체는 UXOPT07(프리뷰 가독성)과 다른 문제이므로 여기서 다루지 않는다.
+
+## UXAUD1024S — UXOPT05 상태 어휘 감사 (표본 21개, 2026-10-24)
+- 감사 방법: 상단 액션 행·촬영 행·설정 패널에서 "상태가 바뀌는" 컨트롤을 전부 세고, 각각의 (a) 이전 표현 (b) 이전 사유 유무 (c) 새 상태 (d) 사유 문안을 적었다. 코드에서 `.disabled(` 78곳과 `.opacity(0.3/0.38/0.45/0.5/0.6)` 19곳을 대조했다.
+- **발견 1 — 같은 "안 됨"이 다섯 가지 불투명도**: 0.3(상단 행) · 0.45(녹화 중 사진) · 0.5(셔터) · 0.6(설정 패널) · 0.38(디자인 토큰). 사용자는 어느 것이 "이 기기에서 안 됨"이고 어느 것이 "지금은 안 됨"인지 알 수 없다.
+- **발견 2 — 눌리지 않는데 밝은 컨트롤 2개**: 카메라 전환(녹화 중), 줌/렌즈 스트립(녹화 중)은 `.disabled(...)`만 있고 불투명도를 바꾸지 않는다. 반대로 깊이 모니터는 `.disabled` 조건과 `.opacity` 조건이 서로 달라 **"눌리는데 어두운"** 상태가 존재했다.
+- **발견 3 — 사유를 말하는 곳이 한 곳뿐**: 녹화 중 사진 버튼만 사유를 값·힌트에 **두 번** 적고 있었고, 나머지 20개는 사유가 없었다.
+
+| # | 컨트롤 | 식별자 | 이전 | 새 상태 | 사유 문안 |
+|---|---|---|---|---|---|
+| 1 | 플래시·토치 | (topActions 1) | disabled + 0.3 | unsupported | "No flash for this camera" / "No torch for this camera" |
+| 2 | Live Photo | (topActions 2) | disabled + 0.3 | unsupported / disabled | "Live Photo needs a photo mode" / "Live Photo is off for RAW" |
+| 3 | 타이머 | `shotguide.camera.timer` | disabled + 0.3 | unsupported / disabled | "Timer works in photo modes only" |
+| 4 | Horizon Lock | `shotguide.camera.horizonLock` | disabled + 0.3 | unsupported / disabled | "Horizon Lock is not available in this mode" |
+| 5 | 안정화 | `shotguide.camera.stabilization` | disabled + 0.3 | unsupported / disabled | "Stabilization applies to video only" |
+| 6 | 깊이 모니터 | `shotguide.camera.depthMonitor` | disabled + 0.3, **조건 불일치** | unsupported | "Rear depth needs a LiDAR sensor" / "Depth monitor is unavailable in a multi-camera session" |
+| 7 | 마이크 | `shotguide.camera.microphoneMode` | disabled + 0.3 | unsupported / disabled | "Microphone modes apply to video only" |
+| 8 | LUT | `shotguide.camera.lut` | 없음(항상 활성) | enabled | — |
+| 9 | 초점 | `shotguide.camera.focus` | disabled + 0.3 | unsupported | "Manual focus is not available on this lens" |
+| 10 | 화이트밸런스 | `shotguide.camera.whiteBalance` | disabled + 0.3 | unsupported | "Manual white balance is not available on this lens" |
+| 11 | 그리드 | (grid) | 없음(항상 활성) | enabled | — |
+| 12 | 셔터 | `shotguide.capture` | disabled + 0.5 | busy(0.6) | — (처리 중은 사유가 아니라 상태다) |
+| 13 | 녹화 중 사진 | `shotguide.camera.photoDuringRecording` | disabled + 0.45, **사유 중복** | unsupported / busy | 기존 키 `camera.capture.photoDuringVideoUnsupported` |
+| 14 | 카메라 전환 | `shotguide.camera.flip` | disabled, **불투명도 없음** | disabled(0.38) | "Unavailable while recording" |
+| 15 | 패널 Video | `shotguide.camera.expandedPanel` | disabled + 0.4 | unsupported + 사유 줄 | "Video settings apply to video modes only" |
+| 16 | 패널 Multi-Camera | 〃 | disabled + 0.4 | unsupported + 사유 줄 | "Multi-camera settings need a multi-camera mode" |
+| 17 | 패널 Dual Aspect | 〃 | disabled + 0.4 | unsupported + 사유 줄 | "Dual recording settings apply to Dual Aspect" |
+| 18 | 패널 Creator | 〃 | disabled + 0.4 | unsupported + 사유 줄 | "Creator prompter settings apply to Creator" |
+| 19 | 패널 Multi Photo | 〃 | disabled + 0.4 | unsupported + 사유 줄 | "Composition settings apply to Multi Photo" |
+| 20 | 패널 Cinematic | 〃 | disabled + 0.4 | unsupported + 사유 줄 | "Cinematic settings apply to Cinematic" |
+| 21 | 패널 Analysis | 〃 | disabled + 0.4 | unsupported + 사유 줄 | "Analysis controls are not available for this output" |
+
+- **사유 누락 0**: 19개 중 비활성이 가능한 19개 전부에 사유가 있다(8·11은 항상 활성이라 사유가 필요 없다). 빈 사유는 `BokkiControlStatus.unsupported("")`가 `disabled`로 강등되므로 구조적으로 만들어지지 않는다.
+- **미적용 2건(화면 판단 필요)**: 모드 레일과 줌/렌즈 스트립은 `.disabled(isRecording)`만 있고 불투명도가 없다. 여기에 0.38을 적용하면 **녹화 중 하단 전체가 어두워지므로** 대표님 판정 없이 바꾸지 않았다. 이번 변경으로 상단 행만 어두워진다.
+- **문안 검수 대상**: 위 사유 문장 12개는 새로 쓴 영어 문장이다(나머지는 기존 키 재사용). 영어 UI 고정 정책에 맞춰 짧은 평서문으로 썼고, 대표님 검수 후 확정한다.
+
+## UXVFY1024S — UXOPT05 상태 어휘 기기 검증 (2026-10-24 23:40–2026-10-25 00:11)
+- 구현: `BokkiControlStatus` + `View.bokkiControlStatus(_:value:)`, 상단 행 12개·촬영 행 2개·패널 섹션 7개 적용.
+- 판정 방법: 화면을 읽지 않고 **접근성 값을 읽는다**. 사용자가 VoiceOver로 받는 정보가 곧 이 값이고, 로그보다 사용자에게 가깝다. 세 테스트가 각각 다른 상태를 만든다.
+  1. `testUXOPT1024SUnsupportedControlsExplainThemselves` — 사진 모드(안정화는 영상 전용 → 미지원)
+  2. `testUXOPT1024SPanelSectionsStateTheirReason` — 사진 모드 + 설정 패널(비활성 섹션의 사유 문장)
+  3. `testUXOPT1024SRecordingDimsBlockedControls` — 영상 모드에서 녹화 시작(녹화 전/중 대조)
+
+| 기기 | 미지원 컨트롤 | 녹화 전 | 녹화 중 | 패널 사유 | 결과 |
+|---|---|---|---|---|---|
+| 아이폰 18 Pro Max / iOS 27.2 | `on, unavailable`, `enabled=false` | `off`, `enabled=true` | `off, unavailable`, `enabled=false` | "Video settings apply to video modes only" 노출 | **3/3 통과** |
+| 아이폰 11 Pro / iOS 27.0.1 | `on, unavailable`, `enabled=false` | `off`, `enabled=true` | `off, unavailable`, `enabled=false` | 〃 | **3/3 통과** |
+
+- 해석:
+  - **미지원과 비활성이 같은 컨트롤에서 상태에 따라 갈린다.** Horizon Lock은 녹화 전 `off`(누를 수 있음) → 녹화 중 `off, unavailable`(누를 수 없음)로 바뀐다. 이전에는 두 경우 모두 값이 `off` 하나였고 불투명도도 1.0 그대로여서, 사용자는 "왜 안 눌리지"를 알 수 없었다.
+  - 패널 섹션은 회색만이 아니라 **이유 문장**을 보여 준다(스크린샷에서 "Video settings apply to video modes only", "Multi-camera settings need a multi-camera mode" 확인).
+  - 녹화 중 상단 행은 0.38로 어두워진다. 이전에는 1.0이었다 — 이 변화가 이번 항목의 유일한 시각적 부작용이고, 대표님 화면 수락 대상이다.
+- 회귀: `CameraUITests` 29개(디자인 시스템 24 + 상태·사유 5) + `CameraCoreTests` 10개, **39개 0 실패**(`Scripts/run_host_tests.sh`). 앱 `** BUILD SUCCEEDED **`.
+- 실패 3건은 모두 기기 상태 문제였다(코드 변경 없음):
+  - 1차: 같은 실행에서 `app.terminate()` 후 재실행 → `Runner encountered an error`. **테스트를 두 개로 분리**해 해결.
+  - 2차: 러너가 연결 전 종료(`exited with code 1 before establishing connection`). 재실행에서 통과.
+  - 3차: 셔터 탭에서 `Computed hit point {-1, -1}` → 러너 종료. 같은 코드가 18 Pro Max에서 먼저 통과했고, 11 Pro도 재실행에서 통과했다.
+- 미검증: **VoiceOver 실제 낭독**(값 문자열은 확인했지만 소리로 듣지는 않았다), Dynamic Type 최대 크기에서 사유 줄의 줄바꿈.
+- 산출물: `docs/evidence/2026-10-24-uxopt05-panel-reasons.png`, `docs/evidence/2026-10-24-uxopt05-top-row-idle.png`, `docs/evidence/2026-10-24-uxopt05-top-row-recording.png`, `/private/tmp/uxopt05_shots18.xcresult`, `/private/tmp/uxopt05_rec18.xcresult`, `/private/tmp/uxopt05_11final.xcresult`, `/tmp/uxopt05_build1.log`, `/tmp/uxopt05_hosttests.log`.
+
+## LIDARVFY1024T — 깊이(LiDAR) 미리보기 수정 기기 검증 (2026-10-25 01:13–01:53)
+- 요청: 대표님 "라이다 화면 미리보기는 센서를 한 번 변경을 해 줘야 그때부터 나오는 버그가 있음. 수정".
+- 원인(로그로 확정): 깊이 모니터가 켜져 있으면 이 앱은 세션을 **후면 LiDAR 깊이 카메라**로 만든다
+  (`depthMonitorDeviceSubstitute`). 그런데 `depthMonitorEnabled`는 재구성 대상이 아니어서 토글은 그래프를
+  다시 만들지 않았다 → 세션은 일반 후면 카메라에 남고, 그 활성 포토 포맷(4032×3024)의 깊이 포맷은 **0개**.
+  센서를 바꿔야 그때 `needsReconfiguration`이 서면서 기기가 LiDAR로 교체되어 동작한다 = 증상과 일치.
+
+| 단계 | 기기 | 토글만 켬(센서 변경 없음) | 판정 |
+|---|---|---|---|
+| 수정 전 | 18 Pro Max | `none` → 실패 | 재현 |
+| 수정 후 | 18 Pro Max | **`high 27fps`** → 통과 | **수정 확인** |
+| 수정 후 | 18 Pro Max(런치) | `high 25fps`(전) → `high 26fps`(0.5x) → `high 26fps`(1.0x 복귀) → 통과 | 회귀 없음 |
+| 수정 후 | 11 Pro | 토글 `off, unavailable`, 테스트 **skipped** | 미지원 정직 표시 |
+
+- 기기 로그 증거(`/tmp/lidar_ok2.jsonl`, 18 Pro Max):
+  - 수정 후 토글 경로: `depth_monitor_device {lidar: "true"}` → `sensor_orientation_registered
+    {AVCaptureDeviceTypeBuiltInLiDARDepthCamera}` → `preview_depth_output_configured` → `depth_frame_first`.
+  - 수정 전 토글 경로(`/tmp/lidar_fix2.jsonl`): `preview_depth_output_unavailable {device_name: "Back Camera",
+    active_format: "4032×3024", depth_formats: "0", active_depth_format: "none"}`.
+  - 영상 모드 토글: 같은 순서로 `preview_depth_output_configured {BuiltInLiDARDepthCamera, depth_formats: "4"}`.
+- 추가로 함께 고친 것:
+  1. 녹화 중 토글 잠금(`isRecording` → `off, unavailable`) — 토글이 기기를 바꾸므로 녹화 중에는 불가.
+  2. `hasRearLiDARDepthDevice` capability 추가. 아이폰 11 Pro는 `supportsDepth`가 참(전면 TrueDepth·듀얼카메라
+     사진 경로)이라 토글이 활성으로 보였지만 깊이 카메라가 없어 프레임이 오지 않았다. 이제 "Rear depth needs a
+     LiDAR sensor"로 표시된다.
+  3. 사유 문구 교정: 포맷 때문인데 "Back Camera has no depth sensor"라고 말하던 것을
+     `No depth in the 4032×3024 format` / `... has no depth sensor`으로 구분.
+- 회귀: 호스트 39개 0 실패(`Scripts/run_host_tests.sh`). 실기기 7개 통과(18 Pro Max: LiDAR 3 + UXOPT05 3 +
+  `testDPTMON1018GVideoDepthMonitorFrontAndBack`), 11 Pro 2개 skip. 앱 `** BUILD SUCCEEDED **`.
+- 한계(정직한 기록):
+  - 0.5x 왕복 구간에서 로그에 렌즈 변경 이벤트가 없어, **초광각 경유 왕복은 실제로 검증되지 않았다**
+    (LiDAR 디바이스 위에서 디지털 줌으로 처리된 것으로 보인다). 1x 복귀 후 프레임 유지까지는 확인했다.
+  - 토글 시 프리뷰가 한 번 끊기는지(재구성 비용)는 **화면으로 보지 않았다**. 대표님 확인 대상.
+  - VoiceOver 실제 낭독은 듣지 않았다.
+- 산출물: `/tmp/lidar_fix2.jsonl`(수정 전), `/tmp/lidar_ok2.jsonl`(수정 후), `/tmp/lidar_11pro.jsonl`,
+  `/tmp/lidar_test2.log`, `/tmp/lidar_11pro2.log`, `/tmp/lidar_regress.log`, `/tmp/lidar_build2.log`.

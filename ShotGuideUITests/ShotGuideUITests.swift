@@ -79,7 +79,21 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertGreaterThan(viewport.frame.height, 0)
         XCTAssertGreaterThanOrEqual(lensStrip.frame.minY - viewport.frame.maxY, 7,
                                     "The live preview must leave at least 8pt before the zoom rail")
-        XCTAssertTrue(app.buttons["shotguide.camera.zoom.1.0"].isHittable)
+        // PRVZM1015A: 프리뷰 컨테이너가 화면 전체 접근성 프레임을 가지므로 `isHittable`은
+        // 레일이 실제로 눌리는지를 반영하지 못한다. 좌표 탭으로 기능 도달을 검사한다.
+        let zoomOne = app.buttons["shotguide.camera.zoom.1.0"]
+        let zoomTwo = app.buttons["shotguide.camera.zoom.2.0"]
+        let readback = app.staticTexts["shotguide.camera.cinematic.zoomReadback"]
+        XCTAssertTrue(zoomOne.exists)
+        XCTAssertTrue(zoomTwo.exists)
+        XCTAssertTrue(app.frame.contains(CGPoint(x: zoomOne.frame.midX, y: zoomOne.frame.midY)),
+                      "The zoom rail must stay inside the window")
+        tapCoordinate(zoomTwo.frame.midX, zoomTwo.frame.midY)
+        XCTAssertTrue(waitForReadback(readback, containing: "2x", timeout: 5),
+                      "Tapping the 2x preset must change the applied zoom")
+        tapCoordinate(zoomOne.frame.midX, zoomOne.frame.midY)
+        XCTAssertTrue(waitForReadback(readback, containing: "1x", timeout: 5),
+                      "Tapping the 1x preset must restore the applied zoom")
 
         keepScreenshot("PRVZM1015A-preview-and-zoom-rail")
         let screenshot = app.screenshot()
@@ -90,6 +104,67 @@ final class ShotGuideUITests: XCTestCase {
         )
         XCTAssertLessThan(yellowCoverage, 0.55,
                           "The saved-area guide must not render a continuous yellow outline")
+    }
+
+    /// UXOPT03: 표시 경과 시간이 틱 누적이 아니라 실제 경과를 따르는지 기기에서 측정한다.
+    /// 기본 600초(10분), `UXOPT03_SECONDS`로 조정한다. 1920×1080@30 고정이라 임시 파일이 작다.
+    @MainActor
+    func testUXOPT03RecordingElapsedTracksWallClock() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기 녹화 경과 측정에서만 실행합니다.")
+        try XCTSkipIf(isSimulator, "실제 카메라 녹화가 필요합니다.")
+
+        let totalSeconds = ProcessInfo.processInfo.environment["UXOPT03_SECONDS"]
+            .flatMap(TimeInterval.init) ?? 600
+        // 짧은 실행에서도 최소 3개 표본을 얻도록 간격을 실행 길이에 맞춘다.
+        let sampleInterval = min(60, max(15, totalSeconds / 3))
+
+        app = XCUIApplication()
+        app.launchArguments = allvalPhysicalArguments(mode: "video") + [
+            "-ShotGuideUITestSkipPhotoSave", "-camera.rideHUD.enabled", "NO"
+        ]
+        launchAndAssertSurface()
+        defer { app.terminate() }
+        dismissDeviceStatusAlertIfNeeded()
+        try requireAppPermissions(microphone: false)
+
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
+
+        let duration = app.staticTexts["shotguide.camera.recordingDuration"]
+        tapCoordinate(capture.frame.midX, capture.frame.midY)
+        XCTAssertTrue(duration.waitForExistence(timeout: 15),
+                      "Recording must expose the elapsed timer")
+        let started = Date()
+
+        var samples: [(wall: TimeInterval, displayed: TimeInterval)] = []
+        var elapsed: TimeInterval = 0
+        while elapsed < totalSeconds {
+            let step = min(sampleInterval, totalSeconds - elapsed)
+            Thread.sleep(forTimeInterval: step)
+            elapsed += step
+            let wall = Date().timeIntervalSince(started)
+            samples.append((wall, Self.seconds(fromDurationText: duration.label)))
+        }
+        let finalWall = Date().timeIntervalSince(started)
+        print("UXOPT03-BEGIN samples=\(samples.map { "\(Int($0.wall))/\(Int($0.displayed))" }) final=\(finalWall) UXOPT03-END")
+
+        tapCoordinate(capture.frame.midX, capture.frame.midY)
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60),
+                      "Stop must return the capture control to idle")
+
+        for sample in samples {
+            // 표시는 1초 단위이고 기준 시각은 탭 이후에 잡히므로 2초까지 허용한다.
+            XCTAssertEqual(sample.displayed, sample.wall, accuracy: 2.0,
+                           "Displayed elapsed must follow wall clock (\(Int(sample.wall))s)")
+        }
+        XCTAssertGreaterThanOrEqual(samples.count, 2, "At least two samples are required")
+    }
+
+    private static func seconds(fromDurationText text: String) -> TimeInterval {
+        let parts = text.split(separator: ":").compactMap { Double($0) }
+        guard !parts.isEmpty else { return -1 }
+        return parts.reduce(0) { $0 * 60 + $1 }
     }
 
     @MainActor
@@ -1025,7 +1100,11 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["shotguide.camera.aperture.controlMode"].label, "Auto")
         let value = app.staticTexts["shotguide.camera.aperture.adjustment.value"]
         XCTAssertTrue(value.waitForExistence(timeout: 5))
-        XCTAssertEqual("Auto " + value.label, autoTitle)
+        // DEVUI1024F: 이 슬라이더는 '저장된 수동 요청값'이고, 자동 라이브 값과 같다는 보장이 없다.
+        // 아이폰 18은 가변 조리개(1.8~4.0)라 기본 4.5가 4.0으로 클램프되어 라이브 1.80과 다르다.
+        // 의미 있는 불변식은 아래 auto→manual 복귀 시 저장값 보존이며 그쪽에서 검사한다.
+        XCTAssertTrue(value.label.hasPrefix("f/"),
+                      "Aperture slider must show an f-number, got \(value.label)")
         keepScreenshot("APRAUT1007-photo-auto-native-value-iris")
         setAPUIFX1007Toggle(true, toggle: toggle)
         XCTAssertEqual(app.staticTexts["shotguide.camera.aperture.controlMode"].label, "Manual")
@@ -4829,6 +4908,483 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("ADTXT82701-analysis-controls-with-text")
     }
 
+    /// UXOPT04: 마이크 위젯 편집 모드가 네 경로에서 스스로 끝나는지 확인한다.
+    ///
+    /// 판정 근거는 진단 로그(`camera_ui_waveform_editing_ended`의 `reason`)이고, 이 테스트는
+    /// 그 로그가 남을 상황을 실제로 만든다. 화면 쪽 불변식은 "편집 핸들이 사라진다"로 본다 —
+    /// 핸들이 남아 있으면 사용자가 종료 버튼 없이 오버레이를 계속 끌 수 있다는 뜻이다.
+    ///
+    /// 경로마다 앱을 새로 띄운다. 모드 행은 가로 스크롤이라 되돌아오는 왕복이 불안정하고,
+    /// 한 경로가 실패하면 나머지 경로의 증거까지 잃기 때문이다.
+    func testUXOPT04WaveformEditingEndsOnEveryPath() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기에서만 확인합니다.")
+
+        // 1) waveform_disabled — 편집 중 웨이브폼 끄기
+        enterWaveformEditingOnFreshLaunch()
+        let waveform = analysisWaveformToggle()
+        waveform.tap()
+        XCTAssertTrue(waitForDisappearance(waveformEditingHandle(), timeout: 10),
+                      "waveform_disabled 경로에서 편집 모드가 남았다")
+
+        // 2) waveform_unsupported — 편집 중 비디오가 아닌 모드로 이동
+        app.terminate()
+        enterWaveformEditingOnFreshLaunch()
+        collapseExpandedPanel()
+        let picker = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.modePicker")
+            .firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 15), "모드 픽커가 없다")
+        // 손으로 만든 스와이프+탭은 레일 프레임이 낡아 엉뚱한 모드(multiPhoto)를 눌렀다.
+        // moveCameraModeOnRail은 한 칸씩 끌면서 픽커 값이 실제로 바뀌는지 확인한다.
+        moveCameraModeOnRail(from: "video", to: "photo", picker: picker)
+        XCTAssertTrue(waitForDisappearance(waveformEditingHandle(), timeout: 15),
+                      "waveform_unsupported 경로에서 편집 모드가 남았다")
+
+        // 3) recording_started — 편집 중 녹화 시작
+        app.terminate()
+        enterWaveformEditingOnFreshLaunch()
+        collapseExpandedPanel()
+        let shutter = app.buttons["shotguide.capture"]
+        XCTAssertTrue(shutter.waitForExistence(timeout: 10))
+        shutter.tap()
+        XCTAssertTrue(waitForDisappearance(waveformEditingHandle(), timeout: 15),
+                      "recording_started 경로에서 편집 모드가 남았다")
+        if app.buttons["shotguide.capture.stop"].exists { app.buttons["shotguide.capture.stop"].tap() }
+
+        // 4) scene_inactive — 편집 중 앱을 백그라운드로
+        app.terminate()
+        enterWaveformEditingOnFreshLaunch()
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(waitForDisappearance(waveformEditingHandle(), timeout: 20),
+                      "scene_inactive 경로에서 편집 모드가 남았다")
+        app.activate()
+    }
+
+    /// UXSTA1024K: 시작 실패가 화면에 즉시 드러나고, 6초 예산이 끝나면 재시도 버튼이 뜨는지 본다.
+    ///
+    /// 시간 판정은 진단 로그로 한다 — `camera_start_requested` → `camera_start_status_published`
+    /// (preparing/failed)의 간격이 기기 내부 µs 시계라 정확하다. 이 테스트는 화면에 그 상태가
+    /// 실제로 존재하는지와 재시도 버튼이 예산을 되돌리는지만 확인한다.
+    /// 실패는 `-ShotGuideUITestCameraStartFailureSeconds`로 유도한다(Photo 대체 경로까지 실패).
+    func testUXSTA1024KCameraStartFailureShowsStateAndRetryButton() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기에서만 확인합니다.")
+
+        // `launchAndAssertSurface`는 컨트롤 표면을 기다리고 프리뷰를 깨우는 탭까지 한다.
+        // `preparing`은 첫 실패부터 예산 소진(약 4초)까지만 존재하므로, 그 헬퍼를 쓰면
+        // 조회 시점에는 이미 `failed`가 되어 preparing을 절대 볼 수 없다. 그래서 직접 띄운다.
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideInitialMode",
+            "video",
+            "-ShotGuideUITestCameraStartFailureSeconds",
+            "30",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestIsolatePendingWork"
+        ]
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        // 시스템 경고창·권한 프롬프트가 떠 있으면 요소는 존재하지만 히트 테스트가 막힌다.
+        dismissDeviceStatusAlertIfNeeded()
+        allowSystemPermissionPromptsIfNeeded()
+
+        // 상태 문구는 preparing → failed로 바뀌므로, 둘 중 하나가 뜨는 것으로 "즉시 표시"를 본다.
+        // 정확한 시간(≤1.5s / ≤6s)은 진단 로그의 `camera_start_status_published`로 판정한다.
+        let startStatus = app.descendants(matching: .any)
+            .matching(NSPredicate(
+                format: "identifier == %@ OR identifier == %@",
+                "shotguide.camera.start.preparing",
+                "shotguide.camera.start.failed"
+            ))
+            .firstMatch
+        XCTAssertTrue(startStatus.waitForExistence(timeout: 6),
+                      "시작 실패 상태가 화면에 나타나지 않았다")
+
+        let failed = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.start.failed")
+            .firstMatch
+        XCTAssertTrue(failed.waitForExistence(timeout: 15),
+                      "재시도 예산 소진 상태가 화면에 없다")
+
+        let retry = app.buttons["shotguide.camera.start.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5), "재시도 버튼이 없다")
+
+        // 알림이 떠 있으면 XCUITest가 히트 포인트를 계산하지 못해 탭이 좌표 {-1,-1}로 나간다.
+        // 어떤 알림인지 남기고, 닫은 뒤 다시 탭한다.
+        let alert = app.alerts.firstMatch
+        if alert.exists {
+            print("UXSTA_ALERT label=\(alert.label) buttons=\(alert.buttons.allElementsBoundByIndex.map(\.label))")
+            let dismiss = alert.buttons.allElementsBoundByIndex.last
+            dismiss?.tap()
+            _ = waitForDisappearance(alert, timeout: 5)
+        }
+        print("UXSTA_TREE_BEGIN")
+        print(app.debugDescription)
+        print("UXSTA_TREE_END")
+        // 히트 테스트가 막히면 탭이 좌표 {-1,-1}로 나가 아무 일도 일어나지 않는다.
+        // 실패를 "버튼이 눌리지 않는 위치에 있다"로 조기에 잡는다.
+        print("UXSTA_RETRY frame=\(retry.frame) hittable=\(retry.isHittable)")
+        XCTAssertTrue(retry.isHittable, "재시도 버튼이 눌리지 않는 위치에 있다 frame=\(retry.frame)")
+        retry.tap()
+
+        // 재시도는 예산과 배너를 되돌린다. 실패 창이 아직 열려 있으므로 잠시 뒤 다시 뜨는 것이 정상이다.
+        XCTAssertTrue(waitForDisappearance(failed, timeout: 8),
+                      "재시도 후에도 예산 소진 배너가 그대로다")
+    }
+
+    /// UXOPT09: 모드 전환 지연 표본을 만든다. 판정은 화면이 아니라 기기 로그로 한다.
+    ///
+    /// 앱은 `camera_mode_change_requested`와 `camera_start_ready` /
+    /// `camera_warm_reconfiguration_ready` / `multicam_warm_reconfiguration_ready`를
+    /// `log_host_seconds`(부팅 후 µs)와 함께 남긴다. 이 테스트는 그 사이 간격을 재기 위한
+    /// 표본만 만들고, XCUITest의 대기 시간은 측정값에 섞이지 않는다.
+    ///
+    /// 레일을 **앞으로만** 민다. 뒤로 미는 제스처는 기기에서 값이 바뀌지 않았고(11 Pro,
+    /// `cinematic` 미지원), 목표 모드를 직접 지정하면 그 사이 모드가 건너뛰어 표본이 사라진다.
+    /// 한 번 밀 때 한 모드씩 이동하므로 지나가는 모든 전환이 그대로 표본이 된다.
+    func testUXOPT09ModeTransitionLatency() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기에서만 확인합니다.")
+
+        // 같은 시작 모드로 세 번 돈다. 한 번 밀 때 한 모드씩 이동하므로, 11 Pro 기준
+        // `video → dualCapture → multiPhoto → creator → photo → portrait` 5개 전환이 매번 남고
+        // 그중 3개가 교차 그래프, 2개가 같은 그래프다. 중앙값을 쓰려면 표본이 더 필요하다.
+        for _ in 0..<3 {
+            app.terminate()
+            app.launchArguments = allvalPhysicalArguments(mode: "video")
+            launchAndAssertSurface()
+            dismissDeviceStatusAlertIfNeeded()
+
+            let picker = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.camera.modePicker")
+                .firstMatch
+            XCTAssertTrue(picker.waitForExistence(timeout: 15), "모드 픽커가 없다")
+
+            var current = picker.value as? String ?? "video"
+            for step in 0..<10 {
+                let origin = picker.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+                origin.press(
+                    forDuration: 0.05,
+                    thenDragTo: origin.withOffset(CGVector(dx: -60, dy: 0)),
+                    withVelocity: .fast,
+                    thenHoldForDuration: 0
+                )
+                // UXOPT09 화면 수락용 증거. 전환 중 화면을 그대로 남긴다.
+                // 제스처 직후에는 아직 전환이 시작되지 않아 표시가 없다. 가장 짧은 전환(0.6s)보다
+                // 짧은 0.35s를 기다린 뒤 찍는다.
+                if step < 2 {
+                    Thread.sleep(forTimeInterval: 0.35)
+                    let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                    shot.name = "uxopt09-transition-step\(step)"
+                    shot.lifetime = .keepAlways
+                    add(shot)
+                }
+                guard let next = waitForValueChange(in: picker, from: current, timeout: 20) else {
+                    print("UXOPT09_STOP at=\(current)")
+                    break
+                }
+                current = next
+            }
+        }
+    }
+
+    /// UXOPT1024S: 미지원 컨트롤이 **사유를 말하는지** 기기에서 확인한다.
+    /// 로그가 아니라 접근성 값을 읽는다 — 사용자가 실제로 받는 정보가 그것이다.
+    @MainActor
+    func testUXOPT1024SUnsupportedControlsExplainThemselves() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기에서만 확인합니다.")
+
+        // 사진 모드에서 안정화는 영상 전용이라 미지원이어야 하고, 사유를 값에 담아야 한다.
+        app = XCUIApplication()
+        app.launchArguments = allvalPhysicalArguments(mode: "photo")
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let stabilization = app.buttons["shotguide.camera.stabilization"]
+        XCTAssertTrue(stabilization.waitForExistence(timeout: 20), "상단 행에 안정화 컨트롤이 없다")
+        let value = stabilization.value as? String ?? ""
+        print("UXOPT1024S_STABILIZATION value=\(value) enabled=\(stabilization.isEnabled)")
+        XCTAssertTrue(value.contains("unavailable"),
+                      "미지원 컨트롤이 사유를 말하지 않는다 value=\(value)")
+        XCTAssertFalse(stabilization.isEnabled, "미지원 컨트롤이 눌린다")
+
+        let rowShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        rowShot.name = "uxopt05-photo-top-row"
+        rowShot.lifetime = .keepAlways
+        add(rowShot)
+    }
+
+    /// UXOPT1024S: 설정 패널에서 적용되지 않는 섹션이 **이유를 한 줄로** 적는지 확인한다.
+    ///
+    /// 같은 실행에서 `app.terminate()`로 다시 띄우면 러너 연결이 끊겨
+    /// "Runner encountered an error"로 실패한다(2026-10-24 1차 시도). 그래서 별도 테스트로 둔다.
+    @MainActor
+    func testUXOPT1024SPanelSectionsStateTheirReason() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기에서만 확인합니다.")
+
+        app = XCUIApplication()
+        app.launchArguments = allvalPhysicalArguments(mode: "photo") + ["-ShotGuideControlsExpanded"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let reason = app.staticTexts["Video settings apply to video modes only"]
+        XCTAssertTrue(reason.waitForExistence(timeout: 15),
+                      "비활성 섹션에 사유가 없다 — 흐린 회색만으로는 고장으로 읽힌다")
+
+        let panelShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        panelShot.name = "uxopt05-panel-reasons"
+        panelShot.lifetime = .keepAlways
+        add(panelShot)
+    }
+
+    /// UXOPT1024S: 녹화 중에는 "지금은 안 됨"이 미지원과 **다르게** 보이고 말해져야 한다.
+    /// 이 앱의 이전 동작은 녹화로 막힌 컨트롤을 1.0 불투명도로 밝게 남겨 두었다 —
+    /// 눌러도 반응이 없으니 사용자는 고장으로 읽는다.
+    @MainActor
+    func testUXOPT1024SRecordingDimsBlockedControls() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기에서만 확인합니다.")
+
+        app = XCUIApplication()
+        app.launchArguments = allvalPhysicalArguments(mode: "video")
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        try requireAppPermissions(microphone: true)
+
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60), "촬영 버튼이 준비되지 않았다")
+        // 타이머는 사진 모드 전용이라 영상 모드에서 이미 미지원이다(그게 정상 동작이다).
+        // "녹화 전에는 되고 녹화 중에는 안 되는" 컨트롤로 Horizon Lock을 쓴다.
+        let timer = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(timer.waitForExistence(timeout: 20), "상단 행에 Horizon Lock 컨트롤이 없다")
+        print("UXOPT1024S_IDLE_HORIZON value=\(timer.value as? String ?? "") enabled=\(timer.isEnabled)")
+        XCTAssertTrue(timer.isEnabled, "녹화 전에는 Horizon Lock을 누를 수 있어야 한다")
+
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 20), "녹화가 시작되지 않았다")
+
+        let recordingValue = timer.value as? String ?? ""
+        print("UXOPT1024S_RECORDING_HORIZON value=\(recordingValue) enabled=\(timer.isEnabled)")
+        XCTAssertFalse(timer.isEnabled, "녹화 중 Horizon Lock이 눌린다")
+        XCTAssertTrue(recordingValue.contains("unavailable"),
+                      "녹화로 막힌 컨트롤이 사유를 말하지 않는다 value=\(recordingValue)")
+
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "uxopt05-recording-top-row"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        // 녹화를 남기지 않는다. 다음 테스트가 저장 배너에 걸리지 않게 정지까지 기다린다.
+        capture.tap()
+        _ = waitForCaptureState("idle", capture: capture, timeout: 30)
+    }
+
+    /// LIDAR1024T: 깊이 모니터를 **켠 채로 시작**했을 때, 센서를 바꾸지 않아도 프레임이 오는지 본다.
+    /// 증상은 "센서를 한 번 바꿔야 그때부터 나온다"이므로, 렌즈 변경 전후의 값을 그대로 찍어 비교한다.
+    /// 판정은 화면의 접근성 값(`store.snapshot`이 있으면 "quality Nfps", 없으면 "none")으로 한다.
+    @MainActor
+    func testLIDAR1024TDepthMonitorStartsWithoutLensChange() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기에서만 확인합니다.")
+
+        app = XCUIApplication()
+        // 후면 LiDAR가 있는 기기에서만 의미가 있다(아이폰 12 Pro 이후).
+        app.launchArguments = allvalPhysicalArguments(mode: "photo") + ["-camera.depthMonitor", "YES"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let monitor = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.portrait.depthMonitor").firstMatch
+        XCTAssertTrue(monitor.waitForExistence(timeout: 25), "깊이 모니터가 화면에 없다(토글이 켜지지 않았다)")
+
+        let toggle = app.buttons["shotguide.camera.depthMonitor"]
+        print("LIDAR1024T_TOGGLE value=\(toggle.value as? String ?? "nil")")
+
+        // 깊이 프레임은 최대 4fps로 온다. 4초면 최소 16프레임 기회다.
+        Thread.sleep(forTimeInterval: 4)
+        let before = monitor.value as? String ?? "nil"
+        print("LIDAR1024T_BEFORE value=\(before)")
+
+        // 센서 변경 = 줌 프리셋으로 초광각 렌즈로 이동.
+        let ultraWide = app.buttons["shotguide.camera.zoom.0.5"]
+        XCTAssertTrue(ultraWide.waitForExistence(timeout: 10), "줌 프리셋이 없다")
+        ultraWide.tap()
+        Thread.sleep(forTimeInterval: 4)
+        let after = monitor.value as? String ?? "nil"
+        print("LIDAR1024T_AFTER value=\(after)")
+
+        // LIDAR1024T: 초광각에는 깊이 센서가 없으므로 여기서 끊기는 것은 정상이다.
+        // 문제는 1x로 돌아왔을 때 프레임이 다시 오는지다 — 돌아오지 않으면 다시
+        // "센서를 바꿔야 나오는" 상태가 된다.
+        let wide = app.buttons["shotguide.camera.zoom.1.0"]
+        if wide.waitForExistence(timeout: 10) {
+            wide.tap()
+            Thread.sleep(forTimeInterval: 4)
+            let restored = monitor.value as? String ?? "nil"
+            print("LIDAR1024T_RESTORED value=\(restored)")
+            let shot2 = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot2.name = "lidar1024t-after-zoom-round-trip"
+            shot2.lifetime = .keepAlways
+            add(shot2)
+            XCTAssertNotEqual(restored, "none",
+                              "1x로 돌아왔는데 깊이 프레임이 오지 않는다 — 센서를 다시 바꿔야 하는 상태다")
+        }
+
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "lidar1024t-after-lens-change"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        XCTAssertFalse(before == "none" && after != "none",
+                       "센서를 바꿔야 깊이 프레임이 온다 — 시작 시점에 깊이 출력이 붙지 않았다")
+    }
+
+    /// LIDAR1024T: 실행 중에 토글을 켰을 때, 센서를 바꾸지 않아도 프레임이 오는지 본다.
+    /// 대표님 증상은 "센서를 한 번 바꿔야 그때부터 나온다"이고, 그 경로는 이쪽이다.
+    @MainActor
+    func testLIDAR1024TToggleStartsDepthWithoutLensChange() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기에서만 확인합니다.")
+
+        app = XCUIApplication()
+        app.launchArguments = allvalPhysicalArguments(mode: "photo") + ["-camera.depthMonitor", "NO"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let toggle = app.buttons["shotguide.camera.depthMonitor"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 20), "상단 행에 깊이 모니터 토글이 없다")
+        // LiDAR가 없는 기기(아이폰 11 Pro 등)에서는 이 경로 자체가 없다. 실패가 아니라 건너뛴다.
+        try XCTSkipIf((toggle.value as? String ?? "").contains("unavailable"),
+                      "이 기기에서 깊이 모니터가 미지원이면 이 테스트는 의미가 없다")
+
+        toggle.tap()
+        let monitor = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.portrait.depthMonitor").firstMatch
+        XCTAssertTrue(monitor.waitForExistence(timeout: 15), "토글을 켰는데 모니터가 화면에 없다")
+
+        // LIDAR1024T: 센서는 건드리지 않는다. 증상이 "센서를 바꿔야 나온다"였으므로,
+        // 센서 변경 없이 프레임이 오는 것 자체가 수정의 판정이다.
+        Thread.sleep(forTimeInterval: 4)
+        let value = monitor.value as? String ?? "nil"
+        print("LIDAR1024T_TOGGLE value=\(value)")
+
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "lidar1024t-toggle-without-lens-change"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        XCTAssertNotEqual(value, "none",
+                          "토글만 켜면 깊이 프레임이 오지 않는다 — 센서를 바꿔야 나오는 상태다")
+    }
+
+    /// LIDAR1024T: 토글은 이제 그래프를 다시 만든다(깊이 카메라로 기기를 바꾼다).
+    /// 녹화 중에는 기기를 바꿀 수 없으므로, 다른 상단 컨트롤과 같이 잠겨 있어야 한다.
+    @MainActor
+    func testLIDAR1024TMonitorIsLockedWhileRecording() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_ALLVAL_PHYSICAL"] == "1",
+                          "실기기에서만 확인합니다.")
+
+        app = XCUIApplication()
+        app.launchArguments = allvalPhysicalArguments(mode: "video")
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let toggle = app.buttons["shotguide.camera.depthMonitor"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 20), "상단 행에 깊이 모니터 토글이 없다")
+        let idleValue = toggle.value as? String ?? ""
+        print("LIDAR1024T_RECORD_IDLE value=\(idleValue)")
+
+        let capture = app.buttons["shotguide.capture"]
+        XCTAssertTrue(capture.waitForExistence(timeout: 15), "셔터가 없다")
+        capture.tap()
+        XCTAssertTrue(waitForCaptureState("recording", capture: capture, timeout: 30),
+                      "녹화가 시작되지 않았다")
+
+        // 녹화가 실제로 올라온 뒤에 읽는다(상태 반영에 한 박자 있다).
+        Thread.sleep(forTimeInterval: 1.5)
+        let recordingValue = toggle.value as? String ?? ""
+        print("LIDAR1024T_RECORD_ACTIVE value=\(recordingValue)")
+
+        capture.tap()
+        _ = waitForCaptureState("idle", capture: capture, timeout: 30)
+
+        // 미지원 기기에서는 idle에서도 unavailable이므로, idle에서 켜져 있던 경우만 판정한다.
+        try XCTSkipIf(idleValue.contains("unavailable"),
+                      "이 기기에서 깊이 모니터가 미지원이면 잠금을 볼 수 없다")
+        XCTAssertTrue(recordingValue.contains("unavailable"),
+                      "녹화 중인데 깊이 모니터가 잠기지 않았다 — 기기 교체가 녹화 중에 일어날 수 있다")
+    }
+
+    /// 비디오 모드로 새로 띄워 편집 모드에 들어간 상태를 만든다.
+    private func enterWaveformEditingOnFreshLaunch() {
+        app.launchArguments = [
+            "-ShotGuideControlsExpanded",
+            "-ShotGuideCameraDemo",
+            "-ShotGuideInitialMode",
+            "video"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let waveform = analysisWaveformToggle()
+        XCTAssertTrue(waveform.waitForExistence(timeout: 15), "분석 패널에서 웨이브폼 토글을 찾지 못했다")
+        if (waveform.value as? String) != "1" { waveform.tap() }
+
+        let live = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.audio.waveform.live")
+        XCTAssertTrue(waitForElementCount(live, minimum: 1, timeout: 25),
+                      "라이브 웨이브폼이 없으면 편집 모드 진입 자체가 불가능하다")
+
+        let edit = app.buttons["shotguide.audio.microphone.edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 15), "마이크 편집 버튼이 없다")
+        edit.tap()
+        XCTAssertTrue(waveformEditingHandle().waitForExistence(timeout: 15), "편집 모드에 진입하지 못했다")
+    }
+
+    private func analysisWaveformToggle() -> XCUIElement {
+        let panel = app.scrollViews["shotguide.camera.expandedPanel"]
+        let waveform = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.analysis.waveform")
+            .firstMatch
+        for _ in 0..<5 where !waveform.exists { panel.swipeUp() }
+        return waveform
+    }
+
+    /// 편집 모드에만 존재하는 크기 조절 핸들. 사라지면 편집이 끝난 것으로 본다.
+    private func waveformEditingHandle() -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier CONTAINS %@",
+                                  "shotguide.audio.waveform.", ".resizeHandle."))
+            .firstMatch
+    }
+
+    private func waitForDisappearance(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if !element.exists { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return !element.exists
+    }
+
+    /// 설정 패널이 열려 있으면 모드 행·셔터를 가려서 hit point 계산이 실패한다.
+    /// 편집 모드 진입 뒤에는 반드시 이걸로 먼저 접는다.
+    private func collapseExpandedPanel() {
+        let panel = app.scrollViews["shotguide.camera.expandedPanel"]
+        for _ in 0..<3 where panel.exists {
+            let settings = app.buttons["shotguide.camera.settings"]
+            if settings.exists, settings.isHittable {
+                settings.tap()
+            } else {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+            }
+            _ = waitForDisappearance(panel, timeout: 3)
+        }
+        XCTAssertFalse(panel.exists, "설정 패널을 접지 못하면 이후 탭이 모두 가려진다")
+    }
     func testCreatorEditorUsesSafeAreaWidthAndOffersKeyboardDismissActionOnSimulator() throws {
         try XCTSkipUnless(isSimulator, "Creator 편집창 geometry는 simulator에서 확인합니다.")
         app.launchArguments = [
@@ -6258,31 +6814,120 @@ final class ShotGuideUITests: XCTestCase {
         try verifyLandscapeCropPhotos(horizon: false)
     }
 
-    func testEISON1015ATopBarHasNoEISMenu() throws {
+    func testEISDEF1024TopBarHasStabilizationToggle() throws {
         try XCTSkipIf(isSimulator, "Physical camera configuration required")
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
         app.launchArguments = [
             "-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
             "-ShotGuideUITestManualProcessingQueue", "-ShotGuideUITestIsolatePendingWork",
-            "-camera.video.horizonLockMode", "off", "-camera.video.stabilizationChoice", "off"
+            "-camera.video.horizonLockMode", "off", "-camera.video.stabilizationChoice", "auto"
         ]
         launchAndAssertSurface()
         XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
-        XCTAssertFalse(app.buttons["shotguide.camera.shakeStabilization"].exists)
+        let stabilization = app.buttons["shotguide.camera.stabilization"]
+        XCTAssertTrue(stabilization.exists)
+        XCTAssertEqual(stabilization.value as? String, "on")
         let horizon = app.buttons["shotguide.camera.horizonLock"]
         let microphone = app.buttons["shotguide.camera.microphoneMode"]
-        XCTAssertTrue(horizon.isHittable && microphone.isHittable)
-        XCTAssertLessThanOrEqual(horizon.frame.maxX, microphone.frame.minX)
-        keepScreenshot("EISON1015A-top-bar-without-hand")
+        // ACTMODE1024: `isHittable` is false for every button in this row on
+        // iPhone 11 Pro — the full-screen `shotguide.camera.overlayGrid.preview`
+        // sits above `shotguide.camera.controls` in the accessibility tree, so a
+        // hit test at the AX centre misses even though taps land (the cycle test
+        // taps the same button three times). Measured 2026-10-24; element dump in
+        // /private/tmp/SG2801-devlogs/ACTMODE1024. The row contract is therefore
+        // existence, enablement and order.
+        XCTAssertTrue(horizon.exists && horizon.isEnabled)
+        XCTAssertTrue(stabilization.exists && stabilization.isEnabled)
+        XCTAssertTrue(microphone.exists && microphone.isEnabled)
+        XCTAssertLessThanOrEqual(horizon.frame.maxX, stabilization.frame.minX)
+        XCTAssertLessThanOrEqual(stabilization.frame.maxX, microphone.frame.minX)
+        keepScreenshot("EISDEF1024-top-bar-with-stabilization")
+    }
+
+    /// ACTMODE1024: one control, three states. On → Action → Off → On.
+    func testACTMODE1024StabilizationCyclesThreeStates() throws {
+        try XCTSkipIf(isSimulator, "Physical camera configuration required")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestManualProcessingQueue", "-ShotGuideUITestIsolatePendingWork",
+            "-camera.video.horizonLockMode", "off", "-camera.video.stabilizationChoice", "auto"
+        ]
+        launchAndAssertSurface()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+        let stabilization = app.buttons["shotguide.camera.stabilization"]
+        XCTAssertTrue(stabilization.exists)
+        XCTAssertEqual(stabilization.value as? String, "on")
+        stabilization.tap()
+        XCTAssertTrue(waitForStabilizationValue("action", button: stabilization),
+                      "On must reach Action: \(String(describing: stabilization.value))")
+        keepScreenshot("ACTMODE1024-action-state")
+        stabilization.tap()
+        XCTAssertTrue(waitForStabilizationValue("off", button: stabilization),
+                      "Action must reach Off: \(String(describing: stabilization.value))")
+        stabilization.tap()
+        XCTAssertTrue(waitForStabilizationValue("on", button: stabilization),
+                      "Off must return to On: \(String(describing: stabilization.value))")
+    }
+
+    /// ACTMODE1024: Action with Horizon Lock keeps hardware EIS off, so the
+    /// control must say it is unavailable instead of pretending it applied.
+    func testACTMODE1024ActionWithHorizonLockReportsConflict() throws {
+        try XCTSkipIf(isSimulator, "Physical camera configuration required")
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestManualProcessingQueue", "-ShotGuideUITestIsolatePendingWork",
+            "-camera.video.stabilizationChoice", "action", "-camera.hdr", "NO"
+        ]
+        launchAndAssertSurface()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 60))
+        let stabilization = app.buttons["shotguide.camera.stabilization"]
+        XCTAssertTrue(stabilization.exists)
+        XCTAssertTrue(waitForStabilizationValue("action", button: stabilization),
+                      "Action must be reachable before Horizon Lock: \(String(describing: stabilization.value))")
+        // HZDFLT2701 resets Horizon Lock on every launch, so a launch argument
+        // cannot arm it — the control has to be tapped.
+        let horizon = app.buttons["shotguide.camera.horizonLock"]
+        XCTAssertTrue(horizon.exists)
+        horizon.tap()
+        let armed = XCTWaiter.wait(
+            for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value != %@", "off"), object: horizon)],
+            timeout: 30)
+        guard armed == .completed else {
+            throw XCTSkip("Horizon Lock did not arm on this format: \(String(describing: horizon.value))")
+        }
+        XCTAssertTrue(waitForStabilizationValue("action, unavailable with Horizon Lock", button: stabilization),
+                      "Horizon + Action must report the conflict: \(String(describing: stabilization.value))")
+        keepScreenshot("ACTMODE1024-action-horizon-conflict")
+    }
+
+    /// `action` matches the bare value and any qualified form such as
+    /// "action, reduced" or "action, unavailable with Horizon Lock".
+    private func waitForStabilizationValue(
+        _ expected: String, button: XCUIElement, timeout: TimeInterval = 20
+    ) -> Bool {
+        let predicate = NSPredicate(
+            format: "value == %@ OR value BEGINSWITH %@", expected, expected + ",")
+        return XCTWaiter.wait(
+            for: [XCTNSPredicateExpectation(predicate: predicate, object: button)],
+            timeout: timeout) == .completed
     }
 
     func testACTION2701HighConnectionAndPhotosReadback() throws {
-        try verifyStabilizationPhotos(choice: "high", expectedMode: "3")
+        try verifyStabilizationPhotos(choice: "high", expectedModes: ["3", "1"])
     }
 
     func testACTION2701ActionConnectionAndPhotosReadback() throws {
-        try verifyStabilizationPhotos(choice: "action", expectedMode: "5")
+        // ACTMODE1024: mode 5 is not supported on every format or device, and the
+        // ladder degrades to 3 instead of failing. iPhone 11 Pro measures 3, so
+        // the test accepts any legal rung but requires the degradation to be
+        // reported rather than silently applied.
+        try verifyStabilizationPhotos(choice: "action", expectedModes: ["5", "3", "1"])
     }
 
     func testACTION2701Matched01High1() throws {
@@ -6362,7 +7007,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertGreaterThan(Int(asset["audio_samples"] ?? "0") ?? 0, 0)
     }
 
-    private func verifyStabilizationPhotos(choice: String, expectedMode: String) throws {
+    private func verifyStabilizationPhotos(choice: String, expectedModes: [String]) throws {
         try XCTSkipIf(isSimulator, "Actual stabilization connection and Photos resources required")
         app = XCUIApplication()
         app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestPerformance",
@@ -6391,8 +7036,28 @@ final class ShotGuideUITests: XCTestCase {
         let rows = try XCTUnwrap(report["measurements"] as? [[String: String]])
         let recording = try XCTUnwrap(rows.first { $0["metric"] == "stabilization_recording" })
         XCTAssertEqual(recording["requested_choice"], choice)
-        XCTAssertEqual(recording["movie_preferred"], expectedMode)
-        XCTAssertEqual(recording["movie_active"], expectedMode)
+        // ACTMODE1024: the raw connection readback is not enough. The policy
+        // outcome, its reason and the Action state must agree with it, and a
+        // downgraded rung must be reported instead of passing as the request.
+        let resolved = try XCTUnwrap(recording["movie_resolved_mode"])
+        XCTAssertTrue(expectedModes.contains(resolved),
+                      "resolved=\(resolved) is not a legal rung of \(expectedModes)")
+        XCTAssertEqual(recording["movie_preferred"], resolved)
+        XCTAssertEqual(recording["movie_active"], resolved)
+        XCTAssertEqual(recording["thermal_band"], "nominal")
+        if resolved == expectedModes[0] {
+            XCTAssertEqual(recording["movie_reason"], "none")
+            XCTAssertEqual(recording["movie_degraded"], "false")
+        } else {
+            XCTAssertNotEqual(recording["movie_reason"], "none", recording.description)
+            XCTAssertEqual(recording["movie_degraded"], "true")
+        }
+        if choice == "action" {
+            XCTAssertEqual(recording["action_state"],
+                           resolved == "5" ? "active" : "reduced:cinematicExtended")
+        } else {
+            XCTAssertEqual(recording["action_state"], "not_action")
+        }
         let assets = rows.filter { $0["metric"] == "saved_asset" }
         XCTAssertFalse(assets.isEmpty)
         for asset in assets {
@@ -9663,9 +10328,8 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'off'"), object: horizon)], timeout: 30), .completed)
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 40))
         verifyMaximum("enhanced-unlocked")
-        XCTAssertFalse(app.buttons["shotguide.camera.shakeStabilization"].exists)
-        // EISON1015A: automatic EIS has no editable strength/menu. Keep the
-        // independent Horizon/microphone format regression below.
+        XCTAssertTrue(app.buttons["shotguide.camera.stabilization"].exists)
+        // EISDEF1024: the strength/menu stays internal; one On/Off control only.
         do {
             verifyMaximum("enhanced-always-on-EIS")
             do {
@@ -12653,6 +13317,29 @@ final class ShotGuideUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// PRVZM1015A: 프리뷰 컨테이너가 화면 전체 접근성 프레임을 가져 `isHittable`을
+    /// 신뢰할 수 없으므로, 실제 좌표 탭으로 도달 가능성을 검사한다.
+    private func tapCoordinate(_ x: CGFloat, _ y: CGFloat) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: x, dy: y))
+            .tap()
+    }
+
+    private func waitForReadback(
+        _ element: XCUIElement,
+        containing needle: String,
+        timeout: TimeInterval
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let value = element.value as? String, value.contains(needle) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        } while Date() < deadline
+        return false
     }
 
     private func skipUnsupportedMultiPhotoIfNeeded() throws {

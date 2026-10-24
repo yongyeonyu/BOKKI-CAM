@@ -583,6 +583,13 @@ actor CameraCaptureService {
         result.supportsLivePhoto = hardwareSupportsLivePhoto || photoOutput.isLivePhotoCaptureSupported
         result.supportsProRes = movieOutput.availableVideoCodecTypes.contains(.proRes422)
         result.supportsAudio = CameraHardwareDiscovery.defaultAudioDevice() != nil
+        // LIDAR1024T: the depth monitor runs on the rear LiDAR depth camera. Discovering it here
+        // is what lets the control say "needs a LiDAR sensor" instead of silently doing nothing
+        // on devices that report depth for photos only.
+        result.hasRearLiDARDepthDevice = !CameraHardwareDiscovery.discoverVideoDevices(
+            position: .back,
+            deviceTypes: [.builtInLiDARDepthCamera]
+        ).isEmpty
         result.supportsVideoStabilization = devices.contains {
             $0.activeFormat.isVideoStabilizationModeSupported(.auto)
         }
@@ -1799,7 +1806,10 @@ actor CameraCaptureService {
         settings: ShotGuideCaptureSettings? = nil,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
         horizonRollRadians: Double? = nil,
-        defersPortraitEffects: Bool = false
+        defersPortraitEffects: Bool = false,
+        // PHSAVE1025: stage the payload and return; the caller commits after
+        // the shutter is released. Default keeps every other caller synchronous.
+        deferPhotoSave: Bool = false
     ) async throws -> CaptureResult {
         let photoPipelineStarted = ProcessInfo.processInfo.systemUptime
         pendingHorizonPhotoRoll = horizonRollRadians
@@ -1876,6 +1886,7 @@ actor CameraCaptureService {
             || result.metadata["portraitLightingApplied"] == "true"
             || result.metadata["shotguideAspectRatio"] != nil
         let photoSave: (saved: Bool, identifier: String?)
+        var pendingSave: PhotoSaveHandle?
         if requested.outputStoragePolicy == .originalAndProcessed,
            hasProcessedDerivative,
            let nativeData = result.photoPayload?.imageData,
@@ -1909,6 +1920,17 @@ actor CameraCaptureService {
                 photoPayload: result.photoPayload,
                 savedToPhotos: result.savedToPhotos
             )
+        } else if deferPhotoSave {
+            // PHSAVE1025: the payload is on disk and its journal is written, so
+            // it survives termination. Only the Photos transaction is left, and
+            // the shutter must not wait for it.
+            pendingSave = try await stagePhotoToLibrary(
+                data,
+                pairedVideoURL: result.pairedVideoURL,
+                isDeferredProxy: result.metadata["resourceType"] == "photoProxy",
+                metadataSnapshot: metadataSnapshot
+            )
+            photoSave = (saved: false, identifier: nil)
         } else {
             photoSave = try await savePhotoToLibraryWithIdentifier(
                 data,
@@ -1918,6 +1940,7 @@ actor CameraCaptureService {
             )
         }
         savedResult.savedToPhotos = photoSave.saved
+        savedResult.pendingSave = pendingSave
         if let identifier = photoSave.identifier {
             var metadata = savedResult.metadata
             metadata["photoLibraryIdentifier"] = identifier
@@ -1930,7 +1953,8 @@ actor CameraCaptureService {
                 capturedAt: savedResult.capturedAt,
                 metadata: metadata,
                 photoPayload: savedResult.photoPayload,
-                savedToPhotos: savedResult.savedToPhotos
+                savedToPhotos: savedResult.savedToPhotos,
+                pendingSave: savedResult.pendingSave
             )
         }
         var timedMetadata = savedResult.metadata
@@ -1941,7 +1965,8 @@ actor CameraCaptureService {
             fileURL: savedResult.fileURL, pairedVideoURL: savedResult.pairedVideoURL,
             mode: savedResult.mode, capturedAt: savedResult.capturedAt,
             metadata: timedMetadata, photoPayload: savedResult.photoPayload,
-            savedToPhotos: savedResult.savedToPhotos)
+            savedToPhotos: savedResult.savedToPhotos,
+            pendingSave: savedResult.pendingSave)
     }
 
     func capturePhotoWhileRecording(
@@ -2808,60 +2833,11 @@ actor CameraCaptureService {
             try addAudioInputIfNeeded()
         }
         guard session.isRunning else { throw CaptureError.notConfigured }
-        var movieOutputConfiguredForRecording = false
-        if requested.singleCameraMode == .video, requested.effectiveVideoStabilizationChoice == .action {
-            let usesDataOutput = requested.timeLapseIntervalSeconds > 0
-            let output: AVCaptureOutput = usesDataOutput ? videoDataOutput : movieOutput
-            if !usesDataOutput {
-                // The ordinary movie connection does not receive its requested
-                // stabilization preference during preview graph setup. Apply
-                // it against the final recording format before checking its
-                // preferred-mode readback; otherwise Action is rejected while
-                // the movie connection still reports the default `.off`.
-                configureMovieOutput(for: requested)
-                movieOutputConfiguredForRecording = true
-            }
-            let actionDevice = currentVideoInput?.device
-            let actionConnection = output.connection(with: .video)
-            let actionFormatSupportsMode = actionDevice?.activeFormat
-                .isVideoStabilizationModeSupported(.cinematicExtendedEnhanced) == true
-            let actionConnectionSupportsStabilization = actionConnection?.isVideoStabilizationSupported == true
-            let actionPreferredMode = actionConnection?.preferredVideoStabilizationMode.rawValue
-            if actionFormatSupportsMode, actionConnectionSupportsStabilization,
-               actionPreferredMode == AVCaptureVideoStabilizationMode.cinematicExtendedEnhanced.rawValue,
-               let actionConnection {
-                let actionSession = session
-                let deadline = ProcessInfo.processInfo.systemUptime + 1
-                while actionConnection.activeVideoStabilizationMode != .cinematicExtendedEnhanced,
-                      ProcessInfo.processInfo.systemUptime < deadline {
-                    try await Task.sleep(for: .milliseconds(50))
-                    guard session === actionSession, session.isRunning,
-                          output.connection(with: .video) === actionConnection else {
-                        throw CaptureError.notConfigured
-                    }
-                }
-            }
-            guard actionDevice != nil,
-                  actionFormatSupportsMode,
-                  actionConnectionSupportsStabilization,
-                  actionPreferredMode == AVCaptureVideoStabilizationMode.cinematicExtendedEnhanced.rawValue,
-                  actionConnection?.activeVideoStabilizationMode == .cinematicExtendedEnhanced else {
-                let dimensions = actionDevice.map {
-                    CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription)
-                }
-                CameraDiagnostics.shared.record("action_stabilization_output_rejected", fields: [
-                    "output": usesDataOutput ? "videoDataOutput" : "movieOutput",
-                    "format_supports_mode5": String(actionFormatSupportsMode),
-                    "connection_supports_stabilization": String(actionConnectionSupportsStabilization),
-                    "preferred_mode": actionPreferredMode.map { String($0) } ?? "unavailable",
-                    "active_mode": actionConnection.map {
-                        String($0.activeVideoStabilizationMode.rawValue)
-                    } ?? "unavailable",
-                    "format": dimensions.map { "\($0.width)x\($0.height)" } ?? "unavailable",
-                    "fps": actionDevice.map { String(1 / $0.activeVideoMinFrameDuration.seconds) } ?? "unavailable"
-                ])
-                throw CaptureError.unsupported("Action stabilization is unavailable for this active sensor, format and recording output.")
-            }
+        // EISDEF1024: a requested stabilization mode is not proof of an applied
+        // one. Verify the active mode, but never fail the recording because a
+        // stronger algorithm was unavailable on this sensor/format.
+        if requested.singleCameraMode == .video, requested.effectiveVideoStabilizationIntent.isEnabled {
+            await settleVideoStabilization(for: requested)
         }
         let metadataSnapshot = enrichedMetadataSnapshot(
             metadataSnapshot,
@@ -3106,9 +3082,7 @@ actor CameraCaptureService {
         movieDelegate = delegate
         recordingSettings = currentSettings
         recordingURL = url
-        if !movieOutputConfiguredForRecording {
-            configureMovieOutput(for: requested)
-        }
+        configureMovieOutput(for: requested)
         recordMovieFrameRateReadback(for: requested, phase: "output_configured")
         movieOutput.metadata = metadataSnapshot.quickTimeMetadataItems
         do {
@@ -4398,6 +4372,10 @@ actor CameraCaptureService {
         preparesRecording: Bool = false,
         horizonSupportResolution preflightedHorizonSupportResolution: HorizonLockSupportResolution? = nil
     ) throws {
+        // ACTMODE1024: a heat band that arrived during the previous take is
+        // adopted here, before the graph is rebuilt, instead of racing the
+        // recording-finish callbacks.
+        adoptPendingStabilizationThermalBandIfIdle(for: settings)
         let wasRunning = session.isRunning
         let previousSettings = lastConfiguredSettings
         let wasMultiCam = session is AVCaptureMultiCamSession
@@ -4987,9 +4965,12 @@ actor CameraCaptureService {
     }
 
     private func previewDepthOutputNeedsRefresh() -> Bool {
+        // LIDAR1024T: 깊이 출력을 원하는 이유는 두 가지다 — Portrait의 깊이 사진, 그리고
+        // 깊이 모니터 토글. 모니터만 켠 상태(사진·영상 모드)를 빼먹으면 비디오 프레임 싱크가
+        // 다시 묶일 때 깊이 출력이 복구되지 않는다.
         let wantsDepth = isConfigured
             && currentVideoInput != nil
-            && Self.requestsDepthData(for: currentSettings.mode)
+            && (Self.requestsDepthData(for: currentSettings.mode) || currentSettings.depthMonitorEnabled)
             && videoFrameSink is CameraSensorDriver
         return VideoFrameBindingPolicy.needsDepthRefresh(
             wantsDepth: wantsDepth,
@@ -4998,9 +4979,6 @@ actor CameraCaptureService {
             callbackQueuePresent: depthDataOutput.delegateCallbackQueue != nil
         )
     }
-
-    /// DPTMON1018A: re-evaluate the preview depth output after the monitor toggle changes.
-    func refreshPreviewDepthOutput() { updatePreviewDepthOutput() }
 
     private func updatePreviewDepthOutput() {
         previewDepthOutputUpdateRequestedCount &+= 1
@@ -5031,6 +5009,30 @@ actor CameraCaptureService {
         ])
     }
 
+    /// LIDAR1024T: the same facts on both outcomes so a field report can be compared against a
+    /// healthy start. Without them "has no depth sensor" cannot be told apart from "the format
+    /// that is active right now has no depth formats".
+    private func previewDepthFacts(
+        device: AVCaptureDevice,
+        requestedFrameRate: Double
+    ) -> [String: String] {
+        let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+        return [
+            "device_type": device.deviceType.rawValue,
+            "device_name": device.localizedName,
+            "active_format": "\(dims.width)×\(dims.height)",
+            "depth_formats": String(device.activeFormat.supportedDepthDataFormats.count),
+            "active_depth_format": device.activeDepthDataFormat.map {
+                let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                return "\(d.width)×\(d.height)"
+            } ?? "none",
+            "requested_fps": String(Int(requestedFrameRate)),
+            "session_running": String(session.isRunning),
+            "video_frame_sink": String(videoFrameSink != nil),
+            "orientation_driver": String(previewOrientationDriver != nil)
+        ]
+    }
+
     private func configurePreviewDepthOutput(
         for settings: ShotGuideCaptureSettings,
         device: AVCaptureDevice
@@ -5059,18 +5061,22 @@ actor CameraCaptureService {
             else if driver == nil { reason = "No depth consumer" }
 
             else if device.activeFormat.supportedDepthDataFormats.isEmpty {
-                reason = device.deviceType == .builtInWideAngleCamera || device.deviceType == .builtInUltraWideCamera
-                    || device.deviceType == .builtInTelephotoCamera
-                    ? "\(device.localizedName) has no depth sensor"
-                    : "No depth for \(dims.width)×\(dims.height)"
+                // LIDAR1024T: "has no depth sensor" was wrong whenever the device *does* have a
+                // depth-capable format but the one currently applied does not. Say which it is —
+                // the two need different fixes (change device vs. change format).
+                let hasDepthCapableFormat = device.formats.contains {
+                    !$0.supportedDepthDataFormats.isEmpty
+                }
+                reason = hasDepthCapableFormat
+                    ? "No depth in the \(dims.width)×\(dims.height) format"
+                    : "\(device.localizedName) has no depth sensor"
             } else { reason = "No depth at \(Int(requestedFrameRate)) fps for \(dims.width)×\(dims.height)" }
             if wantsDepth {
-                CameraDiagnostics.shared.record("preview_depth_output_unavailable", fields: [
-                    "mode": settings.mode.rawValue,
-                    "fallback": "vision_person_segmentation",
-                    "reason": reason,
-                    "device_type": device.deviceType.rawValue
-                ])
+                var fields = previewDepthFacts(device: device, requestedFrameRate: requestedFrameRate)
+                fields["mode"] = settings.mode.rawValue
+                fields["fallback"] = "vision_person_segmentation"
+                fields["reason"] = reason
+                CameraDiagnostics.shared.record("preview_depth_output_unavailable", fields: fields)
             }
             (driver ?? previewOrientationDriver)?.depthMonitor.publishUnavailable(wantsDepth ? reason : nil)
             return
@@ -5112,19 +5118,20 @@ actor CameraCaptureService {
         let dimensions = CMVideoFormatDescriptionGetDimensions(depthFormat.formatDescription)
         let configuredDims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
         driver.depthMonitor.publishConfigured(format: "\(configuredDims.width)×\(configuredDims.height)")
-        CameraDiagnostics.shared.record("preview_depth_output_configured", fields: [
-            "connection_enabled": String(depthDataOutput.connection(with: .depthData)?.isEnabled ?? false),
-            "connection_active": String(depthDataOutput.connection(with: .depthData)?.isActive ?? false),
+        var configuredFields = previewDepthFacts(device: device, requestedFrameRate: requestedFrameRate)
+        configuredFields["connection_enabled"] = String(depthDataOutput.connection(with: .depthData)?.isEnabled ?? false)
+        configuredFields["connection_active"] = String(depthDataOutput.connection(with: .depthData)?.isActive ?? false)
+        configuredFields["mode"] = settings.mode.rawValue
+        configuredFields["width"] = String(dimensions.width)
+        configuredFields["height"] = String(dimensions.height)
+        CameraDiagnostics.shared.record("preview_depth_output_configured", fields: configuredFields.merging([
             "movie_output_attached": String(session.outputs.contains { $0 === movieOutput }),
             "video_data_attached": String(session.outputs.contains { $0 === videoDataOutput }),
             "delegate_is_orientation_driver": String((depthDataOutput.delegate as AnyObject?) === previewOrientationDriver),
             "min_frame_duration_ms": String(Int(CMTimeGetSeconds(device.activeDepthDataMinFrameDuration) * 1000)),
-            "mode": settings.mode.rawValue,
-            "width": String(dimensions.width),
-            "height": String(dimensions.height),
             "pixel_format": String(CMFormatDescriptionGetMediaSubType(depthFormat.formatDescription)),
             "source": "avdepthdata"
-        ])
+        ]) { _, new in new })
     }
 
     private func preferredPreviewDepthFormat(
@@ -6595,14 +6602,144 @@ actor CameraCaptureService {
         ])
     }
 
-    private func configureMovieOutput(for settings: ShotGuideCaptureSettings) {
-        let preference = VideoModeStabilizationPolicy.movieOutputPreference(
-            for: settings.singleCameraMode,
-            horizonLockEnabled: settings.horizonLockMode.isEnabled,
-            shakeStrength: settings.shakeStabilizationStrength,
-            fallback: settings.stabilization,
-            choice: settings.effectiveVideoStabilizationChoice
+    /// ACTMODE1024: heat band that removes the Action rung before the hardware
+    /// cost turns into a dropped frame.
+    private(set) var stabilizationThermalBand: VideoStabilizationThermalBand = .nominal
+
+    /// ACTMODE1024: a band change requested during a take is never applied to a
+    /// running writer. It waits here and is adopted at the next configure.
+    private(set) var pendingStabilizationThermalBand: VideoStabilizationThermalBand?
+
+    /// ACTMODE1024: applies a new heat band by re-resolving the rung only. The
+    /// raster, cadence and HDR state are never touched, and a take in progress
+    /// is never reconfigured — the request is recorded and deferred instead of
+    /// being dropped silently.
+    func setStabilizationThermalBand(_ band: VideoStabilizationThermalBand) {
+        guard band != stabilizationThermalBand else { return }
+        let recordingActive = recordingURL != nil || movieOutput.isRecording || horizonLockRecorder != nil
+        guard !recordingActive, session.isRunning else {
+            pendingStabilizationThermalBand = band
+            CameraDiagnostics.shared.record("stabilization_thermal_band_deferred", fields: [
+                "requested_band": band.rawValue,
+                "active_band": stabilizationThermalBand.rawValue,
+                "intent": currentSettings.effectiveVideoStabilizationIntent.rawValue,
+                "reason": recordingActive ? "recording_in_progress" : "session_not_running",
+                "recording_active": String(recordingActive),
+                "movie_recording": String(movieOutput.isRecording),
+                "horizon_recording": String(horizonLockRecorder != nil)
+            ])
+            return
+        }
+        applyStabilizationThermalBand(band, source: "immediate")
+    }
+
+    /// ACTMODE1024: adopts a deferred band once the graph is idle again. Called
+    /// at the top of `configureSession`, which is about to rebuild the
+    /// connections anyway, so the value is promoted without a second configure.
+    /// Hooking the recording-finish callbacks would race finalization.
+    private func adoptPendingStabilizationThermalBandIfIdle(
+        for settings: ShotGuideCaptureSettings
+    ) {
+        guard let pending = pendingStabilizationThermalBand else { return }
+        guard recordingURL == nil, !movieOutput.isRecording, horizonLockRecorder == nil else { return }
+        pendingStabilizationThermalBand = nil
+        guard pending != stabilizationThermalBand else { return }
+        stabilizationThermalBand = pending
+        CameraDiagnostics.shared.record("stabilization_thermal_band", fields: [
+            "band": pending.rawValue,
+            "intent": settings.effectiveVideoStabilizationIntent.rawValue,
+            "recording": "false",
+            "source": "deferred_applied"
+        ])
+    }
+
+    private func applyStabilizationThermalBand(
+        _ band: VideoStabilizationThermalBand, source: String
+    ) {
+        stabilizationThermalBand = band
+        configureMovieOutput(for: currentSettings)
+        configureVideoConnections(
+            mirrorFrontCamera: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
+            stabilization: currentSettings.stabilization
         )
+        CameraDiagnostics.shared.record("stabilization_thermal_band", fields: [
+            "band": band.rawValue,
+            "intent": currentSettings.effectiveVideoStabilizationIntent.rawValue,
+            "recording": "false",
+            "source": source
+        ])
+    }
+
+    /// EISDEF1024: does the already-selected format support this rung?
+    private func supportsStabilization(_ preference: VideoConnectionStabilizationPreference) -> Bool {
+        guard let device = currentVideoInput?.device,
+              let mode = VideoStabilizationConnectionRuntime.nativeMode(for: preference) else { return false }
+        return device.activeFormat.isVideoStabilizationModeSupported(mode)
+    }
+
+    /// ACTMODE1024: one place that resolves the rung for a given connection, so
+    /// the probe, the settle step and the graph configure cannot disagree.
+    private func stabilizationResolution(
+        for connection: AVCaptureConnection?
+    ) -> VideoStabilizationResolution {
+        currentSettings.videoStabilizationResolution(
+            thermalBand: stabilizationThermalBand
+        ) { preference in
+            guard let mode = VideoStabilizationConnectionRuntime.nativeMode(for: preference) else {
+                return false
+            }
+            return (connection?.isVideoStabilizationSupported ?? true)
+                && currentVideoInput?.device.activeFormat.isVideoStabilizationModeSupported(mode) == true
+        }
+    }
+
+    /// ACTMODE1024: the field is named `output`, not `path`, because
+    /// `CameraPrivacySanitizer.isSensitiveKey` replaces any key containing
+    /// "path" with `[redacted]`, which made the route unreadable.
+    private func recordStabilizationResolution(
+        _ resolution: VideoStabilizationResolution,
+        output: String,
+        settings: ShotGuideCaptureSettings,
+        appliedMode: Int? = nil,
+        carriesRecordingSamples: Bool? = nil
+    ) {
+        let dimensions = currentVideoInput.map {
+            CMVideoFormatDescriptionGetDimensions($0.device.activeFormat.formatDescription)
+        }
+        let frameRate = currentVideoInput.map { input -> String in
+            let seconds = input.device.activeVideoMinFrameDuration.seconds
+            return seconds > 0 && seconds.isFinite ? String(1 / seconds) : "unavailable"
+        } ?? "unavailable"
+        var fields: [String: String] = [
+            "output": output,
+            "intent": resolution.requested.rawValue,
+            "resolved": resolution.resolved.rawValue,
+            "resolved_mode": String(resolution.resolved.modeRawValue),
+            "reason": resolution.reason?.rawValue ?? "none",
+            "degraded": String(resolution.isDegraded),
+            "terminal_off": String(resolution.isTerminalOff),
+            "candidates": resolution.candidates.map(\.rawValue).joined(separator: ","),
+            "candidate_modes": resolution.candidates.map { String($0.modeRawValue) }.joined(separator: ","),
+            "format": dimensions.map { "\($0.width)x\($0.height)" } ?? "unavailable",
+            "fps": frameRate,
+            "hdr": String(settings.hdrEnabled),
+            "horizon": String(settings.horizonLockMode.isEnabled)
+        ]
+        // ACTMODE1024: the recording rung is logged as resolved; the mode the
+        // connection actually carries and whether it feeds the writer are
+        // separate facts, so a preview-only downgrade stays visible.
+        if let appliedMode { fields["applied_mode"] = String(appliedMode) }
+        if let carriesRecordingSamples {
+            fields["carries_recording_samples"] = String(carriesRecordingSamples)
+        }
+        CameraDiagnostics.shared.record("stabilization_resolved", fields: fields)
+    }
+
+    private func configureMovieOutput(for settings: ShotGuideCaptureSettings) {
+        let resolution = settings.videoStabilizationResolution(
+            thermalBand: stabilizationThermalBand, supports: supportsStabilization)
+        let preference = resolution.resolved
+        recordStabilizationResolution(resolution, output: "movieOutput", settings: settings)
         if let readback = VideoMovieOutputRuntime.configure(
             to: movieOutput,
             codec: settings.videoCodec.avCodec,
@@ -6623,13 +6760,61 @@ actor CameraCaptureService {
             CameraDiagnostics.shared.record("shake_stabilization_applied", fields: [
                 "strength": settings.shakeStabilizationStrength.rawValue,
                 "choice": settings.effectiveVideoStabilizationChoice.rawValue,
-                "supported": String(settings.effectiveVideoStabilizationChoice == .off
+                "intent": settings.effectiveVideoStabilizationIntent.rawValue,
+                "supported": String(settings.effectiveVideoStabilizationIntent == .off
                     || readback.preferredModeRawValue != 0),
                 "preferred_mode": String(readback.preferredModeRawValue),
                 "active_mode": String(readback.activeModeRawValue),
-                "path": "movieOutput"
+                "output": "movieOutput"
             ])
         }
+    }
+
+    /// EISDEF1024: wait for the resolved mode to become active and record the
+    /// truth. A stronger rung that never settles is reported, not thrown.
+    private func settleVideoStabilization(for settings: ShotGuideCaptureSettings) async {
+        let usesDataOutput = settings.timeLapseIntervalSeconds > 0
+        let output: AVCaptureOutput = usesDataOutput ? videoDataOutput : movieOutput
+        guard let connection = output.connection(with: .video) else { return }
+        let resolution = settings.videoStabilizationResolution(thermalBand: stabilizationThermalBand) { preference in
+            guard let mode = VideoStabilizationConnectionRuntime.nativeMode(for: preference) else {
+                return false
+            }
+            return connection.isVideoStabilizationSupported
+                && currentVideoInput?.device.activeFormat.isVideoStabilizationModeSupported(mode) == true
+        }
+        guard resolution.resolved != .off else { return }
+        let sessionAtStart = session
+        let deadline = ProcessInfo.processInfo.systemUptime + 1
+        while connection.activeVideoStabilizationMode == .off,
+              ProcessInfo.processInfo.systemUptime < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard session === sessionAtStart, session.isRunning,
+                  output.connection(with: .video) === connection else { return }
+        }
+        let settled = connection.activeVideoStabilizationMode
+        let outputName = usesDataOutput ? "videoDataOutput" : "movieOutput"
+        CameraDiagnostics.shared.record("stabilization_settled", fields: [
+            "resolved": resolution.resolved.rawValue,
+            "resolved_mode": String(resolution.resolved.modeRawValue),
+            "preferred_mode": String(connection.preferredVideoStabilizationMode.rawValue),
+            "active_mode": String(settled.rawValue),
+            "output": outputName
+        ])
+        guard settled == .off else { return }
+        // ACTMODE1024: two different facts are reported. `reason` is why the
+        // policy picked this rung (heat, Horizon, unsupported); `settle_failure`
+        // is that the connection then refused to leave Off.
+        CameraDiagnostics.shared.record("stabilization_degraded", fields: [
+            "requested": resolution.requested.rawValue,
+            "resolved": resolution.resolved.rawValue,
+            "resolved_mode": String(resolution.resolved.modeRawValue),
+            "reason": resolution.reason?.rawValue ?? "none",
+            "settle_failure": VideoStabilizationResolutionReason.activeModeStayedOff.rawValue,
+            "preferred_mode": String(connection.preferredVideoStabilizationMode.rawValue),
+            "active_mode": String(settled.rawValue),
+            "output": outputName
+        ])
     }
 
     // STAB270001: settled connection readback for explicit real-device validation only.
@@ -6655,6 +6840,49 @@ actor CameraCaptureService {
         }
         fields["data_preview_sized"] = String(videoDataOutput.deliversPreviewSizedOutputBuffers)
         fields["hardware_cost"] = String(session.hardwareCost)
+        // ACTMODE1024: the probe must report the policy outcome, not just the
+        // connection raw values, otherwise a UI test cannot tell "requested but
+        // degraded" from "applied as asked".
+        let movieResolution = stabilizationResolution(for: movieOutput.connection(with: .video))
+        fields["intent"] = currentSettings.effectiveVideoStabilizationIntent.rawValue
+        fields["movie_resolved"] = movieResolution.resolved.rawValue
+        fields["movie_resolved_mode"] = String(movieResolution.resolved.modeRawValue)
+        fields["movie_reason"] = movieResolution.reason?.rawValue ?? "none"
+        fields["movie_degraded"] = String(movieResolution.isDegraded)
+        fields["movie_terminal_off"] = String(movieResolution.isTerminalOff)
+        fields["movie_candidates"] = movieResolution.candidates.map(\.rawValue).joined(separator: ",")
+        fields["movie_candidate_modes"] = movieResolution.candidates
+            .map { String($0.modeRawValue) }.joined(separator: ",")
+        fields["action_state"] = VideoModeStabilizationPolicy
+            .actionState(movieResolution)?.diagnosticValue ?? "not_action"
+        fields["thermal_band"] = stabilizationThermalBand.rawValue
+        fields["pending_thermal_band"] = pendingStabilizationThermalBand?.rawValue ?? "none"
+        if let device = currentVideoInput?.device {
+            fields["movie_candidate_support"] = movieResolution.candidates.map { preference in
+                guard let mode = VideoStabilizationConnectionRuntime.nativeMode(for: preference) else {
+                    return "\(preference.modeRawValue)=unknown"
+                }
+                return "\(preference.modeRawValue)="
+                    + String(device.activeFormat.isVideoStabilizationModeSupported(mode))
+            }.joined(separator: ",")
+        }
+        let dataResolution = stabilizationResolution(for: videoDataOutput.connection(with: .video))
+        fields["data_resolved"] = dataResolution.resolved.rawValue
+        fields["data_resolved_mode"] = String(dataResolution.resolved.modeRawValue)
+        fields["data_reason"] = dataResolution.reason?.rawValue ?? "none"
+        fields["data_degraded"] = String(dataResolution.isDegraded)
+        fields["data_candidates"] = dataResolution.candidates.map(\.rawValue).joined(separator: ",")
+        fields["data_applied_preference"] = fields["data_preferred"]
+            .flatMap { Int($0) }
+            .flatMap { VideoConnectionStabilizationPreference(modeRawValue: $0) }
+            .map(\.rawValue) ?? "unavailable"
+        fields["data_carries_recording_samples"] = String(
+            VideoModeStabilizationPolicy.videoDataOutputCarriesRecordingSamples(
+                for: currentSettings.singleCameraMode,
+                horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
+                timeLapseIntervalSeconds: currentSettings.timeLapseIntervalSeconds
+            ) || usesSharedHighRateMovieData(for: currentSettings)
+        )
         if let device = currentVideoInput?.device {
             let size = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
             fields["device_format"] = "\(size.width)x\(size.height)"
@@ -6745,15 +6973,17 @@ actor CameraCaptureService {
                     } ?? Double(videoRotationAngle)
                 )
             }
-            let recordingPreference = isVideoDataOutput
-                ? VideoModeStabilizationPolicy.videoDataOutputPreference(
-                    for: currentSettings.singleCameraMode,
-                    horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
-                    shakeStrength: currentSettings.shakeStabilizationStrength,
-                    configured: stabilization,
-                    choice: currentSettings.effectiveVideoStabilizationChoice
-                )
+            let dataResolution: VideoStabilizationResolution? = isVideoDataOutput
+                ? currentSettings.videoStabilizationResolution(thermalBand: stabilizationThermalBand, supports: { preference in
+                    guard let mode = VideoStabilizationConnectionRuntime.nativeMode(for: preference) else {
+                        return false
+                    }
+                    return connection.isVideoStabilizationSupported
+                        && currentVideoInput?.device.activeFormat
+                            .isVideoStabilizationModeSupported(mode) == true
+                })
                 : nil
+            let recordingPreference = dataResolution?.resolved
             let preference: VideoConnectionStabilizationPreference? = recordingPreference.map { requested in
                 // ACTLAT1006: MovieFileOutput retains Action. The independent
                 // display output can use causal hardware EIS without lookahead.
@@ -6795,6 +7025,19 @@ actor CameraCaptureService {
                         : "independent_preview_requested"
                 ])
             }
+            // ACTMODE1024: the data route used to record nothing, so Horizon
+            // Lock + Action had no stabilization row at all. This runs before
+            // the readback guard, so a request that failed to apply is still
+            // recorded as a resolution.
+            if isVideoDataOutput, let dataResolution {
+                recordStabilizationResolution(
+                    dataResolution,
+                    output: "videoDataOutput",
+                    settings: currentSettings,
+                    appliedMode: readback?.preferredModeRawValue,
+                    carriesRecordingSamples: carriesRecordingSamples
+                )
+            }
             guard isVideoDataOutput, let readback else { continue }
             if currentSettings.singleCameraMode == .video,
                !currentSettings.horizonLockMode.isEnabled {
@@ -6808,7 +7051,7 @@ actor CameraCaptureService {
                     "recording_preference": recordingPreference?.rawValue ?? "unchanged",
                     "preview_only": String(!currentSettings.horizonLockMode.isEnabled
                         && currentSettings.timeLapseIntervalSeconds == 0),
-                    "path": "videoDataOutput"
+                    "output": "videoDataOutput"
                 ])
             }
         }
@@ -6821,13 +7064,10 @@ actor CameraCaptureService {
     private func configureNativePreviewStabilization() {
         let preference: VideoConnectionStabilizationPreference
         if VideoModeStabilizationPolicy.supportsUserChoice(for: currentSettings.singleCameraMode) {
-            preference = VideoModeStabilizationPolicy.movieOutputPreference(
-                for: currentSettings.singleCameraMode,
-                horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
-                shakeStrength: currentSettings.shakeStabilizationStrength,
-                fallback: currentSettings.stabilization,
-                choice: currentSettings.effectiveVideoStabilizationChoice
-            )
+            preference = currentSettings.videoStabilizationResolution(
+                thermalBand: stabilizationThermalBand,
+                supports: supportsStabilization
+            ).resolved
         } else {
             // A preview layer can survive a Video -> Photo warm transition.
             preference = .off
@@ -6964,9 +7204,9 @@ actor CameraCaptureService {
         // STBAUT1011: hardware EIS owns the normal path. Horizon's renderer
         // combines roll with causal gyro stabilization without double EIS.
         let rollOn = (settings.singleCameraMode == .video || settings.mode == .cinematic) && settings.horizonLockMode.isEnabled
-        // STBOF1015A: EIS selection no longer enables software gyro shake.
-        // let shakeOn = rollOn && settings.effectiveVideoStabilizationChoice != .off
-        let shakeOn = false
+        // HZSEIS1024: hardware EIS is off while Horizon runs, so the gyro
+        // translation path supplies shake reduction under the same intent.
+        let shakeOn = rollOn && settings.effectiveVideoStabilizationIntent.isEnabled
         let pipelineOn = rollOn
         // Roll supplies its own crop via its lock mode.
         let mode: HorizonLockMode = rollOn ? settings.horizonLockMode : .off
@@ -7637,6 +7877,26 @@ actor CameraCaptureService {
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> Bool {
         try await photoLibraryImporter.saveVideoToLibrary(url, metadataSnapshot: metadataSnapshot)
+    }
+
+    /// PHSAVE1025: durable staging only. Returns the handle the caller commits
+    /// after the shutter is released.
+    private func stagePhotoToLibrary(
+        _ data: Data,
+        pairedVideoURL: URL?,
+        isDeferredProxy: Bool,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) async throws -> PhotoSaveHandle {
+        try await photoLibraryImporter.stagePhotoToLibrary(
+            data, pairedVideoURL: pairedVideoURL,
+            isDeferredProxy: isDeferredProxy, metadataSnapshot: metadataSnapshot
+        )
+    }
+
+    /// PHSAVE1025: commit a previously staged handle. The importer serializes
+    /// concurrent commits, so several shots may be in flight.
+    func commitPhotoSave(_ handle: PhotoSaveHandle) async throws -> String {
+        try await photoLibraryImporter.commitPhotoSave(handle)
     }
 
     private func savePhotoPairToLibrary(

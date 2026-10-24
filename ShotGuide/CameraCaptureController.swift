@@ -7,6 +7,7 @@ import enum CameraCore.RideHUDMapCameraPolicy
 import enum CameraCore.RideHUDMapOrientation
 @preconcurrency import AVFoundation
 import struct CameraCore.PhotoQRCodePayload
+import struct CameraCore.RecordingElapsedClock
 import Observation
 import AVKit
 import os
@@ -73,6 +74,32 @@ enum CameraAccessState: Equatable {
     case restricted
     case denied
     case unavailable
+}
+
+/// UXSTA1024K: what the camera surface tells the user while the session is failing to start.
+///
+/// Before this, a start failure changed nothing on screen until the Photo fallback resolved,
+/// which could take 15s or more. `preparing` is published on the FIRST failure so the user sees
+/// the reason within the 1.5s budget; `failed` is published when the 6s retry budget is spent
+/// and carries the same reason string that goes into the diagnostics log.
+enum CameraStartStatus: Equatable {
+    case idle
+    case preparing(CameraStartFailureReason)
+    case failed(CameraStartFailureReason)
+}
+
+/// The reason vocabulary shared by the screen and `camera_start_status_published`.
+enum CameraStartFailureReason: String, Equatable {
+    case sessionInterrupted = "session_interrupted"
+    case unavailable = "camera_unavailable"
+
+    /// Localisation key for the sentence shown on screen.
+    var messageKey: String {
+        switch self {
+        case .sessionInterrupted: return "camera.start.reason.interrupted"
+        case .unavailable: return "camera.start.reason.unavailable"
+        }
+    }
 }
 
 enum ActiveCaptureGraph: String, Equatable, Hashable, Sendable {
@@ -382,6 +409,30 @@ final class CameraCaptureController {
     }
 
     private(set) var accessState: CameraAccessState = .checking
+    /// UXSTA1024K: shown on the camera surface while a start failure is being retried or has
+    /// exhausted its budget. `idle` means there is nothing to say.
+    private(set) var startStatus: CameraStartStatus = .idle
+    /// True while the full-screen start-failure surface is showing. A modal alert must not be
+    /// layered on top of it: the alert repeats the same sentence and makes its Retry button
+    /// unreachable (XCUITest reported `Computed hit point {-1, -1}` because of the alert).
+    var isStartFailureSurfaced: Bool {
+        if case .failed = startStatus { return true }
+        return false
+    }
+    /// Time already spent inside the retry budget for the current start attempt.
+    @ObservationIgnored private var startRetrySpent: Duration = .zero
+    /// First instant of the current start failure, used to prove the 6s budget in the log.
+    @ObservationIgnored private var startFailureBeganAt: ContinuousClock.Instant?
+    /// Instant of the `camera_start_requested` row. The plan judges "the user sees a state within
+    /// 1.5s" from the request, so every publish reports its distance from this instant; without it
+    /// only the distance from the first failure is known and the criterion cannot be checked.
+    @ObservationIgnored private var startRequestedAt: ContinuousClock.Instant?
+    /// UXSTA1024K test hook: `-ShotGuideUITestCameraStartFailureSeconds <n>` keeps start attempts
+    /// failing with `cameraUnavailable` for n seconds, including the Photo fallback, so the retry
+    /// window, the banner and the retry button can be measured on a real device without trying to
+    /// steal the camera from another app. Nil means the argument was not read yet.
+    @ObservationIgnored private var forcedStartFailureDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private var forcedStartFailureConfigured = false
     // MDMUIX1001: UI availability is independent of camera/capture readiness.
     var isCameraUIOnly: Bool { accessState == .restricted || accessState == .denied }
     var cameraUIOnlyReadbackValue: String {
@@ -415,10 +466,23 @@ final class CameraCaptureController {
     private(set) var isRecordingPaused = false
     private(set) var isQuickTake = false
     private(set) var recordingDuration: TimeInterval = 0
+    /// UXOPT03: 표시 시간은 틱 누적이 아니라 시계에서 계산한다.
+    /// 타이머 주기는 표시 갱신 주기일 뿐이며, 틱이 유실되어도 값이 뒤처지지 않는다.
+    private var recordingElapsedClock = RecordingElapsedClock()
     private(set) var isBusy = false {
         didSet {
             scheduleDeferredCameraControlIfReady()
-            if !isBusy { showScreenRecordingRecoveryIfReady() }
+            if !isBusy {
+                showScreenRecordingRecoveryIfReady()
+                // PHSAVE1025: a Photos commit can finish while the next shutter
+                // is already running. Publishing then would flip the readback to
+                // "completed" mid-capture, so it is applied once the shutter is
+                // free again.
+                if pendingReadbackRefresh, let result = recentResult {
+                    pendingReadbackRefresh = false
+                    updateCaptureReliabilityReadback(for: result)
+                }
+            }
         }
     }
     private(set) var countdown: Int?
@@ -426,6 +490,13 @@ final class CameraCaptureController {
     private(set) var resourceHistory: [CameraResourceHistorySample] = []
     private(set) var recentThumbnail: UIImage?
     private(set) var recentResult: CaptureResult?
+    /// PHSAVE1025: how many Photos transactions are still outstanding. The
+    /// shutter is free while this is non-zero — that is the point of the
+    /// decoupling, so the UI must be able to say "saving" without claiming the
+    /// photo is lost.
+    private(set) var pendingPhotoSaveCount = 0
+    private(set) var lastPhotoSaveFailed = false
+    private var pendingReadbackRefresh = false
     private(set) var sensorRAWReview: SensorRAWReview?
     private(set) var screenRecordingRecovery: MultiCameraScreenRecovery?
     private(set) var presentsScreenRecordingRecovery = false
@@ -782,6 +853,13 @@ final class CameraCaptureController {
     /// track recorder owns the Bluetooth input); otherwise it reads "Ready".
     private(set) var airPodsMicrophone: AudioWaveformSnapshot?
     @ObservationIgnored private var airPodsRouteObserver: NSObjectProtocol?
+    // ACTMODE1024: heat debounce for the Action stabilization rung.
+    @ObservationIgnored private var stabilizationThermalObserver: NSObjectProtocol?
+    @ObservationIgnored private var stabilizationThermalGuard = VideoStabilizationThermalGuard()
+    /// ACTMODE1024: `thermalStateDidChangeNotification` fires at most twice on
+    /// the way up (serious, critical), but the guard needs three consecutive hot
+    /// samples. This cadence is what makes the guard reachable at all.
+    @ObservationIgnored private var stabilizationThermalTimer: Timer?
     private var airPodsLevelSequence: UInt64 = 0
     /// MICWGT2901: iPhone built-in input of the dual-route AirPods take.
     private(set) var iPhoneTrackMicrophone: AudioWaveformSnapshot?
@@ -830,6 +908,37 @@ final class CameraCaptureController {
         if !AirPodsTrackRecorder.shared.isActive, iPhoneTrackMicrophone != nil {
             iPhoneTrackMicrophone = nil
         }
+    }
+
+    /// ACTMODE1024: map device heat onto the stabilization rung. The notification
+    /// gives an immediate reaction; the 2 s cadence is what lets the three-sample
+    /// debounce and the 10 s restore window actually be reached.
+    private func startStabilizationThermalMonitoring() {
+        refreshStabilizationThermalBand()
+        guard stabilizationThermalObserver == nil else { return }
+        stabilizationThermalObserver = NotificationCenter.default.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshStabilizationThermalBand() }
+        }
+        stabilizationThermalTimer?.invalidate()
+        stabilizationThermalTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshStabilizationThermalBand() }
+        }
+    }
+
+    private func refreshStabilizationThermalBand() {
+        let observed: VideoStabilizationThermalBand =
+            switch ProcessInfo.processInfo.thermalState {
+            case .serious, .critical: .hot
+            default: .nominal
+            }
+        guard stabilizationThermalGuard.observe(
+            observed, at: ProcessInfo.processInfo.systemUptime
+        ) else { return }
+        // The capture service is its own actor; hop instead of blocking the UI.
+        let band = stabilizationThermalGuard.band
+        Task { await self.captureService.setStabilizationThermalBand(band) }
     }
 
     private func startAirPodsMicrophoneMonitoring() {
@@ -1238,11 +1347,18 @@ final class CameraCaptureController {
                 ?? (result.metadata["nativeOriginalPreserved"] == "false"
                     ? "false"
                     : String(result.savedToPhotos))
+            // PHSAVE1025: `completed` means the asset is in Photos. While the
+            // commit is still outstanding the readback says `saving`, so a
+            // caller that waits for `completed` cannot read a stale
+            // `savedToPhotos=false`. The shutter is already free either way.
+            let saveState = result.pendingSave == nil ? "completed" : "saving"
             captureReliabilityReadbackValue = [
-                "state=completed",
+                "state=\(saveState)",
                 "kind=photo",
                 "mode=\(result.mode.rawValue)",
                 "savedToPhotos=\(result.savedToPhotos)",
+                "pendingPhotoSaves=\(pendingPhotoSaveCount)",
+                "lastPhotoSaveFailed=\(lastPhotoSaveFailed)",
                 "dataBytes=\(result.data?.count ?? 0)",
                 "nativeOriginalBytes=\(result.photoPayload?.imageData.count ?? 0)",
                 "nativeOriginalSavedToPhotos=\(nativeOriginalSaved)",
@@ -1742,6 +1858,7 @@ final class CameraCaptureController {
             self?.recentThumbnail = thumbnail
         }
         startAirPodsMicrophoneMonitoring()
+        startStabilizationThermalMonitoring()
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
         // QRLIVE1018C: show the preview QR chip without a camera-visible code (UI fixture only).
         if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestFakeLiveQR") {
@@ -1838,6 +1955,14 @@ final class CameraCaptureController {
         CoreMotionHorizonLockSource.cancelPrefetch()
         sessionObservers.forEach(NotificationCenter.default.removeObserver)
         if let airPodsRouteObserver { NotificationCenter.default.removeObserver(airPodsRouteObserver) }
+        if let stabilizationThermalObserver {
+            NotificationCenter.default.removeObserver(stabilizationThermalObserver)
+            // ACTMODE1024: clear the token, or the next session's start guard
+            // returns early and no monitoring is ever registered again.
+            self.stabilizationThermalObserver = nil
+        }
+        stabilizationThermalTimer?.invalidate()
+        stabilizationThermalTimer = nil
         Task { @MainActor in
             levelMonitor.stop()
             locationService.update(enabled: false, active: false)
@@ -3168,6 +3293,12 @@ final class CameraCaptureController {
             // MICAUTO1019: Auto/All reconfigures the audio input only, never the video format.
             || previous.effectiveMicrophoneMode != updated.effectiveMicrophoneMode
             || previous.horizonLockMode != updated.horizonLockMode
+            // LIDAR1024T: the depth monitor is not an overlay switch — with it on, the session is
+            // built on the LiDAR depth camera instead of the plain back camera
+            // (`depthMonitorDeviceSubstitute`). Toggling it without rebuilding the graph left the
+            // session on the wide-angle device, whose active photo format has no depth formats,
+            // so no depth frame could ever arrive until a lens change forced a rebuild.
+            || previous.depthMonitorEnabled != updated.depthMonitorEnabled
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
             || (updated.mode == .cinematic
                 && previous.zoomFactor != updated.zoomFactor
@@ -3250,9 +3381,6 @@ final class CameraCaptureController {
         }
         if previous.exposureBias != updated.exposureBias, !needsReconfiguration {
             scheduleExposureBias(updated.exposureBias)
-        }
-        if previous.depthMonitorEnabled != updated.depthMonitorEnabled, !needsReconfiguration {
-            Task { [weak self] in await self?.captureService.refreshPreviewDepthOutput() }
         }
         if previous.torchLevel != updated.torchLevel {
             Task { [weak self] in
@@ -4108,6 +4236,10 @@ final class CameraCaptureController {
         }
         recentVideoThumbnailTask?.cancel()
         recentVideoThumbnailTask = nil
+        // PHSAVE1025: the shutter is held from this instant until `isBusy`
+        // clears. Measuring from the Photos commit alone cannot say how long
+        // the user was actually blocked, so the window starts here.
+        let shutterStartedAt = ProcessInfo.processInfo.systemUptime
         setCaptureReliabilityState("busy", mode: settings.mode)
         invalidateCaptureTask()
         sensorRAWReviewTask?.cancel()
@@ -4192,7 +4324,11 @@ final class CameraCaptureController {
                     settings: request,
                     metadataSnapshot: metadataSnapshot,
                     horizonRollRadians: horizonPhotoRoll,
-                    defersPortraitEffects: defersPhotoEffects && request.mode == .portrait
+                    defersPortraitEffects: defersPhotoEffects && request.mode == .portrait,
+                    // PHSAVE1025: the shutter waits for the durable staging write
+                    // only. The Photos transaction is committed below, after
+                    // `isBusy` clears, so the next shot is not blocked by it.
+                    deferPhotoSave: true
                 )
                 var result = nativeResult
                 if defersPhotoEffects {
@@ -4281,12 +4417,34 @@ final class CameraCaptureController {
                     schedulePriorityPhotoProcessing(takeID: takeID)
                 }
                 if let data = result.data {
-                    recentThumbnail = UIImage(data: data)
+                    // PHSAVE1025: decode a thumbnail, not the full frame.
+                    // `UIImage(data:)` deferred a full-resolution decode to the
+                    // first draw, so the thumbnail appeared late on large stills
+                    // even though the assignment itself was instant.
+                    recentThumbnail = makeCaptureThumbnail(data)
                 }
                 scheduleSensorRAWReview(for: result, codec: request.photoCodec)
+                // PHSAVE1025: start the commit before publishing the readback so
+                // `pendingPhotoSaves` already reflects this capture.
+                if let handle = result.pendingSave {
+                    commitPhotoSaveInBackground(handle)
+                }
                 updateCaptureReliabilityReadback(for: result)
-                photoLibrarySync.refresh()
+                if result.pendingSave == nil {
+                    photoLibrarySync.refresh()
+                }
                 recordQualitySampleIfEnabled()
+                // PHSAVE1025: `saved` is the decisive field. When it is true the
+                // Photos commit ran *inside* the shutter window; when it is
+                // false the asset was staged only and committed later.
+                CameraDiagnostics.shared.record("photo_shutter_to_shutter_free", fields: [
+                    "milliseconds": String((ProcessInfo.processInfo.systemUptime - shutterStartedAt) * 1_000),
+                    "mode": request.mode.rawValue,
+                    "codec": request.photoCodec.rawValue,
+                    "deferred_effects": String(defersPhotoEffects),
+                    "saved": String(result.savedToPhotos),
+                    "thermal_state": String(describing: ProcessInfo.processInfo.thermalState)
+                ])
             } catch is CancellationError {
                 return
             } catch {
@@ -4295,6 +4453,99 @@ final class CameraCaptureController {
                 publishError(error)
             }
         })
+    }
+
+    /// PHSAVE1025: downsample instead of handing the full-resolution payload to
+    /// `UIImage`. ProRAW and other formats that cannot produce a thumbnail fall
+    /// back to the previous behaviour rather than losing the thumbnail entirely.
+    private func makeCaptureThumbnail(_ data: Data, maximumPixelSize: Int = 320) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return UIImage(data: data)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: image)
+    }
+
+    /// PHSAVE1025: commit the staged payload after the shutter is released.
+    ///
+    /// The importer serializes concurrent commits, so a burst leaves several of
+    /// these in flight without touching the capture session. Failure is a
+    /// delayed save, not a lost photo: the payload and its journal are on disk
+    /// and `resumeAuthorizedPhotoLibraryRecovery` picks them up on activation.
+    private func commitPhotoSaveInBackground(_ handle: PhotoSaveHandle) {
+        pendingPhotoSaveCount += 1
+        Task { [weak self] in
+            guard let self else { return }
+            defer { pendingPhotoSaveCount = max(0, pendingPhotoSaveCount - 1) }
+            do {
+                let identifier = try await captureService.commitPhotoSave(handle)
+                guard !Task.isCancelled else { return }
+                lastPhotoSaveFailed = false
+                markPhotoSaveCompleted(identifier: identifier, handle: handle)
+            } catch is CancellationError {
+                return
+            } catch {
+                CameraDiagnostics.shared.record(
+                    error: error, event: "photo_save_commit_failed",
+                    fields: ["id": handle.id, "retry": "1"]
+                )
+                // One bounded retry: a transient Photos error must not leave the
+                // user with an asset that only appears on the next app launch.
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                if let identifier = try? await captureService.commitPhotoSave(handle) {
+                    lastPhotoSaveFailed = false
+                    markPhotoSaveCompleted(identifier: identifier, handle: handle)
+                } else {
+                    lastPhotoSaveFailed = true
+                    CameraDiagnostics.shared.record(
+                        error: error, event: "photo_save_commit_failed",
+                        fields: ["id": handle.id, "retry": "exhausted"]
+                    )
+                }
+            }
+        }
+    }
+
+    /// The asset is now in Photos. `savedToPhotos=true` is published only here,
+    /// so probes that wait for it still measure "shutter → asset confirmed".
+    private func markPhotoSaveCompleted(identifier: String, handle: PhotoSaveHandle) {
+        guard var result = recentResult, result.pendingSave == handle else {
+            photoLibrarySync.refresh()
+            return
+        }
+        var metadata = result.metadata
+        metadata["photoLibraryIdentifier"] = identifier
+        result = CaptureResult(
+            kind: result.kind,
+            data: result.data,
+            fileURL: result.fileURL,
+            pairedVideoURL: result.pairedVideoURL,
+            mode: result.mode,
+            capturedAt: result.capturedAt,
+            metadata: metadata,
+            photoPayload: result.photoPayload,
+            savedToPhotos: true,
+            pendingSave: nil
+        )
+        recentResult = result
+        if isBusy {
+            pendingReadbackRefresh = true
+        } else {
+            updateCaptureReliabilityReadback(for: result)
+        }
+        photoLibrarySync.refresh()
+        CameraDiagnostics.shared.record("photo_save_committed", fields: [
+            "id": handle.id, "asset_identifier": identifier,
+            "pending_saves": String(pendingPhotoSaveCount)
+        ])
     }
 
     func dismissSensorRAWReview() {
@@ -5479,11 +5730,15 @@ final class CameraCaptureController {
                 if isRecordingPaused {
                     try await captureService.resumeRecording()
                     isRecordingPaused = false
+                    // UXOPT03: 재개는 누적을 이어간다(00:00으로 돌아가지 않는다).
+                    recordingElapsedClock.resume(at: ProcessInfo.processInfo.systemUptime)
                     startRecordingTimer()
                     if AirPodsTrackRecorder.shared.isActive { try AirPodsTrackRecorder.shared.resume() }
                 } else {
                     try await captureService.pauseRecording()
                     isRecordingPaused = true
+                    // UXOPT03: 정지 구간은 누적에서 제외한다.
+                    recordingElapsedClock.pause(at: ProcessInfo.processInfo.systemUptime)
                     stopRecordingTimer()
                     if AirPodsTrackRecorder.shared.isActive { try AirPodsTrackRecorder.shared.pause() }
                 }
@@ -5881,12 +6136,34 @@ final class CameraCaptureController {
         let captureGeneration = CaptureGeneration(rawValue: UInt64(max(0, generation)))
         CameraLaunchJournal.markActive()
         if !isModeTransitioning { activeCaptureGraph = .none }
+        // UXSTA1024K: only the first request of a failure window starts the clock. Retries reuse
+        // it, otherwise the "≤6s to the retry button" number would reset every 500ms.
+        if startFailureBeganAt == nil { startRequestedAt = ContinuousClock.now }
         CameraDiagnostics.shared.record("camera_start_requested", fields: [
             "mode": settings.mode.rawValue,
             "position": settings.position.rawValue,
             "operation_id": transitionOperation.map { String($0.id) } ?? "lifecycle",
             "resources_already_reset": String(resourcesAlreadyReset)
         ])
+        // UXSTA1024K: the first failure is only known after the readiness grace, which can take
+        // seconds. If the session is still not ready shortly after the request, say so — the
+        // plan's budget for the first visible state is 1.5s from the user's point of view.
+        startStatusWatchdog(generation: generation)
+        // UXSTA1024K test hook: fail deterministically so the 6s window can be measured on a
+        // real device without trying to steal the camera from another app.
+        if forcedStartFailureActive() {
+            CameraDiagnostics.shared.record("camera_start_forced_failure", fields: [
+                "mode": settings.mode.rawValue
+            ])
+            startupTask = Task { [weak self] in
+                guard let self else { return }
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, lifecycleGeneration == generation else { return }
+                startupTask = nil
+                await recoverFromStartFailure(CaptureError.cameraUnavailable, generation: generation)
+            }
+            return
+        }
         let pendingShutdown = shutdownTask
 #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo") {
@@ -6543,7 +6820,11 @@ final class CameraCaptureController {
                 ready = await waitForAdvancingFrames(from: [sensorDriver])
             } else {
                 // SENSINIT1021: a running session the system interrupted draws black; give it the start grace.
-                ready = await waitForRunningUninterruptedSession(previewSession)
+                // UXSTA1024K: a retried attempt may only wait for what is left of the 6s budget.
+                ready = await waitForRunningUninterruptedSession(
+                    previewSession,
+                    timeout: retryReadinessTimeout
+                )
             }
         case .multiCam:
             // A rebuilt graph clears pane overrides. Restore them before accepting
@@ -6737,6 +7018,8 @@ final class CameraCaptureController {
         isModeTransitioning = false
         if completedGraphRecovery { isBusy = false }
         accessState = .ready
+        // UXSTA1024K: a start that succeeded ends the failure window and clears the banner.
+        clearStartStatus()
         CameraLaunchJournal.markClean()
         lastError = nil
         levelMonitor.start()
@@ -6927,13 +7210,32 @@ final class CameraCaptureController {
         // SENSINIT1021: a start that failed while the session was interrupted (the app was
         // not yet active, or another client held the camera) is retried with the same
         // settings before anything falls back to Photo or shows "No camera is available."
+        // UXSTA1024K: the retry window is bounded by CaptureStartRetryPolicy.totalLimit (6s)
+        // and the user is told why on the first failure, not after the window closes.
         if case CaptureError.cameraUnavailable = error {
+            let reason = startFailureReason()
+            let now = ContinuousClock.now
+            let beganAt: ContinuousClock.Instant
+            if let existing = startFailureBeganAt {
+                beganAt = existing
+            } else {
+                beganAt = now
+                startFailureBeganAt = now
+                startRetrySpent = .zero
+                // Published before any sleep so the surface changes inside the 1.5s budget.
+                publishStartStatus(.preparing(reason), elapsed: .zero)
+            }
+            let spent = now - beganAt
+            startRetrySpent = spent
+
             let attempt = lifecycleTasks.startupRetryAttempts + 1
-            if let delay = CaptureStartRetryPolicy.delay(forAttempt: attempt) {
+            if let delay = CaptureStartRetryPolicy.delay(forAttempt: attempt, spent: spent) {
                 lifecycleTasks.startupRetryAttempts = attempt
                 CameraDiagnostics.shared.record("camera_start_retry_scheduled", fields: [
                     "attempt": String(attempt),
                     "delay_ms": String(Int(delay / .milliseconds(1))),
+                    "spent_ms": String(Int(spent / .milliseconds(1))),
+                    "remaining_ms": String(Int(CaptureStartRetryPolicy.remaining(spent: spent) / .milliseconds(1))),
                     "mode": settings.mode.rawValue,
                     "session_running": String(previewSession.isRunning),
                     "session_interrupted": String(previewSession.isInterrupted)
@@ -6972,8 +7274,12 @@ final class CameraCaptureController {
             }
             CameraDiagnostics.shared.record("camera_start_retry_exhausted", fields: [
                 "attempts": String(lifecycleTasks.startupRetryAttempts),
+                "spent_ms": String(Int(spent / .milliseconds(1))),
+                "limit_ms": String(Int(CaptureStartRetryPolicy.totalLimit / .milliseconds(1))),
+                "reason": reason.rawValue,
                 "mode": settings.mode.rawValue
             ])
+            publishStartStatus(.failed(reason), elapsed: spent)
         }
 
         if let previous = pendingMultiCameraRestore {
@@ -7026,6 +7332,9 @@ final class CameraCaptureController {
         fallback.lensID = nil
         fallback.livePhotoEnabled = false
         do {
+            // UXSTA1024K test hook: the fallback must fail too, otherwise it succeeds and the
+            // `.failed` state (and its retry button) never appears.
+            if forcedStartFailureActive() { throw CaptureError.cameraUnavailable }
             await resetAllCaptureResources(reason: "startup_fallback")
             applyPreviewFrameDeliveryPolicy(for: fallback)
             let singlePreviewFramesRequired = singlePreviewFrameDeliveryRequired(for: fallback)
@@ -7077,9 +7386,131 @@ final class CameraCaptureController {
             default:
                 accessState = .unavailable
             }
-            publishError(error)
+            // UXSTA1024K: when the full-screen surface already states the reason and offers Retry,
+            // a modal alert would repeat the same sentence and block that button. The alert is
+            // still used for every other failure, which has no inline surface of its own.
+            if case .failed = startStatus {
+                CameraDiagnostics.shared.record("camera_start_alert_suppressed", fields: [
+                    "reason": startFailureReason().rawValue,
+                    "mode": settings.mode.rawValue
+                ])
+            } else {
+                publishError(error)
+            }
             CameraDiagnostics.shared.record(error: error, event: "camera_start_fallback_to_photo_failed")
         }
+    }
+
+    /// UXSTA1024K test hook. The launch argument is read once and turned into a deadline, so the
+    /// same window covers the retry attempts AND the Photo fallback; a counter would let the
+    /// fallback succeed and hide the state this hook exists to measure.
+    private func forcedStartFailureActive() -> Bool {
+        if !forcedStartFailureConfigured {
+            forcedStartFailureConfigured = true
+            let arguments = ProcessInfo.processInfo.arguments
+            if let index = arguments.firstIndex(of: "-ShotGuideUITestCameraStartFailureSeconds"),
+               arguments.indices.contains(index + 1),
+               let seconds = Double(arguments[index + 1]), seconds > 0 {
+                forcedStartFailureDeadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+            }
+        }
+        guard let deadline = forcedStartFailureDeadline else { return false }
+        return ContinuousClock.now < deadline
+    }
+
+    /// UXSTA1024K: publishes "preparing" when a start has not become ready quickly.    ///
+    /// A normal launch is ready in ~0.54s on iPhone 11 Pro, so the threshold sits above that and
+    /// the banner does not flash on healthy starts. When it does fire, it starts the retry budget
+    /// too: the budget is measured from the user's point of view, not from the first error.
+    private func startStatusWatchdog(generation: Int) {
+        guard startStatus == .idle else { return }
+        let requestedAt = ContinuousClock.now
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1_100))
+            guard let self, !Task.isCancelled else { return }
+            guard lifecycleGeneration == generation,
+                  startupTask != nil,
+                  accessState != .ready,
+                  startStatus == .idle else { return }
+            if startFailureBeganAt == nil {
+                startFailureBeganAt = requestedAt
+                startRetrySpent = .zero
+            }
+            publishStartStatus(
+                .preparing(startFailureReason()),
+                elapsed: ContinuousClock.now - requestedAt
+            )
+        }
+    }
+
+    /// UXSTA1024K: which sentence the surface shows for the current failure.
+    ///
+    /// Only two cases are observable here. "Another app is using the camera" arrives as a
+    /// session interruption, so it is reported as `sessionInterrupted` rather than guessed.
+    private func startFailureReason() -> CameraStartFailureReason {
+        previewSession.isInterrupted ? .sessionInterrupted : .unavailable
+    }
+
+    private func publishStartStatus(_ status: CameraStartStatus, elapsed: Duration) {
+        startStatus = status
+        let reason: String
+        switch status {
+        case .idle: reason = "idle"
+        case .preparing(let value), .failed(let value): reason = value.rawValue
+        }
+        CameraDiagnostics.shared.record("camera_start_status_published", fields: [
+            "state": {
+                if case .preparing = status { return "preparing" }
+                if case .failed = status { return "failed" }
+                return "idle"
+            }(),
+            "reason": reason,
+            // The screen and the log must say the same thing; the message key is the join.
+            "message_key": {
+                switch status {
+                case .preparing(let value), .failed(let value): return value.messageKey
+                case .idle: return "none"
+                }
+            }(),
+            "elapsed_ms": String(Int(elapsed / .milliseconds(1))),
+            // Distance from `camera_start_requested`: this is the number the 1.5s criterion uses.
+            "since_request_ms": startRequestedAt.map {
+                String(Int((ContinuousClock.now - $0) / .milliseconds(1)))
+            } ?? "none",
+            "budget_ms": String(Int(CaptureStartRetryPolicy.totalLimit / .milliseconds(1))),
+            "mode": settings.mode.rawValue
+        ])
+    }
+
+    /// Clears the banner and the retry budget. Called once a start actually succeeds.
+    private func clearStartStatus() {
+        guard startStatus != .idle || startFailureBeganAt != nil else { return }
+        startStatus = .idle
+        startFailureBeganAt = nil
+        startRetrySpent = .zero
+        lifecycleTasks.startupRetryAttempts = 0
+    }
+
+    private func resetStartFailureBudget() {
+        if startStatus != .idle {
+            startStatus = .idle
+            CameraDiagnostics.shared.record("camera_start_status_cleared", fields: [
+                "mode": settings.mode.rawValue
+            ])
+        }
+        startFailureBeganAt = nil
+        startRetrySpent = .zero
+    }
+
+    /// Readiness wait for the current attempt, never longer than the retry budget allows.
+    private var retryReadinessTimeout: Duration {
+        guard let beganAt = startFailureBeganAt else {
+            return SingleCameraStartReadinessPolicy.interruptionGrace
+        }
+        let spent = ContinuousClock.now - beganAt
+        return CaptureStartRetryPolicy.grace(
+            remaining: CaptureStartRetryPolicy.remaining(spent: spent)
+        )
     }
 
     func retryCameraStart() {
@@ -7087,6 +7518,7 @@ final class CameraCaptureController {
         hasAttemptedSafeModeFallback = false
         lifecycleTasks.startupRetryAttempts = 0
         lifecycleTasks.cancelStartupRetry()
+        resetStartFailureBudget()
         // MDMUIX1001: return to stored physical settings before retrying authorization.
         if isCameraUIOnly {
             settings = Self.loadSettings()
@@ -8267,6 +8699,8 @@ final class CameraCaptureController {
                 isRecordingPaused = false
                 isBusy = false
                 recordingDuration = 0
+                // UXOPT03: 표시 시간의 기준점. 이후 값은 시계에서 계산한다.
+                recordingElapsedClock.reset(at: ProcessInfo.processInfo.systemUptime)
                 if usesSharedSensorDualAspect {
                     recordingDualAspectSourceStartPTS = dualAspectPreviewSensorDriver
                         .currentPresentationTimestamp()
@@ -9939,7 +10373,9 @@ final class CameraCaptureController {
         recordingTimer?.invalidate()
         recordingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.recordingDuration += 0.25
+                guard let self else { return }
+                // UXOPT03: 틱을 세지 않고 시계를 읽는다. 틱이 유실되어도 표시가 뒤처지지 않는다.
+                recordingDuration = recordingElapsedClock.elapsed(at: ProcessInfo.processInfo.systemUptime)
             }
         }
     }

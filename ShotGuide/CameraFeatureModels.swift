@@ -460,6 +460,12 @@ struct CaptureCapability: Equatable, Sendable {
     var hasFrontCamera = false
     var hasBackCamera = false
     var supportsDepth = false
+    /// LIDAR1024T: a rear LiDAR depth camera exists. The depth monitor is only ever delivered
+    /// through that device (`depthMonitorDeviceSubstitute`), so `supportsDepth` — which is also
+    /// set by a front TrueDepth sensor or a dual-camera photo path — cannot decide the toggle.
+    /// iPhone 11 Pro reports depth yet has no such device, and its toggle then promised frames
+    /// that could never arrive.
+    var hasRearLiDARDepthDevice = false
     /// Depth is per sensor: iPhone 11 has TrueDepth on the front only, so a rear
     /// depth monitor must not be offered there. Falls back to the device-wide flag
     /// when lens facts are not known yet.
@@ -1586,12 +1592,38 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     /// AVFoundation hardware-stabilization mode; Horizon Lock takes precedence
     /// and disables connection stabilization while the roll renderer runs.
     var shakeStabilizationStrength: ShakeStabilizationStrength = .off
-    /// Canonical user choice. `nil` means decode the pre-choice settings below.
-    var videoStabilizationChoice: VideoStabilizationChoice? = nil
+    /// Canonical user choice. `nil` means the document was written before this
+    /// choice existed; EISDEF1024 resolves that to `.on`.
+    var videoStabilizationChoice: VideoStabilizationChoice? = .auto
+    /// EISDEF1024 / ACTMODE1024: explicit intent. Only an explicit `.off` disables
+    /// hardware stabilization, so a legacy document never silently loses it.
+    var effectiveVideoStabilizationIntent: VideoStabilizationIntent {
+        switch videoStabilizationChoice {
+        case .off: .off
+        case .action: .action
+        default: .on   // nil, .auto and the legacy strengths
+        }
+    }
+    /// Compatibility accessor for pre-EISDEF1024 call sites and diagnostics.
     var effectiveVideoStabilizationChoice: VideoStabilizationChoice {
-        // EISON1015A: always request low-latency hardware EIS. Preserve stored
-        // preferences for compatibility; no settings rewrite or gyro activation.
-        .auto
+        switch effectiveVideoStabilizationIntent {
+        case .off: .off
+        case .action: .action
+        case .on: videoStabilizationChoice ?? .auto
+        }
+    }
+    /// EISDEF1024 / ACTMODE1024: resolution for the already-selected format.
+    func videoStabilizationResolution(
+        thermalBand: VideoStabilizationThermalBand = .nominal,
+        supports: (VideoConnectionStabilizationPreference) -> Bool
+    ) -> VideoStabilizationResolution {
+        VideoModeStabilizationPolicy.resolution(
+            intent: effectiveVideoStabilizationIntent,
+            mode: singleCameraMode,
+            horizonLockEnabled: horizonLockMode.isEnabled,
+            thermalBand: thermalBand,
+            supports: supports
+        )
     }
     /// Compatibility accessor for persisted settings and existing controls.
     var shakeStabilizationEnabled: Bool {
@@ -1916,6 +1948,10 @@ struct CaptureResult: Sendable {
     /// remains the source of truth when processing cannot be adopted.
     let photoPayload: PhotoCapturePayload?
     var savedToPhotos: Bool
+    /// PHSAVE1025: the payload is already durably staged, but its Photos
+    /// transaction has not run. Non-nil means "saving", not "saved" — the
+    /// caller owns the commit.
+    var pendingSave: PhotoSaveHandle?
 
     init(
         kind: CaptureResultKind,
@@ -1926,7 +1962,8 @@ struct CaptureResult: Sendable {
         capturedAt: Date = Date(),
         metadata: [String: String] = [:],
         photoPayload: PhotoCapturePayload? = nil,
-        savedToPhotos: Bool = false
+        savedToPhotos: Bool = false,
+        pendingSave: PhotoSaveHandle? = nil
     ) {
         self.kind = kind
         self.data = data
@@ -1937,6 +1974,7 @@ struct CaptureResult: Sendable {
         self.metadata = metadata
         self.photoPayload = photoPayload
         self.savedToPhotos = savedToPhotos
+        self.pendingSave = pendingSave
     }
 }
 
