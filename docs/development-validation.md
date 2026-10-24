@@ -1389,7 +1389,7 @@ Release 확인은 같은 명령에서 `-configuration Release`만 바꾼다.
 ```sh
 APP=/private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app
 xcrun devicectl device install app --device <ID> "$APP"
-xcrun devicectl device process launch --device <ID> com.taption.shotguide
+xcrun devicectl device process launch --device <ID> com.bokkiyaw.cam
 ```
 `BSErrorCodeDescription = Locked`면 설치는 됐고 기기 잠금 때문에 실행만 실패한 것이다.
 

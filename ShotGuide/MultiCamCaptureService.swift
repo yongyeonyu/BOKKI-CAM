@@ -162,15 +162,15 @@ actor MultiCamCaptureService {
         let front = HorizonLockFrameProcessor(
             mode: settings.horizonLockMode,
             responsiveness: settings.horizonLockResponsiveness,
-            // STBOF1015A: translationEnabled: settings.effectiveVideoStabilizationChoice != .off,
-            translationEnabled: false,
+            // HZSEIS1024: hardware EIS stays off for Horizon; gyro translation
+            // provides the shake reduction instead.
+            translationEnabled: settings.effectiveVideoStabilizationIntent.isEnabled,
             rollEnabled: true
         )
         let back = HorizonLockFrameProcessor(
             mode: settings.horizonLockMode,
             responsiveness: settings.horizonLockResponsiveness,
-            // STBOF1015A: translationEnabled: settings.effectiveVideoStabilizationChoice != .off,
-            translationEnabled: false,
+            translationEnabled: settings.effectiveVideoStabilizationIntent.isEnabled,
             rollEnabled: true
         )
         for (processor, device) in [(front, frontInput?.device), (back, backInput?.device)] {

@@ -1,6 +1,7 @@
 # BOKKI CAM 작업 규칙
 
 - `TFINT82901`: TestFlight 빌드업 요청은 별도 재확인 없이 처리 완료된 빌드를 항상 `BOKKI CAM Internal` 그룹에 추가한다. BRNALL1008에서 기존 ShotGuide Internal의 이름만 변경했으며 동일한 그룹 ID `6a07ae25-4122-4f8d-b215-16874a39683b`를 사용한다. 그룹 빌드 목록과 테스터 화면 노출까지 readback한 뒤에만 완료로 보고한다.
+- `TFCFG1024A`: "테스트플라이트 연결해서 빌드업해" 요청은 `./Scripts/testflight_release.sh`로 처리한다(스킬 `testflight-buildup`). 설정은 `Scripts/testflight.env` 한 곳이며 서명 키 `.p8`은 저장소 밖에만 둔다. 실행 전 `--check`가 인증·ASC 앱 레코드·서명 자산을 판정하고, FAIL이면 빌드를 시작하지 않는다. 서명은 API로 만든 App Store 프로파일을 고정 매핑하는 방식(`asc.py signing --ensure`)을 쓰며, Xcode 계정 로그인에 의존하지 않는다. 완료 판정은 `UPLOAD SUCCEEDED` + Delivery UUID + ASC `processingState=VALID` + 내부 그룹 빌드 목록 노출 네 가지가 모두 확인된 경우에만 한다. 절차·함정은 `docs/testflight-automation.md`.
 - `MCOPT82901`: 멀티카메라 처리 모드는 `HW only`를 기본으로 하며, `SW + HW`는 동일한 하드웨어 입력 위에 소프트웨어 preview 합성을 명시적으로 선택한 경우에만 사용한다. 두 모드의 선택·실제 적용·미지원 사유와 실기기 결과를 분리 기록한다.
 - 구현은 `ShotGuide/`, 테스트는 `ShotGuideTests/`, 검증 명령은 `docs/development-validation.md`, 요청·완료 증거는 `temp.md`와 `test.md`를 기준으로 찾는다.
 - `UIMIN1017A`: 메뉴·설정 항목·컨트롤은 요청 없이 추가하지 않는다. 같은 기능을 두 곳에서 조작하는 중복 UI를 만들지 않으며, 새 컨트롤이 필요해 보이면 보고에서 제안하고 사용자가 결정한다. UI는 최소·단순을 기본으로 한다.

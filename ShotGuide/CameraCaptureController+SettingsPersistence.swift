@@ -259,6 +259,9 @@ extension CameraCaptureController {
         defaults.set(settings.position.rawValue, forKey: "camera.position")
         defaults.set(settings.depthMonitorEnabled, forKey: "camera.depthMonitor")
         defaults.set(settings.videoStabilizationChoice?.rawValue, forKey: "camera.video.stabilizationChoice")
+        // EISDEF1024: records that this build writes an explicit intent, so a
+        // missing key can only mean a legacy document (which resolves to On).
+        defaults.set(1, forKey: "camera.video.stabilizationIntentVersion")
         defaults.set(settings.multiCamProcessingModeBeforeHorizon?.rawValue, forKey: "camera.video.processingModeBeforeHorizon")
         defaults.set(settings.gridEnabled, forKey: "camera.grid")
         defaults.set(settings.gridPreset.rawValue, forKey: "camera.gridPreset")

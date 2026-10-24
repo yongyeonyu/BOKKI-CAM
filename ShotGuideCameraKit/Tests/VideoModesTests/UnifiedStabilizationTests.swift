@@ -3,7 +3,8 @@ import XCTest
 
 final class UnifiedStabilizationTests: XCTestCase {
     func testUnifiedMenuPreservesOffAndDecodesAllLegacyStrengths() throws {
-        XCTAssertEqual(VideoStabilizationChoice.userChoices, [.off, .auto])
+        // ACTMODE1024: Action is user-visible again as the third state.
+        XCTAssertEqual(VideoStabilizationChoice.userChoices, [.off, .auto, .action])
         for value in VideoStabilizationChoice.allCases {
             let decoded = try JSONDecoder().decode(VideoStabilizationChoice.self, from: JSONEncoder().encode(value))
             XCTAssertEqual(decoded, value)

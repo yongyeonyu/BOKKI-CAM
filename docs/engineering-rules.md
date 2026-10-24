@@ -39,6 +39,7 @@
 - 진단 로그는 이벤트별 상태 변화 시점에만 남긴다. 프레임 단위 이벤트는 샘플링(초당 1회 이하)한다.
 - 모드 전환 목표(11 Pro, 요청→ready 중앙값): 같은 그래프 ≤ 0.35s, 그래프 교차 ≤ 0.6s. 측정은 진단 로그 `camera_mode_change_requested` → `camera_start_ready`/`*_warm_reconfiguration_ready`의 `log_host_seconds` 차이.
 - 백그라운드 처리 큐는 촬영·녹화 중 양보(낮은 QoS 또는 일시 정지)하고, 진행률 기록은 디스크에 틱마다 쓰지 않는다.
+- `PHSAVE1025`: 사진의 Photos 커밋(`performChanges` + ID 확인)은 셔터 임계 구역 밖에서 실행한다. 셔터는 인코딩된 payload가 디스크에 원자적으로 기록되고 저널이 남은 시점(=`stagePhotoToLibrary` 반환)까지만 기다린다. 커밋은 셔터 해제 후 백그라운드에서 수행하고, 실패는 사진 유실이 아니라 지연으로 다룬다(payload·저널이 남아 있으므로 `resumeAuthorizedPhotoLibraryRecovery`가 재개). `savedToPhotos=true`는 커밋 완료 시점에만 게시하여 "셔터 → 자산 확인" 지표의 의미를 유지한다. 썸네일은 full-resolution 디코드가 아니라 다운샘플로 만든다. 이 규칙은 해상도·코덱·`photoQualityPrioritization`을 낮추라는 뜻이 아니다(CRITFL1005).
 - `RECSP1015A`: 녹화 시작·종료 입력을 일반 처리 busy gate로 버리지 않는다. 종료/시작 취소를 우선하고, 명시적인 다음 녹화 요청은 정상 파일 마감 뒤 한 번만 실행한다. 썸네일 생성·앨범 저장·선택 효과 처리 완료를 다음 촬영 가능 시점과 구분한다. 화면 비활성화 시 종료는 허용하되 새 촬영/재시작을 만들지 않으며, 파일 마감 실패는 원본/복구 데이터와 실제 오류를 보존하고 미리보기를 복구한다. 버튼 상태 변화·첫 기록 프레임·파일 마감·Photos 완료를 각각 측정한다.
 - `CRITFL1005`: 발열 `nominal/fair/serious`, 저전력 모드, 메모리 `warning`, 높은 처리 부하에서는 사용자가 선택한 기능·해상도·FPS·HDR·화질을 자동 축소하거나 생략하지 않는다. 버퍼·캐시·동시 작업 수·CPU/GPU 경로·처리 순서만 조절하여 완료를 이어간다. 발열 또는 메모리 `critical`에서는 녹화 안전 종료와 처리 대기를 적용한다. 실제 하드웨어/API 미지원·권한 거부·파일 IO 오류는 별도 원인으로 기록하며 성공으로 처리하지 않는다.
 - 듀얼 원본과 PIP의 기본 bitrate planner는 선택 품질의 요청률을 그대로 적용한다. 고정 aggregate 상한 또는 초기 write throughput 추정으로 선제 축소하지 않는다. 저장소 추정/불명확한 throughput/writer backpressure는 noncritical에서 관찰만 하고, 감소 단계는 fresh thermal/memory critical에서만 허용한다. critical 해제 시 다음 관찰에서 감소 상태를 복구한다. 요청·적용 bitrate와 원인을 각각 진단에 남긴다.
@@ -61,7 +62,7 @@
 - 비밀키·토큰·기기 UDID 외 개인정보를 문서/Git에 넣지 않는다.
 
 ## 8. 진단 로그 읽기
-- 복사: `xcrun devicectl device copy from --device <UDID> --domain-type appDataContainer --domain-identifier com.taption.shotguide --source "Library/Application Support/ShotGuide/Diagnostics/camera-latest.jsonl" --destination /private/tmp/SG2801-devlogs/<name>.jsonl`. 20,000,000바이트면 잘린 것이므로 다시 복사.
+- 복사: `xcrun devicectl device copy from --device <UDID> --domain-type appDataContainer --domain-identifier com.bokkiyaw.cam --source "Library/Application Support/ShotGuide/Diagnostics/camera-latest.jsonl" --destination /private/tmp/SG2801-devlogs/<name>.jsonl`. 20,000,000바이트면 잘린 것이므로 다시 복사.
 - 줄마다 `json.loads`, 깨진 줄은 건너뛴다. `timestamp`는 UTC(KST=+9), 간격 측정은 `fields.log_host_seconds`.
 
 ## 9. 서브에이전트

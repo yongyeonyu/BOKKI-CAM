@@ -762,13 +762,26 @@ extension CameraCaptureController {
                             if physicalShake || selectedChoice != nil {
                                 // STBAUT1011: legacy strength probes now exercise the
                                 // same unified Off/On behavior as the visible control.
+                                // ACTMODE1024: the expectation comes from the ladder,
+                                // not from a fixed [1, 6] — Action resolves to 5 and
+                                // On to 3, and a requested rung that silently stays
+                                // Off must still fail.
                                 let enabled = selectedChoice.map { $0.unified != .off } ?? strength.isEnabled
-                                let expectedActive = enabled ? (fields["movie_active"] ?? "unavailable") : "0"
-                                if enabled, !["1", "6"].contains(expectedActive) {
+                                let resolvedMode = fields["movie_resolved_mode"] ?? "unavailable"
+                                let activeMode = fields["movie_active"] ?? "unavailable"
+                                let ladder = selectedChoice == .action ? ["5", "3", "1"] : ["3", "1"]
+                                if enabled, !ladder.contains(resolvedMode) {
                                     capture()
-                                    throw NSError(domain: "STBAUT1011.unexpectedAutoMode", code: 1)
+                                    throw NSError(domain: "STBAUT1011.unexpectedAutoMode", code: 1,
+                                        userInfo: [NSLocalizedDescriptionKey: String(describing: fields)])
                                 }
-                                guard fields["movie_recording"] == "true", fields["movie_active"] == expectedActive else {
+                                if !enabled, resolvedMode != "0" {
+                                    capture()
+                                    throw NSError(domain: "STBAUT1011.unexpectedAutoMode", code: 1,
+                                        userInfo: [NSLocalizedDescriptionKey: String(describing: fields)])
+                                }
+                                let expectedActive = enabled ? resolvedMode : "0"
+                                guard fields["movie_recording"] == "true", activeMode == expectedActive else {
                                     capture()
                                     throw NSError(domain: "STAB270001.unexpectedActiveStabilization", code: 1,
                                         userInfo: [NSLocalizedDescriptionKey: String(describing: fields)])
@@ -1286,6 +1299,14 @@ extension CameraCaptureController {
             previewReadback["requested_strength"] = "off"
             rows.append(["metric": "matched_preview_readback"].merging(previewReadback) { _, new in new })
             publish("running", phase: "matched_preview_readback")
+            // ACTMODE1024: say why the arm cannot run instead of reporting a
+            // generic format/mode mismatch after a 60 s take.
+            if previewReadback["movie_candidate_support"]?.contains("\(expectedMode)=false") == true {
+                throw NSError(domain: "ACTION2701.actionRungUnsupported", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey:
+                                "Mode \(expectedMode) is unsupported on this format: "
+                                    + (previewReadback["movie_candidate_support"] ?? "unavailable")])
+            }
 
             publishDiagnosticsStatus("Matched \(choice.rawValue.uppercased()): repeat the same handheld path from 00:10 to 00:40. Recording starts in 15 seconds and lasts 60 seconds.")
             try await Task.sleep(for: .seconds(15))

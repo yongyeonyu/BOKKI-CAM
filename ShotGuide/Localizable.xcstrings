@@ -3556,6 +3556,61 @@
         }
       }
     },
+    "camera.start.failed.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Camera did not start"
+          }
+        }
+      }
+    },
+    "camera.start.preparing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing camera…"
+          }
+        }
+      }
+    },
+    "camera.start.reason.interrupted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another app or a call is using the camera."
+          }
+        }
+      }
+    },
+    "camera.start.reason.unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The camera did not start. Another app may be using it."
+          }
+        }
+      }
+    },
+    "camera.start.retry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        }
+      }
+    },
     "camera.status.ev": {
       "extractionState": "stale",
       "localizations": {

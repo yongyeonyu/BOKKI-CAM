@@ -51,6 +51,7 @@ let package = Package(
             sources: [
                 "CameraCore.swift", "HorizonLeveling.swift", "HorizonLockContracts.swift", "MediaTimelineSelection.swift",
                 "RealtimeVideoPairingPolicy.swift", "ScreenPiPQualityPolicy.swift", "MediaWallClock.swift",
+                "RecordingElapsedClock.swift",
                 "HorizonLockGeometry.swift", "HorizonLockAlgorithm.swift",
                 "OneEuroFilter.swift", "HorizonGyroStabilizer.swift",
                 "RecordingPhotoLibraryPolicy.swift", "RecordingCaptureActionPolicy.swift", "CaptureCallbackDeadline.swift", "AppScreenRecordingCoordinator.swift", "CaptureLUTPublicationPolicy.swift", "FinalOnlyQueueVisibilityPolicy.swift",

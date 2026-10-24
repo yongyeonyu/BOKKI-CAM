@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BOKKI CAM — Design System 1.0.0</title>
+<style>
+  :root{
+    color-scheme: light;
+    --ink-950:#05070A; --ink-900:#0B0E13; --ink-800:#12161D; --ink-700:#1A2029;
+    --ink-600:#232B36; --ink-500:#2E3846;
+    --fog-50:#F7F9FC; --fog-100:#EDF1F7; --fog-200:#DCE3EE;
+    --slate-600:#46536A; --slate-500:#5B6880;
+    --record:#FF453A; --attention:#FF9F0A; --success:#32D74B; --accent:#00E0F2; --guide:#FFD900;
+    --line:#DCE3EE; --paper:#FFFFFF;
+    --radius:14px;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--fog-50); color:var(--ink-950);
+    font:16px/1.7 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1120px;margin:0 auto;padding:0 32px}
+  header{background:var(--ink-950);color:#fff;padding:56px 0 48px;border-bottom:1px solid #1c232d}
+  .kicker{font-size:12px;letter-spacing:.18em;font-weight:700;color:var(--accent);margin:0 0 14px}
+  h1{font-size:clamp(30px,4.4vw,46px);line-height:1.15;letter-spacing:-.03em;margin:0 0 14px;font-weight:750}
+  .lede{color:#B9BABA;max-width:640px;font-size:17px;margin:0 0 26px}
+  .meta{display:flex;flex-wrap:wrap;gap:8px}
+  .meta span{
+    font-size:12px;font-weight:650;letter-spacing:.02em;padding:7px 12px;border-radius:999px;
+    background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);color:#fff
+  }
+  section{padding:56px 0;border-bottom:1px solid var(--line)}
+  h2{font-size:13px;letter-spacing:.14em;font-weight:750;color:var(--slate-500);margin:0 0 10px;text-transform:uppercase}
+  h3{font-size:26px;line-height:1.3;letter-spacing:-.02em;margin:0 0 10px;font-weight:700}
+  .sub{color:var(--slate-600);max-width:720px;margin:0 0 28px}
+  h4{font-size:15px;margin:34px 0 12px;letter-spacing:.01em}
+  .grid{display:grid;gap:14px}
+  .g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .card{background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);padding:20px 22px}
+  .card h5{margin:0 0 6px;font-size:15px;font-weight:700}
+  .card p{margin:0;font-size:14px;line-height:1.6;color:var(--slate-600)}
+  .num{font-family:var(--mono);font-size:12px;color:var(--slate-500)}
+  table{width:100%;border-collapse:collapse;font-size:14px;background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+  th,td{text-align:left;padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:middle}
+  th{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--slate-500);font-weight:700;background:var(--fog-100)}
+  tr:last-child td{border-bottom:0}
+  code,.code{font-family:var(--mono);font-size:12.5px}
+  .tok{font-family:var(--mono);font-size:12.5px;color:var(--ink-950)}
+  .sw{display:inline-block;width:22px;height:22px;border-radius:6px;vertical-align:-6px;margin-right:8px;border:1px solid rgba(5,7,10,.14)}
+  .badge{display:inline-block;font-family:var(--mono);font-size:11.5px;font-weight:600;padding:3px 8px;border-radius:6px;background:var(--fog-100);color:var(--slate-600)}
+  .badge.ok{background:#E4F8E8;color:#12692A}
+  .badge.warn{background:#FFEFD6;color:#8A4B00}
+  .badge.no{background:#FFE3E1;color:#8E1B14}
+  .ramp{display:flex;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+  .ramp div{flex:1;height:74px;display:flex;align-items:flex-end;padding:8px;font-family:var(--mono);font-size:10.5px}
+  .signal-row{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+  .signal{border-radius:12px;padding:14px;min-height:104px;display:flex;flex-direction:column;justify-content:space-between}
+  .signal .nm{font-family:var(--mono);font-size:11px;font-weight:700;color:#05070A}
+  .signal .v{font-family:var(--mono);font-size:11px;color:rgba(5,7,10,.72)}
+  .rule{display:flex;gap:12px;padding:16px 18px;border-radius:12px;background:var(--paper);border:1px solid var(--line);border-left:3px solid var(--ink-950)}
+  .rule strong{display:block;font-size:14px;margin-bottom:3px}
+  .rule p{margin:0;font-size:13.5px;color:var(--slate-600)}
+  .rule.bad{border-left-color:var(--record)}
+  .rule.good{border-left-color:#0E9F4B}
+  .type-row{display:flex;align-items:baseline;gap:18px;padding:13px 0;border-bottom:1px solid var(--line)}
+  .type-row:last-child{border-bottom:0}
+  .type-meta{width:196px;flex:none;font-family:var(--mono);font-size:11.5px;color:var(--slate-500);line-height:1.5}
+  .type-sample{flex:1;color:var(--ink-950);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .bars{display:grid;gap:9px}
+  .bar{display:flex;align-items:center;gap:12px}
+  .bar .lab{width:74px;font-family:var(--mono);font-size:11.5px;color:var(--slate-500)}
+  .bar .fill{height:14px;border-radius:4px;background:var(--ink-950)}
+  .bar .val{font-family:var(--mono);font-size:11.5px;color:var(--slate-600)}
+  /* device */
+  .device{
+    position:relative;border-radius:26px;overflow:hidden;background:var(--ink-950);
+    border:1px solid #20262f;padding:0;aspect-ratio:9/16;max-width:340px;margin:0 auto;
+    box-shadow:0 24px 60px rgba(5,7,10,.28)
+  }
+  .scene{
+    position:absolute;inset:0;
+    background:
+      radial-gradient(120% 70% at 22% 12%, #F2D7A8 0%, #C9A97C 22%, rgba(201,169,124,0) 62%),
+      linear-gradient(180deg,#7E9AB4 0%, #4E6C86 34%, #2A3B4C 66%, #121A22 100%);
+  }
+  .scene::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,7,10,.55) 0%,rgba(5,7,10,0) 26%,rgba(5,7,10,0) 58%,rgba(5,7,10,.78) 100%)}
+  .ui{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:16px 14px;color:#fff;font-size:12px}
+  .ui-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .chip{
+    display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:999px;
+    background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);
+    font-size:11.5px;font-weight:650;letter-spacing:.02em;backdrop-filter:blur(6px)
+  }
+  .chip.sel{background:rgba(255,255,255,.16)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--record)}
+  .ui-mid{text-align:center}
+  .readout{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:20px;font-weight:700;letter-spacing:.01em}
+  .readout small{font-size:10px;font-weight:600;opacity:.56;margin-left:2px;letter-spacing:.06em}
+  .ui-bot{display:flex;flex-direction:column;gap:12px}
+  .btn-row{display:flex;gap:8px;justify-content:center}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;height:44px;padding:0 16px;border-radius:999px;
+    font-size:13px;font-weight:650;border:1px solid rgba(255,255,255,.16)
+  }
+  .btn.primary{background:var(--accent);color:var(--ink-950);border-color:transparent}
+  .btn.quiet{background:rgba(255,255,255,.08);color:#fff}
+  .btn.destructive{background:var(--record);color:var(--ink-950);border-color:transparent}
+  .state-row{display:grid;grid-template-columns:150px 1fr 90px;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);font-size:13.5px}
+  .state-row:last-child{border-bottom:0}
+  pre{background:var(--ink-950);color:#E6E6E6;border-radius:12px;padding:18px 20px;overflow:auto;font-family:var(--mono);font-size:12.5px;line-height:1.65;margin:0}
+  pre .c{color:#7E8B9C}
+  pre .k{color:#8FD8FF}
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  footer{padding:44px 0 64px;color:var(--slate-500);font-size:13.5px}
+  .note{font-size:13px;color:var(--slate-500);margin-top:10px}
+  @media (max-width:820px){
+    .g3,.g2,.split,.signal-row{grid-template-columns:1fr}
+    .type-meta{width:120px}
+    .state-row{grid-template-columns:110px 1fr}
+    .wrap{padding:0 20px}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <p class="kicker">BOKKI CAM · DESIGN SYSTEM</p>
+    <h1>촬영 화면을 위한 최소 규격</h1>
+    <p class="lede">프리뷰가 주인공인 앱에서 크롬은 물러나야 한다. 이 규격은 색·타입·간격·상태를 17개 색 토큰과 11단 타입으로 고정하고, 모든 대비를 실측값으로 검증한다.</p>
+    <div class="meta">
+      <span>v1.0.0</span>
+      <span>색 17 토큰</span>
+      <span>타입 11단</span>
+      <span>컴포넌트 6종</span>
+      <span>회귀 검사 24개</span>
+      <span>다크 크롬 고정</span>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <section>
+    <h2>01 · 원칙</h2>
+    <h3>여섯 문장이 나머지 결정을 대신한다</h3>
+    <p class="sub">값을 새로 만들기 전에 이 문장으로 판정한다. 판정이 안 되면 토큰을 늘리지 말고 화면을 단순하게 만든다.</p>
+    <div class="grid g3">
+      <div class="card"><h5>프리뷰가 주인공</h5><p>크롬은 가장자리와 하단에만. 화면의 60% 이상은 프리뷰가 차지한다.</p></div>
+      <div class="card"><h5>장면은 예측할 수 없다</h5><p>밝은 하늘과 야간이 같은 대비를 가져야 한다. 색이 아니라 스크림이 해결한다.</p></div>
+      <div class="card"><h5>한 손, 장갑, 이동 중</h5><p>최소 44pt, 주 동작 56pt, 인접 간격 8pt. 호버를 전제하지 않는다.</p></div>
+      <div class="card"><h5>상태는 명시적</h5><p>"지금 안 됨"과 "지원 안 됨"을 구분한다. 미지원은 사유를 보여준다.</p></div>
+      <div class="card"><h5>모션은 피드백</h5><p>0.09~0.32초. 장식 전환 금지. 모션 줄이기에서 0이 된다.</p></div>
+      <div class="card"><h5>값은 한 곳에</h5><p>화면 코드에 색·글꼴·간격 리터럴을 쓰지 않는다.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>02 · 색</h2>
+    <h3>잉크 램프 위에 다섯 개의 신호</h3>
+    <p class="sub">표면은 잉크 램프, 정보는 흰색의 불투명도 단계, 상태는 신호색. 신호색은 <strong>면과 표시자</strong>에만 쓴다.</p>
+
+    <div class="ramp">
+      <div style="background:#05070A;color:#919293">ink950</div>
+      <div style="background:#0B0E13;color:#919293">ink900</div>
+      <div style="background:#12161D;color:#919293">ink800</div>
+      <div style="background:#1A2029;color:#919293">ink700</div>
+      <div style="background:#232B36;color:#919293">ink600</div>
+      <div style="background:#2E3846;color:#B9BABA">ink500</div>
+      <div style="background:#DCE3EE;color:#46536A">fog200</div>
+      <div style="background:#EDF1F7;color:#46536A">fog100</div>
+      <div style="background:#F7F9FC;color:#46536A">fog50</div>
+    </div>
+
+    <h4>텍스트 · 다크 표면(#05070A) 기준 실측 대비</h4>
+    <table>
+      <thead><tr><th>토큰</th><th>값</th><th>대비</th><th>판정</th><th>용도</th></tr></thead>
+      <tbody>
+        <tr><td><span class="sw" style="background:#FFFFFF"></span><span class="tok">text.primary</span></td><td>white 100%</td><td class="num">20.17:1</td><td><span class="badge ok">AAA</span></td><td>본문·수치</td></tr>
+        <tr><td><span class="sw" style="background:#B9BABA"></span><span class="tok">text.secondary</span></td><td>white 72%</td><td class="num">10.34:1</td><td><span class="badge ok">AAA</span></td><td>보조 설명</td></tr>
+        <tr><td><span class="sw" style="background:#919293"></span><span class="tok">text.tertiary</span></td><td>white 56%</td><td class="num">6.46:1</td><td><span class="badge ok">AA</span></td><td>단위·3차 라벨</td></tr>
+        <tr><td><span class="sw" style="background:#646567"></span><span class="tok">text.disabled</span></td><td>white 38%</td><td class="num">3.47:1</td><td><span class="badge warn">비텍스트 AA</span></td><td>비활성(큰 글자만)</td></tr>
+        <tr><td><span class="sw" style="background:#05070A;border-color:#444"></span><span class="tok">text.onSignal</span></td><td>#05070A</td><td class="num">—</td><td><span class="badge">신호 면 전용</span></td><td>신호색 위 라벨</td></tr>
+      </tbody>
+    </table>
+
+    <h4>신호색 · 면/표시자 전용</h4>
+    <div class="signal-row">
+      <div class="signal" style="background:#FF453A"><span class="nm">signal.record</span><span class="v">5.92:1 · 녹화</span></div>
+      <div class="signal" style="background:#FF9F0A"><span class="nm">signal.attention</span><span class="v">9.81:1 · 주의</span></div>
+      <div class="signal" style="background:#32D74B"><span class="nm">signal.success</span><span class="v">10.52:1 · 정상</span></div>
+      <div class="signal" style="background:#00E0F2"><span class="nm">signal.accent</span><span class="v">12.43:1 · 시스템</span></div>
+      <div class="signal" style="background:#FFD900"><span class="nm">signal.guide</span><span class="v">14.58:1 · 가이드</span></div>
+    </div>
+
+    <div class="grid g2" style="margin-top:16px">
+      <div class="rule bad">
+        <div><strong>신호색을 라이트 배경 텍스트로 쓰지 않는다</strong>
+        <p>실측 — accent 1.54:1, attention 1.95:1, success 1.82:1. AA 4.5에 한참 못 미친다. 라이트 표면의 강조는 <code>text.primary</code>가 담당한다.</p></div>
+      </div>
+      <div class="rule bad">
+        <div><strong>신호색 면 위 라벨은 흰색이 아니다</strong>
+        <p>실측 — 흰색은 cyan 1.62:1, attention 2.06:1. 같은 면에서 잉크(<code>text.onSignal</code>)는 12.43:1 / 9.81:1이다.</p></div>
+      </div>
+    </div>
+
+    <div class="rule good" style="margin-top:14px">
+      <div><strong>프리뷰 위 텍스트는 스크림 또는 유리 면 위에서만</strong>
+      <p>유리 면(white 8%) 위에서도 보조 텍스트는 9.41:1을 유지한다. 맨 프리뷰 위 흰 텍스트는 밝은 장면에서 0에 가까워진다.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>03 · 타이포그래피</h2>
+    <h3>읽기 7단, 수치 4단</h3>
+    <p class="sub">기존 코드의 22가지 크기(7~76pt)를 정규화했다. 10pt 미만은 쓰지 않는다. 수치는 자리수가 흔들리지 않아야 한다.</p>
+
+    <div class="type-row"><div class="type-meta">countdown · 76 / bold / rounded</div><div class="type-sample" style="font-size:44px;font-weight:750;letter-spacing:-.02em">00:42</div></div>
+    <div class="type-row"><div class="type-meta">hero · 44 / semibold / rounded</div><div class="type-sample" style="font-size:34px;font-weight:650;letter-spacing:-.02em">128</div></div>
+    <div class="type-row"><div class="type-meta">display · 28 / bold</div><div class="type-sample" style="font-size:26px;font-weight:700;letter-spacing:-.02em">Format</div></div>
+    <div class="type-row"><div class="type-meta">title · 22 / semibold</div><div class="type-sample" style="font-size:21px;font-weight:650">Stabilization</div></div>
+    <div class="type-row"><div class="type-meta">headline · 17 / semibold</div><div class="type-sample" style="font-size:17px;font-weight:650">4K · 60 fps</div></div>
+    <div class="type-row"><div class="type-meta">body · 15 / regular</div><div class="type-sample" style="font-size:15px">Horizon lock uses the widest supported field of view.</div></div>
+    <div class="type-row"><div class="type-meta">label · 13 / semibold · +0.4</div><div class="type-sample" style="font-size:13px;font-weight:650;letter-spacing:.4px">MICROPHONE</div></div>
+    <div class="type-row"><div class="type-meta">caption · 12 / medium · +0.4</div><div class="type-sample" style="font-size:12px;font-weight:550;letter-spacing:.4px">Applied after save</div></div>
+    <div class="type-row"><div class="type-meta">micro · 10 / semibold · +0.6</div><div class="type-sample" style="font-size:10px;font-weight:650;letter-spacing:.6px">HDR · HEVC</div></div>
+    <div class="type-row"><div class="type-meta">readout · 12 / mono</div><div class="type-sample" style="font-family:var(--mono);font-size:12px;font-weight:650;font-variant-numeric:tabular-nums">ISO 320 · 1/120 · f1.8</div></div>
+    <div class="type-row"><div class="type-meta">readoutLarge · 20 / mono</div><div class="type-sample" style="font-family:var(--mono);font-size:20px;font-weight:700;font-variant-numeric:tabular-nums">00:12:47</div></div>
+  </section>
+
+  <section>
+    <h2>04 · 간격 · 형태 · 터치</h2>
+    <h3>4pt 그리드, 44pt 하한</h3>
+    <div class="split">
+      <div>
+        <h4 style="margin-top:0">BokkiSpacing</h4>
+        <div class="bars">
+          <div class="bar"><span class="lab">xxs</span><span class="fill" style="width:2px"></span><span class="val">2</span></div>
+          <div class="bar"><span class="lab">xs</span><span class="fill" style="width:4px"></span><span class="val">4</span></div>
+          <div class="bar"><span class="lab">sm</span><span class="fill" style="width:6px"></span><span class="val">6</span></div>
+          <div class="bar"><span class="lab">md</span><span class="fill" style="width:8px"></span><span class="val">8</span></div>
+          <div class="bar"><span class="lab">lg</span><span class="fill" style="width:12px"></span><span class="val">12</span></div>
+          <div class="bar"><span class="lab">xl</span><span class="fill" style="width:16px"></span><span class="val">16</span></div>
+          <div class="bar"><span class="lab">xxl</span><span class="fill" style="width:20px"></span><span class="val">20</span></div>
+          <div class="bar"><span class="lab">xxxl</span><span class="fill" style="width:24px"></span><span class="val">24</span></div>
+          <div class="bar"><span class="lab">huge</span><span class="fill" style="width:32px"></span><span class="val">32</span></div>
+          <div class="bar"><span class="lab">giant</span><span class="fill" style="width:40px"></span><span class="val">40</span></div>
+        </div>
+      </div>
+      <div>
+        <h4 style="margin-top:0">반경 · 선 · 터치</h4>
+        <table>
+          <tbody>
+            <tr><td class="tok">BokkiRadius</td><td class="num">4 · 8 · 12 · 16 · 20 · 28 · capsule</td></tr>
+            <tr><td class="tok">BokkiStroke</td><td class="num">0.5 · 1 · 1.5 · 2</td></tr>
+            <tr><td class="tok">HitTarget</td><td class="num">44 · 48 · 56 · 간격 8</td></tr>
+            <tr><td class="tok">Shadow</td><td class="num">raised 10/3 · floating 18/6</td></tr>
+            <tr><td class="tok">Motion</td><td class="num">0.09 · 0.14 · 0.20 · 0.32</td></tr>
+          </tbody>
+        </table>
+        <p class="note">그림자는 패널에만. 프리뷰 위에서는 그림자 대신 스크림을 쓴다.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>05 · 컴포넌트</h2>
+    <h3>여섯 개로 촬영 화면이 완성된다</h3>
+    <p class="sub">아래는 실제 토큰 값으로 조립한 화면이다. 상·하단 스크림, 유리 칩, 상태 점, 수치, 캡슐 버튼이 모두 같은 규격에서 나온다.</p>
+
+    <div class="split" style="align-items:start">
+      <div class="device">
+        <div class="scene"></div>
+        <div class="ui">
+          <div class="ui-top">
+            <span class="chip"><span class="dot"></span>00:42</span>
+            <span class="chip">4K · 60</span>
+            <span class="chip sel">HDR</span>
+          </div>
+          <div class="ui-mid">
+            <div class="readout">ISO 320<small>1/120</small></div>
+          </div>
+          <div class="ui-bot">
+            <div class="btn-row">
+              <span class="btn quiet">Photo</span>
+              <span class="btn quiet">Video</span>
+              <span class="btn quiet">Creator</span>
+            </div>
+            <div class="btn-row">
+              <span class="btn destructive">Stop</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <table>
+          <thead><tr><th>컴포넌트</th><th>규격</th></tr></thead>
+          <tbody>
+            <tr><td class="tok">BokkiScrim</td><td>시작 0.72 → 0.55 지점 0.55배 → 0. 터치 통과</td></tr>
+            <tr><td class="tok">BokkiGlassChip</td><td>높이 32 · 캡슐 · 유리 면 + hairline</td></tr>
+            <tr><td class="tok">BokkiStatusDot</td><td>8pt · 1.2초 반복 · 모션 줄이기에서 정지</td></tr>
+            <tr><td class="tok">BokkiReadout</td><td>값 + 단위 · 수치 스타일 강제</td></tr>
+            <tr><td class="tok">BokkiPanelSurface</td><td>panel 면 + hairline + 반경 + 그림자</td></tr>
+            <tr><td class="tok">CapsuleButtonStyle</td><td>최소 44pt · primary / quiet / destructive</td></tr>
+          </tbody>
+        </table>
+        <p class="note">녹화 점은 빨강 하나로 끝내지 않는다. 경과 시간이 함께 있어야 색각 이상에서도 상태가 읽힌다.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>06 · 상태 모델</h2>
+    <h3>"안 됨"을 두 가지로 나눈다</h3>
+    <p class="sub">이 앱의 실제 조건 때문이다. 멀티카메라 조합·외부 오디오 라우트·포맷 제약은 잠깐 안 되는 것이 아니라 이 기기에서 안 되는 것이다. 회색 하나로 처리하면 사용자는 고장으로 읽는다.</p>
+
+    <div class="state-row"><span class="tok">enabled</span><span style="opacity:1">Format</span><span class="num">1.0 · 입력 O</span></div>
+    <div class="state-row"><span class="tok">selected</span><span style="opacity:1;font-weight:700">Format ✓</span><span class="num">1.0 · 입력 O</span></div>
+    <div class="state-row"><span class="tok">busy</span><span style="opacity:.6">Format</span><span class="num">0.6 · 입력 X · 진행 표시</span></div>
+    <div class="state-row"><span class="tok">disabled</span><span style="opacity:.38">Format</span><span class="num">0.38 · 입력 X</span></div>
+    <div class="state-row"><span class="tok">unsupported</span><span style="opacity:.3">Format</span><span class="num">0.30 · 사유 필수</span></div>
+
+    <p class="note">미지원 컨트롤은 반드시 사유 문자열과 함께 노출한다 — 예: "이 렌즈 조합에서는 4K 60을 쓸 수 없습니다". 프로젝트 규칙 MCOPT82901이 선택·적용·미적용 사유를 분리 기록하도록 요구한다.</p>
+  </section>
+
+  <section>
+    <h2>07 · 마이그레이션</h2>
+    <h3>한 번에 바꾸지 않는다</h3>
+    <p class="sub">현재 화면 코드의 실측 분포다. 토큰은 기존 코드와 병존하며, 화면 단위로 치환한다.</p>
+
+    <div class="grid g3" style="margin-bottom:18px">
+      <div class="card"><h5>165회</h5><p>흰색·검정 불투명도 지정 (서로 다른 숫자값 64종)</p></div>
+      <div class="card"><h5>75회</h5><p>글꼴 크기 지정 (서로 다른 값 22종)</p></div>
+      <div class="card"><h5>59회</h5><p>모서리 반경 지정 (서로 다른 값 15종)</p></div>
+    </div>
+
+    <div class="split">
+      <pre><span class="c">// before</span>
+Text(title)
+  .font(.system(size: 12, weight: .semibold))
+  .foregroundStyle(.white.opacity(0.7))
+  .padding(.horizontal, 12)
+  .background(.white.opacity(0.08), in: Capsule())</pre>
+      <pre><span class="c">// after</span>
+Text(title)
+  .<span class="k">bokkiTextStyle</span>(.caption)
+  .foregroundStyle(<span class="k">BokkiColors</span>.textSecondary.color)
+  .padding(.horizontal, <span class="k">BokkiSpacing</span>.lg)
+  .background(<span class="k">BokkiColors</span>.glass.color, in: Capsule())</pre>
+    </div>
+
+    <table style="margin-top:18px">
+      <thead><tr><th>단계</th><th>범위</th><th>중단 기준</th></tr></thead>
+      <tbody>
+        <tr><td><strong>1 · 병존</strong> (완료)</td><td>토큰·컴포넌트 추가, 기존 화면 무변경</td><td>빌드·테스트 실패 시 즉시 중단</td></tr>
+        <tr><td><strong>2 · 크롬 1개 영역</strong></td><td>상단 액션 행 또는 모드 선택 행 하나</td><td>실기기 레이아웃 회귀 시 범위 축소</td></tr>
+        <tr><td><strong>3 · 확대</strong></td><td>설정 패널 → HUD → 라이브러리, 화면당 1커밋</td><td>`.white.opacity` 신규 사용 발생 시 되돌림</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section style="border-bottom:0">
+    <h2>08 · 검증</h2>
+    <h3>규칙을 숫자로 고정했다</h3>
+    <p class="sub">대비·스케일·상태 규칙은 문서가 아니라 테스트가 지킨다. 누군가 토큰을 "조금 더 예쁘게" 바꾸면 24개 검사가 먼저 실패한다.</p>
+    <div class="grid g2">
+      <div class="card"><h5>컴파일</h5><p><code>xcodebuild -scheme CameraUI -destination 'generic/platform=iOS' build</code> — Swift 6 모드, <strong>BUILD SUCCEEDED</strong></p></div>
+      <div class="card"><h5>회귀 검사</h5><p><code>swift test --disable-sandbox</code> (격리 하네스) — 24개 통과</p></div>
+    </div>
+    <p class="note">검증하지 않은 것: 실기기 렌더링, Dynamic Type 최대 크기, VoiceOver 낭독, 다크/라이트 전환 시 패널 색. 이 항목은 2단계 적용 후 iPhone 11 Pro·18 Pro Max에서 확인해야 한다.</p>
+  </section>
+
+</div>
+
+<footer>
+  <div class="wrap">
+    BOKKI CAM 디자인 시스템 1.0.0 · 규격 문서 <code>docs/design-system.md</code> · 코드 <code>ShotGuideCameraKit/Sources/CameraUI/DesignSystem/</code>
+  </div>
+</footer>
+
+</body>
+</html>

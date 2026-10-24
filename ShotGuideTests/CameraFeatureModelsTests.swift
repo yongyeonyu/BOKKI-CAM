@@ -5103,7 +5103,11 @@ final class CameraFeatureModelsTests: XCTestCase {
             "device_id": "com.apple.avfoundation.avcapturedevice.built-in_video:5",
             "asset_identifier": "private-photos-asset/L0/001",
             "error": "failed at /Users/test/Capture.mov on com.apple.avfoundation.avcapturedevice.built-in_video:1",
-            "role": "backWide"
+            "role": "backWide",
+            // ACTMODE1024: the stabilization route must survive the sanitizer.
+            // It used to be logged as `path`, which is redacted wholesale.
+            "output": "videoDataOutput",
+            "path": "videoDataOutput"
         ])
 
         diagnostics.flush()
@@ -5122,6 +5126,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         let exported = CameraPrivacySanitizer.sanitizedDiagnosticLogData(legacy)
         XCTAssertFalse(String(decoding: exported, as: UTF8.self).contains("private-photos-asset"))
         XCTAssertEqual(entry.fields["role"], "backWide")
+        XCTAssertEqual(entry.fields["output"], "videoDataOutput")
+        XCTAssertEqual(entry.fields["path"], CameraPrivacySanitizer.redacted)
         XCTAssertFalse(entry.fields["error", default: ""].contains("/Users/"))
         XCTAssertFalse(entry.fields["error", default: ""].contains("avcapturedevice"))
 
@@ -6114,7 +6120,7 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         XCTAssertTrue(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: previous, updated: updated))
     }
 
-    func testLegacyActionUsesUnifiedAutoWithoutDroppingResolution() {
+    func testACTMODE1024ActionKeepsResolutionAndFrameRate() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
         settings.lensID = "wide"
@@ -6126,25 +6132,36 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
             format("small-fast-action", 1920, 1080, 120, modes: [1, 5])
         ]
         let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+        // ACTMODE1024: Action must not shrink the format list. Mode 5 is resolved
+        // at runtime and degrades, so format selection stays unconstrained
+        // (CRITFL1005: never trade the user's raster for a stabilization rung).
         XCTAssertEqual(options.first?.width, 4096)
         XCTAssertEqual(options.first?.height, 3072)
         XCTAssertEqual(options.first?.frameRate, 60)
-        XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .auto)
+        XCTAssertNil(VideoCombinationFormatPolicy.stabilizationMode(for: settings))
+        XCTAssertEqual(settings.effectiveVideoStabilizationIntent, .action)
+        XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .action)
         XCTAssertTrue(VideoCombinationFormatPolicy.shouldSelectMaximum(previous: .default, updated: settings))
     }
 
-    func testLegacyActionAndHorizonUseUnifiedGyroPolicy() {
+    func testACTMODE1024ActionWithHorizonReportsConflict() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
         settings.lensID = "wide"
         settings.videoStabilizationChoice = .action
         settings.horizonLockMode = .lock360
-        XCTAssertEqual(VideoCombinationFormatPolicy.actionHorizonLockStatus(for: settings),
-                       ActionHorizonLockStatus.available)
+        guard case .unsupported = VideoCombinationFormatPolicy.actionHorizonLockStatus(for: settings) else {
+            return XCTFail("Action with Horizon Lock must surface the conflict, not hide it")
+        }
+        // Hardware EIS stays off so it cannot fight the gravity roll renderer.
+        XCTAssertNil(VideoCombinationFormatPolicy.stabilizationMode(for: settings))
+        let resolution = settings.videoStabilizationResolution { _ in true }
+        XCTAssertEqual(resolution.reason, .horizonRollConflict)
+        XCTAssertTrue(resolution.isTerminalOff)
         XCTAssertTrue(VideoCombinationFormatPolicy.options(settings: settings, capability: CaptureCapability()).isEmpty)
     }
 
-    func testUnifiedChoiceKeepsGeneralVideoRateLimitForLegacyStrengths() {
+    func testACTMODE1024ActionDoesNotConstrainFormatWhileLegacyStrengthDoes() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video
         settings.lensID = "wide"
@@ -6152,31 +6169,104 @@ final class VideoCombinationFormatPolicyTests: XCTestCase {
         settings.videoStabilizationChoice = .action
         var capability = CaptureCapability()
         capability.formats = [format("hardware-action", 1280, 720, 480, modes: [5])]
-        let options = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
-        XCTAssertEqual(options.first?.resolution, .hd720)
-        XCTAssertEqual(options.first?.frameRate, 240)
+        let actionOptions = VideoCombinationFormatPolicy.options(settings: settings, capability: capability)
+        XCTAssertEqual(actionOptions.first?.resolution, .hd720)
+        XCTAssertEqual(actionOptions.first?.frameRate, 240)
+        // A legacy strength still filters by its own rung, so a mode-5-only
+        // format is rejected for High.
         settings.videoStabilizationChoice = .high
-        XCTAssertEqual(VideoCombinationFormatPolicy.options(settings: settings, capability: capability), options)
+        XCTAssertTrue(VideoCombinationFormatPolicy.options(settings: settings, capability: capability).isEmpty)
     }
 
-    func testEISON1015AAlwaysEnabledPreservesStoredChoices() {
+    func testEISDEF1024StoredOffStaysOff() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.videoStabilizationChoice = .off
+        XCTAssertEqual(settings.effectiveVideoStabilizationIntent, .off)
+        XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .off)
+    }
+
+    func testEISDEF1024LegacyNilResolvesOn() {
         var settings = ShotGuideCaptureSettings.default
         settings.videoStabilizationChoice = nil
-        settings.shakeStabilizationStrength = .off
-        for (fallback, choice): (CaptureStabilization, VideoStabilizationChoice) in [
-            (.off, .off), (.standard, .low), (.cinematic, .medium), (.auto, .auto)
-        ] {
-            settings.stabilization = fallback
-            XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .auto)
-            XCTAssertEqual(settings.stabilization, fallback)
-            settings.videoStabilizationChoice = choice
-            XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .auto)
-            XCTAssertEqual(settings.videoStabilizationChoice, choice)
-            settings.videoStabilizationChoice = nil
-        }
-        settings.stabilization = .off
-        settings.shakeStabilizationStrength = .high
+        XCTAssertEqual(settings.effectiveVideoStabilizationIntent, .on)
         XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .auto)
+    }
+
+    func testEISDEF1024DefaultIsOn() {
+        XCTAssertEqual(ShotGuideCaptureSettings.default.effectiveVideoStabilizationIntent, .on)
+        XCTAssertEqual(ShotGuideCaptureSettings.default.videoStabilizationChoice, .auto)
+    }
+
+    func testEISDEF1024IntentSurvivesRoundTrip() throws {
+        var settings = ShotGuideCaptureSettings.default
+        settings.videoStabilizationChoice = .off
+        let off = try JSONDecoder().decode(
+            ShotGuideCaptureSettings.self, from: try JSONEncoder().encode(settings))
+        XCTAssertEqual(off.effectiveVideoStabilizationIntent, .off)
+        settings.videoStabilizationChoice = .auto
+        let on = try JSONDecoder().decode(
+            ShotGuideCaptureSettings.self, from: try JSONEncoder().encode(settings))
+        XCTAssertEqual(on.effectiveVideoStabilizationIntent, .on)
+    }
+
+    func testEISDEF1024ApplyLaunchDefaultsPreservesChoice() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.videoStabilizationChoice = .off
+        settings.applyLaunchDefaults()
+        XCTAssertEqual(settings.effectiveVideoStabilizationIntent, .off)
+    }
+
+    func testACTMODE1024ActionIntentCyclesThroughTheSingleControl() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.videoStabilizationChoice = .auto
+        XCTAssertEqual(settings.effectiveVideoStabilizationIntent.next.persistedChoice, .action)
+        settings.videoStabilizationChoice = settings.effectiveVideoStabilizationIntent.next.persistedChoice
+        XCTAssertEqual(settings.effectiveVideoStabilizationIntent, .action)
+        settings.videoStabilizationChoice = settings.effectiveVideoStabilizationIntent.next.persistedChoice
+        XCTAssertEqual(settings.effectiveVideoStabilizationIntent, .off)
+        settings.videoStabilizationChoice = settings.effectiveVideoStabilizationIntent.next.persistedChoice
+        XCTAssertEqual(settings.effectiveVideoStabilizationIntent, .on)
+        XCTAssertEqual(settings.videoStabilizationChoice, .auto)
+    }
+
+    func testACTMODE1024ActionResolvesFiveThenThree() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.videoStabilizationChoice = .action
+        let nominal = settings.videoStabilizationResolution { _ in true }
+        XCTAssertEqual(nominal.resolved, .cinematicExtendedEnhanced)
+        XCTAssertEqual(nominal.candidates,
+                       [.cinematicExtendedEnhanced, .cinematicExtended, .standard])
+        // Heat drops only the strongest Action rung.
+        let hot = settings.videoStabilizationResolution(thermalBand: .hot) { _ in true }
+        XCTAssertEqual(hot.resolved, .cinematicExtended)
+        XCTAssertTrue(hot.isThermallyDegraded)
+    }
+
+    func testACTMODE1024OnNeverRequestsModeFive() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .video
+        settings.videoStabilizationChoice = .auto
+        let resolution = settings.videoStabilizationResolution { _ in true }
+        XCTAssertEqual(resolution.resolved, .cinematicExtended)
+        XCTAssertFalse(resolution.candidates.contains(.cinematicExtendedEnhanced))
+    }
+
+    func testACTMODE1024LegacyStrengthKeepsItsOwnRung() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.videoStabilizationChoice = .high
+        XCTAssertEqual(settings.effectiveVideoStabilizationIntent, .on)
+        XCTAssertEqual(settings.effectiveVideoStabilizationChoice, .high)
+        XCTAssertEqual(settings.videoStabilizationResolution { _ in true }.resolved, .cinematicExtended)
+    }
+
+    func testACTMODE1024ActionSurvivesSettingsRoundTrip() throws {
+        var settings = ShotGuideCaptureSettings.default
+        settings.videoStabilizationChoice = .action
+        let restored = try JSONDecoder().decode(
+            ShotGuideCaptureSettings.self, from: try JSONEncoder().encode(settings))
+        XCTAssertEqual(restored.videoStabilizationChoice, .action)
+        XCTAssertEqual(restored.effectiveVideoStabilizationIntent, .action)
     }
 
     func testAutomaticDeviceDoesNotBorrowOtherLensFormatsAndUsesObservedSensorLabel() {

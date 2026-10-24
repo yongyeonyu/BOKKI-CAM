@@ -728,6 +728,10 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
     private var paused = false
     private var repeatedVideoFrames = 0
     private var uniqueVideoFrames = 0
+    // HFRDR1024E: a frame that cannot be copied is dropped and counted, not
+    // turned into a whole-take failure.
+    private var droppedVideoFrames = 0
+    private var dropReasons: [String: Int] = [:]
 
     init(recorder: HorizonLockMediaSink, format: CMFormatDescription? = nil,
          width: Int = 0, height: Int = 0, maximumVideoBuffers: Int = 12,
@@ -778,9 +782,12 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
 
     func appendVideo(_ sampleBuffer: CMSampleBuffer) {
         guard reserve(video: true) else { return }
-        guard let copied = copyVideo(sampleBuffer) else {
+        // HFRDR1024E: one uncopyable frame must not discard the take. The frame
+        // is dropped with a reason so a sustained failure is still diagnosable.
+        var reason: String?
+        guard let copied = copyVideo(sampleBuffer, failure: &reason) else {
             release(video: true)
-            lock.withLock { failure = HorizonLockRecorderError.writer("Shared movie frame could not be copied at native dimensions.") }
+            recordDroppedVideoFrame(reason: reason ?? "unknown")
             return
         }
         queue.async { [self] in
@@ -788,6 +795,21 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
             guard lock.withLock({ !cancelled && failure == nil }) else { return }
             appendPacedVideo(copied)
         }
+    }
+
+    private func recordDroppedVideoFrame(reason: String) {
+        let (count, shouldLog) = lock.withLock { () -> (Int, Bool) in
+            droppedVideoFrames += 1
+            dropReasons[reason, default: 0] += 1
+            let count = droppedVideoFrames
+            return (count, count == 1 || count % 60 == 0)
+        }
+        guard shouldLog else { return }
+        CameraDiagnostics.shared.record("shared_movie_frame_dropped", fields: [
+            "dropped_video_frames": String(count),
+            "drop_reason": reason,
+            "buffer_limit": String(maximumVideoBuffers)
+        ])
     }
 
     func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String) {
@@ -812,12 +834,14 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             queue.async { continuation.resume() }
         }
-        let state = lock.withLock { (failure, cancelled, peakVideo) }
+        let state = lock.withLock { (failure, cancelled, peakVideo, droppedVideoFrames, dropReasons) }
         CameraDiagnostics.shared.record("shared_movie_encoder_queue_drained", fields: [
             "peak_video_buffers": String(state.2), "buffer_limit": String(maximumVideoBuffers),
             "failed": String(state.0 != nil),
             "unique_source_video_frames": String(uniqueVideoFrames),
-            "held_video_frames": String(repeatedVideoFrames)])
+            "held_video_frames": String(repeatedVideoFrames),
+            "dropped_video_frames": String(state.3),
+            "drop_reasons": Self.describeDropReasons(state.4)])
         guard !state.1 else { throw HorizonLockRecorderError.alreadyFinished }
         if let error = state.0 {
             // RVWAP1015A: finish the already-admitted media for local recovery.
@@ -883,34 +907,74 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
         return copy
     }
 
-    private func copyVideo(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
-        guard let source = CMSampleBufferGetImageBuffer(sample),
-              let format = CMSampleBufferGetFormatDescription(sample) else { return nil }
+    private static func describeDropReasons(_ reasons: [String: Int]) -> String {
+        reasons.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: ";")
+    }
+
+    private func copyVideo(_ sample: CMSampleBuffer, failure: inout String?) -> CMSampleBuffer? {
+        guard let source = CMSampleBufferGetImageBuffer(sample) else {
+            failure = "missing_image_buffer"
+            return nil
+        }
+        guard let format = CMSampleBufferGetFormatDescription(sample) else {
+            failure = "missing_format_description"
+            return nil
+        }
         // A Horizon frame may be smaller than the source sensor. Create its
         // private pool from the actual first processed frame, never upscale it.
-        guard let pool = lock.withLock({
-            if let pool { return pool }
-            let created = try? Self.makePool(format: format, width: CVPixelBufferGetWidth(source),
-                height: CVPixelBufferGetHeight(source))
-            self.pool = created
-            return created
-        }) else { return nil }
+        let creation = lock.withLock { () -> (CVPixelBufferPool?, String?) in
+            if let pool { return (pool, nil) }
+            do {
+                let created = try Self.makePool(format: format, width: CVPixelBufferGetWidth(source),
+                    height: CVPixelBufferGetHeight(source))
+                self.pool = created
+                return (created, nil)
+            } catch {
+                return (nil, "\(error)")
+            }
+        }
+        guard let pool = creation.0 else {
+            failure = "pool_creation(\(creation.1 ?? "unknown"))"
+            return nil
+        }
         var allocated: CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pool,
-            [kCVPixelBufferPoolAllocationThresholdKey: maximumVideoBuffers] as CFDictionary, &allocated) == kCVReturnSuccess,
-            let destination = allocated,
-            CVPixelBufferGetWidth(source) == CVPixelBufferGetWidth(destination),
-            CVPixelBufferGetHeight(source) == CVPixelBufferGetHeight(destination),
-            CVPixelBufferLockBaseAddress(source, .readOnly) == kCVReturnSuccess else { return nil }
+        let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(kCFAllocatorDefault, pool,
+            [kCVPixelBufferPoolAllocationThresholdKey: maximumVideoBuffers] as CFDictionary, &allocated)
+        guard status == kCVReturnSuccess, let destination = allocated else {
+            failure = "pool_allocation(\(status))"
+            return nil
+        }
+        let sourceWidth = CVPixelBufferGetWidth(source)
+        let sourceHeight = CVPixelBufferGetHeight(source)
+        guard sourceWidth == CVPixelBufferGetWidth(destination),
+              sourceHeight == CVPixelBufferGetHeight(destination) else {
+            failure = "geometry(\(sourceWidth)x\(sourceHeight)->\(CVPixelBufferGetWidth(destination))x\(CVPixelBufferGetHeight(destination)))"
+            return nil
+        }
+        guard CVPixelBufferLockBaseAddress(source, .readOnly) == kCVReturnSuccess else {
+            failure = "source_lock"
+            return nil
+        }
         defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
-        guard CVPixelBufferLockBaseAddress(destination, []) == kCVReturnSuccess else { return nil }
+        guard CVPixelBufferLockBaseAddress(destination, []) == kCVReturnSuccess else {
+            failure = "destination_lock"
+            return nil
+        }
         defer { CVPixelBufferUnlockBaseAddress(destination, []) }
         let planes = CVPixelBufferGetPlaneCount(source)
-        guard planes == CVPixelBufferGetPlaneCount(destination) else { return nil }
+        guard planes == CVPixelBufferGetPlaneCount(destination) else {
+            failure = "plane_mismatch"
+            return nil
+        }
         for plane in 0..<max(1, planes) {
             let src = planes > 0 ? CVPixelBufferGetBaseAddressOfPlane(source, plane) : CVPixelBufferGetBaseAddress(source)
             let dst = planes > 0 ? CVPixelBufferGetBaseAddressOfPlane(destination, plane) : CVPixelBufferGetBaseAddress(destination)
-            guard let src, let dst else { return nil }
+            guard let src, let dst else {
+                failure = "plane_address(\(plane))"
+                return nil
+            }
             let srcStride = planes > 0 ? CVPixelBufferGetBytesPerRowOfPlane(source, plane) : CVPixelBufferGetBytesPerRow(source)
             let dstStride = planes > 0 ? CVPixelBufferGetBytesPerRowOfPlane(destination, plane) : CVPixelBufferGetBytesPerRow(destination)
             let rows = planes > 0 ? CVPixelBufferGetHeightOfPlane(source, plane) : CVPixelBufferGetHeight(source)
@@ -918,10 +982,16 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
         }
         CVBufferPropagateAttachments(source, destination)
         var timing = CMSampleTimingInfo()
-        guard CMSampleBufferGetSampleTimingInfo(sample, at: 0, timingInfoOut: &timing) == noErr else { return nil }
+        guard CMSampleBufferGetSampleTimingInfo(sample, at: 0, timingInfoOut: &timing) == noErr else {
+            failure = "timing"
+            return nil
+        }
         var result: CMSampleBuffer?
         guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: destination,
-            formatDescription: format, sampleTiming: &timing, sampleBufferOut: &result) == noErr else { return nil }
+            formatDescription: format, sampleTiming: &timing, sampleBufferOut: &result) == noErr else {
+            failure = "sample_buffer"
+            return nil
+        }
         if let result { CMPropagateAttachments(sample, destination: result) }
         return result
     }

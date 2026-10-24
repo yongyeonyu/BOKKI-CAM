@@ -5,6 +5,20 @@ import Photos
 
 // RFC1231006: A single owner for staging, Photos transactions and recovery.
 // Capture-session mutations remain in CameraCaptureService.
+
+/// PHSAVE1025: a durably staged payload whose Photos transaction has not run
+/// yet. Staging already wrote the encoded file atomically and its journal, so
+/// this handle survives app termination and can be committed later — or picked
+/// up by `retryPendingPhotoLibraryMedia` if the commit never happens.
+///
+/// The shutter no longer waits for `performChanges`: it waits only until the
+/// handle exists. That is the difference between this app and the stock camera.
+struct PhotoSaveHandle: Sendable, Equatable {
+    let id: String
+    let directory: URL
+    let isDeferredProxy: Bool
+}
+
 actor CameraPhotoLibraryImporter {
     private var isRetryingPendingPhotoLibraryMedia = false
     // PHFAST1006: Serialize Photos imports across actor re-entry so foreground
@@ -29,6 +43,63 @@ actor CameraPhotoLibraryImporter {
         return result.saved
     }
 
+    /// PHSAVE1025: stage only. The caller releases the shutter as soon as this
+    /// returns and commits the handle afterwards, off the capture path.
+    func stagePhotoToLibrary(
+        _ data: Data,
+        pairedVideoURL: URL?,
+        isDeferredProxy: Bool,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) throws -> PhotoSaveHandle {
+        let pending = try stagePendingPhoto(
+            data: data,
+            pairedVideoURL: pairedVideoURL,
+            isDeferredProxy: isDeferredProxy,
+            metadataSnapshot: metadataSnapshot
+        )
+        return PhotoSaveHandle(
+            id: pending.job.id,
+            directory: pending.directory,
+            isDeferredProxy: isDeferredProxy
+        )
+    }
+
+    /// Commit a handle produced by `stagePhotoToLibrary`.
+    ///
+    /// Failure is not data loss: the staged payload and its journal stay on
+    /// disk and `retryPendingPhotoLibraryMedia` will pick them up. The thrown
+    /// error only tells the caller that the asset is not in Photos *yet*.
+    func commitPhotoSave(_ handle: PhotoSaveHandle) async throws -> String {
+        guard let job = PendingPhotoLibraryMediaStore.load(handle.directory) else {
+            throw CaptureError.saveFailed("The staged photo payload could not be read.")
+        }
+        let staged = StagedPhotoLibraryMedia(job: job, directory: handle.directory)
+        let status = await requestPhotoLibraryAuthorizationIfNeeded()
+        try Task.checkCancellation()
+        guard status == .authorized || status == .limited else {
+            recordPendingPhotoLibraryMedia(staged, reason: "authorization_\(status.rawValue)")
+            throw CaptureError.saveFailed("Photo library access is required to finish saving.")
+        }
+        let commitStarted = ProcessInfo.processInfo.systemUptime
+        do {
+            let identifier = try await savePendingPhotoLibraryMedia(job, directory: handle.directory)
+            PendingPhotoLibraryMediaStore.remove(handle.directory)
+            let payloadBytes = (try? FileManager.default.attributesOfItem(
+                atPath: handle.directory.appendingPathComponent(job.payloadFilename).path
+            )[.size] as? Int) ?? 0
+            CameraDiagnostics.shared.record("photo_library_save_completed", fields: [
+                "id": job.id, "asset_identifier": identifier,
+                "payload_bytes": String(payloadBytes),
+                "commit_milliseconds": String((ProcessInfo.processInfo.systemUptime - commitStarted) * 1_000),
+                "deferred": "true"
+            ])
+            return identifier
+        } catch {
+            recordPendingPhotoLibraryMedia(staged, reason: "deferred_commit_failed")
+            throw error
+        }
+    }
+
     func savePhotoToLibraryWithIdentifier(
         _ data: Data,
         pairedVideoURL: URL?,
@@ -50,6 +121,10 @@ actor CameraPhotoLibraryImporter {
             return (false, nil)
         }
         let identifier: String
+        // PHSAVE1025: staging and the Photos transaction are separate costs.
+        // `total_milliseconds` alone cannot tell a slow disk write from a slow
+        // `performChanges`, so the commit window is measured on its own.
+        let commitStarted = ProcessInfo.processInfo.systemUptime
         do {
             identifier = try await savePendingPhotoLibraryMedia(
                 pending.job,
@@ -60,9 +135,11 @@ actor CameraPhotoLibraryImporter {
             recordPendingPhotoLibraryMedia(pending, reason: "save_failed")
             throw error
         }
+        let commitMilliseconds = (ProcessInfo.processInfo.systemUptime - commitStarted) * 1_000
         CameraDiagnostics.shared.record("photo_library_save_completed", fields: [
             "id": pending.job.id, "asset_identifier": identifier,
             "payload_bytes": String(data.count), "staging_milliseconds": String(stagingMilliseconds),
+            "commit_milliseconds": String(commitMilliseconds),
             "total_milliseconds": String((ProcessInfo.processInfo.systemUptime - savingStarted) * 1_000)
         ])
         return (true, identifier)

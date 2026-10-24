@@ -141,7 +141,12 @@ final class CameraModePolicyRegistryTests: XCTestCase {
                 "\(mode)"
             )
             XCTAssertFalse(descriptor.videoDataOutput, "\(mode)")
-            XCTAssertEqual(descriptor.metadataOutput, mode == .cinematic, "\(mode)")
+            // QRLIVE1018A: 사진 계열 모드는 라이브 프리뷰에서 QR을 읽으므로 메타데이터 출력이 필요하다.
+            XCTAssertEqual(
+                descriptor.metadataOutput,
+                mode == .cinematic || mode.isPhotoMode,
+                "\(mode)"
+            )
             XCTAssertEqual(
                 descriptor.audioInput,
                 mode.requiresVideoRecording ? mode != .timeLapse : true,

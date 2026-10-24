@@ -108,19 +108,18 @@ enum VideoCombinationFormatPolicy {
     private static func collectOptions(
         settings: ShotGuideCaptureSettings, formats: [CameraFormat], deviceID: String?
     ) -> [DualCaptureVideoOption] {
-        guard actionHorizonLockStatus(for: settings) == .available else { return [] }
-        if settings.singleCameraMode == .video, settings.effectiveVideoStabilizationChoice == .action,
-           #unavailable(iOS 18.0) { return [] }
+        // ACTMODE1024: Action no longer empties the list (its `#unavailable`
+        // branch and the 720p/240 fps relaxations were dead). Action + Horizon
+        // is reported by the control instead of hiding every resolution.
         let stabilization = stabilizationMode(for: settings)
-        let isAction = settings.singleCameraMode == .video && settings.effectiveVideoStabilizationChoice == .action
         var result = Set<DualCaptureVideoOption>()
         for format in formats where (deviceID == nil || format.deviceID == deviceID) && format.position == settings.position {
             guard format.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled),
                   stabilization.map({ format.supportedStabilizationModes.contains($0.rawValue) }) ?? true else { continue }
             let resolution = CaptureVideoResolution(width: format.width, height: format.height)
-            guard isAction || resolution.atLeastHD720 else { continue }
+            guard resolution.atLeastHD720 else { continue }
             let rates = [24.0, 25, 30, 48, 50, 60, 120, 240, format.maximumFrameRate]
-            for fps in rates where fps.isFinite && fps > 0 && (isAction || fps <= 240.01)
+            for fps in rates where fps.isFinite && fps > 0 && fps <= 240.01
                 && fps >= format.minimumFrameRate - 0.01 && fps <= format.maximumFrameRate + 0.01 {
                 if settings.horizonLockMode.isEnabled,
                    CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(

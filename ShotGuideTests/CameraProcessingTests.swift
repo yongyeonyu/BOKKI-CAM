@@ -958,6 +958,10 @@ final class CameraProcessingTests: XCTestCase {
     func testRECICL1005NativeCinematicWarmStartRecordsSelected4KFormat() async throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != nil,
                       "Native Cinematic requires a physical supported iPhone")
+        // 2026-10-24: 권한이 없으면 service.start가 반환되지 않아 15분 이상 멈춘다.
+        // 다른 실기기 검사와 동일하게 권한이 없으면 skip한다(아이폰 18 Pro Max에서 재현).
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+                          "Existing camera permission required")
         let service = CameraCaptureService()
         var rows: [[String: String]] = []
         do {
@@ -1384,18 +1388,29 @@ final class CameraProcessingTests: XCTestCase {
                         nativePreview = reference
                     }
                     var settled = snapshot
-                    let deadline = ProcessInfo.processInfo.systemUptime + 2
-                    while (settled.activeVideoStabilizationModeRawValue == nil
-                        || (settled.activeVideoStabilizationModeRawValue ?? 0) == 0),
-                          ProcessInfo.processInfo.systemUptime < deadline {
-                        try await Task.sleep(for: .milliseconds(50))
-                        settled = await service.currentCapability()
+                    // ACTMODE1024: an explicit Off resolves to Off, so only an
+                    // enabled choice has anything to settle.
+                    if choice != .off {
+                        let deadline = ProcessInfo.processInfo.systemUptime + 2
+                        while (settled.activeVideoStabilizationModeRawValue ?? 0) == 0,
+                              ProcessInfo.processInfo.systemUptime < deadline {
+                            try await Task.sleep(for: .milliseconds(50))
+                            settled = await service.currentCapability()
+                        }
                     }
-                    // EISON1015A: the effective choice is always automatic, so even a stored
-                    // Off resolves to a supported low-latency mode before recording starts.
-                    XCTAssertTrue([1, 6].contains(settled.preferredVideoStabilizationModeRawValue ?? 0))
-                    XCTAssertTrue([1, 6].contains(settled.activeVideoStabilizationModeRawValue ?? 0),
-                                  "Stabilization must be active before the recording button is pressed")
+                    // ACTMODE1024: the expected rung comes from the ladder the
+                    // policy owns — On is 3→1, Action is 5→3→1 — not from the
+                    // former fixed [1, 6] system-Auto pair.
+                    let expectedModes: [Int] = switch choice {
+                    case .off: [0]
+                    case .action: [5, 3, 1]
+                    default: [3, 1]
+                    }
+                    let preferredMode = settled.preferredVideoStabilizationModeRawValue ?? -99
+                    XCTAssertTrue(expectedModes.contains(preferredMode),
+                                  "choice=\(choice.rawValue) preferred=\(preferredMode)")
+                    XCTAssertEqual(settled.activeVideoStabilizationModeRawValue ?? -99, preferredMode,
+                                   "The applied mode must match the resolved rung before the button is pressed")
                     XCTAssertEqual(settled.activeVideoResolution, settings.videoResolution)
                     XCTAssertEqual(settled.activeVideoFrameRate ?? 0, 30, accuracy: 0.1)
                     let preview = try XCTUnwrap(nativePreview)

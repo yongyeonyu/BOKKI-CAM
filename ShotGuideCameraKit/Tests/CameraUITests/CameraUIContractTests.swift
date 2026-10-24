@@ -20,14 +20,15 @@ final class CameraUIContractTests: XCTestCase {
         XCTAssertEqual(CameraUIControlMetrics.topBarContentHorizontalPadding, 8)
         XCTAssertEqual(CameraUIControlMetrics.topBarOuterMargin, 8)
         XCTAssertEqual(CameraUIControlMetrics.bottomControlsHeight, 218)
-        XCTAssertEqual(CameraUIControlMetrics.expandedPanelMaximumHeight, 300)
-        XCTAssertEqual(CameraUIControlMetrics.expandedPanelLandscapeMaximumHeight, 100)
+        // UIPAN1018A: 패널이 모드 행을 스크롤 없이 담도록 300→460, 100→160으로 커졌다.
+        XCTAssertEqual(CameraUIControlMetrics.expandedPanelMaximumHeight, 460)
+        XCTAssertEqual(CameraUIControlMetrics.expandedPanelLandscapeMaximumHeight, 160)
         XCTAssertEqual(CameraUIControlMetrics.expandedPanelBottomSpacing, 10)
         XCTAssertEqual(CameraUIControlMetrics.sideControlVerticalOffset, -41)
         XCTAssertEqual(CameraUIControlMetrics.shutterVerticalOffset, -22)
         XCTAssertEqual(CameraUIControlMetrics.modePickerVerticalOffset, -53)
         XCTAssertEqual(CameraUIControlMetrics.bottomControlsVerticalOffset, 57)
-        XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 900), 300)
+        XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 900), 460)
         XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 372), 84)
         XCTAssertEqual(CameraUIControlMetrics.expandedPanelHeight(availableHeight: 280), 0)
         XCTAssertEqual(
@@ -35,7 +36,7 @@ final class CameraUIContractTests: XCTestCase {
                 availableWidth: 1_366,
                 availableHeight: 1_024
             ),
-            100
+            160
         )
     }
 

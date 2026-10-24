@@ -46,8 +46,130 @@ public enum VideoStabilizationChoice: String, Codable, CaseIterable, Hashable, S
     case action
 
     // STBAUT1011: keep persisted cases decodable, expose one enabled behavior.
-    public static let userChoices: [Self] = [.off, .auto]
+    // ACTMODE1024: Action is a user-visible third state again.
+    public static let userChoices: [Self] = [.off, .auto, .action]
     public var unified: Self { self == .off ? .off : .auto }
+}
+
+/// EISDEF1024 / ACTMODE1024: the user's explicit intent. `nil` in a decoded
+/// settings document means "written before this choice existed" and resolves to
+/// `.on`; only an explicit `.off` turns hardware stabilization off.
+public enum VideoStabilizationIntent: String, Codable, CaseIterable, Hashable, Sendable {
+    case off
+    case on
+    case action
+
+    public var isEnabled: Bool { self != .off }
+
+    public var displayName: String {
+        switch self {
+        case .off: "Off"
+        case .on: "On"
+        case .action: "Action"
+        }
+    }
+
+    /// ACTMODE1024: one control cycles Off → On → Action → Off.
+    public var next: Self {
+        switch self {
+        case .off: .on
+        case .on: .action
+        case .action: .off
+        }
+    }
+
+    /// ACTMODE1024: `videoStabilizationChoice` stays the only persisted value.
+    public var persistedChoice: VideoStabilizationChoice {
+        switch self {
+        case .off: .off
+        case .on: .auto
+        case .action: .action
+        }
+    }
+}
+
+/// EISDEF1024: why the resolved preference is not the strongest candidate.
+/// A request is not proof of stabilization, so every downgrade is named.
+public enum VideoStabilizationResolutionReason: String, Equatable, Sendable {
+    case requestedOff
+    case horizonRollConflict
+    case cinematicMode
+    case formatUnsupported
+    case connectionUnsupported
+    case activeModeStayedOff
+    /// ACTMODE1024: the thermal guard removed the strongest rung on purpose.
+    case thermalGuard
+}
+
+/// ACTMODE1024: a coarse device heat band. `VideoModes` cannot import
+/// `DeviceHealthKit`, so the app maps `ProcessInfo.thermalState` into this.
+public enum VideoStabilizationThermalBand: String, Equatable, Sendable {
+    case nominal
+    case hot
+}
+
+/// EISDEF1024: the ordered ladder and its outcome. `candidates` is strongest
+/// first and never contains `.automatic` (which can select a lookahead path of
+/// unpredictable latency) or preview-only modes.
+public struct VideoStabilizationResolution: Equatable, Sendable {
+    public let requested: VideoStabilizationIntent
+    public let candidates: [VideoConnectionStabilizationPreference]
+    public let resolved: VideoConnectionStabilizationPreference
+    public let reason: VideoStabilizationResolutionReason?
+
+    public init(requested: VideoStabilizationIntent,
+                candidates: [VideoConnectionStabilizationPreference],
+                resolved: VideoConnectionStabilizationPreference,
+                reason: VideoStabilizationResolutionReason?) {
+        self.requested = requested
+        self.candidates = candidates
+        self.resolved = resolved
+        self.reason = reason
+    }
+
+    /// True when the strongest candidate was not available.
+    public var isDegraded: Bool {
+        requested.isEnabled && resolved != .off && candidates.first != resolved
+    }
+
+    /// True when the user asked for stabilization but nothing is applied.
+    public var isTerminalOff: Bool { requested.isEnabled && resolved == .off }
+
+    /// ACTMODE1024: the strongest rung was removed because the device is hot.
+    public var isThermallyDegraded: Bool { reason == .thermalGuard }
+
+    /// Candidates at or below the resolved rung, strongest first. A settle
+    /// failure walks this list instead of retrying the same unsupported mode.
+    public var remainingCandidates: [VideoConnectionStabilizationPreference] {
+        guard resolved != .off, let index = candidates.firstIndex(of: resolved) else {
+            return resolved == .off ? [] : candidates
+        }
+        return Array(candidates[index...])
+    }
+}
+
+/// ACTMODE1024: what the Action state actually delivers right now. The UI shows
+/// this instead of pretending that requesting mode 5 is the same as getting it.
+public enum VideoActionStabilizationState: Equatable, Sendable {
+    /// The enhanced extended algorithm is applied.
+    case active
+    /// A weaker rung was applied instead.
+    case reduced(VideoConnectionStabilizationPreference)
+    /// The request cannot run in this configuration (for example Horizon Lock).
+    case blocked(VideoStabilizationResolutionReason)
+    /// Nothing is applied and no rung exists for this sensor/format.
+    case unavailable
+
+    /// ACTMODE1024: one stable string for diagnostics and device probes, so a
+    /// test can assert what the control shows without parsing descriptions.
+    public var diagnosticValue: String {
+        switch self {
+        case .active: "active"
+        case .reduced(let preference): "reduced:\(preference.rawValue)"
+        case .blocked(let reason): "blocked:\(reason.rawValue)"
+        case .unavailable: "unavailable"
+        }
+    }
 }
 
 public enum VideoConnectionStabilizationPreference: String, Sendable {
@@ -70,6 +192,22 @@ public enum VideoConnectionStabilizationPreference: String, Sendable {
         case .previewOptimized: 4
         case .lowLatency: 6
         case .automatic: -1
+        }
+    }
+
+    /// ACTMODE1024: reverse lookup for a connection readback. Returns nil for a
+    /// raw value this build does not know.
+    public init?(modeRawValue: Int) {
+        switch modeRawValue {
+        case 0: self = .off
+        case 1: self = .standard
+        case 2: self = .cinematic
+        case 3: self = .cinematicExtended
+        case 4: self = .previewOptimized
+        case 5: self = .cinematicExtendedEnhanced
+        case 6: self = .lowLatency
+        case -1: self = .automatic
+        default: return nil
         }
     }
 }
@@ -119,6 +257,90 @@ public enum VideoModeStabilizationPolicy {
         if supportsStandard { return .standard }
         return nil
     }
+    /// ACTMODE1024: normal On. Mode 5 is reserved for Action so the third state
+    /// is a real hardware difference, not a label (UIMIN1017A).
+    public static let hardwareStabilizationLadder: [VideoConnectionStabilizationPreference] = [
+        .cinematicExtended, .standard
+    ]
+
+    /// ACTMODE1024: Action requests Apple's enhanced extended algorithm first and
+    /// reports the rung it actually landed on.
+    public static let actionStabilizationLadder: [VideoConnectionStabilizationPreference] = [
+        .cinematicExtendedEnhanced, .cinematicExtended, .standard
+    ]
+
+    /// ACTMODE1024: the ladder for an intent. Never `.automatic`, never a
+    /// preview-only mode.
+    public static func ladder(for intent: VideoStabilizationIntent)
+        -> [VideoConnectionStabilizationPreference] {
+        switch intent {
+        case .off: []
+        case .on: hardwareStabilizationLadder
+        case .action: actionStabilizationLadder
+        }
+    }
+
+    /// EISDEF1024 / ACTMODE1024: resolve the user's intent against the device's
+    /// actual support. `supports` must answer for the already-selected format so
+    /// this function cannot relax a resolution/frame-rate/HDR constraint.
+    public static func resolution(
+        intent: VideoStabilizationIntent,
+        mode: CameraMode,
+        horizonLockEnabled: Bool,
+        thermalBand: VideoStabilizationThermalBand = .nominal,
+        supports: (VideoConnectionStabilizationPreference) -> Bool
+    ) -> VideoStabilizationResolution {
+        guard intent.isEnabled else {
+            return VideoStabilizationResolution(
+                requested: .off, candidates: [], resolved: .off, reason: .requestedOff)
+        }
+        if horizonLockEnabled, supportsUserChoice(for: mode) || mode == .cinematic {
+            // Hardware EIS warps roll as well, which fights the gravity-based
+            // Horizon renderer. HZSEIS1024 supplies shake reduction instead.
+            return VideoStabilizationResolution(
+                requested: intent, candidates: [], resolved: .off, reason: .horizonRollConflict)
+        }
+        if mode == .cinematic || mode == .spatialVideo {
+            // Cinematic keeps its own extended algorithm; the ladder describes
+            // the general Video camera only.
+            return VideoStabilizationResolution(
+                requested: intent, candidates: [.cinematicExtended],
+                resolved: .cinematicExtended, reason: .cinematicMode)
+        }
+        var ladder = ladder(for: intent)
+        // ACTMODE1024: heat removes the strongest rung only when it was the rung
+        // this format could actually run; otherwise the format reason stands.
+        var thermalTrimmed = false
+        if thermalBand == .hot, intent == .action, ladder.count > 1, supports(ladder[0]) {
+            ladder.removeFirst()
+            thermalTrimmed = true
+        }
+        if let resolved = ladder.first(where: supports) {
+            return VideoStabilizationResolution(
+                requested: intent, candidates: ladder, resolved: resolved,
+                reason: thermalTrimmed ? .thermalGuard
+                    : resolved == ladder[0] ? nil : .formatUnsupported)
+        }
+        return VideoStabilizationResolution(
+            requested: intent, candidates: ladder, resolved: .off,
+            reason: thermalTrimmed ? .thermalGuard : .connectionUnsupported)
+    }
+
+    /// ACTMODE1024: map a resolution to what the Action control should show.
+    public static func actionState(_ resolution: VideoStabilizationResolution)
+        -> VideoActionStabilizationState? {
+        guard resolution.requested == .action else { return nil }
+        switch resolution.resolved {
+        case .cinematicExtendedEnhanced: return .active
+        case .cinematicExtended, .standard, .cinematic, .previewOptimized, .lowLatency:
+            return .reduced(resolution.resolved)
+        case .off:
+            if let reason = resolution.reason, reason != .requestedOff { return .blocked(reason) }
+            return .unavailable
+        case .automatic: return .reduced(.automatic)
+        }
+    }
+
     /// These recording families share the explicit user selection. Creator
     /// uses either a single movie connection or two data connections.
     public static func supportsUserChoice(for mode: CameraMode) -> Bool {
@@ -293,9 +515,11 @@ public enum VideoModeStabilizationPolicy {
         case .low: .standard
         case .medium: .cinematic
         case .high: .cinematicExtended
-        // EISON1015A: retain the Action algorithm selection for future work,
-        // but never enter its lookahead path in this release.
-        // case .action: .cinematicExtendedEnhanced
+        // ACTMODE1024: this is a *format-selection* hint, not the recording
+        // request. Returning mode 5 here would let format selection drop a
+        // resolution the sensor cannot stabilize at (CRITFL1005). Action's real
+        // request is the ladder in `resolution(intent:...)`, which degrades at
+        // runtime instead of silently changing the user's raster.
         case .action: .automatic
         }
     }

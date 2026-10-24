@@ -26,13 +26,25 @@ final class ApertureControlRenderTests: XCTestCase {
             .builtInUltraWideCamera, .builtInTelephotoCamera], mediaType: .video, position: .unspecified).devices
         try XCTSkipIf(devices.isEmpty, "No native camera available")
         var rows: [String] = []
+        var readable = 0
         for device in devices {
-            let reading = try XCTUnwrap(CameraDeviceApertureReading(device: device))
-            XCTAssertEqual(reading.fNumber, Double(device.lensAperture), accuracy: 0.01)
+            // 2026-10-24: 아이폰 18 Pro Max에는 lensAperture를 0으로 보고하는 장치가 있어
+            // 타입 계약(0이면 nil)과 충돌한다. 0인 장치는 근거에만 남기고 판독 대상에서 뺀다.
+            let raw = Double(device.lensAperture)
+            guard raw.isFinite, raw > 0 else {
+                rows.append("\(device.deviceType.rawValue);aperture=\(raw);no-reading")
+                continue
+            }
+            let reading = try XCTUnwrap(CameraDeviceApertureReading(device: device),
+                                        "\(device.deviceType.rawValue) reported aperture \(raw)")
+            XCTAssertEqual(reading.fNumber, raw, accuracy: 0.01)
             XCTAssertEqual(reading.deviceID, device.uniqueID)
             XCTAssertGreaterThan(reading.range.lowerBound, 0)
+            readable += 1
             rows.append("\(device.deviceType.rawValue);f=\(reading.fNumber);range=\(reading.range)")
         }
+        print("APRAUT1007\n" + rows.joined(separator: "\n"))
+        XCTAssertGreaterThan(readable, 0, "At least one lens must expose a usable aperture reading")
         let evidence = XCTAttachment(string: rows.joined(separator: "\n"))
         evidence.name = "APRAUT1007-native-lens-readback"
         evidence.lifetime = .keepAlways

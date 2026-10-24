@@ -276,6 +276,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 recordCameraScreenEvent("camera_ui_scene_phase_changed", fields: [
                     "phase": String(describing: phase)
                 ])
+                // UXOPT04: 화면이 비활성이면 편집 모드를 유지하지 않는다.
+                if phase != .active { endWaveformEditing(reason: "scene_inactive") }
                 switch phase {
                 case .active:
                     camera.resumePreview()
@@ -287,6 +289,17 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 default:
                     break
                 }
+            }
+            // UXOPT04: 편집 모드의 전제가 사라지면 자동 종료한다.
+            // 남아 있으면 종료 버튼이 사라진 채 오버레이가 녹화 중 드래그된다.
+            .onChange(of: supportsAudioWaveform) { _, supported in
+                if !supported { endWaveformEditing(reason: "waveform_unsupported") }
+            }
+            .onChange(of: camera.settings.waveformEnabled) { _, enabled in
+                if !enabled { endWaveformEditing(reason: "waveform_disabled") }
+            }
+            .onChange(of: camera.isRecording) { _, recording in
+                if recording { endWaveformEditing(reason: "recording_started") }
             }
             .fullScreenCover(isPresented: $showingRecentCapture, onDismiss: camera.resumePreview) {
                 PhotoLibraryView(recentCapture: camera.recentResult)
@@ -1328,7 +1341,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .padding(.horizontal, 24)
                         .padding(.bottom, 150)
                 }
+                // UXSTA1024K: a start that is still failing must stay above the expanded settings
+                // panel (zIndex 10). While the camera cannot start the panel is unusable, and its
+                // full-screen surface would otherwise swallow the retry tap.
                 cameraAccessOverlay
+                    .zIndex(cameraAccessOverlayZIndex)
                 diagnosticsStatusOverlay
                 launchRecoveryOverlay
                 if showingResourceStatus {
@@ -1890,7 +1907,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         var notices: [String] = []
         if camera.settings.horizonLockMode.isEnabled,
            camera.settings.effectiveVideoStabilizationChoice != .off {
-            notices.append("Horizon Lock active · Hardware shake stabilization off")
+            // ACTMODE1024: Action cannot run with Horizon Lock; say what runs instead.
+            if camera.settings.effectiveVideoStabilizationIntent == .action {
+                notices.append("Action unavailable with Horizon Lock · Gyro stabilization active")
+            } else {
+                notices.append("Horizon Lock active · Hardware shake stabilization off")
+            }
+        } else if camera.settings.effectiveVideoStabilizationIntent == .action {
+            notices.append("Action stabilization · Cropped field of view")
         }
         if camera.settings.videoCaptureFraming == .landscape {
             notices.append("Landscape crop · No upscale · Overrides sensor rotation")
@@ -2523,6 +2547,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             recordingControlPhase: camera.recordingControlPhase,
             recordingRestartQueued: camera.recordingRestartQueued,
             isCaptureReady: camera.accessState == .ready,
+            isModeTransitioning: camera.isModeTransitioning,
             resourceHealth: camera.resourceHealth,
             configuredOverlayGridSlots: overlayGridLibrary.configuredSlots,
             configuredOverlayPhotoSlots: overlayGridPhotoLibrary.configuredSlots,
@@ -2628,6 +2653,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             "surface": surface,
             "presented": String(isPresented)
         ])
+    }
+
+    /// UXOPT04: 편집 모드 종료를 한 곳에서 처리한다.
+    /// 사유를 진단 로그에 남겨, UI 자동화가 막힌 기기에서도 로그로 해제를 확인할 수 있게 한다.
+    private func endWaveformEditing(reason: String) {
+        guard isWaveformEditing else { return }
+        isWaveformEditing = false
+        recordCameraScreenEvent("camera_ui_waveform_editing_ended", fields: ["reason": reason])
     }
 
     private func recordCameraScreenEvent(
@@ -3423,7 +3456,13 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private var errorPresented: Binding<Bool> {
         Binding(
-            get: { camera.lastError != nil && camera.screenRecordingRecovery == nil },
+            get: {
+                // UXSTA1024K: the full-screen start-failure surface owns the message and the retry;
+                // a modal on top of it blocks that button.
+                camera.lastError != nil
+                    && camera.screenRecordingRecovery == nil
+                    && !camera.isStartFailureSurfaced
+            },
             set: { if !$0 { camera.lastError = nil } }
         )
     }
@@ -3502,6 +3541,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         } else if camera.isRecording {
             VStack(spacing: 4) {
                 Text(Self.durationFormatter.string(from: camera.recordingDuration) ?? "00:00")
+                    // UXOPT03: 표시 경과 시간을 계측할 수 있도록 식별자만 노출한다(시각 변화 없음).
+                    .accessibilityIdentifier("shotguide.camera.recordingDuration")
                 if let audioStatus = camera.airPodsRecordingStatus {
                     Text(audioStatus).font(.caption).multilineTextAlignment(.center)
                         .accessibilityIdentifier("shotguide.camera.airpodsAudioStatus")
@@ -3545,28 +3586,57 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
     }
 
+    /// UXSTA1024K: the start-failure surface owns the screen while a start is failing, so it has to
+    /// out-rank the expanded settings panel (10) or the retry button is unreachable.
+    private var cameraAccessOverlayZIndex: Double {
+        switch camera.startStatus {
+        case .preparing, .failed: 11
+        case .idle: 0
+        }
+    }
+
     @ViewBuilder
     private var cameraAccessOverlay: some View {
         switch camera.accessState {
         case .ready:
             EmptyView()
-        case .checking:
-            cameraStatusView(
-                symbol: "camera",
-                title: cameraUIString("camera.access.state.checking"),
-                detail: cameraUIString("camera.access.detail.checking")
-            )
         case .restricted, .denied:
             // MDMUIX1001: the preview carries the notice; controls remain exposed.
             EmptyView()
-        case .unavailable:
-            cameraStatusView(
-                symbol: "camera.fill",
-                title: cameraUIString("camera.access.state.unavailable"),
-                detail: cameraUIString("camera.access.detail.unavailable"),
-                onReturnToPhoto: camera.returnToPhotoMode,
-                onRetry: camera.retryCameraStart
-            )
+        case .checking, .unavailable:
+            // UXSTA1024K: while a start is failing, this surface carries the reason and, once the
+            // 6s budget is spent, a retry. It is used for both `.checking` and `.unavailable` so the
+            // copy does not change under the user when the Photo fallback also fails.
+            if case .preparing(let reason) = camera.startStatus {
+                cameraStatusView(
+                    symbol: "camera",
+                    title: cameraUIString("camera.start.preparing"),
+                    detail: cameraUIString(reason.messageKey),
+                    titleIdentifier: "shotguide.camera.start.preparing"
+                )
+            } else if case .failed(let reason) = camera.startStatus {
+                cameraStatusView(
+                    symbol: "camera.fill",
+                    title: cameraUIString("camera.start.failed.title"),
+                    detail: cameraUIString(reason.messageKey),
+                    titleIdentifier: "shotguide.camera.start.failed",
+                    onRetry: camera.retryCameraStart
+                )
+            } else if camera.accessState == .checking {
+                cameraStatusView(
+                    symbol: "camera",
+                    title: cameraUIString("camera.access.state.checking"),
+                    detail: cameraUIString("camera.access.detail.checking")
+                )
+            } else {
+                cameraStatusView(
+                    symbol: "camera.fill",
+                    title: cameraUIString("camera.access.state.unavailable"),
+                    detail: cameraUIString("camera.access.detail.unavailable"),
+                    onReturnToPhoto: camera.returnToPhotoMode,
+                    onRetry: camera.retryCameraStart
+                )
+            }
         }
     }
 
@@ -3574,6 +3644,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         symbol: String,
         title: String,
         detail: String,
+        titleIdentifier: String? = nil,
         onReturnToPhoto: (() -> Void)? = nil,
         onRetry: (() -> Void)? = nil,
         onOpenSettings: (() -> Void)? = nil
@@ -3581,8 +3652,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         VStack(spacing: 14) {
             Image(systemName: symbol)
                 .font(.system(size: 42, weight: .semibold))
+            // The identifier sits on the title, not on the container: an identifier plus a value on
+            // a container turns it into one element and hides the buttons inside it.
             Text(title)
                 .font(.headline)
+                .accessibilityIdentifier(titleIdentifier ?? "shotguide.camera.access.title")
             Text(detail)
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
@@ -3601,6 +3675,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     if let onRetry {
                         Button(cameraUIString("camera.action.retry"), action: onRetry)
                             .buttonStyle(.bordered)
+                            .accessibilityIdentifier("shotguide.camera.start.retry")
                     }
                 }
             }

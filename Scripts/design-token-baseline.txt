@@ -1,0 +1,8 @@
+# DS1024B 디자인 토큰 기준선 — 값은 내려가기만 한다.
+# 갱신: Scripts/audit_design_tokens.sh --update
+# 집계 규칙: 호출 지점 수(값이 변수인 경우 포함).
+white_opacity=93
+black_opacity=72
+system_font_size=75
+corner_radius=59
+color_rgb_literal=27

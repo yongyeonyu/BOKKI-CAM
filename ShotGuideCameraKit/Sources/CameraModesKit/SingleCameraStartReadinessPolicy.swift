@@ -32,9 +32,36 @@ public enum CaptureStartRetryPolicy {
     /// Retries of the requested settings after a transient start failure, before the Photo fallback.
     public static let maximumAttempts = 3
 
+    /// UXSTA1024K: total time the app may spend retrying before it stops and falls back.
+    ///
+    /// The attempt count alone is not a bound: each attempt can wait up to
+    /// `SingleCameraStartReadinessPolicy.interruptionGrace` (3s) and then back off for up to
+    /// 2s, so three attempts stretch the silent window past 15s. The plan's budget is 6s
+    /// from the first failure to the final state, so the grace of every attempt counts
+    /// against this limit as well as the backoff.
+    public static let totalLimit: Duration = .seconds(6)
+
     /// Backoff before the given retry (1-based), or nil once the attempts are used up.
     public static func delay(forAttempt attempt: Int) -> Duration? {
         guard attempt >= 1, attempt <= maximumAttempts else { return nil }
         return .milliseconds(500 << (attempt - 1))
+    }
+
+    /// Backoff that still fits in the remaining budget, or nil when the budget is spent.
+    public static func delay(forAttempt attempt: Int, spent: Duration) -> Duration? {
+        guard let delay = delay(forAttempt: attempt) else { return nil }
+        guard spent > .zero else { return delay }
+        return spent + delay <= totalLimit ? delay : nil
+    }
+
+    /// Budget left after `spent`, never negative.
+    public static func remaining(spent: Duration) -> Duration {
+        spent >= totalLimit ? .zero : totalLimit - spent
+    }
+
+    /// How long an attempt may wait for the session, capped by the remaining budget.
+    public static func grace(remaining: Duration) -> Duration {
+        guard remaining > .zero else { return .zero }
+        return min(SingleCameraStartReadinessPolicy.interruptionGrace, remaining)
     }
 }
