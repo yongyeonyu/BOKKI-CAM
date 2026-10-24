@@ -7736,7 +7736,13 @@ final class ShotGuideUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(capture.waitForExistence(timeout: 15))
         XCTAssertTrue(readback.waitForExistence(timeout: 5))
-        XCTAssertTrue(waitForAccessibilityValue("state=idle", in: readback, timeout: 5))
+        // PHSAVE1025 review: the readback value is a composite
+        // ("state=idle;controllerBusy=false;…"), so an exact-match wait for
+        // "state=idle" could never complete. Match the state prefix instead.
+        XCTAssertNotNil(
+            waitForAccessibilityValuePrefix("state=idle", in: readback, timeout: 5),
+            "capture readback did not reach idle: \(readback.value as? String ?? "missing")"
+        )
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
         XCTAssertTrue(capture.isEnabled && capture.isHittable)
 
@@ -8822,7 +8828,8 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertTrue(capture.waitForExistence(timeout: 10))
             XCTAssertTrue(flip.waitForExistence(timeout: 10))
             XCTAssertTrue(readback.waitForExistence(timeout: 5))
-            XCTAssertTrue(waitForAccessibilityValue("state=idle", in: readback, timeout: 5))
+            // Same composite-value correction as the photo shutter test.
+            XCTAssertNotNil(waitForAccessibilityValuePrefix("state=idle", in: readback, timeout: 5))
             return (modePicker, recent, capture, flip, readback)
         }
 
