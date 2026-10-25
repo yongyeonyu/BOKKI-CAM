@@ -174,6 +174,7 @@ final class CameraPreviewView: UIView {
     private lazy var nativeBinding = SingleCameraNativePreviewBinding(layer: previewLayer)
     private var bindingTask: Task<Void, Never>?
     private var pendingBindingSession: AVCaptureSession?
+    private var pendingBindingStart: DispatchWorkItem?
     private weak var sensorDriver: CameraSensorDriver?
     private var sensorOrientationObserverID: UUID?
     private weak var coordinateConverter: CameraPreviewCoordinateConverter?
@@ -240,15 +241,78 @@ final class CameraPreviewView: UIView {
         updateConnection()
     }
 
+    /// PSTART1025V: one 60Hz frame is 16.7ms and the mode change that discards a
+    /// fresh binding was measured 15-19ms after the request, so the window has to
+    /// clear a frame with margin. 150ms also covers the graph commit that the
+    /// binding was previously racing.
+    private static let bindingSettleDelay = DispatchTimeInterval.milliseconds(150)
+
     private func requestBinding(to session: AVCaptureSession, previousGeneration: Int) {
         guard pendingBindingSession !== session, let onBindingRequest else { return }
         cancelPendingBinding()
+        pendingBindingSession = session
+        // PSTART1025V: `layer.session` costs ~0.14s on a settled session but
+        // 0.7-1.8s when it lands in the same update cycle as a graph commit, and
+        // it holds the capture-service actor the whole time. A mode change
+        // issued right after the previous transition finished replaces this view
+        // before the commit lands, so the wait buys nothing: on the 18 Pro Max
+        // the creator transition spent 1007ms of its 1706ms inside a discarded
+        // bind, and during rapid mode cycling no bind ever landed at all (22
+        // consecutive `superseded` commits, 6.2s-62.9s of the probe run).
+        // Let the session settle, then bind once; a mode change that arrives
+        // during the wait cancels the request through `cancelPendingBinding`
+        // instead of paying for a commit that is thrown away.
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.pendingBindingSession === session else { return }
+            self.beginBinding(to: session, previousGeneration: previousGeneration)
+        }
+        pendingBindingStart = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + Self.bindingSettleDelay,
+            execute: work
+        )
+    }
+
+    private func beginBinding(to session: AVCaptureSession, previousGeneration: Int) {
+        pendingBindingStart = nil
+        guard previewLayer.session !== session else {
+            // A bind that started before this request settled the layer first.
+            pendingBindingSession = nil
+            configureRotationCoordinator(for: session)
+            updateConnection()
+            recordBinding(
+                to: session,
+                previousGeneration: previousGeneration,
+                reason: "settled_before_commit"
+            )
+            return
+        }
+        guard let onBindingRequest else {
+            pendingBindingSession = nil
+            return
+        }
         let binding = nativeBinding
         let request = binding.request(session: session)
         let reference = CameraNativePreviewLayerReference(binding: binding, request: request)
-        pendingBindingSession = session
+        // PSTART1025V: `applyPreviewBinding` reports its own `apply_ms`, but not
+        // how long the request waited for the capture-service actor first. The
+        // split decides whether a slow bind is queueing or the graph commit.
+        let requestedAt = ProcessInfo.processInfo.systemUptime
+        CameraDiagnostics.shared.record("single_preview_binding_requested", fields: [
+            "revision": String(request.revision),
+            "generation": String(connectionGeneration),
+            "previous_generation": String(previousGeneration),
+            "session_bound": String(previewLayer.session === session),
+            "session_running": String(session.isRunning)
+        ])
         bindingTask = Task { [weak self] in
             let outcome = await onBindingRequest(reference)
+            CameraDiagnostics.shared.record("single_preview_binding_round_trip", fields: [
+                "revision": String(request.revision),
+                "round_trip_ms": String(format: "%.1f",
+                    (ProcessInfo.processInfo.systemUptime - requestedAt) * 1_000),
+                "outcome": outcome.rawValue
+            ])
             guard let self, binding.isCurrent(request), !Task.isCancelled else { return }
             self.pendingBindingSession = nil
             self.bindingTask = nil
@@ -260,7 +324,12 @@ final class CameraPreviewView: UIView {
     }
 
     private func cancelPendingBinding() {
-        guard bindingTask != nil else { return }
+        pendingBindingStart?.cancel()
+        pendingBindingStart = nil
+        guard bindingTask != nil else {
+            pendingBindingSession = nil
+            return
+        }
         let reference = CameraNativePreviewLayerReference(
             binding: nativeBinding,
             request: nativeBinding.request(session: nil)
