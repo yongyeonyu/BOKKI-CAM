@@ -239,6 +239,17 @@ extension VideoFramingGeometry {
         case .sixteenByNine, .nineBySixteen: 16 / 9
         }
     }
+
+    /// The centre-crop ratio a finished portrait-canvas take is re-exported with.
+    /// 16:9 — and the 9:16 canvas it rotates into — already matches the source, so it
+    /// needs no crop and returns nil.
+    static func videoAspectCropRatio(for aspect: CameraAspectRatio) -> CGFloat? {
+        switch aspect {
+        case .fourByThree: 4.0 / 3.0
+        case .oneByOne: 1.0
+        case .sixteenByNine, .nineBySixteen: nil
+        }
+    }
 }
 
 enum CameraOrientationLock: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -1505,10 +1516,45 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var usesMultiCamSession: Bool { mode.usesMultiCamSession && !isSingleSensorCreator }
 
     var stabilizedSingleCameraPreviewEnabled: Bool {
-        !usesMultiCamSession && VideoModeStabilizationPolicy.requiresStabilizedSingleCameraPreview(
+        guard !usesMultiCamSession else { return false }
+        // LAT6025: at 60fps the take is written from the video data output, so that
+        // output's stabilization *is* the recording algorithm and the preview cannot get
+        // a cheaper one — `previewDataPreference` returns the recording rung unchanged
+        // whenever the output carries recording samples. A lookahead rung then holds the
+        // very picture the viewfinder is showing (−1051ms of staleness against −34ms for
+        // the same session at 30fps). The take keeps its algorithm; only the frame tap
+        // stops, and the native preview layer draws instead. LUT, analysis,
+        // portrait-lighting and software-aperture frames are requested independently of
+        // this flag, so those surfaces still get their software frames.
+        if VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
+            sharesHighRateMovieData: sharesHighRateMovieData,
+            intent: effectiveVideoStabilizationIntent
+        ) {
+            return false
+        }
+        return VideoModeStabilizationPolicy.requiresStabilizedSingleCameraPreview(
             for: singleCameraMode, horizonLockEnabled: horizonLockMode.isEnabled,
             shakeStrength: shakeStabilizationStrength, fallback: stabilization,
             choice: effectiveVideoStabilizationChoice
+        )
+    }
+
+    /// LAT6025: true when the take is written from the video data output rather than
+    /// MovieFileOutput, so that output cannot also serve as a cheap preview tap. The
+    /// capture graph and the preview policy both read this one property, so they cannot
+    /// disagree about which route the take uses.
+    var sharesHighRateMovieData: Bool {
+        let landscapeCropRatio = forcesLandscapeVideoOutput
+            ? VideoFramingGeometry.landscapeRatio(aspectRatio)
+            : VideoFramingGeometry.videoAspectCropRatio(for: aspectRatio)
+        return VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
+            mode: singleCameraMode,
+            horizonLockEnabled: horizonLockMode.isEnabled,
+            timeLapseIntervalSeconds: timeLapseIntervalSeconds,
+            requestedFPS: frameRate,
+            requestedWidth: videoResolution.width,
+            requestedHeight: videoResolution.height,
+            requestedLandscapeCropRatio: landscapeCropRatio.map(Double.init)
         )
     }
 

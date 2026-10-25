@@ -3519,12 +3519,10 @@ actor CameraCaptureService {
     /// has no per-frame crop, so every recorder's output is cropped uniformly here
     /// after the writer closes — a single re-export pass keyed off the selected
     /// aspect. 16:9 (and any ratio that already matches the source) is a no-op.
+    /// LAT6025: the ratio itself lives in `VideoFramingGeometry` so the preview policy
+    /// can size the shared writer without duplicating this table.
     private static func aspectCropRatio(for aspect: CameraAspectRatio) -> CGFloat? {
-        switch aspect {
-        case .fourByThree: return 4.0 / 3.0
-        case .oneByOne: return 1.0
-        case .sixteenByNine, .nineBySixteen: return nil // native/ default — no crop
-        }
+        VideoFramingGeometry.videoAspectCropRatio(for: aspect)
     }
 
     static func applyVideoAspectCropIfNeeded(
@@ -4920,17 +4918,9 @@ actor CameraCaptureService {
     private func usesSharedHighRateMovieData(for settings: ShotGuideCaptureSettings) -> Bool {
         // VIDNR1018A: video modes keep their native ISP recording path (wide camera,
         // MovieFileOutput, no re-encode); the depth monitor must not change recording quality.
-        // SPDOPT1021: same crop ratio the recorder gets (line ~2914), so a take that would be re-exported
-        // after Stop is written cropped instead.
-        let landscapeCropRatio = settings.forcesLandscapeVideoOutput
-            ? VideoFramingGeometry.landscapeRatio(settings.aspectRatio)
-            : Self.aspectCropRatio(for: settings.aspectRatio)
-        return VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
-            mode: settings.singleCameraMode,
-            horizonLockEnabled: settings.horizonLockMode.isEnabled,
-            timeLapseIntervalSeconds: settings.timeLapseIntervalSeconds, requestedFPS: settings.frameRate,
-            requestedWidth: settings.videoResolution.width, requestedHeight: settings.videoResolution.height,
-            requestedLandscapeCropRatio: landscapeCropRatio.map(Double.init))
+        // LAT6025: the rule lives on the settings now, because the preview policy has to ask
+        // the same question and the two answers must not drift apart.
+        settings.sharesHighRateMovieData
     }
 
     private func wantsFastIndependentVideoPreview(for settings: ShotGuideCaptureSettings) -> Bool {
@@ -7080,7 +7070,14 @@ actor CameraCaptureService {
                 "preview_requested": previewPreference.rawValue,
                 "connection_supported": String(connection.isVideoStabilizationSupported),
                 "preferred_mode": status.map { String($0.preferredModeRawValue) } ?? "unavailable",
-                "active_mode": status.map { String($0.activeModeRawValue) } ?? "unavailable"
+                "active_mode": status.map { String($0.activeModeRawValue) } ?? "unavailable",
+                // LAT6025: this layer is the fallback when the frame tap stops, so the
+                // preview-lag fix is only proven if `active_mode` here is above 0 while
+                // the tap is suppressed. Recorded together so the two rows pair up.
+                "preview_frames_suppressed_for_lookahead": String(
+                    VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
+                        sharesHighRateMovieData: currentSettings.sharesHighRateMovieData,
+                        intent: currentSettings.effectiveVideoStabilizationIntent))
             ])
         }
     }

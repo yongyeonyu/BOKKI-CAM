@@ -2116,6 +2116,18 @@ final class CameraCaptureController {
         }
         let singleEnabled = singlePreviewFrameDeliveryRequired(for: configuration)
         let multiCamEnabled = multiCamPreviewFrameDeliveryRequired(for: configuration)
+        // LAT6025: without these two fields the preview-lag fix cannot be proven from a
+        // log. `preview_source` names the surface the viewfinder is actually showing, and
+        // `stabilization_preview_tap_suppressed` separates "the tap stopped because the
+        // recording looks ahead" from "the tap stopped because nothing needed frames".
+        let stabilizationPreviewTapSuppressed =
+            !configuration.usesMultiCamSession
+                && VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
+                    sharesHighRateMovieData: configuration.sharesHighRateMovieData,
+                    intent: configuration.effectiveVideoStabilizationIntent)
+        let previewSource = configuration.usesMultiCamSession
+            ? (multiCamEnabled ? "data_output" : "native_layer")
+            : (singleEnabled ? "data_output" : "native_layer")
         // Quality Lab reads full-rate current/recent snapshots outside preview handlers.
         let singleCopyPolicy: CameraPreviewFrameCopyPolicy =
             singleEnabled && !qualityLabEnabled
@@ -2163,6 +2175,8 @@ final class CameraCaptureController {
                 "multicam_copy_policy": String(describing: multiCamCopyPolicy),
                 "dual_aspect_independent_preview": String(dualAspectIndependentPreviewRequired),
                 "dual_aspect_copy_policy": String(describing: dualAspectCopyPolicy),
+                "preview_source": previewSource,
+                "stabilization_preview_tap_suppressed": String(stabilizationPreviewTapSuppressed),
                 "reason": "same_signature",
                 "requested_count": String(previewFrameDeliveryPolicyRequestedCount),
                 "applied_count": String(previewFrameDeliveryPolicyAppliedCount),
@@ -2214,6 +2228,8 @@ final class CameraCaptureController {
             "multicam_copy_policy": String(describing: multiCamCopyPolicy),
             "dual_aspect_independent_preview": String(dualAspectIndependentPreviewRequired),
             "dual_aspect_copy_policy": String(describing: dualAspectCopyPolicy),
+            "preview_source": previewSource,
+            "stabilization_preview_tap_suppressed": String(stabilizationPreviewTapSuppressed),
             "reason": singleEnabled || multiCamEnabled || dualAspectIndependentPreviewRequired
                 ? "frame_consumer"
                 : "native_preview_only",

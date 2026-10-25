@@ -195,6 +195,17 @@ public enum VideoConnectionStabilizationPreference: String, Sendable {
         }
     }
 
+    /// LAT6025: the extended algorithms buffer future frames before they emit one, so a
+    /// connection that requests them delivers roughly a second late. `.automatic` is
+    /// excluded on purpose: STBAUT1011 resolves it to lowLatency/standard before it
+    /// reaches a connection, so it never selects a lookahead path by itself.
+    public var usesLookahead: Bool {
+        switch self {
+        case .cinematicExtended, .cinematicExtendedEnhanced: true
+        case .off, .standard, .cinematic, .previewOptimized, .lowLatency, .automatic: false
+        }
+    }
+
     /// ACTMODE1024: reverse lookup for a connection readback. Returns nil for a
     /// raw value this build does not know.
     public init?(modeRawValue: Int) {
@@ -447,6 +458,30 @@ public enum VideoModeStabilizationPolicy {
         if supportsLowLatency { return .lowLatency }
         if supportsStandard { return .standard }
         return nil
+    }
+
+    /// LAT6025: does the viewfinder end up on a lookahead algorithm?
+    ///
+    /// At 60fps (and for a full-sensor or aspect-cropped take) the video data output is
+    /// also the recording source, so `previewDataPreference` has to hand the preview the
+    /// recording rung unchanged. When that rung looks ahead, the viewfinder inherits its
+    /// buffer. Measured on an 18 Pro Max on 2026-10-25 inside one session: staleness was
+    /// −34ms at 30fps (mode 0) and −1051ms at 60fps (mode 3), with `raw_staleness_ms`
+    /// agreeing to under 1ms. A lookahead *take* is worth the delay; a lookahead
+    /// *viewfinder* is not — the frame tap stops and the native preview layer draws
+    /// instead, while the recording request is left untouched.
+    ///
+    /// `recordingPreference` is the rung the format actually resolved. A caller that
+    /// cannot see connection support passes nil and gets the ladder's strongest rung,
+    /// which is what a supporting format resolves to.
+    public static func previewInheritsRecordingLookahead(
+        sharesHighRateMovieData: Bool,
+        intent: VideoStabilizationIntent,
+        recordingPreference: VideoConnectionStabilizationPreference? = nil
+    ) -> Bool {
+        guard sharesHighRateMovieData, intent.isEnabled else { return false }
+        let candidate = recordingPreference ?? ladder(for: intent).first
+        return candidate?.usesLookahead == true
     }
 
     public static func actionHorizonLockStatus(horizonLockEnabled: Bool) -> ActionHorizonLockStatus {
