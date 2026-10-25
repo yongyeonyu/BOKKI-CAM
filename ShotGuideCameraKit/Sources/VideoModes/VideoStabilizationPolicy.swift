@@ -500,6 +500,37 @@ public enum VideoModeStabilizationPolicy {
         return candidate?.usesLookahead == true
     }
 
+    /// LUTSTYLE1026: a LUT is a styling pass, so it must not re-open the preview tap that
+    /// the lookahead rule just closed.
+    ///
+    /// `previewInheritsRecordingLookahead` stops the frame tap so the viewfinder is not
+    /// held a second behind by the recording algorithm. `lutRequiresFrames` asks for that
+    /// same tap back for an unrelated reason: the LUT is applied to delivered frames. When
+    /// both are true the LUT used to win, which silently restored the delay the lookahead
+    /// rule exists to remove — the two requirements were never compared.
+    ///
+    /// The decision is that the viewfinder wins, because the two losses are not equal:
+    /// a lookahead viewfinder is roughly a second late (measured −1051 ms at 60fps,
+    /// LAT6025) and cannot be framed through, while an unstyled viewfinder is merely
+    /// unstyled — the LUT is still applied to the recorded file, so nothing is lost in the
+    /// output. Callers record the trade-off as `lut_preview_deferred` so a run can tell
+    /// "LUT requested but preview deferred" from "LUT off".
+    ///
+    /// Action mode is the common way to reach this: ACTLAT1025 already keeps its viewfinder
+    /// on the native layer, but a non-identity LUT would have put it back on the data output.
+    public static func lutPreviewFramesRequired(
+        lutRequiresFrames: Bool,
+        sharesHighRateMovieData: Bool,
+        intent: VideoStabilizationIntent,
+        recordingPreference: VideoConnectionStabilizationPreference? = nil
+    ) -> Bool {
+        guard lutRequiresFrames else { return false }
+        return !previewInheritsRecordingLookahead(
+            sharesHighRateMovieData: sharesHighRateMovieData,
+            intent: intent,
+            recordingPreference: recordingPreference)
+    }
+
     public static func actionHorizonLockStatus(horizonLockEnabled: Bool) -> ActionHorizonLockStatus {
         guard horizonLockEnabled else { return .available }
         return .unsupported(reason: "Action stabilization with Horizon Lock has not been validated; existing settings must be preserved.")

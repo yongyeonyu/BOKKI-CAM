@@ -2058,6 +2058,16 @@ final class CameraCaptureController {
         )
     }
 
+    /// LUTSTYLE1026: one place for the LUT gate, so the delivery decision and the
+    /// `lut_preview_deferred` diagnostic cannot drift apart.
+    private func lutPreviewFramesRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
+        VideoModeStabilizationPolicy.lutPreviewFramesRequired(
+            lutRequiresFrames: selectedLUTRequiresPreviewFrames,
+            sharesHighRateMovieData: configuration.sharesHighRateMovieData,
+            intent: configuration.effectiveVideoStabilizationIntent
+        )
+    }
+
     func singlePreviewFrameDeliveryRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
         let analysisEnabled = configuration.histogramEnabled
             || configuration.zebraEnabled
@@ -2079,7 +2089,7 @@ final class CameraCaptureController {
             dualAspectUsesIndependentLenses:
                 dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses,
             horizonLockEnabled: configuration.horizonLockMode.isEnabled,
-            lutRequiresFrames: selectedLUTRequiresPreviewFrames,
+            lutRequiresFrames: lutPreviewFramesRequired(for: configuration),
             qualityLabEnabled: qualityLabEnabled,
             analysisOverlaysEnabled: analysisEnabled,
             portraitLightingEnabled: portraitLightingEnabled,
@@ -2125,6 +2135,11 @@ final class CameraCaptureController {
                 && VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
                     sharesHighRateMovieData: configuration.sharesHighRateMovieData,
                     intent: configuration.effectiveVideoStabilizationIntent)
+        // LUTSTYLE1026: the LUT asked for preview frames and the lookahead rule took them
+        // back. Recorded on its own so "LUT on, preview deferred" is never mistaken for
+        // "LUT off" when reading a run.
+        let lutPreviewDeferred = selectedLUTRequiresPreviewFrames
+            && !lutPreviewFramesRequired(for: configuration)
         let previewSource = configuration.usesMultiCamSession
             ? (multiCamEnabled ? "data_output" : "native_layer")
             : (singleEnabled ? "data_output" : "native_layer")
@@ -2177,6 +2192,7 @@ final class CameraCaptureController {
                 "dual_aspect_copy_policy": String(describing: dualAspectCopyPolicy),
                 "preview_source": previewSource,
                 "stabilization_preview_tap_suppressed": String(stabilizationPreviewTapSuppressed),
+                "lut_preview_deferred": String(lutPreviewDeferred),
                 "reason": "same_signature",
                 "requested_count": String(previewFrameDeliveryPolicyRequestedCount),
                 "applied_count": String(previewFrameDeliveryPolicyAppliedCount),
@@ -2230,6 +2246,7 @@ final class CameraCaptureController {
             "dual_aspect_copy_policy": String(describing: dualAspectCopyPolicy),
             "preview_source": previewSource,
             "stabilization_preview_tap_suppressed": String(stabilizationPreviewTapSuppressed),
+            "lut_preview_deferred": String(lutPreviewDeferred),
             "reason": singleEnabled || multiCamEnabled || dualAspectIndependentPreviewRequired
                 ? "frame_consumer"
                 : "native_preview_only",
