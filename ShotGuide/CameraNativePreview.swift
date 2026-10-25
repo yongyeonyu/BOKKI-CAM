@@ -245,7 +245,21 @@ final class CameraPreviewView: UIView {
     /// fresh binding was measured 15-19ms after the request, so the window has to
     /// clear a frame with margin. 150ms also covers the graph commit that the
     /// binding was previously racing.
-    private static let bindingSettleDelay = DispatchTimeInterval.milliseconds(150)
+    ///
+    /// PSTART1025V #19: the window is measurable instead of fixed.
+    /// `-camera.previewBindingSettleDelayMs 0` removes the wait for one run, so the
+    /// `+158ms` this window adds to a cold start can be attributed to it directly rather
+    /// than inferred. A launch argument rather than a build variant keeps both arms of the
+    /// comparison on one binary, which is the only way to separate the window from thermal
+    /// drift on this device. The default stays 150ms: a cold-start binding overlapped a
+    /// transition in every run measured so far, so removing the wait by default would race
+    /// the graph commit that the wait exists to clear.
+    private static let bindingSettleDelay: DispatchTimeInterval = {
+        let key = "camera.previewBindingSettleDelayMs"
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: key) != nil else { return .milliseconds(150) }
+        return .milliseconds(max(0, defaults.integer(forKey: key)))
+    }()
 
     private func requestBinding(to session: AVCaptureSession, previousGeneration: Int) {
         guard pendingBindingSession !== session, let onBindingRequest else { return }
