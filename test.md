@@ -5,6 +5,7 @@
 - 검증: `TEST BUILD SUCCEEDED`(오류 0), 기기에서 `ShotGuideTests/DepthMonitorStoreTests` 2건 PASS — `testDSTALE1025UnavailableDropsTheLastFrame`, `testDSTALE1025RequestingNoDepthKeepsTheFrame`(`build/validation/IP11ALL1025/dstale-r2.xcresult`).
 - **미검증**: 실기기 UI에서 패널·접근성 값이 실제로 `none`으로 바뀌는지 육안/XCUITest 확인은 못 했다(UI 자동화 `automation mode` 차단, `IP11ALL1025` 참고). 단위 테스트 통과만으로 기능 통과 처리하지 않는다.
 - 남은 #6 후반부: 미리보기 시작 지연 재측정(`log_host_seconds`)은 미착수.
+- 커밋: `99a65ba`(수정+테스트). `IP11ALL1025`는 `116cc51`. push `ba235f4..116cc51 main -> main`.
 
 ## IP11ALL1025 — 아이폰 11 Pro 전 기능 검증 (2026-10-25)
 - 요청: 대표님 "아이폰 11로 모든 기능 검증 및 동작 확인". 기기 `00008030-001628201AD2802E`(iPhone12,3, iOS 27.0.1, USB 유선, LiDAR 없음), 소스 `ba235f4`(코드 `502853b`), Debug `com.bokkiyaw.cam` 1.0.3(44). `TEST BUILD SUCCEEDED` 4m24s 오류 0.
