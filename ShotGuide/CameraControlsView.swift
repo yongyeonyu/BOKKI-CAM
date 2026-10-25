@@ -1148,9 +1148,11 @@ struct CameraControlsView: View {
         return .whenSupported(stabilizationSupported, reason: "Stabilization applies to video only")
     }
 
-    /// LIDAR1025: 깊이는 기기 단위 사실이다. 후면은 LiDAR 깊이 카메라로 대체 기기를 쓰므로 어느
-    /// 렌즈든 모니터가 돌고, 전면은 대체가 없어 선택된 렌즈만 본다(전면 TrueDepth는 되고 전면
+    /// LIDAR1025: 깊이는 기기 단위 사실이다. 후면은 LiDAR 깊이 카메라로 대체 기기를 쓰므로 넓은/가상
+    /// 렌즈에서 모니터가 돌고, 전면은 대체가 없어 선택된 렌즈만 본다(전면 TrueDepth는 되고 전면
     /// 울트라와이드는 안 된다). 토글 상태·표시등·프리뷰가 같은 술어를 써야 서로 어긋나지 않는다.
+    /// LIDAR1025A: 후면이라도 대체가 거부되는 렌즈(초광각/망원, 1.95x 이상)는 프레임이 오지 않으므로
+    /// 같은 술어가 토글까지 닫는다.
     private var depthMonitorStatus: BokkiControlStatus {
         if settings.usesMultiCamSession {
             return .unsupported("Depth monitor is unavailable in a multi-camera session")
@@ -1159,7 +1161,9 @@ struct CameraControlsView: View {
         // 기기를 바꿀 수 없으므로 다른 상단 컨트롤과 같은 규칙을 적용한다.
         if isRecording { return .disabled("Unavailable while recording") }
         guard DepthMonitorAvailability.isSupported(hasDepthDevice: depthMonitorDeviceAvailable) else {
-            return .unsupported(DepthMonitorAvailability.reason(isRearCamera: settings.position == .back))
+            return .unsupported(DepthMonitorAvailability.reason(
+                isRearCamera: settings.position == .back,
+                hasRearLiDAR: capability.hasRearLiDARDepthDevice))
         }
         return .enabled
     }
@@ -1174,7 +1178,11 @@ struct CameraControlsView: View {
     }
 
     private var depthMonitorDeviceAvailable: Bool {
-        capability.hasDepthMonitorDevice(at: settings.position, lensID: settings.lensID)
+        capability.hasDepthMonitorDevice(
+            at: settings.position,
+            lensID: settings.lensID,
+            zoomFactor: settings.zoomFactor
+        )
     }
 
     private var microphoneStatus: BokkiControlStatus {

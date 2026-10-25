@@ -7071,7 +7071,7 @@ extension CameraFeatureModelsTests {
         ]
 
         XCTAssertTrue(capability.hasDepthMonitorDevice(at: .back, lensID: "rear-wide"),
-                      "The rear substitutes its LiDAR camera for any lens")
+                      "The rear substitutes its LiDAR camera for the wide lens")
         XCTAssertTrue(capability.hasDepthMonitorDevice(at: .front, lensID: "front-truedepth"))
         XCTAssertFalse(capability.hasDepthMonitorDevice(at: .front, lensID: "front-ultrawide"))
         XCTAssertTrue(capability.hasDepthMonitorDevice(at: .front, lensID: nil),
@@ -7085,5 +7085,45 @@ extension CameraFeatureModelsTests {
         capability.supportsDepth = true
         XCTAssertTrue(capability.hasDepthMonitorDevice(at: .front, lensID: nil),
                       "Before the lens catalog lands, answer for the device")
+    }
+
+    /// LIDAR1025A: `depthMonitorDeviceSubstitute` refuses an explicit ultra wide/tele rear lens and
+    /// any zoom at or past 1.95x, so those rear cases must read unsupported. The iPhone 18 Pro Max
+    /// logged `preview_depth_output_unavailable` ("Back Ultra Wide Camera has no depth sensor") on
+    /// the 0.5x preset while the toggle still said on, and the panel froze on its last sample.
+    func testLIDAR1025ARearDepthMonitorFollowsTheSubstitutesLensRule() {
+        var capability = CaptureCapability()
+        capability.hasRearLiDARDepthDevice = true
+        capability.lenses = [
+            CameraLens(id: "rear-virtual", position: .back, kind: .triple,
+                       localizedName: "Back Triple", supportsDepth: false,
+                       isVirtualDevice: true),
+            CameraLens(id: "rear-wide", position: .back, kind: .wide,
+                       localizedName: "Back Wide", supportsDepth: false),
+            CameraLens(id: "rear-ultrawide", position: .back, kind: .ultraWide,
+                       localizedName: "Back Ultra Wide", supportsDepth: false,
+                       nativeZoomFactor: 0.5),
+            CameraLens(id: "rear-tele", position: .back, kind: .telephoto,
+                       localizedName: "Back Telephoto", supportsDepth: false,
+                       nativeZoomFactor: 5)
+        ]
+
+        XCTAssertTrue(capability.hasDepthMonitorDevice(at: .back, lensID: "rear-virtual"))
+        XCTAssertTrue(capability.hasDepthMonitorDevice(at: .back, lensID: "rear-wide"))
+        XCTAssertTrue(capability.hasDepthMonitorDevice(at: .back, lensID: nil),
+                      "Auto on the rear resolves to the wide/virtual lens")
+        XCTAssertFalse(capability.hasDepthMonitorDevice(at: .back, lensID: "rear-ultrawide"),
+                       "The substitute keeps the ultra wide device, which has no depth format")
+        XCTAssertFalse(capability.hasDepthMonitorDevice(at: .back, lensID: "rear-tele"))
+        XCTAssertFalse(capability.hasDepthMonitorDevice(at: .back, lensID: "rear-wide", zoomFactor: 2),
+                       "1.95x and past it drops the substitute")
+        XCTAssertTrue(capability.hasDepthMonitorDevice(at: .back, lensID: "rear-wide", zoomFactor: 1.9))
+
+        // The front ignores the zoom: it has no substitute to lose.
+        capability.lenses.append(
+            CameraLens(id: "front-truedepth", position: .front, kind: .wide,
+                       localizedName: "Front TrueDepth", supportsDepth: true))
+        XCTAssertTrue(capability.hasDepthMonitorDevice(at: .front, lensID: "front-truedepth",
+                                                       zoomFactor: 3))
     }
 }

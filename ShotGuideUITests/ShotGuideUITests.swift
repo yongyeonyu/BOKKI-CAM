@@ -1572,6 +1572,173 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("APRPOR1017B-portrait-0.5x")
     }
 
+    /// VERIFY1025: 실기기에서 해상도·프레이밍을 바꿔 가며 미리보기가 화면 가로를 꽉 채우는지 확인한다.
+    ///
+    /// 주의: 현재 빌드에는 비율/해상도를 바꾸는 UI가 없다. `loadSettings`가 매 실행
+    /// `aspectRatio = .fourByThree`를 강제하고, 유일한 비율 선택 UI인
+    /// `CameraFormatSettingsPanel`은 어디서도 생성되지 않는다(dead code). 그래서 비율은
+    /// 저장된 모드 프로필로만 16:9가 될 수 있어 테스트에서 선택할 수 없다 — 해상도와
+    /// 프레이밍은 실행 인자로 고정해 검증한다.
+    func testVERIFY1025PreviewFillsWidthAcrossResolutionsAndFraming() throws {
+        try XCTSkipIf(isSimulator, "실기기 카메라 프리뷰 폭 검증")
+        var rows: [String] = []
+        // 비율이 4:3으로 고정돼 있어 16:9 래스터(1920x1080 등)는 선택되지 않는다. 실제로 고를 수
+        // 있는 4:3 래스터 두 개로 해상도를 바꾼다.
+        let combinations: [(resolution: String, stabilization: String)] = [
+            ("4032x3024", "auto"),
+            ("2016x1512", "auto"),
+            // ACTLAT1025: 액션은 미리보기 프레임 탭을 끊었으므로 같은 폭 규칙이 유지되어야 한다.
+            ("2016x1512", "action")
+        ]
+        for combination in combinations {
+            app.launchArguments = [
+                "-ShotGuideInitialMode", "video",
+                "-ShotGuideUITestNoPreferencePersistence",
+                "-ShotGuideUITestManualProcessingQueue",
+                "-camera.position", "back",
+                "-camera.video.horizonLockMode", "off",
+                "-camera.depthMonitor", "NO",
+                "-camera.livePhoto", "NO",
+                "-camera.video.resolution", combination.resolution,
+                "-camera.video.stabilizationChoice", combination.stabilization,
+                "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
+            ]
+            launchAndAssertSurface()
+            dismissDeviceStatusAlertIfNeeded()
+            XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+
+            let screen = app.frame
+            let viewport = app.otherElements["shotguide.camera.singlePreviewViewport"]
+            XCTAssertTrue(viewport.waitForExistence(timeout: 10))
+            let chip = app.staticTexts["shotguide.camera.resolutionChip"]
+            let stabilization = app.buttons["shotguide.camera.stabilization"]
+            let frame = viewport.frame
+            let line = "\(combination.resolution)/\(combination.stabilization) "
+                + "viewport=\(frame) ratio=\(String(format: "%.3f", frame.width / max(frame.height, 1))) "
+                + "chip=\(chip.label) stab=\(stabilization.value as? String ?? "nil")"
+            rows.append(line)
+            XCTAssertEqual(frame.width, screen.width, accuracy: 1.5,
+                           "미리보기 가로가 화면 폭이어야 한다 — \(line)")
+            XCTAssertLessThanOrEqual(frame.maxY, screen.maxY + 1,
+                                     "미리보기가 화면 밖으로 나가면 안 된다 — \(line)")
+            XCTAssertGreaterThanOrEqual(frame.minY, 0, line)
+            keepScreenshot("VERIFY1025-\(combination.resolution)-\(combination.stabilization)")
+        }
+        let attachment = XCTAttachment(string: rows.joined(separator: "\n"))
+        attachment.name = "VERIFY1025-viewport-readback"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    /// VERIFY1025: LIDAR1025 이후 전면 TrueDepth에서도 깊이 모니터가 실제 프레임을 내는지 확인한다.
+    /// 정책만 참이 되고 프레임이 없으면 오버레이는 "unavailable"에 머문다.
+    func testVERIFY1025DepthMonitorRunsOnFrontTrueDepth() throws {
+        try XCTSkipIf(isSimulator, "실기기 TrueDepth 필요")
+        app.launchArguments = [
+            "-ShotGuideInitialMode", "portrait",
+            "-ShotGuideUITestNoPreferencePersistence",
+            "-ShotGuideUITestManualProcessingQueue",
+            "-camera.position", "front",
+            "-camera.depthMonitor", "YES",
+            "-camera.livePhoto", "NO",
+            "-camera.video.horizonLockMode", "off",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
+        ]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+        XCTAssertEqual(app.buttons["shotguide.camera.flip"].value as? String, "front",
+                       "검증은 전면 카메라에서 실행되어야 한다")
+        keepScreenshot("VERIFY1025-front-portrait-before-depth")
+
+        let toggle = app.buttons["shotguide.camera.depthMonitor"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        let toggleReadback = "toggle=\(toggle.value as? String ?? "nil") enabled=\(toggle.isEnabled)"
+        XCTAssertEqual(toggle.value as? String, "on", "전면 TrueDepth에서 토글이 켜져 있어야 한다 — \(toggleReadback)")
+
+        let monitor = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.portrait.depthMonitor").firstMatch
+        XCTAssertTrue(monitor.waitForExistence(timeout: 20),
+                      "전면에서 깊이 모니터 오버레이가 없으면 정책은 열렸지만 프레임이 없다")
+        let live = waitForReadback(monitor, containing: "high", timeout: 20)
+        keepScreenshot("VERIFY1025-front-portrait-depth-live")
+        let readback = XCTAttachment(string: "\(toggleReadback)\nmonitor_value=\(monitor.value as? String ?? "nil")\nlive=\(live)")
+        readback.name = "VERIFY1025-front-depth-readback"
+        readback.lifetime = .keepAlways
+        add(readback)
+        XCTAssertTrue(live, "전면 깊이 프레임이 high 품질로 도착하지 않았다")
+    }
+
+    /// VERIFY1025: 후면 LiDAR가 실제로 깊이 프레임을 내는지, 그리고 대체가 거부되는 렌즈에서
+    /// 토글이 닫히는지 확인한다.
+    ///
+    /// LIDAR1025A: 초광각은 LiDAR 대체가 거부되므로(`depthMonitorDeviceSubstitute`가 넓은/가상
+    /// 렌즈만 받는다) 프레임이 오지 않는다. 2026-10-25 iPhone 18 Pro Max 로그에서 0.5x 전환이
+    /// `preview_depth_output_unavailable`("Back Ultra Wide Camera has no depth sensor")을 남기고도
+    /// 토글이 on으로 남아 패널이 마지막 값을 얼려 보여줬다. 그래서 초광각은 "프레임이 와야 한다"가
+    /// 아니라 "토글 off + 오버레이 없음"이 통과 조건이다.
+    func testVERIFY1025DepthMonitorRunsOnRearLiDARAndClosesOnUltraWide() throws {
+        try XCTSkipIf(isSimulator, "실기기 LiDAR 필요")
+        var rows: [String] = []
+        for lens in ["auto", "ultraWide"] {
+            app.launchArguments = [
+                "-ShotGuideInitialMode", "video",
+                "-ShotGuideUITestNoPreferencePersistence",
+                "-ShotGuideUITestManualProcessingQueue",
+                "-camera.position", "back",
+                "-camera.depthMonitor", "YES",
+                "-camera.livePhoto", "NO",
+                "-camera.video.horizonLockMode", "off",
+                "-AppleLanguages", "(en)", "-AppleLocale", "en_US"
+            ]
+            launchAndAssertSurface()
+            dismissDeviceStatusAlertIfNeeded()
+            XCTAssertTrue(waitForCaptureState("idle", capture: app.buttons["shotguide.capture"], timeout: 45))
+            XCTAssertEqual(app.buttons["shotguide.camera.flip"].value as? String, "back",
+                           "검증은 후면 카메라에서 실행되어야 한다")
+            if lens != "auto" {
+                // 0.5x 줌 프리셋이 초광각 렌즈로 전환한다.
+                let ultraWide = app.buttons["shotguide.camera.zoom.0.5"]
+                XCTAssertTrue(ultraWide.waitForExistence(timeout: 15), "0.5x 줌 프리셋이 없다")
+                ultraWide.tap()
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "selected == true"), object: ultraWide
+                )], timeout: 10), .completed, "초광각으로 전환되지 않았다")
+            }
+            let toggle = app.buttons["shotguide.camera.depthMonitor"]
+            XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+            let monitor = app.descendants(matching: .any)
+                .matching(identifier: "shotguide.portrait.depthMonitor").firstMatch
+            let toggleReadback = "lens=\(lens) toggle=\(toggle.value as? String ?? "nil") "
+                + "enabled=\(toggle.isEnabled) label=\(toggle.label)"
+            if lens == "auto" {
+                XCTAssertEqual(toggle.value as? String, "on",
+                               "후면 광각 LiDAR에서 토글이 켜져 있어야 한다 — \(toggleReadback)")
+                XCTAssertTrue(monitor.waitForExistence(timeout: 20),
+                              "후면 LiDAR 깊이 모니터 오버레이가 없다 — \(toggleReadback)")
+                let live = waitForReadback(monitor, containing: "fps", timeout: 20)
+                keepScreenshot("VERIFY1025-back-depth-\(lens)")
+                rows.append("\(toggleReadback) monitor_value=\(monitor.value as? String ?? "nil") live=\(live)")
+                XCTAssertTrue(live, "후면 LiDAR 깊이 프레임이 도착하지 않았다 — \(toggleReadback)")
+            } else {
+                // 전환이 반영될 시간을 준 뒤에도 토글은 off, 오버레이는 없어야 한다.
+                let closed = XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                    predicate: NSPredicate(format: "value != %@", "on"), object: toggle
+                )], timeout: 10)
+                keepScreenshot("VERIFY1025-back-depth-\(lens)")
+                rows.append("\(toggleReadback) overlay_exists=\(monitor.exists) closed=\(closed == .completed)")
+                XCTAssertEqual(closed, .completed,
+                               "초광각에서 토글이 on으로 남았다 — \(toggleReadback)")
+                XCTAssertFalse(monitor.exists,
+                               "초광각에서는 깊이 오버레이가 없어야 한다(마지막 값이 얼지 않도록)")
+            }
+        }
+        let readback = XCTAttachment(string: rows.joined(separator: "\n"))
+        readback.name = "VERIFY1025-rear-lidar-readback"
+        readback.lifetime = .keepAlways
+        add(readback)
+    }
+
     func testPORTRA1003PortraitControlsAndPhotoIsolation() throws {
         // PORTRA1003: the simulator has no AVCapture device for face-driven
         // AF/AE. Exercise UI-only settings there, native hardware on iPhones.

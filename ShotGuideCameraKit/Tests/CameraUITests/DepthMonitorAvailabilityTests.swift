@@ -37,7 +37,18 @@ final class DepthMonitorAvailabilityTests: XCTestCase {
     func testLIDAR1025ReasonNamesTheActualCause() {
         XCTAssertEqual(DepthMonitorAvailability.reason(isRearCamera: false),
                        "This front lens has no depth sensor")
-        XCTAssertEqual(DepthMonitorAvailability.reason(isRearCamera: true),
+        XCTAssertEqual(DepthMonitorAvailability.reason(isRearCamera: true, hasRearLiDAR: false),
                        "Rear depth needs a LiDAR sensor")
+    }
+
+    /// LIDAR1025A: a rear body with LiDAR on a lens the substitute refuses is not a
+    /// missing-sensor case. The iPhone 18 Pro Max logged exactly this on the rear ultra wide
+    /// (`preview_depth_output_unavailable`, "Back Ultra Wide Camera has no depth sensor") while
+    /// the toggle still read on.
+    func testLIDAR1025AReasonDistinguishesAnUnreachableLensFromAMissingSensor() {
+        XCTAssertEqual(DepthMonitorAvailability.reason(isRearCamera: true, hasRearLiDAR: true),
+                       "This lens can't reach the LiDAR sensor")
+        XCTAssertEqual(DepthMonitorAvailability.reason(isRearCamera: false, hasRearLiDAR: true),
+                       "This front lens has no depth sensor")
     }
 }

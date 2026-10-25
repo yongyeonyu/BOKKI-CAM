@@ -1029,7 +1029,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 if DepthMonitorAvailability.isActive(
                     enabled: camera.settings.depthMonitorEnabled,
                     hasDepthDevice: camera.capability.hasDepthMonitorDevice(
-                        at: camera.settings.position, lensID: camera.settings.lensID)
+                        at: camera.settings.position, lensID: camera.settings.lensID,
+                        zoomFactor: camera.settings.zoomFactor)
                 ), !camera.settings.usesMultiCamSession, !isCreatorPromptEditing {
                     // DPTMOV1018A: drag to move, pinch to resize (like the HUD widget); placement is kept.
                     GeometryReader { monitorProxy in

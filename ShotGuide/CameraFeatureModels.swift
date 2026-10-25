@@ -475,17 +475,31 @@ struct CaptureCapability: Equatable, Sendable {
     /// LIDAR1025: whether the depth monitor can run on the camera side in use.
     ///
     /// Depth arrives from one specific device, not from a side. The rear side substitutes its
-    /// LiDAR depth camera (`depthMonitorDeviceSubstitute`), so every rear lens runs the monitor
-    /// once the toggle is on. The front has no substitute — swapping the lens would change the
-    /// framing — so only the selected lens counts: front TrueDepth delivers depth frames, a
-    /// front ultra wide does not.
-    func hasDepthMonitorDevice(at position: CameraLensPosition, lensID: String?) -> Bool {
-        guard position != .back else { return hasRearLiDARDepthDevice }
-        if let lensID, let lens = lenses.first(where: { $0.id == lensID }) {
-            return lens.supportsDepth
+    /// LiDAR depth camera (`depthMonitorDeviceSubstitute`), so the front — which has no
+    /// substitute, because swapping the lens would change the framing — only counts the selected
+    /// lens: front TrueDepth delivers depth frames, a front ultra wide does not.
+    ///
+    /// LIDAR1025A: the rear is *not* "any lens" either. The substitute only accepts a virtual or
+    /// wide lens below 1.95x (`depthMonitorDeviceSubstitute`), so an explicit ultra wide/tele lens
+    /// keeps the device that has no depth format: `preview_depth_output_unavailable` fires, the
+    /// panel freezes on its last sample, and the toggle keeps promising frames. On the device
+    /// (iPhone 18 Pro Max, 2026-10-25) the rear ultra wide reported exactly that, so the predicate
+    /// mirrors the substitute's lens rule instead of answering for the whole side.
+    func hasDepthMonitorDevice(
+        at position: CameraLensPosition,
+        lensID: String?,
+        zoomFactor: Double = 1
+    ) -> Bool {
+        guard position == .back else {
+            if let lensID, let lens = lenses.first(where: { $0.id == lensID }) {
+                return lens.supportsDepth
+            }
+            // Auto (no explicit lens) or a catalog that is still empty: answer for the side.
+            return supportsDepth(at: position)
         }
-        // Auto (no explicit lens) or a catalog that is still empty: answer for the side.
-        return supportsDepth(at: position)
+        guard hasRearLiDARDepthDevice, zoomFactor < 1.95 else { return false }
+        guard let lensID, let lens = lenses.first(where: { $0.id == lensID }) else { return true }
+        return lens.isVirtualDevice || lens.kind == .wide
     }
     var supportsPortraitLighting = false
     var supportsRAW = false
