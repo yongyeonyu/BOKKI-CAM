@@ -1373,9 +1373,9 @@ ID가 바뀌었으면 `xcrun devicectl list devices`로 다시 확인한다.
 
 ## 앱 빌드 (Debug, 기기용)
 ```sh
-cd "/Users/u_mo_c/Documents/taption cam"
+cd "/Users/u_mo_c/Documents/BOKKI Cam"
 pgrep -fl "xcodebuild.*HZBLK92301"   # 비어 있어야 함
-xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuide \
+xcodebuild -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" \
   -destination 'generic/platform=iOS' -configuration Debug \
   -derivedDataPath /private/tmp/HZBLK92301-device-derived \
   -skipPackagePluginValidation -skipMacroValidation -allowProvisioningUpdates \
@@ -1414,7 +1414,7 @@ xcodebuild -scheme ShotGuideCameraKit-Package \
 ## 실기기 UI 테스트
 기기 잠금 해제와 UI Automation 허용이 필요하다. 암호/허용 화면에서 멈추면 "테스트 본문 0건 실행"으로 기록한다.
 ```sh
-xcodebuild -project ShotGuide.xcodeproj -scheme ShotGuideUITests \
+xcodebuild -project "BOKKI CAM.xcodeproj" -scheme ShotGuideUITests \
   -destination "platform=iOS,id=<ID>" -derivedDataPath /private/tmp/HZBLK92301-device-derived \
   -allowProvisioningUpdates -skipPackagePluginValidation -skipMacroValidation \
   'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing

@@ -3,7 +3,7 @@
 이 채팅은 ShotGuide만 담당한다. TaptionPlan 등 다른 프로젝트의 파일·Git·빌드·배포·기기 작업은 하지 않고, 필요하면 해당 채팅에 전달할 내용만 만든다.
 
 ## 작업 경계
-- 저장소 `/Users/u_mo_c/Documents/taption cam`, 원격 `https://github.com/yongyeonyu/ShotGuide.git` `main`.
+- 저장소 `/Users/u_mo_c/Documents/BOKKI Cam`, 원격 `https://github.com/yongyeonyu/BOKKI-CAM.git` `main`. 옛 경로 `~/Documents/taption cam`은 2026-10-25에 별칭(심볼릭 링크)까지 제거했다. 옛 경로를 쓰는 명령·문서를 새로 만들지 않는다.
 - 구현 `ShotGuide/` + `ShotGuideCameraKit/`·`Packages/`, 테스트 `ShotGuideTests/`·`ShotGuideUITests/`.
 - 요청 `temp.md`, 근거 `test.md`, 규칙 [engineering-rules.md](engineering-rules.md), 명령 [development-validation.md](development-validation.md).
 - TestFlight: 처리 완료 빌드를 `BOKKI CAM Internal` 그룹(기존 ShotGuide Internal, 동일한 ID `6a07ae25-4122-4f8d-b215-16874a39683b`)에 추가하고 그룹 빌드 목록·테스터 화면 노출까지 readback(TFINT82901, BRNALL1008).

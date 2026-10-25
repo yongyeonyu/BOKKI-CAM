@@ -1,7 +1,15 @@
-# BOKKI CAM 새 채팅 인계 — 2026-10-25 14:30 KST
+# BOKKI CAM 새 채팅 인계 — 2026-10-25 15:05 KST
 
 이 파일을 새 채팅에 그대로 붙여넣으면 이어서 작업할 수 있습니다.
 아래 상태를 확인하고 사용자가 요청하는 다음 작업을 진행하세요. **이미 끝난 업로드(빌드 104)·검증을 다시 실행하지 마세요.**
+
+## 서브 채팅 완료 보고 — ALIAS1025 (15:05)
+
+- **한 일**: `~/Documents/taption cam`은 실폴더가 아니라 `~/Documents/BOKKI Cam`을 가리키는 심볼릭 링크였습니다(2026-10-24 04:12 생성). 내용 병합은 MIGRATE1024A에서 이미 끝나 있었으므로 **추가 병합 대상은 없었고**, 남은 별칭만 `unlink`로 제거했습니다. 옛 경로는 이제 존재하지 않습니다.
+- **함께 정정한 활성 문서**: `docs/shotguide-session-protocol.md`(경로·원격 `BOKKI-CAM.git`), `docs/development-validation.md`(앱 빌드·실기기 UI 테스트 명령), `docs/project-identity-migration.md`(롤백 절), 이 파일(아래 ALIAS1025 절).
+- **무결성**: HEAD `ba235f4`, 추적 파일 732, `xcodebuild -list -project "BOKKI CAM.xcodeproj"` 정상. **코드 변경 0 → 빌드·실기기 검증 불필요**(기능 판정 아님, 경로 정리).
+- **미커밋**: 워킹트리 modified 6개 = 이번 문서 4 + 직전 세션 승인분 2(`Scripts/testflight_release.sh`, `docs/testflight-automation.md`). 커밋·푸시는 대표님 요청 대기.
+- **요청**: 다음 일감(우선순위·ID) 지정. 현재 열린 항목은 아래 「지금 결정 대기」2건과 「남은 리스크」6건입니다.
 
 ## 지금 결정 대기 — 대표님
 
@@ -27,7 +35,7 @@
 
 | 항목 | 값 |
 |---|---|
-| 브랜치 | `main`, HEAD `502853b`, `origin/main`과 동일, 워킹트리 clean |
+| 브랜치 | `main`, HEAD `ba235f4`(문서 커밋), `origin/main`과 동일, 워킹트리 clean. 빌드 104의 **소스 SHA는 `502853b`** — HEAD와 다름 |
 | 최근 커밋 | `502853b` LIDAR1025A(후면 초광각 깊이 술어) · `9cb7316` ACTLAT1025/LIDAR1025/WIDTHFIT1025 · `e791539` 세로 프레임 폭 |
 | TestFlight | **104 VALID** `4a919f33-6305-4f57-9b48-ecbb645be6e6` (소스 `502853b`), `BOKKI CAM Internal` 배정. 103 VALID(소스 `9cb7316`) |
 | 앱 버전 | 1.0.3, `CURRENT_PROJECT_VERSION`은 여전히 44 → 업로드 시 `--build N`을 **명시**해야 함 |
@@ -59,3 +67,10 @@
 - 카메라 검사는 Device Hub 사용. iPhone 미러링으로 화면을 잠그면 카메라가 막힌 이력이 있습니다.
 - TestFlight 업로드는 `./Scripts/testflight_release.sh --check` → `--build N`. **구 ASC 레코드 경로가 필요**합니다: pbxproj `com.bokkiyaw.cam` 16곳 → `com.taption.shotguide`, `ShotGuide.entitlements` 2줄 → `iCloud.com.taption.shotguide`, `Scripts/testflight.env`의 `TF_BUNDLE_ID`·`TF_APP_ID=6804921457`. **환경변수 오버라이드는 먹지 않습니다**(스크립트가 env 파일을 source). 업로드 후 3파일 복원 + `git status` clean 확인이 필수입니다.
 - 진단 이벤트 읽는 법: `lut_preview_heartbeat`(1초 표본, `last_input_to_completion_ms`·`render_completion_age_ms`)와 `video_delivery_lag`(30프레임마다, 절대값은 시계 오프셋이라 중앙값 기준 편차만 사용).
+
+## 경로 정리 — ALIAS1025 (2026-10-25)
+
+- `~/Documents/taption cam`은 **별도 폴더가 아니라 `~/Documents/BOKKI Cam`을 가리키는 심볼릭 링크**였습니다(2026-10-24 04:12 생성). 즉 옛 폴더의 내용은 MIGRATE1024A에서 이미 전부 이 저장소로 합쳐졌고, 남은 병합 대상은 없었습니다.
+- 이번에 링크를 삭제했습니다. **옛 경로 `~/Documents/taption cam`은 이제 존재하지 않습니다.** 모든 명령·문서는 `/Users/u_mo_c/Documents/BOKKI Cam`만 사용하세요.
+- 함께 고친 활성 문서: `docs/shotguide-session-protocol.md`(저장소 경로·원격 `BOKKI-CAM.git`), `docs/development-validation.md`(앱 빌드·실기기 UI 테스트 명령의 `BOKKI CAM.xcodeproj`/`BOKKI CAM` 스킴). 과거 실행 기록 속 옛 경로는 증거 보존을 위해 그대로 두었습니다.
+- 되돌리기: `ln -s "/Users/u_mo_c/Documents/BOKKI Cam" "/Users/u_mo_c/Documents/taption cam"`. 옛 경로로 열려 있던 이전 채팅의 세션 데이터(`~/.workbuddy-ai/projects/Users-u_mo_c-Documents-taption cam`, 43 MB)는 삭제하지 않고 보존했습니다.

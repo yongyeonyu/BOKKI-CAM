@@ -88,3 +88,4 @@ xcodebuild -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" \
 - 코드: 이 커밋을 `git revert`하면 프로젝트 파일명·번들 ID가 이전으로 돌아간다. 단 `git mv` 이력 때문에 프로젝트 파일명은 수동 확인이 필요하다.
 - GitHub: `gh repo rename ShotGuide --repo yongyeonyu/BOKKI-CAM`으로 이름을 되돌리고 `git remote set-url`을 갱신한다.
 - 폴더: 옛 `~/Documents/taption cam`은 이전 후 휴지통으로 이동했다. 복원이 필요하면 휴지통에서 되살린다(같은 이름의 새 폴더와 충돌 주의).
+- 별칭(2026-10-25 정리): 이전 직후 옛 채팅·도구가 참조하도록 `~/Documents/taption cam`을 `~/Documents/BOKKI Cam`으로 향하는 심볼릭 링크로 남겨 두었다. ALIAS1025로 이 링크를 삭제했다. 따라서 옛 경로는 이제 존재하지 않으며, 남아 있던 활성 문서 2곳(`shotguide-session-protocol.md`, `development-validation.md`의 앱 빌드·실기기 UI 테스트 명령)의 경로·원격 URL을 새 값으로 고쳤다. `docs/`·`test.md`의 과거 실행 기록 속 옛 경로는 그대로 둔다. 되돌리려면 `ln -s "/Users/u_mo_c/Documents/BOKKI Cam" "/Users/u_mo_c/Documents/taption cam"`.
