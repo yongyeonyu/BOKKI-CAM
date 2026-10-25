@@ -4,7 +4,8 @@
 - 수정 2곳: (1) `DepthMonitorStore.publishUnavailable`이 사유가 있을 때 `snapshot = nil`로 마지막 프레임을 버린다(사유가 nil인 "요청 안 함"은 유지). (2) `accessibilityValue`를 `accessibilityReadback` 계산 프로퍼티로 바꿔 live 프레임만 `quality Nfps`로 보고, stale/없음은 `none`. 계약("있으면 quality Nfps, 없으면 none")은 그대로다.
 - 검증: `TEST BUILD SUCCEEDED`(오류 0), 기기에서 `ShotGuideTests/DepthMonitorStoreTests` 2건 PASS — `testDSTALE1025UnavailableDropsTheLastFrame`, `testDSTALE1025RequestingNoDepthKeepsTheFrame`(`build/validation/IP11ALL1025/dstale-r2.xcresult`).
 - **미검증**: 실기기 UI에서 패널·접근성 값이 실제로 `none`으로 바뀌는지 육안/XCUITest 확인은 못 했다(UI 자동화 `automation mode` 차단, `IP11ALL1025` 참고). 단위 테스트 통과만으로 기능 통과 처리하지 않는다.
-- 남은 #6 후반부: 미리보기 시작 지연 재측정(`log_host_seconds`)은 미착수.
+- 남은 #6 후반부: 미리보기 시작 지연 재측정 — **완료(아래)**.
+- **미리보기 시작 지연 실측**(인자 없는 콜드 스타트 8회, `log_host_seconds` 사용): `camera_start_requested` → 세션 실행 p50 344.3ms, → UI 준비(`camera_start_ready`) **p50 410.7ms / p95 676.8ms**, → 첫 previewing readback p50 907.4ms. 설치 직후 1건만 677ms이고 나머지 7건은 406–425ms → **정상 상태 UI 준비 약 0.41초, 설치 직후 약 0.68초**. 화면 표시 값은 readback이 250ms 간격 예약이라 **최대 250ms 늦게 관측된 상한**이며 실제 첫 프레임 시각이 아니다. 화면이 꺼진 상태에서 측정했고 8회 모두 후면 photo 4032×3024다. 상세 `build/validation/IP11ALL1025/preview-start-latency.md`.
 - 커밋: `99a65ba`(수정+테스트). `IP11ALL1025`는 `116cc51`. push `ba235f4..116cc51 main -> main`.
 
 ## IP11ALL1025 — 아이폰 11 Pro 전 기능 검증 (2026-10-25)
