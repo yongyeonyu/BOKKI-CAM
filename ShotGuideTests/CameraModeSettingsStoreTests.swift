@@ -218,3 +218,52 @@ final class CameraModeSettingsStoreTests: XCTestCase {
         }
     }
 }
+
+/// DSTALE1025: 깊이가 끊긴 뒤에도 스토어가 마지막 프레임을 들고 있으면, 접근성 값이 그것을
+/// 살아 있는 깊이로 보고한다(VERIFY1025의 초광각 거짓 통과와 같은 모양). 이용 불가를 알린 시점에
+/// 프레임을 버리는지, 그리고 "요청하지 않음(nil)"은 프레임을 지우지 않는지 고정한다.
+@MainActor
+final class DepthMonitorStoreTests: XCTestCase {
+    private func makeSnapshot(fps: Double) -> DepthMonitorSnapshot {
+        DepthMonitorSnapshot(
+            image: nil, width: 640, height: 480, quality: "high",
+            minimumMeters: 0.3, medianMeters: 1.2, maximumMeters: 3.4,
+            framesPerSecond: fps, updatedUptime: ProcessInfo.processInfo.systemUptime
+        )
+    }
+
+    func testDSTALE1025UnavailableDropsTheLastFrame() async {
+        let store = DepthMonitorStore()
+        store.publish(makeSnapshot(fps: 25))
+        await waitUntil { store.snapshot != nil }
+
+        store.publishUnavailable("Back Camera has no depth sensor")
+        await waitUntil { store.snapshot == nil }
+
+        XCTAssertNil(store.snapshot, "이용 불가를 알린 뒤에는 마지막 프레임을 남기면 안 된다")
+        XCTAssertEqual(store.unavailableReason, "Back Camera has no depth sensor")
+    }
+
+    func testDSTALE1025RequestingNoDepthKeepsTheFrame() async {
+        let store = DepthMonitorStore()
+        store.publish(makeSnapshot(fps: 30))
+        await waitUntil { store.snapshot != nil }
+
+        store.publishUnavailable(nil)
+        await waitUntil { store.unavailableReason == nil }
+
+        XCTAssertNotNil(store.snapshot, "요청하지 않음(nil)은 이용 불가가 아니므로 프레임을 지우지 않는다")
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 2,
+        _ condition: @escaping @MainActor () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("조건이 \(timeout)초 안에 성립하지 않았다")
+    }
+}

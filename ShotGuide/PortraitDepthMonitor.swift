@@ -33,7 +33,15 @@ final class DepthMonitorStore: @unchecked Sendable {
         Task { @MainActor [weak self] in self?.snapshot = snapshot; self?.unavailableReason = nil }
     }
     func publishUnavailable(_ reason: String?) {
-        Task { @MainActor [weak self] in self?.unavailableReason = reason }
+        Task { @MainActor [weak self] in
+            self?.unavailableReason = reason
+            // DSTALE1025: a feed the session just called unavailable must not keep the last
+            // frame. The panel already hid stale frames after 1.5 s, but `accessibilityValue` did
+            // not, so a depth check could read the previous quality/fps long after frames stopped
+            // (the same shape as the ultra-wide false pass in VERIFY1025). Drop the snapshot so
+            // "no depth" is the only thing a reader can observe.
+            if reason != nil { self?.snapshot = nil }
+        }
     }
     func publishConfigured(format: String) {
         let now = ProcessInfo.processInfo.systemUptime
@@ -146,6 +154,14 @@ struct PortraitDepthMonitorView: View {
         .onReceive(clock) { _ in now = ProcessInfo.processInfo.systemUptime }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("shotguide.portrait.depthMonitor")
-        .accessibilityValue(store.snapshot.map { "\($0.quality) \(Int($0.framesPerSecond.rounded()))fps" } ?? "none")
+        .accessibilityValue(accessibilityReadback)
+    }
+
+    /// DSTALE1025: report a frame only while it is live. Contract unchanged for readers —
+    /// "quality Nfps" when a current frame exists, "none" otherwise — but a snapshot that stopped
+    /// updating no longer reads as live depth.
+    private var accessibilityReadback: String {
+        guard let snapshot = store.snapshot, !isStale else { return "none" }
+        return "\(snapshot.quality) \(Int(snapshot.framesPerSecond.rounded()))fps"
     }
 }
