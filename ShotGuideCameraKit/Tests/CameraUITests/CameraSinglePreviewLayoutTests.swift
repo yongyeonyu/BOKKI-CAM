@@ -54,7 +54,7 @@ final class CameraSinglePreviewLayoutTests: XCTestCase {
 
     // MARK: - TOPCLR1025: the preview must sit below the measured top chrome.
 
-    func testTOPCLR1025SixteenByNineSitsBelowTheMeasuredTopBar() {
+    func testTOPCLR1025SixteenByNineKeepsFullWidthAndGrowsBelowTheRail() {
         let canvas = CGRect(x: 0, y: 0, width: 375, height: 812)
         let legacy = CameraSinglePreviewLayout.viewport(in: canvas, aspectRatio: 9.0 / 16.0, controlsTop: 752)
         // Without a top limit the 16:9 frame rides up to the top of the canvas.
@@ -63,10 +63,14 @@ final class CameraSinglePreviewLayoutTests: XCTestCase {
 
         let frame = CameraSinglePreviewLayout.viewport(in: canvas, aspectRatio: 9.0 / 16.0,
                                                       controlsTop: 752, controlsBottom: 100)
+        // Full width is kept; the frame grows downward instead of being narrowed
+        // into side bars, so it runs under the floating zoom rail.
         XCTAssertEqual(frame.minY, 108, accuracy: 0.001)
-        XCTAssertEqual(frame.height, 636, accuracy: 0.001)
+        XCTAssertEqual(frame.width, canvas.width, accuracy: 0.001)
+        XCTAssertEqual(frame.height, 666.667, accuracy: 0.01)
         XCTAssertEqual(frame.width / frame.height, 9.0 / 16.0, accuracy: 0.00001)
-        XCTAssertEqual(frame.maxY + CameraSinglePreviewLayout.controlClearance, 752, accuracy: 0.001)
+        XCTAssertGreaterThan(frame.maxY, 752)
+        XCTAssertLessThanOrEqual(frame.maxY, canvas.maxY)
         XCTAssertEqual(frame.midX, canvas.midX, accuracy: 0.001)
     }
 
@@ -91,7 +95,7 @@ final class CameraSinglePreviewLayoutTests: XCTestCase {
         }
     }
 
-    func testTOPCLR1025EveryRatioStaysBetweenTopChromeAndZoomRail() {
+    func testTOPCLR1025EveryRatioStaysBelowTopChromeAndEitherClearsTheRailOrKeepsFullWidth() {
         for canvas in [CGRect(x: 0, y: 0, width: 375, height: 812),
                        CGRect(x: -20, y: -59, width: 440, height: 956),
                        CGRect(x: -59, y: 0, width: 812, height: 375)] {
@@ -108,7 +112,12 @@ final class CameraSinglePreviewLayoutTests: XCTestCase {
                     controlsBottom + CameraSinglePreviewLayout.controlClearance - 0.001,
                     "\(frame) rides under the top chrome"
                 )
-                XCTAssertLessThanOrEqual(frame.maxY + CameraSinglePreviewLayout.controlClearance, controlsTop + 0.001)
+                // The rail is respected unless keeping the full width had to win;
+                // a narrowed frame with side bars is never the answer.
+                if frame.maxY + CameraSinglePreviewLayout.controlClearance > controlsTop + 0.001 {
+                    XCTAssertEqual(frame.width, canvas.width, accuracy: 0.001,
+                                   "\(frame) overflows the rail without keeping full width")
+                }
                 XCTAssertEqual(frame.width / frame.height, ratio, accuracy: 0.00001)
                 XCTAssertEqual(frame.midX, canvas.midX, accuracy: 0.001)
             }
