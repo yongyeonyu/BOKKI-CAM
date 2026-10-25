@@ -431,7 +431,13 @@ final class CameraDiagnostics: @unchecked Sendable {
             "os_version": ProcessInfo.processInfo.operatingSystemVersionString,
             "physical_memory_bytes": String(ProcessInfo.processInfo.physicalMemory),
             "low_power_mode": String(ProcessInfo.processInfo.isLowPowerModeEnabled),
-            "thermal_state": Self.thermalStateName(ProcessInfo.processInfo.thermalState)
+            "thermal_state": Self.thermalStateName(ProcessInfo.processInfo.thermalState),
+            // LAT6025: a probe run is only interpretable if the log says which fixture it
+            // was launched with. Without this, a run whose `-camera.video.frameRate 60`
+            // never arrived looks identical to one that arrived and was overridden, and
+            // the two need opposite fixes.
+            "launch_arguments": ProcessInfo.processInfo.arguments.dropFirst()
+                .joined(separator: " ")
         ])
         var resourceFields = runtimeSnapshot.diagnosticFields
         resourceFields.merge(allocationPlan.diagnosticFields) { _, new in new }
