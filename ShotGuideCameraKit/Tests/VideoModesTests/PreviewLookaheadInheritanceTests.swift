@@ -82,6 +82,16 @@ final class PreviewLookaheadInheritanceTests: XCTestCase {
         XCTAssertFalse(inherits(recordingPreference: .off))
     }
 
+    func testACallerWithoutTheResolvedRungIsConservativeOnPurpose() {
+        // `stabilizedSingleCameraPreviewEnabled` cannot ask a connection what it supports,
+        // so it passes nil and gets the ladder's strongest rung. The two answers differ for
+        // a format that would have degraded to `.standard`, and that difference is the
+        // accepted cost: the tap stops even though there is no delay to remove, which
+        // costs a software-stabilized preview and never costs a second of lag.
+        XCTAssertTrue(inherits(recordingPreference: nil))
+        XCTAssertFalse(inherits(recordingPreference: .standard))
+    }
+
     func testResolvedLookaheadRungSuppressesTheTapForBothEnabledIntents() {
         for (intent, rung): (VideoStabilizationIntent, VideoConnectionStabilizationPreference) in
             [(.on, .cinematicExtended), (.action, .cinematicExtendedEnhanced)] {

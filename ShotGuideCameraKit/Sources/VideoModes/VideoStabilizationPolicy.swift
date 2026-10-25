@@ -486,10 +486,17 @@ public enum VideoModeStabilizationPolicy {
     /// recording samples (`configureVideoConnections`), so it cannot drift from the thing
     /// it is standing in for.
     ///
-    /// `recordingPreference` is the rung the format actually resolved. A caller that
-    /// cannot see connection support passes nil and gets the ladder's strongest rung,
-    /// which is what a supporting format resolves to. A route that falls back to
-    /// `.standard` or `.off` has no lookahead to inherit and keeps its tap.
+    /// `recordingPreference` is the rung the format actually resolved. Pass it whenever the
+    /// caller can see connection support: a route that fell back to `.standard` or `.off`
+    /// has no lookahead to inherit and keeps its tap, and only the resolved rung can say so.
+    ///
+    /// A caller that cannot see support passes nil and gets the ladder's strongest rung —
+    /// the answer for a format that *does* support it. That is deliberately conservative:
+    /// a format which would have fallen back to `.standard` is then treated as if it looked
+    /// ahead, so the tap stops and the preview loses its software-stabilized frames even
+    /// though there was no delay to remove. The error is one-sided — it never pays the
+    /// ~1 s delay — and `stabilizedSingleCameraPreviewEnabled` is such a caller, because a
+    /// value type cannot ask a connection what it supports. Do not read nil as "exact".
     public static func previewInheritsRecordingLookahead(
         sharesHighRateMovieData: Bool,
         intent: VideoStabilizationIntent,
