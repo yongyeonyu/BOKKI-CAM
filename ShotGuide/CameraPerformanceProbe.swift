@@ -263,6 +263,36 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                 "low_power": String(ProcessInfo.processInfo.isLowPowerModeEnabled),
                 "os": ProcessInfo.processInfo.operatingSystemVersionString]
     }
+    /// IP11BLACK1025: how the black frames a saved movie still carries are distributed.
+    /// Reported separately from `leading_gap_status`, which answers only whether the empty
+    /// edit at the head of the track is explained by a proven one-frame leading segment.
+    enum BlackFrameShape: String {
+        /// No black frame past the leading edit gap.
+        case none
+        /// Every black frame is one unbroken run at the head of the track. This is the
+        /// shape a multicam stream produces while its sensor is still warming up: the
+        /// first samples carry valid PTS but no image data, so the writer encodes black.
+        case leading
+        /// A black frame appears after real content, or the black run is not contiguous
+        /// with the head. That is a content drop, not warm-up.
+        case widespread
+    }
+
+    static func blackFrameShape(isBlack: [Bool]) -> BlackFrameShape {
+        let blackCount = isBlack.filter { $0 }.count
+        guard blackCount > 0 else { return .none }
+        let leadingRun = isBlack.prefix { $0 }.count
+        return blackCount == leadingRun ? .leading : .widespread
+    }
+
+    /// Compact, bounded rendering of the black frame indices so a device readback stays small.
+    static func compactFramePositions(_ isBlack: [Bool], limit: Int = 16) -> String {
+        let positions = isBlack.enumerated().filter { $0.element }.map(\.offset)
+        guard !positions.isEmpty else { return "none" }
+        let head = positions.prefix(limit).map(String.init).joined(separator: ",")
+        return positions.count > limit ? "\(head)+\(positions.count - limit)" : head
+    }
+
     /// Read back only assets whose PhotoKit transactions completed in this process.
     /// Resource export is after timing, so validation does not pollute capture latency.
     func exportSavedAssets(
@@ -369,7 +399,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                 var nonBlack = 0
                 var firstPTS: Double?
                 var lastPTS: Double?
-                var decodedFrames: [(pts: Double, isBlack: Bool)] = []
+                var decodedFrames: [(pts: Double, isBlack: Bool, maxLuma: UInt8)] = []
                 var ptsRegressions = 0
                 var maximumFrameGap = 0.0
                 while let sample = output.copyNextSampleBuffer() {
@@ -387,6 +417,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                     }
                     lastPTS = pts
                     var isBlack = true
+                    var frameMaxLuma: UInt8 = 0
                     if let buffer = CMSampleBufferGetImageBuffer(sample) {
                         CVPixelBufferLockBaseAddress(buffer, .readOnly)
                         if let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) {
@@ -398,12 +429,13 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                             for y in Swift.stride(from: 0, to: height, by: max(1, height / 32)) {
                                 for x in Swift.stride(from: 0, to: width, by: max(1, width / 32)) { maximum = max(maximum, bytes[y * stride + x]) }
                             }
+                            frameMaxLuma = maximum
                             isBlack = maximum <= 20
                             if !isBlack { nonBlack += 1 }
                         }
                         CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
                     }
-                    decodedFrames.append((pts, isBlack))
+                    decodedFrames.append((pts, isBlack, frameMaxLuma))
                 }
                 guard reader.status == .completed, frames > 0, nonBlack > 0,
                       decodedFrames.count == frames else {
@@ -515,8 +547,16 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                     && leadingSegmentIsProven
                     && leadingDecoded[0].pts >= leadingEmptyStart - timestampMatchTolerance
                     && leadingDecoded[0].pts < leadingEmptyEnd + timestampMatchTolerance
-                let noActualBlackFrames = decodedAfterLead.allSatisfy { !$0.isBlack }
-                let leadingGapValid = timestampPairsMatch && noActualBlackFrames
+                // IP11BLACK1025: two independent verdicts.
+                // `leading_gap_status` answers exactly one question — is the empty edit at
+                // the head of the track explained by a proven one-frame leading segment?
+                // Black pixels past that point are a separate fact and get their own field.
+                // They used to be folded into this verdict, so a dualCapture back track whose
+                // first samples carried valid PTS but no image data reported
+                // `leading_gap_status = invalid` while its edit segment was `unavailable` and
+                // its decoded/encoded PTS matched one-to-one — a label that sent the reader
+                // hunting for a timestamp defect that did not exist.
+                let leadingGapValid = timestampPairsMatch
                     && compressedMultiSampleBuffers == 0
                     && (leadingDecoded.isEmpty || leadingBlackMatchesSegment)
                 row["verified_leading_gap_decoded_frames"] = leadingGapValid ? String(leadingDecoded.count) : "0"
@@ -529,7 +569,19 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                     String(max(0, encodedFirstPTS - $0.pts))
                 } ?? "0"
                 row["decoded_encoded_output_pts_match"] = String(timestampPairsMatch)
-                row["decoded_actual_black_frames"] = String(decodedAfterLead.filter(\.isBlack).count)
+                // Same population as `decoded_actual_black_frames`: frames the leading edit
+                // does not already excuse. Keeping one population avoids counting the excused
+                // leading frame twice.
+                let afterLeadIsBlack = decodedAfterLead.map { $0.isBlack }
+                row["decoded_actual_black_frames"] = String(afterLeadIsBlack.filter { $0 }.count)
+                row["black_frame_status"] = Self.blackFrameShape(isBlack: afterLeadIsBlack).rawValue
+                row["decoded_leading_black_frames"] = String(afterLeadIsBlack.prefix { $0 }.count)
+                row["decoded_black_frame_positions"] = Self.compactFramePositions(afterLeadIsBlack)
+                // Distinguishes a written-black frame (uniform video-range black) from a dim
+                // scene: the writer fills with a flat level, a sensor still sees noise.
+                // Measured over the same population as the fields above, so a track whose
+                // leading edit already excuses a black frame does not report luma 16 here.
+                row["decoded_darkest_frame_max_luma"] = String(decodedAfterLead.map { $0.maxLuma }.min() ?? 0)
             } else {
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                       CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else {

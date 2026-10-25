@@ -836,24 +836,71 @@ final class CameraRecordingRepeatProbe {
                       abs((Double($0["duration"] ?? "") ?? 0) - duration) < 5
                   }) else { throw error("Long recording Photos validation failed for \(id)") }
         } else {
-        guard assets.count == identifiers.count,
-              assets.allSatisfy({ (Int($0["decoded_frames"] ?? "") ?? 0) > 0
-                  && (Int($0["nonblack_frames_sampled_luma"] ?? "") ?? 0) > 0
-                  && (Double($0["duration"] ?? "") ?? 0) >= duration - 0.25
-                  // Buffered source-PTS frames precede the observed writer-ready
-                  // boundary. Keep that measured prefix in the duration budget.
-                  && (Double($0["duration"] ?? "") ?? .infinity) <= duration + writerReadyObservationDelay + 1
-                  && $0["pts_regressions"] == "0"
-                  && (Int($0["audio_samples"] ?? "") ?? 0) > 0
-                  && $0["decoded_encoded_output_pts_match"] == "true"
-                  && $0["leading_gap_status"] != "invalid" }) else {
-            throw error("Saved movie decode/audio/output PTS validation failed for \(id)")
-        }
+            guard assets.count == identifiers.count else {
+                throw error("Saved movie count mismatch for \(id): \(assets.count) of \(identifiers.count)")
+            }
+            // IP11BLACK1025: name the predicate that rejected a saved movie. Eight conditions
+            // used to collapse into "decode/audio/output PTS validation failed", and a
+            // dualCapture back track whose PTS matched one-to-one was reported as a PTS
+            // defect when the real finding was three leading black frames.
+            for asset in assets {
+                if let rejection = Self.savedMovieRejection(asset, duration: duration,
+                                                            writerReadyObservationDelay: writerReadyObservationDelay) {
+                    throw error("Saved movie rejected for \(id) [\(asset["original_filename"] ?? "unknown")]: \(rejection)")
+                }
+            }
         }
         guard ready, camera.settings.mode == mode else { throw error("Preview not ready after Photos validation") }
         await add("record_cycle_completed", cycle: cycle, start: start,
                   fields: ["processing_job_id": id, "saved_assets": String(assets.count),
                            "preview_restored": "true", "capture_readback": camera.captureReliabilityReadbackValue])
+    }
+
+    /// IP11BLACK1025: return the first reason a saved movie is unacceptable, or nil.
+    /// Pure so the acceptance rules can be exercised without a physical take.
+    static func savedMovieRejection(
+        _ asset: [String: String], duration: Double, writerReadyObservationDelay: Double
+    ) -> String? {
+        guard (Int(asset["decoded_frames"] ?? "") ?? 0) > 0 else { return "no decoded frame" }
+        guard (Int(asset["nonblack_frames_sampled_luma"] ?? "") ?? 0) > 0 else {
+            return "every sampled frame is black"
+        }
+        let measured = Double(asset["duration"] ?? "") ?? 0
+        guard measured >= duration - 0.25 else {
+            return "duration \(measured) s is shorter than the requested \(duration) s"
+        }
+        // Buffered source-PTS frames precede the observed writer-ready boundary. Keep that
+        // measured prefix in the duration budget.
+        guard measured <= duration + writerReadyObservationDelay + 1 else {
+            return "duration \(measured) s exceeds the writer-ready budget of \(duration + writerReadyObservationDelay + 1) s"
+        }
+        guard asset["pts_regressions"] == "0" else {
+            return "output PTS regressed \(asset["pts_regressions"] ?? "missing") time(s)"
+        }
+        guard (Int(asset["audio_samples"] ?? "") ?? 0) > 0 else { return "no audio samples" }
+        guard asset["decoded_encoded_output_pts_match"] == "true" else {
+            return "decoded and encoded output PTS do not match one-to-one"
+        }
+        guard asset["leading_gap_status"] != "invalid" else {
+            return "leading edit gap is not explained by a proven leading segment"
+        }
+        // The black-frame verdict stays explicit. It used to be folded into
+        // `leading_gap_status`, so this gate could not distinguish a leading warm-up from a
+        // mid-clip content drop, and both were reported as a PTS defect.
+        let blackStatus = asset["black_frame_status"] ?? "missing"
+        switch blackStatus {
+        case "none":
+            return nil
+        case "leading":
+            let count = asset["decoded_leading_black_frames"] ?? "unknown"
+            let positions = asset["decoded_black_frame_positions"] ?? "unknown"
+            let luma = asset["decoded_darkest_frame_max_luma"] ?? "unknown"
+            return "\(count) leading black frame(s) at index \(positions), darkest sampled max luma \(luma)"
+        case "widespread":
+            return "black frames past the head at index \(asset["decoded_black_frame_positions"] ?? "unknown")"
+        default:
+            return "black frame status \(blackStatus)"
+        }
     }
 
     private func coolCamera(cycle: Int) async throws {
