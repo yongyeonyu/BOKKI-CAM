@@ -11,9 +11,20 @@ struct ShotGuideApp: App {
     // STARTIO1019: GuideEditorView.init loads guide, overlay and HUD files on the main thread.
     // body re-runs on every scene-phase change, so build the view once on first activation.
     @State private var guideEditor: GuideEditorView?
+    /// PSTART1025V #1: the active event is recorded once per launch, not on every activation.
+    @State private var recordedFirstActive = false
 
     init() {
-        if CameraPerformanceProbe.enabled { CameraPerformanceProbe.shared.markAppStart() }
+        if CameraPerformanceProbe.enabled {
+            CameraPerformanceProbe.shared.markAppStart()
+            // PSTART1025V #1: `markAppStart` only kept a timestamp in memory, so the log had no
+            // row saying "this is app start" and the ~700 ms before `camera_start_requested`
+            // could not be attributed. `record` stamps `log_host_seconds` on the serial writer,
+            // which makes this row the anchor.
+            CameraDiagnostics.shared.record("app_launch", fields: [
+                "launch_uptime": String(CameraPerformanceProbe.shared.appStartUptime)
+            ])
+        }
         CaptureIdleScheduler.register()
         BackgroundCompositionCoordinator.register()
         // BUBHAP2801: the capture audio session holds the mic in Video/Multi, which
@@ -38,6 +49,16 @@ struct ShotGuideApp: App {
                     BackgroundCompositionCoordinator.resumeForegroundOnlyWork()
                     if guideEditor == nil { guideEditor = GuideEditorView() }
                     presentsCamera = true
+                    // PSTART1025V #1: separates process start from the point SwiftUI starts
+                    // building the camera view. `environment()` carries the same two anchors.
+                    if CameraPerformanceProbe.enabled, !recordedFirstActive {
+                        recordedFirstActive = true
+                        let active = CameraPerformanceProbe.shared.markFirstActive()
+                        let launch = CameraPerformanceProbe.shared.appStartUptime
+                        CameraDiagnostics.shared.record("app_did_become_active", fields: [
+                            "launch_to_active_ms": String(format: "%.1f", (active - launch) * 1_000)
+                        ])
+                    }
                 } else if phase == .background {
                     // REVCOD2901: drain queued diagnostics before a possible suspension/kill.
                     CameraDiagnostics.shared.flush()

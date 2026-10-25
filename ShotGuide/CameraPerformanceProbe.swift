@@ -67,6 +67,22 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     private var launchUptime = ProcessInfo.processInfo.systemUptime
     func markAppStart() { lock.withLock { launchUptime = ProcessInfo.processInfo.systemUptime } }
     var appStartUptime: Double { lock.withLock { launchUptime } }
+    /// PSTART1025V #1: the launch time lived in memory only, so a run could not say where the
+    /// ~700 ms at the head of `camera_start_to_valid_preview` came from — app start, scene
+    /// activation and the first camera request were one unlabeled gap. Capture the first active
+    /// scene phase next to the launch time; `environment()` publishes both, and every report
+    /// already carries `environment`.
+    private var firstActiveUptime: Double?
+    @discardableResult
+    func markFirstActive() -> Double {
+        lock.withLock {
+            if let firstActiveUptime { return firstActiveUptime }
+            let now = ProcessInfo.processInfo.systemUptime
+            firstActiveUptime = now
+            return now
+        }
+    }
+    var appActiveUptime: Double? { lock.withLock { firstActiveUptime } }
 
     func setPreviewing(_ value: Bool, route: String = "single") {
         guard Self.enabled else { return }
@@ -256,6 +272,10 @@ final class CameraPerformanceProbe: @unchecked Sendable {
             $0.withMemoryRebound(to: CChar.self, capacity: 256) { String(cString: $0) }
         }
         return ["device_model": model, "uptime": String(ProcessInfo.processInfo.systemUptime),
+                // PSTART1025V #1: absolute anchors for "app launch -> scene active -> first
+                // camera request". Without them a report cannot attribute its head latency.
+                "app_launch_uptime": String(Self.shared.appStartUptime),
+                "app_active_uptime": Self.shared.appActiveUptime.map { String($0) } ?? "unavailable",
                 "cpu_seconds": String(seconds(usage.ru_utime) + seconds(usage.ru_stime)),
                 "peak_rss_bytes": String(usage.ru_maxrss),
                 "physical_footprint_bytes": vmStatus == KERN_SUCCESS ? String(vmInfo.phys_footprint) : "unavailable",
