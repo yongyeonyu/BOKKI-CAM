@@ -1022,7 +1022,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
                 // DPTMON1018A: live depth-sensor monitor (LiDAR back / TrueDepth front) in every
                 // single-camera mode, toggled from the top strip.
-                if camera.settings.depthMonitorEnabled, !camera.settings.usesMultiCamSession, !isCreatorPromptEditing {
+                // LIDAR1025: the monitor only runs on the rear LiDAR camera, but the stored
+                // preference survives a switch to the front — so the overlay is gated on the
+                // same predicate as the toggle instead of the preference alone. Otherwise a
+                // monitor enabled on the back kept drawing over the front image.
+                if DepthMonitorAvailability.isActive(
+                    enabled: camera.settings.depthMonitorEnabled,
+                    isRearCamera: camera.settings.position == .back,
+                    hasRearLiDARDepth: camera.capability.hasRearLiDARDepthDevice
+                ), !camera.settings.usesMultiCamSession, !isCreatorPromptEditing {
                     // DPTMOV1018A: drag to move, pinch to resize (like the HUD widget); placement is kept.
                     GeometryReader { monitorProxy in
                         PortraitDepthMonitorView(store: camera.sensorDriver.depthMonitor, sourceTitle: depthSourceTitle,

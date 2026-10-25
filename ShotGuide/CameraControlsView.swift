@@ -1149,7 +1149,8 @@ struct CameraControlsView: View {
     }
 
     /// 후면 깊이는 LiDAR가 필요하고, 멀티캠 세션에서는 깊이 스트림을 붙일 수 없다.
-    /// 저장값이 켜져 있으면 지원 여부와 무관하게 끌 수 있어야 하므로 interactive로 둔다.
+    /// LIDAR1025: 전면으로 오면 저장값이 켜져 있어도 모니터는 돌지 않는다(깊이 프레임이
+    /// 오지 않는다). 토글도 같은 술어로 `unsupported`가 되어야 프리뷰와 상태가 어긋나지 않는다.
     private var depthMonitorStatus: BokkiControlStatus {
         if settings.usesMultiCamSession {
             return .unsupported("Depth monitor is unavailable in a multi-camera session")
@@ -1160,13 +1161,23 @@ struct CameraControlsView: View {
         // LIDAR1024T: 모니터는 오직 후면 LiDAR 깊이 카메라로만 전달된다. `supportsDepth`는
         // 전면 TrueDepth·듀얼카메라 사진 경로에서도 참이므로 여기서는 쓸 수 없다(아이폰 11 Pro는
         // 깊이를 보고하면서 깊이 카메라가 없어, 켜도 프레임이 오지 않는다).
-        guard settings.position == .back, capability.hasRearLiDARDepthDevice else {
-            if settings.depthMonitorEnabled { return .enabled }
-            return .unsupported(settings.position == .back
-                ? "Rear depth needs a LiDAR sensor"
-                : "Depth monitor is available on the rear camera only")
+        guard DepthMonitorAvailability.isSupported(
+            isRearCamera: settings.position == .back,
+            hasRearLiDARDepth: capability.hasRearLiDARDepthDevice
+        ) else {
+            return .unsupported(DepthMonitorAvailability.reason(isRearCamera: settings.position == .back))
         }
         return .enabled
+    }
+
+    /// LIDAR1025: what the monitor is *doing*, not what was stored. The toggle reads
+    /// off on the front camera even when the saved preference is on.
+    private var depthMonitorActive: Bool {
+        DepthMonitorAvailability.isActive(
+            enabled: settings.depthMonitorEnabled,
+            isRearCamera: settings.position == .back,
+            hasRearLiDARDepth: capability.hasRearLiDARDepthDevice
+        )
     }
 
     private var microphoneStatus: BokkiControlStatus {
@@ -1293,14 +1304,14 @@ struct CameraControlsView: View {
                 settings.depthMonitorEnabled.toggle()
                 notifySettingsChanged()
             } label: {
-                Image(systemName: settings.depthMonitorEnabled ? "cube.transparent.fill" : "cube.transparent")
-                    .foregroundStyle(settings.depthMonitorEnabled ? .yellow : .white)
+                Image(systemName: depthMonitorActive ? "cube.transparent.fill" : "cube.transparent")
+                    .foregroundStyle(depthMonitorActive ? .yellow : .white)
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel("Depth monitor")
             .accessibilityIdentifier("shotguide.camera.depthMonitor")
-            // Rear depth needs LiDAR; a persisted "on" stays switchable off.
-            .bokkiControlStatus(depthMonitorStatus, value: settings.depthMonitorEnabled ? "on" : "off")
+            // LIDAR1025: read back what is running, not what is stored.
+            .bokkiControlStatus(depthMonitorStatus, value: depthMonitorActive ? "on" : "off")
 
             // ACTMODE1024: stabilization occupies the slot EISON1015A had freed,
             // so EvenlySpacedFittingRow still distributes the same child count.
