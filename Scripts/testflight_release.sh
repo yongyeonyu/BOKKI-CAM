@@ -475,7 +475,12 @@ fi
 # `-m1`, not `| head -1`: with `set -o pipefail`, head exits after one line,
 # grep dies of SIGPIPE and the pipeline status kills the script. That is exactly
 # how the first real upload lost its post-upload verification steps.
-DELIVERY_UUID="$(grep -m1 -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' "$RUN_DIR/upload.log" || true)"
+#
+# Anchor on the label. A bare UUID regex matches line 1 of the log, which is the
+# altool command itself and carries `--apiIssuer <uuid>`; that is the API issuer
+# ID, not the delivery identifier. Builds 101-104 were recorded wrong that way.
+DELIVERY_UUID="$(grep -m1 -oE 'Delivery UUID: *[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' "$RUN_DIR/upload.log" || true)"
+DELIVERY_UUID="${DELIVERY_UUID##*: }"
 echo "  UPLOAD SUCCEEDED delivery=${DELIVERY_UUID:-unknown}"
 echo
 

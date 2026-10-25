@@ -83,6 +83,10 @@
 `app_store_connect_app_id`, `asc_build_id`, `delivery_uuid`, `ipa`, `archive`, `beta_group_id`,
 `group_assign`, `processing_state`, `group_readback`, `git_head`, `git_dirty_paths`.
 
+`delivery_uuid`는 `upload.log`의 `Delivery UUID:` 값을 그대로 옮긴다. 이 값은 ASC가 그 업로드에
+부여한 식별자로, 실제로는 `asc_build_id`와 같은 UUID가 나온다. 두 필드가 다르면 `upload.log`
+원문을 먼저 확인한다(아래 함정의 오염 사례 참고).
+
 **`BUILD SUCCEEDED`·archive 성공·export 성공은 완료가 아니다.** 업로드와 처리 대기, 그룹 노출까지
 확인한 경우에만 완료로 보고한다.
 
@@ -246,3 +250,12 @@ ASC 앱 레코드 생성 + 그 앱의 내부 그룹 생성 → `TF_BETA_GROUP_ID
   다른 `xcodebuild`가 돌고 있으면 preflight가 막는다.
 - **매크로 플러그인**: 이 Mac은 `OTHER_SWIFT_FLAGS='$(inherited) -disable-sandbox'`가 없으면
   매크로 확장이 깨져 수백 개 오류가 난다. 스크립트에 포함되어 있다.
+- **`Delivery UUID`는 라벨에 앵커해서 뽑는다.** `upload.log` 1행은 altool 명령줄이라
+  `--apiIssuer <uuid>`가 들어 있다. 맨 UUID 정규식으로 첫 매칭을 잡으면 **API issuer ID**를
+  Delivery UUID로 기록한다. 2026-10-25 이전 스크립트가 그랬고, **빌드 101–104의
+  `verification.json`은 `delivery_uuid`가 `229c124e-…`(issuer)로 오염**되어 있다.
+  해당 artifact의 완료 근거는 `asc_build_id`와 `upload.log`의 `Delivery UUID:` 줄로 판정한다.
+  수정 후 코드는 `Delivery UUID: *<uuid>`로 매칭한 뒤 `${VAR##*: }`로 접두를 제거한다.
+- **번들 ID 복원 카운트는 occurrence 기준으로 센다.** `grep -c`는 *줄* 수라 pbxproj가 14로
+  나오지만 실제 치환 대상은 16개다(한 줄에 두 번 나오는 항목이 있다). `grep -o … | wc -l`로
+  세야 하며, entitlements는 2개다. 복원 검증은 `16 / 2`가 정상값이다.
