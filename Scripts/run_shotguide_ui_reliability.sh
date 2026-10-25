@@ -5,6 +5,8 @@ project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 destination="${DESTINATION:-}"
 derived_data_path="${DERIVED_DATA_PATH:-${project_dir}/build/dd-device}"
 run_performance="${SHOTGUIDE_RUN_PERFORMANCE:-0}"
+# PHSAVE1025V: the Debug/Release contrast needs the same harness, lock and report layout.
+configuration="${CONFIGURATION:-Debug}"
 run_soak="${SHOTGUIDE_RUN_SOAK:-${SHOTGUIDE_RUN_20M_SOAK:-0}}"
 run_worst_case="${SHOTGUIDE_RUN_WORST_CASE:-0}"
 build_lock_dir="${TAPTION_BUILD_LOCK:-/tmp/.taption-build.lock}"
@@ -14,11 +16,24 @@ release_build_lock() {
   if [[ "$build_lock_acquired" == "1" && -d "$build_lock_dir" ]]; then
     lock_owner="$(<"$build_lock_dir/owner.pid" 2>/dev/null || true)"
     if [[ "$lock_owner" == "$$" ]]; then
-      unlink "$build_lock_dir/owner.pid" 2>/dev/null || true
-      rmdir "$build_lock_dir" 2>/dev/null || true
+      # Sandboxed runners can create files in /tmp but are refused unlink/rmdir there
+      # ("Operation not permitted"), so deletion is best effort. When it fails, leave a
+      # sentinel owner that `kill -0` rejects so the next run can take the lock over
+      # immediately instead of waiting for the staleness window.
+      if ! { unlink "$build_lock_dir/owner.pid" 2>/dev/null && rmdir "$build_lock_dir" 2>/dev/null }; then
+        print -r -- "-" > "$build_lock_dir/owner.pid" 2>/dev/null || true
+      fi
     fi
   fi
   build_lock_acquired=0
+}
+
+# Take over a lock whose owner is gone by rewriting owner.pid in place. Avoids depending
+# on unlink/rmdir, which a sandboxed runner may not be allowed to perform outside the
+# workspace. Returns 0 only when this process verifiably owns the lock.
+take_over_stale_lock() {
+  print -r -- "$$" > "$build_lock_dir/owner.pid" 2>/dev/null || return 1
+  [[ "$(<"$build_lock_dir/owner.pid" 2>/dev/null || true)" == "$$" ]]
 }
 
 acquire_build_lock() {
@@ -32,13 +47,22 @@ acquire_build_lock() {
     if [[ -n "$lock_owner" ]] && ! kill -0 "$lock_owner" 2>/dev/null; then
       unlink "$build_lock_dir/owner.pid" 2>/dev/null || true
       rmdir "$build_lock_dir" 2>/dev/null || true
+      if take_over_stale_lock; then
+        build_lock_acquired=1
+        return 0
+      fi
+      sleep 5
+      (( waited += 5 ))
       continue
     fi
     if [[ -z "$lock_owner" ]]; then
       lock_age=$(( $(date +%s) - $(stat -f %m "$build_lock_dir" 2>/dev/null || print 0) ))
       if (( lock_age > 120 )); then
         rmdir "$build_lock_dir" 2>/dev/null || true
-        continue
+        if take_over_stale_lock; then
+          build_lock_acquired=1
+          return 0
+        fi
       fi
     fi
     if (( waited >= timeout )); then
@@ -171,6 +195,7 @@ xcodebuild \
   -destination "$destination" \
   -derivedDataPath "$derived_data_path" \
   -skipPackagePluginValidation -parallel-testing-enabled NO \
+  -configuration "$configuration" \
   COMPILER_INDEX_STORE_ENABLE=NO OTHER_SWIFT_FLAGS='$(inherited) -Xfrontend -disable-sandbox' \
   SHOTGUIDE_SOAK_DURATION_SECONDS="$soak_duration" \
   SHOTGUIDE_SOAK_PROFILE="${soak_profiles[1]:-fhd30}" \
@@ -273,11 +298,12 @@ with open(sys.argv[1], 'ab') as output:
         if diff.returncode not in (0, 1):
             raise SystemExit(diff.returncode)
 PYCODE
-  print -r -- "scheme=ShotGuideUITests configuration=Debug destination=$destination derivedData=$derived_data_path parallel=NO swiftFlags=-Xfrontend,-disable-sandbox" >> "${performance_result}.revision.txt"
+  print -r -- "scheme=ShotGuideUITests configuration=$configuration destination=$destination derivedData=$derived_data_path parallel=NO swiftFlags=-Xfrontend,-disable-sandbox" >> "${performance_result}.revision.txt"
   performance_status=0
   xcodebuild -project "BOKKI CAM.xcodeproj" -scheme ShotGuideUITests \
     -testPlan ShotGuideUITestsPerformance -destination "$destination" \
     -derivedDataPath "$derived_data_path" -resultBundlePath "$performance_result" \
+    -configuration "$configuration" \
     -parallel-testing-enabled NO -maximum-concurrent-test-device-destinations 1 \
     test-without-building || performance_status=$?
   if [[ -d "$performance_result" ]]; then

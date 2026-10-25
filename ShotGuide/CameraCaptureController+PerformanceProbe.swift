@@ -254,6 +254,18 @@ extension CameraCaptureController {
                     "actual_back_camera_id": "not_applicable"
                 ]
             }
+            /// APRPOR1017B moves the video input to the rear LiDAR depth camera when portrait is
+            /// shot at the wide framing, because a virtual camera exposes no physical aperture.
+            /// The sweep below compares uniqueIDs only, so that intended substitution used to
+            /// abort the run on LiDAR devices (18 Pro Max: requested `built-in_video:0`, active
+            /// `built-in_video:9`). Resolve the active device's type instead of guessing.
+            @MainActor func isRearLiDARDepthDevice(_ id: String) -> Bool {
+                guard id != "unavailable", !id.isEmpty else { return false }
+                return CameraHardwareDiscovery.discoverVideoDevices(
+                    position: .back,
+                    deviceTypes: [.builtInLiDARDepthCamera]
+                ).contains { $0.uniqueID == id }
+            }
             @MainActor func add(
                 _ name: String,
                 _ start: Double,
@@ -835,8 +847,18 @@ extension CameraCaptureController {
                         let activeLensID = inputReadback["actual_active_video_device_id"] ?? "unavailable"
                         let requestedLensID = settings.mode == .dualAspect
                             ? dualAspectPreviewConfiguration.lensConfiguration.verticalLensID : settings.lensID
-                        let lensMatches = settings.usesMultiCamSession || settings.mode == .multiPhoto
+                        var lensSubstitution = "none"
+                        var lensMatches = settings.usesMultiCamSession || settings.mode == .multiPhoto
                             || requestedLensID == nil || activeLensID == requestedLensID
+                        if !lensMatches, requestedLensID != nil, settings.mode == .portrait,
+                           settings.zoomFactor < 1.95, isRearLiDARDepthDevice(activeLensID) {
+                            // APRPOR1017B: portrait drives the physical aperture by swapping the
+                            // input to the rear LiDAR depth camera, which is the same physical
+                            // wide lens (identical field of view) — framing does not change. Record
+                            // the substitution instead of failing it as a silent lens fallback.
+                            lensMatches = true
+                            lensSubstitution = "portrait_lidar_depth_camera"
+                        }
                         if !modesOnly, !lensMatches, let selectedLensID = requestedLensID {
                             throw NSError(domain: "IP11OPT001.modeLensFallback", code: 1,
                                 userInfo: [NSLocalizedDescriptionKey: "Mode \(target.rawValue) requested lens \(selectedLensID), active input is \(activeLensID)"])
@@ -849,6 +871,7 @@ extension CameraCaptureController {
                             "measurement_boundary": "graph_ready",
                             "requested_lens_id": requestedLensID ?? "automatic",
                             "lens_matches": String(lensMatches),
+                            "lens_substitution": lensSubstitution,
                             "thermal_state": String(ProcessInfo.processInfo.thermalState.rawValue),
                             "fresh_preview_route": drivers == nil
                                 ? "unavailable_no_existing_sensor_sample_route"
@@ -962,6 +985,15 @@ extension CameraCaptureController {
                         setMode(.video)
                         try await wait("video") { ready() && self.settings.mode == .video }
                         var updated = settings
+                        // ACTMODE1024: Action stabilization refuses Horizon Lock by design
+                        // (`VideoCombinationFormatPolicy.actionHorizonLockStatus`), and the choice
+                        // is persisted on the device. A unit left on Action therefore made the
+                        // wait below time out with "horizon: no app error" and no diagnostic,
+                        // because `applySettings` returns before recording anything. Normalise the
+                        // choice for this measurement and report it in the row.
+                        if updated.videoStabilizationChoice == .action {
+                            updated.videoStabilizationChoice = .auto
+                        }
                         updated.horizonLockMode = horizon ? .lock360 : .off
                         applySettings(updated)
                         try await wait("horizon") { ready() && self.settings.horizonLockMode.isEnabled == horizon }
@@ -974,16 +1006,35 @@ extension CameraCaptureController {
                         fields["cpu_seconds"] = String((Double(after["cpu_seconds"]!) ?? 0) - (Double(before["cpu_seconds"]!) ?? 0))
                         fields["peak_rss_bytes"] = after["peak_rss_bytes"]
                         fields["horizon"] = String(horizon)
+                        fields["stabilization_choice"] = updated.videoStabilizationChoice?.rawValue ?? "nil"
                         add("preview_60s", start, fields: fields)
                     }
                     setMode(.photo)
                     try await wait("photo") { ready() && self.settings.mode == .photo }
+                    // PHSAVE1025V: the lens sweep above leaves an arbitrary lens applied and the
+                    // photo section inherited it — all 10 captures ran on the ultra-wide on the
+                    // 18 Pro Max, so shutter→library numbers were not comparable across runs or
+                    // devices. Pin the back wide at 1x before sampling.
+                    var photoLensKind = "inherited"
+                    if let wide = availableLenses.first(where: {
+                        $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice
+                    }) {
+                        var pinned = settings
+                        pinned.lensID = wide.id
+                        pinned.zoomFactor = wide.minimumZoomFactor
+                        applySettings(pinned)
+                        try await wait("photo_lens") { ready() && self.settings.lensID == wide.id }
+                        photoLensKind = wide.kind.rawValue
+                    }
                     for index in 0..<10 {
                         let oldCount = probe.savedCount
                         let start = ProcessInfo.processInfo.systemUptime
                         capture()
                         try await wait("photo_saved", timeout: 180) { ready() && probe.savedCount > oldCount && self.captureReliabilityReadbackValue.contains("savedToPhotos=true") }
-                        add("photo_to_library", start, fields: ["iteration": String(index)])
+                        add("photo_to_library", start, fields: [
+                            "iteration": String(index),
+                            "lens": photoLensKind
+                        ])
                     }
                 }
                 setMode(.video)
