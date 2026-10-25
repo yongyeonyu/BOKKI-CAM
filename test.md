@@ -1,3 +1,22 @@
+## VERIFY1025 / LIDAR1025A — 아이폰 18 Pro Max 실기기 검증, 후면 초광각 깊이 수정 (2026-10-25)
+- 요청: 대표님 "아이폰 18 연결해서 비율·해상도별 미리보기 다 차는지, 라이다 나오는지, 미리보기 딜레이는 없는지" 직접 확인. 기기 `00008160-000E195A1140000A`(iPhone19,7, iOS 27.2, 무선), 소스 `502853b`.
+- **폭**: `shotguide.camera.singlePreviewViewport` 접근성 프레임 실측. 4032x3024/auto·2016x1512/auto·2016x1512/action 3조합 모두 `(0, 176.33, 440.0, 586.67)`, 폭 440pt가 화면 폭과 정확히 일치(±0), 높이 440÷(4/3)=586.67, `maxY ≤ screen.maxY`. 액션도 동일 기하 → 프리뷰 탭 제거가 레이아웃을 건드리지 않았다.
+- **16:9 미도달(제품 결함, 미수정)**: `loadSettings`가 매 실행 `settings.aspectRatio = .fourByThree`를 강제(`CameraCaptureController+SettingsPersistence.swift:234`)하고 비율 선택 UI `CameraFormatSettingsPanel`은 어디서도 생성되지 않는 dead code. 16:9 래스터는 4:3 고정에서 후보에서 걸러져 실기기 16:9 미리보기를 만들 수 없다. 폭 맞춤 수식은 비율 독립이라 `testWIDTHFIT1025PreviewRectMatchesSlotWidthForEveryAspect`가 16:9·9:16·1:1·4:3을 단위로 덮는다.
+- **깊이**: 후면 광각 `Back LiDAR Depth Camera` 320×240/4포맷 → `high 31fps` live. 전면 TrueDepth 640×480/12포맷 → `high 25fps` live.
+- **LIDAR1025A 결함(수정 `502853b`)**: 후면 초광각(0.5x)에서 `preview_depth_output_unavailable`("Back Ultra Wide Camera has no depth sensor")이 찍히는데도 토글이 `on`이고 패널이 **마지막 값을 얼려** 표시. 원인: LIDAR1025의 `hasDepthMonitorDevice`는 후면 전 렌즈를 참으로 답했으나 실제 `depthMonitorDeviceSubstitute`는 **가상/광각 + zoom<1.95**만 대체. 수정: 술어를 대체 가드와 일치(`zoomFactor` 인자 추가, 후면은 LiDAR 기기 + zoom<1.95 + 가상/광각), 사유 문구 `reason(isRearCamera:hasRearLiDAR:)`로 "This lens can't reach the LiDAR sensor" 분리. 수정 후 실기기 초광각 토글 `off, unavailable` + 오버레이 없음.
+- **지연**: 액션 4세션 전부 `single_preview_route_decision route=nativePreview`, `preview_frame_delivery_policy reason=native_preview_only`, `single_preview_stabilization_applied requested=off`, `lut_preview_heartbeat`·`preview_frame_color_readback` **0건** → 처리 렌더러 미실행(뷰파인더는 `AVCaptureVideoPreviewLayer`). 비액션 9세션 27.8–30.0fps(상한 30), 프레임당 p50 6.17–13.07ms/p95 12.39–23.53ms/최악 23.7ms. `video_delivery_lag` 절대값은 세션 중앙값 −37ms 시계 도메인 오프셋이라 불사용, 중앙값 기준 σ 2.0–2.6ms로 두 경로 동일. `frame_index`가 30씩 증가(12초 330–360) → 액션도 녹화 30fps 공급 유지.
+- 테스트: 패키지 23건 PASS(`swift test --disable-sandbox`), 기기 유닛 2건 + UI 3건 PASS(`verify1025-r7.xcresult`, 91.8초). 신규 `testVERIFY1025DepthMonitorRunsOnRearLiDARAndClosesOnUltraWide`의 초광각 통과 조건은 "토글 off + 오버레이 없음"이다 — 이전 "fps 값 도착" 기대는 이미 떠 있던 값을 즉시 읽어 **거짓 통과**했다(첫 실행 r6에서 실제로 그렇게 통과했다).
+- 남은 리스크: 비 identity LUT·히스토그램/지브라/파형/벡터스코프·소프트웨어 조리개가 켜진 액션은 `lutRequiresFrames` 때문에 여전히 처리 경로(프레임당 6–23ms). 미리보기 시작 지연은 진단 타임스탬프가 1초 해상도라 미측정.
+- 근거: `build/validation/VERIFY1025/`(report.md, preview-latency.md, attachments 10개), `/tmp/sg18-reports/verify1025-r7.xcresult`.
+
+## TF104 — TestFlight 1.0.3(104) (2026-10-25)
+- 요청: 대표님 "빌드업". 소스 `502853b`(LIDAR1025A 포함), 앱 1.0.3. `CURRENT_PROJECT_VERSION`이 44로 남아 있어 `--build 104`를 명시했다.
+- 절차(구 레코드 경로): pbxproj `com.bokkiyaw.cam` 16곳 → `com.taption.shotguide`, `ShotGuide.entitlements` 2줄 → `iCloud.com.taption.shotguide`, `Scripts/testflight.env`의 `TF_BUNDLE_ID`·`TF_APP_ID=6804921457`. **환경변수 오버라이드는 동작하지 않는다** — 스크립트가 env 파일을 `source`하므로 파일 값이 이긴다(이번에 `--check`가 com.bokkiyaw.cam 레코드 없음으로 실패해 확인). 복원 후 `git status` clean, 카운트 16/2 복귀.
+- preflight 12항목 PASS. archive/export/upload SUCCEEDED(22,142,282 bytes).
+- 결과: Delivery UUID `4a919f33-6305-4f57-9b48-ecbb645be6e6`, processingState **VALID**, `BOKKI CAM Internal` 배정(그룹 빌드 10건, 104가 최상단).
+- 종료코드 2는 `.xcarchive` 정리(`SAFE_DELETE_BULK_CONFIRM_REQUIRED`) — 업로드 실패 아님. 산출물 `build/testflight/20261025T051933Z/`.
+- push: `9cb7316..502853b main -> main`.
+
 ## ALLPD1015B — 아이폰11 자동 실기기 실행 (2026-10-15)
 - 사용자 아이폰11 작업 없음·자동검사 가능 확인 후 fresh unlock/설정·모드·기존 support/tmp 2회 stability→설치→검사→보존 비교→정상1.0.3(25) 복원을 각 단계에서 실행. 아이폰18은 미실행.
 - native r1:22PASS/5SKIP/1FAIL. 실패는 ISO8601로 저장된 테스트 manifest를 기본 JSONDecoder 숫자날짜로 읽은 fixture 문제. 테스트가 실제 DeferredPhotoJobStore.loadJob(at:)을 사용하도록 수정. 제품 loader 변경 없음.
