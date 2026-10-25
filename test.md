@@ -1,3 +1,15 @@
+## IP11BLACK1025 — dualCapture 수용 실패 원인 규명 (2026-10-25)
+- 요청: `IP11ALL1025`에서 미확정으로 남긴 dualCapture `Saved movie decode/audio/output PTS validation failed` 조사. 아이폰 11 Pro `00008030-001628201AD2802E`, Debug `1.0.3(44)`.
+- **결론: PTS는 정상이었다.** 3자산 전부 `decoded_encoded_output_pts_match=true`, `pts_regressions=0`, 오디오 3/3(150k~153k samples), duration 3.17–3.20s, A/V skew ≤1.7ms. 실패 원인은 **후면 트랙 맨 앞 3프레임(0–100ms)이 순수 검정**이라는 단 하나의 사실이다.
+- 프레임 단위 실측(`ffprobe signalstats`, 기기에서 `asset-{0,1,2}.mov` 회수): 후면 idx 0,1,2가 `YAVG=YMAX=16`(전 픽셀 video-range black level) → 어두운 장면이 아니라 **이미지 데이터가 없는 프레임을 기록기가 채운 것**. 3프레임째부터 실제 내용(YMAX 33→111). 전면·믹스는 head부터 실제 내용(YMAX 102/248).
+- 기전: `multicam_writer_ready_epoch epoch_seconds=47283.34370811`이 **후면 첫 샘플**(전면보다 31ms 늦음)에 닻을 내린다 → 후면 트랙이 epoch에서 정확히 시작하고 그 첫 샘플이 검정이라 empty edit이 생길 자리가 없다. 전면은 31ms 앞서 도착해 pre-epoch 샘플이 버려지고 1틱 empty edit으로 표현된다(`leading_gap_status=verified`).
+- **진단 결함(수정)**: `leading_gap_status`가 "선두 empty edit이 증명된 1프레임으로 설명되는가"와 "트랙에 검정 프레임이 있는가"를 한 값에 섞어, edit segment가 `unavailable`인 트랙을 `invalid`로 보고했고 게이트 메시지는 PTS를 지목했다. 수정: (1) `CameraPerformanceProbe`에서 `noActualBlackFrames` 항 분리 + 신규 필드 `black_frame_status`(`none`/`leading`/`widespread`), `decoded_leading_black_frames`, `decoded_black_frame_positions`, `decoded_darkest_frame_max_luma`. `decoded_actual_black_frames` 모집단은 그대로(계약 불변). (2) `CameraRecordingRepeatProbe`의 8조건 뭉갠 게이트를 `savedMovieRejection(_:duration:writerReadyObservationDelay:)`로 분해해 **거부 사유를 이름으로** 남긴다.
+- **판정 강도 불변**: 검정 프레임이 하나라도 있으면 여전히 실패(`black_frame_status == "none"`만 통과). 완화하지 않았다.
+- 검증: `TEST BUILD SUCCEEDED` 오류 0, 기기 단위 `RecordingAcceptanceVerdictTests` **7/7 PASS**(`black1025-r1/r2.xcresult`), 실기기 dualCapture **3회 연속 동일 재현** — 매번 후면 0,1,2에 3프레임, `darkLuma=16`. 게이트 메시지가 `Saved movie rejected for <job> [ShotGuide-…-back.mov]: 3 leading black frame(s) at index 0,1,2, darkest sampled max luma 16`로 정확해졌다.
+- **제품 결함은 미수정(대표님 결정 대기)**: 매 dualCapture 녹화마다 후면 원본 head 100ms가 검정. 믹스·전면은 깨끗해 공유 산출물엔 영향 없고 원본 후면 클립을 열·편집할 때 보인다. (A) 기록기에서 선두 검정 샘플을 버려 선두 empty edit으로 표현(전면이 이미 쓰는 방식, `MCTIM1015A` 방침과 일치, 상한·진단 필요) vs (B) 수용하고 게이트에 허용 범위 추가. 권고 (A).
+- 근거: `build/validation/IP11ALL1025/dualCapture-black-frames.md` + `probe/dualCapture-r{2,3}.json` + `probe/dualCapture-assets/` + `black1025-r{1,2}.log`.
+- 미확인: 아이폰 18 Pro Max 동일 증상 여부. 화면이 꺼지면 앱이 즉시 종료돼 프로브가 돌지 않는다(기존 차단 요인).
+
 ## DSTALE1025 — 깊이 모니터 stale readback 수정 (2026-10-25)
 - 요청: 인계 리스크 #6(`publishUnavailable`이 snapshot을 안 비워 다른 경로에서 stale 패널 재현 가능) 착수. 소스 `ba235f4` + 이번 수정, 아이폰 11 Pro `00008030-001628201AD2802E`.
 - **인계 서술 정정**: 시각 패널은 이미 `isStale`(1.5초) 가드가 있어 마지막 수치를 계속 보여주지 않는다(`PortraitDepthMonitor.swift:113`). 실제 결함은 **접근성 값**이었다 — `accessibilityValue`가 `store.snapshot`만 보고 `isStale`을 무시해, 깊이가 끊긴 뒤에도 마지막 `quality/fps`를 계속 보고했다. VERIFY1025의 초광각 거짓 통과와 같은 모양이고, 실기기 검증이 이 값을 판정에 쓰므로 그대로 두면 거짓 통과가 재발한다.
@@ -12,12 +24,12 @@
 - 요청: 대표님 "아이폰 11로 모든 기능 검증 및 동작 확인". 기기 `00008030-001628201AD2802E`(iPhone12,3, iOS 27.0.1, USB 유선, LiDAR 없음), 소스 `ba235f4`(코드 `502853b`), Debug `com.bokkiyaw.cam` 1.0.3(44). `TEST BUILD SUCCEEDED` 4m24s 오류 0.
 - 통과: 실행·생존(PID 1087 25초 동일), 미리보기 폭 375×500=화면 폭(4:3), 전면 TrueDepth 깊이 640×480 `quality=high`, 후면 깊이는 `Back Camera has no depth sensor`로 정상 거부, 액션 모드 `nativePreview`/`native_preview_only`/`stabilization off`/LUT 하트비트 0건, 모드 13종 크래시 없음.
 - 제품 모드 실측 7개: `video, dualCapture, multiPhoto, dualAspect, creator, photo, portrait`. cinematic은 `supportsCinematicVideo=false`(iPhone 11 Pro 미지원)로 목록 제외 — 실행 인자로 강제하면 photo 폴백(2회 재현)하나 사용자 도달 경로 아님. slowMotion/timeLapse는 독립 모드 폐지(VIDTLAP924/VIDSLOW924), pano·spatialPhoto는 PANDEL1001 제거.
-- 촬영(수용 프로브 REC11T1004): 단일 비디오 PASS — 1920×1080(표시 1080×1920), 29.98fps, 3.168s, 오디오 1트랙, `videoDecode=true`, `photoLibraryVideoCount=1`. 단 수용 검사는 `Missing or reused Photos assets`로 실패했는데 같은 리포트가 자산 1건 저장을 보이므로 검사기 조회 문제로 판단. **dualCapture는 미확정** — `multiCam`+PiP로 저장은 됐으나 `Saved movie decode/audio/output PTS validation failed`이고 readback의 PTS/디코드 필드가 `missing`.
+- 촬영(수용 프로브 REC11T1004): 단일 비디오 PASS — 1920×1080(표시 1080×1920), 29.98fps, 3.168s, 오디오 1트랙, `videoDecode=true`, `photoLibraryVideoCount=1`. 단 수용 검사는 `Missing or reused Photos assets`로 실패했는데 같은 리포트가 자산 1건 저장을 보이므로 검사기 조회 문제로 판단. **dualCapture는 `IP11BLACK1025`에서 규명 완료** — PTS는 정상이고 후면 트랙 선두 3프레임(100ms)이 검정인 것이 원인이었다(위 항목).
 - 16:9 미도달 재확인: `CameraCaptureController+SettingsPersistence.swift:234`의 무조건 `aspectRatio = .fourByThree` + 비율 UI 생성처 없음. 단 녹화 래스터는 1920×1080(16:9)로 정상 저장 → 결함 범위는 미리보기·사진 비율에 한정.
 - **UI 자동화 차단**: `test-without-building` 3회 모두 `Timed out while enabling automation mode`. 기기에서 UI 자동화를 켠 뒤에도 동일하며, 화면이 꺼진 상태에서는 자동화 모드가 활성화되지 않는다. 같은 원인으로 진단 파일 복사가 소켓 종료로 간헐 실패(재시도 2~3회에 성공). 따라서 XCUITest 기반 항목(접근성 프레임 폭 측정, 촬영 버튼 경로, 화면 캡처)은 **미실행**이며 UI 테스트 통과로 보고하지 않는다.
 - 일시 현상: 전면 카메라가 1회 `camera_unavailable`(`reason=1` 백그라운드, `access_state=unavailable`)로 시작 실패 후 재시도 skip → 단독 재실행에서 PASS. 제품 결함으로 확정하지 않음.
 - 근거: `build/validation/IP11ALL1025/`(report.md, build.log, mode-sweep.tsv, logs/ 5종, probe/ 3종, ui-r1~r3.log).
-- 남은 검증: 사진 촬영(프로브가 long-run 전용), 멀티캠 PTS 실패 원인, 크리에이터 녹화, HUD/LUT/오버레이 화면 반영, 화면 캡처 기반 육안 확인.
+- 남은 검증: 사진 촬영(프로브가 long-run 전용), 크리에이터 녹화, HUD/LUT/오버레이 화면 반영, 화면 캡처 기반 육안 확인. (멀티캠 PTS 실패 원인은 `IP11BLACK1025`에서 규명.)
 
 ## VERIFY1025 / LIDAR1025A — 아이폰 18 Pro Max 실기기 검증, 후면 초광각 깊이 수정 (2026-10-25)
 - 요청: 대표님 "아이폰 18 연결해서 비율·해상도별 미리보기 다 차는지, 라이다 나오는지, 미리보기 딜레이는 없는지" 직접 확인. 기기 `00008160-000E195A1140000A`(iPhone19,7, iOS 27.2, 무선), 소스 `502853b`.
