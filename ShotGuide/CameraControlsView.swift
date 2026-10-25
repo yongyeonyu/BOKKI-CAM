@@ -345,6 +345,9 @@ struct CameraControlsView: View {
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
 
     let onLensStripFrameChanged: ((CGRect) -> Void)?
+    // TOPCLR1025: the viewfinder needs the action bar's measured bottom edge so
+    // the live image can sit below it instead of being cut by the top chrome.
+    let onTopBarFrameChanged: ((CGRect) -> Void)?
 
     private var visibleModes: [CameraMode] {
         let modes = availableModes.isEmpty ? [mode] : availableModes
@@ -432,7 +435,8 @@ struct CameraControlsView: View {
         videoCaptureCropSize: CGSize? = nil,
         photoCaptureCropSize: CGSize? = nil,
         multiVideoCapturePixelSizes: [MultiCamPreviewPane: CGSize] = [:],
-        onLensStripFrameChanged: ((CGRect) -> Void)? = nil
+        onLensStripFrameChanged: ((CGRect) -> Void)? = nil,
+        onTopBarFrameChanged: ((CGRect) -> Void)? = nil
     ) {
         _mode = mode
         _settings = settings
@@ -488,6 +492,7 @@ struct CameraControlsView: View {
         self.photoCaptureCropSize = photoCaptureCropSize
         self.multiVideoCapturePixelSizes = multiVideoCapturePixelSizes
         self.onLensStripFrameChanged = onLensStripFrameChanged
+        self.onTopBarFrameChanged = onTopBarFrameChanged
         self.orientationLock = orientationLock
         self.onOrientationLockChanged = onOrientationLockChanged
     }
@@ -504,6 +509,13 @@ struct CameraControlsView: View {
                 topBar
                     .allowsHitTesting(!modeSwitchOnly)
                     .accessibilityHidden(modeSwitchOnly)
+                    // TOPCLR1025: report the measured top chrome so the single
+                    // preview can be laid out below it.
+                    .onGeometryChange(for: CGRect.self) { geometry in
+                        geometry.frame(in: .named(SensorPreviewMenuLayout.coordinateSpace))
+                    } action: { frame in
+                        onTopBarFrameChanged?(frame)
+                    }
                 if !modeSwitchOnly,
                    settings.whiteBalanceControlMode == .manual,
                    capability.supportsManualWhiteBalance {

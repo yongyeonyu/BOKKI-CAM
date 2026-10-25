@@ -51,4 +51,67 @@ final class CameraSinglePreviewLayoutTests: XCTestCase {
         }
         XCTAssertEqual(CameraSinglePreviewLayout.viewport(in: .zero, aspectRatio: 0.75), .zero)
     }
+
+    // MARK: - TOPCLR1025: the preview must sit below the measured top chrome.
+
+    func testTOPCLR1025SixteenByNineSitsBelowTheMeasuredTopBar() {
+        let canvas = CGRect(x: 0, y: 0, width: 375, height: 812)
+        let legacy = CameraSinglePreviewLayout.viewport(in: canvas, aspectRatio: 9.0 / 16.0, controlsTop: 752)
+        // Without a top limit the 16:9 frame rides up to the top of the canvas.
+        XCTAssertEqual(legacy.height, 666.667, accuracy: 0.01)
+        XCTAssertEqual(legacy.minY, 72.667, accuracy: 0.01)
+
+        let frame = CameraSinglePreviewLayout.viewport(in: canvas, aspectRatio: 9.0 / 16.0,
+                                                      controlsTop: 752, controlsBottom: 100)
+        XCTAssertEqual(frame.minY, 108, accuracy: 0.001)
+        XCTAssertEqual(frame.height, 636, accuracy: 0.001)
+        XCTAssertEqual(frame.width / frame.height, 9.0 / 16.0, accuracy: 0.00001)
+        XCTAssertEqual(frame.maxY + CameraSinglePreviewLayout.controlClearance, 752, accuracy: 0.001)
+        XCTAssertEqual(frame.midX, canvas.midX, accuracy: 0.001)
+    }
+
+    func testTOPCLR1025PreviewAlreadyBelowTheTopBarIsNotMoved() {
+        let canvas = CGRect(x: 0, y: 0, width: 375, height: 812)
+        let legacy = CameraSinglePreviewLayout.viewport(in: canvas, aspectRatio: 0.75, controlsTop: 630)
+        let frame = CameraSinglePreviewLayout.viewport(in: canvas, aspectRatio: 0.75,
+                                                       controlsTop: 630, controlsBottom: 60)
+        XCTAssertEqual(frame, legacy)
+    }
+
+    func testTOPCLR1025UnmeasuredTopChromeKeepsTheLegacyViewport() {
+        let canvas = CGRect(x: 0, y: 0, width: 375, height: 812)
+        let legacy = CameraSinglePreviewLayout.viewport(in: canvas, aspectRatio: 0.75, controlsTop: 630)
+        for bottom: CGFloat? in [nil, .nan, -.infinity, -200, 5_000] {
+            XCTAssertEqual(
+                CameraSinglePreviewLayout.viewport(in: canvas, aspectRatio: 0.75,
+                                                   controlsTop: 630, controlsBottom: bottom),
+                legacy,
+                "controlsBottom=\(String(describing: bottom))"
+            )
+        }
+    }
+
+    func testTOPCLR1025EveryRatioStaysBetweenTopChromeAndZoomRail() {
+        for canvas in [CGRect(x: 0, y: 0, width: 375, height: 812),
+                       CGRect(x: -20, y: -59, width: 440, height: 956),
+                       CGRect(x: -59, y: 0, width: 812, height: 375)] {
+            for ratio: CGFloat in [0.75, 9.0 / 16.0, 1, 4.0 / 3.0, 16.0 / 9.0] {
+                let controlsBottom = canvas.minY + 52
+                let controlsTop = canvas.maxY - 150
+                let frame = CameraSinglePreviewLayout.viewport(
+                    in: canvas, aspectRatio: ratio,
+                    controlsTop: controlsTop, controlsBottom: controlsBottom
+                )
+                XCTAssertTrue(canvas.contains(frame), "\(frame) in \(canvas)")
+                XCTAssertGreaterThanOrEqual(
+                    frame.minY,
+                    controlsBottom + CameraSinglePreviewLayout.controlClearance - 0.001,
+                    "\(frame) rides under the top chrome"
+                )
+                XCTAssertLessThanOrEqual(frame.maxY + CameraSinglePreviewLayout.controlClearance, controlsTop + 0.001)
+                XCTAssertEqual(frame.width / frame.height, ratio, accuracy: 0.00001)
+                XCTAssertEqual(frame.midX, canvas.midX, accuracy: 0.001)
+            }
+        }
+    }
 }

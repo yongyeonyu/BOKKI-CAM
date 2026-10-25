@@ -103,6 +103,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var dualHUDVideoFrames: [MultiCamPreviewPane: CGRect] = [:]
     @State private var singleMenuFrame: CGRect = .zero
     @State private var singleLensStripFrame: CGRect = .zero
+    // TOPCLR1025: measured top chrome; the single preview is laid out below it.
+    @State private var singleTopBarFrame: CGRect = .zero
     @State private var multiPreviewOrigin: CGPoint = .zero
     @State private var multiPhotoRoleOrder = MultiPhotoProductionResultPolicy.allowedRoles
     @State private var showingMultiPhotoCustomMenu = false
@@ -1741,10 +1743,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let rendered = proxy.frame(in: .named(SensorPreviewMenuLayout.coordinateSpace))
         let controlsTop = singleLensStripFrame.isEmpty ? nil
             : singleLensStripFrame.minY - rendered.minY
+        // TOPCLR1025: a 16:9 frame is tall enough to ride up behind the action
+        // bar. Keep the image inside the band below the measured top chrome.
+        let controlsBottom = singleTopBarFrame.isEmpty ? nil
+            : singleTopBarFrame.maxY - rendered.minY
         return CameraSinglePreviewLayout.viewport(
             in: CGRect(origin: .zero, size: size),
             aspectRatio: activeSinglePreviewAspectRatio ?? 0.75,
-            controlsTop: controlsTop
+            controlsTop: controlsTop,
+            controlsBottom: controlsBottom
         )
     }
 
@@ -2584,6 +2591,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onLensStripFrameChanged: { frame in
                 guard singleLensStripFrame != frame else { return }
                 singleLensStripFrame = frame
+            },
+            onTopBarFrameChanged: { frame in
+                guard singleTopBarFrame != frame else { return }
+                singleTopBarFrame = frame
             }
         )
         .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
