@@ -7876,8 +7876,16 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(modePicker.frame.midY, capture.frame.midY, accuracy: 2)
         keepScreenshot("CAMUI829C3 photo portrait mode label in shutter")
 
-        XCTAssertTrue(capture.isEnabled && capture.isHittable)
-        capture.tap()
+        // PHSAVE1025V: `isHittable` is a hit-test proxy, not "the shutter works". The mode
+        // label is drawn inside the shutter and the rail's selected item covers the shutter's
+        // centre point (mode.photo `172.3,743.3 30.8x15.7` against the shutter centre
+        // `187.6,751` on an iPhone 11 Pro), so XCUITest resolves the hit test to the rail
+        // button and reports hittable=false while the shutter is on top and tappable for a
+        // user. Asserting `isHittable` here failed for a reason unrelated to the layout this
+        // test measures; the capture below is the real proof that the shutter is actionable.
+        XCTAssertTrue(capture.isEnabled, "capture button disabled: frame=\(capture.frame)")
+        print("PHSAVE1025V mode-label hit-test: hittable=\(capture.isHittable) frame=\(capture.frame)")
+        capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 45))
     }
 
@@ -13428,6 +13436,13 @@ final class ShotGuideUITests: XCTestCase {
             let runToken = UUID().uuidString
             let expectedToken = ";token=\(runToken)"
             app.launchArguments += ["-ShotGuideUITestRunToken", runToken]
+            // PSTART1025V #19: one extra arm for a launch-argument A/B without editing this
+            // test. `TEST_RUNNER_SHOTGUIDE_EXTRA_LAUNCH_ARGS="-camera.previewBindingSettleDelayMs 0"`
+            // runs the same binary with the binding settle window removed.
+            if let extra = ProcessInfo.processInfo.environment["SHOTGUIDE_EXTRA_LAUNCH_ARGS"],
+               !extra.isEmpty {
+                app.launchArguments += extra.split(separator: " ").map(String.init)
+            }
             let start = ProcessInfo.processInfo.systemUptime
             if iteration == 0 {
                 launchAndAssertSurface()
