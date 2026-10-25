@@ -70,6 +70,27 @@ import UIKit
 // RFTOP1019A: acceptance and performance probe harness moved out of CameraCaptureController.swift unchanged.
 // IP11OPT001: deterministic real-camera actions, opt-in only. No preferences persist.
 extension CameraCaptureController {
+    /// PSTART1025V: which *app instance* published the current readback.
+    ///
+    /// `shotguide.performance.readback` is queried by bundle identifier, so when another
+    /// session relaunches the same app mid-probe the test silently starts reading that
+    /// instance's state. That is how `settle3` "passed" with `scenario=video_diagnostic`
+    /// and how `settle6` failed on a run that was never ours. The test now passes a
+    /// per-launch token and rejects any readback that does not carry it back.
+    fileprivate static var uitestRunToken: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-ShotGuideUITestRunToken") else { return nil }
+        let valueIndex = arguments.index(after: index)
+        guard valueIndex < arguments.endIndex else { return nil }
+        return arguments[valueIndex]
+    }
+
+    /// `;token=<uuid>` when the harness asked for one, empty otherwise.
+    fileprivate var runTokenField: String {
+        guard let token = Self.uitestRunToken else { return "" }
+        return ";token=\(token)"
+    }
+
     func startPerformanceProbeIfRequested() {
         guard CameraPerformanceProbe.enabled, performanceTask == nil else { return }
         if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestRecordingRepeat") {
@@ -193,7 +214,7 @@ extension CameraCaptureController {
                     if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestStabilizationPairStrength") {
                         try? data.write(to: directory.deletingLastPathComponent().appendingPathComponent("pair-latest.json"), options: .atomic)
                     }
-                    self.performanceReadbackValue = "state=\(status);run=\(runID);report=" + String(data: data, encoding: .utf8)!
+                    self.performanceReadbackValue = "state=\(status);run=\(runID)\(runTokenField);report=" + String(data: data, encoding: .utf8)!
                 }
             }
             @MainActor func wait(_ label: String, timeout: Double = 40, until predicate: @MainActor () -> Bool) async throws {
@@ -431,7 +452,7 @@ extension CameraCaptureController {
             }
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                performanceReadbackValue = "state=running;run=\(runID)"
+                performanceReadbackValue = "state=running;run=\(runID)\(runTokenField)"
                 let began = probe.appStartUptime
                 try await wait("initial_preview", timeout: 60) { ready() && nativePreviewReady() }
                 add("camera_start_to_valid_preview", began, fields: [
@@ -1239,7 +1260,7 @@ extension CameraCaptureController {
             if let error { report["error"] = error }
             if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
                 try? data.write(to: directory.appendingPathComponent("measurements.json"), options: .atomic)
-                performanceReadbackValue = "state=\(status);run=\(runID);report=" + (String(data: data, encoding: .utf8) ?? "{}")
+                performanceReadbackValue = "state=\(status);run=\(runID)\(runTokenField);report=" + (String(data: data, encoding: .utf8) ?? "{}")
             }
         }
 
@@ -1267,7 +1288,7 @@ extension CameraCaptureController {
 
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            performanceReadbackValue = "state=running;run=\(runID)"
+            performanceReadbackValue = "state=running;run=\(runID)\(runTokenField)"
             try await wait("initial_ready", timeout: 60) {
                 accessState == .ready && !isBusy && !isModeTransitioning && hasActiveCaptureSession
             }

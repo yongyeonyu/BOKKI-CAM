@@ -13420,6 +13420,14 @@ final class ShotGuideUITests: XCTestCase {
                 app.launchArguments += ["-camera.output.storagePolicy", "originalAndProcessed"]
             }
             if launchOnly { app.launchArguments.append("-ShotGuideUITestPerformanceLaunchOnly") }
+            // PSTART1025V: `shotguide.performance.readback` is matched by bundle identifier,
+            // so a concurrent session that relaunches this app takes the element over and the
+            // readback silently becomes *its* run (settle3 reported another run's completion,
+            // settle6 another run's failure). The app echoes this token back so the loop below
+            // can prove the value came from the instance this test launched.
+            let runToken = UUID().uuidString
+            let expectedToken = ";token=\(runToken)"
+            app.launchArguments += ["-ShotGuideUITestRunToken", runToken]
             let start = ProcessInfo.processInfo.systemUptime
             if iteration == 0 {
                 launchAndAssertSurface()
@@ -13438,12 +13446,27 @@ final class ShotGuideUITests: XCTestCase {
             while !value.hasPrefix("state=completed"), !value.hasPrefix("state=failed"), ProcessInfo.processInfo.systemUptime < deadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(1))
                 value = readback.value as? String ?? ""
+                // A `run=` without our token means another instance of this bundle owns the
+                // element. Stop immediately instead of reading its state until the deadline
+                // (that is what made settle6 wait 215 s and then fail on someone else's run).
+                if value.contains("run="), !value.contains(expectedToken) {
+                    app.terminate()
+                    XCTFail("readback is owned by another app instance (expected \(expectedToken)); got \(value.prefix(160))")
+                    return
+                }
             }
             let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
             let attachment = XCTAttachment(string: "host_launch_or_suite_ms=\(elapsed);iteration=\(iteration);\n\(value)")
             attachment.name = "IP11OPT001-\(launchOnly ? "launch" : "camera")-\(iteration)"
             attachment.lifetime = .keepAlways
             add(attachment)
+            // The loop exits on a terminal state without running its body, so a foreign
+            // `state=completed` would pass the assertion below untouched. Re-check here.
+            if value.contains("run="), !value.contains(expectedToken) {
+                app.terminate()
+                XCTFail("terminal readback is owned by another app instance (expected \(expectedToken)); got \(value.prefix(160))")
+                return
+            }
             XCTAssertTrue(value.hasPrefix("state=completed"), value)
             app.terminate()
         }
