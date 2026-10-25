@@ -1,3 +1,22 @@
+## DSTALE1025 — 깊이 모니터 stale readback 수정 (2026-10-25)
+- 요청: 인계 리스크 #6(`publishUnavailable`이 snapshot을 안 비워 다른 경로에서 stale 패널 재현 가능) 착수. 소스 `ba235f4` + 이번 수정, 아이폰 11 Pro `00008030-001628201AD2802E`.
+- **인계 서술 정정**: 시각 패널은 이미 `isStale`(1.5초) 가드가 있어 마지막 수치를 계속 보여주지 않는다(`PortraitDepthMonitor.swift:113`). 실제 결함은 **접근성 값**이었다 — `accessibilityValue`가 `store.snapshot`만 보고 `isStale`을 무시해, 깊이가 끊긴 뒤에도 마지막 `quality/fps`를 계속 보고했다. VERIFY1025의 초광각 거짓 통과와 같은 모양이고, 실기기 검증이 이 값을 판정에 쓰므로 그대로 두면 거짓 통과가 재발한다.
+- 수정 2곳: (1) `DepthMonitorStore.publishUnavailable`이 사유가 있을 때 `snapshot = nil`로 마지막 프레임을 버린다(사유가 nil인 "요청 안 함"은 유지). (2) `accessibilityValue`를 `accessibilityReadback` 계산 프로퍼티로 바꿔 live 프레임만 `quality Nfps`로 보고, stale/없음은 `none`. 계약("있으면 quality Nfps, 없으면 none")은 그대로다.
+- 검증: `TEST BUILD SUCCEEDED`(오류 0), 기기에서 `ShotGuideTests/DepthMonitorStoreTests` 2건 PASS — `testDSTALE1025UnavailableDropsTheLastFrame`, `testDSTALE1025RequestingNoDepthKeepsTheFrame`(`build/validation/IP11ALL1025/dstale-r2.xcresult`).
+- **미검증**: 실기기 UI에서 패널·접근성 값이 실제로 `none`으로 바뀌는지 육안/XCUITest 확인은 못 했다(UI 자동화 `automation mode` 차단, `IP11ALL1025` 참고). 단위 테스트 통과만으로 기능 통과 처리하지 않는다.
+- 남은 #6 후반부: 미리보기 시작 지연 재측정(`log_host_seconds`)은 미착수.
+
+## IP11ALL1025 — 아이폰 11 Pro 전 기능 검증 (2026-10-25)
+- 요청: 대표님 "아이폰 11로 모든 기능 검증 및 동작 확인". 기기 `00008030-001628201AD2802E`(iPhone12,3, iOS 27.0.1, USB 유선, LiDAR 없음), 소스 `ba235f4`(코드 `502853b`), Debug `com.bokkiyaw.cam` 1.0.3(44). `TEST BUILD SUCCEEDED` 4m24s 오류 0.
+- 통과: 실행·생존(PID 1087 25초 동일), 미리보기 폭 375×500=화면 폭(4:3), 전면 TrueDepth 깊이 640×480 `quality=high`, 후면 깊이는 `Back Camera has no depth sensor`로 정상 거부, 액션 모드 `nativePreview`/`native_preview_only`/`stabilization off`/LUT 하트비트 0건, 모드 13종 크래시 없음.
+- 제품 모드 실측 7개: `video, dualCapture, multiPhoto, dualAspect, creator, photo, portrait`. cinematic은 `supportsCinematicVideo=false`(iPhone 11 Pro 미지원)로 목록 제외 — 실행 인자로 강제하면 photo 폴백(2회 재현)하나 사용자 도달 경로 아님. slowMotion/timeLapse는 독립 모드 폐지(VIDTLAP924/VIDSLOW924), pano·spatialPhoto는 PANDEL1001 제거.
+- 촬영(수용 프로브 REC11T1004): 단일 비디오 PASS — 1920×1080(표시 1080×1920), 29.98fps, 3.168s, 오디오 1트랙, `videoDecode=true`, `photoLibraryVideoCount=1`. 단 수용 검사는 `Missing or reused Photos assets`로 실패했는데 같은 리포트가 자산 1건 저장을 보이므로 검사기 조회 문제로 판단. **dualCapture는 미확정** — `multiCam`+PiP로 저장은 됐으나 `Saved movie decode/audio/output PTS validation failed`이고 readback의 PTS/디코드 필드가 `missing`.
+- 16:9 미도달 재확인: `CameraCaptureController+SettingsPersistence.swift:234`의 무조건 `aspectRatio = .fourByThree` + 비율 UI 생성처 없음. 단 녹화 래스터는 1920×1080(16:9)로 정상 저장 → 결함 범위는 미리보기·사진 비율에 한정.
+- **UI 자동화 차단**: `test-without-building` 3회 모두 `Timed out while enabling automation mode`. 기기에서 UI 자동화를 켠 뒤에도 동일하며, 화면이 꺼진 상태에서는 자동화 모드가 활성화되지 않는다. 같은 원인으로 진단 파일 복사가 소켓 종료로 간헐 실패(재시도 2~3회에 성공). 따라서 XCUITest 기반 항목(접근성 프레임 폭 측정, 촬영 버튼 경로, 화면 캡처)은 **미실행**이며 UI 테스트 통과로 보고하지 않는다.
+- 일시 현상: 전면 카메라가 1회 `camera_unavailable`(`reason=1` 백그라운드, `access_state=unavailable`)로 시작 실패 후 재시도 skip → 단독 재실행에서 PASS. 제품 결함으로 확정하지 않음.
+- 근거: `build/validation/IP11ALL1025/`(report.md, build.log, mode-sweep.tsv, logs/ 5종, probe/ 3종, ui-r1~r3.log).
+- 남은 검증: 사진 촬영(프로브가 long-run 전용), 멀티캠 PTS 실패 원인, 크리에이터 녹화, HUD/LUT/오버레이 화면 반영, 화면 캡처 기반 육안 확인.
+
 ## VERIFY1025 / LIDAR1025A — 아이폰 18 Pro Max 실기기 검증, 후면 초광각 깊이 수정 (2026-10-25)
 - 요청: 대표님 "아이폰 18 연결해서 비율·해상도별 미리보기 다 차는지, 라이다 나오는지, 미리보기 딜레이는 없는지" 직접 확인. 기기 `00008160-000E195A1140000A`(iPhone19,7, iOS 27.2, 무선), 소스 `502853b`.
 - **폭**: `shotguide.camera.singlePreviewViewport` 접근성 프레임 실측. 4032x3024/auto·2016x1512/auto·2016x1512/action 3조합 모두 `(0, 176.33, 440.0, 586.67)`, 폭 440pt가 화면 폭과 정확히 일치(±0), 높이 440÷(4/3)=586.67, `maxY ≤ screen.maxY`. 액션도 동일 기하 → 프리뷰 탭 제거가 레이아웃을 건드리지 않았다.
