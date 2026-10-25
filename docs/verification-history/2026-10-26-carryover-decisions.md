@@ -152,3 +152,48 @@ testDualCaptureFiveRunPerformanceWhenExplicitlyRequested
 면제하지 않는다.
 
 UI 테스트 쪽은 `SHOTGUIDE_EXTRA_LAUNCH_ARGS`로 추가 인자를 받는다.
+
+---
+
+## 6. Release 모드 전환 재현 — **수정 유지, 남은 초과 1건은 다른 원인**
+
+Debug 표본만으로 판정하던 항목이다. Release로 두 번 돌렸다(18 Pro Max, 둘 다 `thermal=nominal`).
+
+| 실행 | launch | 전이 median | 전이 max | 1.5 s 초과 | `superseded` |
+|---|---|---|---|---|---|
+| `settle8-18pm-release` | 1062 ms | 1015 ms | 1837 ms | 1/9 | **0** |
+| `settle9-18pm-release` | 608 ms | 769 ms | 1962 ms | 1/9 | **0** |
+
+- **`06d3833`은 Release에서도 동작한다.** `superseded` 0, 요청 5 → attached 5, 취소 0.
+- **초과 1건은 #8이 아니다.** 두 실행 모두 6번째 전이(`creator`→`photo`)에서만 넘었고 그 전이는
+  재바인딩이 없다. 무이벤트 구간은 `single_session_start_running_requested`→`_completed`
+  1126.7 / 1199.7 ms로, 같은 실행 다른 `photo` 전이(546–555 ms)의 2.2배다. **AVFoundation
+  `startRunning()` 비용**이다.
+- **결론**: 되돌릴 코드가 없다. 이 전이를 줄이려면 시네마틱↔포토 사이에서 세션을 재사용하는
+  구조 변경이 필요하고, 그것은 PSTART1025V 범위 밖이다.
+- 상세·재현 명령: `build/validation/PSTART1025V/README.md` ⑧.
+
+---
+
+## 7. EISDEF1024 / ACTMODE1024 실기기 검증 — **통과 (Horizon 충돌 경로만 미검증)**
+
+18 Pro Max에서 `action` → `movie_resolved_mode=5`, `preferred=active=resolved`, `reason=none`,
+`degraded=false`, `action_state=active`. `high` → mode 3, `action_state=not_action`.
+둘 다 `thermal_band=nominal`. **"mode 5를 지원하는 기기에서 실제로 5가 붙는다"는 첫 실측**이다
+(기존 기록은 11 Pro의 3뿐).
+
+`testACTMODE1024ActionWithHorizonLockReportsConflict`는 skip됐다 — 탭은 합성됐고 방해 요소도
+없었는데 값이 `off`에 머물렀다. 제품에는 되돌리는 경로(`settingsAfterHorizonLockFailure`)가
+있으므로 "런타임 실패로 되돌아감"과 "탭이 닿지 않음"이 구분되지 않았다. **어느 쪽인지
+확인하기 전에는 결함이라고 쓰지 않는다.** 이 테스트는 어떤 기록에서도 통과한 적이 없다.
+
+## 8. `ShotGuideTests` 전체 — **이번 변경이 만든 실패 0건, 그러나 배치 실행을 믿을 수 없다**
+
+855검사 44 skip 78실패(30 메서드). 실패 30건만 격리 재실행하면 13건만 남는다 — 17건은
+앞선 스위트가 남긴 상태(지도 미준비, 카메라 점유) 때문이다. 남은 13건 중 11건은 기준선
+`9de3d6f`에서 **동일하게** 실패하고, 2건은 격리에서 통과하거나 기준선도 실패한다
+(`testHUDSAV1005` HEAD 2/2 통과, `testRECICL1005` HEAD·기준선 모두 실패).
+
+**결론**: 커밋 5건의 회귀는 없다. 다만 `docs/testing-plan.md:118`의 "834검사 0실패"를
+오늘 같은 방법으로 재현할 수 없으므로, **그 수치를 현재 기준선으로 인용하지 않는다.**
+상세: `docs/verification-history/2026-10-26-device-suite-18pm.md`.

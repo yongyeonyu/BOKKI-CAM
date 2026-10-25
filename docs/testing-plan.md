@@ -116,6 +116,7 @@ xcodebuild test -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" \
 ```
 
 - 실측(2026-10-24): 아이폰 11 Pro `834검사 44 skip 0실패`(370.8초), 아이폰 18 Pro Max `834검사 40 skip 0실패`(380.9초).
+- **이 수치는 2026-10-26에 재현되지 않았다.** 같은 18 Pro Max에서 `855검사 44 skip 78실패`(30 메서드)가 나왔고, 실패분만 격리 재실행하면 13건으로 줄었다(17건은 앞선 스위트가 남긴 지도 미준비·카메라 점유 때문). 남은 13건은 세션 시작 직전 커밋 `9de3d6f`에서도 동일하게 실패한다 → **배치 1회의 실패 수를 회귀 지표로 쓰지 않는다.** 실패가 나오면 반드시 격리 재실행으로 확인한다. 상세: `docs/verification-history/2026-10-26-device-suite-18pm.md`.
 - skip은 실패가 아니라 launch argument·권한 조건부 옵트인 검사다(`CameraProcessingTests` 22, `PhotoLibraryPlaybackTests` 5, `ApertureControlRenderTests` 4, `PhysicalAlbumReadbackTests` 3, `DeferredPhotoProcessingTests` 3, `CameraRecordingRepeatProbeTests` 3, `CameraFeatureModelsTests` 3, `MultiPhotoCaptureTimingTests` 2, `BubbleLevelHapticsTests` 1). 기기별 차이는 카메라 권한 승인 상태와 하드웨어 지원(예: 4K100+ 미지원 11) 때문이다.
 
 - 빌드 잠금 확인 후 실행(`pgrep -fl "xcodebuild.*HZBLK92301"`).

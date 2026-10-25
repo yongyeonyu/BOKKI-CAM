@@ -53,6 +53,43 @@
 - **후속 변경이 이 +158 ms를 되돌리려면 launch 바인딩이 전이와 겹치는지 먼저 측정해야 한다**
   (PSTART1025V #2, 미착수).
 
+### Release 기준선 (2026-10-26, `thermal=nominal`)
+
+출시 구성에서 같은 수정이 같은 방식으로 동작하는지 확인했다(상세: `README.md` ⑧).
+
+| 실행 | launch | 전이 median | 전이 max | 1.5 s 초과 | `superseded` | requested / attached / detached |
+|---|---|---|---|---|---|---|
+| `settle8-18pm-release` | 1062 ms | 1015 ms | 1837 ms | 1/9 | **0** | 5 / 5 / 8 |
+| `settle9-18pm-release` | 608 ms | 769 ms | 1962 ms | 1/9 | **0** | 5 / 5 / 8 |
+
+- **수정은 Release에서도 유지된다.** `superseded` 0, 취소 0, 요청 5 → attached 5. Debug
+  `settle2/4/5/7`·`token1`과 구조가 같다.
+- **남은 1.5 s 초과 1건은 #8이 아니다.** 두 실행 모두 6번째 전이(`creator`→`photo`)에서만
+  넘었고, 그 전이는 재바인딩이 없다(`no rebind: same session`). 무이벤트 구간은
+  `single_session_start_running_requested`→`..._completed` 1126.7 / 1199.7 ms로, 같은 실행의
+  다른 `photo` 전이(546–555 ms)의 2.2배다. **AVFoundation의 `startRunning()` 비용**이며
+  이 저장소의 코드 구간은 수십 ms다.
+- **Release와 Debug는 서로 비교하지 않는다.** 이 표 위의 Debug 표본은 `fair`/`serious`에서
+  나왔고 빌드 구성도 다르다.
+
+### launch 머리 귀속 (2026-10-26, `settle8`)
+
+`app_launch`(`launch_uptime`) 기준 분해. `camera_start_requested`→`camera_start_ready`
+1062.1 ms 중 **986.7 ms(93%)가 첫 세션 `startRunning()`**이다.
+
+| 시각 | 이벤트 | 구간 |
+|---|---|---|
+| +0 ms | 앱 기동 | |
+| +200.3 ms | `app_did_become_active` | 200.3 ms |
+| +312.7 ms | `camera_controller_initialized` | 112.4 ms |
+| +379.9 ms | `camera_start_requested` | 67.2 ms |
+| +421.8 ms | `single_session_start_running_requested` | 41.9 ms |
+| +1408.5 ms | `single_session_start_running_completed` | 986.7 ms |
+| +1442.0 ms | `camera_start_ready` | 33.5 ms |
+
+`app_launch`의 `log_host_seconds`는 `launch_uptime`보다 73 ms 늦다(진단 라이터 초기화 전).
+**귀속에는 `launch_uptime`을 쓴다.**
+
 ### 판정 규율
 
 - 비교는 `camera_start_requested` → `camera_start_ready`로 한다.
@@ -64,4 +101,5 @@
   조용히 통과, `settle6`은 23/83에서 잘린 채 남의 실패 런을 읽음). 하네스 가드는 `9de3d6f`.
 - Debug 빌드의 `ShotGuide.app/ShotGuide`는 92 KB 스텁이고 실제 코드는
   `ShotGuide.debug.dylib`(86 MB)에 있다.
-- **미검증**: 수정 검증은 전부 Debug다. Release 재현은 아직 없다(PSTART1025V #3).
+- Release 재현은 2026-10-26에 두 번 했다(위 표). **모드 전환 판정은 여전히 Debug 표를 기준으로
+  하고, Release는 Release끼리 비교한다.**
