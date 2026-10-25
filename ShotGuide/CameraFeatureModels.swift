@@ -472,6 +472,21 @@ struct CaptureCapability: Equatable, Sendable {
     func supportsDepth(at position: CameraLensPosition) -> Bool {
         lenses.isEmpty ? supportsDepth : lenses.contains { $0.position == position && $0.supportsDepth }
     }
+    /// LIDAR1025: whether the depth monitor can run on the camera side in use.
+    ///
+    /// Depth arrives from one specific device, not from a side. The rear side substitutes its
+    /// LiDAR depth camera (`depthMonitorDeviceSubstitute`), so every rear lens runs the monitor
+    /// once the toggle is on. The front has no substitute — swapping the lens would change the
+    /// framing — so only the selected lens counts: front TrueDepth delivers depth frames, a
+    /// front ultra wide does not.
+    func hasDepthMonitorDevice(at position: CameraLensPosition, lensID: String?) -> Bool {
+        guard position != .back else { return hasRearLiDARDepthDevice }
+        if let lensID, let lens = lenses.first(where: { $0.id == lensID }) {
+            return lens.supportsDepth
+        }
+        // Auto (no explicit lens) or a catalog that is still empty: answer for the side.
+        return supportsDepth(at: position)
+    }
     var supportsPortraitLighting = false
     var supportsRAW = false
     var supportsLivePhoto = false

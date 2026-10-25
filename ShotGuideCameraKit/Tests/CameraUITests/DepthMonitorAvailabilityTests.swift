@@ -4,46 +4,39 @@ import XCTest
 final class DepthMonitorAvailabilityTests: XCTestCase {
     func testLIDAR1025RearLiDARRunsWhenEnabled() {
         XCTAssertTrue(DepthMonitorAvailability.isActive(
-            enabled: true, isRearCamera: true, hasRearLiDARDepth: true
+            enabled: true, hasDepthDevice: true
         ))
-        XCTAssertTrue(DepthMonitorAvailability.isSupported(
-            isRearCamera: true, hasRearLiDARDepth: true
+        XCTAssertTrue(DepthMonitorAvailability.isSupported(hasDepthDevice: true))
+    }
+
+    /// LIDAR1025: the front TrueDepth camera delivers depth frames, so a front lens that
+    /// exposes depth formats runs the monitor instead of being blocked by its camera side.
+    func testLIDAR1025FrontDepthDeviceRunsWhenEnabled() {
+        XCTAssertTrue(DepthMonitorAvailability.isActive(
+            enabled: true, hasDepthDevice: true
         ))
     }
 
-    func testLIDAR1025FrontCameraNeverRunsTheMonitor() {
-        // The reported bug: the preference was saved on the back camera and the
-        // overlay kept drawing after flipping to the front.
+    func testLIDAR1025FrontLensWithoutDepthNeverRunsTheMonitor() {
+        // The reported bug: the preference was saved on the back camera and the overlay kept
+        // drawing after flipping to a front lens that has no depth formats.
         XCTAssertFalse(DepthMonitorAvailability.isActive(
-            enabled: true, isRearCamera: false, hasRearLiDARDepth: true
+            enabled: true, hasDepthDevice: false
         ))
-        XCTAssertFalse(DepthMonitorAvailability.isSupported(
-            isRearCamera: false, hasRearLiDARDepth: true
-        ))
+        XCTAssertFalse(DepthMonitorAvailability.isSupported(hasDepthDevice: false))
     }
 
-    func testLIDAR1025RearWithoutLiDARNeverRunsTheMonitor() {
-        XCTAssertFalse(DepthMonitorAvailability.isActive(
-            enabled: true, isRearCamera: true, hasRearLiDARDepth: false
-        ))
-        XCTAssertFalse(DepthMonitorAvailability.isSupported(
-            isRearCamera: true, hasRearLiDARDepth: false
-        ))
-    }
-
-    func testLIDAR1025DisabledStaysOffOnEveryCamera() {
-        for isRear in [true, false] {
-            for hasLiDAR in [true, false] {
-                XCTAssertFalse(DepthMonitorAvailability.isActive(
-                    enabled: false, isRearCamera: isRear, hasRearLiDARDepth: hasLiDAR
-                ))
-            }
+    func testLIDAR1025DisabledStaysOffOnEveryDevice() {
+        for hasDevice in [true, false] {
+            XCTAssertFalse(DepthMonitorAvailability.isActive(
+                enabled: false, hasDepthDevice: hasDevice
+            ))
         }
     }
 
     func testLIDAR1025ReasonNamesTheActualCause() {
         XCTAssertEqual(DepthMonitorAvailability.reason(isRearCamera: false),
-                       "Depth monitor is available on the rear camera only")
+                       "This front lens has no depth sensor")
         XCTAssertEqual(DepthMonitorAvailability.reason(isRearCamera: true),
                        "Rear depth needs a LiDAR sensor")
     }

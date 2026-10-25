@@ -1301,7 +1301,9 @@ final class CameraProcessingTests: XCTestCase {
                 settings.creatorSingleSensor = mode == .creator
                 for choice in choices {
                     settings.videoStabilizationChoice = choice
-                    XCTAssertTrue(settings.stabilizedSingleCameraPreviewEnabled)
+                    // ACTLAT1025: Action keeps the native viewfinder, so it no longer asks for
+                    // the stabilized preview tap; the sink below is still attached explicitly.
+                    XCTAssertEqual(settings.stabilizedSingleCameraPreviewEnabled, choice != .action)
                     let applied = try await service.reconfigure(settings: settings, videoFrameSink: driver,
                         generation: .init(rawValue: generation))
                     generation += 1

@@ -130,7 +130,7 @@ final class VideoStabilizationPolicyTests: XCTestCase {
             XCTAssertEqual(VideoModeStabilizationPolicy.requiresStabilizedSingleCameraPreview(
                 for: .video, horizonLockEnabled: false, shakeStrength: .high,
                 fallback: .auto, choice: choice
-            ), choice != .off, "Off must win over a legacy High setting")
+            ), choice != .off && choice != .action, "Off must win over a legacy High setting")
             XCTAssertFalse(VideoModeStabilizationPolicy.requiresStabilizedSingleCameraPreview(
                 for: .video, horizonLockEnabled: true, shakeStrength: .high,
                 fallback: .auto, choice: choice
@@ -148,6 +148,24 @@ final class VideoStabilizationPolicyTests: XCTestCase {
                 fallback: .auto, choice: .action
             ), "Creator must be normalized to single Video before enabling this route")
         }
+    }
+
+    /// ACTLAT1025: Action keeps its recording algorithm but must not tap the preview stream.
+    func testActionKeepsRecordingStabilizationWithoutThePreviewTap() {
+        for mode in [CameraMode.video, .creator, .dualCapture] {
+            XCTAssertEqual(VideoModeStabilizationPolicy.movieOutputPreference(
+                for: mode, horizonLockEnabled: false, shakeStrength: .off,
+                fallback: .auto, choice: .action
+            ), .automatic, "\(mode) must still request recording stabilization for Action")
+        }
+        XCTAssertFalse(VideoModeStabilizationPolicy.requiresStabilizedSingleCameraPreview(
+            for: .video, horizonLockEnabled: false, shakeStrength: .off,
+            fallback: .auto, choice: .action
+        ), "The Action viewfinder stays on the native layer")
+        XCTAssertTrue(VideoModeStabilizationPolicy.requiresStabilizedSingleCameraPreview(
+            for: .video, horizonLockEnabled: false, shakeStrength: .off,
+            fallback: .auto, choice: .auto
+        ), "Auto keeps the stabilized preview tap")
     }
 
     func testCreatorAndMultiCameraUseEverySelectedChoiceForBothOutputs() {

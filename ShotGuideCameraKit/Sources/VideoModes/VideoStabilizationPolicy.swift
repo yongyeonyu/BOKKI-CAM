@@ -394,6 +394,12 @@ public enum VideoModeStabilizationPolicy {
         choice: VideoStabilizationChoice? = nil
     ) -> Bool {
         guard mode == .video, !horizonLockEnabled else { return false }
+        // ACTLAT1025: Action records through the enhanced ladder, but its viewfinder stays on
+        // the native layer. Tapping the data output as well put a second preview-sized stream
+        // and a per-frame Metal warp on top of the recording algorithm; at 16:9 the extra
+        // crop made the preview visibly lag. The take keeps Action stabilization — only the
+        // preview tap stops, so the control still reads as active while recording.
+        guard choice != .action else { return false }
         return movieOutputPreference(
             for: mode, horizonLockEnabled: false, shakeStrength: shakeStrength,
             fallback: fallback, choice: choice

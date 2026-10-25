@@ -149,36 +149,31 @@ struct MultiPhotoFocusReticleOverlay: View {
     }
 }
 
-func multiPhotoAspectFitRect(
-    aspectRatio: CGFloat?,
-    in bounds: CGRect
-) -> CGRect {
-    guard let aspectRatio, aspectRatio.isFinite, aspectRatio > 0,
-          bounds.width > 0, bounds.height > 0 else { return bounds }
-    let boundsRatio = bounds.width / bounds.height
-    if aspectRatio > boundsRatio {
-        let height = bounds.width / aspectRatio
-        return CGRect(
-            x: bounds.minX,
-            y: bounds.midY - height / 2,
-            width: bounds.width,
-            height: height
-        )
-    }
-    let width = bounds.height * aspectRatio
-    return CGRect(
-        x: bounds.midX - width / 2,
-        y: bounds.minY,
-        width: width,
-        height: bounds.height
-    )
-}
-
 func multiPhotoContentRect(
     sourceAspectRatio: CGFloat?,
     targetAspectRatio: CGFloat?,
     in bounds: CGRect
 ) -> CGRect {
-    let target = multiPhotoAspectFitRect(aspectRatio: targetAspectRatio, in: bounds)
-    return multiPhotoAspectFitRect(aspectRatio: sourceAspectRatio, in: target)
+    let target = cameraPreviewWidthFitRect(aspectRatio: targetAspectRatio, in: bounds)
+    return cameraPreviewWidthFitRect(aspectRatio: sourceAspectRatio, in: target)
+}
+
+/// WIDTHFIT1025: the shared "가로 맞춤" rule — the image matches the slot's width and the height
+/// follows the aspect, overflowing (and being clipped) instead of letterboxing.
+///
+/// TOPCLR1025 applied this to the single viewfinder after a 16:9 frame kept shrinking to fit the
+/// band and left black bars on both sides. Every other preview surface (multi-photo cells,
+/// multi-camera panes) had the same behaviour, so they use this rule too.
+///
+/// `aspectRatio` is width / height.
+func cameraPreviewWidthFitRect(aspectRatio: CGFloat?, in bounds: CGRect) -> CGRect {
+    guard let aspectRatio, aspectRatio.isFinite, aspectRatio > 0,
+          bounds.width > 0, bounds.height > 0 else { return bounds }
+    let height = bounds.width / aspectRatio
+    return CGRect(
+        x: bounds.minX,
+        y: bounds.midY - height / 2,
+        width: bounds.width,
+        height: height
+    )
 }

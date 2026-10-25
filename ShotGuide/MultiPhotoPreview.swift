@@ -1661,7 +1661,7 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             ) ?? oriented
         } ?? oriented
         let destination = CGRect(origin: .zero, size: view.drawableSize)
-        let contentBounds = multiPhotoAspectFitRect(
+        let contentBounds = cameraPreviewWidthFitRect(
             aspectRatio: renderState.4,
             in: destination
         )

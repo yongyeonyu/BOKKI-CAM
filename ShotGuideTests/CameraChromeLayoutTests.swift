@@ -181,4 +181,23 @@ final class CameraChromeLayoutTests: XCTestCase {
             return groups
         }
     }
+
+    /// WIDTHFIT1025: every preview surface matches the slot width and lets the height follow the
+    /// aspect, so a 16:9 or 4:3 frame never shrinks into side bars.
+    func testWIDTHFIT1025PreviewRectMatchesSlotWidthForEveryAspect() {
+        let slot = CGRect(x: 0, y: 0, width: 393, height: 400)
+        for aspect in [CGFloat(0.5625), 0.75, 1, 16.0 / 9.0] {
+            let rect = cameraPreviewWidthFitRect(aspectRatio: aspect, in: slot)
+            XCTAssertEqual(rect.width, slot.width, accuracy: 0.01, "\(aspect) must match the width")
+            XCTAssertEqual(rect.midX, slot.midX, accuracy: 0.01, "\(aspect) stays centred horizontally")
+            XCTAssertEqual(rect.midY, slot.midY, accuracy: 0.01, "\(aspect) stays centred vertically")
+            XCTAssertEqual(rect.height, slot.width / aspect, accuracy: 0.01)
+        }
+        // A tall frame overflows and is clipped; a short one leaves vertical margins.
+        XCTAssertGreaterThan(cameraPreviewWidthFitRect(aspectRatio: 0.5625, in: slot).height, slot.height)
+        XCTAssertLessThan(cameraPreviewWidthFitRect(aspectRatio: 16.0 / 9.0, in: slot).height, slot.height)
+        // Unknown or degenerate facts fall back to the slot instead of an empty rect.
+        XCTAssertEqual(cameraPreviewWidthFitRect(aspectRatio: nil, in: slot), slot)
+        XCTAssertEqual(cameraPreviewWidthFitRect(aspectRatio: 0, in: slot), slot)
+    }
 }

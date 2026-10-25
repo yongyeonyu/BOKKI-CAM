@@ -7054,4 +7054,36 @@ extension CameraFeatureModelsTests {
         _ = extreme.plan(sourceSeconds: 0)
         XCTAssertEqual(extreme.plan(sourceSeconds: 1), .invalid)
     }
+
+    /// LIDAR1025: the depth monitor follows the device, not the camera side. The rear substitutes
+    /// its LiDAR camera so any rear lens runs; the front has no substitute, so only a lens that
+    /// exposes depth formats (front TrueDepth) counts.
+    func testLIDAR1025DepthMonitorDeviceFollowsTheActiveLensOnTheFront() {
+        var capability = CaptureCapability()
+        capability.hasRearLiDARDepthDevice = true
+        capability.lenses = [
+            CameraLens(id: "rear-wide", position: .back, kind: .wide, localizedName: "Back Wide",
+                       supportsDepth: false),
+            CameraLens(id: "front-truedepth", position: .front, kind: .wide,
+                       localizedName: "Front TrueDepth", supportsDepth: true),
+            CameraLens(id: "front-ultrawide", position: .front, kind: .ultraWide,
+                       localizedName: "Front Ultra Wide", supportsDepth: false)
+        ]
+
+        XCTAssertTrue(capability.hasDepthMonitorDevice(at: .back, lensID: "rear-wide"),
+                      "The rear substitutes its LiDAR camera for any lens")
+        XCTAssertTrue(capability.hasDepthMonitorDevice(at: .front, lensID: "front-truedepth"))
+        XCTAssertFalse(capability.hasDepthMonitorDevice(at: .front, lensID: "front-ultrawide"))
+        XCTAssertTrue(capability.hasDepthMonitorDevice(at: .front, lensID: nil),
+                      "Auto uses the depth-capable front wide")
+
+        capability.hasRearLiDARDepthDevice = false
+        XCTAssertFalse(capability.hasDepthMonitorDevice(at: .back, lensID: nil),
+                       "An iPhone 11 Pro rear has no depth device")
+
+        capability.lenses = []
+        capability.supportsDepth = true
+        XCTAssertTrue(capability.hasDepthMonitorDevice(at: .front, lensID: nil),
+                      "Before the lens catalog lands, answer for the device")
+    }
 }
