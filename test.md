@@ -1,3 +1,14 @@
+## LAT6025 — 60fps 비디오 미리보기 1초 지연 규명 (2026-10-25)
+- 요청: 대표님 "60fps 비디오에서 미리보기 딜레이 있음. 로그 확인" + `ShotGuideLogs-20261025-201807.jsonl`(2026-10-18~25, 80세션 45,246건, build **104**, iPhone19,7). 지연 세션 `3EC0503A`(20:17 KST).
+- **실측**: 같은 세션 안에서 30fps 구간 `staleness_ms` p50 **−33.9ms**(32표본) → 60fps 전환 직후 p50 **−1051.2ms**(51표본). 20:17:38 `−35.4` → 20:17:40 `−1048.4`로 계단. `raw_staleness_ms`와 `staleness_ms`가 1ms 이내 일치하므로 클럭 변환 오차가 아니라 **프레임이 실제로 1.05초 늙은 것**이다.
+- **원인은 프리뷰가 아니라 스태빌라이제이션**: 60fps로 바꾸면 포맷이 4032×3024 → 3840×2160으로 이동하며 `stabilization_resolved`가 `off`(`connectionUnsupported`, 30fps 구간) → **`cinematicExtended`(active_mode 3)** 로 해석된다. lookahead 알고리즘이라 지연이 구조적으로 1초대. 전 세션 상관: `active_mode` 0/1 = **−36/−38ms**(33세션), `active_mode` 3 = **−985/−1051ms**(2세션).
+- **코드 경로**: `CameraCaptureService.swift:6955-7009` → `VideoStabilizationPolicy.previewDataPreference`(425-439). `carriesRecordingSamples`가 참이면 guard에서 즉시 반환해 녹화용 `cinematicExtended`를 프리뷰에 그대로 준다. 그 값이 참이 되는 이유는 `requiresSharedHighRateMovieData`(354-372)의 `requestedFPS >= 60` — 60fps 이상은 비디오 데이터 출력이 녹화 원본을 겸한다(IP11V1013A).
+- **모순**: `nativePreviewPreference`에는 "ACTLAT1006: preview connections must not inherit cinematic lookahead" 보호가 있는데 **데이터 출력 프리뷰는 60fps에서 그 보호를 못 받는다**.
+- 부수 (a) **60fps에서 프리뷰는 30fps**: 드라이버 입력 +60/s, 프리뷰 수신 +30/s, `copy_cadence_skipped_frames` +30/s, `processing_fps_cap=30`, `cadence_maximum_fps=30` → 캡처 프레임 절반 폐기. 스태빌라이제이션과 별개 항목.
+- 부수 (b) **전환·녹화 freeze**: 60fps 전환 1.27s, 녹화 시작 0.61s, 정지 1.32s. AirPods 연결 상태 녹화 시작은 `airpods_recording_prepare`→`airpods_recording_selected` **4.9s** 프리뷰 정지(`C04903B3`), 기기 회전은 그래프 재생성 **5.96s**(`camera_controller_stop`→`camera_start_ready`).
+- 수정 방향 3안: (A) 60fps에서 프리뷰 탭을 네이티브 레이어로 되돌린다(ACTLAT1025가 Action에 내린 결정과 같은 모양, 권고) / (B) 60fps에서 녹화 안정화를 `standard`로 낮춘다 / (C) 현행 유지 + UI 표시. **미수정 — 대표님 결정 대기.**
+- 근거: `build/validation/LAT6025/preview-lag-60fps.md`. 미확인: 104 빌드 로그이므로 현재 워킹트리와 동일 동작인지 실기기 재측정 필요, 60fps+Action 조합은 로그에 없음.
+
 ## IP11BLACK1025 — dualCapture 수용 실패 원인 규명 (2026-10-25)
 - 요청: `IP11ALL1025`에서 미확정으로 남긴 dualCapture `Saved movie decode/audio/output PTS validation failed` 조사. 아이폰 11 Pro `00008030-001628201AD2802E`, Debug `1.0.3(44)`.
 - **결론: PTS는 정상이었다.** 3자산 전부 `decoded_encoded_output_pts_match=true`, `pts_regressions=0`, 오디오 3/3(150k~153k samples), duration 3.17–3.20s, A/V skew ≤1.7ms. 실패 원인은 **후면 트랙 맨 앞 3프레임(0–100ms)이 순수 검정**이라는 단 하나의 사실이다.
