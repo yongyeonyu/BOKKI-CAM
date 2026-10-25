@@ -7077,6 +7077,7 @@ actor CameraCaptureService {
                 "preview_frames_suppressed_for_lookahead": String(
                     VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
                         sharesHighRateMovieData: currentSettings.sharesHighRateMovieData,
+                        requestedFPS: currentSettings.frameRate,
                         intent: currentSettings.effectiveVideoStabilizationIntent))
             ])
         }

@@ -462,24 +462,31 @@ public enum VideoModeStabilizationPolicy {
 
     /// LAT6025: does the viewfinder end up on a lookahead algorithm?
     ///
-    /// At 60fps (and for a full-sensor or aspect-cropped take) the video data output is
-    /// also the recording source, so `previewDataPreference` has to hand the preview the
-    /// recording rung unchanged. When that rung looks ahead, the viewfinder inherits its
-    /// buffer. Measured on an 18 Pro Max on 2026-10-25 inside one session: staleness was
-    /// −34ms at 30fps (mode 0) and −1051ms at 60fps (mode 3), with `raw_staleness_ms`
-    /// agreeing to under 1ms. A lookahead *take* is worth the delay; a lookahead
-    /// *viewfinder* is not — the frame tap stops and the native preview layer draws
-    /// instead, while the recording request is left untouched.
+    /// At 60fps the video data output is also the recording source, so
+    /// `previewDataPreference` has to hand the preview the recording rung unchanged. When
+    /// that rung looks ahead, the viewfinder inherits its buffer. Measured on an 18 Pro Max
+    /// on 2026-10-25 inside one session: staleness was −34ms at 30fps (mode 0) and
+    /// −1051ms at 60fps (mode 3), with `raw_staleness_ms` agreeing to under 1ms. A
+    /// lookahead *take* is worth the delay; a lookahead *viewfinder* is not — the frame tap
+    /// stops and the native preview layer draws instead, while the recording request is
+    /// left untouched.
+    ///
+    /// The other two `requiresSharedHighRateMovieData` routes (full-sensor 12MP and an
+    /// aspect-cropped 4K take) are deliberately excluded. On the same device they resolve
+    /// to `.off` or `.standard`, so they have no lookahead to inherit; stopping their tap
+    /// would cost a stabilized preview and save nothing.
     ///
     /// `recordingPreference` is the rung the format actually resolved. A caller that
     /// cannot see connection support passes nil and gets the ladder's strongest rung,
     /// which is what a supporting format resolves to.
     public static func previewInheritsRecordingLookahead(
         sharesHighRateMovieData: Bool,
+        requestedFPS: Double,
         intent: VideoStabilizationIntent,
         recordingPreference: VideoConnectionStabilizationPreference? = nil
     ) -> Bool {
-        guard sharesHighRateMovieData, intent.isEnabled else { return false }
+        guard sharesHighRateMovieData, intent.isEnabled,
+              requestedFPS.isFinite, requestedFPS >= 60 else { return false }
         let candidate = recordingPreference ?? ladder(for: intent).first
         return candidate?.usesLookahead == true
     }

@@ -1528,6 +1528,7 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
         // this flag, so those surfaces still get their software frames.
         if VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
             sharesHighRateMovieData: sharesHighRateMovieData,
+            requestedFPS: frameRate,
             intent: effectiveVideoStabilizationIntent
         ) {
             return false

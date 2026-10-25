@@ -2124,6 +2124,7 @@ final class CameraCaptureController {
             !configuration.usesMultiCamSession
                 && VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
                     sharesHighRateMovieData: configuration.sharesHighRateMovieData,
+                    requestedFPS: configuration.frameRate,
                     intent: configuration.effectiveVideoStabilizationIntent)
         let previewSource = configuration.usesMultiCamSession
             ? (multiCamEnabled ? "data_output" : "native_layer")
