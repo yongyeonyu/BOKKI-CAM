@@ -41,16 +41,24 @@ final class PreviewLookaheadInheritanceTests: XCTestCase {
     }
 
     /// The regression this rule shipped with: it keyed the decision on `requestedFPS >= 60`,
-    /// so the 4K 4:3 route — which shares the writer at *any* rate, and 4:3 is the default
-    /// aspect — kept the tap and therefore kept the ~1s viewfinder delay at 30fps.
+    /// so the route a default-settings 4K 4:3 take actually selects kept the tap — and the
+    /// ~1s viewfinder delay — at 30fps. Measured on an 18 Pro Max: 4K + 4:3 resolves to the
+    /// full-sensor `4032x3024` format, which is above 4K and so shares the writer.
     func testAFourByThreeFourKTakeSharesTheWriterAtThirtyFPS() {
-        let shared = VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
+        let fullSensor = VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
+            mode: .video, horizonLockEnabled: false, timeLapseIntervalSeconds: 0,
+            requestedFPS: 30, requestedWidth: 4032, requestedHeight: 3024,
+            requestedLandscapeCropRatio: nil)
+        XCTAssertTrue(fullSensor, "4032x3024 at 30fps is written from the shared data output")
+
+        let cropped = VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
             mode: .video, horizonLockEnabled: false, timeLapseIntervalSeconds: 0,
             requestedFPS: 30, requestedWidth: 3840, requestedHeight: 2160,
             requestedLandscapeCropRatio: 4.0 / 3.0)
-        XCTAssertTrue(shared, "4K 4:3 at 30fps is written from the shared data output")
-        XCTAssertTrue(inherits(sharesHighRateMovieData: shared),
-            "so its viewfinder inherits the lookahead and the tap has to stop")
+        XCTAssertTrue(cropped, "a 4K 4:3 take that needs a writer crop shares it too")
+
+        XCTAssertTrue(inherits(sharesHighRateMovieData: fullSensor),
+            "so its viewfinder cannot be given a cheaper algorithm and the tap has to stop")
     }
 
     func testASixteenByNineFourKTakeAtThirtyFPSKeepsTheTap() {

@@ -14,6 +14,11 @@
 - **기준 1은 지표 무효로 판정 불가**: 탭을 꺼도 `video_delivery_lag`는 계속 발생한다(60fps에서 데이터 출력이 녹화 원본이라 `requiresVideoDataOutput`이 여전히 참). 실측 p50 **−1049.2ms**·112표본·전부 `recording=0` — 이제 이 값은 **녹화 경로의 lookahead**이고 뷰파인더 프레임이 아니다. 뷰파인더 지연은 앱 내부에서 잴 수단이 없어(네이티브 레이어는 AVFoundation이 직접 그림) 외부 촬영·육안 확인이 필요하다. 세션 시작 `thermal_state=serious`.
 - **주의**: 탭이 꺼지면 `video_delivery_lag` 이벤트 자체가 발생하지 않는다는 9절 서술은 **틀렸고 10절에서 정정**했다. 남은 위험: LUT·분석 오버레이가 켜지면 프레임 탭이 다시 필요해져 지연 복귀(이번 60fps 구간은 `lut: none`이라 해당 없음).
 - 근거: `build/validation/LAT6025/preview-lag-60fps.md`. 미확인: 104 빌드 로그이므로 현재 워킹트리와 동일 동작인지 실기기 재측정 필요, 60fps+Action 조합은 로그에 없음.
+- **후속 정정 (`c5cb344`) — fps 게이트는 틀린 대리 지표였다**: 대표님 추가 답 "**30fps도 지연 있음**"이 60fps 전용 설명을 반박했다. 판정해야 할 것은 "데이터 출력이 녹화 소스인가"이고 그 술어는 `sharesHighRateMovieData`인데, fps 조건은 이를 흉내 낸 대리 지표였고 두 번 틀렸다. ①60fps는 공유 writer 3갈래 중 하나일 뿐 — 4K+4:3(대표님 설정)은 writer 크롭 때문에 **fps 무관**하게 공유한다. ②`frameRate == 0`은 "기기 최대" 센티널이라 실제 60fps 테이크를 "60 아님"으로 읽을 수 있었다. → 규칙에서 `requestedFPS`를 제거하고 `sharesHighRateMovieData && usesLookahead(해소된 rung)`만 남겼다. 틀린 규칙을 통과시키던 테스트 2건을 삭제·교체(11건), `VideoModesTests` 60/60 통과.
+- **정정 — 액션 모드는 이 수정으로 고쳐지지 않는다**: `requiresStabilizedSingleCameraPreview`가 `guard choice != .action else { return false }`(ACTLAT1025)로 액션을 먼저 배제하므로, 액션 중 `single_enabled`는 **수정 전에도 false**였다. 이 커밋이 실제로 바꾸는 것은 **일반(On) 의도의 30fps 4K 4:3** 경로(12MP 풀센서를 소프트웨어로 복사해 그리면서 정작 해소된 rung은 `.off`라 이득이 없던 경로)다.
+- **기기 회수로 확인한 대표님 실제 설정**(`mode-settings.json`): 4:3 / `3840x2160` / `frameRate=120`(포맷 최대값으로 해소) / `action` / LUT `identity` / 분석 오버레이 전부 off → **프리뷰를 소프트웨어로 강제하는 요소는 없다**.
+- **이 기기에서 30fps 액션은 안정화가 아예 없다**: 프로브 2회 모두 `resolved=off reason=connectionUnsupported`, 60fps는 `resolved=cinematicExtendedEnhanced`(mode 5). 30fps에 안정화도 탭도 없다면 그 지연은 안정화 파이프라인 밖 → **60fps 지연과 30fps 지연은 같은 원인이 아니다.**
+- **다음 수단**: 액션은 탭이 이미 꺼져 있어 소프트웨어 경로를 더 뺄 것이 없다. 남은 것은 데이터 출력이 녹화 소스라는 사실 자체이므로 MovieFileOutput 단독 녹화로의 회귀(`IP11V1013A` 전제가 "탭 존재"였는데 액션엔 탭이 없다)가 후보이나, `SPDOPT1021` Stop 재인코딩·`OISAU1014A` cadence·오디오 라우팅을 함께 되돌려야 해 **실기기 A/B 없이 밀지 않는다**. 뷰파인더 지연은 아직 직접 잰 적이 없다 — 초시계를 띄운 다른 기기를 촬영해 같은 프레임에서 비교하는 1회 측정이 확정 수단.
 
 ## IP11BLACK1025 — dualCapture 수용 실패 원인 규명 (2026-10-25)
 - 요청: `IP11ALL1025`에서 미확정으로 남긴 dualCapture `Saved movie decode/audio/output PTS validation failed` 조사. 아이폰 11 Pro `00008030-001628201AD2802E`, Debug `1.0.3(44)`.
