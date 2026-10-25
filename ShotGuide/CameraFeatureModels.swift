@@ -1517,18 +1517,17 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
 
     var stabilizedSingleCameraPreviewEnabled: Bool {
         guard !usesMultiCamSession else { return false }
-        // LAT6025: at 60fps the take is written from the video data output, so that
-        // output's stabilization *is* the recording algorithm and the preview cannot get
-        // a cheaper one — `previewDataPreference` returns the recording rung unchanged
-        // whenever the output carries recording samples. A lookahead rung then holds the
-        // very picture the viewfinder is showing (−1051ms of staleness against −34ms for
-        // the same session at 30fps). The take keeps its algorithm; only the frame tap
-        // stops, and the native preview layer draws instead. LUT, analysis,
-        // portrait-lighting and software-aperture frames are requested independently of
-        // this flag, so those surfaces still get their software frames.
+        // LAT6025: when the take is written from the video data output, that output's
+        // stabilization *is* the recording algorithm and the preview cannot get a cheaper
+        // one — `previewDataPreference` returns the recording rung unchanged whenever the
+        // output carries recording samples. A lookahead rung then holds the very picture
+        // the viewfinder is showing (−1051ms of staleness against −34ms for the same
+        // session at 30fps). The take keeps its algorithm; only the frame tap stops, and
+        // the native preview layer draws instead. LUT, analysis, portrait-lighting and
+        // software-aperture frames are requested independently of this flag, so those
+        // surfaces still get their software frames.
         if VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
             sharesHighRateMovieData: sharesHighRateMovieData,
-            requestedFPS: frameRate,
             intent: effectiveVideoStabilizationIntent
         ) {
             return false

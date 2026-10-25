@@ -462,8 +462,8 @@ public enum VideoModeStabilizationPolicy {
 
     /// LAT6025: does the viewfinder end up on a lookahead algorithm?
     ///
-    /// At 60fps the video data output is also the recording source, so
-    /// `previewDataPreference` has to hand the preview the recording rung unchanged. When
+    /// When the video data output is also the recording source,
+    /// `previewDataPreference` has to hand the preview the recording rung unchanged. If
     /// that rung looks ahead, the viewfinder inherits its buffer. Measured on an 18 Pro Max
     /// on 2026-10-25 inside one session: staleness was −34ms at 30fps (mode 0) and
     /// −1051ms at 60fps (mode 3), with `raw_staleness_ms` agreeing to under 1ms. A
@@ -471,22 +471,31 @@ public enum VideoModeStabilizationPolicy {
     /// stops and the native preview layer draws instead, while the recording request is
     /// left untouched.
     ///
-    /// The other two `requiresSharedHighRateMovieData` routes (full-sensor 12MP and an
-    /// aspect-cropped 4K take) are deliberately excluded. On the same device they resolve
-    /// to `.off` or `.standard`, so they have no lookahead to inherit; stopping their tap
-    /// would cost a stabilized preview and save nothing.
+    /// The gate is `sharesHighRateMovieData`, not the frame rate. `LAT6025` first keyed
+    /// this on `requestedFPS >= 60` and that was wrong twice over:
+    ///
+    /// - 60fps is only one of three routes into the shared writer. A 4K take that needs a
+    ///   writer aspect crop shares it at *any* rate, and 4:3 is the default aspect — so a
+    ///   4K 4:3 take at 30fps put the viewfinder on the recording lookahead and kept the
+    ///   ~1s delay this rule exists to remove.
+    /// - `frameRate == 0` is the "device maximum" sentinel that `applyLaunchDefaults`
+    ///   installs, so a rate test read the sentinel as "not 60" and left the tap on for a
+    ///   take that really was running at 60.
+    ///
+    /// `sharesHighRateMovieData` is the same predicate that makes the output carry
+    /// recording samples (`configureVideoConnections`), so it cannot drift from the thing
+    /// it is standing in for.
     ///
     /// `recordingPreference` is the rung the format actually resolved. A caller that
     /// cannot see connection support passes nil and gets the ladder's strongest rung,
-    /// which is what a supporting format resolves to.
+    /// which is what a supporting format resolves to. A route that falls back to
+    /// `.standard` or `.off` has no lookahead to inherit and keeps its tap.
     public static func previewInheritsRecordingLookahead(
         sharesHighRateMovieData: Bool,
-        requestedFPS: Double,
         intent: VideoStabilizationIntent,
         recordingPreference: VideoConnectionStabilizationPreference? = nil
     ) -> Bool {
-        guard sharesHighRateMovieData, intent.isEnabled,
-              requestedFPS.isFinite, requestedFPS >= 60 else { return false }
+        guard sharesHighRateMovieData, intent.isEnabled else { return false }
         let candidate = recordingPreference ?? ladder(for: intent).first
         return candidate?.usesLookahead == true
     }

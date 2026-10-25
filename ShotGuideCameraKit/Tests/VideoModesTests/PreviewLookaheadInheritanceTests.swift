@@ -2,18 +2,17 @@ import CameraContracts
 import XCTest
 @testable import VideoModes
 
-// LAT6025: at 60fps the video data output is also the recording source, so the preview
-// inherits the recording rung. A lookahead rung then delays the viewfinder by about a
-// second, which is the lag this rule removes.
+// LAT6025: when the video data output is also the recording source, the preview inherits
+// the recording rung. A lookahead rung then delays the viewfinder by about a second, which
+// is the lag this rule removes.
 final class PreviewLookaheadInheritanceTests: XCTestCase {
     private func inherits(
         sharesHighRateMovieData: Bool = true,
-        fps: Double = 60,
         intent: VideoStabilizationIntent = .on,
         recordingPreference: VideoConnectionStabilizationPreference? = nil
     ) -> Bool {
         VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
-            sharesHighRateMovieData: sharesHighRateMovieData, requestedFPS: fps,
+            sharesHighRateMovieData: sharesHighRateMovieData,
             intent: intent, recordingPreference: recordingPreference)
     }
 
@@ -31,21 +30,37 @@ final class PreviewLookaheadInheritanceTests: XCTestCase {
         }
     }
 
-    func testSixtyFPSOnLooksAheadSoTheTapStops() {
+    func testASharedWriterWithALookaheadRungStopsTheTap() {
         XCTAssertTrue(inherits())
     }
 
-    func testThirtyFPSOnKeepsTheStabilizedTap() {
-        // The 30fps route records from MovieFileOutput, so the data output stays an
-        // independent preview tap and can use a causal algorithm.
-        XCTAssertFalse(inherits(fps: 30))
+    func testARouteThatDoesNotShareTheWriterKeepsTheTap() {
+        // A 1080p30 take records from MovieFileOutput, so the data output stays an
+        // independent preview tap and may use a causal algorithm.
+        XCTAssertFalse(inherits(sharesHighRateMovieData: false))
     }
 
-    func testTheFullSensorAndAspectCropRoutesKeepTheirTap() {
-        // Those routes share the writer too, but on the measured device they resolve to
-        // `.off`/`.standard`: stopping their tap costs a stabilized preview for no gain.
-        XCTAssertFalse(inherits(fps: 30))
-        XCTAssertFalse(inherits(fps: 24))
+    /// The regression this rule shipped with: it keyed the decision on `requestedFPS >= 60`,
+    /// so the 4K 4:3 route — which shares the writer at *any* rate, and 4:3 is the default
+    /// aspect — kept the tap and therefore kept the ~1s viewfinder delay at 30fps.
+    func testAFourByThreeFourKTakeSharesTheWriterAtThirtyFPS() {
+        let shared = VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
+            mode: .video, horizonLockEnabled: false, timeLapseIntervalSeconds: 0,
+            requestedFPS: 30, requestedWidth: 3840, requestedHeight: 2160,
+            requestedLandscapeCropRatio: 4.0 / 3.0)
+        XCTAssertTrue(shared, "4K 4:3 at 30fps is written from the shared data output")
+        XCTAssertTrue(inherits(sharesHighRateMovieData: shared),
+            "so its viewfinder inherits the lookahead and the tap has to stop")
+    }
+
+    func testASixteenByNineFourKTakeAtThirtyFPSKeepsTheTap() {
+        // 16:9 needs no writer crop, so at 30fps the writer stays on MovieFileOutput.
+        let shared = VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
+            mode: .video, horizonLockEnabled: false, timeLapseIntervalSeconds: 0,
+            requestedFPS: 30, requestedWidth: 3840, requestedHeight: 2160,
+            requestedLandscapeCropRatio: nil)
+        XCTAssertFalse(shared)
+        XCTAssertFalse(inherits(sharesHighRateMovieData: shared))
     }
 
     func testOffIntentNeverSuppressesTheTap() {
@@ -56,6 +71,7 @@ final class PreviewLookaheadInheritanceTests: XCTestCase {
         // A format that cannot run mode 3 resolves to `.standard`; the preview then gets
         // a causal algorithm and there is no delay to remove.
         XCTAssertFalse(inherits(recordingPreference: .standard))
+        XCTAssertFalse(inherits(recordingPreference: .off))
     }
 
     func testResolvedLookaheadRungSuppressesTheTapForBothEnabledIntents() {
@@ -66,11 +82,10 @@ final class PreviewLookaheadInheritanceTests: XCTestCase {
         }
     }
 
-    func testANonNumericFrameRateKeepsTheTap() {
-        // `frameRate == 0` is the "device maximum" sentinel; it must not be read as >= 60.
-        XCTAssertFalse(inherits(fps: 0))
-        XCTAssertFalse(inherits(fps: .nan))
-        XCTAssertFalse(inherits(fps: .infinity))
+    func testTheActionThermalGuardRungStillLooksAhead() {
+        // On a hot device Action falls back from mode 5 to mode 3. Both look ahead, so the
+        // thermal transition must not silently re-enable the tap mid-take.
+        XCTAssertTrue(inherits(intent: .action, recordingPreference: .cinematicExtended))
     }
 
     func testTheSuppressedTapLeavesTheRecordingRequestUnchanged() {
