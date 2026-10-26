@@ -2101,3 +2101,9 @@ python3 baseline-safety/seal.py
 - BOKKI CAM Internal 그룹(`6a07ae25-4122-4f8d-b215-16874a39683b`) 추가 204, 그룹 빌드 목록 최상단·`IN_BETA_TESTING`(API 기준, 테스터 앱 화면은 미확인), '테스트할 내용' ko/en-US 입력.
 - 빌드 41 = 빌드 40 + 네이티브 비율만 표시 + 코드 리뷰 반영(멀티캠 저장 선택 무시, 포맷 메뉴·카탈로그 보강).
 - App Review: 제출은 여전히 빌드 39(WAITING_FOR_REVIEW). 41로 교체하려면 제출 취소 후 재제출(대기열 초기화) 필요 — 사용자 결정 대기.
+
+## TFREL1026A: TestFlight 1.0.3 (106)
+- 소스 `dafcf77`(+빌드 번호 106). `Scripts/testflight_release.sh` 전체 흐름: archive(Release, generic iOS) → `-exportArchive`(app-store-connect, 팀 4FWG8XXYM7) → `altool --upload-app`. Delivery UUID/build ID `83325d37-e509-4217-ac93-b351d7bd42e2`, 22,197,495 bytes, 1.0.3 트레인 **VALID**. ASC 확인: 1.0.3 최대값 105 → 106.
+- BOKKI CAM Internal(`6a07ae25-4122-4f8d-b215-16874a39683b`)에 `assign: assigned`, 그룹 빌드 목록 최상단 106 확인(`group_builds=10`). 테스터 앱 화면의 '테스트할 내용'은 이번에 입력하지 않았다.
+- 106 = 105 + **TFIX1026A**(24MP가 애플 지연 사진 전달에 들어가 LUT·크롭·수평·인물 조명이 무효화되던 문제 — `StillPhotoBakedEffectPolicy`가 세션 트랜잭션 전에 판단, 값이 바뀌면 재구성) + **TFIX1026B**(버스트가 원본을 그대로 저장하던 문제 — 프레임마다 `enqueueSinglePhoto`로 보정, 네이티브 발행 차단) + **UIMIN1017A**(사진 종횡비 선택 복구: `photoAspectRatio` 분리·`camera.photo.aspectRatio` 저장·센서 메뉴 `Aspect Ratio` 행, 해상도 목록은 표준 비율만) + `photo_resolution_inventory` 진단.
+- 미검증: 이 세 빌드에 실린 수정은 **전부 기기 실행 전**이다. 11 Pro·18 Pro Max가 이 Mac에 붙지 않아 확인하지 못했고, 검증 근거는 소스·호스트 테스트(StillModes 64, 스토어 3은 컴파일만)·빌드 성공뿐이다. 기기 확인 항목은 `docs/verification-history/2026-10-26-uimin1017a-photo-aspect.md` §6-2와 `2026-10-26-tfix1026a-lut-resolution-bypass.md` §5.
