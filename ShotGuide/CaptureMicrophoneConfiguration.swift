@@ -49,14 +49,6 @@ enum CaptureMicrophoneConfiguration {
             inventory: inventory,
             sessionKind: sessionKind
         )
-        // The preferred input is what actually moves the route. Writing it when
-        // it is already correct is what used to re-trigger the route observer,
-        // so every write here is guarded by a comparison. While AirPods are
-        // recording on their own they own the route; moving it would fight them.
-        if !externalRouteActive {
-            applyPreferredInput(for: resolution.kind, inventory: inventory, audioSession: audioSession)
-        }
-
         // AVCaptureSession carries exactly one audio input, so only the built-in
         // pair can be combined: `.stereo` is the front + rear array. An AirPods
         // or aux route asked to combine with the system input is honoured as a
@@ -64,6 +56,28 @@ enum CaptureMicrophoneConfiguration {
         let isBuiltInRoute = resolution.kind == .front || resolution.kind == .back
         let enhancedApplied = resolution.enhanced && isBuiltInRoute
             && input.isMultichannelAudioModeSupported(.stereo)
+        var appliedPattern: AVAudioSession.PolarPattern?
+
+        // The preferred input is what actually moves the route. Writing it when
+        // it is already correct is what used to re-trigger the route observer,
+        // so every write here is guarded by a comparison. While AirPods are
+        // recording on their own they own the route; moving it would fight them.
+        //
+        // MICRES1026D: the pattern is passed down instead of being repaired
+        // afterwards. `selectedDataSource` is nil until a route settles, so the
+        // old "if a directional pattern survived, switch it to stereo" step
+        // silently did nothing on the first take after a fresh session — the
+        // file came out mono while the diagnostic claimed enhanced. One call,
+        // one decision, no window for the two to disagree.
+        if !externalRouteActive {
+            appliedPattern = applyPreferredInput(
+                for: resolution.kind,
+                inventory: inventory,
+                prefersStereoPattern: enhancedApplied,
+                audioSession: audioSession
+            )
+        }
+
         let wanted: AVCaptureMultichannelAudioMode = enhancedApplied ? .stereo : .none
         if input.multichannelAudioMode != wanted { input.multichannelAudioMode = wanted }
         if enhancedApplied, input.isWindNoiseRemovalSupported, !input.isWindNoiseRemovalEnabled {
@@ -72,15 +86,6 @@ enum CaptureMicrophoneConfiguration {
         if enhancedApplied, #available(iOS 26.4, *), input.isAudioZoomSupported,
            !input.isAudioZoomEnabled {
             input.isAudioZoomEnabled = true
-        }
-        // A directional pattern left over from a previous single-mic choice must
-        // not survive an enhanced selection.
-        if enhancedApplied,
-           let selected = audioSession.availableInputs?
-            .first(where: { $0.portType == .builtInMic })?.selectedDataSource,
-           selected.supportedPolarPatterns?.contains(.stereo) == true,
-           selected.selectedPolarPattern != .stereo {
-            try? selected.setPreferredPolarPattern(.stereo)
         }
         CameraDiagnostics.shared.record("microphone_mode_applied", fields: [
             "requested": mode.rawValue,
@@ -92,7 +97,10 @@ enum CaptureMicrophoneConfiguration {
             "enhanced_inputs": resolution.enhancedInputs.map(\.rawValue).joined(separator: "+"),
             "session_kind": sessionKind.rawValue,
             "inventory": inventory.readbackValue,
-            "multichannel_mode": String(input.multichannelAudioMode.rawValue)
+            "multichannel_mode": String(input.multichannelAudioMode.rawValue),
+            // The pattern the route was given, so a mono file with a stereo
+            // request is visible here instead of only in the recorded asset.
+            "polar_pattern": appliedPattern?.rawValue ?? "unset"
         ])
         return resolution
     }
@@ -100,8 +108,9 @@ enum CaptureMicrophoneConfiguration {
     private static func applyPreferredInput(
         for kind: MicrophoneRouteKind,
         inventory: MicrophoneInputInventory,
+        prefersStereoPattern: Bool,
         audioSession: AVAudioSession
-    ) {
+    ) -> AVAudioSession.PolarPattern? {
         let inputs = audioSession.availableInputs ?? []
         func prefer(_ port: AVAudioSession.Port, _ reason: String) {
             guard let match = inputs.first(where: { $0.portType == port }),
@@ -120,21 +129,27 @@ enum CaptureMicrophoneConfiguration {
                 try? audioSession.setPreferredInput(match)
                 CameraDiagnostics.shared.record("microphone_preferred_input", fields: ["port": "airpods"])
             }
+            return nil
         case .aux:
             for port in [AVAudioSession.Port.usbAudio, .headsetMic, .lineIn] {
                 if inputs.contains(where: { $0.portType == port }) {
                     prefer(port, port.rawValue)
-                    return
+                    break
                 }
             }
+            return nil
         case .front, .back:
-            // Keeps the directional (cardioid) pattern the single-mic modes have
-            // always used; only the choice of side comes from the policy.
-            selectBuiltInDataSource(facing: kind == .front ? .front : .back)
+            // The side comes from the policy; the pattern comes from whether the
+            // decision is the enhanced pair or a single directional microphone.
+            return selectBuiltInDataSource(
+                facing: kind == .front ? .front : .back,
+                prefersStereoPattern: prefersStereoPattern
+            ).pattern
         case .system:
             // System means "whatever the OS picks". Releasing the preference is
             // the honest way to say that, and it cannot fight itself.
             if audioSession.preferredInput != nil { try? audioSession.setPreferredInput(nil) }
+            return nil
         }
     }
 
@@ -147,36 +162,90 @@ enum CaptureMicrophoneConfiguration {
         try? selected.setPreferredPolarPattern(nil)
     }
 
-    /// Selects the built-in microphone on the side the camera faces, with a directional
-    /// (cardioid) pattern when offered. Returns the selected data source name, or nil when
-    /// the device does not expose a matching source (the system default is kept).
+    /// What a built-in data-source selection asked for and what the device reports.
+    struct BuiltInSelection {
+        var sourceName: String?
+        /// The pattern this call asked for. `nil` means "no directional pattern
+        /// available, so leave the source alone".
+        var pattern: AVAudioSession.PolarPattern?
+        /// Read back from the source after the write. This is the field that
+        /// tells mono from stereo in a receipt: `selectedDataSource` can be nil
+        /// while a route settles, but a source object held here is not.
+        var readback: AVAudioSession.PolarPattern?
+    }
+
+    /// Selects the built-in microphone on the side the camera faces and applies the
+    /// pattern that side's role needs: `.stereo` when the decision is the enhanced
+    /// front + rear pair, otherwise the directional (cardioid, else subcardioid)
+    /// pattern the single-mic modes have always used.
+    ///
+    /// MICRES1026D: the pattern is a parameter, not a follow-up repair. The previous
+    /// shape asked for a directional pattern here and then tried to switch it to
+    /// stereo by reading `selectedDataSource` — which is nil until a route settles —
+    /// so the first take after a fresh session recorded mono while the diagnostic
+    /// reported the enhanced pair.
     @discardableResult
-    static func selectBuiltInDataSource(facing position: CameraLensPosition) -> String? {
+    static func selectBuiltInDataSource(
+        facing position: CameraLensPosition,
+        prefersStereoPattern: Bool = false
+    ) -> BuiltInSelection {
         let audioSession = AVAudioSession.sharedInstance()
         guard let builtIn = audioSession.availableInputs?.first(where: { $0.portType == .builtInMic }),
-              let sources = builtIn.dataSources else { return nil }
+              let sources = builtIn.dataSources else { return BuiltInSelection() }
         let wanted: AVAudioSession.Orientation = position == .front ? .front : .back
-        guard let source = sources.first(where: { $0.orientation == wanted }) else { return nil }
-        // Directional pattern for Auto: cardioid, else subcardioid (iPhone 11 Pro offers only
-        // the latter). Without one, a pattern left over from All (stereo) is cleared.
+        guard let source = sources.first(where: { $0.orientation == wanted }) else {
+            return BuiltInSelection()
+        }
         let patterns = source.supportedPolarPatterns ?? []
-        let directional: AVAudioSession.PolarPattern? = patterns.contains(.cardioid) ? .cardioid
-            : (patterns.contains(.subcardioid) ? .subcardioid : nil)
-        let patternSettled = directional.map { source.selectedPolarPattern == $0 }
+        let supported = patterns.compactMap(Self.polarPattern(from:))
+        let target = MicrophoneRoutePolicy.polarPattern(
+            prefersStereo: prefersStereoPattern,
+            supported: supported
+        ).flatMap(Self.avPattern(from:))
+        let patternSettled = target.map { source.selectedPolarPattern == $0 }
             ?? (source.selectedPolarPattern != .stereo)
         // Already selected: avoid a redundant route change (they re-trigger route observers).
         if builtIn.selectedDataSource?.dataSourceID == source.dataSourceID,
            audioSession.preferredInput?.uid == builtIn.uid, patternSettled {
-            return source.dataSourceName
+            return BuiltInSelection(
+                sourceName: source.dataSourceName,
+                pattern: target,
+                readback: source.selectedPolarPattern
+            )
         }
         do {
-            try source.setPreferredPolarPattern(directional)
+            try source.setPreferredPolarPattern(target)
             try builtIn.setPreferredDataSource(source)
             try audioSession.setPreferredInput(builtIn)
         } catch {
             CameraDiagnostics.shared.record(error: error, event: "microphone_data_source_failed")
-            return nil
+            return BuiltInSelection(sourceName: nil, pattern: target, readback: nil)
         }
-        return source.dataSourceName
+        return BuiltInSelection(
+            sourceName: source.dataSourceName,
+            pattern: target,
+            readback: source.selectedPolarPattern
+        )
+    }
+
+    /// Bridges the policy's pattern vocabulary to `AVAudioSession` so the
+    /// decision itself can live in a tested pure function.
+    static func polarPattern(from pattern: AVAudioSession.PolarPattern) -> MicrophonePolarPattern? {
+        switch pattern {
+        case .stereo: return .stereo
+        case .cardioid: return .cardioid
+        case .subcardioid: return .subcardioid
+        case .omnidirectional: return .omnidirectional
+        default: return nil
+        }
+    }
+
+    static func avPattern(from pattern: MicrophonePolarPattern) -> AVAudioSession.PolarPattern? {
+        switch pattern {
+        case .stereo: return .stereo
+        case .cardioid: return .cardioid
+        case .subcardioid: return .subcardioid
+        case .omnidirectional: return .omnidirectional
+        }
     }
 }

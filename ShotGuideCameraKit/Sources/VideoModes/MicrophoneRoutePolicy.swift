@@ -220,3 +220,38 @@ public enum MicrophoneRoutePolicy {
         }
     }
 }
+
+/// MICRES1026D: the pattern a built-in data source is given, which decides
+/// whether the recorded file is stereo or mono.
+///
+/// This used to be decided in two steps — "select the side with a directional
+/// pattern" and then, for the enhanced pair, "switch it to stereo if a
+/// directional pattern survived". The second step read `selectedDataSource`,
+/// which is nil until a route settles, so on the first take after a fresh
+/// session it silently did nothing: the file was mono while the diagnostic
+/// reported the enhanced pair. One decision, one write.
+public enum MicrophonePolarPattern: String, Sendable, CaseIterable {
+    case stereo
+    case cardioid
+    case subcardioid
+    case omnidirectional
+}
+
+extension MicrophoneRoutePolicy {
+    /// The pattern for a built-in source on the side a route picked.
+    ///
+    /// The enhanced pair must be `.stereo` — the front + rear array is what
+    /// makes the file two-channel. A single directional microphone keeps the
+    /// cardioid pattern it has always used, falling back to subcardioid on
+    /// hardware that does not offer cardioid (iPhone 11 Pro). Returns nil when
+    /// the source offers no usable pattern, so the caller leaves it alone.
+    public static func polarPattern(
+        prefersStereo: Bool,
+        supported: [MicrophonePolarPattern]
+    ) -> MicrophonePolarPattern? {
+        if prefersStereo, supported.contains(.stereo) { return .stereo }
+        if supported.contains(.cardioid) { return .cardioid }
+        if supported.contains(.subcardioid) { return .subcardioid }
+        return nil
+    }
+}

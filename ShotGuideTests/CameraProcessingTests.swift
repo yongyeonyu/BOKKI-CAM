@@ -650,8 +650,18 @@ final class CameraProcessingTests: XCTestCase {
                     XCTAssertEqual(Int(size.width), resolution.width, "mic \(mode) changed the video width")
                     XCTAssertEqual(Int(size.height), resolution.height, "mic \(mode) changed the video height")
                     XCTAssertFalse(audio.isEmpty, "mic \(mode) recorded no audio")
-                    if mode == .all, stereoSupported { XCTAssertEqual(channels, 2, "All must record stereo") }
-                    if mode == .auto { XCTAssertEqual(channels, 1, "Auto must stay on the directional mono source") }
+                    // MICROUTE1026C: Auto follows the priority ladder, and with no
+                    // aux or AirPods connected the built-in pair IS the enhanced
+                    // combination the route spec defines (front + rear). So Auto
+                    // records stereo whenever the array supports it. The old
+                    // "Auto stays on the directional mono source" contract
+                    // belonged to the Auto/All toggle; `all` is no longer in the
+                    // menu, so a mono-only Auto would make the enhanced
+                    // combination unreachable.
+                    XCTAssertEqual(
+                        channels, stereoSupported ? 2 : 1,
+                        "mic \(mode) channel count (stereo supported: \(stereoSupported))"
+                    )
                     rows.append("\(resolution.width)x\(resolution.height) mic=\(mode) video=\(Int(size.width))x\(Int(size.height)) audio_tracks=\(audio.count) channels=\(channels)")
                     await service.reset()
                 } catch {

@@ -233,4 +233,62 @@ final class MicrophoneRoutePolicyTests: XCTestCase {
             [.airPods, .aux, .back, .front, .system]
         )
     }
+
+    // MARK: - MICRES1026D: the pattern decides mono vs stereo
+
+    func testEnhancedPairTakesTheStereoPattern() {
+        XCTAssertEqual(
+            MicrophoneRoutePolicy.polarPattern(
+                prefersStereo: true,
+                supported: [.omnidirectional, .subcardioid, .stereo]
+            ),
+            .stereo
+        )
+    }
+
+    func testSingleDirectionalMicrophoneKeepsCardioidEvenWhenStereoIsOffered() {
+        XCTAssertEqual(
+            MicrophoneRoutePolicy.polarPattern(
+                prefersStereo: false,
+                supported: [.omnidirectional, .cardioid, .subcardioid, .stereo]
+            ),
+            .cardioid,
+            "a single-microphone route must not silently become the array"
+        )
+    }
+
+    func testHardwareWithoutCardioidFallsBackToSubcardioid() {
+        XCTAssertEqual(
+            MicrophoneRoutePolicy.polarPattern(
+                prefersStereo: false,
+                supported: [.omnidirectional, .subcardioid]
+            ),
+            .subcardioid
+        )
+    }
+
+    func testHardwareWithoutStereoCannotBeAskedForThePair() {
+        // iPhone 11 Pro reports no `.stereo` source. The honest answer is the
+        // directional pattern; the caller records the mismatch instead of
+        // pretending the pair was applied.
+        XCTAssertEqual(
+            MicrophoneRoutePolicy.polarPattern(
+                prefersStereo: true,
+                supported: [.omnidirectional, .subcardioid]
+            ),
+            .subcardioid
+        )
+    }
+
+    func testNoSupportedPatternLeavesTheSourceAlone() {
+        XCTAssertNil(
+            MicrophoneRoutePolicy.polarPattern(prefersStereo: true, supported: [])
+        )
+        XCTAssertNil(
+            MicrophoneRoutePolicy.polarPattern(
+                prefersStereo: false,
+                supported: [.omnidirectional]
+            )
+        )
+    }
 }
