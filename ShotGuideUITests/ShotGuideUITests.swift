@@ -7061,12 +7061,37 @@ final class ShotGuideUITests: XCTestCase {
         let horizon = app.buttons["shotguide.camera.horizonLock"]
         XCTAssertTrue(horizon.exists)
         horizon.tap()
-        let armed = XCTWaiter.wait(
-            for: [XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "value != %@", "off"), object: horizon)],
-            timeout: 30)
-        guard armed == .completed else {
-            throw XCTSkip("Horizon Lock did not arm on this format: \(String(describing: horizon.value))")
+        // ACTMODE1024: `handleHorizonLockRuntimeFailure` reverts the mode to .off
+        // *and* publishes an error, so a settled "off" means two different things.
+        // Watching both signals keeps a lost tap from being filed as "this format
+        // does not support Horizon Lock" — the ambiguity that left this path
+        // unverified before.
+        let armedDeadline = Date().addingTimeInterval(30)
+        var armed = false
+        var rejection: String?
+        while Date() < armedDeadline {
+            if let value = horizon.value as? String, value != "off" {
+                armed = true
+                break
+            }
+            if app.alerts.firstMatch.exists {
+                rejection = app.alerts.firstMatch.staticTexts.allElementsBoundByIndex
+                    .map(\.label).joined(separator: " / ")
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        if let rejection {
+            keepScreenshot("ACTMODE1024-horizon-arm-rejected")
+            throw XCTSkip("Horizon Lock armed and was then reverted by a runtime failure: \(rejection)")
+        }
+        guard armed else {
+            keepScreenshot("ACTMODE1024-horizon-tap-lost")
+            XCTFail("""
+                Horizon Lock neither armed nor reported an error within 30 s, so the \
+                synthesized tap never reached the control: \(String(describing: horizon.value))
+                """)
+            return
         }
         XCTAssertTrue(waitForStabilizationValue("action, unavailable with Horizon Lock", button: stabilization),
                       "Horizon + Action must report the conflict: \(String(describing: stabilization.value))")
