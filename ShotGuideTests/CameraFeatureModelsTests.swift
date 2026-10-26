@@ -5830,6 +5830,52 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(settings.videoEncodingQuality, .high)
     }
 
+    // MAXFMT1026A: `loadSettings` collapses `.automatic` to 1080p and a restored
+    // mode profile carries whatever the user last picked, so the maximum-format
+    // sentinels have to be re-applied on every launch — not only the first one.
+    func testMaximumFormatDefaultsReapplyOnEveryLaunchWithoutChangingTheMode() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .portrait
+        settings.videoResolution = .hd1080
+        settings.frameRate = 30
+        settings.dualFrontVideoResolution = .hd1080
+        settings.dualFrontFrameRate = 30
+        settings.dualBackVideoResolution = .hd1080
+        settings.dualBackFrameRate = 30
+        settings.videoPerformancePolicy = .manual
+
+        settings.applyMaximumFormatDefaults()
+
+        XCTAssertTrue(settings.videoResolution.isAutomatic)
+        XCTAssertEqual(settings.frameRate, 0)
+        XCTAssertTrue(settings.dualFrontVideoResolution.isAutomatic)
+        XCTAssertEqual(settings.dualFrontFrameRate, 0)
+        XCTAssertTrue(settings.dualBackVideoResolution.isAutomatic)
+        XCTAssertEqual(settings.dualBackFrameRate, 0)
+        XCTAssertEqual(settings.videoPerformancePolicy, .resolutionAndFrameRatePriority)
+        XCTAssertEqual(settings.mode, .portrait, "the restored mode must survive the format reset")
+    }
+
+    /// The photo raster is owned by `photoResolution`, which this reset
+    /// deliberately leaves alone: the flip path sets it to the new sensor's
+    /// maximum itself, and a launch keeps the reconciled stored value.
+    func testMaximumFormatDefaultsLeaveThePhotoRasterAlone() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.photoResolution = .megapixels12
+        settings.applyMaximumFormatDefaults()
+        XCTAssertEqual(settings.photoResolution, .megapixels12)
+    }
+
+    func testMaximumFormatDefaultsAreIdempotent() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.applyMaximumFormatDefaults()
+        let once = settings
+        settings.applyMaximumFormatDefaults()
+        XCTAssertEqual(settings.videoResolution, once.videoResolution)
+        XCTAssertEqual(settings.frameRate, once.frameRate)
+        XCTAssertEqual(settings.videoPerformancePolicy, once.videoPerformancePolicy)
+    }
+
     func testHorizonLaunchResetRestoresThePersistedMultiCamProcessingMode() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .dualCapture

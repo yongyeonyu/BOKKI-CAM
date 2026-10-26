@@ -1568,6 +1568,12 @@ final class CameraCaptureController {
             && UserDefaults.standard.object(forKey: "camera.mode") == nil) {
             settings.applyLaunchDefaults { capability.supports($0) }
         }
+        // MAXFMT1026A: every launch starts each camera at maximum resolution and
+        // maximum frame rate, not just the first one. `loadSettings` and any
+        // restored mode profile both collapse `.automatic` to 1080p, so a second
+        // launch used to come back at 1080p30. The restored mode is kept; only
+        // the format sentinels are re-applied.
+        settings.applyMaximumFormatDefaults()
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
         // CRTPOS1006: explicit UI fixtures must survive automatic launch defaults.
         // Restore only supplied fields, and keep ordinary app preferences intact.
@@ -3605,6 +3611,15 @@ final class CameraCaptureController {
         updated.position = settings.position == .back ? .front : .back
         updated.lensID = nil
         updated.zoomFactor = 1
+        // MAXFMT1026A: the camera being switched to starts at its own maximum
+        // still raster. `.megapixels48` is the largest raster the app knows, and
+        // `SingleCameraSettingsReconciliationPolicy` replaces it with the highest
+        // one the new sensor actually advertises. Without this the front
+        // camera's 12MP pick survived the flip back and the rear camera stayed at
+        // 12MP instead of 48MP. The video sentinels are re-applied for the same
+        // reason: the sensor that just became active has never been configured.
+        updated.photoResolution = .megapixels48
+        updated.applyMaximumFormatDefaults()
         applySettings(updated, requiresReconfiguration: true)
     }
 

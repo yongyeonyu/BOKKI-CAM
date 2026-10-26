@@ -230,6 +230,11 @@ actor CameraCaptureService {
     private var videoFrameSinkRebindRequestedCount: UInt64 = 0
     private var videoFrameSinkRebindAppliedCount: UInt64 = 0
     private var videoFrameSinkRebindNoOpCount: UInt64 = 0
+    /// OUTPUTKEEP1026B: set when the preview stopped needing software frames
+    /// while the session was running. The output stays attached (delegate
+    /// cleared, so it produces nothing) until the next graph transaction pays
+    /// for the removal. See `updateVideoDataDelegate`.
+    private var pendingVideoDataOutputRemoval = false
     private var previewDepthOutputUpdateRequestedCount: UInt64 = 0
     private var previewDepthOutputUpdateAppliedCount: UInt64 = 0
     private var previewDepthOutputUpdateNoOpCount: UInt64 = 0
@@ -4617,6 +4622,21 @@ actor CameraCaptureService {
         let graphBeginUptime = ProcessInfo.processInfo.systemUptime
 
         session.beginConfiguration()
+        // OUTPUTKEEP1026B: pay for a deferred video-data-output removal here.
+        // The graph is being rebuilt anyway, so dropping the output costs
+        // nothing — unlike the live commit it would have needed on the running
+        // session that deferred it.
+        if pendingVideoDataOutputRemoval {
+            pendingVideoDataOutputRemoval = false
+            if !hasVideoDataConsumer,
+               session.outputs.contains(where: { $0 === videoDataOutput }) {
+                session.removeOutput(videoDataOutput)
+                CameraDiagnostics.shared.record("video_data_output_removal_deferred_applied", fields: [
+                    "mode": settings.mode.rawValue,
+                    "graph": String(describing: graph)
+                ])
+            }
+        }
         // SESCMT925: commitConfiguration validates the graph and raises an ObjC
         // NSException on an illegal input/output/connection combination (e.g. a
         // cinematic→video warm reconfigure). That exception is not catchable by
@@ -4902,10 +4922,24 @@ actor CameraCaptureService {
         let hasVideoDataConsumer = requiresVideoDataOutput(for: currentSettings)
         var outputAttached = session.outputs.contains(where: { $0 === videoDataOutput })
         let wasOutputAttached = outputAttached
+        // OUTPUTKEEP1026B: removing the video data output from a *running*
+        // session commits a live graph change, and on portrait that commit
+        // costs ~1.25 s (LiDAR depth connection plus hardware aperture). It is
+        // the tail that made a dualAspect -> portrait transition take 1.85 s
+        // while the session itself was already delivering frames at 0.58 s.
+        //
+        // The removal is only ever needed because the preview stopped needing
+        // software frames — and that flip is discovered right after a start,
+        // against a capability that was still stale while the graph was built.
+        // Clearing the delegate stops delivery immediately; the attachment
+        // itself can wait for the next `beginConfiguration`, where removing an
+        // output is free because the graph is being rebuilt anyway.
+        let defersRemoval = isConfigured && !hasVideoDataConsumer
+            && outputAttached && session.isRunning
         // TrueDepth can report -12780 when a processed photo preview adds its
         // video output to a running graph. Finish the output/delegate update
         // while stopped, then resume the same selected front sensor.
-        let restartFrontPhoto = isConfigured && session.isRunning
+        let restartFrontPhoto = !defersRemoval && isConfigured && session.isRunning
             && outputAttached != hasVideoDataConsumer
             && currentSettings.mode.isPhotoMode && currentSettings.position == .front
         if restartFrontPhoto { sessionRuntime.stopRunning() }
@@ -4917,41 +4951,52 @@ actor CameraCaptureService {
             if !hasVideoDataConsumer {
                 videoDataOutput.setSampleBufferDelegate(nil, queue: nil)
             }
-            session.beginConfiguration()
-            if hasVideoDataConsumer, !outputAttached {
-                if wantsFastIndependentVideoPreview(for: currentSettings) {
-                    videoDataOutput.automaticallyConfiguresOutputBufferDimensions = false
-                    videoDataOutput.deliversPreviewSizedOutputBuffers = true
+            if defersRemoval {
+                pendingVideoDataOutputRemoval = true
+                CameraDiagnostics.shared.record("video_data_output_removal_deferred", fields: [
+                    "mode": currentSettings.mode.rawValue,
+                    "reason": "running_session_commit",
+                    "session_running": String(session.isRunning)
+                ])
+            } else {
+                session.beginConfiguration()
+                if hasVideoDataConsumer, !outputAttached {
+                    if wantsFastIndependentVideoPreview(for: currentSettings) {
+                        videoDataOutput.automaticallyConfiguresOutputBufferDimensions = false
+                        videoDataOutput.deliversPreviewSizedOutputBuffers = true
+                    }
+                    if session.canAddOutput(videoDataOutput) {
+                        session.addOutput(videoDataOutput)
+                        outputAttached = true
+                        configureVideoConnections(
+                            mirrorFrontCamera: currentSettings.mirrorFrontCamera
+                                && currentSettings.position == .front,
+                            stabilization: currentSettings.mode == .timeLapse
+                                || (currentSettings.singleCameraMode == .video
+                                    && currentSettings.horizonLockMode.isEnabled)
+                                ? currentSettings.stabilization
+                                : nil
+                        )
+                    } else {
+                        CameraDiagnostics.shared.record("video_data_output_attach_failed", fields: [
+                            "mode": currentSettings.mode.rawValue,
+                            "reason": "session_cannot_add_output"
+                        ])
+                    }
+                } else if !hasVideoDataConsumer, outputAttached {
+                    session.removeOutput(videoDataOutput)
+                    outputAttached = false
+                    pendingVideoDataOutputRemoval = false
                 }
-                if session.canAddOutput(videoDataOutput) {
-                    session.addOutput(videoDataOutput)
-                    outputAttached = true
-                    configureVideoConnections(
-                        mirrorFrontCamera: currentSettings.mirrorFrontCamera
-                            && currentSettings.position == .front,
-                        stabilization: currentSettings.mode == .timeLapse
-                            || (currentSettings.singleCameraMode == .video
-                                && currentSettings.horizonLockMode.isEnabled)
-                            ? currentSettings.stabilization
-                            : nil
-                    )
-                } else {
-                    CameraDiagnostics.shared.record("video_data_output_attach_failed", fields: [
-                        "mode": currentSettings.mode.rawValue,
-                        "reason": "session_cannot_add_output"
-                    ])
+                do { try Self.commitCatchingObjCException(session) }
+                catch {
+                    requiresGraphReplacement = true
+                    isConfigured = false
+                    CameraDiagnostics.shared.record(error: error, event: "video_data_binding_commit_failed")
                 }
-            } else if !hasVideoDataConsumer, outputAttached {
-                session.removeOutput(videoDataOutput)
-                outputAttached = false
-            }
-            do { try Self.commitCatchingObjCException(session) }
-            catch {
-                requiresGraphReplacement = true
-                isConfigured = false
-                CameraDiagnostics.shared.record(error: error, event: "video_data_binding_commit_failed")
             }
         }
+        if !outputAttached { pendingVideoDataOutputRemoval = false }
 
         guard isConfigured else { return }
         if let device = currentVideoInput?.device {

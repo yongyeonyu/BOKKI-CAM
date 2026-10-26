@@ -1751,6 +1751,24 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
         if isModeSupported(preferredMode) {
             mode = preferredMode
         }
+        applyMaximumFormatDefaults()
+        videoEncodingQuality = .high
+        enforceAudioPolicy()
+    }
+
+    /// MAXFMT1026A: pins every camera's video format to the device maximum.
+    ///
+    /// `.automatic` and `0` are the sentinels `CameraCaptureService` expands to
+    /// the highest pixel-count format and the highest rate that format exposes,
+    /// so this is "maximum resolution at maximum frame rate" without knowing the
+    /// hardware. It covers the single camera, both Dual Capture panes and the
+    /// Dual Aspect panes, so a camera the user has not configured cannot start
+    /// at a smaller raster or a lower rate.
+    ///
+    /// This is deliberately not part of a persisted preference: the shipping
+    /// intent is that every launch begins at maximum quality, and a saved
+    /// 1080p30 selection is exactly what `loadSettings` writes back.
+    mutating func applyMaximumFormatDefaults() {
         videoResolution = .automatic
         frameRate = 0
         dualFrontVideoResolution = .automatic
@@ -1758,8 +1776,6 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
         dualBackVideoResolution = .automatic
         dualBackFrameRate = 0
         videoPerformancePolicy = .resolutionAndFrameRatePriority
-        videoEncodingQuality = .high
-        enforceAudioPolicy()
     }
 
     static let `default` = ShotGuideCaptureSettings(

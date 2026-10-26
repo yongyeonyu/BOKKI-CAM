@@ -150,75 +150,6 @@ extension ShotGuideCaptureSettings {
     }
 }
 
-// MARK: - Mode transition indicator
-
-/// UXOPT09: 모드 레일이 새 모드를 이미 표시한 뒤에도 세션 재구성이 남아 있다는 사실을 보여 준다.
-///
-/// 실측(11 Pro)에서 같은 그래프 전환은 중앙값 0.75초, `multiPhoto`를 빠져나오는 전환은 2.0초가
-/// 걸린다. 그동안 레일은 목적지를 보여 주지만 프리뷰는 아직 살아나지 않는다. 이 표시는 새 컨트롤이
-/// 아니며 터치를 받지 않는다(`UIMIN1017A`).
-///
-/// 짧은 재구성(포맷 변경 등)에서 깜빡이지 않도록 150ms 이상 지속될 때만 나타난다.
-/// VoiceOver에는 내보내지 않는다 — 의미 없는 요소를 추가하지 않고, 캡처 버튼이 이미
-/// 비활성 상태로 전달된다.
-private struct ModeTransitionIndicator: View {
-    let isActive: Bool
-
-    @State private var isVisible = false
-    @State private var slides = false
-    /// 로그 중복을 막는 표시용 상태. `isVisible`과 따로 두는 이유는 사라지는 지연 동안
-    /// `isVisible`이 아직 참이기 때문이다.
-    @State private var wasVisible = false
-
-    private static let trackWidth: CGFloat = 72
-    private static let trackHeight: CGFloat = 2
-    private static let knobWidth: CGFloat = 26
-
-    var body: some View {
-        Capsule()
-            .fill(BokkiColors.stroke.color)
-            .frame(width: Self.trackWidth, height: Self.trackHeight)
-            .overlay(alignment: .leading) {
-                Capsule()
-                    .fill(BokkiColors.textPrimary.color)
-                    .frame(width: Self.knobWidth, height: Self.trackHeight)
-                    .offset(x: slides ? Self.trackWidth - Self.knobWidth : 0)
-                    .animation(
-                        .easeInOut(duration: 0.85).repeatForever(autoreverses: true),
-                        value: slides
-                    )
-            }
-            .clipShape(Capsule())
-            .opacity(isVisible ? 1 : 0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .task(id: isActive) {
-                if isActive {
-                    // 150ms 넘게 이어지는 전환에만 나타난다. 아주 짧은 재구성에서 깜빡이지 않게
-                    // 하기 위한 값이고, 가장 짧은 실측 전환(0.52s)보다 충분히 작다.
-                    try? await Task.sleep(for: .milliseconds(150))
-                    guard !Task.isCancelled else { return }
-                    isVisible = true
-                    slides = true
-                    if !wasVisible {
-                        wasVisible = true
-                        CameraDiagnostics.shared.record("camera_ui_mode_transition_indicator_shown")
-                    }
-                } else {
-                    // 사라지는 쪽도 늦춘다. 연달아 오는 전환 사이에서 깜빡이지 않는다.
-                    try? await Task.sleep(for: .milliseconds(200))
-                    guard !Task.isCancelled else { return }
-                    isVisible = false
-                    slides = false
-                    if wasVisible {
-                        wasVisible = false
-                        CameraDiagnostics.shared.record("camera_ui_mode_transition_indicator_hidden")
-                    }
-                }
-            }
-    }
-}
-
 // MARK: - Camera controls
 
 private struct ModePickerCenterPreferenceKey: PreferenceKey {
@@ -1901,12 +1832,6 @@ struct CameraControlsView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: CameraUIControlMetrics.modePickerHeight)
-        .overlay(alignment: .bottom) {
-            // UXOPT09: 진행 표시는 레일 아래에만 붙는다. 레이아웃 높이를 바꾸지 않고,
-            // 터치도 받지 않는다(제스처·버튼 히트 테스트에 관여하지 않는다).
-            ModeTransitionIndicator(isActive: isModeTransitioning)
-                .padding(.bottom, 1)
-        }
         .coordinateSpace(name: "modePickerViewport")
         .disabled(isRecording)
         .accessibilityElement(children: .contain)
