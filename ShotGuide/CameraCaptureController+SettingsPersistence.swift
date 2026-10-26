@@ -231,7 +231,12 @@ extension CameraCaptureController {
         settings.horizonLockMode = defaults.string(forKey: "camera.video.horizonLockMode")
             .flatMap(HorizonLockMode.init(rawValue:)) ?? .off
         settings.resetHorizonForLaunch()
-        settings.aspectRatio = .fourByThree
+        // UIMIN1017A: the still aspect is the user's again. It used to be pinned
+        // to 4:3 here and deleted on save, which is why no UI could hold a value.
+        // Stored apart from `camera.aspectRatio` because that one belongs to the
+        // video format selection and Horizon Lock rewrites it.
+        settings.photoAspectRatio = defaults.string(forKey: "camera.photo.aspectRatio")
+            .flatMap(CameraAspectRatio.init(rawValue:)) ?? .fourByThree
         // Save to Photos and location tagging are no longer user-toggleable
         // (removed from Advanced Settings): captures always save to the album
         // and always carry a location tag.
@@ -332,6 +337,10 @@ extension CameraCaptureController {
         )
         defaults.set(settings.effectiveMicrophoneMode.rawValue, forKey: "camera.audio.microphoneMode")
         defaults.set(settings.horizonLockMode.rawValue, forKey: "camera.video.horizonLockMode")
+        // UIMIN1017A: this used to be removed on every save, which threw the
+        // user's choice away one launch later. The video aspect stays derived
+        // from the chosen raster, so only the still aspect is stored.
+        defaults.set(settings.photoAspectRatio.rawValue, forKey: "camera.photo.aspectRatio")
         defaults.removeObject(forKey: "camera.aspectRatio")
     }
 

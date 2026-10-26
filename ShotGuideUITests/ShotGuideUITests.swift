@@ -1574,11 +1574,10 @@ final class ShotGuideUITests: XCTestCase {
 
     /// VERIFY1025: 실기기에서 해상도·프레이밍을 바꿔 가며 미리보기가 화면 가로를 꽉 채우는지 확인한다.
     ///
-    /// 주의: 현재 빌드에는 비율/해상도를 바꾸는 UI가 없다. `loadSettings`가 매 실행
-    /// `aspectRatio = .fourByThree`를 강제하고, 유일한 비율 선택 UI인
-    /// `CameraFormatSettingsPanel`은 어디서도 생성되지 않는다(dead code). 그래서 비율은
-    /// 저장된 모드 프로필로만 16:9가 될 수 있어 테스트에서 선택할 수 없다 — 해상도와
-    /// 프레이밍은 실행 인자로 고정해 검증한다.
+    /// 주의: 이 테스트는 video 모드만 본다. 비율 선택 행은 사진 모드에만 있고
+    /// (UIMIN1017A), video의 비율은 여전히 고른 래스터의 네이티브 비율을 따른다. 그래서
+    /// 이 조합에서는 1920x1080 같은 16:9 래스터를 고를 수 없어 4:3 래스터 두 개로
+    /// 해상도를 바꾼다.
     func testVERIFY1025PreviewFillsWidthAcrossResolutionsAndFraming() throws {
         try XCTSkipIf(isSimulator, "실기기 카메라 프리뷰 폭 검증")
         var rows: [String] = []

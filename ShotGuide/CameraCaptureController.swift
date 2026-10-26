@@ -1529,7 +1529,12 @@ final class CameraCaptureController {
                 $0.hasPrefix("-ShotGuideUITest") || $0 == "-ShotGuideCameraDemo"
             })
         if restoresModeJSON, let profile = CameraModeSettingsStore.shared.lastProfile {
+            // UIMIN1017A: the still aspect is a global preference, so a per-mode
+            // profile (which may predate this setting) must not overwrite the value
+            // `loadSettings` just read.
+            let globalPhotoAspect = loadedSettings.photoAspectRatio
             loadedSettings = profile.settings
+            loadedSettings.photoAspectRatio = globalPhotoAspect
             loadedSettings.resetHorizonForLaunch()
             loadedSettings.enforceAudioPolicy()
         }
@@ -2894,6 +2899,9 @@ final class CameraCaptureController {
         if modePreferencesEnabled, let profile = CameraModeSettingsStore.shared.profile(for: resolvedMode) {
             pendingModeProfile = profile
             var restored = profile.settings
+            // UIMIN1017A: the still aspect is global. A profile saved while 4:3 was
+            // forced would otherwise undo the user's choice on every mode switch.
+            restored.photoAspectRatio = settings.photoAspectRatio
             restored.backgroundCompositionEnabled = CameraModeSettingsStore.backgroundCompositionEnabled
             restored.horizonLockCaptureOrientation = nil
             restored.enforceAudioPolicy()
@@ -11333,7 +11341,7 @@ final class CameraCaptureController {
             portraitRenderingRequired: portraitRenderingRequired,
             usesProcessedPhoto: settings.photoCodec != .raw,
             cropsPhotoAspect: settings.mode == .photo
-                && settings.aspectRatio != .fourByThree,
+                && settings.photoAspectRatio != .fourByThree,
             portraitCropsAspect: settings.mode == .portrait
                 && StillPhotoBakedEffectPolicy.portraitCropsAspect(longShortRatio: portraitRatio),
             horizonLockEnabled: settings.horizonLockMode.isEnabled && settings.mode.isPhotoMode

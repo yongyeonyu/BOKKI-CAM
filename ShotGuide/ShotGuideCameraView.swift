@@ -1947,6 +1947,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let menuID = multiPane.map { $0.rawValue } ?? pane.map { "dualAspect.\($0.rawValue)" } ?? role.rawValue
         let photo = camera.settings.mode.isPhotoMode
         let multiPhoto = camera.settings.mode == .multiPhoto
+        // UIMIN1017A: aspect applies to the single-sensor still modes only.
+        let offersAspectChoice = !multiPhoto
+            && (camera.settings.mode == .photo || camera.settings.mode == .portrait)
         let dual = camera.settings.usesMultiCamSession
         let showsRotationMenu: Bool
         switch camera.settings.mode {
@@ -2185,6 +2188,22 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onIntervalSelected: { interval in
                 var updated = camera.settings
                 updated.timeLapseIntervalSeconds = interval
+                camera.applySettings(updated)
+            },
+            // UIMIN1017A: the still aspect is selectable again, and the value now
+            // survives a relaunch. Multi-photo composes per sensor and pano/spatial
+            // stitch their own frame, so the row only appears where it applies.
+            aspectOptions: offersAspectChoice
+                ? (camera.settings.horizonLockMode.isEnabled
+                    ? [CameraAspectRatio.fourByThree, .oneByOne]
+                    : CameraAspectRatio.allCases)
+                    .map { .init(id: $0.rawValue, title: $0.rawValue) }
+                : [],
+            selectedAspectID: offersAspectChoice ? camera.settings.photoAspectRatio.rawValue : nil,
+            onAspectSelected: { id in
+                guard let ratio = CameraAspectRatio(rawValue: id) else { return }
+                var updated = camera.settings
+                updated.photoAspectRatio = ratio
                 camera.applySettings(updated)
             },
             isPresented: Binding(
@@ -2789,8 +2808,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             return VideoFramingGeometry.photoAspectCropRect(source: raster, ratio: orientedRatio).size
         }
         guard camera.settings.mode == .photo,
-              camera.settings.aspectRatio != .fourByThree else { return raster }
-        let ratio: CGFloat = switch camera.settings.aspectRatio {
+              camera.settings.photoAspectRatio != .fourByThree else { return raster }
+        let ratio: CGFloat = switch camera.settings.photoAspectRatio {
         case .fourByThree: 4.0 / 3.0
         case .sixteenByNine: 16.0 / 9.0
         case .oneByOne: 1
@@ -2826,7 +2845,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
               camera.settings.photoCodec != .raw,
               !camera.settings.livePhotoEnabled,
               let raster = photoCaptureSourceRaster else { return nil }
-        if camera.settings.aspectRatio == .fourByThree {
+        if camera.settings.photoAspectRatio == .fourByThree {
             // Horizon's exact crop outline is drawn in source-raster space by
             // photoHorizonCropOverlay; do not cover it with a full-frame box.
             guard !camera.settings.horizonLockMode.isEnabled else { return nil }
@@ -2841,7 +2860,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 width: Int(raster.width), height: Int(raster.height), rollRadians: roll
             )
         }
-        let ratio: CGFloat = switch camera.settings.aspectRatio {
+        let ratio: CGFloat = switch camera.settings.photoAspectRatio {
         case .fourByThree: 4.0 / 3.0
         case .sixteenByNine: 16.0 / 9.0
         case .oneByOne: 1
@@ -2858,7 +2877,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     private var showsPhotoCaptureCropBox: Bool {
         (camera.settings.mode == .photo || camera.settings.mode == .portrait)
             && camera.settings.photoCodec != .raw
-            && ((camera.settings.mode == .photo && camera.settings.aspectRatio != .fourByThree)
+            && ((camera.settings.mode == .photo && camera.settings.photoAspectRatio != .fourByThree)
                 || camera.settings.horizonLockMode.isEnabled)
     }
 

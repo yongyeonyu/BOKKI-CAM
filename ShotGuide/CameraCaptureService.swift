@@ -2610,16 +2610,16 @@ actor CameraCaptureService {
             let targetRatio = Self.portraitTargetLongShortRatio(settings.photoResolution)
             var cropSettings = settings
             // centerCroppedPhotoData keys off the aspect enum; map the target ratio onto it.
-            cropSettings.aspectRatio = targetRatio < 1.1 ? .oneByOne : targetRatio < 1.5 ? .fourByThree : .sixteenByNine
+            cropSettings.photoAspectRatio = targetRatio < 1.1 ? .oneByOne : targetRatio < 1.5 ? .fourByThree : .sixteenByNine
             guard let croppedData = centerCroppedPhotoData(sourceData, settings: cropSettings) else { return result }
             var metadata = result.metadata
-            metadata["shotguideAspectRatio"] = cropSettings.aspectRatio.rawValue
+            metadata["shotguideAspectRatio"] = cropSettings.photoAspectRatio.rawValue
             metadata["shotguidePortraitAspectCrop"] = "true"
             return CaptureResult(kind: result.kind, data: croppedData, fileURL: result.fileURL,
                 pairedVideoURL: result.pairedVideoURL, mode: result.mode, capturedAt: result.capturedAt,
                 metadata: metadata, photoPayload: result.photoPayload, savedToPhotos: result.savedToPhotos)
         }
-        guard settings.aspectRatio != .fourByThree,
+        guard settings.photoAspectRatio != .fourByThree,
               settings.mode == .photo,
               settings.photoCodec != .raw,
               result.metadata["resourceType"] != "photoProxy",
@@ -2629,7 +2629,7 @@ actor CameraCaptureService {
             return result
         }
         var metadata = result.metadata
-        metadata["shotguideAspectRatio"] = settings.aspectRatio.rawValue
+        metadata["shotguideAspectRatio"] = settings.photoAspectRatio.rawValue
         return CaptureResult(
             kind: result.kind,
             data: croppedData,
@@ -2728,7 +2728,7 @@ actor CameraCaptureService {
     private func centerCroppedPhotoData(_ data: Data, settings: ShotGuideCaptureSettings) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
-        let requestedRatio: CGFloat = switch settings.aspectRatio {
+        let requestedRatio: CGFloat = switch settings.photoAspectRatio {
         case .fourByThree: 4 / 3
         case .sixteenByNine: 16 / 9
         case .oneByOne: 1
@@ -6344,13 +6344,19 @@ actor CameraCaptureService {
     private func supportedPhotoResolutions(
         from dimensions: [CameraDevicePhotoDimensions]
     ) -> [CapturePhotoResolution] {
-        CapturePhotoResolution.sortedUnique(
+        let rasters = CapturePhotoResolution.sortedUnique(
             dimensions
                 .filter { $0.width > 0 && $0.height > 0 }
                 .map {
                     CapturePhotoResolution(width: $0.width, height: $0.height)
                 }
         )
+        // UIMIN1017A: the device advertises rasters, not shapes. A row the app
+        // cannot save (33:67, or a 3:2 it would crop back to 4:3) only misleads,
+        // so only standard-ratio rasters reach the resolution menu. The filter
+        // returns the input unchanged if nothing survives, so a camera never ends
+        // up with an empty list.
+        return StandardPhotoAspectPolicy.filtering(rasters) { ($0.width, $0.height) }
     }
 
     private func hardwareZoomFactor(

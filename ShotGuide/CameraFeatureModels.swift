@@ -1580,6 +1580,18 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var photoResolution: CapturePhotoResolution
     var livePhotoEnabled: Bool
     var aspectRatio: CameraAspectRatio
+    /// UIMIN1017A: stills carry their own aspect. `aspectRatio` belongs to video
+    /// format selection — Horizon Lock rewrites it to 4:3/1:1 — so a still choice
+    /// kept there would be wiped by the next video take.
+    ///
+    /// Stored as an optional because this struct is Codable and a synthesized
+    /// decoder ignores property defaults: a non-optional field would fail to
+    /// decode every mode profile saved before it existed.
+    var photoAspectRatioStored: CameraAspectRatio? = nil
+    var photoAspectRatio: CameraAspectRatio {
+        get { photoAspectRatioStored ?? .fourByThree }
+        set { photoAspectRatioStored = newValue }
+    }
     var gridPreset: CameraGridPreset
     var overlayGridSlot: CameraOverlayGridSlot?
     var nByNGridDimension: Int?

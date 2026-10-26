@@ -107,6 +107,7 @@ enum SensorPreviewMenuPage {
     case sensor
     case resolution
     case lowResolution
+    case aspect
     case frameRate
     case rotation
     case interval
@@ -145,6 +146,11 @@ struct SensorPreviewMenuView: View {
     var onCaptureFramingSelected: ((VideoCaptureFraming) -> Void)? = nil
     var interval: Double? = nil
     var onIntervalSelected: ((Double) -> Void)? = nil
+    // UIMIN1017A: stills can pick a saved aspect again. Empty for video, where
+    // the aspect follows the native raster of the chosen format.
+    var aspectOptions: [SensorPreviewMenuOption] = []
+    var selectedAspectID: String? = nil
+    var onAspectSelected: ((String) -> Void)? = nil
 
     @Binding var isPresented: Bool
     @Binding var page: SensorPreviewMenuPage
@@ -224,6 +230,15 @@ struct SensorPreviewMenuView: View {
                         enabled: !frameRateOptions.isEmpty
                     )
                 }
+                if !aspectOptions.isEmpty {
+                    categoryButton(
+                        "Aspect Ratio",
+                        value: selectedValue(in: aspectOptions, selectedID: selectedAspectID),
+                        identifier: "aspect",
+                        page: .aspect,
+                        enabled: true
+                    )
+                }
                 if let sourceFraming {
                     categoryButton("Source", value: sourceFraming.title, identifier: "source", page: .sourceFraming, enabled: true)
                 }
@@ -283,6 +298,14 @@ struct SensorPreviewMenuView: View {
                 options: frameRateOptions,
                 selectedID: selectedFrameRateID,
                 action: onFrameRateSelected
+            )
+        case .aspect:
+            optionPage(
+                title: "Aspect Ratio",
+                identifier: "aspect",
+                options: aspectOptions,
+                selectedID: selectedAspectID,
+                action: { onAspectSelected?($0) }
             )
         case .captureFraming:
             optionPage(title: "Capture Orientation", identifier: "captureFraming",
@@ -452,7 +475,9 @@ struct SensorPreviewMenuView: View {
         let rowCount = switch page {
         case .root: 2 + (showsFrameRate ? 1 : 0) + (showsRotation ? 1 : 0)
             + (interval == nil ? 0 : 1) + (sourceFraming == nil ? 0 : 1) + (captureFraming == nil ? 0 : 1)
+            + (aspectOptions.isEmpty ? 0 : 1)
         case .sensor: sensorOptions.count + 1
+        case .aspect: aspectOptions.count + 1
         case .resolution:
             resolutionOptions.filter { $0.group == .standard }.count
                 + (resolutionOptions.contains { $0.group == .low } ? 2 : 1)
@@ -480,6 +505,9 @@ struct SensorPreviewMenuView: View {
         }
         if showsRotation {
             values.append(selectedTitle(in: rotationOptions, selectedID: selectedRotationID))
+        }
+        if !aspectOptions.isEmpty {
+            values.append(selectedTitle(in: aspectOptions, selectedID: selectedAspectID))
         }
         return values.joined(separator: ", ")
     }
