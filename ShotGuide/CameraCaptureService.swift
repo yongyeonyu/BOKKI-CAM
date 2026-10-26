@@ -261,6 +261,10 @@ actor CameraCaptureService {
     private var sensorOrientationSnapshot: SensorUprightSnapshot?
     private var sensorRegistrySnapshot: SensorRegistrySnapshot?
     private var devicePhotoDimensionsByID: [String: [CameraDevicePhotoDimensions]] = [:]
+    /// UIMIN1017A: the resolution list is filtered to standard ratios, so "what does
+    /// this device actually advertise" is no longer visible from the menu alone.
+    /// Record it once per service so a device run can answer that question exactly.
+    private var didRecordPhotoResolutionInventory = false
     private var sensorRegistryGeneration: UInt64 = 0
     private var zoomOperationGeneration: UInt64 = 0
     private static let photoCaptureTimeoutNanoseconds: UInt64 = 30_000_000_000
@@ -6356,7 +6360,17 @@ actor CameraCaptureService {
         // so only standard-ratio rasters reach the resolution menu. The filter
         // returns the input unchanged if nothing survives, so a camera never ends
         // up with an empty list.
-        return StandardPhotoAspectPolicy.filtering(rasters) { ($0.width, $0.height) }
+        let kept = StandardPhotoAspectPolicy.filtering(rasters) { ($0.width, $0.height) }
+        if !didRecordPhotoResolutionInventory {
+            didRecordPhotoResolutionInventory = true
+            CameraDiagnostics.shared.record("photo_resolution_inventory", fields: [
+                "advertised": rasters.map(\.rawValue).joined(separator: "+"),
+                "kept": kept.map(\.rawValue).joined(separator: "+"),
+                "dropped": rasters.filter { !kept.contains($0) }.map(\.rawValue)
+                    .joined(separator: "+")
+            ])
+        }
+        return kept
     }
 
     private func hardwareZoomFactor(
