@@ -3298,9 +3298,6 @@ final class MultiCamPreviewView: UIView {
         var fields: [String: String] = [
             "position": position == .front ? "front" : "back",
             "graph_generation": String(graphGeneration),
-            "session_running": String(session.isRunning),
-            "input_count": String(session.inputs.count),
-            "connection_count": String(session.connections.count),
             "layer_has_session": String(previewLayer.session === session),
             "layer_is_previewing": String(previewLayer.isPreviewing),
             "connection_available": String(previewLayer.connection != nil),
@@ -3311,7 +3308,17 @@ final class MultiCamPreviewView: UIView {
         if let elapsedMilliseconds {
             fields["elapsed_milliseconds"] = String(format: "%.3f", elapsedMilliseconds)
         }
-        CameraDiagnostics.shared.record(event, fields: fields)
+        // HANG1026B: `isRunning`, `inputs` and `connections` all take the session
+        // lock, which the capture actor holds for the whole of `startRunning()`.
+        // This runs on the main thread from a connection/layout update, so the
+        // session is read off it and the row is recorded from that queue.
+        DispatchQueue.global(qos: .utility).async { [weak session] in
+            var payload = fields
+            payload["session_running"] = String(session?.isRunning ?? false)
+            payload["input_count"] = String(session?.inputs.count ?? 0)
+            payload["connection_count"] = String(session?.connections.count ?? 0)
+            CameraDiagnostics.shared.record(event, fields: payload)
+        }
     }
 
     private func updateConnection(

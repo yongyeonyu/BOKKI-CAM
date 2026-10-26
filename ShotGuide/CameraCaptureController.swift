@@ -7278,25 +7278,37 @@ final class CameraCaptureController {
     ) async -> Bool {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
-        var state = SingleCameraStartReadinessPolicy.classify(
-            sessionRunning: session.isRunning,
-            sessionInterrupted: session.isInterrupted
-        )
+        var state = await sessionReadiness(session)
         while state != .running, clock.now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: SingleCameraStartReadinessPolicy.pollInterval)
-            state = SingleCameraStartReadinessPolicy.classify(
-                sessionRunning: session.isRunning,
-                sessionInterrupted: session.isInterrupted
-            )
+            state = await sessionReadiness(session)
         }
         if state == .running { return true }
         if Task.isCancelled { return false }
         CameraDiagnostics.shared.record("camera_native_preview_readiness_timeout", fields: [
             "state": state.rawValue,
-            "session_running": String(session.isRunning),
-            "session_interrupted": String(session.isInterrupted)
+            "session_running": String(state == .running),
+            "session_interrupted": String(state == .interrupted)
         ])
         return false
+    }
+
+    /// HANG1026B: `isRunning` and `isInterrupted` take the session's internal
+    /// lock, which the capture actor holds for the whole of `startRunning()`.
+    /// Reading them from the main actor froze the UI for the length of a start,
+    /// and iOS kills an app whose main thread stops answering for five seconds
+    /// (0x8BADF00D on 2026-10-26). Read them on a utility queue instead.
+    private func sessionReadiness(
+        _ session: AVCaptureSession
+    ) async -> SingleCameraSessionStartState {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: SingleCameraStartReadinessPolicy.classify(
+                    sessionRunning: session.isRunning,
+                    sessionInterrupted: session.isInterrupted
+                ))
+            }
+        }
     }
 
     private func prepareSensorBufferPool(

@@ -1461,7 +1461,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         rotationAngle: singleSensorPreviewRotation,
                         usesHorizonLevelRotation: camera.settings.singleCameraMode != .video && camera.settings.mode != .cinematic && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
                             .usesHorizonLevelPreviewRotation(for: camera.settings.mode),
-                        coordinateConverter: camera.previewCoordinateConverter
+                        coordinateConverter: camera.previewCoordinateConverter,
+                        videoDeviceID: camera.capability.activeVideoDeviceID
                     )
                 }
             }

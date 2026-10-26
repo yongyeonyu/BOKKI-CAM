@@ -34,7 +34,8 @@ struct GuideCanvasEditorView: View {
                         connectionGeneration: camera.singlePreviewGeneration,
                         allowsSessionBinding: camera.hasActiveCaptureSession && !camera.isModeTransitioning,
                         onBindingRequest: camera.updateSinglePreviewBinding,
-                        mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera
+                        mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
+                        videoDeviceID: camera.capability.activeVideoDeviceID
                     )
                         .ignoresSafeArea()
                     Color.black.opacity(0.2).ignoresSafeArea()
