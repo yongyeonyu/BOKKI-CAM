@@ -160,10 +160,28 @@ final class CameraModeSettingsStoreTests: XCTestCase {
             XCTAssertEqual(store.lastProfile?.settings.mirrorFrontCamera, true,
                            "Older profiles without a mirror field use the selfie default")
             XCTAssertEqual(store.lastProfile?.customLayoutEnabled, false)
+            // `CameraModeSettingsStore` merges a newer default document into an older
+            // one, so a key that is absent arrives with its merged default rather than
+            // nil. The nil sentinel only survives when the document stores an explicit
+            // null -- see the next test. Both resolve to the same stabilization intent,
+            // so a merged `.auto` cannot silently drop stabilization for old documents.
+            XCTAssertEqual(store.lastProfile?.settings.videoStabilizationChoice, .auto,
+                           "An absent field takes the merged default")
+            XCTAssertEqual(store.lastProfile?.settings.effectiveVideoStabilizationIntent, .on,
+                           "The merged default must still keep stabilization on")
+        }
+    }
+
+    func testExplicitNullKeepsTheStabilizationMigrationSentinel() throws {
+        try withURL { url in
+            let data = Data(#"{"version":1,"lastMode":"video","modes":{"video":{"settings":{"mode":"video","frameRate":60,"videoStabilizationChoice":null}}}}"#.utf8)
+            try data.write(to: url)
+            let store = CameraModeSettingsStore(url: url)
+            XCTAssertNil(store.loadError)
             XCTAssertNil(store.lastProfile?.settings.videoStabilizationChoice,
-                         "Legacy documents keep the nil migration sentinel")
-            XCTAssertEqual(store.lastProfile?.settings.effectiveVideoStabilizationChoice, .auto,
-                           "The old off strength plus auto fallback resolves to Auto")
+                         "An explicitly stored null must survive the merge")
+            XCTAssertEqual(store.lastProfile?.settings.effectiveVideoStabilizationIntent, .on,
+                         "The legacy sentinel still keeps stabilization on")
         }
     }
 

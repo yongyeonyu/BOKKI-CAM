@@ -3542,6 +3542,86 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("SENMENU971-video-fps-hd-disclosure")
     }
 
+    /// UIMIN1017A: 사진은 표준 비율을 고를 수 있고, 고른 비율은 재실행 뒤에도 남는다.
+    ///
+    /// 이 테스트가 잡으려는 회귀는 두 가지다. `loadSettings`가 매 실행 4:3을 강제하고
+    /// `saveSettings`가 키를 지우던 동작(선택이 저장되지 않음), 그리고 33:67·11:9 같은
+    /// 비표준 래스터가 해상도 목록에 남던 동작. video는 포맷 래스터가 비율을 정하므로
+    /// 행 자체가 없어야 한다.
+    func testUIMIN1017APhotoAspectSelectionSurvivesRelaunch() throws {
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-ShotGuideInitialMode", "photo"]
+        if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+
+        let sensor = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(sensor.waitForExistence(timeout: 10))
+        sensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+
+        let aspect = app.buttons["shotguide.sensorMenu.backWide.aspect"]
+        XCTAssertTrue(aspect.waitForExistence(timeout: 5), "Photo mode must offer an aspect row")
+        XCTAssertEqual(aspect.label, "Aspect Ratio")
+
+        // The filtered list must still carry the sensor's real rasters.
+        let resolution = app.buttons["shotguide.sensorMenu.backWide.resolution"]
+        XCTAssertTrue(resolution.waitForExistence(timeout: 5))
+        resolution.tap()
+        XCTAssertTrue(
+            app.buttons["shotguide.sensorMenu.backWide.resolution.4032x3024"].waitForExistence(timeout: 5),
+            "The 12MP 4:3 raster is standard and must stay"
+        )
+        XCTAssertFalse(
+            app.buttons["shotguide.sensorMenu.backWide.resolution.3696x3024"].exists,
+            "11:9 is not a standard ratio and must not appear"
+        )
+        XCTAssertFalse(
+            app.buttons["shotguide.sensorMenu.backWide.resolution.352x288"].exists,
+            "11:9 is not a standard ratio and must not appear"
+        )
+        app.buttons["shotguide.sensorMenu.backWide.back"].tap()
+
+        aspect.tap()
+        for ratio in ["4:3", "16:9", "1:1", "9:16"] {
+            XCTAssertTrue(
+                app.buttons["shotguide.sensorMenu.backWide.aspect.\(ratio)"].waitForExistence(timeout: 5),
+                "Missing aspect option \(ratio)"
+            )
+        }
+        app.buttons["shotguide.sensorMenu.backWide.aspect.16:9"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "16:9"), object: sensor
+        )], timeout: 10), .completed)
+        keepScreenshot("UIMIN1017A-photo-aspect-16x9")
+
+        // Relaunch without an initial mode: the ordinary restore path must keep 16:9.
+        app.terminate()
+        app.launchArguments = []
+        if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let restored = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(restored.waitForExistence(timeout: 10))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "16:9"), object: restored
+        )], timeout: 10), .completed, "The still aspect must survive a relaunch")
+
+        // Video derives its aspect from the chosen format raster, so no row.
+        app.terminate()
+        app.launchArguments = ["-ShotGuideInitialMode", "video"]
+        if isSimulator { app.launchArguments.append("-ShotGuideCameraDemo") }
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let videoSensor = app.buttons["shotguide.sensorMenu.backWide"]
+        XCTAssertTrue(videoSensor.waitForExistence(timeout: 10))
+        videoSensor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["shotguide.sensorMenu.backWide.resolution"].waitForExistence(timeout: 5))
+        XCTAssertFalse(
+            app.buttons["shotguide.sensorMenu.backWide.aspect"].exists,
+            "Video must not offer a still aspect"
+        )
+    }
+
     func testROTMN913A1SingleVideoModesHideRotationMenu() throws {
         try XCTSkipUnless(isSimulator, "Sensor menus use the simulator demo.")
         for mode in ["video", "slowMotion", "timeLapse", "cinematic"] {
