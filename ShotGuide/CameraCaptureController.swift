@@ -5947,16 +5947,54 @@ final class CameraCaptureController {
             }
             do {
                 let captureSettings = settings
+                // TFIX1026B: a burst frame is a still, so it owes the same grading
+                // as the shutter. Burst used to save the native frames untouched,
+                // so a selected LUT silently did nothing here — the same "the LUT
+                // was skipped" report as the 24MP path, with a different cause.
+                let colorEffectSnapshot = currentLUTSelectionSnapshot(
+                    allowsCreativeEffect: captureSettings.photoCodec != .raw
+                )
+                let regionalLUTSnapshot = activeRegionalLUT
+                let softwareApertureFNumber = activeSoftwareApertureFNumber
+                var portraitEffects = captureSettings.mode == .portrait
+                    && captureSettings.photoCodec != .raw && !captureSettings.livePhotoEnabled
+                    ? captureSettings.portraitEffects : nil
+                // APRPOR1017C: with a physical variable aperture the saved photo
+                // keeps the lens bokeh; only Portrait Lighting is rendered.
+                if capability.hardwareApertureStatus.isSupported {
+                    portraitEffects?.backgroundBlurEnabled = false
+                }
+                let portraitRenderingRequired = portraitEffects?.requiresRendering(
+                    lighting: captureSettings.portraitLightingEffect,
+                    intensity: Double(captureSettings.portraitLightingIntensity)
+                ) == true
+                let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(
+                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true
+                )
+                let gradesBurstFrames = captureSettings.photoCodec != .raw
+                    && (colorEffectSnapshot.item != nil
+                        || regionalLUTSnapshot?.hasEffect == true
+                        || softwareApertureFNumber != nil
+                        || portraitRenderingRequired)
+                var burstSettings = captureSettings
+                // LUTFST1011: the graded frame is the published one, so the native
+                // frames are not published here — the job decides with the same
+                // publication intent the single path uses.
+                if gradesBurstFrames, captureSettings.saveToPhotos {
+                    burstSettings.saveToPhotos = false
+                }
                 let metadataSnapshot = captureMetadataSnapshot(
                     mediaFields: ["captureType": "burst"]
                 )
                 let results = try await captureService.captureBurst(
-                    settings: captureSettings,
+                    settings: burstSettings,
                     count: count,
                     metadataSnapshot: metadataSnapshot,
-                    // TFIX1026A: burst keeps the native frames and never renders
-                    // the LUT, so it must not inherit a baking capture's switch.
-                    bakesEffects: false
+                    // TFIX1026A: a burst whose frames will be graded in the queue
+                    // must not take Apple's deferred proxy either — the job would
+                    // render placeholder pixels. A plain burst keeps its native
+                    // frames, so it stays outside the switch.
+                    bakesEffects: gradesBurstFrames
                 )
                 var selectedResult = results.last
                 let rawBurstMerge: FocusStackMergeResult?
@@ -5994,6 +6032,56 @@ final class CameraCaptureController {
                         codec: .heif,
                         metadataSnapshot: metadataSnapshot
                     )
+                }
+                if gradesBurstFrames, !results.isEmpty {
+                    // TFIX1026B: hand every frame to the same queue the shutter
+                    // uses, so a burst is graded, cropped and lit exactly like a
+                    // single shot instead of being published untouched.
+                    let lutCube = colorEffectSnapshot.item?.cube ?? LUTCatalog.identity3D(size: 17)
+                    var lastTakeID: String?
+                    for frame in results {
+                        let takeID = try await DeferredPhotoProcessing.shared.enqueueSinglePhoto(
+                            nativeResult: frame,
+                            lutCube: lutCube,
+                            intensity: colorEffectSnapshot.intensity,
+                            codec: captureSettings.photoCodec,
+                            backgroundOnly: regionalLUTSnapshot != nil,
+                            metadataSnapshot: metadataSnapshot,
+                            regionalLUT: regionalLUTSnapshot,
+                            storagePolicy: originalPublicationIntent == false
+                                ? .processedOnly : captureSettings.outputStoragePolicy,
+                            publishOriginalToPhotos: originalPublicationIntent,
+                            saveToPhotos: captureSettings.saveToPhotos,
+                            softwareApertureFNumber: softwareApertureFNumber,
+                            portraitEffects: portraitEffects,
+                            portraitLightingEffect: portraitEffects != nil
+                                ? captureSettings.portraitLightingEffect : nil,
+                            portraitLightingIntensity: portraitEffects != nil
+                                ? Double(captureSettings.portraitLightingIntensity) : nil
+                        )
+                        lastTakeID = takeID
+                        schedulePriorityPhotoProcessing(takeID: takeID)
+                    }
+                    if let lastTakeID, let native = results.last {
+                        selectedResult = CaptureResult(
+                            kind: native.kind,
+                            mode: native.mode,
+                            capturedAt: native.capturedAt,
+                            metadata: native.metadata.merging([
+                                "processingState": "processing_lut",
+                                "processingJobID": lastTakeID,
+                                "burstFrameCount": String(results.count),
+                                // nil means "no LUT at all", i.e. the natives are
+                                // the only output — same reading as the single path.
+                                "nativeOriginalPreserved": String(originalPublicationIntent ?? true)
+                            ]) { _, new in new },
+                            savedToPhotos: false
+                        )
+                        // The queued result carries no pixels; keep the last
+                        // captured frame on screen so the burst does not blank the
+                        // thumbnail while it processes.
+                        if let data = native.data { recentThumbnail = UIImage(data: data) }
+                    }
                 }
                 guard captureTaskCoordinator.generation == captureGeneration else { return }
                 if let result = selectedResult {
