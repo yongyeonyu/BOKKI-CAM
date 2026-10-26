@@ -19,6 +19,36 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
 
     public init() {}
 
+    /// Outcome of one start attempt. `.timedOut` means AVFoundation never returned
+    /// from `startRunning()`; the session is then unusable and must be replaced.
+    public enum SessionStartOutcome: Equatable, Sendable {
+        case running
+        case alreadyRunning
+        case timedOut
+    }
+
+    /// FSTALL1026A: `AVCaptureSession.startRunning()` is synchronous and has no
+    /// timeout of its own. When the media service wedges it never returns, so the
+    /// caller needs its own bound. Four seconds is far above a normal start
+    /// (measured 0.6 s on iPhone 18 Pro Max) and short enough to keep the UI
+    /// responsive instead of freezing until the app is killed.
+    public static let startTimeout: Duration = .seconds(4)
+
+    /// Sessions whose `startRunning()` never returned. They must never be stopped,
+    /// reconfigured, or released: a thread is still blocked inside them, and
+    /// `stopRunning()`/`beginConfiguration()` would wait on the same wedged service.
+    private static let wedgedSessions = OSAllocatedUnfairLock(initialState: Set<ObjectIdentifier>())
+
+    /// True when the active session is one that failed to start.
+    public var hasWedgedSession: Bool {
+        let active = session
+        return Self.isWedged(active)
+    }
+
+    static func isWedged(_ session: AVCaptureSession) -> Bool {
+        wedgedSessions.withLock { $0.contains(ObjectIdentifier(session)) }
+    }
+
     public var session: AVCaptureSession {
         state.withLock { $0.active }
     }
@@ -68,6 +98,16 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
             let outputs = oldSession.outputs
             Self.retiredOutputs.withLock { $0.append(contentsOf: outputs) }
         }
+        // FSTALL1026A: a session whose startRunning() never returned still has a
+        // thread inside it. Tearing it down would wait on the same wedged media
+        // service, and releasing it could deallocate under that thread. Publish the
+        // replacement and keep the wedged one for the process lifetime instead.
+        if Self.isWedged(oldSession) {
+            let replacement = Self.makeSession(multiCam: multiCam)
+            Self.processLifetimeQuarantine.withLock { $0.append(oldSession) }
+            state.withLock { $0.active = replacement }
+            return replacement
+        }
         Self.teardown(oldSession)
         let replacement = Self.makeSession(multiCam: multiCam)
         let evicted: [AVCaptureSession] = state.withLock { state in
@@ -113,17 +153,55 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
         return session
     }
 
-    public func startRunning() {
-        lifecycleLock.withLock { _ in
-            let active = session
+    @discardableResult
+    public func startRunning() -> SessionStartOutcome {
+        startRunning(timeout: Self.startTimeout)
+    }
+
+    /// Starts the active session and gives up after `timeout`.
+    ///
+    /// The blocking AVFoundation call deliberately runs **outside** `lifecycleLock`:
+    /// holding the lock across a call that can never return is what made the
+    /// 2026-10-26 freeze unrecoverable — the session replacement that is the only
+    /// way out needs the same lock. The capture-service actor already serializes
+    /// graph mutation, so the lock is defence in depth rather than the serializer.
+    ///
+    /// Each attempt gets its own queue because a wedged attempt parks its thread
+    /// permanently; a shared queue would leave every later start waiting behind it.
+    @discardableResult
+    public func startRunning(timeout: Duration) -> SessionStartOutcome {
+        let active = session
+        if active.isRunning { return .alreadyRunning }
+        let semaphore = DispatchSemaphore(value: 0)
+        let queue = DispatchQueue(
+            label: "com.taption.shotguide.session-start-\(UUID().uuidString)",
+            qos: .userInitiated
+        )
+        queue.async {
             if !active.isRunning { active.startRunning() }
+            semaphore.signal()
         }
+        let seconds = Self.seconds(timeout)
+        guard semaphore.wait(timeout: .now() + seconds) == .success else {
+            Self.wedgedSessions.withLock { _ = $0.insert(ObjectIdentifier(active)) }
+            return .timedOut
+        }
+        return .running
+    }
+
+    private static func seconds(_ duration: Duration) -> Double {
+        let components = duration.components
+        return Double(components.seconds)
+            + Double(components.attoseconds) / 1_000_000_000_000_000_000
     }
 
     public func stopRunning() {
         lifecycleLock.withLock { _ in
             let active = session
-            if active.isRunning { active.stopRunning() }
+            // A wedged session reports not-running anyway; the guard keeps a future
+            // caller from waiting on a stop that can never finish.
+            guard !Self.isWedged(active), active.isRunning else { return }
+            active.stopRunning()
         }
     }
 
@@ -181,6 +259,9 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
     }
 
     private static func teardown(_ session: AVCaptureSession) {
+        // FSTALL1026A: never touch a session whose startRunning() never returned.
+        // Both calls below go through the media service that is already stuck.
+        if isWedged(session) { return }
         if session.isRunning { session.stopRunning() }
         session.beginConfiguration()
         session.controls.forEach(session.removeControl)

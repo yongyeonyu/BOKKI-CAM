@@ -773,7 +773,7 @@ actor CameraCaptureService {
             CameraDiagnostics.shared.record("single_session_start_running_requested", fields: [
                 "mode": settings.mode.rawValue
             ])
-            sessionRuntime.startRunning()
+            try startSessionWithWatchdog(phase: "start", mode: settings.mode)
         }
         try await checkpoint()
         try await waitForRunningSession(phase: "start", mode: settings.mode, checkpoint: checkpoint)
@@ -794,6 +794,30 @@ actor CameraCaptureService {
         try await checkpoint()
         lifecycle = .ready
         return discovered
+    }
+
+    /// FSTALL1026A: starts the already-configured session under a watchdog.
+    ///
+    /// On 2026-10-26 the app froze for good when `startRunning()` never returned
+    /// during a portrait mode switch: the call held the session runtime's lifecycle
+    /// lock, so nothing could replace the wedged session. The runtime no longer
+    /// holds that lock across the call and reports a timeout instead, which turns a
+    /// permanent freeze into a start failure the caller's recovery path can rebuild
+    /// from a fresh session.
+    private func startSessionWithWatchdog(phase: String, mode: CameraMode) throws {
+        let timeout = SingleCameraSessionRuntime.startTimeout
+        let outcome = sessionRuntime.startRunning(timeout: timeout)
+        guard outcome != .timedOut else {
+            lifecycle = .failed
+            CameraDiagnostics.shared.record("camera_session_start_watchdog_fired", fields: [
+                "phase": phase,
+                "mode": mode.rawValue,
+                "timeout_ms": String(Int(timeout / .milliseconds(1))),
+                "session_running": String(session.isRunning),
+                "quarantined_sessions": String(sessionRuntime.processLifetimeQuarantineCount)
+            ])
+            throw CaptureError.sessionStartTimedOut
+        }
     }
 
     // SENSINIT1021: a session that is interrupted the moment it starts (the app is not yet
@@ -936,7 +960,9 @@ actor CameraCaptureService {
         )
         markPhase("configure_session")
         try await checkpoint()
-        if !session.isRunning { sessionRuntime.startRunning() }
+        if !session.isRunning {
+            try startSessionWithWatchdog(phase: "reconfigure", mode: settings.mode)
+        }
         markPhase("start_running")
         try await checkpoint()
         try await waitForRunningSession(phase: "reconfigure", mode: settings.mode, checkpoint: checkpoint)
@@ -4444,7 +4470,12 @@ actor CameraCaptureService {
         // actually configured with. Recording and burst configure through here as
         // well, so a later shutter press compares against the real state.
         configuredBakesPhotoEffects = bakesPhotoEffects
-        if wasRunning && !session.isRunning { sessionRuntime.startRunning() }
+        if wasRunning && !session.isRunning {
+            // FSTALL1026A: this restart is the one that froze on 2026-10-26 — the
+            // session was running before the graph changed, so the start happened
+            // here rather than in the caller.
+            try startSessionWithWatchdog(phase: "configure", mode: settings.mode)
+        }
         refreshMicrophoneDirection()
     }
 

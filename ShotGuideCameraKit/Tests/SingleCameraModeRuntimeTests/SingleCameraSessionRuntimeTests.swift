@@ -107,5 +107,30 @@ final class SingleCameraSessionRuntimeTests: XCTestCase {
         XCTAssertTrue(runtime.replaceSessionIfNeeded(multiCam: false))
         XCTAssertEqual(runtime.retiredSessionGenerationCount, 3)
     }
+
+    /// FSTALL1026A: `AVCaptureSession.startRunning()` has no timeout of its own, and
+    /// the 2026-10-26 freeze was that call never returning. The start attempt must
+    /// therefore give up on its own, and a session it gave up on must be replaced
+    /// without being stopped or torn down — a thread is still inside it.
+    func testStartAttemptIsBoundedByItsWatchdogAndWedgedSessionIsNotTornDown() {
+        let runtime = SingleCameraSessionRuntime()
+        let original = runtime.session
+        let started = Date()
+        let outcome = runtime.startRunning(timeout: .milliseconds(500))
+        XCTAssertLessThan(
+            Date().timeIntervalSince(started), 2,
+            "startRunning must return by its own timeout, not wait for AVFoundation"
+        )
+        XCTAssertEqual(outcome == .timedOut, runtime.hasWedgedSession)
+
+        guard outcome == .timedOut else { return }
+        let replacement = runtime.recreateSessionPreservingFamily()
+        XCTAssertFalse(replacement === original)
+        XCTAssertTrue(runtime.session === replacement)
+        XCTAssertFalse(runtime.hasWedgedSession)
+        XCTAssertGreaterThanOrEqual(runtime.processLifetimeQuarantineCount, 1)
+        // The wedged session was never configured away, so its graph is untouched.
+        XCTAssertEqual(original.outputs.count, 0)
+    }
 }
 #endif

@@ -2123,6 +2123,9 @@ enum CaptureError: Error, LocalizedError, Sendable {
     case captureFailed(String)
     case saveFailed(String)
     case cancelled
+    /// FSTALL1026A: `AVCaptureSession.startRunning()` did not return in time. The
+    /// session is wedged and gets replaced; the capture itself never began.
+    case sessionStartTimedOut
 
     var errorDescription: String? {
         switch self {
@@ -2138,6 +2141,7 @@ enum CaptureError: Error, LocalizedError, Sendable {
         case .captureFailed(let message): return "Capture failed: \(message)"
         case .saveFailed(let message): return "Could not save: \(message)"
         case .cancelled: return "Capture cancelled."
+        case .sessionStartTimedOut: return "The camera stopped responding and was restarted."
         }
     }
 }
