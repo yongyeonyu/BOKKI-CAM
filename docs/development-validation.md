@@ -2107,3 +2107,9 @@ python3 baseline-safety/seal.py
 - BOKKI CAM Internal(`6a07ae25-4122-4f8d-b215-16874a39683b`)에 `assign: assigned`, 그룹 빌드 목록 최상단 106 확인(`group_builds=10`). 테스터 앱 화면의 '테스트할 내용'은 이번에 입력하지 않았다.
 - 106 = 105 + **TFIX1026A**(24MP가 애플 지연 사진 전달에 들어가 LUT·크롭·수평·인물 조명이 무효화되던 문제 — `StillPhotoBakedEffectPolicy`가 세션 트랜잭션 전에 판단, 값이 바뀌면 재구성) + **TFIX1026B**(버스트가 원본을 그대로 저장하던 문제 — 프레임마다 `enqueueSinglePhoto`로 보정, 네이티브 발행 차단) + **UIMIN1017A**(사진 종횡비 선택 복구: `photoAspectRatio` 분리·`camera.photo.aspectRatio` 저장·센서 메뉴 `Aspect Ratio` 행, 해상도 목록은 표준 비율만) + `photo_resolution_inventory` 진단.
 - 미검증: 이 세 빌드에 실린 수정은 **전부 기기 실행 전**이다. 11 Pro·18 Pro Max가 이 Mac에 붙지 않아 확인하지 못했고, 검증 근거는 소스·호스트 테스트(StillModes 64, 스토어 3은 컴파일만)·빌드 성공뿐이다. 기기 확인 항목은 `docs/verification-history/2026-10-26-uimin1017a-photo-aspect.md` §6-2와 `2026-10-26-tfix1026a-lut-resolution-bypass.md` §5.
+
+## FSTALL1026A: TestFlight 1.0.3 (107)
+- 소스 `28faa60`(+빌드 번호 107). Delivery/build ID `8dcdb303-ed7b-4dd4-ae55-bca2d16a82b9`, 1.0.3 트레인 **VALID**. BOKKI CAM Internal 그룹 목록 최상단 107 확인.
+- 107 = 106 + **세션 시작 watchdog**. `AVCaptureSession.startRunning()`이 반환되지 않아 앱이 영구히 얼던 10-26 프리즈(로그 `E2EFECC1…`, 마지막 이벤트 `camera_preview_buffer_policy`)를, 락 밖 전용 큐 + 4초 상한 + wedge 세션 격리로 바꿨다. 타임아웃은 `sessionStartTimedOut`으로 올라가 컨트롤러의 기존 콜드 폴백이 새 세션으로 재시작한다.
+- 진단에서 가설 하나 폐기: 런타임 에러 후 세션은 **이미 새로 만들어져 있었다**(`single_session_recreated_after_reset`, quarantine 0). 그래서 강제 교체·backoff는 넣지 않았다.
+- 미검증: 기기 실행 없음. 정상 시작 지연(4초 상한이 정상 경로를 방해하지 않는지), 재현 조건에서 `camera_session_start_watchdog_fired` → 콜드 폴백 복귀, 정상 로그에 watchdog 오탐이 없는지를 107에서 확인해야 한다. `docs/verification-history/2026-10-26-fstall1026a-session-start-watchdog.md` §4.
