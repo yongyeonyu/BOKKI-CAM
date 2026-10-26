@@ -1,67 +1,140 @@
 @preconcurrency import AVFoundation
 import Foundation
+import VideoModes
 
-// MICAUTO1019: applies the Auto / All microphone choice to the single-camera Video
-// session's audio input. Nothing here changes the camera session type or the video
-// format, so the selected resolution and frame rate are kept on every device.
+// MICAUTO1019: applies the microphone choice to the single-camera session's audio
+// input. Nothing here changes the camera session type or the video format, so the
+// selected resolution and frame rate are kept on every device.
+//
+// MICROUTE1026C: the decision now comes from `MicrophoneRoutePolicy` — one pure
+// answer per (mode, camera side, inventory) — instead of being re-derived from
+// whatever `AVAudioSession` reported at the instant of each refresh. That is what
+// made Video-mode entry alternate between the system and the rear microphone.
 enum CaptureMicrophoneConfiguration {
-    /// Configures `input` for Video mode. While AirPods (Bluetooth) or another external
-    /// input owns the route, iOS ignores built-in multichannel modes, so the input stays `.none`.
+    /// What the device offers, read once per decision.
+    static func inventory(
+        from audioSession: AVAudioSession = .sharedInstance()
+    ) -> MicrophoneInputInventory {
+        let inputs = audioSession.availableInputs ?? []
+        let builtIn = inputs.first { $0.portType == .builtInMic }
+        let orientations = Set((builtIn?.dataSources ?? []).compactMap(\.orientation))
+        return MicrophoneInputInventory(
+            hasAirPods: inputs.contains {
+                $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE
+            },
+            hasAux: inputs.contains {
+                $0.portType == .usbAudio || $0.portType == .headsetMic || $0.portType == .lineIn
+            },
+            hasBuiltInFront: orientations.contains(.front),
+            hasBuiltInBack: orientations.contains(.back),
+            hasSystemBuiltIn: builtIn != nil
+        )
+    }
+
+    /// Resolves and applies the route. Returns the resolution so the caller can
+    /// latch it and record it.
+    @discardableResult
     static func apply(
         _ mode: CaptureMicrophoneMode,
         cameraPosition: CameraLensPosition,
         to input: AVCaptureDeviceInput,
-        externalRouteActive: Bool
-    ) {
-        // MICAUTO1019: AirPods/headset connected but not yet recording separately still own
-        // the route; forcing the built-in mic here would be undone right away by the
-        // microphone direction refresh (two route changes per graph setup).
-        let audioSession = AVAudioSession.sharedInstance()
-        let externalInputAvailable = (audioSession.availableInputs ?? []).contains { $0.portType != .builtInMic }
-            || audioSession.currentRoute.inputs.contains { $0.portType != .builtInMic }
-        guard !externalRouteActive, !externalInputAvailable else {
-            input.multichannelAudioMode = .none
-            CameraDiagnostics.shared.record("microphone_mode_applied", fields: [
-                "requested": mode.rawValue, "applied": externalRouteActive ? "external_route" : "external_input_available"
-            ])
-            return
+        sessionKind: MicrophoneSessionKind = .single,
+        externalRouteActive: Bool = false,
+        audioSession: AVAudioSession = .sharedInstance()
+    ) -> MicrophoneRouteResolution {
+        let inventory = inventory(from: audioSession)
+        let resolution = MicrophoneRoutePolicy.resolve(
+            requested: mode.requestedRoute,
+            cameraPosition: cameraPosition == .front ? .front : .back,
+            inventory: inventory,
+            sessionKind: sessionKind
+        )
+        // The preferred input is what actually moves the route. Writing it when
+        // it is already correct is what used to re-trigger the route observer,
+        // so every write here is guarded by a comparison. While AirPods are
+        // recording on their own they own the route; moving it would fight them.
+        if !externalRouteActive {
+            applyPreferredInput(for: resolution.kind, inventory: inventory, audioSession: audioSession)
         }
-        switch mode {
-        case .all:
-            // Stereo keeps the movie's existing 2-channel AAC writers; first-order
-            // ambisonics would need 4-channel writers in Video mode.
-            let stereo = input.isMultichannelAudioModeSupported(.stereo)
-            let wanted: AVCaptureMultichannelAudioMode = stereo ? .stereo : .none
-            if input.multichannelAudioMode != wanted { input.multichannelAudioMode = wanted }
-            if stereo, input.isWindNoiseRemovalSupported, !input.isWindNoiseRemovalEnabled {
-                input.isWindNoiseRemovalEnabled = true
-            }
-            var audioZoom = false
-            if #available(iOS 26.4, *), stereo, input.isAudioZoomSupported {
-                if !input.isAudioZoomEnabled { input.isAudioZoomEnabled = true }
-                audioZoom = true
-            }
-            // All must not stay pinned to the directional pattern Auto chose earlier. A source that
-            // offers a stereo pattern delivers the two-channel capture the capture-level mode asks for.
-            if let selected = AVAudioSession.sharedInstance().availableInputs?
-                .first(where: { $0.portType == .builtInMic })?.selectedDataSource {
-                let useStereoPattern = stereo && selected.supportedPolarPatterns?.contains(.stereo) == true
-                try? selected.setPreferredPolarPattern(useStereoPattern ? .stereo : nil)
-            }
-            CameraDiagnostics.shared.record("microphone_mode_applied", fields: [
-                "requested": "all",
-                "applied": stereo ? "stereo" : "mono_unsupported",
-                "wind_noise_removal": String(stereo && input.isWindNoiseRemovalSupported),
-                "audio_zoom": String(audioZoom)
+
+        // AVCaptureSession carries exactly one audio input, so only the built-in
+        // pair can be combined: `.stereo` is the front + rear array. An AirPods
+        // or aux route asked to combine with the system input is honoured as a
+        // single input; the diagnostic says so instead of pretending.
+        let isBuiltInRoute = resolution.kind == .front || resolution.kind == .back
+        let enhancedApplied = resolution.enhanced && isBuiltInRoute
+            && input.isMultichannelAudioModeSupported(.stereo)
+        let wanted: AVCaptureMultichannelAudioMode = enhancedApplied ? .stereo : .none
+        if input.multichannelAudioMode != wanted { input.multichannelAudioMode = wanted }
+        if enhancedApplied, input.isWindNoiseRemovalSupported, !input.isWindNoiseRemovalEnabled {
+            input.isWindNoiseRemovalEnabled = true
+        }
+        if enhancedApplied, #available(iOS 26.4, *), input.isAudioZoomSupported,
+           !input.isAudioZoomEnabled {
+            input.isAudioZoomEnabled = true
+        }
+        // A directional pattern left over from a previous single-mic choice must
+        // not survive an enhanced selection.
+        if enhancedApplied,
+           let selected = audioSession.availableInputs?
+            .first(where: { $0.portType == .builtInMic })?.selectedDataSource,
+           selected.supportedPolarPatterns?.contains(.stereo) == true,
+           selected.selectedPolarPattern != .stereo {
+            try? selected.setPreferredPolarPattern(.stereo)
+        }
+        CameraDiagnostics.shared.record("microphone_mode_applied", fields: [
+            "requested": mode.rawValue,
+            "camera_position": cameraPosition.rawValue,
+            "route": resolution.kind.rawValue,
+            "reason": resolution.reason,
+            "enhanced_requested": String(resolution.enhanced),
+            "enhanced_applied": String(enhancedApplied),
+            "enhanced_inputs": resolution.enhancedInputs.map(\.rawValue).joined(separator: "+"),
+            "session_kind": sessionKind.rawValue,
+            "inventory": inventory.readbackValue,
+            "multichannel_mode": String(input.multichannelAudioMode.rawValue)
+        ])
+        return resolution
+    }
+
+    private static func applyPreferredInput(
+        for kind: MicrophoneRouteKind,
+        inventory: MicrophoneInputInventory,
+        audioSession: AVAudioSession
+    ) {
+        let inputs = audioSession.availableInputs ?? []
+        func prefer(_ port: AVAudioSession.Port, _ reason: String) {
+            guard let match = inputs.first(where: { $0.portType == port }),
+                  audioSession.preferredInput?.uid != match.uid else { return }
+            try? audioSession.setPreferredInput(match)
+            CameraDiagnostics.shared.record("microphone_preferred_input", fields: [
+                "port": reason,
+                "uid_match": String(audioSession.preferredInput?.uid == match.uid)
             ])
-        case .auto:
-            if input.multichannelAudioMode != .none { input.multichannelAudioMode = .none }
-            let source = selectBuiltInDataSource(facing: cameraPosition)
-            CameraDiagnostics.shared.record("microphone_mode_applied", fields: [
-                "requested": "auto",
-                "camera_position": cameraPosition.rawValue,
-                "applied": source ?? "system_default"
-            ])
+        }
+        switch kind {
+        case .airPods:
+            if let match = inputs.first(where: {
+                $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE
+            }), audioSession.preferredInput?.uid != match.uid {
+                try? audioSession.setPreferredInput(match)
+                CameraDiagnostics.shared.record("microphone_preferred_input", fields: ["port": "airpods"])
+            }
+        case .aux:
+            for port in [AVAudioSession.Port.usbAudio, .headsetMic, .lineIn] {
+                if inputs.contains(where: { $0.portType == port }) {
+                    prefer(port, port.rawValue)
+                    return
+                }
+            }
+        case .front, .back:
+            // Keeps the directional (cardioid) pattern the single-mic modes have
+            // always used; only the choice of side comes from the policy.
+            selectBuiltInDataSource(facing: kind == .front ? .front : .back)
+        case .system:
+            // System means "whatever the OS picks". Releasing the preference is
+            // the honest way to say that, and it cannot fight itself.
+            if audioSession.preferredInput != nil { try? audioSession.setPreferredInput(nil) }
         }
     }
 

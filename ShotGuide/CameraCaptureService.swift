@@ -343,14 +343,12 @@ actor CameraCaptureService {
     /// session failed with -11800/-12780. Only the running single session reacts.
     private func refreshMicrophoneDirectionAfterRouteChange(requestPreferences: Bool) {
         guard session.isRunning else { return }
+        // MICROUTE1026C: one call now does both halves — the refresh resolves the
+        // route through the policy and applies it, so there is no second opinion
+        // to disagree with. MICAUTO1019's reason for the second call was that
+        // apply() used to back off while AirPods owned the route; the policy
+        // models that as an input inventory instead of a special case.
         refreshMicrophoneDirection(requestPreferences: requestPreferences)
-        // MICAUTO1019: apply() backs off while AirPods/a headset own the route; once they are
-        // gone the chosen Auto/All mode must come back without waiting for a graph rebuild.
-        if currentSettings.singleCameraMode == .video, let input = currentAudioInput {
-            CaptureMicrophoneConfiguration.apply(currentSettings.effectiveMicrophoneMode,
-                cameraPosition: currentSettings.position, to: input,
-                externalRouteActive: AirPodsTrackRecorder.shared.isActive)
-        }
     }
 
     deinit {
@@ -4669,7 +4667,8 @@ actor CameraCaptureService {
         if let currentAudioInput {
             if settings.singleCameraMode == .video {
                 CaptureMicrophoneConfiguration.apply(settings.effectiveMicrophoneMode, cameraPosition: settings.position,
-                    to: currentAudioInput, externalRouteActive: AirPodsTrackRecorder.shared.isActive)
+                    to: currentAudioInput, sessionKind: microphoneSessionKind,
+                    externalRouteActive: AirPodsTrackRecorder.shared.isActive)
             } else {
                 CaptureMicrophoneConfiguration.clearStereoPattern()
                 if currentAudioInput.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
@@ -4709,7 +4708,8 @@ actor CameraCaptureService {
             session.addInput(input)
             if settings.singleCameraMode == .video {
                 CaptureMicrophoneConfiguration.apply(settings.effectiveMicrophoneMode, cameraPosition: settings.position,
-                    to: input, externalRouteActive: AirPodsTrackRecorder.shared.isActive)
+                    to: input, sessionKind: microphoneSessionKind,
+                    externalRouteActive: AirPodsTrackRecorder.shared.isActive)
             } else {
                 CaptureMicrophoneConfiguration.clearStereoPattern()
             }
@@ -7692,6 +7692,7 @@ actor CameraCaptureService {
         if currentSettings.singleCameraMode == .video {
             CaptureMicrophoneConfiguration.apply(currentSettings.effectiveMicrophoneMode,
                 cameraPosition: currentSettings.position, to: input,
+                sessionKind: microphoneSessionKind,
                 externalRouteActive: AirPodsTrackRecorder.shared.isActive)
         } else {
             CaptureMicrophoneConfiguration.clearStereoPattern()
@@ -7780,10 +7781,31 @@ actor CameraCaptureService {
         }
     }
 
+    /// MICROUTE1026C: the route this session settled on. Everything that needs to
+    /// name the microphone — the waveform widget, the readiness readback, the
+    /// direction diagnostic — reads this instead of re-deriving it from
+    /// `AVAudioSession`, whose `selectedDataSource` is nil until the route
+    /// settles. That re-derivation is what showed "system" one moment and
+    /// "rear" the next while a Video session was coming up.
+    private var appliedMicrophoneRoute: MicrophoneRouteResolution?
+
+    /// Which capture graph the route is being resolved for. Cinematic and the
+    /// multi-camera combination have their own enhanced-microphone rules.
+    private var microphoneSessionKind: MicrophoneSessionKind {
+        if currentSettings.mode == .cinematic { return .cinematic }
+        if currentSettings.usesMultiCamSession { return .multiCameraCombination }
+        return .single
+    }
+
     private func refreshMicrophoneDirection(requestPreferences: Bool = true) {
         ensureBluetoothCapableAudioSession()
         guard !AirPodsTrackRecorder.shared.isActive else { return }
-        guard currentSettings.singleCameraMode == .video, currentAudioInput != nil else { return }
+        // MICROUTE1026C: Cinematic takes the route too — it forbids the enhanced
+        // pair but still allows a single aux or AirPods input, which is exactly
+        // what the policy returns for that session kind.
+        let recordsAudio = currentSettings.singleCameraMode == .video
+            || currentSettings.mode == .cinematic
+        guard recordsAudio, let input = currentAudioInput else { return }
         let audioSession = AVAudioSession.sharedInstance()
         // VIDLOG1015: changing preferred input while capture is negotiating an
         // empty/interrupted route can restart negotiation and feed back forever.
@@ -7792,51 +7814,45 @@ actor CameraCaptureService {
             sessionInterrupted: session.isInterrupted,
             hasInput: !audioSession.currentRoute.inputs.isEmpty,
             inputChannels: audioSession.inputNumberOfChannels, sampleRate: audioSession.sampleRate)
-        let externalPriority: [AVAudioSession.Port] = [.usbAudio, .headsetMic, .lineIn, .bluetoothHFP, .bluetoothLE]
-        let external = audioSession.availableInputs?
-            .filter { $0.portType != .builtInMic }
-            .sorted {
-                let left = externalPriority.firstIndex(of: $0.portType) ?? externalPriority.count
-                let right = externalPriority.firstIndex(of: $1.portType) ?? externalPriority.count
-                return left == right ? $0.uid < $1.uid : left < right
-            }.first
-        do {
-            if applyPreferences {
-                if let external {
-                    if audioSession.preferredInput?.uid != external.uid { try audioSession.setPreferredInput(external) }
-                } else if let builtIn = audioSession.availableInputs?.first(where: { $0.portType == .builtInMic }) {
-                    if audioSession.preferredInput?.uid != builtIn.uid { try audioSession.setPreferredInput(builtIn) }
-                    let direction: AVAudioSession.Orientation = currentSettings.position == .front ? .front : .back
-                    if let source = builtIn.dataSources?.first(where: { $0.orientation == direction }),
-                       builtIn.selectedDataSource?.dataSourceID != source.dataSourceID,
-                       builtIn.preferredDataSource?.dataSourceID != source.dataSourceID {
-                        try builtIn.setPreferredDataSource(source)
-                    }
-                }
+        // Nothing below throws: every AVAudioSession write is best-effort and
+        // recorded, so there is no fallback path to catch.
+        if applyPreferences {
+                // One answer per refresh, applied idempotently. The policy is
+                // pure, so a refresh that changes nothing also changes no route.
+                appliedMicrophoneRoute = CaptureMicrophoneConfiguration.apply(
+                    currentSettings.effectiveMicrophoneMode,
+                    cameraPosition: currentSettings.position,
+                    to: input,
+                    sessionKind: microphoneSessionKind,
+                    audioSession: audioSession
+                )
                 // Most built-in routes share one capture device. USB changes can expose a new device.
-                if let device = CameraHardwareDiscovery.defaultAudioDevice(),
-                   device.uniqueID != currentAudioInput?.device.uniqueID,
-                   let replacement = try? AVCaptureDeviceInput(device: device),
-                   let previous = currentAudioInput {
-                    session.beginConfiguration()
-                    session.removeInput(previous)
-                    if session.canAddInput(replacement) {
-                        replacement.multichannelAudioMode = .none
-                        session.addInput(replacement)
-                        currentAudioInput = replacement
-                        preparedAudioInput = replacement
-                    } else {
-                        session.addInput(previous)
-                    }
-                    try? Self.commitCatchingObjCException(session)
+            if let device = CameraHardwareDiscovery.defaultAudioDevice(),
+               device.uniqueID != input.device.uniqueID,
+               let replacement = try? AVCaptureDeviceInput(device: device) {
+                session.beginConfiguration()
+                session.removeInput(input)
+                if session.canAddInput(replacement) {
+                    replacement.multichannelAudioMode = .none
+                    session.addInput(replacement)
+                    currentAudioInput = replacement
+                    preparedAudioInput = replacement
+                } else {
+                    session.addInput(input)
                 }
+                try? Self.commitCatchingObjCException(session)
             }
-            let actualExternal = audioSession.currentRoute.inputs.contains { $0.portType != .builtInMic }
-            configureAudioWaveformDelegate()
-            if applyPreferences {
-                CameraDiagnostics.shared.record("video_microphone_direction_applied", fields: [
+        }
+        let actualExternal = audioSession.currentRoute.inputs.contains { $0.portType != .builtInMic }
+        configureAudioWaveformDelegate()
+        if applyPreferences {
+            CameraDiagnostics.shared.record("video_microphone_direction_applied", fields: [
                     "external": String(actualExternal),
                     "requested": currentSettings.position.rawValue,
+                    "requested_mode": currentSettings.effectiveMicrophoneMode.rawValue,
+                    "route": appliedMicrophoneRoute?.kind.rawValue ?? "unknown",
+                    "route_reason": appliedMicrophoneRoute?.reason ?? "unknown",
+                    "enhanced": String(appliedMicrophoneRoute?.enhanced ?? false),
                     "actual_source": audioSession.currentRoute.inputs.first?.selectedDataSource?.dataSourceName ?? "system",
                     "preferred_source": audioSession.preferredInput?.preferredDataSource?.dataSourceName ?? "system",
                     "sample_rate": String(audioSession.sampleRate),
@@ -7844,11 +7860,8 @@ actor CameraCaptureService {
                     "audio_mode": audioSession.mode.rawValue,
                     "audio_category": audioSession.category.rawValue,
                     "multichannel_mode": currentAudioInput.map { String($0.multichannelAudioMode.rawValue) } ?? "none",
-                    "spatial_layout": String(audioDataOutput.spatialAudioChannelLayoutTag)
-                ])
-            }
-        } catch {
-            CameraDiagnostics.shared.record(error: error, event: "video_microphone_direction_fallback")
+                "spatial_layout": String(audioDataOutput.spatialAudioChannelLayoutTag)
+            ])
         }
     }
 
@@ -7866,17 +7879,42 @@ actor CameraCaptureService {
         // AIRLR1018A: when the live microphone is a Bluetooth route (AirPods), the widget takes
         // that identity immediately: its own id (so placement is kept) and the product name.
         let isBluetoothInput = actualInput?.portType == .bluetoothHFP || actualInput?.portType == .bluetoothLE
-        let route: (id: String, label: String, isShared: Bool) = isBluetoothInput
-            ? ("single.airpods.mic",
-               AirPodsTrackRecorder.productName(fromPortName: actualInput?.portName ?? "", unknown: "Bluetooth Mic"),
-               true)
-            : Self.audioWaveformRoute(for: currentVideoInput?.device.position ?? .unspecified)
+        // MICROUTE1026C: name the route the app decided on, not the one
+        // `AVAudioSession` happens to be reporting. `selectedDataSource` is nil
+        // until a route settles, so deriving the label from it made the widget
+        // alternate between "System Microphone" and "Rear Microphone" while a
+        // Video session was starting. The latched resolution is stable.
+        let latched = appliedMicrophoneRoute
+        let route: (id: String, label: String, isShared: Bool)
+        switch latched?.kind {
+        case .airPods:
+            route = ("single.airpods.mic",
+                     AirPodsTrackRecorder.productName(
+                        fromPortName: actualInput?.portName ?? "", unknown: "Bluetooth Mic"),
+                     true)
+        case .aux:
+            route = ("single.aux", "External Microphone", true)
+        case .front:
+            route = ("single.front", "Front Microphone", false)
+        case .back:
+            route = ("single.back", "Rear Microphone", false)
+        case .system, .none:
+            route = isBluetoothInput
+                ? ("single.airpods.mic",
+                   AirPodsTrackRecorder.productName(fromPortName: actualInput?.portName ?? "",
+                                                    unknown: "Bluetooth Mic"),
+                   true)
+                : Self.audioWaveformRoute(for: currentVideoInput?.device.position ?? .unspecified)
+        }
         let orientation = actualInput?.selectedDataSource?.orientation
         let directional = orientation == .front || orientation == .back
-        let actualLabel = isBluetoothInput ? route.label
-            : actualInput?.portType != nil && actualInput?.portType != .builtInMic
-            ? "External Microphone" : directional
-                ? (orientation == .front ? "Front Microphone" : "Rear Microphone") : "System Microphone"
+        let actualLabel: String = {
+            if let latched { return latched.enhanced ? "\(route.label) (Enhanced)" : route.label }
+            if isBluetoothInput { return route.label }
+            if let port = actualInput?.portType, port != .builtInMic { return "External Microphone" }
+            if directional { return orientation == .front ? "Front Microphone" : "Rear Microphone" }
+            return "System Microphone"
+        }()
         if audioWaveformRouteID != route.id {
             let previousRoute = audioWaveformRouteID
             audioWaveformMeter?.reset()

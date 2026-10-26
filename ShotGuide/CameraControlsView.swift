@@ -865,8 +865,10 @@ struct CameraControlsView: View {
     /// through the capture pipeline: standard video, cinematic, and the
     /// multi-cam modes (creator, dual capture).
     private var enhancedMicrophoneModeSupported: Bool {
-        // MICAUTO1019: Auto/All applies to the single-camera Video session.
-        mode == .video
+        // MICROUTE1026C: the route applies to the single-camera Video graph and
+        // to Cinematic (which allows a single aux or AirPods input but never the
+        // enhanced pair). The Multi-camera graph owns its audio input elsewhere.
+        settings.singleCameraMode == .video || settings.mode == .cinematic
     }
 
     /// APRALL2801: the aperture control is offered in every capture mode. In
@@ -1121,6 +1123,20 @@ struct CameraControlsView: View {
         return .whenSupported(enhancedMicrophoneModeSupported, reason: "Microphone modes apply to video only")
     }
 
+    /// The microphone glyph names the active route, so the button says which
+    /// microphone is live without opening the menu.
+    private var microphoneSymbol: String {
+        switch settings.effectiveMicrophoneMode {
+        case .auto: return "mic"
+        case .front: return "mic.fill"
+        case .back: return "mic.fill"
+        case .system: return "iphone.gen3"
+        case .airPods: return "airpods"
+        case .aux: return "cable.connector"
+        case .all: return "mic.and.signal.meter.fill"
+        }
+    }
+
     private var focusStatus: BokkiControlStatus {
         .whenSupported(capability.supportsManualFocus,
                        reason: "Manual focus is not available on this lens")
@@ -1251,14 +1267,22 @@ struct CameraControlsView: View {
 
             // ACTMODE1024: stabilization occupies the slot EISON1015A had freed,
             // so EvenlySpacedFittingRow still distributes the same child count.
-            // 6. MICAUTO1019: microphone Auto (follows the camera side) / All (combined
-            // built-in mics). Replaces the removed Enhanced Microphone toggle in place.
-            Button {
-                settings.microphoneMode = settings.effectiveMicrophoneMode == .auto ? .all : .auto
-                notifySettingsChanged()
-            } label: {
-                Image(systemName: settings.effectiveMicrophoneMode == .all ? "mic.and.signal.meter.fill" : "mic")
-                    .foregroundStyle(settings.effectiveMicrophoneMode == .all ? .yellow : .white)
+            // 6. MICROUTE1026C: the microphone route is a real choice now — Auto,
+            // Front, Rear, System, AirPods, AUX — instead of an Auto/All toggle.
+            // Auto follows the stated priority: AirPods, external microphone,
+            // the built-in source on the camera's side, then the system default.
+            CameraTopSelectionMenu(
+                title: "Microphone",
+                selected: settings.effectiveMicrophoneMode,
+                options: CaptureMicrophoneMode.selectable,
+                optionTitle: { $0.title },
+                onSelect: { choice in
+                    settings.microphoneMode = choice
+                    notifySettingsChanged()
+                }
+            ) {
+                Image(systemName: microphoneSymbol)
+                    .foregroundStyle(settings.effectiveMicrophoneMode == .auto ? .white : .yellow)
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel("Microphone")

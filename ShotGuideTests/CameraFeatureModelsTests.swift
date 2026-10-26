@@ -2039,6 +2039,36 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(CameraCaptureController.loadSettings(defaults: defaults).effectiveMicrophoneMode, .all)
     }
 
+    // MICROUTE1026C: the microphone menu offers Auto plus the five named routes.
+    // `all` stays decodable so a stored value from the Auto/All era still loads,
+    // but it is not a choice.
+    func testMicrophoneModesExposeTheFiveNamedRoutes() {
+        XCTAssertEqual(
+            CaptureMicrophoneMode.selectable,
+            [.auto, .front, .back, .system, .airPods, .aux]
+        )
+        XCTAssertFalse(CaptureMicrophoneMode.selectable.contains(.all))
+        XCTAssertEqual(CaptureMicrophoneMode(rawValue: "all"), .all)
+        XCTAssertEqual(CaptureMicrophoneMode(rawValue: "airpods"), .airPods)
+    }
+
+    func testMicrophoneModesMapToThePolicyRoutes() {
+        XCTAssertNil(CaptureMicrophoneMode.auto.requestedRoute)
+        XCTAssertNil(CaptureMicrophoneMode.all.requestedRoute, "legacy all follows the ladder")
+        XCTAssertEqual(CaptureMicrophoneMode.front.requestedRoute, .front)
+        XCTAssertEqual(CaptureMicrophoneMode.back.requestedRoute, .back)
+        XCTAssertEqual(CaptureMicrophoneMode.system.requestedRoute, .system)
+        XCTAssertEqual(CaptureMicrophoneMode.airPods.requestedRoute, .airPods)
+        XCTAssertEqual(CaptureMicrophoneMode.aux.requestedRoute, .aux)
+    }
+
+    func testMicrophoneModeTitles() {
+        XCTAssertEqual(CaptureMicrophoneMode.auto.title, "Auto")
+        XCTAssertEqual(CaptureMicrophoneMode.back.title, "Rear")
+        XCTAssertEqual(CaptureMicrophoneMode.aux.title, "AUX")
+        XCTAssertEqual(CaptureMicrophoneMode.all.title, "Auto", "legacy value reads as Auto")
+    }
+
     func testModePickerCommitsOnlyFinalSnappedModeOnce() {
         var reducer = ModePickerInteractionReducer()
         let gestureID = UUID()

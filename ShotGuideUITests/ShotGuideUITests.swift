@@ -340,7 +340,8 @@ final class ShotGuideUITests: XCTestCase {
             launchAndAssertSurface(); dismissDeviceStatusAlertIfNeeded()
             let capture = app.buttons["shotguide.capture"]
             XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 60))
-            // MICAUTO1019: Enhanced Microphone is removed; the mic slot is now Auto/All.
+            // MICROUTE1026C: the mic slot is a route menu (Auto, Front, Rear,
+            // System, AirPods, AUX); a fresh launch is Auto.
             XCTAssertEqual(app.buttons["shotguide.camera.microphoneMode"].value as? String, "Auto")
             let readback = app.descendants(matching: .any)["shotguide.capture.reliabilityReadback"].firstMatch
             XCTAssertTrue(readback.waitForExistence(timeout: 5))
@@ -10728,7 +10729,7 @@ final class ShotGuideUITests: XCTestCase {
             keepScreenshot("CRTONE2801-single-sensor-prompt")
         }
 
-        // MICAUTO1019: Enhanced Microphone is removed; the mic slot reports Auto/All.
+        // MICROUTE1026C: the mic slot reports the active route; a fresh launch is Auto.
         let microphoneMode = app.buttons["shotguide.camera.microphoneMode"]
         XCTAssertTrue(microphoneMode.waitForExistence(timeout: 5))
         XCTAssertEqual(microphoneMode.value as? String, "Auto")

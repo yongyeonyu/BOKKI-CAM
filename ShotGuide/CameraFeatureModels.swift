@@ -1502,10 +1502,51 @@ struct RideTelemetryReducer: Sendable {
 /// microphones (stereo where supported) with wind noise removal and audio zoom when the
 /// device supports them. Both keep the normal single-camera session, so resolution is unchanged.
 enum CaptureMicrophoneMode: String, Codable, CaseIterable, Sendable {
+    /// Follows the priority ladder: AirPods, external microphone, the
+    /// built-in source on the camera's side, then the system default.
     case auto
+    /// Built-in microphone on the side the front camera faces.
+    case front
+    /// Built-in microphone on the side the rear camera faces.
+    case back
+    /// Any microphone that is neither the front nor the rear built-in source.
+    case system
+    /// AirPods (or another Bluetooth headset).
+    case airPods = "airpods"
+    /// Wired external microphone: USB-C/Lightning, headset jack, USB audio.
+    case aux
+    /// MICROUTE1026C: the old combined built-in pair. Kept only so a stored
+    /// `all` still decodes; it resolves exactly like `auto`.
     case all
 
-    var title: String { self == .auto ? "Auto" : "All" }
+    /// What the microphone menu offers. `all` is a legacy value, not a choice.
+    static let selectable: [CaptureMicrophoneMode] = [
+        .auto, .front, .back, .system, .airPods, .aux
+    ]
+
+    var title: String {
+        switch self {
+        case .auto: return "Auto"
+        case .front: return "Front"
+        case .back: return "Rear"
+        case .system: return "System"
+        case .airPods: return "AirPods"
+        case .aux: return "AUX"
+        case .all: return "Auto"
+        }
+    }
+
+    /// The explicit route this mode asks for, or nil to follow the ladder.
+    var requestedRoute: MicrophoneRouteKind? {
+        switch self {
+        case .auto, .all: return nil
+        case .front: return .front
+        case .back: return .back
+        case .system: return .system
+        case .airPods: return .airPods
+        case .aux: return .aux
+        }
+    }
 }
 
 struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
