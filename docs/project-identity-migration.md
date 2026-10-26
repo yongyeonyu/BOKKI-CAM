@@ -1,5 +1,11 @@
 # 프로젝트 이름·번들 ID 이전 — MIGRATE1024A (2026-10-24)
 
+> **부분 철회 (TFREV1026A, 2026-10-26).** 아래 표에서 **번들 ID 6종·iCloud 컨테이너·BGTask
+> 식별자·컨트롤 kind**는 `com.taption.shotguide*` / `iCloud.com.taption.shotguide`로 되돌렸다.
+> App Store Connect의 앱 레코드 `6804921457`이 그 번들로 고정돼 있고 레코드의 번들 ID는 바꿀 수
+> 없어서(애플 90055), 새 번들로는 TestFlight에 올릴 수 없었다. **폴더·프로젝트·스킴 이름과
+> GitHub 저장소명은 그대로**다. 근거: `docs/verification-history/2026-10-26-tfrev1026a-bundle-id-revert.md`.
+
 ## 요청과 결과 요약
 
 사용자 요청: `taption cam` · `YYY CAM` · `YYY-CAM-support`를 `BOKKI Cam`으로 합치고, 애플 앱 ID(번들 ID)와 Xcode 프로젝트를 BOKKI CAM으로 바꾸고, GitHub 저장소를 BOKKI-CAM으로 변경한 뒤 main에 커밋·푸시.

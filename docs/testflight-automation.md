@@ -90,26 +90,24 @@
 **`BUILD SUCCEEDED`·archive 성공·export 성공은 완료가 아니다.** 업로드와 처리 대기, 그룹 노출까지
 확인한 경우에만 완료로 보고한다.
 
-## 현재 차단 요인 — ASC 앱 레코드 부재 + 그룹 소속 불일치
+## ASC 앱 레코드 — **해결됨 (TFREV1026A, 2026-10-26)**
 
-`--check`를 실행하면 아래 두 항목이 문제로 나온다.
+`MIGRATE1024A`가 번들 ID를 `com.bokkiyaw.cam`으로 옮기면서 파이프라인이 끊겼다. 계정의 앱
+레코드는 `6804921457` 하나뿐이고, **앱 레코드의 번들 ID는 읽기 전용**이라(아래 90055) 새
+번들로는 그 레코드에 붙지 않는다. 두 갈래 중 **번들 ID를 기존 레코드에 맞추는 쪽**을 택했다 —
+새 레코드를 만들면 TestFlight 빌드 168개·테스터 그룹·1.0.3 심사 트레인을 버려야 한다.
 
-```
-[FAIL] no App Store Connect app record for com.bokkiyaw.cam
-[PASS] beta group reachable: BOKKI CAM Internal
-       warning: group belongs to app 6804921457; it must be recreated on the com.bokkiyaw.cam record
-```
+| 항목 | 값 |
+|---|---|
+| 앱 레코드 | `6804921457` (`BOKKI CAM`, SKU `COM_TAPTION_SHOTGUIDE_2026`) |
+| 번들 ID | `com.taption.shotguide` (+ `.capture`·`.controls`·`.watchkitapp`·`.tests`·`.uitests`) |
+| iCloud 컨테이너 | `iCloud.com.taption.shotguide` |
+| 내부 그룹 | `BOKKI CAM Internal` (`6a07ae25-…`, 이 레코드 소유) |
+| 최초 업로드 | 1.0.3 (105) · 2026-10-26 · `88b027b8-cd7f-4183-80fc-9d9359543a68` |
 
-- App Store Connect의 앱 레코드는 **번들 ID로 매칭**된다. 현재 계정의 레코드는
-  `6804921457` = `com.taption.shotguide`(이전 번들)뿐이다.
-- `MIGRATE1024A`에서 번들 ID를 `com.bokkiyaw.cam`으로 바꾸면서 승계가 끊겼다.
-- App ID(`com.bokkiyaw.cam`, `QV6CUBB3AN`)는 개발자 포털에 **존재**한다. 하지만 ASC 앱 레코드는
-  별개이므로 새로 만들어야 한다.
-- **베타 그룹은 앱 레코드에 종속된다.** 현재 `BOKKI CAM Internal`(`6a07ae25-…`)은
-  `6804921457` 소유라서 새 레코드의 빌드에 붙일 수 없다. 새 레코드를 만들면 그 앱의
-  내부 그룹을 새로 만들고 `Scripts/testflight.env`의 `TF_BETA_GROUP_ID`를 그 값으로 바꿔야 한다.
+`--check`는 이제 `[PASS] app record for com.taption.shotguide is 6804921457`로 나온다.
 
-### 기존 레코드를 고쳐 쓸 수는 없나 — 애플이 거부한다 (코드 90055)
+### 왜 레코드 쪽을 못 고치나 — 애플이 거부한다 (코드 90055)
 
 기존 레코드 `6804921457`은 **이름이 이미 `BOKKI CAM`**이고 번들 ID만 `com.taption.shotguide`다.
 그래서 "새로 만들지 말고 이걸 고치면 되지 않나"가 자연스러운 질문인데, **불가능하다**:
@@ -126,18 +124,29 @@
   ```
 - 즉 웹 UI에서도 번들 ID는 바꿀 수 없고, 애플이 안내하는 유일한 경로가 **새 애플리케이션 생성**이다.
 
-**이름 중복 함정**: 기존 레코드가 `BOKKI CAM`이라는 이름을 점유하고 있다(앱 이름은 플랫폼 내 유일).
-새 레코드를 같은 이름으로 만들면 거부될 수 있으므로, 먼저 기존 레코드 이름을
-`BOKKI CAM Legacy` 등으로 바꾸거나 그 레코드를 삭제해야 한다.
+### 되돌릴 때 번들 ID만 바꾸면 안 된다 — 컨테이너가 함께 움직인다
 
-번들을 구 값(`com.taption.shotguide`)으로 되돌리는 선택지도 capability는 성립하지만
-(두 App ID 모두 `ICLOUD`·`BACKGROUND_GPU_ACCESS` 보유), entitlements가
-`iCloud.com.bokkiyaw.cam` 컨테이너를 요구하므로 구 App ID에 그 컨테이너를 붙이는 포털 작업이
-추가로 필요하고 `MIGRATE1024A`의 번들 변경을 되돌리는 제품 결정이 된다. 권장하지 않는다.
+프로파일은 **구 App ID로** 발급되고, 그 App ID에는 `iCloud.com.bokkiyaw.cam` 컨테이너가 붙어
+있지 않다. entitlements가 새 컨테이너를 요구하면 export 서명에서 막히므로, 컨테이너도 함께
+되돌린다. `TFREV1026A`가 손댄 곳(전부 `com.taption.shotguide` 기준으로 복원):
 
-해결(대표님 조치는 **1건**):
+- `BOKKI CAM.xcodeproj/project.pbxproj` — `PRODUCT_BUNDLE_IDENTIFIER` 6종과 `WK_COMPANION_APP_BUNDLE_IDENTIFIER`
+- `ShotGuide/ShotGuide.entitlements` — iCloud/ubiquity 컨테이너
+- `ShotGuide/Info.plist` — `NSUbiquitousContainers` 키
+- `ShotGuide/CameraDiagnostics.swift` — `containerIdentifier` (entitlements와 어긋나면 로그가 안 쌓인다)
+- BGTask 식별자 2개, 컨트롤 kind, `ci/ExportOptions-AppStore-Manual.plist`,
+  `Scripts/run_shotguide_ui_reliability.sh`, `Scripts/testflight.env`
 
-0. (이름이 거부될 때만) 기존 `6804921457` 레코드 이름을 `BOKKI CAM Legacy`로 바꾼다.
+**빌드 번호 하한**: 이 레코드의 1.0.3 트레인은 이미 104까지 올라가 있다. 같은 트레인에
+낮은 번호를 올리면 애플이 거부하므로 105부터 시작한다.
+
+### 새 레코드를 만드는 쪽을 택한다면 (지금은 쓰지 않음)
+
+새 번들(`com.bokkiyaw.cam`)로 가려면 레코드 생성이 필요하고, 그건 API로 불가능하다(403
+`The resource 'apps' does not allow 'CREATE'`). 웹 UI 절차는 이렇다:
+
+0. (이름이 거부될 때만) 기존 `6804921457` 레코드 이름을 `BOKKI CAM Legacy`로 바꾼다 —
+   앱 이름은 플랫폼 내 유일하므로 같은 이름으로는 새 레코드가 만들어지지 않는다.
 1. App Store Connect ▸ Apps ▸ `+` ▸ New App
 2. 플랫폼 iOS, 번들 ID `com.bokkiyaw.cam` 선택, 이름 `BOKKI CAM`, 기본 언어, SKU
    (예: `COM_BOKKIYAW_CAM_2026`) 입력
@@ -146,10 +155,14 @@
    아무것도 바꾸지 않는다.
 4. `./Scripts/testflight_release.sh --check`가 모두 `[PASS]`인지 확인
 
-또는 이미 다른 레코드를 쓰려면 `TF_APP_ID`에 그 숫자 ID를 넣는다.
-(단, 그 레코드의 번들 ID가 `com.bokkiyaw.cam`과 같아야 업로드가 성공한다.)
+**베타 그룹은 앱 레코드에 종속된다.** `BOKKI CAM Internal`(`6a07ae25-…`)은 `6804921457`
+소유라서 새 레코드의 빌드에 붙일 수 없다. 새 레코드를 만들면 3번이 그 앱의 내부 그룹을
+새로 만들고 `TF_BETA_GROUP_ID`를 바꾼다.
 
 ### 두 번째 차단 요인 — Xcode에 Apple ID 미로그인 → **해결됨(프로파일 고정 서명)**
+
+아래 오류문의 번들은 2026-10-24 당시 값(`com.bokkiyaw.cam*`)이다. 지금은 `com.taption.shotguide*`이며,
+원인과 해결 방식은 번들과 무관하게 그대로다.
 
 앱 레코드와 무관하게, archive는 성공하지만 export가 실패하는 것이 실측으로 확인됐다
 (`--build-only`, 9분 10초, exit 70):
@@ -186,33 +199,28 @@ error: exportArchive No profiles for 'com.bokkiyaw.cam.capture' were found
 - 서명을 우회하는 방법은 쓰지 않는다. `CODE_SIGNING_ALLOWED=NO` 같은 무서명 IPA는
   TestFlight가 받지 않으므로, "빌드가 됐다"는 착시만 만든다.
 
-**정리: 첫 실주행 전에 남은 계정 레벨 작업은 1건이다.**
-ASC 앱 레코드 생성 + 그 앱의 내부 그룹 생성 → `TF_BETA_GROUP_ID` 교체.
-앱 레코드 CREATE는 API가 거부하므로(`403 … 'apps' does not allow 'CREATE'`) 웹 UI에서만 가능하다.
+**정리: 계정 레벨 작업은 남아 있지 않다.** 레코드(`6804921457`)·내부 그룹·서명 프로파일이 모두
+같은 번들(`com.taption.shotguide`)로 맞춰져 있고, 2026-10-26에 1.0.3(105)를 그 레코드에 올려
+VALID·그룹 노출까지 확인했다. 새 번들로 갈 경우에만 앱 레코드 CREATE(웹 UI 전용, API는
+`403 … 'apps' does not allow 'CREATE'`)가 다시 필요하다.
 서명 쪽은 위 방식으로 이미 해결되어 **Xcode 계정 로그인이 필요 없다.**
 
-## 기존 레코드로 급히 올려야 할 때 (2026-10-24 실주행 완료)
+## 번들 ID는 이제 저장소에 고정되어 있다 (TFREV1026A, 2026-10-26)
 
-새 레코드를 만들 수 없고 기존 `6804921457`(`com.taption.shotguide`)로 먼저 올려야 하는 경우,
-**빌드 산출물에만** 구 번들을 입히고 저장소는 새 번들을 유지한다. 실주행 결과 build 100이 VALID
-판정을 받고 `BOKKI CAM Internal`에 노출됐다.
+2026-10-24에는 새 레코드를 만들 수 없어서 **빌드 산출물에만** 구 번들을 입히고 저장소는 새
+번들을 유지하는 방식으로 build 100~104를 올렸다(업로드 후 백업으로 복원). 그 우회는 폐기했다.
+지금은 저장소 자체가 `com.taption.shotguide`이고, 그것이 앱 레코드 `6804921457`과 일치한다.
+따라서 업로드 전에 번들 ID를 바꾸는 단계가 없고, 백업·복원 절차도 필요 없다.
 
-```
-1. 백업: project.pbxproj / ShotGuide.entitlements / Scripts/testflight.env
-2. PRODUCT_BUNDLE_IDENTIFIER 를 com.bokkiyaw.cam* → com.taption.shotguide* (접두 치환으로 16곳)
-3. entitlements 의 iCloud 컨테이너를 iCloud.com.taption.shotguide 로 (구 App ID가 인정하는 컨테이너)
-4. testflight.env: TF_BUNDLE_ID / TF_APP_ID=6804921457
-5. --build <빈 번호> 로 실행 (기존 레코드에 42~48이 이미 VALID, 100 이상은 비어 있었다)
-6. 업로드·검증 후 1의 백업으로 복원하고 diff -q 로 동일성 확인
-```
+남는 제약은 하나다:
 
-주의:
 - **iCloud 컨테이너는 번들에 종속**이다. 구 App ID는 `iCloud.com.taption.shotguide`만 인정하므로
-  entitlements를 그대로 두면 서명이 성립하지 않는다. 컨테이너 연결은 공개 API로 바꿀 수 없다
-  (`bundleIdCapabilities`는 `GET_COLLECTION`이 막혀 있고 settings에도 컨테이너가 없다).
-- 이 빌드는 테스터 기기에서 **별개 앱**으로 설치된다. 제품 정체성을 되돌리는 것이 아니라
-  그 한 번의 산출물만 구 번들을 입히는 것이다.
-- `CameraDiagnostics`의 컨테이너 상수는 새 값이라 iCloud 진단 동기화만 건너뛴다(치명적이지 않음).
+  entitlements·Info.plist·`CameraDiagnostics`가 같은 값을 써야 한다. 컨테이너 연결은 공개
+  API로 바꿀 수 없다(`bundleIdCapabilities`는 `GET_COLLECTION`이 막혀 있고 settings에도
+  컨테이너가 없다). 새 컨테이너를 쓰려면 포털에서 구 App ID에 그 컨테이너를 붙여야 한다.
+- 빌드 번호는 **레코드의 같은 트레인 최대값보다 커야** 한다. 1.0.3 트레인의 최대값은 104였고,
+  105가 그 다음이다. `--check`는 저장소의 `CURRENT_PROJECT_VERSION`만 보므로 ASC 쪽 최대값은
+  `asc.py builds --app 6804921457`로 따로 확인한다.
 
 ## 알려진 함정
 
