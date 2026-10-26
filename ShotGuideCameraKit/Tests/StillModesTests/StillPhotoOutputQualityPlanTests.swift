@@ -67,6 +67,44 @@ final class StillPhotoOutputQualityPlanTests: XCTestCase {
         XCTAssertFalse(jpegOnly.isAutoDeferredPhotoDeliveryEnabled)
     }
 
+    /// TFIX1026A: the 24MP path is the only one inside Apple's deferred pixel
+    /// window. A capture that bakes a LUT (or a crop, a levelling, portrait
+    /// lighting) must not use deferred delivery, or the work is discarded when
+    /// Photos replaces the proxy.
+    func testDeferredDeliveryIsDisabledWhenTheCaptureBakesEffects() {
+        let plain = StillPhotoOutputQualityPlan.resolve(facts: facts(
+            requestedPhotoPixels: 24_470_208,
+            supportsDeferredPhotoDelivery: true,
+            supportsHEVC: true
+        ))
+        let baked = StillPhotoOutputQualityPlan.resolve(facts: facts(
+            requestedPhotoPixels: 24_470_208,
+            supportsDeferredPhotoDelivery: true,
+            supportsHEVC: true,
+            requiresBakedEffects: true
+        ))
+
+        XCTAssertTrue(plain.isAutoDeferredPhotoDeliveryEnabled)
+        XCTAssertFalse(baked.isAutoDeferredPhotoDeliveryEnabled)
+        // Turning the switch off must not cost the rest of the quality plan.
+        XCTAssertEqual(baked.maxPhotoQualityPrioritization, .quality)
+        XCTAssertTrue(baked.isZeroShutterLagEnabled)
+    }
+
+    func testDeferredDeliveryPixelWindowExcludes12And48Megapixels() {
+        for pixels in [12_192_768, 48_771_072] {
+            let plan = StillPhotoOutputQualityPlan.resolve(facts: facts(
+                requestedPhotoPixels: pixels,
+                supportsDeferredPhotoDelivery: true,
+                supportsHEVC: true
+            ))
+            XCTAssertFalse(
+                plan.isAutoDeferredPhotoDeliveryEnabled,
+                "\(pixels)px must stay outside the deferred window"
+            )
+        }
+    }
+
     func testNoOpStateProducesNoChanges() {
         let plan = StillPhotoOutputQualityPlan.resolve(facts: facts())
         let state = StillPhotoOutputQualityState(
@@ -103,7 +141,8 @@ final class StillPhotoOutputQualityPlanTests: XCTestCase {
         supportsResponsiveCapture: Bool = true,
         supportsDeferredPhotoDelivery: Bool = true,
         supportsContentAwareDistortionCorrection: Bool = true,
-        supportsHEVC: Bool = true
+        supportsHEVC: Bool = true,
+        requiresBakedEffects: Bool = false
     ) -> StillPhotoOutputQualityFacts {
         StillPhotoOutputQualityFacts(
             usesProcessedPhoto: usesProcessedPhoto,
@@ -113,7 +152,8 @@ final class StillPhotoOutputQualityPlanTests: XCTestCase {
             supportsResponsiveCapture: supportsResponsiveCapture,
             supportsDeferredPhotoDelivery: supportsDeferredPhotoDelivery,
             supportsContentAwareDistortionCorrection: supportsContentAwareDistortionCorrection,
-            supportsHEVC: supportsHEVC
+            supportsHEVC: supportsHEVC,
+            requiresBakedEffects: requiresBakedEffects
         )
     }
 }

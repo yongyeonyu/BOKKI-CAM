@@ -20,6 +20,11 @@ public struct StillPhotoOutputQualityFacts: Equatable, Sendable {
     public let supportsDeferredPhotoDelivery: Bool
     public let supportsContentAwareDistortionCorrection: Bool
     public let supportsHEVC: Bool
+    /// TFIX1026A: true when the capture pipeline has to bake work of its own
+    /// (a LUT, a regional LUT, a software aperture, portrait lighting) into the
+    /// pixels. Apple's deferred delivery hands the finished image back to the
+    /// system, so a proxy capture cannot carry that work.
+    public let requiresBakedEffects: Bool
 
     public init(
         usesProcessedPhoto: Bool,
@@ -29,7 +34,8 @@ public struct StillPhotoOutputQualityFacts: Equatable, Sendable {
         supportsResponsiveCapture: Bool,
         supportsDeferredPhotoDelivery: Bool,
         supportsContentAwareDistortionCorrection: Bool,
-        supportsHEVC: Bool
+        supportsHEVC: Bool,
+        requiresBakedEffects: Bool = false
     ) {
         self.usesProcessedPhoto = usesProcessedPhoto
         self.effectiveQuality = effectiveQuality
@@ -39,6 +45,7 @@ public struct StillPhotoOutputQualityFacts: Equatable, Sendable {
         self.supportsDeferredPhotoDelivery = supportsDeferredPhotoDelivery
         self.supportsContentAwareDistortionCorrection = supportsContentAwareDistortionCorrection
         self.supportsHEVC = supportsHEVC
+        self.requiresBakedEffects = requiresBakedEffects
     }
 }
 
@@ -118,6 +125,12 @@ public struct StillPhotoOutputQualityPlan: Equatable, Sendable {
             && facts.requestedPhotoPixels >= 20_000_000
             && facts.requestedPhotoPixels < 40_000_000
             && facts.supportsHEVC
+            // TFIX1026A: a proxy is a placeholder that Photos later replaces with
+            // the system's own render, so anything this app bakes (LUT, regional
+            // LUT, software aperture, portrait lighting) is thrown away. The 24MP
+            // path was the one inside the pixel window, and it saved graded pixels
+            // as `.photoProxy` — the photo then came out ungraded.
+            && !facts.requiresBakedEffects
         let contentAwareDistortionCorrection = facts.usesProcessedPhoto
             && facts.supportsContentAwareDistortionCorrection
 

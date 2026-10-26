@@ -18,6 +18,7 @@ import CameraMediaProcessing
 import CameraPreviewKit
 import CameraSessionRuntime
 import SingleCameraModeRuntime
+import StillModes
 import enum CameraCore.CameraMode
 import enum CameraCore.HorizonLockMode
 import enum CameraCore.CameraPhysicalOrientation
@@ -4339,6 +4340,19 @@ final class CameraCaptureController {
                     regionalHasEffect: regionalLUTSnapshot?.hasEffect == true)
                 let defersPhotoEffects = shouldSaveFinalPhoto && request.photoCodec != .raw
                     && (originalPublicationIntent == false || softwareApertureFNumber != nil || portraitRenderingRequired)
+                // TFIX1026A: Apple's deferred delivery returns a proxy that Photos
+                // later swaps for the system's own render, so a capture that bakes
+                // a LUT, a regional LUT, a software aperture, portrait lighting, an
+                // aspect crop or horizon levelling must not use it. Set before the
+                // capture, because the plan is applied when the session is
+                // (re)configured inside it.
+                let bakesEffects = photoBakesEffects(
+                    lut: selectedPhotoLUT,
+                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true,
+                    softwareApertureFNumber: softwareApertureFNumber,
+                    portraitRenderingRequired: portraitRenderingRequired,
+                    settings: request
+                )
                 // LUTFST1011: persist the source locally; only the graded final is
                 // published for new LUT captures. Legacy queue jobs keep their policy.
                 if defersPhotoEffects { request.saveToPhotos = false }
@@ -4361,9 +4375,28 @@ final class CameraCaptureController {
                     // PHSAVE1025: the shutter waits for the durable staging write
                     // only. The Photos transaction is committed below, after
                     // `isBusy` clears, so the next shot is not blocked by it.
-                    deferPhotoSave: true
+                    deferPhotoSave: true,
+                    bakesEffects: bakesEffects
                 )
                 var result = nativeResult
+                // TFIX1026A: a proxy can never carry app-baked pixels — Photos
+                // replaces it with the system's own render. The session switch is
+                // supposed to make this impossible; if it still happens the switch
+                // did not take, so leave a trail instead of publishing an ungraded
+                // photo with no explanation.
+                if bakesEffects, nativeResult.metadata["resourceType"] == "photoProxy" {
+                    CameraDiagnostics.shared.record("photo_deferred_proxy_despite_baked_effects", fields: [
+                        "mode": request.mode.rawValue,
+                        "codec": request.photoCodec.rawValue,
+                        "photo_pixels": String(request.photoResolution.pixelCount),
+                        "has_lut": String(selectedPhotoLUT != nil),
+                        "regional_lut": String(regionalLUTSnapshot?.hasEffect == true),
+                        "software_aperture": String(softwareApertureFNumber != nil),
+                        "portrait_rendering": String(portraitRenderingRequired),
+                        "aspect_ratio": request.aspectRatio.rawValue,
+                        "horizon_lock": String(request.horizonLockMode.isEnabled)
+                    ])
+                }
                 if defersPhotoEffects {
                     // APRALL2801: route through deferred processing whenever a LUT
                     // OR software depth-of-field is requested. With no LUT the
@@ -5802,10 +5835,34 @@ final class CameraCaptureController {
                 let metadataSnapshot = captureMetadataSnapshot(
                     mediaFields: ["captureType": "photoDuringRecording"]
                 )
+                // TFIX1026A: a still taken mid-recording is a still. The recording
+                // session was configured with this same answer when the take
+                // started, so a LUT selected before the take is already safe; this
+                // keeps the state honest if the effect set changed mid-take, which
+                // cannot rebuild the session without interrupting the video.
+                let bakesEffects = photoBakesEffects(
+                    lut: colorEffect.item,
+                    regionalHasEffect: regionalLUT?.hasEffect == true,
+                    softwareApertureFNumber: activeSoftwareApertureFNumber,
+                    portraitRenderingRequired: false,
+                    settings: settings
+                )
                 let native = try await captureService.capturePhotoWhileRecording(
                     saveToPhotos: colorEffect.item == nil ? nil : false,
-                    metadataSnapshot: metadataSnapshot
+                    metadataSnapshot: metadataSnapshot,
+                    bakesEffects: bakesEffects
                 )
+                if bakesEffects, native.metadata["resourceType"] == "photoProxy" {
+                    // The session could not be rebuilt mid-take, so the switch may
+                    // not have taken. Leave a trail: this still is a proxy and the
+                    // LUT below would be discarded by Photos.
+                    CameraDiagnostics.shared.record("photo_proxy_during_recording_with_baked_effects", fields: [
+                        "mode": mode.rawValue,
+                        "codec": codec.rawValue,
+                        "has_lut": String(colorEffect.item != nil),
+                        "regional_lut": String(regionalLUT?.hasEffect == true)
+                    ])
+                }
                 guard let item = colorEffect.item else {
                     recentResult = native
                     if let data = native.data { recentThumbnail = UIImage(data: data) }
@@ -5896,7 +5953,10 @@ final class CameraCaptureController {
                 let results = try await captureService.captureBurst(
                     settings: captureSettings,
                     count: count,
-                    metadataSnapshot: metadataSnapshot
+                    metadataSnapshot: metadataSnapshot,
+                    // TFIX1026A: burst keeps the native frames and never renders
+                    // the LUT, so it must not inherit a baking capture's switch.
+                    bakesEffects: false
                 )
                 var selectedResult = results.last
                 let rawBurstMerge: FocusStackMergeResult?
@@ -8544,6 +8604,16 @@ final class CameraCaptureController {
         recordingOutputStoragePolicySnapshot = colorEffectSnapshot.originalPublicationIntent(
             regionalHasEffect: recordingRegionalLUTSnapshot?.hasEffect == true) == false
             ? .processedOnly : captureSettings.outputStoragePolicy
+        // TFIX1026A: the take configures the still pipeline too, because a photo
+        // can be taken while it runs. Deciding this before the session transaction
+        // is what keeps that still out of Apple's deferred delivery.
+        let recordingBakesEffects = photoBakesEffects(
+            lut: colorEffectSnapshot.item,
+            regionalHasEffect: recordingRegionalLUTSnapshot?.hasEffect == true,
+            softwareApertureFNumber: activeSoftwareApertureFNumber,
+            portraitRenderingRequired: false,
+            settings: captureSettings
+        )
         let shouldDeferVideoSave = captureSettings.saveToPhotos
         if shouldDeferVideoSave { captureSettings.saveToPhotos = false }
         if captureSettings.videoCodec == .av1Experimental {
@@ -8706,7 +8776,8 @@ final class CameraCaptureController {
                     )
                     try await captureService.startRecording(
                         settings: captureSettings,
-                        metadataSnapshot: metadataSnapshot
+                        metadataSnapshot: metadataSnapshot,
+                        bakesEffects: recordingBakesEffects
                     )
                     if requestedSettings == nil, !AirPodsTrackRecorder.shared.isActive {
                         let refreshed = await captureService.currentCapability()
@@ -11149,6 +11220,36 @@ final class CameraCaptureController {
             intensity: intensity,
             item: item
         )
+    }
+
+    /// TFIX1026A: one place that answers "does this still bake pixels?", so the
+    /// shutter, the photo-during-recording path and the session a recording is
+    /// configured with all agree. Apple's deferred delivery replaces the capture
+    /// with the system's own render, so a baking capture must not use it — the
+    /// 24MP raster is the only one inside that pixel window, which is why only
+    /// one resolution came back ungraded.
+    private func photoBakesEffects(
+        lut: CameraLUTItem?,
+        regionalHasEffect: Bool,
+        softwareApertureFNumber: Double?,
+        portraitRenderingRequired: Bool,
+        settings: ShotGuideCaptureSettings
+    ) -> Bool {
+        let portraitRatio = Double(
+            CameraCaptureService.portraitTargetLongShortRatio(settings.photoResolution)
+        )
+        return StillPhotoBakedEffectPolicy.requiresBakedEffects(.init(
+            hasCreativeLUT: lut != nil,
+            regionalLUTHasEffect: regionalHasEffect,
+            softwareApertureActive: softwareApertureFNumber != nil,
+            portraitRenderingRequired: portraitRenderingRequired,
+            usesProcessedPhoto: settings.photoCodec != .raw,
+            cropsPhotoAspect: settings.mode == .photo
+                && settings.aspectRatio != .fourByThree,
+            portraitCropsAspect: settings.mode == .portrait
+                && StillPhotoBakedEffectPolicy.portraitCropsAspect(longShortRatio: portraitRatio),
+            horizonLockEnabled: settings.horizonLockMode.isEnabled && settings.mode.isPhotoMode
+        ))
     }
 
     private func captureMetadataSnapshot(

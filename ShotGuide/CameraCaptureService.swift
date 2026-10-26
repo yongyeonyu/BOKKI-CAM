@@ -205,6 +205,12 @@ actor CameraCaptureService {
     private var preparedAudioInput: AVCaptureDeviceInput?
     private var microphoneReadinessReport = MicrophoneReadinessReport.unavailable
     private var currentSettings = ShotGuideCaptureSettings.default
+    /// TFIX1026A: whether the caller intends to bake its own colour/effect work
+    /// into the captured pixels. Drives the deferred-delivery plan, which is
+    /// session-scoped, so a change here forces a reconfiguration. Every entry
+    /// point takes it as a parameter instead of exposing it as mutable state.
+    private var bakesPhotoEffects = false
+    private var configuredBakesPhotoEffects = false
     private var ownsHorizonAudioSession = false
     private var lastConfiguredSettings: ShotGuideCaptureSettings?
     private var requiresGraphReplacement = false
@@ -1809,10 +1815,16 @@ actor CameraCaptureService {
         defersPortraitEffects: Bool = false,
         // PHSAVE1025: stage the payload and return; the caller commits after
         // the shutter is released. Default keeps every other caller synchronous.
-        deferPhotoSave: Bool = false
+        deferPhotoSave: Bool = false,
+        // TFIX1026A: the caller knows whether it will render the LUT, crop the
+        // aspect or level the horizon. Deferred photo delivery would hand those
+        // pixels back to the system, so the decision has to arrive before the
+        // session transaction.
+        bakesEffects: Bool = false
     ) async throws -> CaptureResult {
         let photoPipelineStarted = ProcessInfo.processInfo.systemUptime
         pendingHorizonPhotoRoll = horizonRollRadians
+        bakesPhotoEffects = bakesEffects
         let previousSettings = currentSettings
         var requested = settings ?? currentSettings
         guard authorizationState() == .authorized else {
@@ -1845,7 +1857,12 @@ actor CameraCaptureService {
             || previousSettings.photoCodec != requested.photoCodec
             || previousSettings.livePhotoEnabled != requested.livePhotoEnabled
             || previousSettings.hdrEnabled != requested.hdrEnabled
+            // TFIX1026A: the deferred-delivery switch can only change with the
+            // session transaction, so a change in what we bake has to reconfigure.
+            || configuredBakesPhotoEffects != bakesPhotoEffects
         if needsConfiguration {
+            // TFIX1026A: `configuredBakesPhotoEffects` is latched by
+            // `configureSession`, so it always reflects the committed graph.
             try configureSession(for: requested)
         } else if let device = currentVideoInput?.device {
             // Keep a shutter press from rebuilding the graph, while still
@@ -1971,11 +1988,15 @@ actor CameraCaptureService {
 
     func capturePhotoWhileRecording(
         saveToPhotos: Bool? = nil,
-        metadataSnapshot: CaptureMetadataSnapshot? = nil
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        // TFIX1026A: a still taken during a take shares the take's session, so
+        // this only records the intent — the take configured the switch already.
+        bakesEffects: Bool = false
     ) async throws -> CaptureResult {
         guard recordingSettings?.mode != .timeLapse else {
             throw CaptureError.unsupported("Photo during time-lapse recording")
         }
+        bakesPhotoEffects = bakesEffects
         guard movieOutput.isRecording || horizonLockRecorder != nil,
               let recordingSettings else {
             throw CaptureError.notRecording
@@ -2008,12 +2029,14 @@ actor CameraCaptureService {
     func captureBurst(
         settings: ShotGuideCaptureSettings? = nil,
         count: Int = 10,
-        metadataSnapshot: CaptureMetadataSnapshot? = nil
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        bakesEffects: Bool = false
     ) async throws -> [CaptureResult] {
         var requested = settings ?? currentSettings
         guard !requested.mode.requiresVideoRecording else {
             throw CaptureError.unsupported("Not in Photo mode")
         }
+        bakesPhotoEffects = bakesEffects
         requested.livePhotoEnabled = false
         requested.timerDuration = 0
         pendingHorizonPhotoRoll = nil
@@ -2781,10 +2804,14 @@ actor CameraCaptureService {
 
     func startRecording(
         settings: ShotGuideCaptureSettings? = nil,
-        metadataSnapshot: CaptureMetadataSnapshot? = nil
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        // TFIX1026A: the take configures the still pipeline as well, because a
+        // photo can be taken while it runs.
+        bakesEffects: Bool = false
     ) async throws {
         var requested = settings ?? currentSettings
         requested.enforceAudioPolicy()
+        bakesPhotoEffects = bakesEffects
         if requested.mode == .timeLapse {
             requested.videoCodec = .hevc
         }
@@ -2813,6 +2840,9 @@ actor CameraCaptureService {
         requestedSessionSettings.saveToPhotos = currentSettings.saveToPhotos
         let canReuseSession = isConfigured
             && activeGraph == requestedGraph
+            // TFIX1026A: a reused session keeps the photo pipeline it was built
+            // with, so the deferred-delivery switch has to match too.
+            && configuredBakesPhotoEffects == bakesPhotoEffects
             && currentSettings == requestedSessionSettings
             && currentVideoInput?.device.position == expectedPosition
             && (requested.lensID == nil || currentVideoInput?.device.uniqueID == requested.lensID)
@@ -4405,6 +4435,11 @@ actor CameraCaptureService {
             throw configurationError
         }
         lastConfiguredSettings = settings
+        // TFIX1026A: the deferred-delivery switch is only applied inside this
+        // transaction, so this is the one place that can say what the session was
+        // actually configured with. Recording and burst configure through here as
+        // well, so a later shutter press compares against the real state.
+        configuredBakesPhotoEffects = bakesPhotoEffects
         if wasRunning && !session.isRunning { sessionRuntime.startRunning() }
         refreshMicrophoneDirection()
     }
@@ -5178,7 +5213,8 @@ actor CameraCaptureService {
             supportsResponsiveCapture: photoOutput.isResponsiveCaptureSupported,
             supportsDeferredPhotoDelivery: photoOutput.isAutoDeferredPhotoDeliverySupported,
             supportsContentAwareDistortionCorrection: photoOutput.isContentAwareDistortionCorrectionSupported,
-            supportsHEVC: photoOutput.availablePhotoCodecTypes.contains(.hevc)
+            supportsHEVC: photoOutput.availablePhotoCodecTypes.contains(.hevc),
+            requiresBakedEffects: bakesPhotoEffects
         ))
         let current = StillPhotoOutputQualityState(
             maxPhotoQualityPrioritization: stillPhotoOutputQualityPrioritization(
