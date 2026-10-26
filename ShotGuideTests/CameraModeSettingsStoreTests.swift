@@ -62,6 +62,54 @@ final class CameraModeSettingsStoreTests: XCTestCase {
         }
     }
 
+    /// UIMIN1017A: the still aspect is the user's choice again, and it has to come
+    /// back after a relaunch. It is stored per mode like the rest of the profile,
+    /// so a 16:9 photo preference must not turn portrait into 16:9.
+    func testUIMIN1017AStillAspectSurvivesRelaunchPerMode() throws {
+        try withURL { url in
+            let store = CameraModeSettingsStore(url: url)
+            var photo = ShotGuideCaptureSettings.default
+            photo.mode = .photo
+            photo.photoAspectRatio = .sixteenByNine
+            try store.save(CameraModeSettingsProfile(settings: photo))
+            var portrait = ShotGuideCaptureSettings.default
+            portrait.mode = .portrait
+            portrait.photoAspectRatio = .oneByOne
+            try store.save(CameraModeSettingsProfile(settings: portrait))
+
+            let reopened = CameraModeSettingsStore(url: url)
+            XCTAssertEqual(reopened.profile(for: .photo)?.settings.photoAspectRatio, .sixteenByNine)
+            XCTAssertEqual(reopened.profile(for: .portrait)?.settings.photoAspectRatio, .oneByOne)
+        }
+    }
+
+    /// The field did not exist when older profiles were written. Decoding one must
+    /// land on 4:3 rather than fail, and the video aspect it did store must not be
+    /// mistaken for the still aspect.
+    func testUIMIN1017AProfileWrittenBeforeTheStillAspectExistedDecodesAsFourByThree() throws {
+        try withURL { url in
+            try Data(#"{"version":1,"lastMode":"photo","modes":{"photo":{"settings":{"mode":"photo","aspectRatio":"16:9"}}}}"#.utf8).write(to: url)
+            let settings = try XCTUnwrap(CameraModeSettingsStore(url: url).lastProfile?.settings)
+            XCTAssertEqual(settings.photoAspectRatio, .fourByThree)
+            XCTAssertEqual(settings.aspectRatio, .sixteenByNine)
+        }
+    }
+
+    /// Two owners, two fields. Horizon Lock rewrites `aspectRatio` to 4:3/1:1 for
+    /// video; if stills shared it, the next video take would wipe the still choice.
+    func testUIMIN1017AStillAspectAndVideoAspectAreIndependent() {
+        var settings = ShotGuideCaptureSettings.default
+        settings.aspectRatio = .sixteenByNine
+        settings.photoAspectRatio = .oneByOne
+        XCTAssertEqual(settings.aspectRatio, .sixteenByNine)
+        XCTAssertEqual(settings.photoAspectRatio, .oneByOne)
+
+        settings.aspectRatio = .fourByThree
+        XCTAssertEqual(settings.photoAspectRatio, .oneByOne)
+        settings.photoAspectRatio = .fourByThree
+        XCTAssertEqual(settings.aspectRatio, .fourByThree)
+    }
+
     private func withURL(_ body: (URL) throws -> Void) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

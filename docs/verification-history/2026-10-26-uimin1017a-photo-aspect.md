@@ -30,8 +30,11 @@
 | `photoAspectRatio` (**신규**) | 사진·인물 모드의 저장 비율 | `camera.photo.aspectRatio` |
 
 `ShotGuideCaptureSettings`는 `Codable`이고 **합성 디코더는 프로퍼티 기본값을 무시**한다.
-비옵셔널 필드를 추가하면 이미 저장된 모드 프로필이 전부 디코드에 실패하므로, 옵셔널 저장
-필드 + 계산 접근자로 넣었다.
+비옵셔널 필드를 추가하면 그 필드가 없는 JSON은 디코드에 실패한다. 모드 프로필 경로는
+`CameraModeSettingsStore`가 저장 전에 기본값을 **병합**해 주므로(`mergingDefaults`) 그 경로만
+보면 비옵셔널도 통과하지만, 그 보호는 이 스토어를 거치는 JSON에만 적용된다. 직접 디코드하는
+곳이 하나라도 생기면 조용히 프로필 전체가 날아가므로, 저장 필드는 옵셔널로 두고 계산 접근자로
+기본값을 준다.
 
 ```swift
 var photoAspectRatioStored: CameraAspectRatio? = nil
@@ -40,6 +43,9 @@ var photoAspectRatio: CameraAspectRatio {
     set { photoAspectRatioStored = newValue }
 }
 ```
+
+`nil`은 인코딩 시 키 자체가 빠지므로, 예전 프로필은 필드가 없는 상태로 남고 새 프로필만 값을
+싣는다.
 
 전역 값이므로 **모드 프로필 복원이 덮어쓰지 않게** 두 경로(실행 시 `lastProfile`, 모드 전환
 `restoreModeProfileExtras`)에서 `photoAspectRatio`를 보존한다.
@@ -93,19 +99,38 @@ dead code인 `CameraFormatSettingsPanel`을 되살리는 대신, 실제로 쓰�
   - 33:67 등 비표준은 거부된다.
   - 필터는 표준만 남기고 **순서를 보존**한다.
   - 전부 비표준이면 **입력을 그대로 반환**한다(빈 목록 금지).
+- `ShotGuideTests/CameraModeSettingsStoreTests` 신규 3개 — **컴파일만 확인했고 실행은 못 했다**(§6):
+  - 사진 16:9 · 인물 1:1을 저장하고 다시 열면 **모드별로** 그대로 돌아온다.
+  - `photoAspectRatio`가 없던 시절의 JSON이 4:3으로 디코드되고, 그 안의 `aspectRatio: "16:9"`가
+    사진 비율로 **새지 않는다**.
+  - `aspectRatio`와 `photoAspectRatio`는 서로를 바꾸지 않는다.
 - `xcodebuild ... -destination 'generic/platform=iOS'` → **BUILD SUCCEEDED**.
 - `xcodebuild build-for-testing ...` → **TEST BUILD SUCCEEDED**.
 
 ## 6. 검증하지 못한 것
 
 **기기 실행 없음.** 폰이 이 Mac의 네트워크/USB에 붙어 있지 않아(TFIX1026A 영수증 §6)
-아래는 소스·단위 테스트·빌드로만 뒷받침된다. 기기에서 확인할 것:
+아래는 소스·단위 테스트·빌드로만 뒷받침된다.
+
+### 6-1. 앱 타깃은 시뮬레이터로 빌드되지 않는다 (이번에 확인)
+
+`ShotGuide/PiPScreenCaptureFallback.swift`가 `import ScreenCaptureKit`을 조건 없이 쓰는데,
+이 프레임워크는 **iPhoneOS SDK에만 있고 iPhoneSimulator SDK에는 없다**(직접 확인:
+`iPhoneSimulator27.1.sdk/System/Library/Frameworks`에 없음). 그래서 `-destination 'platform=iOS
+Simulator'`로 앱을 빌드하면 `Unable to resolve module dependency: 'ScreenCaptureKit'`로 죽는다.
+
+결과적으로 **앱 타깃에 붙은 `ShotGuideTests`는 시뮬레이터에서 실행할 수 없다.** 호스트에서
+돌릴 수 있는 테스트는 `ShotGuideCameraKit` SPM 패키지 쪽뿐이다. 이번에 추가한 스토어 테스트
+3개는 `build-for-testing`(generic/platform=iOS)으로 **컴파일만** 확인했고, 실행은 기기가 붙을
+때로 미룬다.
+
+### 6-2. 기기에서 확인할 것
 
 1. 사진 모드 센서 메뉴에 `Aspect Ratio` 행이 뜨고, 16:9를 고르면 미리보기 크롭 박스와 저장
    결과가 모두 16:9인가. (인물 모드도 동일)
 2. video 모드·멀티포토에서는 그 행이 **뜨지 않는가.**
 3. 16:9를 고르고 앱을 완전히 종료·재실행해도 16:9인가(이번 수정의 핵심 — 예전엔 4:3으로
-   돌아갔다).
+   돌아갔다). 여기서 `ShotGuideTests/CameraModeSettingsStoreTests`의 신규 3개도 함께 돌린다.
 4. 해상도 목록에 33:67 같은 두자리 비율이 **없고**, 12/24/48MP는 그대로 있는가.
 5. 16:9 + 24MP + LUT 조합에서 크롭과 LUT이 **동시에** 적용되는가
    (TFIX1026A의 `cropsPhotoAspect`가 이제 `photoAspectRatio`를 읽는다).
