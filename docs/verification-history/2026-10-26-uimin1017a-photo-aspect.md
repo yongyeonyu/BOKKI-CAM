@@ -70,6 +70,19 @@ dead code인 `CameraFormatSettingsPanel`을 되살리는 대신, 실제로 쓰�
 | 선택지 | `shotguide.sensorMenu.<sensorID>.aspect.16:9` (값은 rawValue: `4:3` `16:9` `1:1` `9:16`) |
 | 뒤로 | `shotguide.sensorMenu.<sensorID>.back` |
 
+### 3-1. ProRAW에서 비율은 어떻게 되나 (동작 변화 한 가지)
+
+예전에는 RAW를 고르면 `aspectRatio = .fourByThree`로 **사진 비율 자체가 지워졌다**(그 필드가
+사진 비율이었으므로). 이제 사진 비율은 별도 필드이고, RAW는 모든 사진 크롭 경로에서 이미
+제외되어 있다(`transformedPhotoResult`·`photoCaptureCropSize`·`showsPhotoCaptureCropBox`가
+모두 `photoCodec != .raw`로 빠진다). 즉 **RAW는 비율을 무시한다.**
+
+그래서 16:9를 고른 뒤 RAW로 찍으면 DNG는 4:3 원본 그대로 저장되고, 16:9 선택은 지워지지 않고
+남아 있다가 HEIF로 돌아오면 다시 적용된다. 사용자가 보기에는 "RAW에서는 비율이 안 먹는다"로
+보이는데, 이는 크롭이 불가능한 포맷의 성질이지 이번 수정의 부작용이 아니다.
+`selectSensorRAW`의 `aspectRatio = .fourByThree` 줄은 video 쪽 동작을 바꾸지 않기 위해 그대로
+두고, 이제 사진 비율을 강제하지 않는다는 주석만 달았다.
+
 ## 4. 표준 비율이 아닌 래스터만 지운다
 
 기기는 "비율"이 아니라 **래스터**를 광고한다. 그중에는 앱이 저장할 수 없는 모양(33:67 같은

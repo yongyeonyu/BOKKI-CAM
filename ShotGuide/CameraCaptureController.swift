@@ -6171,6 +6171,10 @@ final class CameraCaptureController {
         var updated = settings
         updated.photoCodec = .raw
         updated.livePhotoEnabled = false
+        // UIMIN1017A: stills read `photoAspectRatio` now, and every still crop path
+        // already skips RAW, so RAW is aspect-agnostic — a 16:9 choice stays in
+        // place and simply is not applied until the user leaves RAW. This line is
+        // left as it was so the video aspect keeps its previous behaviour here.
         updated.aspectRatio = .fourByThree
         applySettings(updated)
         CameraDiagnostics.shared.record("sensor_raw_selected", fields: [
