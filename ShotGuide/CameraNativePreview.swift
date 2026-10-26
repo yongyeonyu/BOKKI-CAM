@@ -285,20 +285,62 @@ final class CameraPreviewView: UIView {
     /// `+158ms` this window adds to a cold start can be attributed to it directly rather
     /// than inferred. A launch argument rather than a build variant keeps both arms of the
     /// comparison on one binary, which is the only way to separate the window from thermal
-    /// drift on this device. The default stays 150ms: a cold-start binding overlapped a
-    /// transition in every run measured so far, so removing the wait by default would race
-    /// the graph commit that the wait exists to clear.
-    private static let bindingSettleDelay: DispatchTimeInterval = {
+    /// drift on this device.
+    ///
+    /// SETTLE1026D: the window stays for the launch binding too, and the two
+    /// measurements that decided it are here rather than in a commit message.
+    ///
+    /// *What the window costs.* On the 18 Pro Max (`thermal=fair`, 5 launches per arm,
+    /// `-ShotGuideInitialMode photo`), removing it moved the request offset and the
+    /// attach by ~150ms and changed nothing else:
+    ///
+    ///     window 0ms     request +5.7…6.0ms     commit 492-521ms   attach 1186-1312ms
+    ///     window 150ms   request +155.8…165.4ms commit 497-542ms   attach 1359-1408ms
+    ///
+    /// No `superseded` in any of those 10 launches and no transition started before
+    /// the attach — because nothing changed modes. That is the trap: an idle launch
+    /// cannot show what the window is for.
+    ///
+    /// *What the window buys.* Drive one transition right after launch
+    /// (`-ShotGuideUITestSessionChurn`) and the exempted launch binding reproduces
+    /// PSTART1025V #8 exactly:
+    ///
+    ///     launch binding  delay 0ms    -> superseded, round_trip 1014.8ms
+    ///     next binding    delay 150ms  -> attached,   round_trip  559.5ms
+    ///
+    /// The transition waits on the actor for the whole superseded commit. So the
+    /// window trades 150ms of preview latency for not paying ~1s when a mode change
+    /// follows a launch — which is what profile restore does whenever it needs a new
+    /// graph. Keep it.
+    private static let bindingSettleMilliseconds: Int = {
         let key = "camera.previewBindingSettleDelayMs"
         let defaults = UserDefaults.standard
-        guard defaults.object(forKey: key) != nil else { return .milliseconds(150) }
-        return .milliseconds(max(0, defaults.integer(forKey: key)))
+        guard defaults.object(forKey: key) != nil else { return 150 }
+        return max(0, defaults.integer(forKey: key))
     }()
+
+    private static var bindingSettleDelay: DispatchTimeInterval {
+        .milliseconds(bindingSettleMilliseconds)
+    }
+
+    /// True once this view has asked for a binding at all. Recorded so a run can
+    /// tell the launch binding from the ones that follow a transition.
+    private var hasRequestedAnyBinding = false
 
     private func requestBinding(to session: AVCaptureSession, previousGeneration: Int) {
         guard pendingBindingSession !== session, let onBindingRequest else { return }
         cancelPendingBinding()
         pendingBindingSession = session
+        let isLaunchBinding = !hasRequestedAnyBinding
+        hasRequestedAnyBinding = true
+        // The window value was invisible in the log, which is how a review of this
+        // file had to infer it from the offset. Record it with the request instead.
+        CameraDiagnostics.shared.record("single_preview_binding_settle", fields: [
+            "launch": String(isLaunchBinding),
+            "delay_ms": String(Self.bindingSettleMilliseconds),
+            "window_ms": String(Self.bindingSettleMilliseconds),
+            "generation": String(connectionGeneration)
+        ])
         // PSTART1025V: `layer.session` costs ~0.14s on a settled session but
         // 0.7-1.8s when it lands in the same update cycle as a graph commit, and
         // it holds the capture-service actor the whole time. A mode change
