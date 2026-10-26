@@ -5,7 +5,7 @@ import UIKit
 /// PIPBG1003A: owns the OS lifetime for user-requested video composition.
 @MainActor
 enum BackgroundCompositionCoordinator {
-    private static let taskPrefix = "com.bokkiyaw.cam.continued-composition."
+    private static let taskPrefix = "com.taption.shotguide.continued-composition."
     private static let gpuJobIDsDefaultsKey = "BackgroundCompositionCoordinator.pendingGPUJobIDs"
     private static let pendingJobIDsDefaultsKey = "BackgroundCompositionCoordinator.pendingJobIDs"
 

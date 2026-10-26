@@ -394,7 +394,7 @@ profiles_path, out_path, team_id = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     payload = json.load(open(profiles_path, encoding="utf-8"))
 except FileNotFoundError:
-    payload = {"profiles": {"com.bokkiyaw.cam": "PLACEHOLDER"}}
+    payload = {"profiles": {"com.taption.shotguide": "PLACEHOLDER"}}
 profiles = payload.get("profiles", {})
 entries = "\n".join(
     f"\t\t<key>{bundle}</key>\n\t\t<string>{name}</string>" for bundle, name in sorted(profiles.items())

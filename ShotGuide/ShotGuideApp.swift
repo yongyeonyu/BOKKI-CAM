@@ -83,7 +83,7 @@ struct ShotGuideApp: App {
 
 @MainActor
 enum CaptureIdleScheduler {
-    static let identifier = "com.bokkiyaw.cam.media-processing"
+    static let identifier = "com.taption.shotguide.media-processing"
     private static var processingTask: Task<Void, Never>?
     private static var priorityRecoveryTask: Task<Void, Never>?
     private static var foregroundWakeState = CaptureProcessingWakeState()

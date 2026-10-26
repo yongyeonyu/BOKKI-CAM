@@ -908,7 +908,7 @@ final class CameraDiagnostics: @unchecked Sendable {
 }
 
 enum ShotGuideDiagnosticsICloudExporter {
-    static let containerIdentifier = "iCloud.com.bokkiyaw.cam"
+    static let containerIdentifier = "iCloud.com.taption.shotguide"
     static let folderName = "ShotGuideLogs"
     static let uploadPollIntervals = [1, 5, 10, 20, 30, 60]
 

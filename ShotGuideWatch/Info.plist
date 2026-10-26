@@ -23,6 +23,6 @@
 	<key>WKApplication</key>
 	<true/>
 	<key>WKCompanionAppBundleIdentifier</key>
-	<string>com.bokkiyaw.cam</string>
+	<string>com.taption.shotguide</string>
 </dict>
 </plist>

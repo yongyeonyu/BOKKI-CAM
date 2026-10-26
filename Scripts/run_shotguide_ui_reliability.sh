@@ -319,7 +319,7 @@ for path in pathlib.Path(result+'.attachments').iterdir():
 root=pathlib.Path(result+'.reports');root.mkdir(exist_ok=True)
 for run_id in sorted(run_ids):
     subprocess.run(['xcrun','devicectl','device','copy','from','--device',device,
-        '--domain-type','appDataContainer','--domain-identifier','com.bokkiyaw.cam',
+        '--domain-type','appDataContainer','--domain-identifier','com.taption.shotguide',
         '--source','Documents/IP11OPT001/'+run_id,'--destination',str(root/run_id),'--timeout','60'],check=True)
 if not run_ids:
     raise SystemExit('No performance attachments: device execution is not verified')
