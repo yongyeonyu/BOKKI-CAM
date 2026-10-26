@@ -284,8 +284,12 @@ struct SensorPreviewMenuView: View {
                 action: onResolutionSelected
             )
         case .lowResolution:
+            // MORE1026A: this page is no longer only sub-1080 rasters — photo and
+            // portrait also fold 24MP and other intermediate crops into it, so a
+            // "Low Resolution" title would be wrong. The identifier stays
+            // `resolution.low` because the UI tests address the page by it.
             optionPage(
-                title: "Low Resolution",
+                title: "More",
                 identifier: "resolution.low",
                 options: resolutionOptions.filter { $0.group == .low },
                 selectedID: selectedResolutionID,

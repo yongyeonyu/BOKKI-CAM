@@ -278,3 +278,29 @@ struct CaptureVideoResolution: RawRepresentable, Codable, Hashable, Sendable {
         return max(a, 1)
     }
 }
+
+extension CapturePhotoResolution {
+    /// MORE1026A: true when the sensor menu should fold this raster behind
+    /// "More…" instead of listing it on the resolution page.
+    ///
+    /// Two independent reasons are combined here so the menu has a single call
+    /// site: the raster is too small to be a real choice (1280x720 and below), or
+    /// `PhotoResolutionMenuPolicy` marks it secondary for this mode and position.
+    /// The second list is what demotes 24MP on the back sensor even though it is
+    /// the largest raster the sensor advertises.
+    ///
+    /// Modes outside photo and portrait keep the size rule only.
+    func belongsBehindMoreResolutionPage(
+        mode: CameraMode,
+        position: CameraLensPosition
+    ) -> Bool {
+        if max(width, height) <= 1_280, min(width, height) <= 720 { return true }
+        guard mode == .photo || mode == .portrait else { return false }
+        return PhotoResolutionMenuPolicy.isMore(
+            width: width,
+            height: height,
+            mode: mode == .portrait ? .portrait : .photo,
+            position: position == .front ? .front : .back
+        )
+    }
+}

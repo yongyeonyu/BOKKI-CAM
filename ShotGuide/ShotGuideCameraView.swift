@@ -2055,8 +2055,20 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let resolutions: [SensorPreviewMenuOption] = photo
             ? photoResolutions
                 .filter { !multiPhoto || $0.atLeastHD1080 }
-                .map { .init(id: $0.rawValue, title: $0.displayLabel(portrait: portrait),
-                group: max($0.width, $0.height) <= 1280 && min($0.width, $0.height) <= 720 ? .low : .standard) }
+                .map { resolution in
+                    // MORE1026A: photo and portrait fold the intermediate rasters
+                    // (and 24MP on the back sensor) behind "More…"; Multi Photo
+                    // keeps the size rule only.
+                    let group: SensorPreviewMenuOption.Group = resolution.belongsBehindMoreResolutionPage(
+                        mode: camera.settings.mode,
+                        position: camera.settings.position
+                    ) ? .low : .standard
+                    return .init(
+                        id: resolution.rawValue,
+                        title: resolution.displayLabel(portrait: portrait),
+                        group: group
+                    )
+                }
             : CaptureVideoResolution.sortedUnique(menuVideoResolutions)
                 .filter { camera.settings.mode == .video || $0.atLeastHD1080 }
                 .map { resolution in
