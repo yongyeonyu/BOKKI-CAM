@@ -305,17 +305,21 @@ public struct OverlayVectorProjector: Sendable {
     ) -> [OverlayProjectedPath] {
         document.paths.compactMap { path in
             guard path.isRenderable else { return nil }
+            // OVLDRAW1027: a smooth closed path leaves here as its sampled outline, so every
+            // renderer and the hit tester draw it as an ordinary closed polyline.
+            let smooth = path.kind == .smoothClosed
+            let points = smooth ? OverlaySmoothCurve.sampled(path.points) : path.points
             return OverlayProjectedPath(
-                points: path.points.map {
+                points: points.map {
                     let normalized = transform($0, rotation: rotation, mirrored: mirrored)
                     return OverlayProjectedPoint(
                         x: rect.x + normalized.x * rect.width,
                         y: rect.y + normalized.y * rect.height
                     )
                 },
-                closed: path.closed,
+                closed: smooth || path.closed,
                 lineWidth: path.lineWidth,
-                kind: path.kind
+                kind: smooth ? .freehand : path.kind
             )
         }
     }

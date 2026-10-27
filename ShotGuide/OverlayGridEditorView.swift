@@ -23,35 +23,43 @@ import UIKit
 import UniformTypeIdentifiers
 
 // RFC0121006: keep grid/path editor state, gestures, history and save callbacks together.
+// OVLDRAW1027: `shape` picks a whole shape without moving anything; `select` keeps its raw
+// value (UI tests address it) and edits single points.
 private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
+    case shape
     case select
     case move
     case freehand
     case line
     case rectangle
     case ellipse
+    case triangle
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .shape: "Select"
         case .select: "Point"
         case .move: "Move"
         case .freehand: "Draw"
         case .line: "Line"
         case .rectangle: "Rectangle"
         case .ellipse: "Ellipse"
+        case .triangle: "Triangle"
         }
     }
 
     var symbolName: String {
         switch self {
+        case .shape: "cursorarrow"
         case .select: "point.topleft.down.to.point.bottomright.curvepath"
-        case .move: "hand.draw"
+        case .move: "arrow.up.and.down.and.arrow.left.and.right"
         case .freehand: "pencil.tip"
         case .line: "line.diagonal"
         case .rectangle: "rectangle"
         case .ellipse: "circle"
+        case .triangle: "triangle"
         }
     }
 }
@@ -83,6 +91,11 @@ struct OverlayGridEditorView: View {
     @State private var moveDragLast: OverlayNormalizedPoint?
     @State private var selectedPathIndex: Int?
     @State private var errorMessage: String?
+    @State private var canvasSize: CGSize = .zero
+    /// OVLDRAW1027: a Draw stroke held still turns into this shape until the finger lifts.
+    @State private var recognizedShape: OverlayVectorPath?
+    @State private var holdAnchor: CGPoint?
+    @State private var holdTask: Task<Void, Never>?
 
     init(
         slot: CameraOverlayGridSlot,
@@ -164,6 +177,8 @@ struct OverlayGridEditorView: View {
                     .accessibilityIdentifier("shotguide.camera.overlayGrid.editor.anchor0")
                     .accessibilityValue(selectedPathFirstAnchorReadback)
             }
+            .onAppear { canvasSize = proxy.size }
+            .onChange(of: proxy.size) { _, size in canvasSize = size }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.camera.overlayGrid.editor")
@@ -232,7 +247,7 @@ struct OverlayGridEditorView: View {
                         actionButton(
                             "plus.circle",
                             identifier: "addPoint",
-                            enabled: selectedPathIndex != nil,
+                            enabled: pointInsertionSegment != nil,
                             action: insertPointInSelectedPath
                         )
                         actionButton(
@@ -276,7 +291,7 @@ struct OverlayGridEditorView: View {
                     actionButton(
                         "plus.circle",
                         identifier: "addPoint",
-                        enabled: selectedPathIndex != nil,
+                        enabled: pointInsertionSegment != nil,
                         action: insertPointInSelectedPath
                     )
                     actionButton(
@@ -299,6 +314,7 @@ struct OverlayGridEditorView: View {
             tool = candidate
             livePoints.removeAll(keepingCapacity: false)
             gestureStart = nil
+            resetHeldShape()
         } label: {
             VStack(spacing: 3) {
                 Image(systemName: candidate.symbolName)
@@ -471,7 +487,8 @@ struct OverlayGridEditorView: View {
 
     private var selectedPathCanClose: Bool {
         guard let selectedPathIndex, paths.indices.contains(selectedPathIndex) else { return false }
-        return paths[selectedPathIndex].points.count >= 3
+        // A smooth closed curve is closed by definition.
+        return paths[selectedPathIndex].kind != .smoothClosed && paths[selectedPathIndex].points.count >= 3
     }
 
     private var selectedPathStyleReadback: String {
@@ -561,9 +578,10 @@ struct OverlayGridEditorView: View {
 
     private var livePath: OverlayVectorPath? {
         switch tool {
-        case .select, .move:
+        case .shape, .select, .move:
             return nil
         case .freehand:
+            if let recognizedShape { return recognizedShape }
             guard livePoints.count >= 2 else { return nil }
             return OverlayVectorPath(
                 points: livePoints,
@@ -597,6 +615,16 @@ struct OverlayGridEditorView: View {
                 points: ellipsePoints(from: livePoints[0], to: livePoints[1]),
                 closed: true,
                 lineWidth: activeLineWidth,
+                kind: .smoothClosed,
+                strokeColor: activeStrokeColor,
+                dashPattern: activeDashPattern
+            )
+        case .triangle:
+            guard livePoints.count == 2 else { return nil }
+            return OverlayVectorPath(
+                points: trianglePoints(from: livePoints[0], to: livePoints[1]),
+                closed: true,
+                lineWidth: activeLineWidth,
                 kind: .freehand,
                 strokeColor: activeStrokeColor,
                 dashPattern: activeDashPattern
@@ -608,6 +636,15 @@ struct OverlayGridEditorView: View {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
                 let point = normalized(value.location, in: size)
+                if tool == .shape {
+                    // Pick the touched shape (or nothing) once per touch; never move points.
+                    if gestureStart == nil {
+                        gestureStart = point
+                        selectedPointHandle = nil
+                        selectedPathIndex = topmostPathIndex(at: value.location, in: size)
+                    }
+                    return
+                }
                 if tool == .select {
                     if gestureStart == nil {
                         gestureStart = point
@@ -687,17 +724,25 @@ struct OverlayGridEditorView: View {
                 guard let gestureStart else { return }
                 let current = snapped(point, relativeTo: gestureStart)
                 switch tool {
-                case .select, .move:
+                case .shape, .select, .move:
                     return
                 case .freehand:
+                    // OVLDRAW1027: once a held stroke became a shape, it stays that shape.
+                    guard recognizedShape == nil else { return }
+                    restartHoldTimer(at: value.location, in: size)
+                    // Half as many points as before: 0.5 % of the canvas between samples.
                     if let last = livePoints.last,
-                       normalizedDistance(last, current) < 0.0025 { return }
+                       normalizedDistance(last, current) < 0.005 { return }
                     livePoints.append(current)
-                case .line, .rectangle, .ellipse:
+                case .line, .rectangle, .ellipse, .triangle:
                     livePoints = [gestureStart, current]
                 }
             }
             .onEnded { _ in
+                if tool == .shape {
+                    gestureStart = nil
+                    return
+                }
                 if tool == .select {
                     movingPathPoint = nil
                     gestureStart = nil
@@ -723,6 +768,7 @@ struct OverlayGridEditorView: View {
         defer {
             gestureStart = nil
             livePoints.removeAll(keepingCapacity: false)
+            resetHeldShape()
         }
         guard let livePath, livePath.isRenderable else { return }
         pushUndoState()
@@ -830,15 +876,28 @@ struct OverlayGridEditorView: View {
         let maxY = max(start.y, end.y)
         let centerX = (minX + maxX) / 2
         let centerY = (minY + maxY) / 2
-        let radiusX = (maxX - minX) / 2
-        let radiusY = (maxY - minY) / 2
-        return (0..<32).map { index in
-            let angle = Double(index) * 2 * .pi / 32
-            return OverlayNormalizedPoint(
-                x: centerX + radiusX * cos(angle),
-                y: centerY + radiusY * sin(angle)
-            )
-        }
+        // OVLDRAW1027: four anchors (top, right, bottom, left); `.smoothClosed` draws the curve.
+        return [
+            OverlayNormalizedPoint(x: centerX, y: minY),
+            OverlayNormalizedPoint(x: maxX, y: centerY),
+            OverlayNormalizedPoint(x: centerX, y: maxY),
+            OverlayNormalizedPoint(x: minX, y: centerY)
+        ]
+    }
+
+    private func trianglePoints(
+        from start: OverlayNormalizedPoint,
+        to end: OverlayNormalizedPoint
+    ) -> [OverlayNormalizedPoint] {
+        let minX = min(start.x, end.x)
+        let maxX = max(start.x, end.x)
+        let minY = min(start.y, end.y)
+        let maxY = max(start.y, end.y)
+        return [
+            OverlayNormalizedPoint(x: (minX + maxX) / 2, y: minY),
+            OverlayNormalizedPoint(x: maxX, y: maxY),
+            OverlayNormalizedPoint(x: minX, y: maxY)
+        ]
     }
 
     @ViewBuilder
@@ -949,7 +1008,7 @@ struct OverlayGridEditorView: View {
         pushUndoState()
         var points = path.points
         points.remove(at: handle.pointIndex)
-        let minimumPoints = 2
+        let minimumPoints = path.kind == .smoothClosed ? 3 : 2
         if points.count < minimumPoints {
             paths.remove(at: handle.pathIndex)
             selectedPathIndex = paths.isEmpty ? nil : min(handle.pathIndex, paths.count - 1)
@@ -959,24 +1018,104 @@ struct OverlayGridEditorView: View {
         selectedPointHandle = nil
     }
 
-    /// Insert a point into the selected path at the midpoint of its longest
-    /// segment (Point tool add action).
-    private func insertPointInSelectedPath() {
-        guard let index = selectedPathIndex, paths.indices.contains(index) else { return }
+    /// OVLDRAW1027: smallest on-screen gap a new point may leave on either side of it.
+    private static let minimumInsertedPointSpacing: CGFloat = 24
+
+    /// Where "add point" would insert: after the selected point (between it and the next one),
+    /// otherwise the longest segment. Closed shapes include the segment back to the start.
+    /// nil when the new point would sit closer than 24 pt to either neighbour.
+    private var pointInsertionSegment: Int? {
+        guard let index = selectedPathIndex, paths.indices.contains(index) else { return nil }
         let path = paths[index]
-        guard path.points.count >= 2 else { return }
-        var bestSegment = 0
-        var bestLength = -1.0
-        for i in 0..<(path.points.count - 1) {
-            let d = Double(normalizedDistance(path.points[i], path.points[i + 1]))
-            if d > bestLength { bestLength = d; bestSegment = i }
+        let count = path.points.count
+        guard count >= 2, path.kind != .cubicBezier else { return nil }
+        let segmentCount = path.closed || path.kind == .smoothClosed ? count : count - 1
+        func screenLength(_ segment: Int) -> CGFloat {
+            let a = displayPoint(path.points[segment], in: canvasSize)
+            let b = displayPoint(path.points[(segment + 1) % count], in: canvasSize)
+            return hypot(a.x - b.x, a.y - b.y)
         }
+        let segment: Int
+        if let handle = selectedPointHandle, handle.pathIndex == index,
+           handle.pointIndex < segmentCount {
+            segment = handle.pointIndex
+        } else if let longest = (0..<segmentCount).max(by: { screenLength($0) < screenLength($1) }) {
+            segment = longest
+        } else {
+            return nil
+        }
+        return screenLength(segment) / 2 >= Self.minimumInsertedPointSpacing ? segment : nil
+    }
+
+    private func insertPointInSelectedPath() {
+        guard let index = selectedPathIndex, paths.indices.contains(index),
+              let segment = pointInsertionSegment else { return }
+        let path = paths[index]
         pushUndoState()
         var points = path.points
-        let a = points[bestSegment]
-        let b = points[bestSegment + 1]
-        points.insert(OverlayNormalizedPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), at: bestSegment + 1)
+        let a = points[segment]
+        let b = points[(segment + 1) % points.count]
+        points.insert(OverlayNormalizedPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), at: segment + 1)
         paths[index] = replacing(path, points: points)
+        selectedPointHandle = OverlayPathPointHandle(pathIndex: index, pointIndex: segment + 1)
+    }
+
+    private func topmostPathIndex(at location: CGPoint, in size: CGSize) -> Int? {
+        OverlayVectorHitTester().topmostPathIndex(
+            in: OverlayVectorDocument(paths: paths, version: 3),
+            at: OverlayProjectedPoint(x: location.x, y: location.y),
+            projectionRect: OverlayProjectionRect(x: 0, y: 0, width: size.width, height: size.height)
+        )
+    }
+
+    // MARK: - OVLDRAW1027 hold-to-shape
+
+    /// Restarts the 0.5 s hold timer whenever the finger moves more than a little.
+    private func restartHoldTimer(at location: CGPoint, in size: CGSize) {
+        if let holdAnchor, hypot(location.x - holdAnchor.x, location.y - holdAnchor.y) < 6 { return }
+        holdAnchor = location
+        holdTask?.cancel()
+        holdTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, tool == .freehand, gestureStart != nil else { return }
+            recognizeHeldStroke(in: size)
+        }
+    }
+
+    private func recognizeHeldStroke(in size: CGSize) {
+        let stroke = livePoints.map {
+            OverlayProjectedPoint(x: $0.x * size.width, y: $0.y * size.height)
+        }
+        guard let shape = OverlayShapeRecognizer().recognize(stroke) else { return }
+        func normalizedPoints(_ points: [OverlayProjectedPoint]) -> [OverlayNormalizedPoint] {
+            points.map { normalized(CGPoint(x: $0.x, y: $0.y), in: size) }
+        }
+        let points: [OverlayNormalizedPoint]
+        let kind: OverlayVectorPathKind
+        let closed: Bool
+        switch shape {
+        case let .line(start, end):
+            (points, kind, closed) = (normalizedPoints([start, end]), .line, false)
+        case let .ellipse(anchors):
+            (points, kind, closed) = (normalizedPoints(anchors), .smoothClosed, true)
+        case let .rectangle(corners), let .triangle(corners):
+            (points, kind, closed) = (normalizedPoints(corners), .freehand, true)
+        }
+        recognizedShape = OverlayVectorPath(
+            points: points,
+            closed: closed,
+            lineWidth: activeLineWidth,
+            kind: kind,
+            strokeColor: activeStrokeColor,
+            dashPattern: activeDashPattern
+        )
+    }
+
+    private func resetHeldShape() {
+        holdTask?.cancel()
+        holdTask = nil
+        holdAnchor = nil
+        recognizedShape = nil
     }
 
     private var measurementText: String? {

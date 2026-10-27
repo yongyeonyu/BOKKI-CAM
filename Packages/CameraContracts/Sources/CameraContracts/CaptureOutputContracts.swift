@@ -252,6 +252,9 @@ public enum OverlayVectorPathKind: String, Codable, CaseIterable, Sendable {
     case freehand
     case line
     case cubicBezier
+    /// OVLDRAW1027: a closed smooth curve through its points. Four points evenly spaced on a
+    /// circle render an exact circle, so a circle is stored and edited as four points.
+    case smoothClosed
 }
 
 public struct OverlayVectorColor: Codable, Equatable, Sendable {
@@ -312,6 +315,8 @@ public struct OverlayVectorPath: Codable, Equatable, Sendable {
             points.count >= 2
         case .cubicBezier:
             points.count >= 4
+        case .smoothClosed:
+            points.count >= 3
         }
     }
 
