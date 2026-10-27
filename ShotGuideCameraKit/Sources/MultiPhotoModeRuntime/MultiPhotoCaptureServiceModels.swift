@@ -1,14 +1,10 @@
 @preconcurrency import AVFoundation
 import CameraCore
-import CameraHardwareKit
-import CameraMediaProcessing
 import CoreGraphics
 import CoreImage
 import Foundation
 import ImageIO
 import ImagePipeline
-import LUTKit
-import MultiPhotoModeKit
 
 public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
     case multiCamUnavailable

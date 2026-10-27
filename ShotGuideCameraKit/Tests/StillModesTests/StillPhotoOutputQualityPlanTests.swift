@@ -2,6 +2,15 @@ import XCTest
 @testable import StillModes
 
 final class StillPhotoOutputQualityPlanTests: XCTestCase {
+    // NIGHTAUTO1027
+    func testNightRaisesOnlyBalancedToQualityWhenTheOutputAllowsIt() {
+        XCTAssertEqual(StillPhotoOutputQualityPrioritization.balanced.upgradedForNight(true, maximum: .quality), .quality)
+        XCTAssertEqual(StillPhotoOutputQualityPrioritization.balanced.upgradedForNight(false, maximum: .quality), .balanced)
+        XCTAssertEqual(StillPhotoOutputQualityPrioritization.speed.upgradedForNight(true, maximum: .quality), .speed)
+        XCTAssertEqual(StillPhotoOutputQualityPrioritization.balanced.upgradedForNight(true, maximum: .balanced), .balanced)
+        XCTAssertEqual(StillPhotoOutputQualityPrioritization.quality.upgradedForNight(true, maximum: .quality), .quality)
+    }
+
     func testProcessedMaximumQualityEnablesSupportedPipelineFeatures() {
         let plan = StillPhotoOutputQualityPlan.resolve(facts: facts(
             usesProcessedPhoto: true,

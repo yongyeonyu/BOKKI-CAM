@@ -1,11 +1,7 @@
 @preconcurrency import AVFoundation
 import AudioToolbox
 import CameraContracts
-import CameraModesKit
 import CameraPreviewKit
-import CameraSessionRuntime
-import SingleCameraModeRuntime
-import DualAspectModeRuntime
 import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CameraOrientationResolution
 import enum CameraCore.MultiPhotoFocusPointMapper
@@ -14,11 +10,8 @@ import struct CameraCore.LatestPendingAnalysisWork
 import enum CameraCore.HorizonLockMode
 import enum CameraCore.HorizonLockGeometry
 import enum CameraCore.VideoFramingGeometry
-import CameraOverlayKit
 import CameraMediaProcessing
 import CameraUI
-import MultiCameraModes
-import MultiCameraModeRuntime
 import CoreImage
 import CoreVideo
 import LUTKit
@@ -89,6 +82,16 @@ struct LUTCameraPreview: UIViewRepresentable {
 
     func makeUIView(context: Context) -> LUTCameraPreviewView {
         let view = LUTCameraPreviewView(frame: .zero)
+        apply(to: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: LUTCameraPreviewView, context: Context) {
+        apply(to: uiView)
+    }
+
+    /// REVTOP1027: make and update push the same state, so they share one body.
+    private func apply(to view: LUTCameraPreviewView) {
         view.configure(
             sensorDriver: sensorDriver,
             item: item,
@@ -108,29 +111,6 @@ struct LUTCameraPreview: UIViewRepresentable {
         )
         view.setCoordinateConverter(coordinateConverter)
         coordinateConverter?.attach(view)
-        return view
-    }
-
-    func updateUIView(_ uiView: LUTCameraPreviewView, context: Context) {
-        uiView.configure(
-            sensorDriver: sensorDriver,
-            item: item,
-            portraitLighting: portraitLighting,
-            portraitLightingIntensity: portraitLightingIntensity,
-            portraitMode: portraitMode,
-            intensity: intensity,
-            usesVideoColorProfile: usesVideoColorProfile,
-            rotationAngle: rotationAngle,
-            usesHorizonLevelRotation: usesHorizonLevelRotation,
-            mirrored: mirrored,
-            backgroundOnly: backgroundOnly,
-            regionalLUT: regionalLUT,
-            softwareApertureFNumber: softwareApertureFNumber,
-            fillsBounds: fillsBounds,
-            onRendererFailure: onRendererFailure
-        )
-        uiView.setCoordinateConverter(coordinateConverter)
-        coordinateConverter?.attach(uiView)
     }
 
     static func dismantleUIView(_ uiView: LUTCameraPreviewView, coordinator: ()) {
@@ -139,7 +119,9 @@ struct LUTCameraPreview: UIViewRepresentable {
 }
 
 final class LUTCameraPreviewView: UIView, MTKViewDelegate {
-    private struct SegmentationFrame {
+    /// REVTOP1027: every field is an immutable value (`CIImage` is immutable), so the frame
+    /// can cross to the segmentation queue.
+    private struct SegmentationFrame: @unchecked Sendable {
         let source: CIImage
         let timestamp: CMTime
         let sequence: UInt64

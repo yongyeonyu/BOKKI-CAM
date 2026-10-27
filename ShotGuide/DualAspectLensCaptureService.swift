@@ -2,7 +2,6 @@
 @preconcurrency import AVFoundation
 import CameraCore
 import CameraHardwareKit
-import CameraMediaProcessing
 import DualAspectModeRuntime
 import Foundation
 import MultiCameraModes

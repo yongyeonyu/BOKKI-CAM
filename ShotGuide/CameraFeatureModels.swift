@@ -2120,6 +2120,30 @@ struct CaptureResult: Sendable {
         self.savedToPhotos = savedToPhotos
         self.pendingSave = pendingSave
     }
+
+    /// REVTOP1027: a copy with some fields replaced. Nullable fields take a double optional so a
+    /// caller can clear one (`fileURL: .some(nil)`). `pendingSave` is not carried over: every
+    /// copy this replaced built a fresh result, which left it nil.
+    func replacing(
+        data: Data?? = nil,
+        fileURL: URL?? = nil,
+        pairedVideoURL: URL?? = nil,
+        metadata: [String: String]? = nil,
+        photoPayload: PhotoCapturePayload?? = nil,
+        savedToPhotos: Bool? = nil
+    ) -> CaptureResult {
+        CaptureResult(
+            kind: kind,
+            data: data ?? self.data,
+            fileURL: fileURL ?? self.fileURL,
+            pairedVideoURL: pairedVideoURL ?? self.pairedVideoURL,
+            mode: mode,
+            capturedAt: capturedAt,
+            metadata: metadata ?? self.metadata,
+            photoPayload: photoPayload ?? self.photoPayload,
+            savedToPhotos: savedToPhotos ?? self.savedToPhotos
+        )
+    }
 }
 
 /// A serializable snapshot of the public auxiliary data delivered with a

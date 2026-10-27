@@ -429,7 +429,7 @@ final class CameraRecordingRepeatProbe {
         let fault = NSError(domain: AVFoundationErrorDomain, code: AVError.unknown.rawValue,
             userInfo: [NSLocalizedDescriptionKey: "RECICL1005 synthetic recording-start recovery",
                        NSUnderlyingErrorKey: NSError(domain: NSOSStatusErrorDomain, code: -73197)])
-        NotificationCenter.default.post(name: .AVCaptureSessionRuntimeError, object: session,
+        NotificationCenter.default.post(name: AVCaptureSession.runtimeErrorNotification, object: session,
                                         userInfo: [AVCaptureSessionErrorKey: fault])
         try await wait("recovery_start_released", timeout: 45) {
             self.ready && self.camera.settings.mode == .photo

@@ -9,6 +9,14 @@ public enum StillPhotoOutputQualityPrioritization: String, Equatable, Sendable {
     case speed
     case balanced
     case quality
+
+    /// NIGHTAUTO1027: in a night scene a balanced capture is raised to quality so the
+    /// system's multi-frame fusion runs. Speed is an explicit choice (burst, quick take) and
+    /// is kept; nothing is raised past what the output supports.
+    public func upgradedForNight(_ isNight: Bool, maximum: Self) -> Self {
+        guard isNight, self == .balanced, maximum == .quality else { return self }
+        return .quality
+    }
 }
 
 public struct StillPhotoOutputQualityFacts: Equatable, Sendable {

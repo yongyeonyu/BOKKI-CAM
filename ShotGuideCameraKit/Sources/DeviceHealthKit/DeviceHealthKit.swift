@@ -1,4 +1,3 @@
-import CameraContracts
 import Foundation
 
 public enum DeviceThermalState: String, Codable, CaseIterable, Sendable {

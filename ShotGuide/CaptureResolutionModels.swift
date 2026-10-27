@@ -1,10 +1,6 @@
 import AVFoundation
 import CameraCore
 import CameraContracts
-import CameraHardwareKit
-import CameraInteractionKit
-import CameraMediaProcessing
-import CameraModesKit
 import CameraUI
 import CoreGraphics
 import struct DualAspectModeRuntime.DualAspectCaptureResolution
@@ -13,7 +9,6 @@ import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
 import Foundation
 import StillModes
-import VideoModes
 import ImageIO
 
 struct CapturePhotoResolution: RawRepresentable, Codable, Hashable, Sendable {

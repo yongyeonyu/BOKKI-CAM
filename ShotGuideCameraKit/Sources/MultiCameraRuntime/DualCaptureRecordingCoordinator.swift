@@ -1842,13 +1842,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 let metadata = side == "front" ? frontMetadataItems([:]) : backMetadataItems([:])
                 exporter.metadata = metadata
                 do {
+                    // REVTOP1027: `export(to:as:)` throws on failure; the deprecated
+                    // `status`/`error` reads that followed it are gone.
                     try await exporter.export(to: destination, as: .mov)
-                    guard exporter.status == .completed else {
-                        throw exporter.error
-                            ?? captureErrorFactory(
-                                "The \(side) segment passthrough merge did not complete."
-                            )
-                    }
                     for segment in segments {
                         try? FileManager.default.removeItem(at: segment)
                     }
@@ -1879,10 +1875,11 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             width: CGFloat(Int(renderWidth.rounded(.up)) & ~1),
             height: CGFloat(Int(renderHeight.rounded(.up)) & ~1)
         )
-        let layerInstruction = AVMutableVideoCompositionLayerInstruction(
+        // REVTOP1027: iOS 26 `Configuration` values replace the deprecated mutable types. The
+        // one layer carries every segment's transform keyframe, as the shared mutable layer did.
+        var layerConfiguration = AVVideoCompositionLayerInstruction.Configuration(
             assetTrack: compositionVideo
         )
-        var instructions: [AVMutableVideoCompositionInstruction] = []
         for (range, displaySize, preferredTransform) in videoRanges {
             let scale = min(
                 renderSize.width / max(displaySize.width, 1),
@@ -1896,18 +1893,22 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     y: (renderSize.height - displaySize.height * scale) / 2
                 )
             )
-            layerInstruction.setTransform(transform, at: range.start)
-            let instruction = AVMutableVideoCompositionInstruction()
-            instruction.timeRange = range
-            instruction.layerInstructions = [layerInstruction]
-            instructions.append(instruction)
+            layerConfiguration.setTransform(transform, at: range.start)
         }
-        let videoComposition = AVMutableVideoComposition()
-        videoComposition.instructions = instructions
-        videoComposition.renderSize = renderSize
-        videoComposition.frameDuration = maximumVideoFrameRate > 0
+        let layerInstruction = AVVideoCompositionLayerInstruction(configuration: layerConfiguration)
+        let instructions = videoRanges.map { range, _, _ in
+            AVVideoCompositionInstruction(configuration: .init(
+                layerInstructions: [layerInstruction],
+                timeRange: range
+            ))
+        }
+        var compositionConfiguration = AVVideoComposition.Configuration()
+        compositionConfiguration.instructions = instructions
+        compositionConfiguration.renderSize = renderSize
+        compositionConfiguration.frameDuration = maximumVideoFrameRate > 0
             ? CMTime(seconds: 1 / Double(maximumVideoFrameRate), preferredTimescale: 60_000)
             : CMTime(value: 1, timescale: 60)
+        let videoComposition = AVVideoComposition(configuration: compositionConfiguration)
         guard let exporter = AVAssetExportSession(
             asset: composition,
             presetName: AVAssetExportPresetHighestQuality
@@ -1918,10 +1919,6 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         let metadata = side == "front" ? frontMetadataItems([:]) : backMetadataItems([:])
         exporter.metadata = metadata
         try await exporter.export(to: destination, as: .mov)
-        guard exporter.status == .completed else {
-            throw exporter.error
-                ?? captureErrorFactory("The \(side) segment merge did not complete.")
-        }
         for segment in segments {
             try? FileManager.default.removeItem(at: segment)
         }
@@ -2030,10 +2027,6 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
         exporter.metadata = try await asset.load(.metadata)
         try await exporter.export(to: temporaryURL, as: .mov)
-        guard exporter.status == .completed else {
-            throw exporter.error
-                ?? captureErrorFactory("The \(side) audio alignment export did not complete.")
-        }
         _ = try FileManager.default.replaceItemAt(url, withItemAt: temporaryURL)
         record("multicam_recording_audio_aligned", fields: [
             "side": side,

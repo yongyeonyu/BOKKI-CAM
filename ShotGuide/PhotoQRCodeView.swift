@@ -1,5 +1,4 @@
 import CameraCore
-import ImagePipeline
 import ImageIO
 import SwiftUI
 import UIKit
@@ -22,7 +21,7 @@ struct LiveQRCodeChip: View {
                         Text("Open QR Link")
                         Text(verbatim: url.host ?? url.absoluteString).font(.caption).foregroundStyle(.white.opacity(0.8))
                     } else if codes.count > 1 {
-                        Text("QR Codes") + Text(verbatim: " · \(codes.count)")
+                        Text("\(Text("QR Codes"))\(Text(verbatim: " · \(codes.count)"))")
                     } else {
                         Text("View QR Code")
                     }

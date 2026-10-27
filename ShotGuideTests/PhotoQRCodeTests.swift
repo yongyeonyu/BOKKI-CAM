@@ -4,7 +4,6 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
 import XCTest
-@testable import ShotGuide
 
 /// QRPHOTO106: real Vision decoding on the device; generated images do not
 /// create/delete Photos items or open an external website during testing.

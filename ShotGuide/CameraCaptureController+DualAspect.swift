@@ -11,12 +11,8 @@ import Observation
 import AVKit
 import os
 import CoreVideo
-import CameraHardwareKit
-import CameraInteractionKit
 import CameraMediaProcessing
 import CameraPreviewKit
-import CameraSessionRuntime
-import SingleCameraModeRuntime
 import enum CameraCore.CameraMode
 import enum CameraCore.HorizonLockMode
 import enum CameraCore.CameraPhysicalOrientation
@@ -38,15 +34,12 @@ import struct CameraCore.MultiPhotoDimensions
 import struct CameraCore.MultiPhotoCalibrationProfile
 import enum CameraCore.MultiPhotoCompositionFOV
 import struct CameraCore.MultiPhotoCompositionRequest
-import CameraModesKit
 import CameraUI
 import CameraContracts
-import DeviceHealthKit
 import MultiCameraModes
 import MultiCameraModeRuntime
 import Combine
 import LUTKit
-import VideoModes
 @preconcurrency import CoreLocation
 import CoreMotion
 import CryptoKit

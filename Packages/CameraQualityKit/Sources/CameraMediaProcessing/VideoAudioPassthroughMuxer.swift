@@ -85,14 +85,22 @@ public enum VideoAudioPassthroughMuxer {
         exporter.metadata = try await videoAsset.load(.metadata)
         exporter.timeRange = CMTimeRange(start: .zero, duration: time(outputDuration))
         do {
+            // REVTOP1027: the export session is used from both closures by design; the box says so.
+            let exporterBox = ExportSessionBox(exporter)
             try await withTaskCancellationHandler(operation: { @Sendable in
-                try await exporter.export(to: destination, as: .mov)
+                try await exporterBox.value.export(to: destination, as: .mov)
                 try Task.checkCancellation()
-            }, onCancel: { exporter.cancelExport() })
+            }, onCancel: { exporterBox.value.cancelExport() })
         } catch {
             try? FileManager.default.removeItem(at: destination)
             throw error
         }
         return destination
     }
+}
+
+/// REVTOP1027: lets the cancellation handler reach the same export session as the operation.
+private struct ExportSessionBox: @unchecked Sendable {
+    let value: AVAssetExportSession
+    init(_ value: AVAssetExportSession) { self.value = value }
 }

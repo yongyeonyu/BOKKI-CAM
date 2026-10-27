@@ -638,7 +638,9 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
                 presentationTime: CMTime(seconds: outputSeconds, preferredTimescale: 60_000),
                 duration: CMTime(seconds: 1 / frameRate, preferredTimescale: 60_000)) { [weak self] status, flags, sample in
                 guard let self else { return }
+                let sampleBox = UncheckedSendableBox(sample)
                 self.queue.async {
+                    let sample = sampleBox.value
                     guard self.failureReason == nil else { return }
                     guard status == noErr, !flags.contains(.frameDropped), let sample,
                           let format = CMSampleBufferGetFormatDescription(sample) else {
@@ -716,10 +718,11 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
                 fail("audio_writer_backpressure_timeout"); return
             }
             audioDrainRequested = true
+            let inputBox = UncheckedSendableBox(input)
             queue.asyncAfter(deadline: .now() + .milliseconds(2)) { [weak self] in
                 guard let self else { return }
                 self.audioDrainRequested = false
-                self.drainWriterAudio(input)
+                self.drainWriterAudio(inputBox.value)
             }
         }
         if pendingWriterAudio.isEmpty { audioBlockedAt = nil }
@@ -774,8 +777,11 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
         isFinished = true
         finishCompletion = nil
         videoInput.markAsFinished(); audioInput?.markAsFinished()
+        let writerBox = UncheckedSendableBox(writer)
         writer.finishWriting { [self] in
-            queue.async {
+            // REVTOP1027: the inner closure captures `self` explicitly (Swift 6 capture rule).
+            queue.async { [self] in
+                let writer = writerBox.value
                 guard writer.status == .completed,
                       let attributes = try? FileManager.default.attributesOfItem(atPath: outputURL.path),
                       let fileSize = (attributes[.size] as? NSNumber)?.int64Value,

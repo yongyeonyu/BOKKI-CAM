@@ -364,6 +364,15 @@ public final class MultiCameraCaptureGraphRuntime {
                 session.addOutputWithNoConnections(backOutput)
                 try addVideoConnection(input: newFrontInput, output: frontOutput)
                 try addVideoConnection(input: newBackInput, output: backOutput)
+                // NIGHTAUTO1027: iOS 27 hardware low-light video noise reduction. It is active on
+                // one output at a time, and its default automatic enablement targets movie file
+                // outputs, which this graph does not use. Ask for it on the back (main) output in
+                // this same configuration so the commit below applies it; a connection that does
+                // not support it ignores the request. The app records the readback.
+                if #available(iOS 27.0, *) {
+                    frontOutput.connection(with: .video)?.automaticallyEnablesLowLightVideoNoiseReduction = false
+                    backOutput.connection(with: .video)?.automaticallyEnablesLowLightVideoNoiseReduction = true
+                }
 
                 if CameraHardwareDiscovery.authorizationState(for: .audio) == .authorized,
                    let candidateAudioInput = CameraHardwareDiscovery.makeDefaultAudioInput(),

@@ -49,7 +49,7 @@ let package = Package(
             name: "CameraCore",
             dependencies: [.product(name: "CameraContracts", package: "CameraContracts")],
             sources: [
-                "CameraCore.swift", "HorizonLeveling.swift", "HorizonLockContracts.swift", "MediaTimelineSelection.swift",
+                "CameraCore.swift", "UncheckedSendableBox.swift", "HorizonLeveling.swift", "HorizonLockContracts.swift", "MediaTimelineSelection.swift",
                 "RealtimeVideoPairingPolicy.swift", "ScreenPiPQualityPolicy.swift", "MediaWallClock.swift",
                 "RecordingElapsedClock.swift",
                 "HorizonLockGeometry.swift", "HorizonLockAlgorithm.swift",

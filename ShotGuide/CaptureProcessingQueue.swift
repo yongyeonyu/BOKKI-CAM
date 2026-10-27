@@ -1,12 +1,11 @@
 import CameraCore
-import DeviceHealthKit
 import Foundation
 import UIKit
 
 struct CaptureProcessingOperation: Identifiable, Sendable {
     enum Kind: String, Sendable, Equatable {
         case encodePhoto, colorGrading, aperture, portraitLighting, photoComposition, livePhoto
-        case pip, hud, audioMix, dualAspect, denoise, slowMotion, timeLapse
+        case pip, hud, audioMix, dualAspect, denoise, voiceIsolation, slowMotion, timeLapse
         var localizationKey: String { "camera.processing.operation." + rawValue }
     }
     let kind: Kind

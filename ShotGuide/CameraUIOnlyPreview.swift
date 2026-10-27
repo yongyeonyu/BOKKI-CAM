@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import CameraContracts
 
 // MDMUIX1001: display fixtures shared by UI-only device tests and simulator tests.
 // These values never represent physical camera capability or capture readiness.

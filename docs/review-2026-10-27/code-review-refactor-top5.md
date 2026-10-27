@@ -181,3 +181,29 @@ periphery 줄 번호로 선언을 지우는 스크립트에 결함이 두 개 �
 
 - iPhone Duo 시뮬레이터 산출물은 대표님 결정으로 폐기했다. 기록은 `test.md` DUOSIM1027.
 - 같은 앞부분에서 기본 DerivedData로 기기 빌드를 몇 번 했다(§6 "DerivedData 하나만" 위반). 이번 리뷰부터는 고정 경로만 사용했다.
+
+## 8. 2차 수정 (같은 날, 대표님 요청 "2·3·4 실행")
+
+- **E3–E10 수정**:
+  - E3: 정지 타임아웃이 나도 파일을 보존하고, 늦게 오는 `didFinish`가 저장한다.
+  - E4·E5: 마이크 추가·교체가 commit 실패를 존중한다.
+  - E6: Horizon·타임랩스 출력 부착에서 commit 실패를 던진다.
+  - E7: 가로 프레이밍이 실패하면 원본을 저장한다(`video_framing_failed_original_kept`).
+  - E8: 시네마틱 파생본 저장 실패를 녹화 실패와 분리한다.
+  - E9: 앞선 초점 대기를 취소한다.
+  - E10: depth commit이 실패하면 `commit_failed`로 기록한다.
+- **C6–C9, C12 수정**:
+  - C6: 멀티캠 ready를 off-main에서 제한 시간을 두고 읽는다.
+  - C7: UI 리드백이 세션을 읽지 않는다.
+  - C8: 멀티포토 옵저버가 `queue`에서 읽는다.
+  - C9: commit 중첩으로 2회를 1회로 줄였다.
+  - C12: wedge 상태를 먼저 확인한다.
+  - **C10은 미수정**: 녹화 시작 commit 사이에 await(안정화 정착, Horizon 준비)가 있어서 합칠 수 없다. 합치면 E4의 실패 감지도 깨진다.
+- **리팩토링**: `CaptureResult.replacing`(15곳 변환, 필드 전부를 바꾸는 2곳은 원래 형태 유지), 프리뷰 make/update 4쌍을 `apply(to:)`로 통합(−58줄).
+- **경고**: 전체 재빌드 기준 고유 경고 174 → **3**.
+  - 남은 3건:
+    - CI 필터 합성 2건: LUT와 DualAspect의 CI 경로. iOS 26용 `Configuration` 대체가 없고, 대체 initializer는 iOS 27 전용이다.
+    - `BubbleLevelHaptics`의 async 제안 1건: 시작 대기 구조를 바꿔야 해서 그대로 두었다.
+  - CIKernel 8곳은 Metal로 교체했다(`CameraMetalImageKernels`, 기존 결과와 최대 차이 0.66/255). `VTSessionCopyProperty`가 매번 참조 하나씩 새던 문제도 고쳤다.
+- **미사용 코드**: 미사용 import 200개와 연쇄로 생긴 미사용 선언 3개를 지웠다. 빌드 오류 없이 한 번에 통과했다.
+- **검증**: `build-for-testing` 성공, ShotGuideCameraKit 822 / CameraQualityKit 127 통과·실패 0, 감사 통과. **실기기 미검증.**

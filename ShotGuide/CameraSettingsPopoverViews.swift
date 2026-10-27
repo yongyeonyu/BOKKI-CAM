@@ -3,14 +3,10 @@ import enum CameraCore.HorizonLockResponsiveness
 import CameraCore
 import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiPhotoCompositionFOV
-import CameraInteractionKit
-import CameraMediaProcessing
 import CameraUI
-import MultiCameraModes
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
-import VideoModes
 import Foundation
 import PhotosUI
 import SwiftUI

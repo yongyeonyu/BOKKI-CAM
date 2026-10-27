@@ -191,6 +191,11 @@ actor CameraCaptureService {
     private var horizonLockProcessor: HorizonLockFrameProcessor?
     private var horizonExposureBaselines: [String: (format: AVCaptureDevice.Format, duration: CMTime)] = [:]
     private var horizonLowLightTask: Task<Void, Never>?
+    /// NIGHTAUTO1027: automatic night handling for the single-camera session.
+    private var nightSceneState = NightScenePolicy.State()
+    private var nightSceneTask: Task<Void, Never>?
+    /// The auto-exposure ceiling before night lengthened it, kept per format.
+    private var nightExposureBaseline: (format: AVCaptureDevice.Format, duration: CMTime)?
     private var horizonLowLightRelaxed = false
     private var horizonLockRecorder: HorizonLockMediaSink?
     private var horizonLockAudioDelegate: HorizonLockAudioSampleBufferDelegate?
@@ -251,6 +256,9 @@ actor CameraCaptureService {
     private var timeLapseRecorder: TimeLapseRecordingCoordinator?
     private var recordingSettings: ShotGuideCaptureSettings?
     private var recordingURL: URL?
+    /// REVTOP1027 (E3): a take whose stop timed out. AVFoundation may still be finishing the
+    /// file, so it is not deleted; its late `didFinish` keeps or saves it.
+    private var stopTimedOutRecordingURL: URL?
     private var recordingMetadataSnapshot: CaptureMetadataSnapshot?
     private var captureControls: [AVCaptureControl] = []
     private var configuredCaptureFrameRate: Double = 0
@@ -992,6 +1000,7 @@ actor CameraCaptureService {
         zoomOperationGeneration &+= 1
         horizonLowLightTask?.cancel()
         horizonLowLightTask = nil
+        cancelNightSceneMonitor()
         sessionRuntime.stopRunning()
         releaseHorizonAudioSession()
         cancelHorizonLockReadinessWatch()
@@ -1006,6 +1015,7 @@ actor CameraCaptureService {
         zoomOperationGeneration &+= 1
         horizonLowLightTask?.cancel()
         horizonLowLightTask = nil
+        cancelNightSceneMonitor()
         if movieContinuation != nil {
             CameraDiagnostics.shared.record("recording_stop_cancelled_for_graph_reset")
             completeMovieRecording(.failure(CaptureError.cancelled))
@@ -1327,8 +1337,12 @@ actor CameraCaptureService {
         videoFrameQueue = nil
         videoDataMultiplexer.setSink(nil)
         if detachesOutputs {
+            // REVTOP1027 (C9): configuration blocks nest and apply only at the outermost commit
+            // (AVCaptureSession.h), so the two updates below cost one live-graph commit, not two.
+            session.beginConfiguration()
             updateVideoDataDelegate()
             updatePreviewDepthOutput()
+            try? Self.commitCatchingObjCException(session)
         }
         videoFrameSinkRebindAppliedCount &+= 1
         CameraDiagnostics.shared.record("video_frame_sink_rebind", fields: [
@@ -1409,9 +1423,14 @@ actor CameraCaptureService {
         videoFrameSink = sink
         videoFrameQueue = queue
         videoDataMultiplexer.setSink(sink, generation: generation)
-        updateVideoDataDelegate()
         if previewDepthOutputNeedsRefresh() {
+            // REVTOP1027 (C9): one outer block so both updates share a single commit.
+            session.beginConfiguration()
+            updateVideoDataDelegate()
             updatePreviewDepthOutput()
+            try? Self.commitCatchingObjCException(session)
+        } else {
+            updateVideoDataDelegate()
         }
         videoFrameSinkRebindAppliedCount &+= 1
         CameraDiagnostics.shared.record("video_frame_sink_rebind", fields: [
@@ -1787,6 +1806,12 @@ actor CameraCaptureService {
         return microphoneReadinessReport
     }
 
+    /// REVTOP1027: whether the take used the enhanced built-in microphone pair; voice isolation
+    /// follows it automatically.
+    func usesEnhancedMicrophoneRoute() -> Bool {
+        appliedMicrophoneRoute?.enhanced == true
+    }
+
     func currentCapability() -> CaptureCapability {
         refreshedActiveCapability()
     }
@@ -1919,16 +1944,8 @@ actor CameraCaptureService {
             if let identifier = nativeSave.identifier {
                 metadata["nativeOriginalPhotoLibraryIdentifier"] = identifier
             }
-            savedResult = CaptureResult(
-                kind: result.kind,
-                data: result.data,
-                fileURL: result.fileURL,
-                pairedVideoURL: result.pairedVideoURL,
-                mode: result.mode,
-                capturedAt: result.capturedAt,
-                metadata: metadata,
-                photoPayload: result.photoPayload,
-                savedToPhotos: result.savedToPhotos
+            savedResult = result.replacing(
+                metadata: metadata
             )
         } else if deferPhotoSave {
             // PHSAVE1025: the payload is on disk and its journal is written, so
@@ -2236,11 +2253,9 @@ actor CameraCaptureService {
             captureTelemetry["device_type"] = device.deviceType.rawValue
         }
         CameraDiagnostics.shared.record("photo_native_capture_telemetry", fields: captureTelemetry)
-        return CaptureResult(kind: result.kind, data: result.data,
-            fileURL: result.fileURL, pairedVideoURL: result.pairedVideoURL,
-            mode: result.mode, capturedAt: result.capturedAt,
-            metadata: timedMetadata, photoPayload: result.photoPayload,
-            savedToPhotos: result.savedToPhotos)
+        return result.replacing(
+            metadata: timedMetadata
+        )
     }
 
     private func finalizedPhotoResult(
@@ -2262,16 +2277,8 @@ actor CameraCaptureService {
             var metadata = transformed.metadata
             metadata["calibrationProfile"] = profile.identifier
             metadata["calibrationSource"] = profile.source
-            transformed = CaptureResult(
-                kind: transformed.kind,
-                data: transformed.data,
-                fileURL: transformed.fileURL,
-                pairedVideoURL: transformed.pairedVideoURL,
-                mode: transformed.mode,
-                capturedAt: transformed.capturedAt,
-                metadata: metadata,
-                photoPayload: transformed.photoPayload,
-                savedToPhotos: transformed.savedToPhotos
+            transformed = transformed.replacing(
+                metadata: metadata
             )
         }
         return transformed
@@ -2314,16 +2321,10 @@ actor CameraCaptureService {
         metadata["portraitLightingFallbackReason"] = rendered.status.fallbackReason?.rawValue ?? "none"
         metadata["portraitLightingUnavailableReason"] = rendered.status.unavailableReason?.rawValue ?? "none"
         metadata["portraitLightingStatus"] = rendered.status.readbackValue
-        return CaptureResult(
-            kind: result.kind,
-            data: rendered.data,
-            fileURL: result.fileURL,
-            pairedVideoURL: result.pairedVideoURL,
-            mode: result.mode,
-            capturedAt: result.capturedAt,
+        return result.replacing(
+            data: .some(rendered.data),
             metadata: metadata,
-            photoPayload: payload,
-            savedToPhotos: result.savedToPhotos
+            photoPayload: .some(payload)
         )
     }
 
@@ -2480,16 +2481,8 @@ actor CameraCaptureService {
             .joined(separator: ",")
         metadata["focusStackDurationMilliseconds"] = String(Int(duration * 1_000))
         metadata["pipeline"] = "native_focus_fallback"
-        return CaptureResult(
-            kind: result.kind,
-            data: result.data,
-            fileURL: result.fileURL,
-            pairedVideoURL: result.pairedVideoURL,
-            mode: result.mode,
-            capturedAt: result.capturedAt,
-            metadata: metadata,
-            photoPayload: result.photoPayload,
-            savedToPhotos: result.savedToPhotos
+        return result.replacing(
+            metadata: metadata
         )
     }
 
@@ -2510,6 +2503,9 @@ actor CameraCaptureService {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
+                // REVTOP1027 (E9): a second lock supersedes the first. Resume the earlier
+                // waiter and cancel its timeout so neither is left behind.
+                completeFocusLock(.failure(CancellationError()))
                 focusContinuation = continuation
                 focusTimeoutTask = Task.detached(priority: .userInitiated) { [weak self] in
                     do {
@@ -2593,9 +2589,10 @@ actor CameraCaptureService {
             var metadata = result.metadata
             metadata["shotguideAspectRatio"] = cropSettings.photoAspectRatio.rawValue
             metadata["shotguidePortraitAspectCrop"] = "true"
-            return CaptureResult(kind: result.kind, data: croppedData, fileURL: result.fileURL,
-                pairedVideoURL: result.pairedVideoURL, mode: result.mode, capturedAt: result.capturedAt,
-                metadata: metadata, photoPayload: result.photoPayload, savedToPhotos: result.savedToPhotos)
+            return result.replacing(
+                data: .some(croppedData),
+                metadata: metadata
+            )
         }
         guard settings.photoAspectRatio != .fourByThree,
               settings.mode == .photo,
@@ -2608,16 +2605,9 @@ actor CameraCaptureService {
         }
         var metadata = result.metadata
         metadata["shotguideAspectRatio"] = settings.photoAspectRatio.rawValue
-        return CaptureResult(
-            kind: result.kind,
-            data: croppedData,
-            fileURL: result.fileURL,
-            pairedVideoURL: result.pairedVideoURL,
-            mode: result.mode,
-            capturedAt: result.capturedAt,
-            metadata: metadata,
-            photoPayload: result.photoPayload,
-            savedToPhotos: result.savedToPhotos
+        return result.replacing(
+            data: .some(croppedData),
+            metadata: metadata
         )
     }
 
@@ -2665,16 +2655,9 @@ actor CameraCaptureService {
         ])
         var metadata = result.metadata
         metadata["shotguideHorizonLevelledDegrees"] = String(format: "%.2f", roll * 180 / .pi)
-        return CaptureResult(
-            kind: result.kind,
-            data: levelledData,
-            fileURL: result.fileURL,
-            pairedVideoURL: result.pairedVideoURL,
-            mode: result.mode,
-            capturedAt: result.capturedAt,
-            metadata: metadata,
-            photoPayload: result.photoPayload,
-            savedToPhotos: result.savedToPhotos
+        return result.replacing(
+            data: .some(levelledData),
+            metadata: metadata
         )
     }
 
@@ -3090,6 +3073,7 @@ actor CameraCaptureService {
         movieDelegate = delegate
         recordingSettings = currentSettings
         recordingURL = url
+        stopTimedOutRecordingURL = nil
         configureMovieOutput(for: requested)
         recordMovieFrameRateReadback(for: requested, phase: "output_configured")
         movieOutput.metadata = metadataSnapshot.quickTimeMetadataItems
@@ -3218,7 +3202,7 @@ actor CameraCaptureService {
                 airPodsVideoOrigin = recorder.videoTimelineOriginSeconds.flatMap(audioHostSeconds)
                 let url = recorder.didApplyFinalAspectCrop
                     ? rawURL
-                    : try await Self.applyVideoAspectCropIfNeeded(
+                    : await Self.videoAspectCropKeepingOriginal(
                         at: rawURL,
                         aspect: settings.aspectRatio,
                         forceLandscape: settings.singleCameraMode == .video && settings.forcesLandscapeVideoOutput
@@ -3271,7 +3255,7 @@ actor CameraCaptureService {
             restoreIdlePreviewConfiguration(for: settings)
             do {
                 let summary = try await recorder.finish()
-                let croppedURL = try await Self.applyVideoAspectCropIfNeeded(
+                let croppedURL = await Self.videoAspectCropKeepingOriginal(
                     at: summary.outputURL,
                     aspect: settings.aspectRatio,
                     forceLandscape: settings.singleCameraMode == .video && settings.forcesLandscapeVideoOutput
@@ -3326,7 +3310,8 @@ actor CameraCaptureService {
             horizonLockAudioDelegate?.setSink(nil)
         }
         defer {
-            if recordingLifecycleGeneration == stopGeneration {
+            // A timed-out stop leaves the snapshot for the late finish that saves the take.
+            if recordingLifecycleGeneration == stopGeneration, stopTimedOutRecordingURL == nil {
                 recordingMetadataSnapshot = nil
             }
         }
@@ -3359,7 +3344,9 @@ actor CameraCaptureService {
                                                    transformObserver: horizonLockTransformObserver)
                 configureAudioWaveformDelegate()
             }
-            if let pendingURL { Self.removeFailedRecording(at: pendingURL, stage: "writer") }
+            if let pendingURL, pendingURL != stopTimedOutRecordingURL {
+                Self.removeFailedRecording(at: pendingURL, stage: "writer")
+            }
             restoreIdlePreviewConfiguration(for: stoppedSettings)
             lifecycle = .failed
             throw error
@@ -3379,16 +3366,8 @@ actor CameraCaptureService {
                 }
                 var metadata = result.metadata
                 metadata.merge(readbackMetadata) { _, new in new }
-                result = CaptureResult(
-                    kind: result.kind,
-                    data: result.data,
-                    fileURL: result.fileURL,
-                    pairedVideoURL: result.pairedVideoURL,
-                    mode: result.mode,
-                    capturedAt: result.capturedAt,
-                    metadata: metadata,
-                    photoPayload: result.photoPayload,
-                    savedToPhotos: result.savedToPhotos
+                result = result.replacing(
+                    metadata: metadata
                 )
             } catch {
                 guard recordingLifecycleGeneration == stopGeneration else {
@@ -3410,16 +3389,8 @@ actor CameraCaptureService {
                 ])
                 var metadata = result.metadata
                 metadata["recordingReadbackFailure"] = reason
-                result = CaptureResult(
-                    kind: result.kind,
-                    data: result.data,
-                    fileURL: result.fileURL,
-                    pairedVideoURL: result.pairedVideoURL,
-                    mode: result.mode,
-                    capturedAt: result.capturedAt,
-                    metadata: metadata,
-                    photoPayload: result.photoPayload,
-                    savedToPhotos: result.savedToPhotos
+                result = result.replacing(
+                    metadata: metadata
                 )
             }
         }
@@ -3429,22 +3400,14 @@ actor CameraCaptureService {
             // here would discard source pixels and block staging on an extra
             // full-length export before either role can be produced.
             if let url = result.fileURL, result.mode != .cinematic, result.mode != .dualAspect {
-                let cropped = try await Self.applyVideoAspectCropIfNeeded(
+                let cropped = await Self.videoAspectCropKeepingOriginal(
                     at: url,
                     aspect: stoppedSettings.aspectRatio,
                     forceLandscape: stoppedSettings.mode == .video && stoppedSettings.forcesLandscapeVideoOutput
                 )
                 if cropped != url {
-                    result = CaptureResult(
-                        kind: result.kind,
-                        data: result.data,
-                        fileURL: cropped,
-                        pairedVideoURL: result.pairedVideoURL,
-                        mode: result.mode,
-                        capturedAt: result.capturedAt,
-                        metadata: result.metadata,
-                        photoPayload: result.photoPayload,
-                        savedToPhotos: result.savedToPhotos
+                    result = result.replacing(
+                        fileURL: .some(cropped)
                     )
                 }
             }
@@ -3517,18 +3480,28 @@ actor CameraCaptureService {
                     if recordingLifecycleGeneration == stopGeneration {
                         restoreIdlePreviewConfiguration(for: stoppedSettings)
                     }
-                    result = CaptureResult(kind: result.kind, fileURL: result.fileURL,
-                        pairedVideoURL: derivative, mode: result.mode, capturedAt: result.capturedAt,
-                        metadata: fields, savedToPhotos: result.savedToPhotos)
+                    result = result.replacing(
+                        data: .some(nil),
+                        pairedVideoURL: .some(derivative),
+                        metadata: fields,
+                        photoPayload: .some(nil)
+                    )
                 }
             }
             if shouldSave, let url = result.fileURL {
                 let originalSaved = try await saveVideoToLibrary(url, metadataSnapshot: metadataSnapshot)
                 guard recordingLifecycleGeneration == stopGeneration else { throw CaptureError.cancelled }
                 if result.mode == .cinematic, let derivative = result.pairedVideoURL {
-                    let derivativeSaved = try await saveVideoToLibrary(derivative, metadataSnapshot: metadataSnapshot)
+                    // REVTOP1027 (E8): the original is already in Photos here. A failed
+                    // derivative save is recorded, not reported as a failed recording.
+                    do {
+                        let derivativeSaved = try await saveVideoToLibrary(derivative, metadataSnapshot: metadataSnapshot)
+                        result.savedToPhotos = originalSaved && derivativeSaved
+                    } catch {
+                        CameraDiagnostics.shared.record(error: error, event: "cinematic_derivative_save_failed_original_saved")
+                        result.savedToPhotos = originalSaved
+                    }
                     guard recordingLifecycleGeneration == stopGeneration else { throw CaptureError.cancelled }
-                    result.savedToPhotos = originalSaved && derivativeSaved
                 } else {
                     result.savedToPhotos = originalSaved
                 }
@@ -3550,6 +3523,26 @@ actor CameraCaptureService {
     /// can size the shared writer without duplicating this table.
     private static func aspectCropRatio(for aspect: CameraAspectRatio) -> CGFloat? {
         VideoFramingGeometry.videoAspectCropRatio(for: aspect)
+    }
+
+    /// REVTOP1027 (E7): a failed landscape framing used to throw before the Photos save, so
+    /// the original stayed only in app storage with no recovery job. The take is the user's
+    /// footage either way: keep the original, save it, and record the framing failure.
+    static func videoAspectCropKeepingOriginal(
+        at url: URL,
+        aspect: CameraAspectRatio,
+        forceLandscape: Bool
+    ) async -> URL {
+        do {
+            return try await applyVideoAspectCropIfNeeded(at: url, aspect: aspect, forceLandscape: forceLandscape)
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "video_framing_failed_original_kept", fields: [
+                "aspect": aspect.rawValue,
+                "force_landscape": String(forceLandscape),
+                "original_exists": String(FileManager.default.fileExists(atPath: url.path))
+            ])
+            return url
+        }
     }
 
     static func applyVideoAspectCropIfNeeded(
@@ -3588,16 +3581,10 @@ actor CameraCaptureService {
         // aspect tolerance can otherwise retain pixels outside the shown box.
         if renderSize == CGSize(width: displayW, height: displayH) { return url }
 
-        let composition = AVMutableVideoComposition()
-        composition.renderSize = renderSize
-        composition.sourceTrackIDForFrameTiming = track.trackID
+        // REVTOP1027: iOS 26 `Configuration` values replace the deprecated mutable composition types.
         let frameRate = (try? await track.load(.nominalFrameRate)) ?? 30
-        composition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, frameRate.rounded())))
-
-        let instruction = AVMutableVideoCompositionInstruction()
         let duration = (try? await asset.load(.duration)) ?? .positiveInfinity
-        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
-        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+        var layer = AVVideoCompositionLayerInstruction.Configuration(assetTrack: track)
         // A pure 90/180-degree track rotation puts pixels at negative origins.
         // Normalize the transformed bounds before centering the crop; otherwise
         // export can succeed while sampling entirely outside the image.
@@ -3607,8 +3594,16 @@ actor CameraCaptureService {
             CGAffineTransform(translationX: tx, y: ty)
         )
         layer.setTransform(transform, at: .zero)
-        instruction.layerInstructions = [layer]
-        composition.instructions = [instruction]
+        let instruction = AVVideoCompositionInstruction(configuration: .init(
+            layerInstructions: [AVVideoCompositionLayerInstruction(configuration: layer)],
+            timeRange: CMTimeRange(start: .zero, duration: duration)
+        ))
+        var compositionConfiguration = AVVideoComposition.Configuration()
+        compositionConfiguration.renderSize = renderSize
+        compositionConfiguration.sourceTrackIDForFrameTiming = track.trackID
+        compositionConfiguration.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, frameRate.rounded())))
+        compositionConfiguration.instructions = [instruction]
+        let composition = AVVideoComposition(configuration: compositionConfiguration)
 
         let outURL = url.deletingLastPathComponent()
             .appendingPathComponent("cropped-\(aspect.rawValue.replacingOccurrences(of: ":", with: "x"))-\(url.lastPathComponent)")
@@ -3632,16 +3627,20 @@ actor CameraCaptureService {
             presetName: cropPreset
         ) else { return try originalOrFailure() }
         export.videoComposition = composition
-        export.outputURL = outURL
-        export.outputFileType = .mov
 
-        await export.export()
-        guard export.status == .completed,
-              FileManager.default.fileExists(atPath: outURL.path) else {
+        // REVTOP1027: `export(to:as:)` throws instead of reporting through the deprecated
+        // `status`/`error` pair.
+        var exportError: Error?
+        do {
+            try await export.export(to: outURL, as: .mov)
+        } catch {
+            exportError = error
+        }
+        guard exportError == nil, FileManager.default.fileExists(atPath: outURL.path) else {
             CameraDiagnostics.shared.record("video_aspect_crop_failed", fields: [
                 "aspect": aspect.rawValue,
-                "status": String(export.status.rawValue),
-                "error": export.error?.localizedDescription ?? "none"
+                "status": exportError == nil ? "missing_output" : "failed",
+                "error": exportError?.localizedDescription ?? "none"
             ])
             try? FileManager.default.removeItem(at: outURL)
             return try originalOrFailure()
@@ -3883,16 +3882,8 @@ actor CameraCaptureService {
             metadata["cinematicValidationError"] = error.localizedDescription
             CameraDiagnostics.shared.record(error: error, event: "cinematic_result_validation_failed")
         }
-        return CaptureResult(
-            kind: result.kind,
-            data: result.data,
-            fileURL: result.fileURL,
-            pairedVideoURL: result.pairedVideoURL,
-            mode: result.mode,
-            capturedAt: result.capturedAt,
-            metadata: metadata,
-            photoPayload: result.photoPayload,
-            savedToPhotos: result.savedToPhotos
+        return result.replacing(
+            metadata: metadata
         )
     }
 
@@ -4449,7 +4440,8 @@ actor CameraCaptureService {
     private func replaceSessionIfNeeded(multiCam: Bool) {
         guard (session is AVCaptureMultiCamSession) != multiCam else { return }
         let oldSession = session
-        if oldSession.isRunning { sessionRuntime.stopRunning() }
+        // REVTOP1027 (C12): a wedged start still holds the lock `isRunning` takes.
+        if !sessionRuntime.hasWedgedSession, oldSession.isRunning { sessionRuntime.stopRunning() }
         horizonLockProcessor?.stop()
         horizonLockProcessor = nil
         videoDataMultiplexer.setHorizonLock(processor: nil, sink: horizonLockRecorder, transformObserver: nil)
@@ -5034,7 +5026,18 @@ actor CameraCaptureService {
         }
         session.beginConfiguration()
         configurePreviewDepthOutput(for: currentSettings, device: device)
-        try? Self.commitCatchingObjCException(session)
+        do {
+            try Self.commitCatchingObjCException(session)
+        } catch {
+            // REVTOP1027 (E10): a rejected commit is not an applied update.
+            CameraDiagnostics.shared.record("preview_depth_output_update", fields: [
+                "outcome": "commit_failed",
+                "mode": currentSettings.mode.rawValue,
+                "reason": error.localizedDescription,
+                "requested_count": String(previewDepthOutputUpdateRequestedCount)
+            ])
+            return
+        }
         previewDepthOutputUpdateAppliedCount &+= 1
         CameraDiagnostics.shared.record("preview_depth_output_update", fields: [
             "outcome": "applied",
@@ -5370,6 +5373,14 @@ actor CameraCaptureService {
             ])
         }
 
+        // NIGHTAUTO1027: Horizon Lock's sharpness ceiling owns the limit while it applies.
+        applyNightExposureCeiling(
+            device,
+            eligible: nightSceneState.isNight && Self.nightAdjustmentsAllowed(settings),
+            sharpnessPriority: sharpnessPriority
+        )
+        startNightSceneMonitorIfNeeded()
+
         if settings.mode != .cinematic {
             // PORTRA1003: documented face-driven AF/AE, applied under the
             // existing device lock before setting focus/exposure mode.
@@ -5473,10 +5484,13 @@ actor CameraCaptureService {
                 if device.isExposureModeSupported(.continuousAutoExposure) {
                     device.exposureMode = .continuousAutoExposure
                 }
-                let exposureBias = min(
-                    max(settings.exposureBias, device.minExposureTargetBias),
-                    device.maxExposureTargetBias
-                )
+                // NIGHTAUTO1027: the night lift rides on top of the user's own bias.
+                let exposureBias = Float(NightScenePolicy.exposureBias(
+                    userBias: Double(settings.exposureBias),
+                    isNight: nightSceneState.isNight,
+                    minimum: Double(device.minExposureTargetBias),
+                    maximum: Double(device.maxExposureTargetBias)
+                ))
                 device.setExposureTargetBias(exposureBias, completionHandler: nil)
             }
 
@@ -5817,6 +5831,122 @@ actor CameraCaptureService {
             "relaxed": String(relax), "applied_limit_seconds": String(limit),
             "iso": String(device.iso), "max_iso": String(format.maxISO),
             "sharp_equivalent_iso": String(sharpEquivalentISO), "device": device.uniqueID
+        ])
+    }
+
+    // MARK: Night scene (NIGHTAUTO1027)
+
+    /// Night changes only automatic exposure. Manual and locked exposure are the user's.
+    private static func nightAdjustmentsAllowed(_ settings: ShotGuideCaptureSettings) -> Bool {
+        settings.exposureControlMode == .automatic && !settings.focusExposureLocked
+    }
+
+    private func startNightSceneMonitorIfNeeded() {
+        guard nightSceneTask == nil else { return }
+        nightSceneTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: NightScenePolicy.sampleInterval)
+                await self?.evaluateNightScene()
+            }
+        }
+    }
+
+    private func cancelNightSceneMonitor() {
+        nightSceneTask?.cancel()
+        nightSceneTask = nil
+        nightSceneState = NightScenePolicy.State()
+        nightExposureBaseline = nil
+    }
+
+    /// Lengthens the auto-exposure ceiling to the frame interval while night is active and
+    /// restores it afterwards. The caller holds the device configuration lock.
+    private func applyNightExposureCeiling(
+        _ device: AVCaptureDevice,
+        eligible: Bool,
+        sharpnessPriority: Bool
+    ) {
+        if let baseline = nightExposureBaseline, baseline.format !== device.activeFormat {
+            // A format change already reset the ceiling to that format's default.
+            nightExposureBaseline = nil
+        }
+        guard !sharpnessPriority else {
+            nightExposureBaseline = nil
+            return
+        }
+        guard eligible else {
+            if let baseline = nightExposureBaseline {
+                device.activeMaxExposureDuration = baseline.duration
+                nightExposureBaseline = nil
+            }
+            return
+        }
+        let baselineSeconds = CMTimeGetSeconds(nightExposureBaseline?.duration ?? device.activeMaxExposureDuration)
+        guard let ceiling = NightScenePolicy.maximumExposureDuration(
+            isNight: true,
+            frameDurationSeconds: CMTimeGetSeconds(device.activeVideoMinFrameDuration),
+            baselineSeconds: baselineSeconds,
+            formatMinimumSeconds: CMTimeGetSeconds(device.activeFormat.minExposureDuration),
+            formatMaximumSeconds: CMTimeGetSeconds(device.activeFormat.maxExposureDuration)
+        ) else { return }
+        if nightExposureBaseline == nil {
+            nightExposureBaseline = (device.activeFormat, device.activeMaxExposureDuration)
+        }
+        device.activeMaxExposureDuration = CMTime(seconds: ceiling, preferredTimescale: 1_000_000_000)
+    }
+
+    private func evaluateNightScene() {
+        guard let device = currentVideoInput?.device else { return }
+        // A brightness step in the middle of a take is worse than a late switch.
+        guard !movieOutput.isRecording else { return }
+        let settings = currentSettings
+        guard Self.nightAdjustmentsAllowed(settings) else {
+            if nightSceneState.isNight { applyNightTransition(to: NightScenePolicy.State(), device: device, ev100: nil) }
+            return
+        }
+        let ev100 = NightScenePolicy.sceneEV100(NightSceneMeasurement(
+            iso: Double(device.iso),
+            exposureDurationSeconds: CMTimeGetSeconds(device.exposureDuration),
+            lensAperture: Double(device.lensAperture),
+            appliedExposureBias: Double(device.exposureTargetBias)
+        ))
+        let next = NightScenePolicy.update(nightSceneState, ev100: ev100)
+        guard next.isNight != nightSceneState.isNight else {
+            nightSceneState = next
+            return
+        }
+        applyNightTransition(to: next, device: device, ev100: ev100)
+    }
+
+    private func applyNightTransition(to next: NightScenePolicy.State, device: AVCaptureDevice, ev100: Double?) {
+        nightSceneState = next
+        let settings = currentSettings
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        let allowed = Self.nightAdjustmentsAllowed(settings)
+        if allowed, device.exposureMode == .continuousAutoExposure {
+            let bias = Float(NightScenePolicy.exposureBias(
+                userBias: Double(settings.exposureBias),
+                isNight: next.isNight,
+                minimum: Double(device.minExposureTargetBias),
+                maximum: Double(device.maxExposureTargetBias)
+            ))
+            device.setExposureTargetBias(bias, completionHandler: nil)
+        }
+        let sharpnessPriority = settings.singleCameraMode == .video && settings.horizonLockMode.isEnabled
+            && settings.exposureControlMode == .automatic && !settings.focusExposureLocked
+        applyNightExposureCeiling(device, eligible: next.isNight && allowed, sharpnessPriority: sharpnessPriority)
+        device.unlockForConfiguration()
+        CameraDiagnostics.shared.record("night_scene_mode_changed", fields: [
+            "is_night": String(next.isNight),
+            "mode": settings.mode.rawValue,
+            "scene_ev100": ev100.map { String(format: "%.2f", $0) } ?? "none",
+            "approx_lux": ev100.map { String(format: "%.1f", NightScenePolicy.approximateLux(ev100: $0)) } ?? "none",
+            "iso": String(device.iso),
+            "exposure_seconds": String(CMTimeGetSeconds(device.exposureDuration)),
+            "lens_aperture": String(device.lensAperture),
+            "target_bias": String(device.exposureTargetBias),
+            "max_exposure_seconds": String(CMTimeGetSeconds(device.activeMaxExposureDuration)),
+            "low_light_boost_enabled": String(device.isLowLightBoostEnabled),
+            "device": device.uniqueID
         ])
     }
 
@@ -6182,6 +6312,55 @@ actor CameraCaptureService {
         preferredVideoFormatSelection(for: device, settings: settings).selectedFormat
     }
 
+    /// ACTFMT1027: while Action is on, keep only formats that can be stabilized at the
+    /// strongest available rung without changing the aspect ratio or frame rate. Horizon Lock
+    /// keeps hardware stabilization off on purpose, so it is left alone.
+    private static func actionStabilizationNarrowing(
+        _ facts: [CameraDeviceVideoFormatFacts],
+        nativeFormats: [AVCaptureDevice.Format],
+        settings: ShotGuideCaptureSettings
+    ) -> ActionStabilizationFormatPolicy.Narrowing? {
+        guard settings.singleCameraMode == .video,
+              settings.effectiveVideoStabilizationIntent == .action,
+              !settings.horizonLockMode.isEnabled else { return nil }
+        let rate = settings.frameRate
+        let candidates = facts.compactMap { fact -> ActionStabilizationFormatPolicy.Candidate? in
+            guard nativeFormats.indices.contains(fact.deviceOrder) else { return nil }
+            let format = nativeFormats[fact.deviceOrder]
+            let rungs = VideoModeStabilizationPolicy.actionStabilizationLadder.filter { rung in
+                guard let mode = avStabilizationMode(for: rung) else { return false }
+                return format.isVideoStabilizationModeSupported(mode)
+            }
+            return ActionStabilizationFormatPolicy.Candidate(
+                deviceOrder: fact.deviceOrder,
+                matchesAspect: VideoCombinationFormatPolicy.isNativeAspect(
+                    width: fact.width, height: fact.height, aspect: settings.aspectRatio
+                ),
+                // 0 is the "device maximum" sentinel, which every format satisfies.
+                supportsFrameRate: rate <= 0 || fact.frameRateRanges.contains {
+                    $0.minimumFrameRate <= rate + 0.01 && rate - 0.01 <= $0.maximumFrameRate
+                },
+                supportedRungs: Set(rungs)
+            )
+        }
+        return ActionStabilizationFormatPolicy.narrowing(candidates)
+    }
+
+    private static func avStabilizationMode(
+        for rung: VideoConnectionStabilizationPreference
+    ) -> AVCaptureVideoStabilizationMode? {
+        switch rung {
+        case .standard: return .standard
+        case .cinematic: return .cinematic
+        case .cinematicExtended: return .cinematicExtended
+        case .cinematicExtendedEnhanced:
+            if #available(iOS 18.0, *) { return .cinematicExtendedEnhanced }
+            return nil
+        case .off, .automatic, .previewOptimized, .lowLatency:
+            return nil
+        }
+    }
+
     private func preferredVideoFormatSelection(
         for device: AVCaptureDevice,
         settings: ShotGuideCaptureSettings
@@ -6236,8 +6415,16 @@ actor CameraCaptureService {
                 hdrEnabled: settings.hdrEnabled && facts.supportsHDR
             ) != nil
         }
-        let selection = VideoFormatSelectionPolicy.select(from: compatibleFacts, request: request)
-            ?? VideoFormatSelectionPolicy.select(from: compatibleFacts, request: VideoFormatSelectionRequest(
+        let actionNarrowing = Self.actionStabilizationNarrowing(
+            compatibleFacts,
+            nativeFormats: nativeFormats,
+            settings: settings
+        )
+        let candidateFacts = actionNarrowing.map { narrowing in
+            compatibleFacts.filter { narrowing.deviceOrders.contains($0.deviceOrder) }
+        } ?? compatibleFacts
+        let selection = VideoFormatSelectionPolicy.select(from: candidateFacts, request: request)
+            ?? VideoFormatSelectionPolicy.select(from: candidateFacts, request: VideoFormatSelectionRequest(
                 targetWidth: request.targetWidth,
                 targetHeight: request.targetHeight,
                 requestedFrameRate: request.requestedFrameRate,
@@ -6248,6 +6435,19 @@ actor CameraCaptureService {
         guard let selection,
               nativeFormats.indices.contains(selection.deviceOrder) else {
             return NativeVideoFormatSelection(selectedFormat: nil, formatFacts: formatFacts)
+        }
+        if let actionNarrowing {
+            let selectedDimensions = CMVideoFormatDescriptionGetDimensions(
+                nativeFormats[selection.deviceOrder].formatDescription
+            )
+            CameraDiagnostics.shared.record("action_stabilizable_format_selected", fields: [
+                "requested_resolution": settings.videoResolution.rawValue,
+                "selected_resolution": "\(selectedDimensions.width)x\(selectedDimensions.height)",
+                "aspect": settings.aspectRatio.rawValue,
+                "frame_rate": String(settings.frameRate),
+                "rung": actionNarrowing.rung.rawValue,
+                "candidates": String(actionNarrowing.deviceOrders.count)
+            ])
         }
         if compatibleFacts.count != formatFacts.count {
             let selectedDimensions = CMVideoFormatDescriptionGetDimensions(
@@ -7371,7 +7571,11 @@ actor CameraCaptureService {
         let wasAttached = session.outputs.contains { $0 === videoDataOutput }
         session.beginConfiguration()
         var didAttach = false
-        defer { try? Self.commitCatchingObjCException(session) }
+        // REVTOP1027 (E6): a failure path commits here; the success path commits below and
+        // throws if AVFoundation rejects the change, so the caller never waits for frames
+        // from an output that was not attached.
+        var committed = false
+        defer { if !committed { try? Self.commitCatchingObjCException(session) } }
         if !wasAttached {
             guard session.canAddOutput(videoDataOutput) else {
                 throw CaptureError.captureFailed("Horizon Lock video output cannot be attached.")
@@ -7406,6 +7610,8 @@ actor CameraCaptureService {
             previewSized: false,
             horizonLocked: true
         )
+        committed = true
+        try Self.commitCatchingObjCException(session)
     }
 
     private func prepareTimeLapseVideoDataOutput() throws {
@@ -7421,7 +7627,11 @@ actor CameraCaptureService {
         let wasAttached = session.outputs.contains { $0 === videoDataOutput }
         session.beginConfiguration()
         var didAttach = false
-        defer { try? Self.commitCatchingObjCException(session) }
+        // REVTOP1027 (E6): a failure path commits here; the success path commits below and
+        // throws if AVFoundation rejects the change, so the caller never waits for frames
+        // from an output that was not attached.
+        var committed = false
+        defer { if !committed { try? Self.commitCatchingObjCException(session) } }
         if !wasAttached {
             guard session.canAddOutput(videoDataOutput) else {
                 throw CaptureError.captureFailed("The time-lapse sensor frame output connection could not be configured.")
@@ -7452,6 +7662,8 @@ actor CameraCaptureService {
             stabilization: currentSettings.stabilization
         )
         configureVideoDataOutputBufferPolicy(for: device, previewSized: false)
+        committed = true
+        try Self.commitCatchingObjCException(session)
     }
 
     private func useSensorNativeRotationIfNeeded(
@@ -7581,9 +7793,12 @@ actor CameraCaptureService {
                 photoSettings.isPortraitEffectsMatteDeliveryEnabled = plan.embedsPortraitEffectsMatteInPhoto
             }
         }
-        photoSettings.photoQualityPrioritization = avPhotoQualityPrioritization(
-            from: plan.photoQualityPrioritization
+        // NIGHTAUTO1027: in a night scene a balanced capture uses the system's multi-frame fusion.
+        let nightPrioritization = plan.photoQualityPrioritization.upgradedForNight(
+            nightSceneState.isNight && Self.nightAdjustmentsAllowed(settings),
+            maximum: photoOutput.maxPhotoQualityPrioritization == .quality ? .quality : .balanced
         )
+        photoSettings.photoQualityPrioritization = avPhotoQualityPrioritization(from: nightPrioritization)
         if plan.isAutoVirtualDeviceFusionEnabled {
             photoSettings.isAutoVirtualDeviceFusionEnabled = true
         }
@@ -7648,7 +7863,17 @@ actor CameraCaptureService {
            session.canAddOutput(audioDataOutput) {
             session.addOutput(audioDataOutput)
         }
-        try? Self.commitCatchingObjCException(session)
+        do {
+            try Self.commitCatchingObjCException(session)
+        } catch {
+            // REVTOP1027 (E4): recording `currentAudioInput` after a failed commit made every
+            // later call return early, so the microphone was never added again and each take
+            // was silent. Take the input back out and let the caller see the failure.
+            session.beginConfiguration()
+            if session.inputs.contains(where: { $0 === input }) { session.removeInput(input) }
+            try? Self.commitCatchingObjCException(session)
+            throw error
+        }
         currentAudioInput = input
         configureAudioWaveformDelegate()
         refreshMicrophoneDirection()
@@ -7766,15 +7991,30 @@ actor CameraCaptureService {
                let replacement = try? AVCaptureDeviceInput(device: device) {
                 session.beginConfiguration()
                 session.removeInput(input)
-                if session.canAddInput(replacement) {
+                let swapped = session.canAddInput(replacement)
+                if swapped {
                     replacement.multichannelAudioMode = .none
                     session.addInput(replacement)
-                    currentAudioInput = replacement
-                    preparedAudioInput = replacement
                 } else {
                     session.addInput(input)
                 }
-                try? Self.commitCatchingObjCException(session)
+                // REVTOP1027 (E5): record the replacement only once the session accepted it;
+                // on a failed commit put the previous input back.
+                do {
+                    try Self.commitCatchingObjCException(session)
+                    if swapped {
+                        currentAudioInput = replacement
+                        preparedAudioInput = replacement
+                    }
+                } catch {
+                    session.beginConfiguration()
+                    if session.inputs.contains(where: { $0 === replacement }) { session.removeInput(replacement) }
+                    if !session.inputs.contains(where: { $0 === input }), session.canAddInput(input) {
+                        session.addInput(input)
+                    }
+                    try? Self.commitCatchingObjCException(session)
+                    CameraDiagnostics.shared.record(error: error, event: "audio_input_swap_commit_failed")
+                }
             }
         }
         let actualExternal = audioSession.currentRoute.inputs.contains { $0.portType != .builtInMic }
@@ -8073,6 +8313,7 @@ actor CameraCaptureService {
             // real footage: keep it and put it in Photos instead of deleting it. Anything else
             // is a failed start and is removed as before.
             let finishedCleanly = error == nil && url.map { FileManager.default.fileExists(atPath: $0.path) } == true
+            stopTimedOutRecordingURL = nil
             if finishedCleanly, let url = recordingURL ?? url {
                 let snapshot = recordingMetadataSnapshot
                 let saveToPhotos = recordingSettings?.saveToPhotos ?? true
@@ -8133,11 +8374,19 @@ actor CameraCaptureService {
         guard movieContinuation != nil else { return }
         CameraDiagnostics.shared.record("recording_stop_timed_out", fields: [
             "timeout_seconds": "30",
-            "movie_output_recording": String(movieOutput.isRecording)
+            "movie_output_recording": String(movieOutput.isRecording),
+            "file_kept": String(recordingURL != nil)
         ])
-        completeMovieRecording(
-            .failure(CaptureError.captureFailed("Stopping the movie recording timed out."))
-        )
+        // REVTOP1027 (E3): the file may still be finalizing. Fail the stop for the caller but
+        // keep the delegate, URL and settings so the late `didFinish` takes the
+        // unsolicited-finish path, which keeps a cleanly closed movie and saves it.
+        guard let continuation = movieContinuation else { return }
+        movieContinuation = nil
+        movieStopTimeoutTask = nil
+        stopTimedOutRecordingURL = recordingURL
+        continuation.resume(throwing: CaptureError.captureFailed(
+            "Stopping the movie recording timed out. The recording is kept and saved when it finishes."
+        ))
     }
 
     private func movieRecordingStartTimedOut(generation: UInt64) {

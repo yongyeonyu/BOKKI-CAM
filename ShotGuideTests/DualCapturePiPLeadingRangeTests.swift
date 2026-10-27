@@ -1,6 +1,5 @@
 @preconcurrency import AVFoundation
 @testable import ShotGuide
-import CameraCore
 import CoreImage
 import CoreVideo
 import XCTest

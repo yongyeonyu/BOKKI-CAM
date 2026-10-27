@@ -12,9 +12,6 @@ import struct CameraCore.OverlayVectorColor
 import struct CameraCore.OverlayVectorDocument
 import struct CameraCore.OverlayVectorPath
 import enum CameraCore.OverlayVectorPathKind
-import CameraOverlayKit
-import CameraModesKit
-import VideoModes
 import MultiCameraModes
 import enum MultiPhotoModeRuntime.MultiPhotoProductionResultPolicy
 import CameraUI

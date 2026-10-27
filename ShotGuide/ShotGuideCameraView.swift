@@ -1195,7 +1195,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .frame(width: 1, height: 1)
                         .allowsHitTesting(false)
                         .accessibilityIdentifier("shotguide.camera.presentation.readback")
-                        .accessibilityValue("mode=\(camera.settings.mode.rawValue);surface=\(previewSurface.rawValue);hardware=\(camera.activeCaptureGraph.rawValue);transitioning=\(camera.isModeTransitioning)")
+                        .accessibilityValue("mode=\(camera.settings.mode.rawValue);surface=\(previewSurface.rawValue);hardware=\(camera.activeCaptureGraph.rawValue);transitioning=\(camera.isModeTransitioning)" as String)
                 }
 
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") {
@@ -1268,7 +1268,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestAppPermissionReadback") {
                     Text("app permission readback")
                         .accessibilityIdentifier("shotguide.camera.permissionReadback")
-                        .accessibilityValue("cameraAuthorized=\(AVCaptureDevice.authorizationStatus(for: .video) == .authorized);microphoneGranted=\(AVAudioApplication.shared.recordPermission == .granted)")
+                        .accessibilityValue("cameraAuthorized=\(AVCaptureDevice.authorizationStatus(for: .video) == .authorized);microphoneGranted=\(AVAudioApplication.shared.recordPermission == .granted)" as String)
                         .font(.system(size: 1))
                         .foregroundStyle(.clear)
                         .frame(width: 1, height: 1)
@@ -1947,9 +1947,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let photo = camera.settings.mode.isPhotoMode
         let multiPhoto = camera.settings.mode == .multiPhoto
         // UIMIN1017A: aspect applies to the single-sensor still modes only.
-        let offersAspectChoice = !multiPhoto
-            && (camera.settings.mode == .photo || camera.settings.mode == .portrait)
         let dual = camera.settings.usesMultiCamSession
+        // ACTFMT1027: Video uses the same Aspect Ratio row, so 16:9 can be chosen again.
+        let offersVideoAspectChoice = camera.settings.mode == .video && !dual
+        let offersAspectChoice = (!multiPhoto
+            && (camera.settings.mode == .photo || camera.settings.mode == .portrait))
+            || offersVideoAspectChoice
         let showsRotationMenu: Bool
         switch camera.settings.mode {
         case .video, .slowMotion, .timeLapse, .cinematic:
@@ -2207,12 +2210,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             aspectOptions: offersAspectChoice
                 ? (camera.settings.horizonLockMode.isEnabled
                     ? [CameraAspectRatio.fourByThree, .oneByOne]
-                    : CameraAspectRatio.allCases)
+                    : offersVideoAspectChoice ? [.sixteenByNine, .fourByThree] : CameraAspectRatio.allCases)
                     .map { .init(id: $0.rawValue, title: $0.rawValue) }
                 : [],
-            selectedAspectID: offersAspectChoice ? camera.settings.photoAspectRatio.rawValue : nil,
+            selectedAspectID: offersAspectChoice
+                ? (offersVideoAspectChoice ? camera.settings.aspectRatio : camera.settings.photoAspectRatio).rawValue
+                : nil,
             onAspectSelected: { id in
                 guard let ratio = CameraAspectRatio(rawValue: id) else { return }
+                if offersVideoAspectChoice {
+                    camera.setVideoAspectRatio(ratio)
+                    return
+                }
                 var updated = camera.settings
                 updated.photoAspectRatio = ratio
                 camera.applySettings(updated)

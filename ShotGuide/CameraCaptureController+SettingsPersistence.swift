@@ -11,12 +11,7 @@ import Observation
 import AVKit
 import os
 import CoreVideo
-import CameraHardwareKit
-import CameraInteractionKit
 import CameraMediaProcessing
-import CameraPreviewKit
-import CameraSessionRuntime
-import SingleCameraModeRuntime
 import enum CameraCore.CameraMode
 import enum CameraCore.HorizonLockMode
 import enum CameraCore.CameraPhysicalOrientation
@@ -38,12 +33,8 @@ import struct CameraCore.MultiPhotoDimensions
 import struct CameraCore.MultiPhotoCalibrationProfile
 import enum CameraCore.MultiPhotoCompositionFOV
 import struct CameraCore.MultiPhotoCompositionRequest
-import CameraModesKit
 import CameraUI
 import CameraContracts
-import DeviceHealthKit
-import MultiCameraModes
-import MultiCameraModeRuntime
 import Combine
 import LUTKit
 import VideoModes
@@ -237,6 +228,12 @@ extension CameraCaptureController {
         // video format selection and Horizon Lock rewrites it.
         settings.photoAspectRatio = defaults.string(forKey: "camera.photo.aspectRatio")
             .flatMap(CameraAspectRatio.init(rawValue:)) ?? .fourByThree
+        // ACTFMT1027: the video aspect the user chose in the Aspect Ratio row. Stored only by
+        // `setVideoAspectRatio`, never by a save, because Horizon Lock rewrites `aspectRatio`.
+        if let videoAspect = defaults.string(forKey: videoAspectRatioKey)
+            .flatMap(CameraAspectRatio.init(rawValue:)) {
+            settings.aspectRatio = videoAspect
+        }
         // Save to Photos and location tagging are no longer user-toggleable
         // (removed from Advanced Settings): captures always save to the album
         // and always carry a location tag.
@@ -345,6 +342,12 @@ extension CameraCaptureController {
     }
 
     static let modeVideoFormatMemoryKey = "camera.video.modeFormats"
+    static let videoAspectRatioKey = "camera.video.aspectRatio"
+
+    static func saveVideoAspectRatio(_ aspect: CameraAspectRatio, defaults: UserDefaults = .standard) {
+        guard shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
+        defaults.set(aspect.rawValue, forKey: videoAspectRatioKey)
+    }
 
     /// Per-(mode, camera position, lens) key for the format memory so each
     /// mode AND each camera remembers its own resolution/frame-rate instead of

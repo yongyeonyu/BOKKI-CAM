@@ -188,6 +188,8 @@ actor CameraLUTVideoProcessor {
 #endif
         let maskReadback = CinematicBackgroundMaskReadback()
         let blurFNumber = wantsSoftwareAperture ? apertureFNumber : nil
+        // REVTOP1027: a CI-filtering composition has no iOS 26 `Configuration` form and its color
+        // properties are set below, so it stays on the mutable type until the iOS 27 initializer.
         let videoComposition = try await AVMutableVideoComposition(
             applyingFiltersTo: asset
         ) { request in

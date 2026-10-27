@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import CameraCore
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -45,8 +46,9 @@ public final class MultiCameraRecordingFrameQueue: @unchecked Sendable {
                 copiedFrames += 1
                 maximumPending = max(maximumPending, pending)
             }
+            let ownedBox = UncheckedSendableBox(owned)
             queue.async { [self] in
-                autoreleasepool { process(owned) }
+                autoreleasepool { process(ownedBox.value) }
                 lock.withLock { pending -= 1 }
             }
             return

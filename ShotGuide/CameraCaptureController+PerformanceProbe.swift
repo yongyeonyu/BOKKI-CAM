@@ -14,9 +14,7 @@ import CoreVideo
 import CameraHardwareKit
 import CameraInteractionKit
 import CameraMediaProcessing
-import CameraPreviewKit
 import CameraSessionRuntime
-import SingleCameraModeRuntime
 import enum CameraCore.CameraMode
 import enum CameraCore.HorizonLockMode
 import enum CameraCore.CameraPhysicalOrientation
@@ -38,12 +36,9 @@ import struct CameraCore.MultiPhotoDimensions
 import struct CameraCore.MultiPhotoCalibrationProfile
 import enum CameraCore.MultiPhotoCompositionFOV
 import struct CameraCore.MultiPhotoCompositionRequest
-import CameraModesKit
 import CameraUI
 import CameraContracts
-import DeviceHealthKit
 import MultiCameraModes
-import MultiCameraModeRuntime
 import Combine
 import LUTKit
 import VideoModes
@@ -951,7 +946,8 @@ extension CameraCaptureController {
                     }
                     let lenses = availableLenses.filter { !$0.isVirtualDevice }
                     guard lenses.count >= 2 else { throw NSError(domain: "IP11OPT001.insufficientLenses", code: 1) }
-                    let initialLensIndex = lenses.firstIndex(where: { $0.id == settings.lensID }) ?? -1
+                    let currentLensID = settings.lensID
+                    let initialLensIndex = lenses.firstIndex(where: { $0.id == currentLensID }) ?? -1
                     for index in 0..<20 {
                         let lens = lenses[(initialLensIndex + index + 1) % lenses.count]
                         var updated = settings

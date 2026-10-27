@@ -45,7 +45,6 @@ import CameraUI
 import CameraContracts
 import DeviceHealthKit
 import MultiCameraModes
-import MultiCameraModeRuntime
 import Combine
 import LUTKit
 import VideoModes
@@ -437,7 +436,12 @@ final class CameraCaptureController {
     // MDMUIX1001: UI availability is independent of camera/capture readiness.
     var isCameraUIOnly: Bool { accessState == .restricted || accessState == .denied }
     var cameraUIOnlyReadbackValue: String {
-        "access=\(accessState);graph=\(activeCaptureGraph.rawValue);single_running=\(previewSession.isRunning);multi_running=\(dualPreviewSession.isRunning)"
+        // REVTOP1027 (C7): read in a SwiftUI body on main, so it must not touch the session
+        // lock. The graph the controller built is the running state it asked for.
+        let running = accessState == .ready
+        return "access=\(accessState);graph=\(activeCaptureGraph.rawValue)"
+            + ";single_running=\(running && activeCaptureGraph == .single)"
+            + ";multi_running=\(running && activeCaptureGraph == .multiCam)"
     }
     private(set) var isModeTransitioning = false {
         didSet { scheduleDeferredCameraControlIfReady() }
@@ -4462,8 +4466,7 @@ final class CameraCaptureController {
                             "processingState": "processing_lut",
                             "processingJobID": takeID,
                             "nativeOriginalPreserved": "true"
-                        ]) { _, new in new },
-                        savedToPhotos: false
+                        ]) { _, new in new }
                     )
                 } else if let data = nativeResult.data,
                    request.photoCodec != .raw,
@@ -5964,8 +5967,7 @@ final class CameraCaptureController {
                                 // nil means "no LUT at all", i.e. the natives are
                                 // the only output — same reading as the single path.
                                 "nativeOriginalPreserved": String(originalPublicationIntent ?? true)
-                            ]) { _, new in new },
-                            savedToPhotos: false
+                            ]) { _, new in new }
                         )
                         // The queued result carries no pixels; keep the last
                         // captured frame on screen so the burst does not blank the
@@ -6894,7 +6896,9 @@ final class CameraCaptureController {
                 prepareSensorBufferPool(for: dualBackSensorDriver, resolution: settings.dualBackVideoResolution)
                 ready = await waitForAdvancingFrames(from: [dualFrontSensorDriver, dualBackSensorDriver])
             } else {
-                ready = dualPreviewSession.isRunning
+                // REVTOP1027 (C6): the multi-camera actor may still be inside startRunning(),
+                // which holds the lock `isRunning` takes. Read it off main, bounded.
+                ready = await Self.sessionStateSnapshot(dualPreviewSession, timeout: .seconds(2))?.running ?? false
             }
         case .dualAspect:
             let independentMacroSensors = Self.dualAspectReadinessUsesIndependentDrivers(
@@ -9189,13 +9193,21 @@ final class CameraCaptureController {
                             layout: rideHUDLayoutSnapshot
                         )
                     } else { hud = nil }
+                    let airPodsAudioPlan = await finishAirPodsRecording()
+                    // REVTOP1027 (decided 2026-10-27): voice isolation follows the enhanced built-in
+                    // microphone automatically. Takes whose audio is replaced later (AirPods or a
+                    // mixed audio plan) are left alone so the isolated track is not overwritten.
+                    let enhancedMicrophoneRoute = await captureService.usesEnhancedMicrophoneRoute()
+                    let voiceIsolation = recordingMode == .video && !recordingUsesMultiCam
+                        && settings.includeAudio && airPodsAudioPlan == nil && audioPlan == nil
+                        && enhancedMicrophoneRoute && VoiceIsolationProcessor.isAvailable
                     let job = DeferredCaptureJob(
                         directory: directory, originalVideoURLs: originals,
                         correctedVideoURLs: correctedVideoURLs,
                         correctedVideoOffsetsFromCommonStart: correctedVideoOffsetsFromCommonStart,
                         correctionFailureReason: correctionFailureReason,
                         metadataSnapshot: metadataSnapshot,
-                        airPodsAudioPlan: await finishAirPodsRecording(),
+                        airPodsAudioPlan: airPodsAudioPlan,
                         audioPlan: audioPlan,
                         lutCube: colorEffectSnapshot.item?.cube,
                         lutIntensity: colorEffectSnapshot.intensity,
@@ -9216,6 +9228,7 @@ final class CameraCaptureController {
                         hud: hud,
                         denoise: permitsAutomaticDenoiseCopy && !recordingUsesMultiCam
                             && recordingMode != .dualAspect && recordingMode != .timeLapse && recordingMode != .cinematic,
+                        voiceIsolation: voiceIsolation,
                         dualAspectPlan: sharedPlan,
                         lutBackgroundOnly: regionalLUTSnapshot != nil,
                         independentDualAspectConfiguration: usesIndependentDualAspect
@@ -9231,6 +9244,7 @@ final class CameraCaptureController {
                         "mode": recordingMode.rawValue,
                         "single_creator": String(recordingMode == .creator && !recordingUsesMultiCam),
                         "automatic_denoise_copy": String(job.denoise),
+                        "voice_isolation": String(job.voiceIsolation),
                         "lut_effect": String(colorEffectSnapshot.item?.isIdentity == false),
                         "regional_lut_effect": String(regionalLUTSnapshot?.hasEffect == true),
                         "software_aperture": String(job.softwareApertureFNumber != nil),
@@ -10283,10 +10297,11 @@ final class CameraCaptureController {
                         if let second = result.pairedVideoURL { paired = try await renderAudio(second) }
                         else { paired = nil }
                     }
-                    result = CaptureResult(kind: result.kind, data: result.data, fileURL: primary,
-                        pairedVideoURL: paired, mode: result.mode, capturedAt: result.capturedAt,
-                        metadata: result.metadata.merging(["audioSources": plan.take.tracks.map { $0.role.rawValue }.joined(separator: ",")]) { _, new in new },
-                        photoPayload: result.photoPayload, savedToPhotos: result.savedToPhotos)
+                    result = result.replacing(
+                        fileURL: .some(primary),
+                        pairedVideoURL: .some(paired),
+                        metadata: result.metadata.merging(["audioSources": plan.take.tracks.map { $0.role.rawValue }.joined(separator: ",")]) { _, new in new }
+                    )
                     canDeleteStaging = false
                 }
                 if recordingMode == .creator {
@@ -11754,16 +11769,10 @@ final class CameraCaptureController {
             metadata.removeValue(forKey: key)
         }
         metadata["localStagingRemoved"] = "true"
-        return CaptureResult(
-            kind: result.kind,
-            data: result.data,
-            fileURL: nil,
-            pairedVideoURL: nil,
-            mode: result.mode,
-            capturedAt: result.capturedAt,
-            metadata: metadata,
-            photoPayload: result.photoPayload,
-            savedToPhotos: result.savedToPhotos
+        return result.replacing(
+            fileURL: .some(nil),
+            pairedVideoURL: .some(nil),
+            metadata: metadata
         )
     }
 
@@ -12624,6 +12633,39 @@ final class CameraCaptureController {
         // BUBHAP1003: guide the bubble in recording modes too; microphone haptics are allowed by ShotGuideApp.
         !isBusy && !isModeTransitioning && !captureTaskCoordinator.hasTask
             && recordingStartTask == nil && recordingFinalizeTask == nil
+    }
+
+    /// ACTFMT1027: the video aspect is chosen from the Aspect Ratio row stills already use.
+    /// Choosing it also moves to the largest raster that has that aspect natively, so 16:9
+    /// records 16:9 sensor pixels instead of a crop of the 4:3 raster.
+    func setVideoAspectRatio(_ aspect: CameraAspectRatio) {
+        guard settings.mode == .video, !settings.usesMultiCamSession, !isRecording, !isBusy,
+              !isModeTransitioning, recordingStartTask == nil, recordingFinalizeTask == nil else { return }
+        var updated = settings
+        updated.aspectRatio = aspect
+        if let deviceID = capability.activeVideoDeviceID {
+            let pixels: (CameraFormat) -> Int64 = { Int64($0.width) * Int64($0.height) }
+            let native = capability.formats.filter {
+                $0.deviceID == deviceID && $0.maximumFrameRate.isFinite && $0.maximumFrameRate > 0
+                    && $0.supportsStandardVideoColor(hdrEnabled: updated.hdrEnabled)
+                    && VideoCombinationFormatPolicy.isNativeAspect(width: $0.width, height: $0.height, aspect: aspect)
+            }
+            if let best = native.max(by: {
+                pixels($0) == pixels($1) ? $0.maximumFrameRate < $1.maximumFrameRate : pixels($0) < pixels($1)
+            }) {
+                updated.videoResolution = CaptureVideoResolution(width: best.width, height: best.height)
+                if updated.frameRate <= 0 || updated.frameRate > best.maximumFrameRate {
+                    updated.frameRate = best.maximumFrameRate
+                }
+            }
+        }
+        Self.saveVideoAspectRatio(aspect)
+        CameraDiagnostics.shared.record("video_aspect_ratio_selected", fields: [
+            "aspect": aspect.rawValue,
+            "resolution": updated.videoResolution.rawValue,
+            "frame_rate": String(updated.frameRate)
+        ])
+        applySettings(updated)
     }
 
     func setVideoCaptureFraming(_ value: VideoCaptureFraming) {

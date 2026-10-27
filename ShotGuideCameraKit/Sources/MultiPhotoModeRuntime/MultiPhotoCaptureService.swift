@@ -4456,37 +4456,51 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 queue: nil
             ) { [weak self] notification in
                 let error = notification.userInfo?[AVCaptureSessionErrorKey] as? NSError
-                self?.emit("capture_session_runtime_error", [
+                let fields = [
                     "domain": error?.domain ?? "unknown",
                     "code": error.map { String($0.code) } ?? "unknown",
-                    "description": error?.localizedDescription ?? "unknown",
-                    "is_running": String(self?.session.isRunning ?? false),
-                    "is_interrupted": String(self?.session.isInterrupted ?? false),
-                    "hardware_cost": self.map { String($0.session.hardwareCost) } ?? "unknown",
-                    "system_pressure_cost": self?.sessionSystemPressureCostDescription ?? "unknown"
-                ])
+                    "description": error?.localizedDescription ?? "unknown"
+                ]
+                // REVTOP1027 (C8): these notifications can arrive on main while `queue` is
+                // inside startRunning(); read the session state on `queue`, not here.
+                self?.queue.async { [weak self] in
+                    guard let self else { return }
+                    self.emit("capture_session_runtime_error", fields.merging([
+                        "is_running": String(self.session.isRunning),
+                        "is_interrupted": String(self.session.isInterrupted),
+                        "hardware_cost": String(self.session.hardwareCost),
+                        "system_pressure_cost": self.sessionSystemPressureCostDescription
+                    ]) { $1 })
+                }
             },
             center.addObserver(
                 forName: AVCaptureSession.wasInterruptedNotification,
                 object: session,
                 queue: nil
             ) { [weak self] notification in
-                let reason = notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber
-                self?.emit("capture_session_interrupted", [
-                    "reason": reason?.stringValue ?? "unknown",
-                    "is_running": String(self?.session.isRunning ?? false),
-                    "hardware_cost": self.map { String($0.session.hardwareCost) } ?? "unknown",
-                    "system_pressure_cost": self?.sessionSystemPressureCostDescription ?? "unknown"
-                ])
+                let reason = (notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?
+                    .stringValue ?? "unknown"
+                self?.queue.async { [weak self] in
+                    guard let self else { return }
+                    self.emit("capture_session_interrupted", [
+                        "reason": reason,
+                        "is_running": String(self.session.isRunning),
+                        "hardware_cost": String(self.session.hardwareCost),
+                        "system_pressure_cost": self.sessionSystemPressureCostDescription
+                    ])
+                }
             },
             center.addObserver(
                 forName: AVCaptureSession.interruptionEndedNotification,
                 object: session,
                 queue: nil
             ) { [weak self] _ in
-                self?.emit("capture_session_interruption_ended", [
-                    "is_running": String(self?.session.isRunning ?? false)
-                ])
+                self?.queue.async { [weak self] in
+                    guard let self else { return }
+                    self.emit("capture_session_interruption_ended", [
+                        "is_running": String(self.session.isRunning)
+                    ])
+                }
             }
         ]
     }

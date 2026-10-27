@@ -270,24 +270,26 @@ actor DualCapturePiPVideoProcessor {
             mainTransferFunction: mainTransferFunction
         )
         let isHDRSource = CompositedVideoWriter.isHDR(mainFormatDescription)
-        let videoComposition = AVMutableVideoComposition()
-        videoComposition.customVideoCompositorClass = isHDRSource
+        // REVTOP1027: iOS 26 `Configuration` value replaces the deprecated mutable composition.
+        var compositionConfiguration = AVVideoComposition.Configuration()
+        compositionConfiguration.customVideoCompositorClass = isHDRSource
             ? DualCapturePiPHDRCompositor.self
             : DualCapturePiPCompositor.self
-        videoComposition.instructions = [instruction]
-        videoComposition.renderSize = renderSize
-        videoComposition.colorPrimaries = mainFormatExtensions[
+        compositionConfiguration.instructions = [instruction]
+        compositionConfiguration.renderSize = renderSize
+        compositionConfiguration.colorPrimaries = mainFormatExtensions[
             kCMFormatDescriptionExtension_ColorPrimaries
         ] as? String
-        videoComposition.colorTransferFunction = mainTransferFunction
-        videoComposition.colorYCbCrMatrix = mainFormatExtensions[
+        compositionConfiguration.colorTransferFunction = mainTransferFunction
+        compositionConfiguration.colorYCbCrMatrix = mainFormatExtensions[
             kCMFormatDescriptionExtension_YCbCrMatrix
         ] as? String
-        videoComposition.perFrameHDRDisplayMetadataPolicy = isHDRSource ? .generate : .propagate
+        compositionConfiguration.perFrameHDRDisplayMetadataPolicy = isHDRSource ? .generate : .propagate
         let nominalRate = try await mainSource.load(.nominalFrameRate)
-        videoComposition.frameDuration = nominalRate.isFinite && nominalRate > 0
+        compositionConfiguration.frameDuration = nominalRate.isFinite && nominalRate > 0
             ? CMTime(seconds: 1 / Double(nominalRate), preferredTimescale: 60_000)
             : CMTime(value: 1, timescale: 30)
+        let videoComposition = AVVideoComposition(configuration: compositionConfiguration)
 
         let directory = frontURL.deletingLastPathComponent()
         let outputURL = directory.appendingPathComponent("pip.mov")
@@ -558,11 +560,12 @@ final class DualCapturePiPInstruction: NSObject, AVVideoCompositionInstructionPr
 
 class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     class var outputPixelFormat: OSType { kCVPixelFormatType_32BGRA }
+    // REVTOP1027: plain `OSType` values bridge to the same NSNumber array and are Sendable.
     let sourcePixelBufferAttributes: [String: any Sendable]? = [
         kCVPixelBufferPixelFormatTypeKey as String: [
-            NSNumber(value: kCVPixelFormatType_32BGRA),
-            NSNumber(value: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
-        ]
+            kCVPixelFormatType_32BGRA,
+            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        ] as [OSType]
     ]
     var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
         [kCVPixelBufferPixelFormatTypeKey as String: Int(type(of: self).outputPixelFormat)]
@@ -782,6 +785,6 @@ class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unchecked Sendabl
     }
 }
 
-final class DualCapturePiPHDRCompositor: DualCapturePiPCompositor {
+final class DualCapturePiPHDRCompositor: DualCapturePiPCompositor, @unchecked Sendable {
     override class var outputPixelFormat: OSType { kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange }
 }

@@ -11,12 +11,7 @@ import Observation
 import AVKit
 import os
 import CoreVideo
-import CameraHardwareKit
-import CameraInteractionKit
 import CameraMediaProcessing
-import CameraPreviewKit
-import CameraSessionRuntime
-import SingleCameraModeRuntime
 import enum CameraCore.CameraMode
 import enum CameraCore.HorizonLockMode
 import enum CameraCore.CameraPhysicalOrientation
@@ -38,15 +33,10 @@ import struct CameraCore.MultiPhotoDimensions
 import struct CameraCore.MultiPhotoCalibrationProfile
 import enum CameraCore.MultiPhotoCompositionFOV
 import struct CameraCore.MultiPhotoCompositionRequest
-import CameraModesKit
 import CameraUI
 import CameraContracts
-import DeviceHealthKit
-import MultiCameraModes
-import MultiCameraModeRuntime
 import Combine
 import LUTKit
-import VideoModes
 @preconcurrency import CoreLocation
 import CoreMotion
 import CryptoKit
@@ -224,19 +214,6 @@ struct StoredMultiPhotoStagingManifest: Codable, Sendable {
             lastRecoveryAttemptAt: date
         )
     }
-}
-
-struct RecoveredMultiPhotoJob: Sendable {
-    let staged: MultiPhotoStagedResult
-    let lutConfiguration: MultiPhotoLUTConfiguration
-    let outputFormat: MultiPhotoOutputFormat
-    let saveToPhotos: Bool
-    let outputStoragePolicy: CaptureOutputStoragePolicy
-    let compositionRequest: MultiPhotoCompositionRequest?
-    let photoLibraryIdentifiers: [String: String]
-    let photoLibraryFailures: [String: String]
-    let metadataSnapshot: CaptureMetadataSnapshot?
-    let directory: URL
 }
 
 struct MultiPhotoLibrarySaveSummary {

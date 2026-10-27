@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CameraCore
 import CameraMediaProcessing
+import CameraModesKit
 import CameraPreviewKit
 import CameraHardwareKit
 import CoreMedia
@@ -11,7 +12,6 @@ import MultiCameraModes
 import MultiCameraRuntime
 import MultiCameraModeRuntime
 import MultiCameraRecordingPolicy
-import DualAspectModeRuntime
 import Foundation
 import Metal
 import SensorEngine
@@ -89,6 +89,10 @@ actor MultiCamCaptureService {
     private var horizonOutputErrors: [String: String] = [:]
     private var configured: Bool { graph.isConfigured }
     private var isRecording = false
+    /// NIGHTAUTO1027: night state and the pre-night exposure ceiling, per constituent device.
+    private var nightSceneStates: [String: NightScenePolicy.State] = [:]
+    private var nightExposureBaselines: [String: (format: AVCaptureDevice.Format, duration: CMTime)] = [:]
+    private var nightSceneTask: Task<Void, Never>?
     private var requestedVideoConfiguration = DualCaptureVideoConfiguration.default1080p30
     private var appliedVideoConfiguration: DualCaptureAppliedVideoConfiguration?
     private var formatPlanCache = MultiCamFormatPlanCache()
@@ -588,6 +592,7 @@ actor MultiCamCaptureService {
                         (ProcessInfo.processInfo.systemUptime - startupBeganAt) * 1_000)
                 ])
                 stabilizationCommitted = true
+                startNightSceneMonitorIfNeeded()
                 return stabilizedReport
             }
         }
@@ -711,6 +716,7 @@ actor MultiCamCaptureService {
         ])
         try await checkpoint()
         stabilizationCommitted = true
+        startNightSceneMonitorIfNeeded()
         return report
     }
 
@@ -1008,6 +1014,7 @@ actor MultiCamCaptureService {
     func stop() async throws {
         pendingGraphTeardownCount += 1
         defer { completeGraphTeardown() }
+        cancelNightSceneMonitor()
         cancelledOperationRestart?.cancel()
         cancelledOperationRestart = nil
         if isFinishingRecording {
@@ -1640,10 +1647,13 @@ actor MultiCamCaptureService {
         } else {
             frameStatusHandler = nil
         }
-        let realtimeVideoSampleHandler: MultiCameraRealtimeVideoSampleHandler? = realtimeRecorder.map { sink in
+        // REVTOP1027: state the handler type so the inner closures are formed `@Sendable`.
+        let realtimeVideoSampleHandler: MultiCameraRealtimeVideoSampleHandler? = realtimeRecorder.map {
+            sink -> MultiCameraRealtimeVideoSampleHandler in
             { sampleBuffer, side in sink.enqueueVideo(sampleBuffer, side: side) }
         }
-        let realtimeAudioSampleHandler: MultiCameraRealtimeAudioSampleHandler? = realtimeRecorder.map { sink in
+        let realtimeAudioSampleHandler: MultiCameraRealtimeAudioSampleHandler? = realtimeRecorder.map {
+            sink -> MultiCameraRealtimeAudioSampleHandler in
             { sampleBuffer, routeID in sink.enqueueAudio(sampleBuffer, routeID: routeID) }
         }
         let frontDelegate = MultiCameraSampleBufferDelegate(
@@ -1681,7 +1691,8 @@ actor MultiCamCaptureService {
             let routeID = route.descriptor.routeID
             let horizonAudioHandler: MultiCameraHorizonAudioSampleHandler?
             if horizonMode.isEnabled {
-                horizonAudioHandler = { sampleBuffer, callbackRouteID in
+                // REVTOP1027: capture the finished recorder map by value, not the `var`.
+                horizonAudioHandler = { [horizonOutputs] sampleBuffer, callbackRouteID in
                     guard callbackRouteID == routeID else { return }
                     if assignedFrontAudioRouteID == callbackRouteID {
                         horizonOutputs[.front]?.appendAudio(sampleBuffer, routeID: callbackRouteID)
@@ -2345,6 +2356,111 @@ actor MultiCamCaptureService {
                 device.unlockForConfiguration()
             }
         }
+        recordLowLightVideoNoiseReductionReadback()
+        startNightSceneMonitorIfNeeded()
+    }
+
+    // MARK: Night scene (NIGHTAUTO1027)
+
+    private func recordLowLightVideoNoiseReductionReadback() {
+        guard #available(iOS 27.0, *) else { return }
+        var fields: [String: String] = [:]
+        for (side, output) in [("front", frontOutput), ("back", backOutput)] {
+            let connection = output.connection(with: .video)
+            fields["\(side)_supported"] = connection.map { String($0.isLowLightVideoNoiseReductionSupported) } ?? "none"
+            fields["\(side)_enabled"] = connection.map { String($0.isLowLightVideoNoiseReductionEnabled) } ?? "none"
+        }
+        CameraDiagnostics.shared.record("multicam_low_light_video_noise_reduction", fields: fields)
+    }
+
+    private func startNightSceneMonitorIfNeeded() {
+        guard nightSceneTask == nil else { return }
+        nightSceneTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: NightScenePolicy.sampleInterval)
+                await self?.evaluateNightScenes()
+            }
+        }
+    }
+
+    /// Stops the monitor and puts back what night changed, so a later session on the same
+    /// device starts from its own defaults.
+    private func cancelNightSceneMonitor() {
+        nightSceneTask?.cancel()
+        nightSceneTask = nil
+        for device in [frontInput?.device, backInput?.device].compactMap({ $0 })
+            where nightSceneStates[device.uniqueID]?.isNight == true {
+            applyNight(false, to: device, ev100: nil, side: nil)
+        }
+        nightSceneStates.removeAll()
+        nightExposureBaselines.removeAll()
+    }
+
+    private func evaluateNightScenes() {
+        // A brightness step in the middle of a take is worse than a late switch.
+        guard configured, !isRecording else { return }
+        for (side, device) in [("front", frontInput?.device), ("back", backInput?.device)] {
+            guard let device, device.exposureMode == .continuousAutoExposure else { continue }
+            let id = device.uniqueID
+            let state = nightSceneStates[id] ?? NightScenePolicy.State()
+            let ev100 = NightScenePolicy.sceneEV100(NightSceneMeasurement(
+                iso: Double(device.iso),
+                exposureDurationSeconds: CMTimeGetSeconds(device.exposureDuration),
+                lensAperture: Double(device.lensAperture),
+                appliedExposureBias: Double(device.exposureTargetBias)
+            ))
+            let next = NightScenePolicy.update(state, ev100: ev100)
+            nightSceneStates[id] = next
+            guard next.isNight != state.isNight else { continue }
+            applyNight(next.isNight, to: device, ev100: ev100, side: side)
+        }
+    }
+
+    /// MultiCam never sets a user exposure bias, so the night lift is applied over zero, and
+    /// the auto-exposure ceiling may use the whole frame interval (the frame rate is kept).
+    private func applyNight(_ isNight: Bool, to device: AVCaptureDevice, ev100: Double?, side: String?) {
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        defer { device.unlockForConfiguration() }
+        let id = device.uniqueID
+        if device.exposureMode == .continuousAutoExposure {
+            device.setExposureTargetBias(Float(NightScenePolicy.exposureBias(
+                userBias: 0,
+                isNight: isNight,
+                minimum: Double(device.minExposureTargetBias),
+                maximum: Double(device.maxExposureTargetBias)
+            )), completionHandler: nil)
+        }
+        if let baseline = nightExposureBaselines[id], baseline.format !== device.activeFormat {
+            nightExposureBaselines.removeValue(forKey: id)
+        }
+        if isNight {
+            let baselineSeconds = CMTimeGetSeconds(nightExposureBaselines[id]?.duration ?? device.activeMaxExposureDuration)
+            if let ceiling = NightScenePolicy.maximumExposureDuration(
+                isNight: true,
+                frameDurationSeconds: CMTimeGetSeconds(device.activeVideoMinFrameDuration),
+                baselineSeconds: baselineSeconds,
+                formatMinimumSeconds: CMTimeGetSeconds(device.activeFormat.minExposureDuration),
+                formatMaximumSeconds: CMTimeGetSeconds(device.activeFormat.maxExposureDuration)
+            ) {
+                if nightExposureBaselines[id] == nil {
+                    nightExposureBaselines[id] = (device.activeFormat, device.activeMaxExposureDuration)
+                }
+                device.activeMaxExposureDuration = CMTime(seconds: ceiling, preferredTimescale: 1_000_000_000)
+            }
+        } else if let baseline = nightExposureBaselines.removeValue(forKey: id) {
+            device.activeMaxExposureDuration = baseline.duration
+        }
+        CameraDiagnostics.shared.record("multicam_night_scene_mode_changed", fields: [
+            "is_night": String(isNight),
+            "side": side ?? "teardown",
+            "scene_ev100": ev100.map { String(format: "%.2f", $0) } ?? "none",
+            "approx_lux": ev100.map { String(format: "%.1f", NightScenePolicy.approximateLux(ev100: $0)) } ?? "none",
+            "iso": String(device.iso),
+            "exposure_seconds": String(CMTimeGetSeconds(device.exposureDuration)),
+            "target_bias": String(device.exposureTargetBias),
+            "max_exposure_seconds": String(CMTimeGetSeconds(device.activeMaxExposureDuration)),
+            "device": id
+        ])
     }
 
     private func installAudioWaveformDelegates() {

@@ -58,12 +58,6 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
         }
     }
 
-    func setHorizonTransformObserver(
-        _ observer: (@Sendable (HorizonLockTransform) -> Void)?
-    ) {
-        lock.withLock { horizonTransformObserver = observer }
-    }
-
     func setSink(_ sink: AVCaptureVideoDataOutputSampleBufferDelegate?, generation: CaptureGeneration? = nil) {
         lock.lock()
         if self.sink !== sink || sinkGeneration != generation {

@@ -63,10 +63,16 @@ public final class RealtimeHardwareVideoEncoder: @unchecked Sendable {
             guard configured == noErr else { throw Failure(operation: "configure", status: configured) }
             let prepared = VTCompressionSessionPrepareToEncodeFrames(created)
             guard prepared == noErr else { throw Failure(operation: "prepare", status: prepared) }
-            var hardware: CFTypeRef?
-            let readback = VTSessionCopyProperty(created,
-                key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
-                allocator: kCFAllocatorDefault, valueOut: &hardware)
+            // REVTOP1027: the copied value arrives retained (+1). Writing it straight into a
+            // `CFTypeRef?` through a raw pointer hid that from ARC and leaked one reference per
+            // session; take ownership explicitly instead.
+            var copied: Unmanaged<CFTypeRef>?
+            let readback = withUnsafeMutablePointer(to: &copied) { pointer in
+                VTSessionCopyProperty(created,
+                    key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                    allocator: kCFAllocatorDefault, valueOut: UnsafeMutableRawPointer(pointer))
+            }
+            let hardware = copied?.takeRetainedValue()
             guard readback == noErr, let number = hardware as? NSNumber, number.boolValue,
                   let pool = VTCompressionSessionGetPixelBufferPool(created) else {
                 throw Failure(operation: "hardware_readback", status: readback == noErr ? kVTParameterErr : readback)

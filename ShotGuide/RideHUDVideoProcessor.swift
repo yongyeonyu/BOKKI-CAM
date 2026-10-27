@@ -1,7 +1,4 @@
 @preconcurrency import AVFoundation
-import CameraCore
-import CameraMediaProcessing
-import CameraOverlayKit
 import CameraUI
 import CoreImage
 import CoreText
@@ -194,7 +191,8 @@ actor RideHUDVideoProcessor {
         let renderContext = context
         let hudContext = RideHUDVideoCompositingContext(style: style, measurementSystem: measurementSystem,
             timeline: timeline, commonStartSeconds: commonStartSeconds, layout: layout, mapSnapshots: mapSnapshots)
-        let videoComposition = try await AVMutableVideoComposition(applyingFiltersTo: asset) { request in
+        // REVTOP1027: nothing is changed after creation, so the immutable composition suffices.
+        let videoComposition = try await AVVideoComposition(applyingFiltersTo: asset) { request in
             let source = request.sourceImage.clampedToExtent()
             let mediaSeconds = max(0, request.compositionTime.seconds)
             guard let overlay = hudContext.overlay(atMediaSeconds: mediaSeconds,

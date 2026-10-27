@@ -79,6 +79,8 @@ struct DeferredCaptureJob: Codable, Sendable {
     let pipConfiguration: MultiCamPreviewConfiguration?
     let hud: DeferredCaptureHUD?
     let denoise: Bool
+    /// REVTOP1027: run Apple voice isolation on the take's audio (enhanced built-in microphone).
+    let voiceIsolation: Bool
     let dualAspectPlan: PendingDualAspectProcessingPlan?
     let lutScope: DeferredCaptureLUTScope
     let independentDualAspectConfiguration: DualAspectPreviewConfiguration?
@@ -126,6 +128,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         pipConfiguration: MultiCamPreviewConfiguration? = nil,
         hud: DeferredCaptureHUD? = nil,
         denoise: Bool = false,
+        voiceIsolation: Bool = false,
         dualAspectPlan: PendingDualAspectProcessingPlan? = nil,
         lutBackgroundOnly: Bool = false,
         lutScope: DeferredCaptureLUTScope? = nil,
@@ -166,6 +169,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         self.pipConfiguration = pipConfiguration
         self.hud = hud
         self.denoise = denoise
+        self.voiceIsolation = voiceIsolation
         self.dualAspectPlan = dualAspectPlan
         self.lutScope = lutScope ?? (lutBackgroundOnly ? .background : .fullFrame)
         self.independentDualAspectConfiguration = independentDualAspectConfiguration
@@ -219,7 +223,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         case correctedVideoOffsetsFromCommonStart, correctedPiPCommonStartOffsetSeconds
         case correctionFailureReason
         case metadataSnapshot, audioPlan, airPodsAudioPlan, lutCube
-        case lutIntensity, storagePolicy, publishOriginalToPhotos, regionalLUT, pipConfiguration, hud, denoise
+        case lutIntensity, storagePolicy, publishOriginalToPhotos, regionalLUT, pipConfiguration, hud, denoise, voiceIsolation
         case completesCompositionInForeground, backgroundCompositionEnabled, pipLayoutTimeline, realtimeCompositionURL, compositionVideoBitRate, realtimeCompositionHostStartSeconds, finalMixHostStartSeconds
         case softwareApertureFNumber
         case dualAspectPlan, lutBackgroundOnly, lutScope, independentDualAspectConfiguration
@@ -279,6 +283,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         )
         hud = try values.decodeIfPresent(DeferredCaptureHUD.self, forKey: .hud)
         denoise = try values.decodeIfPresent(Bool.self, forKey: .denoise) ?? false
+        voiceIsolation = try values.decodeIfPresent(Bool.self, forKey: .voiceIsolation) ?? false
         dualAspectPlan = try values.decodeIfPresent(
             PendingDualAspectProcessingPlan.self,
             forKey: .dualAspectPlan
@@ -359,6 +364,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         try values.encodeIfPresent(pipConfiguration, forKey: .pipConfiguration)
         try values.encodeIfPresent(hud, forKey: .hud)
         try values.encode(denoise, forKey: .denoise)
+        try values.encode(voiceIsolation, forKey: .voiceIsolation)
         try values.encodeIfPresent(dualAspectPlan, forKey: .dualAspectPlan)
         try values.encode(lutBackgroundOnly, forKey: .lutBackgroundOnly)
         try values.encode(lutScope, forKey: .lutScope)

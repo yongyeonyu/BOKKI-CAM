@@ -1,5 +1,4 @@
 @preconcurrency import AVFoundation
-import CameraCore
 import CameraQualityCore
 import CoreGraphics
 import CoreText

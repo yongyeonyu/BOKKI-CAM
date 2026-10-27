@@ -64,57 +64,9 @@ public struct CameraQualityRenderResult: Sendable {
 public final class CameraQualityRenderer: @unchecked Sendable {
     public static let shared = CameraQualityRenderer()
 
-    private static let spatialKernel = CIKernel(source: """
-        kernel vec4 edgeAwareSpatial(
-            sampler image,
-            vec2 pixelStep,
-            float strength,
-            float edgeThreshold
-        ) {
-            vec2 coordinate = samplerCoord(image);
-            vec4 center = sample(image, coordinate);
-            vec4 n0 = sample(image, coordinate + pixelStep * vec2(-1.0, -1.0));
-            vec4 n1 = sample(image, coordinate + pixelStep * vec2(0.0, -1.0));
-            vec4 n2 = sample(image, coordinate + pixelStep * vec2(1.0, -1.0));
-            vec4 n3 = sample(image, coordinate + pixelStep * vec2(-1.0, 0.0));
-            vec4 n4 = sample(image, coordinate + pixelStep * vec2(1.0, 0.0));
-            vec4 n5 = sample(image, coordinate + pixelStep * vec2(-1.0, 1.0));
-            vec4 n6 = sample(image, coordinate + pixelStep * vec2(0.0, 1.0));
-            vec4 n7 = sample(image, coordinate + pixelStep * vec2(1.0, 1.0));
-            float centerLuma = dot(center.rgb, vec3(0.2126, 0.7152, 0.0722));
-            float edgeScale = max(edgeThreshold, 0.001);
-            float w0 = 1.0 / (1.0 + abs(dot(n0.rgb, vec3(0.2126, 0.7152, 0.0722)) - centerLuma) / edgeScale);
-            float w1 = 1.0 / (1.0 + abs(dot(n1.rgb, vec3(0.2126, 0.7152, 0.0722)) - centerLuma) / edgeScale);
-            float w2 = 1.0 / (1.0 + abs(dot(n2.rgb, vec3(0.2126, 0.7152, 0.0722)) - centerLuma) / edgeScale);
-            float w3 = 1.0 / (1.0 + abs(dot(n3.rgb, vec3(0.2126, 0.7152, 0.0722)) - centerLuma) / edgeScale);
-            float w4 = 1.0 / (1.0 + abs(dot(n4.rgb, vec3(0.2126, 0.7152, 0.0722)) - centerLuma) / edgeScale);
-            float w5 = 1.0 / (1.0 + abs(dot(n5.rgb, vec3(0.2126, 0.7152, 0.0722)) - centerLuma) / edgeScale);
-            float w6 = 1.0 / (1.0 + abs(dot(n6.rgb, vec3(0.2126, 0.7152, 0.0722)) - centerLuma) / edgeScale);
-            float w7 = 1.0 / (1.0 + abs(dot(n7.rgb, vec3(0.2126, 0.7152, 0.0722)) - centerLuma) / edgeScale);
-            vec3 sum = center.rgb + n0.rgb * w0 + n1.rgb * w1 + n2.rgb * w2
-                + n3.rgb * w3 + n4.rgb * w4 + n5.rgb * w5 + n6.rgb * w6 + n7.rgb * w7;
-            float total = 1.0 + w0 + w1 + w2 + w3 + w4 + w5 + w6 + w7;
-            vec3 average = sum / total;
-            return vec4(mix(center.rgb, average, min(max(strength, 0.0), 1.0)), center.a);
-        }
-        """)
-
-    private static let temporalKernel = CIKernel(source: """
-        kernel vec4 confidenceTemporal(
-            sampler current,
-            sampler candidate,
-            float strength,
-            float confidence,
-            float ghostThreshold
-        ) {
-            vec4 currentPixel = sample(current, samplerCoord(current));
-            vec4 candidatePixel = sample(candidate, samplerCoord(candidate));
-            float residual = dot(abs(candidatePixel.rgb - currentPixel.rgb), vec3(0.2126, 0.7152, 0.0722));
-            float agreement = 1.0 - min(1.0, residual / max(ghostThreshold, 0.001));
-            float weight = min(max(strength * confidence * agreement, 0.0), 0.5);
-            return vec4(mix(currentPixel.rgb, candidatePixel.rgb, weight), currentPixel.a);
-        }
-        """)
+    // REVTOP1027: the CIKL `edgeAwareSpatial` and `confidenceTemporal`
+    // kernels now run as Metal compute kernels (CameraMetalImageKernels) with
+    // the same math, ROI (one pixel of margin for spatial) and clamped inputs.
 
     private let lutRenderer: CameraLUTRenderer
     private let decisionResolver: QualityDecisionResolver
@@ -361,19 +313,16 @@ public final class CameraQualityRenderer: @unchecked Sendable {
     }
 
     private func applySpatialDenoise(to image: CIImage, amount: Double) -> CIImage? {
-        guard let kernel = Self.spatialKernel else { return nil }
         let extent = image.extent
         guard !extent.isEmpty else { return nil }
         let threshold = max(0.025, min(0.18, amount * 0.35))
-        let output = kernel.apply(
+        // REVTOP1027: the CIKL pixelStep was always (1, 1); the Metal kernel
+        // samples the eight unit neighbours directly.
+        let output = CameraMetalImageKernels.edgeAwareSpatial(
+            image.clampedToExtent(),
             extent: extent,
-            roiCallback: { _, rect in rect.insetBy(dx: -1, dy: -1) },
-            arguments: [
-                image.clampedToExtent(),
-                CIVector(x: 1, y: 1),
-                NSNumber(value: min(max(amount, 0), 1)),
-                NSNumber(value: threshold)
-            ]
+            strength: min(max(amount, 0), 1),
+            edgeThreshold: threshold
         )
         return output?.cropped(to: extent)
     }
@@ -384,22 +333,19 @@ public final class CameraQualityRenderer: @unchecked Sendable {
         amount: Double,
         confidence: Double
     ) -> CIImage? {
-        guard let kernel = Self.temporalKernel, !current.extent.isEmpty else { return nil }
+        guard !current.extent.isEmpty else { return nil }
         var output = current
         let temporalWeight = min(max(amount * 0.65, 0), 0.35)
         let safeConfidence = min(max(confidence.isFinite ? confidence : 0, 0), 1)
         for candidate in candidates {
             guard !candidate.extent.isEmpty else { return nil }
-            let fused = kernel.apply(
+            let fused = CameraMetalImageKernels.confidenceTemporal(
+                current: output.clampedToExtent(),
+                candidate: candidate.clampedToExtent(),
                 extent: current.extent,
-                roiCallback: { _, rect in rect },
-                arguments: [
-                    output.clampedToExtent(),
-                    candidate.clampedToExtent(),
-                    NSNumber(value: temporalWeight),
-                    NSNumber(value: safeConfidence),
-                    NSNumber(value: 0.08)
-                ]
+                strength: temporalWeight,
+                confidence: safeConfidence,
+                ghostThreshold: 0.08
             )
             guard let fused else { return nil }
             output = fused.cropped(to: current.extent)

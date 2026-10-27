@@ -1,5 +1,4 @@
 @preconcurrency import AVFoundation
-import CameraContracts
 import CameraEngineCore
 import CoreMedia
 import Foundation

@@ -801,9 +801,11 @@ final class PiPScreenCaptureFallback: NSObject, RealtimePiPRecordingSink, @unche
         writerFinishStarted = true
         videoInput.markAsFinished()
         audioInput?.markAsFinished()
+        let writerBox = UncheckedSendableBox(writer)
         writer.finishWriting { [weak self] in
             guard let self else { return }
             self.queue.async {
+                let writer = writerBox.value
                 guard !self.finished else { return }
                 guard writer.status == .completed,
                       let attrs = try? FileManager.default.attributesOfItem(atPath: self.outputURL.path),

@@ -587,7 +587,8 @@ actor DeferredCaptureProcessing {
             applyRetime: job.priorityRetimeRequired,
             applyDenoise: job.priorityDenoiseRequired,
             applyLUT: true,
-            applyHUD: false
+            applyHUD: false,
+            applyVoiceIsolation: job.voiceIsolation
         )
         job = gradedResult.job
 
@@ -1830,6 +1831,7 @@ actor DeferredCaptureProcessing {
         applyDenoise: Bool,
         applyLUT: Bool,
         applyHUD: Bool,
+        applyVoiceIsolation: Bool = false,
         mapSnapshots: RideHUDMapSnapshotProvider.Snapshots? = nil
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = initialJob
@@ -1854,7 +1856,7 @@ actor DeferredCaptureProcessing {
         }
         // RESOPT1002: Only independent, stateless LUT exports share a task group.
         // Journals and Photos remain owned by this actor; source order is restored after rendering.
-        if targets.count > 1, !applyRetime, !applyDenoise, !applyHUD,
+        if targets.count > 1, !applyRetime, !applyDenoise, !applyHUD, !applyVoiceIsolation,
            applyLUT, let lutItem, hasRenderableLUT(in: job, item: lutItem),
            !wantsSoftwareAperture, !useSoftwarePriorityRenderer, job.regionalLUT == nil, job.lutScope == .fullFrame {
             let plan = await videoResourcePlan(targets: targets)
@@ -1947,6 +1949,57 @@ actor DeferredCaptureProcessing {
                         CameraDiagnostics.shared.record(
                             error: error,
                             event: "video_denoise_failed_original_preserved"
+                        )
+                        throw error
+                    }
+                }
+            }
+
+            // REVTOP1027: Apple voice isolation on the audio track; the video packets are copied.
+            // The untouched source audio is kept in app storage ("original preserved").
+            if applyVoiceIsolation, job.voiceIsolation {
+                let key = "\(target.key).voice"
+                let expectedURL = stageURL(job: job, key: key, fileExtension: "mov")
+                if let reusable = try await reusableCheckpoint(
+                    job: job,
+                    key: key,
+                    expectedURL: expectedURL
+                ) {
+                    job = reusable.job
+                    currentURL = reusable.url
+                } else {
+                    activeQueueStage = "Voice Isolation"
+                    try checkPriorityResources()
+                    let scratch = try makeScratchDirectory(job: job, label: key)
+                    defer { try? fileManager.removeItem(at: scratch) }
+                    let sourceCopy = try copyInput(
+                        currentURL,
+                        to: scratch.appendingPathComponent("source.mov")
+                    )
+                    do {
+                        let renderedURL = try await VoiceIsolationProcessor.process(
+                            movieURL: sourceCopy,
+                            outputURL: scratch.appendingPathComponent("voice.mov"),
+                            workingDirectory: scratch.appendingPathComponent("work", isDirectory: true),
+                            originalAudioURL: try Self.originalAudioArchiveURL(job: job, key: target.key)
+                        )
+                        try Task.checkCancellation()
+                        let saved = try checkpointGeneratedStage(
+                            renderedURL,
+                            key: key,
+                            expectedURL: expectedURL,
+                            job: job
+                        )
+                        job = saved.job
+                        currentURL = saved.url
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // Same rule as denoise: keep the job for retry, never label the
+                        // unprocessed take as the voice-isolated derivative.
+                        CameraDiagnostics.shared.record(
+                            error: error,
+                            event: "voice_isolation_failed_original_preserved"
                         )
                         throw error
                     }
@@ -2640,6 +2693,16 @@ actor DeferredCaptureProcessing {
         return directory
     }
 
+    /// REVTOP1027: where a voice-isolated take keeps its untouched source audio. Outside the
+    /// job directory, so it survives the job's cleanup.
+    private static func originalAudioArchiveURL(job: DeferredCaptureJob, key: String) throws -> URL {
+        try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        )
+        .appendingPathComponent("ShotGuide/OriginalAudio", isDirectory: true)
+        .appendingPathComponent("\(job.id.uuidString)-\(key).m4a")
+    }
+
     private func copyInput(_ sourceURL: URL, to destinationURL: URL) throws -> URL {
         guard fileManager.fileExists(atPath: sourceURL.path) else {
             throw ProcessingError.missingInput(sourceURL)
@@ -2746,6 +2809,7 @@ actor DeferredCaptureProcessing {
         }
         if let fNumber = job.softwareApertureFNumber { result.append(.init(kind: .aperture, value: String(format: "f/%.1f", fNumber))) }
         if job.denoise { result.append(.init(kind: .denoise)) }
+        if job.voiceIsolation { result.append(.init(kind: .voiceIsolation)) }
         if job.slowMotion { result.append(.init(kind: .slowMotion)) }
         if job.timeLapse { result.append(.init(kind: .timeLapse)) }
         return result

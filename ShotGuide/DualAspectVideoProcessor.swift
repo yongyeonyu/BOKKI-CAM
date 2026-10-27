@@ -303,7 +303,8 @@ actor DualAspectVideoProcessor {
         let colorProfile = CameraVideoColorProfile.read(
             from: try await videoTrack.load(.formatDescriptions).first
         )
-        let videoComposition: AVMutableVideoComposition
+        let videoComposition: AVVideoComposition
+        let frameDuration = CMTime(seconds: 1 / exportFPS, preferredTimescale: 60_000)
         if let rotationTimeline,
            let paneOrientation,
            let defaultPaneOrientation {
@@ -315,7 +316,9 @@ actor DualAspectVideoProcessor {
             let renderContext = CIContext(options: [
                 .cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer
             ])
-            videoComposition = try await AVMutableVideoComposition(
+            // REVTOP1027: a CI-filtering composition has no iOS 26 `Configuration` form, and its
+            // replacement initializer is iOS 27 only, so this branch stays on the mutable type.
+            let filtering = try await AVMutableVideoComposition(
                 applyingFiltersTo: composition
             ) { request in
                 // AVAsynchronousCIImageFilteringRequest.sourceImage already
@@ -346,6 +349,12 @@ actor DualAspectVideoProcessor {
                     ciContext: renderContext
                 )
             }
+            filtering.renderSize = outputSize
+            filtering.frameDuration = frameDuration
+            filtering.colorPrimaries = colorProfile.colorPrimaries
+            filtering.colorTransferFunction = colorProfile.transferFunction
+            filtering.colorYCbCrMatrix = colorProfile.yCbCrMatrix
+            videoComposition = filtering
         } else {
             let normalizedOrientation = preferredTransform.concatenating(
                 CGAffineTransform(translationX: -displayRect.minX, y: -displayRect.minY)
@@ -366,19 +375,21 @@ actor DualAspectVideoProcessor {
                 mirrored: mirrored
             )
             let transform = scaledCrop.concatenating(presentation)
-            let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideo)
-            layerInstruction.setTransform(transform, at: .zero)
-            let instruction = AVMutableVideoCompositionInstruction()
-            instruction.timeRange = CMTimeRange(start: .zero, duration: videoDuration)
-            instruction.layerInstructions = [layerInstruction]
-            videoComposition = AVMutableVideoComposition()
-            videoComposition.instructions = [instruction]
+            // REVTOP1027: iOS 26 `Configuration` values replace the deprecated mutable types.
+            var layer = AVVideoCompositionLayerInstruction.Configuration(assetTrack: compositionVideo)
+            layer.setTransform(transform, at: .zero)
+            var configuration = AVVideoComposition.Configuration()
+            configuration.instructions = [AVVideoCompositionInstruction(configuration: .init(
+                layerInstructions: [AVVideoCompositionLayerInstruction(configuration: layer)],
+                timeRange: CMTimeRange(start: .zero, duration: videoDuration)
+            ))]
+            configuration.renderSize = outputSize
+            configuration.frameDuration = frameDuration
+            configuration.colorPrimaries = colorProfile.colorPrimaries
+            configuration.colorTransferFunction = colorProfile.transferFunction
+            configuration.colorYCbCrMatrix = colorProfile.yCbCrMatrix
+            videoComposition = AVVideoComposition(configuration: configuration)
         }
-        videoComposition.renderSize = outputSize
-        videoComposition.frameDuration = CMTime(seconds: 1 / exportFPS, preferredTimescale: 60_000)
-        videoComposition.colorPrimaries = colorProfile.colorPrimaries
-        videoComposition.colorTransferFunction = colorProfile.transferFunction
-        videoComposition.colorYCbCrMatrix = colorProfile.yCbCrMatrix
 
         guard let exporter = AVAssetExportSession(
             asset: composition,

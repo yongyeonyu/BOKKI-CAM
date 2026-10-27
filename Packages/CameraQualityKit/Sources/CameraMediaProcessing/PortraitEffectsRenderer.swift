@@ -1,3 +1,4 @@
+import CameraQualityRender
 import CoreImage
 import Foundation
 
@@ -11,27 +12,10 @@ public struct PortraitEffectsRenderResult {
 /// full-resolution stills. The original subject stays sharp. No Vision work
 /// occurs here; callers own mask generation, cadence, and codec encoding.
 public enum PortraitEffectsRenderer {
-    private static let cleanMaskKernel = CIColorKernel(source: """
-        kernel vec4 portraitMaskEndpoints(__sample mask) {
-            float value = clamp(mask.r, 0.0, 1.0);
-            if (value < 0.001) { value = 0.0; }
-            if (value > 0.999) { value = 1.0; }
-            return vec4(value, value, value, 1.0);
-        }
-        """)
-    // PORMAT1003: normalized convolution uses only background RGB samples.
-    // A whole-frame blur spreads skin/hair/shirt colors outside the person.
-    private static let weightedBackgroundKernel = CIColorKernel(source: """
-        kernel vec4 portraitBackgroundWeight(__sample image, __sample mask) {
-            return vec4(image.rgb * mask.r, 1.0);
-        }
-        """)
-    private static let normalizedBackgroundKernel = CIColorKernel(source: """
-        kernel vec4 portraitBackgroundNormalize(__sample weighted, __sample coverage, __sample original) {
-            if (coverage.r <= 0.0001) { return original; }
-            return vec4(weighted.rgb / coverage.r, original.a);
-        }
-        """)
+    // REVTOP1027: the three CIKL colour kernels were replaced. Mask endpoint
+    // snapping and the normalisation divide run as Metal compute kernels
+    // (CameraMetalImageKernels); the background weighting is exact with
+    // built-in Porter-Duff filters (see `weightedBackground`).
 
     public static func blurRadius(fNumber: Double, extent: CGRect) -> Double {
         guard fNumber.isFinite, !extent.isEmpty else { return 0 }
@@ -68,7 +52,8 @@ public enum PortraitEffectsRenderer {
             .cropped(to: image.extent)
         // PORQLT1004: Gaussian tails below the matte's quantization floor
         // must not recolor opaque subject pixels well away from the edge.
-        let blendMask = cleanMaskKernel?.apply(extent: image.extent, arguments: [featheredMask]) ?? featheredMask
+        let blendMask = CameraMetalImageKernels.portraitMaskEndpoints(featheredMask, extent: image.extent)
+            ?? featheredMask
         var background = image
         var blurred = false
         if let apertureFNumber {
@@ -117,16 +102,28 @@ public enum PortraitEffectsRenderer {
             "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
             "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
         ])
-        guard let weighted = weightedBackgroundKernel?.apply(extent: image.extent, arguments: [image, samplingMask]) else {
-            return nil
-        }
+        let weighted = weightedBackground(image: image, samplingMask: samplingMask)
         let blurredColor = weighted.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
             .cropped(to: image.extent)
         let blurredCoverage = samplingMask.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
             .cropped(to: image.extent)
-        return normalizedBackgroundKernel?.apply(extent: image.extent,
-            arguments: [blurredColor, blurredCoverage, image])
+        return CameraMetalImageKernels.portraitBackgroundNormalize(
+            weighted: blurredColor, coverage: blurredCoverage, original: image, extent: image.extent)
+    }
+
+    // PORMAT1003: normalized convolution uses only background RGB samples.
+    // A whole-frame blur spreads skin/hair/shirt colors outside the person.
+    /// `vec4(image.rgb * mask.r, 1)` on premultiplied pixels.
+    /// REVTOP1027: compositing over opaque black keeps premultiplied RGB and
+    /// sets alpha to 1; multiply compositing with the opaque grey mask
+    /// (`s*d + s*(1-da) + d*(1-sa)` with sa = da = 1) then yields
+    /// `mask * rgb` with alpha 1, exactly what the CIKL kernel returned.
+    static func weightedBackground(image: CIImage, samplingMask: CIImage) -> CIImage {
+        let opaque = image.composited(over: CIImage(color: .black).cropped(to: image.extent))
+        return samplingMask
+            .applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: opaque])
+            .cropped(to: image.extent)
     }
 }

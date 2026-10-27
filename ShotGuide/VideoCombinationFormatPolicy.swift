@@ -1,17 +1,12 @@
 import AVFoundation
 import CameraCore
 import CameraContracts
-import CameraHardwareKit
-import CameraInteractionKit
-import CameraMediaProcessing
-import CameraModesKit
 import CameraUI
 import CoreGraphics
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
 import Foundation
-import StillModes
 import VideoModes
 import ImageIO
 

@@ -17,7 +17,7 @@ public enum CameraSubjectMaskRenderer {
         guard !source.extent.isEmpty else { return nil }
         let analysis = CameraPersonMaskRenderer.analysisImage(source, maximumDimension: maximumDimension)
         let request = VNGenerateForegroundInstanceMaskRequest()
-        request.usesCPUOnly = usesCPUOnly
+        CameraPersonMaskRenderer.restrictToCPU(request, when: usesCPUOnly)
         let handler = VNImageRequestHandler(ciImage: analysis, options: [:])
         try handler.perform([request])
         guard let observation = request.results?.first, !observation.allInstances.isEmpty else { return nil }

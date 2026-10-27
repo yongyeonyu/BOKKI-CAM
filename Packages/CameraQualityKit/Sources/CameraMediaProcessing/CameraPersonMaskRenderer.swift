@@ -1,4 +1,5 @@
 import CoreImage
+import CoreML
 import CoreVideo
 import Foundation
 import Vision
@@ -24,7 +25,7 @@ public enum CameraPersonMaskRenderer {
               analysis.extent.width >= 1, analysis.extent.height >= 1 else { return nil }
 
         let request = VNGeneratePersonSegmentationRequest()
-        request.usesCPUOnly = usesCPUOnly
+        Self.restrictToCPU(request, when: usesCPUOnly)
         request.qualityLevel = quality
         request.outputPixelFormat = kCVPixelFormatType_OneComponent8
         let handler = VNImageRequestHandler(
@@ -66,6 +67,19 @@ public enum CameraPersonMaskRenderer {
             }
         }
         return samples > 0 && foreground >= max(3, samples / 200)
+    }
+
+    /// REVTOP1027: `usesCPUOnly` is deprecated (iOS 17); pick the CPU compute device for the
+    /// request's main stage instead. Leaves the request alone when CPU is not requested or the
+    /// stage offers no CPU device.
+    static func restrictToCPU(_ request: VNRequest, when cpuOnly: Bool) {
+        guard cpuOnly,
+              let devices = try? request.supportedComputeStageDevices[.main],
+              let cpu = devices.first(where: {
+                  if case .cpu = $0 { return true }
+                  return false
+              }) else { return }
+        request.setComputeDevice(cpu, for: .main)
     }
 
     public static func analysisImage(_ source: CIImage, maximumDimension: CGFloat) -> CIImage {

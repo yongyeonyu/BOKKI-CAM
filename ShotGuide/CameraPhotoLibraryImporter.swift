@@ -1,5 +1,3 @@
-import CameraContracts
-import CameraCore
 import Foundation
 import Photos
 

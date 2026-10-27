@@ -903,6 +903,17 @@
         }
       }
     },
+    "camera.processing.operation.voiceIsolation": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Isolate voice"
+          }
+        }
+      }
+    },
     "Drag to move. Pinch to resize.": {},
     "Edit Widget": {},
     "Finish Editing HUD": {},

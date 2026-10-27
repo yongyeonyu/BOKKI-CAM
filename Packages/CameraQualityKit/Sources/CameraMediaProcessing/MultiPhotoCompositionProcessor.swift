@@ -1,4 +1,5 @@
 import CameraContracts
+import CameraQualityRender
 import CoreImage
 import Foundation
 import ImageIO
@@ -48,18 +49,8 @@ public final class MultiPhotoCompositionProcessor: @unchecked Sendable {
         .backTelephoto
     ]
 
-    private static let radialUndistortionKernel = CIKernel(source: """
-        kernel vec4 radialUndistort(sampler image, vec2 center, float radius, vec4 coefficients) {
-            vec2 normalized = (samplerCoord(image) - center) / radius;
-            float radiusSquared = dot(normalized, normalized);
-            float radiusFourth = radiusSquared * radiusSquared;
-            float factor = 1.0
-                + coefficients.x * radiusSquared
-                + coefficients.y * radiusFourth
-                + coefficients.z * radiusFourth * radiusSquared;
-            return sample(image, center + normalized * radius * factor);
-        }
-        """)
+    // REVTOP1027: the CIKL `radialUndistort` warp now runs as a Metal compute
+    // kernel with a conservative ROI (CameraMetalImageKernels).
 
     private let context: CIContext
     private let colorSpace: CGColorSpace
@@ -270,29 +261,28 @@ public final class MultiPhotoCompositionProcessor: @unchecked Sendable {
         calibration: MultiPhotoLensCalibration
     ) -> CIImage {
         let coefficients = calibration.intrinsic.distortionCoefficients
-        guard let kernel = Self.radialUndistortionKernel,
-              coefficients.contains(where: { abs($0) > 0.000001 }) else {
+        guard coefficients.contains(where: { abs($0) > 0.000001 }) else {
             return image
         }
         let extent = image.extent
-        let center = CIVector(
-            x: extent.minX + extent.width * CGFloat(calibration.intrinsic.principalPointX),
-            y: extent.minY + extent.height * CGFloat(calibration.intrinsic.principalPointY)
+        // REVTOP1027: the CIKL kernel read this centre in its top-down sampler
+        // space; map it to the working-space point it actually used.
+        let center = CameraMetalImageKernels.workingSpaceCenter(
+            legacySamplerCenter: CGPoint(
+                x: extent.minX + extent.width * CGFloat(calibration.intrinsic.principalPointX),
+                y: extent.minY + extent.height * CGFloat(calibration.intrinsic.principalPointY)
+            ),
+            extent: extent
         )
         let radius = max(1, max(extent.width, extent.height))
         let coefficient = { (index: Int) -> CGFloat in
             coefficients.indices.contains(index) ? CGFloat(coefficients[index]) : 0
         }
-        let vector = CIVector(
-            x: coefficient(0),
-            y: coefficient(1),
-            z: coefficient(2),
-            w: 0
-        )
-        return kernel.apply(
-            extent: extent,
-            roiCallback: { _, rect in rect },
-            arguments: [image, center, NSNumber(value: Double(radius)), vector]
+        return CameraMetalImageKernels.radialUndistortion(
+            image,
+            center: center,
+            radius: radius,
+            coefficients: (coefficient(0), coefficient(1), coefficient(2))
         ) ?? image
     }
 

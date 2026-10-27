@@ -1,10 +1,8 @@
 @preconcurrency import AVFoundation
 import AudioToolbox
 import CameraContracts
-import CameraModesKit
 import CameraPreviewKit
 import CameraSessionRuntime
-import SingleCameraModeRuntime
 import DualAspectModeRuntime
 import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CameraOrientationResolution
@@ -1096,33 +1094,22 @@ struct DualAspectPreview: UIViewRepresentable {
 
     func makeUIView(context: Context) -> DualAspectPreviewView {
         let view = DualAspectPreviewView(frame: .zero)
+        apply(to: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: DualAspectPreviewView, context: Context) {
+        apply(to: uiView)
+        uiView.setNeedsLayout()
+    }
+
+    /// REVTOP1027: make and update push the same state, so they share one body.
+    private func apply(to view: DualAspectPreviewView) {
         view.customization = customization
         view.onConfigurationChanged = onConfigurationChanged
         view.onLayoutChanged = onLayoutChanged
         view.onFocusRequested = onFocusRequested
         view.configure(
-            sensorDriver: sensorDriver,
-            secondarySensorDriver: secondarySensorDriver,
-            gridLayers: gridLayers,
-            overlayDocument: overlayDocument,
-            overlayPhoto: overlayPhoto,
-            lutItem: lutItem,
-            lutIntensity: lutIntensity,
-            rotationAngle: rotationAngle,
-            recordingRotationDegrees: recordingRotationDegrees,
-            configuration: configuration,
-            isInteractionEnabled: isInteractionEnabled
-        )
-        return view
-    }
-
-    func updateUIView(_ uiView: DualAspectPreviewView, context: Context) {
-        uiView.customization = customization
-        uiView.setNeedsLayout()
-        uiView.onConfigurationChanged = onConfigurationChanged
-        uiView.onLayoutChanged = onLayoutChanged
-        uiView.onFocusRequested = onFocusRequested
-        uiView.configure(
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
             gridLayers: gridLayers,
@@ -2326,6 +2313,17 @@ struct MultiCamPreview: UIViewRepresentable {
 
     func makeUIView(context: Context) -> MultiCamPreviewView {
         let view = MultiCamPreviewView(frame: .zero, previewService: previewService)
+        apply(to: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: MultiCamPreviewView, context: Context) {
+        apply(to: uiView)
+        uiView.setNeedsLayout()
+    }
+
+    /// REVTOP1027: make and update push the same state, so they share one body.
+    private func apply(to view: MultiCamPreviewView) {
         view.onActivePaneChanged = onActivePaneChanged
         view.customization = allowsCustomization ? customization : nil
         view.onConfigurationChanged = onConfigurationChanged
@@ -2333,43 +2331,6 @@ struct MultiCamPreview: UIViewRepresentable {
         view.onPaneFramesChanged = onPaneFramesChanged
         view.onVideoFramesChanged = onVideoFramesChanged
         view.configure(
-            session: session,
-            captureSessionCoordinator: captureSessionCoordinator,
-            captureGeneration: captureGeneration,
-            graphGeneration: graphGeneration,
-            attachesPreviewConnections: attachesPreviewConnections,
-            rotationAngle: rotationAngle,
-            fixedCanvasPreviewRotation: fixedCanvasPreviewRotation,
-            usesHorizonLevelRotation: usesHorizonLevelRotation,
-            horizonLockMode: horizonLockMode,
-            processingMode: processingMode,
-            fillsPreviewBounds: fillsPreviewBounds,
-            automaticallyTilesPanes: automaticallyTilesPanes,
-            configuration: configuration,
-            gridLayers: gridLayers,
-            overlayDocument: overlayDocument,
-            overlayPhoto: overlayPhoto,
-            frontSensorDriver: frontSensorDriver,
-            backSensorDriver: backSensorDriver,
-            frontOutputSize: frontOutputSize,
-            backOutputSize: backOutputSize,
-            frontOutputRotation: frontOutputRotation,
-            backOutputRotation: backOutputRotation,
-            lutItem: lutItem,
-            lutIntensity: lutIntensity
-        )
-        return view
-    }
-
-    func updateUIView(_ uiView: MultiCamPreviewView, context: Context) {
-        uiView.onActivePaneChanged = onActivePaneChanged
-        uiView.customization = allowsCustomization ? customization : nil
-        uiView.setNeedsLayout()
-        uiView.onConfigurationChanged = onConfigurationChanged
-        uiView.onFocusRequested = onFocusRequested
-        uiView.onPaneFramesChanged = onPaneFramesChanged
-        uiView.onVideoFramesChanged = onVideoFramesChanged
-        uiView.configure(
             session: session,
             captureSessionCoordinator: captureSessionCoordinator,
             captureGeneration: captureGeneration,

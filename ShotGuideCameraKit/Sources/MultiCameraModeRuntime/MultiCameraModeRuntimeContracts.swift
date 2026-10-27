@@ -4,7 +4,6 @@ import CameraCore
 import CoreGraphics
 import CoreMedia
 import Foundation
-import MultiCameraModes
 import MultiCameraRuntime
 
 public struct MultiCameraSessionResourceCostSnapshot: Equatable, Sendable {
