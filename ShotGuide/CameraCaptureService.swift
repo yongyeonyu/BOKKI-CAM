@@ -3034,6 +3034,13 @@ actor CameraCaptureService {
         }
         if requested.mode == .timeLapse
             || (requested.singleCameraMode == .video && requested.timeLapseIntervalSeconds > 0) {
+            // REVTOP1027 (C10): the output attach and the delegate update used to be two live-graph
+            // commits. Blocks nest and apply at the outermost commit (AVCaptureSession.h), and
+            // nothing between them awaits, so one block carries both. A failure still throws
+            // from the outer commit, which keeps E6's "never report a failed attach" rule.
+            session.beginConfiguration()
+            var startBatchCommitted = false
+            defer { if !startBatchCommitted { try? Self.commitCatchingObjCException(session) } }
             try prepareTimeLapseVideoDataOutput()
             let recorder = TimeLapseRecordingCoordinator(
                 outputURL: url,
@@ -3047,6 +3054,8 @@ actor CameraCaptureService {
             timeLapseRecorder = recorder
             videoDataMultiplexer.attach(recorder)
             updateVideoDataDelegate()
+            startBatchCommitted = true
+            try Self.commitCatchingObjCException(session)
             recordingLifecycleGeneration &+= 1
             recordingSettings = requested
             recordingURL = url

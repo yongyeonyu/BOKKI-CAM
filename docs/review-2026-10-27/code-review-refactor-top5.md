@@ -207,3 +207,12 @@ periphery 줄 번호로 선언을 지우는 스크립트에 결함이 두 개 �
   - CIKernel 8곳은 Metal로 교체했다(`CameraMetalImageKernels`, 기존 결과와 최대 차이 0.66/255). `VTSessionCopyProperty`가 매번 참조 하나씩 새던 문제도 고쳤다.
 - **미사용 코드**: 미사용 import 200개와 연쇄로 생긴 미사용 선언 3개를 지웠다. 빌드 오류 없이 한 번에 통과했다.
 - **검증**: `build-for-testing` 성공, ShotGuideCameraKit 822 / CameraQualityKit 127 통과·실패 0, 감사 통과. **실기기 미검증.**
+
+## 9. C10 일부 수정 (TestFlight 110 이후, 미커밋)
+
+- 타임랩스 녹화 시작에서 출력 부착과 델리게이트 갱신을 바깥 configuration 블록 하나로 묶어, live-graph commit 2회를 1회로 줄였다(`CameraCaptureService.startRecording`).
+- 바깥 commit이 실패하면 예외를 던지므로 E6 규칙("실패한 부착을 성공으로 보고하지 않음")은 그대로 유지된다.
+- **묶지 않은 것**:
+  - `configureSession` + 마이크 추가: `configureSession`이 세션을 다시 시작할 수 있는데, 열린 configuration 블록 안에서 `startRunning`을 호출하면 예외가 난다.
+  - Horizon 경로: 출력 부착 뒤에 await가 이어진다.
+- 검증: `build-for-testing` 성공. **실기기 미검증**(모드 전환·녹화 시작 지연 측정 필요).
