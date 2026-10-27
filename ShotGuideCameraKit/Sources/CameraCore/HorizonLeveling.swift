@@ -23,8 +23,9 @@ public enum HorizonLeveling {
         let w = CGFloat(width)
         let h = CGFloat(height)
         let center = CGPoint(x: w / 2, y: h / 2)
-        let excess = max(0, min(abs(rollRadians), maximumCorrectionDegrees * .pi / 180)
-                         - greenBandDegrees * .pi / 180)
+        // FIX26-1028 (#14): the picture is rotated by the whole roll, so the crop must cover
+        // the whole roll too; the old 30° clamp and 2° band both left uncovered corners.
+        let excess = abs(rollRadians)
         let scale = CGFloat(boundingScale(
             width: Double(width), height: Double(height), radians: excess
         ))

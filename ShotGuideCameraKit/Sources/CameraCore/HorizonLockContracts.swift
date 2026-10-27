@@ -38,11 +38,12 @@ public enum HorizonLockMode: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    /// A finite 30° crop hides corners while retaining a wider field of view.
+    /// FIX26-1028 (#14, decided 2026-10-28: "no corner at any angle"): the crop covers the
+    /// full quarter turn, so no roll ever exposes a corner. Beyond 90° the geometry repeats.
     public var fixedCropMaximumDegrees: Double {
         switch self {
         case .off: 0
-        case .lock360: 30
+        case .lock360: 90
         }
     }
 }

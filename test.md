@@ -1,3 +1,31 @@
+## FIX26-1028 — 26개 모드별 UI·기본값·크래시 수정 (2026-10-28)
+- 요청: 대표님 26개 항목 목록(시네마틱·비디오·사진·인물·멀티카메라·멀티포토·크리에이터 기본값, 더보기 해상도, PiP, 마이크 위젯, 회전 메뉴, 수평고정 크롭, 조명 메뉴, 앨범 삭제, 인물 전환 크래시, 센서 시작 실패). 기기 `00008160-000E195A1140000A`(iPhone19,7, iOS 27.2, USB). DerivedData `/private/tmp/HZBLK92301-device-derived`.
+- 대표님 결정: #14 어떤 각도든 모서리 안 잘리게(해상도 고정), #13 멀티포토 세션에 깊이 출력 추가, #26 증상은 "Camera did not start + Retry".
+
+### 수정 (코드)
+- **기본 렌즈·해상도 (#1–#4, #6, #9, #10, #15, #20, #21)** `CameraCaptureController`: `defaultPhysicalLensID`/`pinDefaultLensIfNeeded` — 단일 모드 진입·카메라 전환·applySettings·콜드 런치에서 `lensID`가 nil이면 해당 면 1x 와이드를 고정한다(시네마틱은 시네마틱 포맷이 있는 물리 렌즈, 인물 전면은 TrueDepth가 가상 기기라 nil 유지 + 메뉴는 와이드 표시). `applyHighestVideoFormat`/`needsDefaultVideoFormat` — Video 외 영상 모드의 `automatic` 센티널을 최대 포맷으로 해석(시네마틱은 `supportsCinematicVideo`·cinematic fps). `reconcileDualVideoConfiguration` — 멀티카메라·크리에이터의 전면/PiP `automatic`을 협상된 적용 값으로 기록. 시네마틱 `lensID = nil` 강제 제거. 메뉴(`sensorVideoOptions`)는 시네마틱에서 가상 기기의 시네마틱 포맷 전체를 보여주고, 렌즈 선택 시 `zoomFactor = nativeZoomFactor`.
+- **더보기 페이지 (#5, #7, #19, #22)** `PhotoResolutionMenuPolicy`에 `.video` 추가(후면 1080×1440·1944×2592·2448×3264, 전면 1080×1440·2316×3088), 사진·인물 후면에 1080×1440 추가. `CaptureVideoResolution.belongsBehindMoreResolutionPage(position:)`.
+- **#8 PiP 잘림** `MultiCamPreviewView`: PiP 사각형을 safe area 안쪽 캔버스(`pipCanvas`)에 배치, 팬·핀치도 같은 캔버스. `safeAreaInsetsDidChange`에서 재배치.
+- **#11 마이크 위젯** 단일·멀티캠 라벨을 Front / Rear / System / EXT / AirPods로 통일(“(Enhanced)” 접미사 제거).
+- **#12, #18 회전 메뉴** 멀티포토·크리에이터에서 숨기고 `sensorRotation`/`dualPaneRotation`/`sensorRotationOverrides`가 Auto를 반환.
+- **#13 멀티포토 LiDAR** `MultiPhotoCaptureService`: `depthMonitorEnabled`가 켜지면 backWide 역할을 LiDAR 깊이 카메라로 대체하고 `AVCaptureDepthDataOutput`을 붙인다. 깊이는 `depthDataHandler` → `CameraSensorDriver.ingestDepth`로 같은 모니터 스토어에 들어간다. 이벤트 `depth_output_configured`/`depth_output_unavailable`/`depth_substitute_evaluated`.
+- **#14 수평고정** `lock360.fixedCropMaximumDegrees` 30→90(1080p 출력 1094×614→940×528). 사진 레벨링 `outputCropRect`는 전체 롤만큼 크롭(30° 클램프·2° 밴드 제거).
+- **#16** 프롬프트 재생 버튼 양옆 간격 8→28pt. **#17** 크리에이터 레이아웃 Speaker·Equal Split 제거, 미리보기 PiP 타일링(CRTDUA1005) 해제, 저장된 Speaker/Equal Split은 PiP로 접음(`enforceCreatorPreviewLayout`), 싱글 화면 폭 맞춤(`fillsBounds: true`).
+- **#23 인물 후면→전면 크래시** 원인: 어제 C9가 `updateVideoDataDelegate`를 `beginConfiguration` 블록 안에서 호출했고, 전면 사진의 TrueDepth 재시작(`stopRunning`)이 그 안에서 `NSGenericException`으로 abort(크래시 `ShotGuide-2026-10-28-000704/000713.ips`, 진단 15:07:12 portrait front warm reconfigure). 수정: `videoDataOutputChangeNeedsStoppedSession`로 재시작을 블록 밖으로 뺀 `updateVideoDataDelegateAndPreviewDepthOutputBatched`.
+- **#24** 조명 메뉴·버튼에 효과별 아이콘·색(`PortraitLightingEffect.menuSymbol/menuTint`, `CameraTopSelectionMenu.optionSymbol/optionTint`).
+- **#25** 앨범 뷰어 툴바 휴지통 + 그리드 길게 누르기 Delete(`PhotoLibraryDeletion.delete`, 시스템 확인창).
+- **#26** 원인 2가지: (a) 1.1초 워치독이 정상 콜드 스타트(실측 1.13–1.16초)에서도 “Another app may be using it”을 표시(세션 락으로 상태 읽기 타임아웃 → unavailable). → 2초로 늦추고 중립 문구 `camera.start.reason.slow`. (b) 시작 중 세션 interrupted로 재시도 소진 시 `failed` + Retry가 남음 → `interruptionEndedNotification`에서 자동 `retryCameraStart`(`camera_start_retry_after_interruption`).
+
+### 검증
+- 호스트: `ShotGuideCameraKit` 2468건 실패 0, `CameraContracts` 29/0, 디자인 토큰·패키지 경계 감사 통과. 수평고정 테스트는 90° 크롭 기대값으로 갱신.
+- 기기 단위: HorizonLock·CameraChromeLayout·CameraFeatureModels·HorizonLockRecorder 327건 중 실패 1(`testPRVCRS1003…`, f0f4a4e 기록된 기존 실패).
+- 기기 실행(스크린샷 `build/validation/FIX26-1028/shot-*.png`, 진단 `diag-tail*.jsonl`): 시네마틱 후면 기본 3840×2160@60·전면 2160×3840@30(`video_format_default_selected`), 비디오 전면 Wide·1x 4032×3024·30, 멀티카메라·크리에이터 F/R 3840×2160·30 기록, PiP 창이 상단 스트립 아래로 내려옴, 마이크 라벨 Front/Rear/EXT/System, 세션 churn 14회(모드 전환 6·플립 포함) 크래시 없음, 2초 미만 시작에서 배너 0건, 새 크래시 리포트 0건.
+- **주의**: `devicectl copy`는 10 MB까지만 복사한다(진단 파일 18.9 MB). 임시 단위 테스트로 꼬리 5–6 MB를 Documents에 복사해 읽었고 테스트는 되돌렸다.
+- 2차 실행(`shot2-*.png`, `diag-tail2/3.jsonl`): 인물 전면이 다시 Front TrueDepth 640×480 깊이를 받음(1차에서는 전면 울트라와이드를 고정해 깊이 0 → 인물 전면은 렌즈 미고정으로 정정). 멀티포토 + 깊이 토글 ON(`-camera.depthMonitor YES -ShotGuideUITestNoPreferencePersistence`): `depth_substitute_evaluated substituted=true`, `depth_output_configured` LiDAR 320×180, `depth_frame_first high`, 화면에 Depth 패널 320×180·high·16 fps 표시(1차 0건은 멀티포토 모드 프로필에 저장된 토글 OFF 때문). 크리에이터 저장 레이아웃 Equal Split → PiP(원형 PiP 표시). 시네마틱 전면 콜드 스타트 2.5초에서 2초 배너가 잠깐 떠 임계를 3초로 올림(재빌드 build6).
+### 미검증
+- 센서 메뉴 화면 자체(렌즈·해상도·fps 기본값 표시, 더보기 분류), 앨범 삭제, 조명 아이콘, 프롬프트 버튼 간격, 수평고정 모서리, 3초 배너: 육안·수동 확인 필요.
+- 시네마틱 전면은 이 기기에서 전면 울트라와이드 기기만 시네마틱 포맷을 가져 readback이 "Ultra Wide · 0.5x"로 나온다(기본 렌즈도 그 렌즈). 대표님 확인 필요.
+
 ## DUOSIM1027 — iPhone Duo 시뮬레이터 사용·폐기 기록 (2026-10-27, SIMRUL1003)
 - 용도: 대표님 요청 "iPhone Duo에서 어떻게 보이는지". 기존 기기 `BOKKI-duo`(`CF87138B-6004-4621-BEB8-A8BA40303D9F`, iPhone Duo iPhone19,4, iOS 27.1 runtime은 대표님이 설치)를 부팅만 했다. **새 기기·runtime 생성 없음.**
 - 결과:

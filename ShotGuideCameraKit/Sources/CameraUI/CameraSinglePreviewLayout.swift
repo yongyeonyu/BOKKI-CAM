@@ -55,14 +55,10 @@ public enum CameraSinglePreviewLayout {
 
         // TOPCLR1025: the frame is taller than the band. Narrowing it would put
         // black bars on both sides of a 16:9 image, so keep the full width and
-        // let the bottom run under the floating zoom rail instead. That is only
-        // taken when the frame still ends inside the canvas; otherwise the
-        // pre-TOPCLR1025 refit is the only way to keep it on screen.
-        if bandMinY > canvas.minY {
-            let anchored = original.offsetBy(dx: 0, dy: bandMinY - original.minY)
-            if anchored.maxY <= canvas.maxY { return anchored }
-        }
-        return fit(in: CGRect(x: canvas.minX, y: bandMinY,
-                              width: canvas.width, height: availableHeight))
+        // let the bottom run under the floating zoom rail instead.
+        // FILLW1027: this holds even when the frame then passes the canvas
+        // bottom; the overflow is clipped by the screen edge. The old refit
+        // narrowed the image into side bars instead.
+        return original.offsetBy(dx: 0, dy: bandMinY - original.minY)
     }
 }

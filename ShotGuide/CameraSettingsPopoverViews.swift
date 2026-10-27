@@ -179,12 +179,15 @@ struct CameraTopPopoverChoice: View {
     let title: String
     let selected: Bool
     var symbol: String? = nil
+    /// FIX26-1028 (#24): an optional colour for the symbol (the lighting effects' tone).
+    var tint: Color? = nil
 
     var body: some View {
         HStack(spacing: 12) {
             if let symbol, !symbol.isEmpty {
                 Image(systemName: symbol)
-                    .symbolRenderingMode(.hierarchical)
+                    .symbolRenderingMode(tint == nil ? .hierarchical : .monochrome)
+                    .foregroundStyle(tint ?? Color.primary)
                     .frame(width: 22)
             }
             Text(title)
@@ -215,6 +218,8 @@ struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
     let optionTitle: (Option) -> String
     let onSelect: (Option) -> Void
     var optionIdentifier: (Option) -> String = { "shotguide.camera.topPopover.option.\(String(describing: $0))" }
+    var optionSymbol: ((Option) -> String)? = nil
+    var optionTint: ((Option) -> Color)? = nil
     @ViewBuilder let label: () -> LabelContent
     @State private var isPresented = false
 
@@ -234,7 +239,10 @@ struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
                             onSelect(option)
                             isPresented = false
                         } label: {
-                            CameraTopPopoverChoice(title: optionTitle(option), selected: selected == option)
+                            CameraTopPopoverChoice(
+                                title: optionTitle(option), selected: selected == option,
+                                symbol: optionSymbol?(option), tint: optionTint?(option)
+                            )
                         }
                         .accessibilityIdentifier(optionIdentifier(option))
                     }

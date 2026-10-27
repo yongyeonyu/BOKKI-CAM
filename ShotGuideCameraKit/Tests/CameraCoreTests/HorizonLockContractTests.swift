@@ -33,7 +33,8 @@ final class HorizonLockContractTests: XCTestCase {
         XCTAssertNil(HorizonLockMode.lock360.levelClampDegrees)
         XCTAssertTrue(HorizonLockMode.lock360.maximumCorrectionDegrees.isInfinite)
         XCTAssertEqual(HorizonLockMode.off.fixedCropMaximumDegrees, 0)
-        XCTAssertEqual(HorizonLockMode.lock360.fixedCropMaximumDegrees, 30)
+        // FIX26-1028 (#14): the crop covers the full quarter turn, so no roll shows a corner.
+        XCTAssertEqual(HorizonLockMode.lock360.fixedCropMaximumDegrees, 90)
     }
 
     func testResponsivenessValuesAndCodableNamesStayStable() throws {
@@ -66,7 +67,8 @@ final class HorizonLockContractTests: XCTestCase {
         XCTAssertTrue(support.isSupported)
         XCTAssertNil(support.reason)
         XCTAssertEqual(support.frameRate, 30)
-        XCTAssertEqual(support.outputDimensions, HorizonLockOutputDimensions(width: 1_094, height: 614))
+        // 1920x1080 under the 90° cover crop (diagonal / short side ≈ 2.04).
+        XCTAssertEqual(support.outputDimensions, HorizonLockOutputDimensions(width: 940, height: 528))
         XCTAssertTrue(support.outputDimensions.isValid)
 
         let unsupported = HorizonLockSupport.unsupported(.lock360, reason: "Unavailable")

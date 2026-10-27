@@ -113,6 +113,14 @@ struct PhotoLibraryGrid: View {
                                         }
                                 }
                                 .buttonStyle(.plain).id(asset.id)
+                                .contextMenu {
+                                    // FIX26-1028 (#25): long-press delete, as in the Photos grid.
+                                    Button(role: .destructive) {
+                                        PhotoLibraryDeletion.delete([asset.asset])
+                                    } label: {
+                                        Label("Delete", systemImage: "trash")
+                                    }
+                                }
                                 .accessibilityLabel(asset.kind == .video ? "View video" : "View photo")
                                 .accessibilityIdentifier("shotguide.photo.library.gridAsset.\(asset.id)")
                             }

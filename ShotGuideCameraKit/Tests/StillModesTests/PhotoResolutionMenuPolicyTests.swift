@@ -45,7 +45,7 @@ final class PhotoResolutionMenuPolicyTests: XCTestCase {
     func testBackPhotoFoldsTheListedRasters() {
         assertMore(
             [
-                (768, 1_024), (1_188, 2_112), (1_512, 2_016), (1_944, 2_592),
+                (768, 1_024), (1_080, 1_440), (1_188, 2_112), (1_512, 2_016), (1_944, 2_592),
                 (2_448, 3_264), (2_376, 4_224), (4_284, 5_712)
             ],
             mode: .photo,
@@ -55,11 +55,11 @@ final class PhotoResolutionMenuPolicyTests: XCTestCase {
 
     func testBackPhotoKeepsThePrimaryRasters() {
         // 24MP folds while 12MP and 48MP stay: this is why the split cannot be a
-        // size threshold.
+        // size threshold. FIX26-1028 (#19): 1080x1440 folds now.
         assertPrimary(
             [
                 (4_032, 3_024), (8_064, 6_048),
-                (1_440, 1_080), (1_920, 1_080), (1_920, 1_440), (3_840, 2_160)
+                (1_920, 1_080), (1_920, 1_440), (3_840, 2_160)
             ],
             mode: .photo,
             position: .back
@@ -84,7 +84,7 @@ final class PhotoResolutionMenuPolicyTests: XCTestCase {
     func testBackPortraitOmitsTheRastersPortraitDoesNotOffer() {
         assertMore(
             [
-                (768, 1_024), (1_188, 2_112), (1_512, 2_016),
+                (768, 1_024), (1_080, 1_440), (1_188, 2_112), (1_512, 2_016),
                 (2_376, 4_224), (4_284, 5_712)
             ],
             mode: .portrait,
@@ -109,6 +109,13 @@ final class PhotoResolutionMenuPolicyTests: XCTestCase {
             mode: .portrait,
             position: .front
         )
+    }
+
+    func testFIX26VideoFoldsTheRequestedRastersOnly() {
+        assertMore([(1_080, 1_440), (1_944, 2_592), (2_448, 3_264)], mode: .video, position: .back)
+        assertPrimary([(1_920, 1_080), (1_920, 1_440), (3_840, 2_160), (4_032, 3_024)], mode: .video, position: .back)
+        assertMore([(1_080, 1_440), (2_316, 3_088)], mode: .video, position: .front)
+        assertPrimary([(1_920, 1_080), (1_944, 2_592), (3_840, 2_160), (4_032, 3_024)], mode: .video, position: .front)
     }
 
     func testRasterIsOrientationIndependent() {

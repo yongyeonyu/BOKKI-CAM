@@ -131,16 +131,20 @@ final class HorizonLockAlgorithmTests: XCTestCase {
 
     func testHorizonPhotoGeometryMatchesIntegralSaveCrop() {
         let source = CGSize(width: 4032, height: 3024)
-        XCTAssertEqual(HorizonLeveling.outputCropRect(
-            width: 4032, height: 3024, rollRadians: .pi / 180),
-            CGRect(origin: .zero, size: source))
+        // FIX26-1028 (#14): a 1° roll is cropped too (no uncovered corner), and by less than 12°.
+        let smallCrop = HorizonLeveling.outputCropRect(width: 4032, height: 3024, rollRadians: .pi / 180)
+        XCTAssertEqual(smallCrop, smallCrop.integral)
+        XCTAssertTrue(CGRect(origin: .zero, size: source).contains(smallCrop))
+        XCTAssertLessThan(smallCrop.width, source.width)
+        XCTAssertEqual(HorizonLeveling.outputCropRect(width: 4032, height: 3024, rollRadians: 0),
+                       CGRect(origin: .zero, size: source))
         let crop = HorizonLeveling.outputCropRect(
             width: 4032, height: 3024, rollRadians: 12 * .pi / 180)
         XCTAssertEqual(crop, crop.integral)
         XCTAssertTrue(CGRect(origin: .zero, size: source).contains(crop))
         XCTAssertEqual(HorizonLeveling.outputDimensions(
             width: 4032, height: 3024, rollRadians: 12 * .pi / 180), crop.size)
-        XCTAssertLessThan(crop.width * crop.height, source.width * source.height)
+        XCTAssertLessThan(crop.width * crop.height, smallCrop.width * smallCrop.height)
     }
 
     func testHorizonVideoCropRectMatchesEvenOutputRaster() {

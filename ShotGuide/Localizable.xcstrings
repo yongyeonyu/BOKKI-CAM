@@ -3600,6 +3600,17 @@
         }
       }
     },
+    "camera.start.reason.slow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The camera is taking longer than usual to start."
+          }
+        }
+      }
+    },
     "camera.start.reason.unavailable": {
       "extractionState": "manual",
       "localizations": {

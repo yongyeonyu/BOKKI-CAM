@@ -260,6 +260,19 @@ struct CaptureVideoResolution: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
+extension CaptureVideoResolution {
+    /// FIX26-1028 (#5, #7): the video modes fold the sub-720p rasters and the listed 4:3
+    /// intermediates behind "More…", the same way photo and portrait do.
+    func belongsBehindMoreResolutionPage(position: CameraLensPosition) -> Bool {
+        guard !isAutomatic else { return false }
+        if max(width, height) <= 1_280, min(width, height) <= 720 { return true }
+        return PhotoResolutionMenuPolicy.isMore(
+            width: width, height: height, mode: .video,
+            position: position == .front ? .front : .back
+        )
+    }
+}
+
 extension CapturePhotoResolution {
     /// MORE1026A: true when the sensor menu should fold this raster behind
     /// "More…" instead of listing it on the resolution page.

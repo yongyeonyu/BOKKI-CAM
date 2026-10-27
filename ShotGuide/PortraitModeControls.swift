@@ -59,10 +59,18 @@ struct PortraitModeBar: View {
                     settings.portraitLightingEffect = $0
                     onSettingsChanged()
                 },
-                optionIdentifier: { "shotguide.portrait.lighting.\($0.rawValue)" }
+                optionIdentifier: { "shotguide.portrait.lighting.\($0.rawValue)" },
+                optionSymbol: { $0.menuSymbol },
+                optionTint: { $0.menuTint }
             ) {
-                Label(settings.portraitLightingEffect.title, systemImage: "lightbulb")
-                    .lineLimit(1)
+                // FIX26-1028 (#24): the button carries the selected effect's icon and tone.
+                Label {
+                    Text(settings.portraitLightingEffect.title)
+                } icon: {
+                    Image(systemName: settings.portraitLightingEffect.menuSymbol)
+                        .foregroundStyle(settings.portraitLightingEffect.menuTint)
+                }
+                .lineLimit(1)
             }
             .accessibilityIdentifier("shotguide.portrait.lighting.menu")
             Button {
@@ -168,5 +176,30 @@ struct PortraitBackgroundControls: View {
                 onSettingsChanged()
             }
         )
+    }
+}
+
+// FIX26-1028 (#24): one icon and one tone per lighting effect, in the menu and on its button.
+extension PortraitLightingEffect {
+    var menuSymbol: String {
+        switch self {
+        case .natural: "sun.max"
+        case .studio: "lightbulb.2"
+        case .contour: "circle.lefthalf.filled"
+        case .stage: "theatermasks"
+        case .stageMono: "theatermasks.fill"
+        case .highKeyMono: "sun.max.fill"
+        }
+    }
+
+    var menuTint: Color {
+        switch self {
+        case .natural: .yellow
+        case .studio: .white
+        case .contour: .orange
+        case .stage: .purple
+        case .stageMono: Color(white: 0.72)
+        case .highKeyMono: Color(white: 0.95)
+        }
     }
 }

@@ -19,28 +19,41 @@ final class CameraSinglePreviewLayoutTests: XCTestCase {
         XCTAssertEqual(CameraSinglePreviewLayout.viewport(in: canvas, aspectRatio: 0.75, controlsTop: 820), original)
     }
 
-    func testPRVZM1015APortraitLandscapeAndSafeOriginKeepAspectAndClearance() {
+    func testPRVZM1015APortraitCanvasesKeepAspectAndEitherClearTheRailOrKeepFullWidth() {
+        // FILLW1027: the app is portrait-only (Info.plist), so the canvas is always taller than wide.
         for canvas in [CGRect(x: 0, y: 0, width: 375, height: 812),
-                       CGRect(x: -20, y: -59, width: 440, height: 956),
-                       CGRect(x: -59, y: 0, width: 812, height: 375),
-                       CGRect(x: 0, y: -20, width: 956, height: 440)] {
+                       CGRect(x: -20, y: -59, width: 440, height: 956)] {
             for ratio: CGFloat in [0.75, 9.0 / 16.0, 1, 4.0 / 3.0, 16.0 / 9.0] {
                 let controlsTop = canvas.maxY - 150
                 let frame = CameraSinglePreviewLayout.viewport(in: canvas, aspectRatio: ratio, controlsTop: controlsTop)
-                XCTAssertTrue(canvas.contains(frame), "\(frame) in \(canvas)")
-                XCTAssertLessThanOrEqual(frame.maxY + CameraSinglePreviewLayout.controlClearance, controlsTop + 0.001)
+                XCTAssertEqual(frame.width, canvas.width, accuracy: 0.001, "\(frame) in \(canvas)")
+                if frame.maxY + CameraSinglePreviewLayout.controlClearance > controlsTop + 0.001 {
+                    // Only a frame taller than the band may run under the rail.
+                    XCTAssertGreaterThan(frame.height, controlsTop - CameraSinglePreviewLayout.controlClearance - canvas.minY)
+                }
                 XCTAssertEqual(frame.width / frame.height, ratio, accuracy: 0.00001)
                 XCTAssertEqual(frame.midX, canvas.midX, accuracy: 0.001)
             }
         }
     }
 
-    func testPRVZM1015ATallPreviewRefitsInsteadOfCroppingOrStretching() {
-        let frame = CameraSinglePreviewLayout.viewport(in: CGRect(x: 0, y: 0, width: 375, height: 812),
-                                                      aspectRatio: 9.0 / 16.0, controlsTop: 500)
-        XCTAssertEqual(frame.height, 492)
-        XCTAssertEqual(frame.width, 492 * 9 / 16)
-        XCTAssertEqual(frame.minY, 0)
+    func testFILLW1027TallPreviewKeepsFullWidthInsteadOfNarrowing() {
+        // Before FILLW1027 this refit to 276.75 × 492 with side bars.
+        let canvas = CGRect(x: 0, y: 0, width: 375, height: 812)
+        let frame = CameraSinglePreviewLayout.viewport(in: canvas, aspectRatio: 9.0 / 16.0, controlsTop: 500)
+        XCTAssertEqual(frame.width, canvas.width, accuracy: 0.001)
+        XCTAssertEqual(frame.height, 375 * 16 / 9, accuracy: 0.001)
+        XCTAssertEqual(frame.minY, 0, accuracy: 0.001)
+        XCTAssertEqual(frame.midX, canvas.midX, accuracy: 0.001)
+    }
+
+    func testFILLW1027FrameTallerThanTheCanvasBelowTopChromeStillKeepsFullWidth() {
+        let canvas = CGRect(x: 0, y: 0, width: 440, height: 956)
+        let frame = CameraSinglePreviewLayout.viewport(in: canvas, aspectRatio: 9.0 / 16.0,
+                                                       controlsTop: 800, controlsBottom: 200)
+        XCTAssertEqual(frame.width, canvas.width, accuracy: 0.001)
+        XCTAssertEqual(frame.minY, 200 + CameraSinglePreviewLayout.controlClearance, accuracy: 0.001)
+        XCTAssertGreaterThan(frame.maxY, canvas.maxY)
     }
 
     func testPRVZM1015AUnmeasuredAndStaleRailsRetainAValidPreview() {
@@ -95,10 +108,9 @@ final class CameraSinglePreviewLayoutTests: XCTestCase {
         }
     }
 
-    func testTOPCLR1025EveryRatioStaysBelowTopChromeAndEitherClearsTheRailOrKeepsFullWidth() {
+    func testTOPCLR1025EveryRatioStaysBelowTopChromeAndKeepsFullWidth() {
         for canvas in [CGRect(x: 0, y: 0, width: 375, height: 812),
-                       CGRect(x: -20, y: -59, width: 440, height: 956),
-                       CGRect(x: -59, y: 0, width: 812, height: 375)] {
+                       CGRect(x: -20, y: -59, width: 440, height: 956)] {
             for ratio: CGFloat in [0.75, 9.0 / 16.0, 1, 4.0 / 3.0, 16.0 / 9.0] {
                 let controlsBottom = canvas.minY + 52
                 let controlsTop = canvas.maxY - 150
@@ -106,18 +118,13 @@ final class CameraSinglePreviewLayoutTests: XCTestCase {
                     in: canvas, aspectRatio: ratio,
                     controlsTop: controlsTop, controlsBottom: controlsBottom
                 )
-                XCTAssertTrue(canvas.contains(frame), "\(frame) in \(canvas)")
                 XCTAssertGreaterThanOrEqual(
                     frame.minY,
                     controlsBottom + CameraSinglePreviewLayout.controlClearance - 0.001,
                     "\(frame) rides under the top chrome"
                 )
-                // The rail is respected unless keeping the full width had to win;
-                // a narrowed frame with side bars is never the answer.
-                if frame.maxY + CameraSinglePreviewLayout.controlClearance > controlsTop + 0.001 {
-                    XCTAssertEqual(frame.width, canvas.width, accuracy: 0.001,
-                                   "\(frame) overflows the rail without keeping full width")
-                }
+                // FILLW1027: a narrowed frame with side bars is never the answer.
+                XCTAssertEqual(frame.width, canvas.width, accuracy: 0.001, "\(frame) in \(canvas)")
                 XCTAssertEqual(frame.width / frame.height, ratio, accuracy: 0.00001)
                 XCTAssertEqual(frame.midX, canvas.midX, accuracy: 0.001)
             }

@@ -2514,9 +2514,10 @@ actor MultiCamCaptureService {
         switch role {
         case .frontCamera: "Front"
         case .backCamera: "Rear"
-        case .aggregate: "Shared"
+        // FIX26-1028 (#11): one vocabulary with the single-camera widget.
+        case .aggregate: "System"
         // MICNAM1003: this extra input is still metered/recorded; name its UI role.
-        case .unused: "Aux"
+        case .unused: "EXT"
         }
     }
 

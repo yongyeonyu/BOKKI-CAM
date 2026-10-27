@@ -26,12 +26,14 @@ final class HorizonLockTests: XCTestCase {
         XCTAssertNil(timeline.rotationRate(at: 2))
     }
 
-    func testSTBOF1015AGyroRequestCannotShiftCoreImageOrMetalFrames() throws {
+    // HZSEIS1024 re-enabled the gyro translation path that STBOF1015A had switched off, so the
+    // active-path assertions this test kept commented out are now the contract.
+    func testHZSEIS1024GyroTranslationShiftsCoreImageAndMetalFrames() throws {
         for metal in [false, true] {
             let source = TestMotionSource()
             let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source,
                 metalRendererEnabled: metal, translationEnabled: true)
-            XCTAssertFalse(processor.translationEnabledValue)
+            XCTAssertTrue(processor.translationEnabledValue)
             XCTAssertTrue(processor.rollEnabledValue)
             processor.setStabilizationProjection(fieldOfView: 70, zoom: 1)
             try processor.start()
@@ -46,9 +48,7 @@ final class HorizonLockTests: XCTestCase {
             }
             let first = try XCTUnwrap(frames.first), last = try XCTUnwrap(frames.last)
             XCTAssertEqual(first.transform.translationX, 0)
-            // STBOF1015A: Restore the active-path assertion with the future release.
-            // XCTAssertLessThan(last.transform.translationX, -1)
-            XCTAssertEqual(last.transform.translationX, 0)
+            XCTAssertLessThan(last.transform.translationX, -1)
             XCTAssertEqual(last.transform.translationY, 0)
             XCTAssertEqual(first.transform.outputDimensions, last.transform.outputDimensions)
             func bytes(_ frame: HorizonLockFrame) throws -> Data {
@@ -63,8 +63,7 @@ final class HorizonLockTests: XCTestCase {
                 }
                 return pixels
             }
-            // XCTAssertNotEqual(try bytes(first), try bytes(last), "Gyro translation must reach both renderers")
-            XCTAssertEqual(try bytes(first), try bytes(last), "A gyro-only shake must not move the image")
+            XCTAssertNotEqual(try bytes(first), try bytes(last), "Gyro translation must reach both renderers")
         }
     }
 
@@ -1201,7 +1200,8 @@ final class HorizonLockTests: XCTestCase {
     func testUnifiedLockMetadataUsesOneUnboundedCorrectionMode() {
         XCTAssertEqual(HorizonLockMode.allCases, [.off, .lock360])
         XCTAssertEqual(HorizonLockMode.lock360.maximumCorrectionDegrees, .infinity)
-        XCTAssertEqual(HorizonLockMode.lock360.fixedCropMaximumDegrees, 30)
+        // FIX26-1028 (#14): full quarter-turn cover crop.
+        XCTAssertEqual(HorizonLockMode.lock360.fixedCropMaximumDegrees, 90)
         XCTAssertFalse(HorizonLockMode.lock360.usesOrientationReference)
         XCTAssertNil(HorizonLockMode.lock360.levelClampDegrees)
         XCTAssertTrue(HorizonLockMode.lock360.isEnabled)
@@ -1255,7 +1255,7 @@ final class HorizonLockTests: XCTestCase {
         }
     }
 
-    func testUnifiedLockUsesOneThirtyDegreeFixedCropWindow() {
+    func testUnifiedLockUsesOneFullCoverFixedCropWindow() {
         let maximumCorrectionDegrees = HorizonLockMode.lock360.fixedCropMaximumDegrees
         let expectedScale = HorizonLockGeometry.fixedCropScale(
             width: 1_920,

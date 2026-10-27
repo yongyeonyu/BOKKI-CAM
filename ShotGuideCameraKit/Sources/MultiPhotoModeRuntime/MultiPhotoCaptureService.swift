@@ -145,6 +145,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private let eventLock = NSLock()
     private var sessionNotificationObservers: [NSObjectProtocol] = []
     private var storedEventHandler: (@Sendable (String, [String: String]) -> Void)?
+    /// FIX26-1028 (#13): depth frames from the LiDAR device standing in for the back wide role.
+    private var storedDepthDataHandler: (@Sendable (AVDepthData, CMTime) -> Void)?
+    private var depthDataOutput: AVCaptureDepthDataOutput?
+    private var depthDataDelegate: PreviewDepthDelegate?
+    /// Set by the app before `preparePreview`; read on the session queue.
+    public var depthMonitorEnabled: Bool {
+        get { eventLock.withLock { storedDepthMonitorEnabled } }
+        set { eventLock.withLock { storedDepthMonitorEnabled = newValue } }
+    }
+    private var storedDepthMonitorEnabled = false
     private var storedPreviewFrameHandler: (@Sendable (MultiCameraRole, Data, CaptureClock) -> Void)?
     private var storedPreviewCompositionFrameHandler: (@Sendable (MultiCameraRole, Data, CaptureClock, UInt64) -> Void)?
     private var storedPreviewPixelFrameHandler: (@Sendable (MultiCameraRole, MultiPhotoPreviewPixelFrame) -> Void)?
@@ -167,6 +177,11 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         set {
             eventLock.withLock { storedEventHandler = newValue }
         }
+    }
+
+    public var depthDataHandler: (@Sendable (AVDepthData, CMTime) -> Void)? {
+        get { eventLock.withLock { storedDepthDataHandler } }
+        set { eventLock.withLock { storedDepthDataHandler = newValue } }
     }
 
     public var previewFrameHandler: (@Sendable (MultiCameraRole, Data, CaptureClock) -> Void)? {
@@ -241,6 +256,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     public func clearHandlers() {
         eventLock.withLock {
             storedEventHandler = nil
+            storedDepthDataHandler = nil
             storedPreviewFrameHandler = nil
             storedPreviewCompositionFrameHandler = nil
             storedPreviewPixelFrameHandler = nil
@@ -2117,6 +2133,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             previewConnections.removeAll(keepingCapacity: false)
                 previewDataOutputs.values.forEach { $0.setSampleBufferDelegate(nil, queue: nil) }
                 previewDataOutputs.removeAll(keepingCapacity: false)
+                depthDataOutput?.setDelegate(nil, callbackQueue: nil)
+                depthDataOutput = nil
+                depthDataDelegate = nil
                 previewFrameDelegates.removeAll(keepingCapacity: false)
                 previewFrameTimestamps.removeAll(keepingCapacity: false)
                 previewFrameStatistics.removeAll(keepingCapacity: false)
@@ -2166,14 +2185,25 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         maximumPhotoPixelCount: Int?,
         capturesPreviewFrames: Bool
     ) throws {
-        guard let device = device(withID: deviceID) else {
+        guard let requestedDevice = device(withID: deviceID) else {
             throw MultiPhotoCaptureError.deviceNotFound(deviceID)
         }
-        guard self.role(for: device) == role else {
+        guard self.role(for: requestedDevice) == role else {
             throw MultiPhotoCaptureError.roleDeviceMismatch(
                 role: role.rawValue,
                 deviceID: deviceID
             )
+        }
+        // FIX26-1028 (#13): with the depth monitor on, the back wide role runs on the LiDAR
+        // depth camera (the same wide sensor plus depth) so the monitor gets frames here too.
+        let device = depthSubstituteDevice(for: role, replacing: requestedDevice) ?? requestedDevice
+        if role == .backWide {
+            emit("depth_substitute_evaluated", [
+                "enabled": String(depthMonitorEnabled),
+                "captures_preview_frames": String(capturesPreviewFrames),
+                "requested_type": requestedDevice.deviceType.rawValue,
+                "substituted": String(device !== requestedDevice)
+            ])
         }
         try setPreviewFormat(on: device, preferLowestCost: false)
         try configureContinuousPreviewFocus(on: device)
@@ -2259,7 +2289,73 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             )
             previewDataOutputs[role] = dataOutput
             previewFrameDelegates[role] = delegate
+            if device !== requestedDevice {
+                attachDepthOutputOnQueue(device: device, input: input, role: role)
+            }
         }
+    }
+
+    // MARK: - FIX26-1028 (#13) depth monitor on the multi-photo session
+
+    private func depthSubstituteDevice(
+        for role: MultiCameraRole, replacing device: AVCaptureDevice
+    ) -> AVCaptureDevice? {
+        guard role == .backWide, depthMonitorEnabled,
+              device.deviceType == .builtInWideAngleCamera,
+              let lidar = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back),
+              lidar.formats.contains(where: { !$0.supportedDepthDataFormats.isEmpty })
+        else { return nil }
+        return lidar
+    }
+
+    private func attachDepthOutputOnQueue(device: AVCaptureDevice, input: AVCaptureDeviceInput, role: MultiCameraRole) {
+        func unavailable(_ reason: String) {
+            emit("depth_output_unavailable", ["role": role.rawValue, "reason": reason])
+        }
+        guard let depthPort = input.ports.first(where: { $0.mediaType == .depthData }) else {
+            return unavailable("no_depth_port")
+        }
+        let depthFormats = device.activeFormat.supportedDepthDataFormats.filter {
+            CMFormatDescriptionGetMediaSubType($0.formatDescription) == kCVPixelFormatType_DepthFloat16
+                || CMFormatDescriptionGetMediaSubType($0.formatDescription) == kCVPixelFormatType_DepthFloat32
+        }
+        guard let depthFormat = depthFormats.max(by: {
+            CMVideoFormatDescriptionGetDimensions($0.formatDescription).width
+                < CMVideoFormatDescriptionGetDimensions($1.formatDescription).width
+        }) else { return unavailable("no_depth_format_for_active_format") }
+        let output = AVCaptureDepthDataOutput()
+        output.alwaysDiscardsLateDepthData = true
+        output.isFilteringEnabled = true
+        guard session.canAddOutput(output) else { return unavailable("cannot_add_output") }
+        session.addOutputWithNoConnections(output)
+        let connection = AVCaptureConnection(inputPorts: [depthPort], output: output)
+        guard session.canAddConnection(connection) else {
+            session.removeOutput(output)
+            return unavailable("cannot_add_connection")
+        }
+        session.addConnection(connection)
+        do {
+            try device.lockForConfiguration()
+            device.activeDepthDataFormat = depthFormat
+            device.unlockForConfiguration()
+        } catch {
+            unavailable("depth_format_lock_failed")
+        }
+        let delegate = PreviewDepthDelegate { [weak self] depth, timestamp in
+            guard let self else { return }
+            let handler = self.eventLock.withLock { self.storedDepthDataHandler }
+            handler?(depth, timestamp)
+        }
+        output.setDelegate(delegate, callbackQueue: queue)
+        depthDataOutput = output
+        depthDataDelegate = delegate
+        let dimensions = CMVideoFormatDescriptionGetDimensions(depthFormat.formatDescription)
+        emit("depth_output_configured", [
+            "role": role.rawValue,
+            "device_type": device.deviceType.rawValue,
+            "width": String(dimensions.width),
+            "height": String(dimensions.height)
+        ])
     }
 
     private func transitionPreview(
@@ -5096,6 +5192,25 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         return abs(actual - target) < 0.01
     }
 
+}
+
+/// FIX26-1028 (#13).
+private final class PreviewDepthDelegate: NSObject, AVCaptureDepthDataOutputDelegate {
+    private let onDepth: (AVDepthData, CMTime) -> Void
+
+    init(onDepth: @escaping (AVDepthData, CMTime) -> Void) {
+        self.onDepth = onDepth
+        super.init()
+    }
+
+    func depthDataOutput(
+        _ output: AVCaptureDepthDataOutput,
+        didOutput depthData: AVDepthData,
+        timestamp: CMTime,
+        connection: AVCaptureConnection
+    ) {
+        onDepth(depthData, timestamp)
+    }
 }
 
 private final class PreviewFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {

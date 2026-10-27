@@ -62,7 +62,7 @@ final class CameraChromeLayoutTests: XCTestCase {
     }
 
     func testMicrophoneRendersAtSecondaryMenuBaseline() async throws {
-        let snapshot = AudioWaveformSnapshot(routeID: "back.CRLAYT1006", label: "Rear Microphone",
+        let snapshot = AudioWaveformSnapshot(routeID: "back.CRLAYT1006", label: "Rear",
             samples: [], rmsDecibels: -47, peakDecibels: -38, peakHoldDecibels: -35,
             isClipping: false, isShared: false, presentationTime: 0, updateSequence: 1)
         try await withMountedView(AdjustableAudioWaveformOverlay(snapshots: [snapshot], readiness: .live,

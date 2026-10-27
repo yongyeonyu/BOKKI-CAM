@@ -598,6 +598,11 @@ final class CameraSensorDriver: NSObject,
         timestamp: CMTime,
         connection: AVCaptureConnection
     ) {
+        ingestDepth(depthData, timestamp: timestamp)
+    }
+
+    /// FIX26-1028 (#13): the multi-photo session feeds the same monitor through this entry.
+    func ingestDepth(_ depthData: AVDepthData, timestamp: CMTime) {
         let now = ProcessInfo.processInfo.systemUptime
         let interval = Self.depthNormalizationInterval(
             thermalState: ProcessInfo.processInfo.thermalState,
@@ -2695,6 +2700,17 @@ final class MultiCamPreviewView: UIView {
                 && configuration.mainPane.opposite == pane)
     }
 
+    /// FIX26-1028 (#8): the canvas the PiP rectangle is normalized against.
+    private var pipCanvas: CGRect {
+        let inset = bounds.inset(by: safeAreaInsets)
+        return inset.isEmpty ? bounds : inset
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let frames = paneFrames(in: bounds)
@@ -2913,8 +2929,11 @@ final class MultiCamPreviewView: UIView {
         switch presentationLayoutMode {
         case .pictureInPicture:
             let mainFrame = bounds
+            // FIX26-1028 (#8): the view runs full-bleed, so a PiP near the top sat under the
+            // Dynamic Island and the display corners and looked cut. The PiP lives in the
+            // safe-area canvas; the main pane still fills the whole view.
             let pipFrame = configuration.pipRect.resolvedPiP(
-                in: bounds,
+                in: pipCanvas,
                 mask: configuration.pipMask ?? .roundedRectangle,
                 outputAspectRatio: outputAspectRatio(for: configuration.mainPane.opposite),
                 referenceCanvasAspectRatio: configuration.pipReferenceCanvasAspectRatio
@@ -3045,23 +3064,23 @@ final class MultiCamPreviewView: UIView {
         let pipPane = configuration.mainPane.opposite
         switch recognizer.state {
         case .began:
-            guard bounds.width > 0, bounds.height > 0 else { return }
+            guard pipCanvas.width > 0, pipCanvas.height > 0 else { return }
             pipPanStartRect = configuration.pipRect.resizedPiP(
-                in: bounds, scale: 1, mask: configuration.pipMask ?? .roundedRectangle,
+                in: pipCanvas, scale: 1, mask: configuration.pipMask ?? .roundedRectangle,
                 outputAspectRatio: outputAspectRatio(for: pipPane),
                 referenceCanvasAspectRatio: configuration.pipReferenceCanvasAspectRatio)
             if let start = pipPanStartRect { configuration.pipRect = start }
-            configuration.pipReferenceCanvasAspectRatio = bounds.width / bounds.height
+            configuration.pipReferenceCanvasAspectRatio = pipCanvas.width / pipCanvas.height
         case .changed:
-            guard let start = pipPanStartRect, bounds.width > 0, bounds.height > 0 else { return }
+            guard let start = pipPanStartRect, pipCanvas.width > 0, pipCanvas.height > 0 else { return }
             let translation = recognizer.translation(in: self)
             var updated = configuration
             // PIPMAX1003: simultaneous pan must not overwrite the pinch's current size.
             let width = configuration.pipRect.width
             let height = configuration.pipRect.height
             updated.pipRect = MultiCamPreviewNormalizedRect(
-                x: start.x + start.width / 2 + translation.x / bounds.width - width / 2,
-                y: start.y + start.height / 2 + translation.y / bounds.height - height / 2,
+                x: start.x + start.width / 2 + translation.x / pipCanvas.width - width / 2,
+                y: start.y + start.height / 2 + translation.y / pipCanvas.height - height / 2,
                 width: width,
                 height: height
             ).clamped(minimumSize: .zero)
@@ -3082,9 +3101,9 @@ final class MultiCamPreviewView: UIView {
         guard presentationLayoutMode == .pictureInPicture else { return }
         switch recognizer.state {
         case .began:
-            guard bounds.width > 0, bounds.height > 0 else { return }
+            guard pipCanvas.width > 0, pipCanvas.height > 0 else { return }
             pipPinchStartRect = configuration.pipRect.resizedPiP(
-                in: bounds, scale: 1, mask: configuration.pipMask ?? .roundedRectangle,
+                in: pipCanvas, scale: 1, mask: configuration.pipMask ?? .roundedRectangle,
                 outputAspectRatio: outputAspectRatio(for: configuration.mainPane.opposite),
                 referenceCanvasAspectRatio: configuration.pipReferenceCanvasAspectRatio)
         case .changed:
@@ -3092,11 +3111,11 @@ final class MultiCamPreviewView: UIView {
             var updated = configuration
             // PIPMAX1003: the visible mask reaches the first canvas edge without changing aspect.
             updated.pipRect = start.resizedPiP(
-                in: bounds, scale: recognizer.scale,
+                in: pipCanvas, scale: recognizer.scale,
                 mask: configuration.pipMask ?? .roundedRectangle,
                 outputAspectRatio: outputAspectRatio(for: configuration.mainPane.opposite)
             )
-            updated.pipReferenceCanvasAspectRatio = bounds.width / bounds.height
+            updated.pipReferenceCanvasAspectRatio = pipCanvas.width / pipCanvas.height
             configuration = updated
             setNeedsLayout()
             onConfigurationChanged?(updated)

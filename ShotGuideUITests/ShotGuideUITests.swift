@@ -11334,7 +11334,7 @@ final class ShotGuideUITests: XCTestCase {
         )
         XCTAssertTrue(
             liveWaveforms.allElementsBoundByIndex.map(\.label)
-                .contains { $0.contains("Shared") || $0.contains("Microphone Input") }
+                .contains { $0.contains("System") || $0.contains("Shared") || $0.contains("Microphone Input") }
         )
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "ShotGuide dual aspect shared audio waveform placement"

@@ -92,12 +92,15 @@ enum CameraStartStatus: Equatable {
 enum CameraStartFailureReason: String, Equatable {
     case sessionInterrupted = "session_interrupted"
     case unavailable = "camera_unavailable"
+    /// FIX26-1028 (#26): the start is still running; nothing has failed yet.
+    case slowStart = "slow_start"
 
     /// Localisation key for the sentence shown on screen.
     var messageKey: String {
         switch self {
         case .sessionInterrupted: return "camera.start.reason.interrupted"
         case .unavailable: return "camera.start.reason.unavailable"
+        case .slowStart: return "camera.start.reason.slow"
         }
     }
 }
@@ -1693,6 +1696,7 @@ final class CameraCaptureController {
             ))
         }
         dualPreviewConfiguration = Self.loadDualPreviewConfiguration()
+        if settings.mode == .creator { enforceCreatorPreviewLayout() }
         for pane in MultiCamPreviewPane.allCases {
             if let raw = UserDefaults.standard.string(forKey: "camera.multicam.rotation.\(pane.rawValue)"),
                let rotation = CameraSensorRotation(rawValue: raw) {
@@ -1783,8 +1787,19 @@ final class CameraCaptureController {
                 self?.handleAudioWaveformSnapshots(snapshots)
             }
         }
+        // FIX26-1028 (#13): the multi-photo session feeds the same depth monitor store.
+        let depthDriver = sensorDriver
+        multiPhotoCaptureService.depthDataHandler = { depth, timestamp in
+            depthDriver.ingestDepth(depth, timestamp: timestamp)
+        }
         multiPhotoCaptureService.eventHandler = { [weak self] event, fields in
             CameraDiagnostics.shared.record("multi_photo_service_" + event, fields: fields)
+            if event == "depth_output_configured" {
+                DepthMonitorStore.shared.publishConfigured(
+                    format: "\(fields["width"] ?? "?")x\(fields["height"] ?? "?")")
+            } else if event == "depth_output_unavailable" {
+                DepthMonitorStore.shared.publishUnavailable(fields["reason"])
+            }
             if event == "photo_dimensions_applied",
                let rawRole = fields["role"], let role = MultiCameraRole(rawValue: rawRole),
                let width = fields["width"].flatMap(Int.init),
@@ -2910,6 +2925,7 @@ final class CameraCaptureController {
             "from": settings.mode.rawValue,
             "to": resolvedMode.rawValue
         ])
+        if resolvedMode == .creator { enforceCreatorPreviewLayout() }
         persistModeProfile()
         pendingModeProfile = nil
         clearPendingLaunchRecovery()
@@ -2952,6 +2968,7 @@ final class CameraCaptureController {
             from: updated.contractSettings
         )
         updated.applyModeSelection(selection)
+        pinDefaultLensIfNeeded(&updated)
         if resolvedMode == .video, needsInitialVideoDefaults,
            let selection = Self.preferredDefaultVideoFormat(in: capability, hdrEnabled: updated.hdrEnabled, aspect: updated.aspectRatio) {
             updated.position = .back
@@ -2970,15 +2987,8 @@ final class CameraCaptureController {
             updated = remembered.applying(to: updated)
         } else if updated.mode.requiresVideoRecording, !updated.usesMultiCamSession {
             // Use the largest raster and its highest supported rate together.
-            if let best = highestResolutionFormat(for: updated.position, lensID: updated.lensID) {
-                updated.videoResolution = CaptureVideoResolution(width: best.width, height: best.height)
-                updated.frameRate = VideoModeSelectionPolicy.resolvedFrameRate(
-                    for: updated.mode,
-                    requestedFrameRate: best.maximumFrameRate
-                )
-            }
+            applyHighestVideoFormat(&updated)
         }
-        if resolvedMode == .cinematic { updated.lensID = nil }
         if resolvedMode == .multiPhoto { updated.livePhotoEnabled = false }
         updated.enforceAudioPolicy()
         if resolvedMode == .dualAspect,
@@ -3018,6 +3028,7 @@ final class CameraCaptureController {
         }
 
         var updated = updated
+        pinDefaultLensIfNeeded(&updated)
         if updated.usesMultiCamSession {
             if updated.horizonLockMode.isEnabled {
                 if settings.mode == updated.mode, settings.horizonLockMode.isEnabled,
@@ -3171,8 +3182,68 @@ final class CameraCaptureController {
                 }
                 horizonUnlockedVideoFormat = nil
             }
+            if Self.needsDefaultVideoFormat(resolved) {
+                applyHighestVideoFormat(&resolved)
+            }
             applyValidatedSettings(resolved, retryMultiCamFormat: retryMultiCamFormat)
         }
+    }
+
+    /// FIX26-1028: the sensor menu lists physical lenses only, so a nil `lensID` rendered "—"
+    /// (the capture side was on the virtual or TrueDepth device). Single-camera modes start on
+    /// this side's 1x wide lens; portrait on the front keeps the TrueDepth device, which is the
+    /// same wide sensor with the depth the mode needs.
+    func defaultPhysicalLensID(position: CameraLensPosition, mode: CameraMode) -> String? {
+        let physical = capability.lenses.filter { $0.position == position && !$0.isVirtualDevice }
+        // Portrait on the front needs the TrueDepth device, which is virtual on iPhone 18 Pro Max
+        // (device check 2026-10-28: pinning "Front Ultra Wide" delivered no depth). Leave the lens
+        // unpinned so the capture side keeps TrueDepth; the menu shows the wide lens for it.
+        if position == .front, mode == .portrait { return nil }
+        // Cinematic only runs on a device that has cinematic formats; on this phone the front
+        // ones sit on the ultra wide, so that lens is the honest default there.
+        if mode == .cinematic, let cinematicLens = physical.first(where: { lens in
+            capability.formats.contains { $0.deviceID == lens.id && $0.supportsCinematicVideo }
+        }) {
+            return cinematicLens.id
+        }
+        let wide = physical.filter { $0.kind == .wide }
+        return (wide.first { abs($0.nativeZoomFactor - 1) < 0.01 } ?? wide.first
+            ?? physical.first { $0.kind == .trueDepth })?.id
+    }
+
+    private static func pinsDefaultLens(_ settings: ShotGuideCaptureSettings) -> Bool {
+        !settings.usesMultiCamSession && settings.mode != .multiPhoto && settings.mode != .dualAspect
+    }
+
+    func pinDefaultLensIfNeeded(_ candidate: inout ShotGuideCaptureSettings) {
+        guard candidate.lensID == nil, Self.pinsDefaultLens(candidate) else { return }
+        candidate.lensID = defaultPhysicalLensID(position: candidate.position, mode: candidate.mode)
+    }
+
+    /// FIX26-1028 (#2, #15 single): `applyMaximumFormatDefaults` leaves the automatic
+    /// sentinels, and only Video resolved them. The other video modes resolve here.
+    private static func needsDefaultVideoFormat(_ settings: ShotGuideCaptureSettings) -> Bool {
+        settings.mode.requiresVideoRecording && settings.mode != .video && !settings.usesMultiCamSession
+            && (settings.videoResolution.isAutomatic || !(settings.frameRate > 0))
+    }
+
+    private func applyHighestVideoFormat(_ candidate: inout ShotGuideCaptureSettings) {
+        guard let best = highestResolutionFormat(
+            for: candidate.position, lensID: candidate.lensID, mode: candidate.mode
+        ) else { return }
+        candidate.videoResolution = CaptureVideoResolution(width: best.width, height: best.height)
+        let maximum = candidate.mode == .cinematic
+            ? (best.cinematicMaximumFrameRate ?? best.maximumFrameRate)
+            : best.maximumFrameRate
+        candidate.frameRate = VideoModeSelectionPolicy.resolvedFrameRate(
+            for: candidate.mode, requestedFrameRate: maximum
+        )
+        CameraDiagnostics.shared.record("video_format_default_selected", fields: [
+            "mode": candidate.mode.rawValue,
+            "lens": candidate.lensID ?? "automatic",
+            "resolution": candidate.videoResolution.rawValue,
+            "frame_rate": String(candidate.frameRate)
+        ])
     }
 
     private func selectMaximumCombinationFormat(
@@ -3621,6 +3692,7 @@ final class CameraCaptureController {
         var updated = settings
         updated.position = settings.position == .back ? .front : .back
         updated.lensID = nil
+        pinDefaultLensIfNeeded(&updated)
         updated.zoomFactor = 1
         // MAXFMT1026A: the camera being switched to starts at its own maximum
         // still raster. `.megapixels48` is the largest raster the app knows, and
@@ -3812,6 +3884,13 @@ final class CameraCaptureController {
         var updated = dualPreviewConfiguration
         updated.mode = mode
         dualPreviewConfiguration = updated
+    }
+
+    /// FIX26-1028 (#17): Creator offers PiP and Single Sensor only, so a Speaker or Equal Split
+    /// layout saved earlier (or by another mode) is folded back to PiP when Creator is entered.
+    func enforceCreatorPreviewLayout() {
+        guard dualPreviewConfiguration.mode == .speaker || dualPreviewConfiguration.mode == .equalSplit else { return }
+        setDualPreviewMode(.pictureInPicture)
     }
 
     func toggleDualPreviewMask() {
@@ -4962,6 +5041,7 @@ final class CameraCaptureController {
             let requestedDimensions = multiPhotoRequestedPhotoDimensions
             let maximumPixelCount = multiPhotoMaximumPhotoPixelCount
             await applyMultiPhotoResolutionOverrides()
+            service.depthMonitorEnabled = settings.depthMonitorEnabled
             let preparation = try await captureSessionCoordinator.start(
                 generation: plan.generation
             ) { _ in
@@ -6515,6 +6595,24 @@ final class CameraCaptureController {
                         ])
                     }
                 }
+                // FIX26-1028: a launch into any single-camera mode pins the default lens and,
+                // outside Video, resolves the automatic format sentinels before the graph starts.
+                if Self.pinsDefaultLens(settings),
+                   settings.lensID == nil || Self.needsDefaultVideoFormat(settings) {
+                    if capability.formats.isEmpty {
+                        capability = try await discoverAuthorizedCapabilities()
+                        guard isLifecycleActive, lifecycleGeneration == generation else { return }
+                    }
+                    var launchSettings = settings
+                    pinDefaultLensIfNeeded(&launchSettings)
+                    if Self.needsDefaultVideoFormat(launchSettings) {
+                        applyHighestVideoFormat(&launchSettings)
+                    }
+                    if launchSettings != settings {
+                        settings = launchSettings
+                        Self.saveSettings(settings)
+                    }
+                }
                 let requestedMode = settings.mode
                 let targetSignature = captureGraphSignature(for: settings)
                 preparingCaptureGraph = activeGraph(for: targetSignature)
@@ -6676,6 +6774,7 @@ final class CameraCaptureController {
                     let requestedDimensions = multiPhotoRequestedPhotoDimensions
                     let maximumPixelCount = multiPhotoMaximumPhotoPixelCount
                     await applyMultiPhotoResolutionOverrides()
+                    service.depthMonitorEnabled = settings.depthMonitorEnabled
                     let preparation = try await captureSessionCoordinator.start(
                         generation: plan.generation
                     ) { _ in
@@ -7550,15 +7649,20 @@ final class CameraCaptureController {
         guard startStatus == .idle else { return }
         let requestedAt = ContinuousClock.now
         Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1_100))
+            // FIX26-1028 (#26): a cold start on iPhone 18 Pro Max measured 1.13–1.16 s
+            // (`camera_start_status_published since_request_ms`), so the 1.1 s watchdog fired on
+            // healthy launches and, because the session lock made the state read time out,
+            // showed "The camera did not start. Another app may be using it." for a camera that
+            // was starting fine. The banner now waits 3 s (a cinematic cold start measured 2.5 s)
+            // and says only that the start is slow; the failure sentences are reserved for an
+            // actual failure.
+            try? await Task.sleep(for: .milliseconds(3_000))
             guard let self, !Task.isCancelled else { return }
             guard lifecycleGeneration == generation,
                   startupTask != nil,
                   accessState != .ready,
                   startStatus == .idle else { return }
-            // This fires while the start is still running, which is exactly when the
-            // session lock is held, so the reason is read off main and re-checked after.
-            let reason = Self.startFailureReason(await Self.sessionStateSnapshot(previewSession))
+            let reason = CameraStartFailureReason.slowStart
             guard lifecycleGeneration == generation,
                   startupTask != nil,
                   accessState != .ready,
@@ -8300,6 +8404,21 @@ final class CameraCaptureController {
             return
         }
         appliedDualVideoConfiguration = applied
+        // FIX26-1028 (#9, #10, #15): the automatic sentinels were never written back, so the
+        // front and PiP menus showed "—". The negotiated format is what runs, so it is the value.
+        var resolvedSettings = settings
+        if resolvedSettings.dualFrontVideoResolution.isAutomatic || !(resolvedSettings.dualFrontFrameRate > 0) {
+            resolvedSettings.dualFrontVideoResolution = applied.applied.resolution(for: .front)
+            resolvedSettings.dualFrontFrameRate = applied.applied.frameRate(for: .front)
+        }
+        if resolvedSettings.dualBackVideoResolution.isAutomatic || !(resolvedSettings.dualBackFrameRate > 0) {
+            resolvedSettings.dualBackVideoResolution = applied.applied.resolution(for: .back)
+            resolvedSettings.dualBackFrameRate = applied.applied.frameRate(for: .back)
+        }
+        if resolvedSettings != settings {
+            settings = resolvedSettings
+            Self.saveSettings(settings)
+        }
         CameraDiagnostics.shared.record("multicam_controls_reconciled", fields: [
             "requested_resolution": settings.videoResolution.rawValue,
             "requested_frame_rate": String(settings.frameRate),
@@ -11991,6 +12110,17 @@ final class CameraCaptureController {
                         )
                         return
                     }
+                    // FIX26-1028 (#26): a start that gave up while the session was interrupted
+                    // (`camera_start_retry_exhausted reason=session_interrupted`) left "Camera did
+                    // not start" with a Retry button on screen even though the interruption that
+                    // caused it has just ended. Retry on the user's behalf.
+                    if case .failed(let reason) = self.startStatus, reason == .sessionInterrupted {
+                        CameraDiagnostics.shared.record("camera_start_retry_after_interruption", fields: [
+                            "mode": self.settings.mode.rawValue
+                        ])
+                        self.retryCameraStart()
+                        return
+                    }
                     self.resumePreview()
                 }
             },
@@ -12528,6 +12658,7 @@ final class CameraCaptureController {
 
     private func sensorRotationOverrides() -> [MultiCameraRole: Double] {
         if settings.mode == .video, settings.videoCaptureFraming == .landscape { return [:] }
+        if settings.mode == .multiPhoto || settings.mode == .creator { return [:] }
         return Dictionary(uniqueKeysWithValues: sensorRotations.compactMap { role, rotation in
             rotation.videoRotationAngle.map { (role, $0) }
         })
@@ -12685,7 +12816,10 @@ final class CameraCaptureController {
     }
 
     func sensorRotation(for role: MultiCameraRole) -> CameraSensorRotation {
-        sensorRotations[role] ?? .automatic
+        // FIX26-1028 (#12, #18): Multi Photo and Creator have no rotation menu; a value saved
+        // earlier in another mode must not keep steering them.
+        guard settings.mode != .multiPhoto, settings.mode != .creator else { return .automatic }
+        return sensorRotations[role] ?? .automatic
     }
 
     var activeSensorRole: MultiCameraRole {
@@ -12700,7 +12834,8 @@ final class CameraCaptureController {
     }
 
     func dualPaneRotation(for pane: MultiCamPreviewPane) -> CameraSensorRotation {
-        dualPaneRotations[pane] ?? sensorRotation(for: dualSensorRole(for: pane))
+        guard settings.mode != .creator else { return .automatic }
+        return dualPaneRotations[pane] ?? sensorRotation(for: dualSensorRole(for: pane))
     }
 
     func dualPaneRotationAngle(for pane: MultiCamPreviewPane) -> CGFloat {
@@ -13103,6 +13238,7 @@ final class CameraCaptureController {
             return (pane, $0.value)
         })
         dualPreviewConfiguration = profile.dualPreview
+        if profile.settings.mode == .creator { enforceCreatorPreviewLayout() }
         dualAspectPreviewConfiguration = profile.dualAspect
         multiCameraLayout = profile.multiCameraLayout
         let layout = MultiPhotoPreviewLayout(rawValue: profile.multiPhotoLayout) ?? .rearThree
@@ -13136,12 +13272,17 @@ final class CameraCaptureController {
 
     private func highestResolutionFormat(
         for position: CameraLensPosition,
-        lensID: String?
+        lensID: String?,
+        mode: CameraMode
     ) -> CameraFormat? {
+        // FIX26-1028 (#2): cinematic formats sit on the virtual device, whichever
+        // physical lens is pinned, and only the cinematic-capable ones count.
+        let cinematic = mode == .cinematic
         let candidates = capability.formats
             .filter { format in
                 format.position.rawValue == position.rawValue
-                    && (lensID == nil || format.deviceID == lensID)
+                    && (cinematic ? format.supportsCinematicVideo : (lensID == nil || format.deviceID == lensID))
+                    && (mode != .spatialVideo || format.supportsSpatialVideo)
                     && format.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled)
             }
         let native = candidates.filter {

@@ -4576,7 +4576,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         meter.consume(
             try makePCM16SampleBuffer([0, 8_192, -16_384, 32_767]),
             routeID: "front",
-            label: "Front Microphone"
+            label: "Front"
         )
 
         wait(for: [update], timeout: 1)
@@ -4593,12 +4593,12 @@ final class CameraFeatureModelsTests: XCTestCase {
     func testSingleCameraAudioWaveformRouteFollowsCameraPosition() {
         let front = CameraCaptureService.audioWaveformRoute(for: .front)
         XCTAssertEqual(front.id, "single.front")
-        XCTAssertEqual(front.label, "Front Microphone")
+        XCTAssertEqual(front.label, "Front")
         XCTAssertFalse(front.isShared)
 
         let back = CameraCaptureService.audioWaveformRoute(for: .back)
         XCTAssertEqual(back.id, "single.back")
-        XCTAssertEqual(back.label, "Rear Microphone")
+        XCTAssertEqual(back.label, "Rear")
         XCTAssertFalse(back.isShared)
 
         let shared = CameraCaptureService.audioWaveformRoute(for: .unspecified)
@@ -4669,7 +4669,7 @@ final class CameraFeatureModelsTests: XCTestCase {
     func testVideoAudioWaveformRejectsPreviousCameraRoute() {
         let front = AudioWaveformSnapshot(
             routeID: "single.front",
-            label: "Front Microphone",
+            label: "Front",
             samples: [],
             rmsDecibels: -60,
             peakDecibels: -60,
@@ -4698,7 +4698,7 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         // Reproduce the previous OFF behavior: unchanged standard route ID
         // skipped reset even though the meter now belonged to enhanced input.
-        meter.consume(sample, routeID: "single.back", label: "Rear Microphone")
+        meter.consume(sample, routeID: "single.back", label: "Rear")
         let mixedPublished = expectation(description: "mixed routes published")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { mixedPublished.fulfill() }
         wait(for: [mixedPublished], timeout: 1)
@@ -4709,7 +4709,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         // not restore the obsolete route after the standard delegate resumes.
         meter.reset()
         meter.consume(sample, routeID: "enhanced.omni", label: "Omni", generation: enhancedGeneration)
-        meter.consume(sample, routeID: "single.back", label: "Rear Microphone", generation: meter.currentGeneration())
+        meter.consume(sample, routeID: "single.back", label: "Rear", generation: meter.currentGeneration())
         let standardPublished = expectation(description: "clean standard route published")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { standardPublished.fulfill() }
         wait(for: [standardPublished], timeout: 1)
@@ -4746,7 +4746,7 @@ final class CameraFeatureModelsTests: XCTestCase {
             mono = snapshot
             monoUpdate.fulfill()
         }
-        monoMeter.consume(try makePCM16SampleBuffer([0, 8_192, -16_384, 4_000]), routeID: "single.back", label: "Rear Microphone")
+        monoMeter.consume(try makePCM16SampleBuffer([0, 8_192, -16_384, 4_000]), routeID: "single.back", label: "Rear")
         wait(for: [monoUpdate], timeout: 1)
         XCTAssertTrue(try XCTUnwrap(mono).channelDecibels.isEmpty)
     }

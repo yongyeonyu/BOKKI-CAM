@@ -32,10 +32,12 @@ final class CameraCoreTests: XCTestCase {
         let withinBandSize = try imageSize(withinBand)
         let beyondBandSize = try imageSize(beyondBand)
 
-        XCTAssertEqual(withinBandSize.width, originalSize.width)
-        XCTAssertEqual(withinBandSize.height, originalSize.height)
-        XCTAssertLessThan(beyondBandSize.width, originalSize.width)
-        XCTAssertLessThan(beyondBandSize.height, originalSize.height)
+        // FIX26-1028 (#14): every rotated still is cropped to cover its corners, so a 1° roll
+        // trims a few pixels and a 12° roll trims more.
+        XCTAssertLessThan(withinBandSize.width, originalSize.width)
+        XCTAssertLessThan(withinBandSize.height, originalSize.height)
+        XCTAssertLessThan(beyondBandSize.width, withinBandSize.width)
+        XCTAssertLessThan(beyondBandSize.height, withinBandSize.height)
     }
 
     func testHorizonLevelingRejectsInvalidInput() {

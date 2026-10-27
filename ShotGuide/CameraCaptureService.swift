@@ -1337,12 +1337,7 @@ actor CameraCaptureService {
         videoFrameQueue = nil
         videoDataMultiplexer.setSink(nil)
         if detachesOutputs {
-            // REVTOP1027 (C9): configuration blocks nest and apply only at the outermost commit
-            // (AVCaptureSession.h), so the two updates below cost one live-graph commit, not two.
-            session.beginConfiguration()
-            updateVideoDataDelegate()
-            updatePreviewDepthOutput()
-            try? Self.commitCatchingObjCException(session)
+            updateVideoDataDelegateAndPreviewDepthOutputBatched()
         }
         videoFrameSinkRebindAppliedCount &+= 1
         CameraDiagnostics.shared.record("video_frame_sink_rebind", fields: [
@@ -1424,11 +1419,7 @@ actor CameraCaptureService {
         videoFrameQueue = queue
         videoDataMultiplexer.setSink(sink, generation: generation)
         if previewDepthOutputNeedsRefresh() {
-            // REVTOP1027 (C9): one outer block so both updates share a single commit.
-            session.beginConfiguration()
-            updateVideoDataDelegate()
-            updatePreviewDepthOutput()
-            try? Self.commitCatchingObjCException(session)
+            updateVideoDataDelegateAndPreviewDepthOutputBatched()
         } else {
             updateVideoDataDelegate()
         }
@@ -4853,6 +4844,28 @@ actor CameraCaptureService {
         }
     }
 
+    /// FIX26-1028 (#23): the front-photo restart below must not happen inside a configuration
+    /// block — `stopRunning` throws there and aborted the app on portrait back→front after
+    /// REVTOP1027 (C9) started batching this update. A caller that opens the block stops the
+    /// session first with this predicate and restarts it after its commit.
+    private func videoDataOutputChangeNeedsStoppedSession() -> Bool {
+        isConfigured && session.isRunning
+            && session.outputs.contains(where: { $0 === videoDataOutput }) != requiresVideoDataOutput(for: currentSettings)
+            && currentSettings.mode.isPhotoMode && currentSettings.position == .front
+    }
+
+    /// Runs `updateVideoDataDelegate` and `updatePreviewDepthOutput` under one commit
+    /// (REVTOP1027 C9), with the TrueDepth stop/start kept outside the block.
+    private func updateVideoDataDelegateAndPreviewDepthOutputBatched() {
+        let restartFrontPhoto = videoDataOutputChangeNeedsStoppedSession()
+        if restartFrontPhoto { sessionRuntime.stopRunning() }
+        session.beginConfiguration()
+        updateVideoDataDelegate()
+        updatePreviewDepthOutput()
+        try? Self.commitCatchingObjCException(session)
+        if restartFrontPhoto, isConfigured { sessionRuntime.startRunning() }
+    }
+
     private func updateVideoDataDelegate() {
         let hasVideoDataConsumer = requiresVideoDataOutput(for: currentSettings)
         var outputAttached = session.outputs.contains(where: { $0 === videoDataOutput })
@@ -4874,9 +4887,7 @@ actor CameraCaptureService {
         // TrueDepth can report -12780 when a processed photo preview adds its
         // video output to a running graph. Finish the output/delegate update
         // while stopped, then resume the same selected front sensor.
-        let restartFrontPhoto = !defersRemoval && isConfigured && session.isRunning
-            && outputAttached != hasVideoDataConsumer
-            && currentSettings.mode.isPhotoMode && currentSettings.position == .front
+        let restartFrontPhoto = !defersRemoval && videoDataOutputChangeNeedsStoppedSession()
         if restartFrontPhoto { sessionRuntime.stopRunning() }
         defer {
             if restartFrontPhoto, isConfigured { sessionRuntime.startRunning() }
@@ -8070,33 +8081,29 @@ actor CameraCaptureService {
         let latched = appliedMicrophoneRoute
         let route: (id: String, label: String, isShared: Bool)
         switch latched?.kind {
+        // FIX26-1028 (#11): the widget names the route in one word — Front / Rear / System /
+        // EXT (external input) / AirPods — so it stays readable at widget size.
         case .airPods:
-            route = ("single.airpods.mic",
-                     AirPodsTrackRecorder.productName(
-                        fromPortName: actualInput?.portName ?? "", unknown: "Bluetooth Mic"),
-                     true)
+            route = ("single.airpods.mic", "AirPods", true)
         case .aux:
-            route = ("single.aux", "External Microphone", true)
+            route = ("single.aux", "EXT", true)
         case .front:
-            route = ("single.front", "Front Microphone", false)
+            route = ("single.front", "Front", false)
         case .back:
-            route = ("single.back", "Rear Microphone", false)
+            route = ("single.back", "Rear", false)
         case .system, .none:
             route = isBluetoothInput
-                ? ("single.airpods.mic",
-                   AirPodsTrackRecorder.productName(fromPortName: actualInput?.portName ?? "",
-                                                    unknown: "Bluetooth Mic"),
-                   true)
+                ? ("single.airpods.mic", "AirPods", true)
                 : Self.audioWaveformRoute(for: currentVideoInput?.device.position ?? .unspecified)
         }
         let orientation = actualInput?.selectedDataSource?.orientation
         let directional = orientation == .front || orientation == .back
         let actualLabel: String = {
-            if let latched { return latched.enhanced ? "\(route.label) (Enhanced)" : route.label }
+            if let latched { return route.label }
             if isBluetoothInput { return route.label }
-            if let port = actualInput?.portType, port != .builtInMic { return "External Microphone" }
-            if directional { return orientation == .front ? "Front Microphone" : "Rear Microphone" }
-            return "System Microphone"
+            if let port = actualInput?.portType, port != .builtInMic { return "EXT" }
+            if directional { return orientation == .front ? "Front" : "Rear" }
+            return "System"
         }()
         if audioWaveformRouteID != route.id {
             let previousRoute = audioWaveformRouteID
@@ -8143,9 +8150,9 @@ actor CameraCaptureService {
         for position: AVCaptureDevice.Position
     ) -> (id: String, label: String, isShared: Bool) {
         switch position {
-        case .front: ("single.front", "Front Microphone", false)
-        case .back: ("single.back", "Rear Microphone", false)
-        default: ("single.shared", "Microphone Input", true)
+        case .front: ("single.front", "Front", false)
+        case .back: ("single.back", "Rear", false)
+        default: ("single.shared", "System", true)
         }
     }
 

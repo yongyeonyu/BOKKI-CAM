@@ -38,6 +38,8 @@ struct DualPreviewLayoutBar: View {
                 selected: selected,
                 options: MultiCameraLayout.allCases.filter {
                     ($0 != .singleSensor || isCreator) && (includesAspectLayouts || $0.engineMode != .dualAspect)
+                        // FIX26-1028 (#17): Creator offers PiP and Single Sensor only.
+                        && !(isCreator && ($0 == .speaker || $0 == .equalSplit))
                 },
                 optionTitle: { $0.title },
                 optionSymbol: { $0.symbol },

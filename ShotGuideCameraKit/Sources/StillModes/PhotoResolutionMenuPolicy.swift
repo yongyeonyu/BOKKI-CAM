@@ -20,6 +20,8 @@ public enum PhotoResolutionMenuPolicy {
     public enum Mode: Sendable {
         case photo
         case portrait
+        /// FIX26-1028 (#5, #7): the video modes fold their 4:3 intermediates too.
+        case video
     }
 
     public enum Position: Sendable {
@@ -59,6 +61,8 @@ public enum PhotoResolutionMenuPolicy {
         case (.photo, .front): return frontPhoto
         case (.portrait, .back): return backPortrait
         case (.portrait, .front): return frontPortrait
+        case (.video, .back): return backVideo
+        case (.video, .front): return frontVideo
         }
     }
 
@@ -66,6 +70,7 @@ public enum PhotoResolutionMenuPolicy {
     /// does not advertise them; older sensors do, and the same fold applies.
     private static let backPhoto: Set<Raster> = [
         Raster(width: 768, height: 1_024),
+        Raster(width: 1_080, height: 1_440),
         Raster(width: 1_188, height: 2_112),
         Raster(width: 1_512, height: 2_016),
         Raster(width: 1_944, height: 2_592),
@@ -84,6 +89,7 @@ public enum PhotoResolutionMenuPolicy {
 
     private static let backPortrait: Set<Raster> = [
         Raster(width: 768, height: 1_024),
+        Raster(width: 1_080, height: 1_440),
         Raster(width: 1_188, height: 2_112),
         Raster(width: 1_512, height: 2_016),
         Raster(width: 2_376, height: 4_224),
@@ -92,4 +98,17 @@ public enum PhotoResolutionMenuPolicy {
 
     /// Portrait keeps the same front list as photo.
     private static let frontPortrait = frontPhoto
+
+    /// FIX26-1028 (#5): video keeps 16:9 and the two main 4:3 rasters on the first page.
+    private static let backVideo: Set<Raster> = [
+        Raster(width: 1_080, height: 1_440),
+        Raster(width: 1_944, height: 2_592),
+        Raster(width: 2_448, height: 3_264)
+    ]
+
+    /// FIX26-1028 (#7).
+    private static let frontVideo: Set<Raster> = [
+        Raster(width: 1_080, height: 1_440),
+        Raster(width: 2_316, height: 3_088)
+    ]
 }

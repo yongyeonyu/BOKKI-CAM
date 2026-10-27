@@ -358,7 +358,8 @@ struct CreatorTeleprompterReader: View {
             restartButton
             Spacer(minLength: 0)
             // PRMJMP1003: boundary navigation stays paused; only Play resumes it.
-            HStack(spacing: 8) {
+            // FIX26-1028 (#16): the top/bottom jumps sit clear of the play button.
+            HStack(spacing: 28) {
                 firstButton
                 playButton
                 lastButton

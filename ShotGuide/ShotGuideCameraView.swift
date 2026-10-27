@@ -556,7 +556,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             captureGeneration: camera.dualPreviewCaptureGeneration,
                             allowsCustomization: camera.settings.mode != .creator,
                             fillsPreviewBounds: camera.settings.mode == .creator,
-                            automaticallyTilesPanes: camera.settings.mode == .creator,
+                            // FIX26-1028 (#17): Creator shows the real PiP layout again.
+                            automaticallyTilesPanes: false,
                             graphGeneration: camera.dualPreviewGeneration,
                             attachesPreviewConnections: camera.multiCamPreviewAttachAllowed
                                 && nativePreviewReady,
@@ -1403,22 +1404,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             let routeDecision = singleCameraPreviewRouteDecision
             let previewBounds = CGRect(origin: .zero, size: viewport.size)
             let isCreatorSingle = camera.settings.mode == .creator && camera.settings.isSingleSensorCreator
-            // Overlay fills the screen behind the prompt. An independent reader leaves a smaller
-            // camera pane, so fit the whole frame inside it instead of cropping top and bottom.
-            let fitsCreatorPane = isCreatorSingle && creatorPromptPresentation == .independent
+            // FIX26-1028 (#17): the single Creator pane fills its width in both reader layouts.
             let fillsCreatorPane = isCreatorSingle
             // The regular crop guide projects onto a source-fit canvas. Creator
             // now fills its pane, so that guide would misstate the saved frame.
             let captureBox = fillsCreatorPane ? nil
                 : videoCaptureBox(in: previewBounds) ?? photoCaptureBox(in: previewBounds)
-            let portraitAspectCrop = camera.settings.mode == .portrait
-                && photoCaptureSourceRaster.map {
-                    CameraCaptureService.portraitNeedsAspectCrop(
-                        $0, targetRatio: CameraCaptureService.portraitTargetLongShortRatio(camera.settings.photoResolution))
-                } == true
-            let preservesSourceBounds = showsVideoCaptureCropBox
-                || ((camera.settings.mode == .photo || camera.settings.mode == .portrait)
-                    && photoCaptureSourceRaster != nil && !portraitAspectCrop)
+            // FILLW1027: the viewport already has the saved frame's aspect and the screen's width.
+            // Aspect-fitting the feed inside it letterboxed whenever the delivered frames had a
+            // different aspect (0.5x photo with the software aperture showed a 9:16 image with side
+            // bars inside the 4:3 box). Every single preview fills its viewport.
             let displayRotation = singlePreviewDisplayRotation
             let isQuarterTurn = Int(abs(displayRotation.rounded())) % 180 == 90
             let sourceSize = isQuarterTurn
@@ -1443,7 +1438,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         backgroundOnly: false,
                         regionalLUT: camera.activeRegionalLUT,
                         softwareApertureFNumber: camera.activeSoftwareApertureFNumber,
-                        fillsBounds: !fitsCreatorPane && (fillsCreatorPane || fitsLandscapeVideoCapture || !preservesSourceBounds),
+                        fillsBounds: true,
                         coordinateConverter: camera.previewCoordinateConverter,
                         onRendererFailure: camera.reportLUTPreviewFailure
                     )
@@ -1454,7 +1449,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         connectionGeneration: camera.singlePreviewGeneration,
                         allowsSessionBinding: nativePreviewReady,
                         onBindingRequest: camera.updateSinglePreviewBinding,
-                        fillsBounds: !fitsCreatorPane && (fillsCreatorPane || fitsLandscapeVideoCapture || !preservesSourceBounds),
+                        fillsBounds: true,
                         mirrored: camera.settings.position == .front && camera.settings.mirrorFrontCamera,
                         rotationAngle: singleSensorPreviewRotation,
                         usesHorizonLevelRotation: camera.settings.singleCameraMode != .video && camera.settings.mode != .cinematic && camera.sensorRotation(for: singleSensorRole) == .automatic && camera.orientationLock
@@ -1889,7 +1884,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             return VideoCombinationFormatPolicy.options(settings: settings, capability: camera.capability)
         }
         let deviceID = settings.lensID ?? camera.capability.activeVideoDeviceID
-        guard let deviceID else { return [] }
+        // FIX26-1028 (#1, #3, #4): cinematic formats live on the virtual (auto-switching)
+        // device, not on the physical lens the menu lists, and the capture side picks the
+        // device from the zoom. List every cinematic format on this side instead.
+        let cinematic = settings.mode == .cinematic
+        guard cinematic || deviceID != nil else { return [] }
         let automaticVideo = settings.mode == .video && settings.lensID == nil
         let rates: [Double] = switch settings.mode {
         case .slowMotion: [120, 240]
@@ -1898,9 +1897,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         default: [24, 25, 30, 48, 50, 60, 120, 240]
         }
         return Array(Set(camera.capability.formats.filter {
-            $0.position == settings.position && (automaticVideo || $0.deviceID == deviceID)
+            $0.position == settings.position
+                && (cinematic ? $0.supportsCinematicVideo : (automaticVideo || $0.deviceID == deviceID))
                 && $0.supportsStandardVideoColor(hdrEnabled: settings.hdrEnabled)
-                && (settings.mode != .cinematic || $0.supportsCinematicVideo)
                 && (settings.mode != .spatialVideo || $0.supportsSpatialVideo)
         }.flatMap { format in
             VideoModeSelectionPolicy.frameRateOptions(for: settings.mode, candidates: rates,
@@ -1955,7 +1954,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             || offersVideoAspectChoice
         let showsRotationMenu: Bool
         switch camera.settings.mode {
-        case .video, .slowMotion, .timeLapse, .cinematic:
+        // FIX26-1028 (#12, #18): Multi Photo and Creator are fixed to Auto.
+        case .video, .slowMotion, .timeLapse, .cinematic, .multiPhoto, .creator:
             showsRotationMenu = false
         default:
             showsRotationMenu = true
@@ -2077,7 +2077,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 return .init(
                     id: resolution.rawValue,
                     title: "\(resolution.displayLabel(portrait: portrait)) · Up to \(Int(maximumFPS)) FPS",
-                    group: max(resolution.width, resolution.height) <= 1280 && min(resolution.width, resolution.height) <= 720 ? .low : .standard
+                    // FIX26-1028 (#5, #7): the video More page is an explicit list per side.
+                    group: resolution.belongsBehindMoreResolutionPage(
+                        position: multiPane == .front ? .front : camera.settings.position
+                    ) ? .low : .standard
                 )
             }
         return SensorPreviewMenuView(
@@ -2113,7 +2116,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     var updated = camera.settings
                     updated.position = lens.position
                     updated.lensID = lens.id
-                    updated.zoomFactor = 1
+                    // FIX26-1028 (#3): cinematic chooses its device from the zoom, so the
+                    // 0.5x / 4x lens pick has to land on that lens's optical factor.
+                    updated.zoomFactor = camera.settings.mode == .cinematic ? lens.nativeZoomFactor : 1
                     camera.applySettings(updated)
                 }
             },
@@ -2278,7 +2283,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         if camera.settings.usesMultiCamSession {
             return role == .front ? sensors.first?.id : camera.settings.dualBackLensID
         }
-        return VideoCombinationFormatPolicy.selectedPhysicalSensorID(settings: camera.settings, capability: camera.capability)
+        if let selected = VideoCombinationFormatPolicy.selectedPhysicalSensorID(
+            settings: camera.settings, capability: camera.capability
+        ) { return selected }
+        // FIX26-1028 (#21): portrait on the front runs on the virtual TrueDepth device, which
+        // the menu never lists; show the front wide lens it is built on.
+        if camera.settings.mode == .portrait, camera.settings.position == .front {
+            return (sensors.first { $0.kind == .wide } ?? sensors.first)?.id
+        }
+        return nil
     }
 
     private func multiPhotoRole(for lens: CameraLens) -> MultiCameraRole? {

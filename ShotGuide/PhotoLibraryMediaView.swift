@@ -273,8 +273,24 @@ struct PhotoLibraryView: View {
             }
             .accessibilityLabel("Info")
             .accessibilityIdentifier("shotguide.photo.library.info")
+            Button {
+                playbackCoordinator.pauseAll()
+                deleteCurrentAsset()
+            } label: {
+                Image(systemName: "trash").frame(width: 48, height: 44)
+            }
+            .disabled(store.assets[safe: selection] == nil)
+            .accessibilityLabel("Delete")
+            .accessibilityIdentifier("shotguide.photo.library.delete")
         }
         .foregroundStyle(.white).padding(.horizontal, 12)
+    }
+
+    /// FIX26-1028 (#25): Delete like the Photos app — the system shows its own
+    /// confirmation sheet, and the library change observer refreshes the album.
+    private func deleteCurrentAsset() {
+        guard let asset = store.assets[safe: selection] else { return }
+        PhotoLibraryDeletion.delete([asset.asset])
     }
 
     private func selectAsset(_ asset: PhotoLibraryAsset) {
@@ -618,5 +634,25 @@ struct PhotoLibraryLoadProgressView: View {
         .padding(24)
         .accessibilityIdentifier(phase.isLoading && phase != .preparing
             ? "shotguide.photo.library.cloudDownload" : "shotguide.photo.library.localPreparation")
+    }
+}
+
+enum PhotoLibraryDeletion {
+    /// FIX26-1028 (#25): the only delete path in the album. `PHPhotoLibrary` asks the user
+    /// to confirm, so the app adds no dialog of its own.
+    static func delete(_ assets: [PHAsset]) {
+        guard !assets.isEmpty else { return }
+        Task {
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.deleteAssets(assets as NSArray)
+                }
+                CameraDiagnostics.shared.record("photo_library_assets_deleted", fields: [
+                    "count": String(assets.count)
+                ])
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "photo_library_delete_failed")
+            }
+        }
     }
 }
