@@ -967,44 +967,6 @@ private enum TileControlPlacement {
     }
 }
 
-struct MultiPhotoPreviewLayoutBar: View {
-    let selected: MultiPhotoPreviewLayout
-    let onSelect: (MultiPhotoPreviewLayout) -> Void
-
-    init(
-        selected: MultiPhotoPreviewLayout,
-        onSelect: @escaping (MultiPhotoPreviewLayout) -> Void
-    ) {
-        self.selected = selected
-        self.onSelect = onSelect
-    }
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(MultiPhotoPreviewLayout.allCases, id: \.self) { layout in
-                Button {
-                    onSelect(layout)
-                } label: {
-                    Image(systemName: layout.symbol)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(layout == selected ? Color.yellow : Color.white)
-                        .frame(width: 42, height: 38)
-                        .background(
-                            layout == selected ? Color.white.opacity(0.14) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(layout.localizedTitle)
-                .accessibilityAddTraits(layout == selected ? .isSelected : [])
-            }
-        }
-        .padding(5)
-        .background(.black.opacity(0.62), in: Capsule())
-        .accessibilityElement(children: .contain)
-    }
-}
-
 final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
     MTKViewDelegate, @unchecked Sendable {
     private final class SurfaceFrame {

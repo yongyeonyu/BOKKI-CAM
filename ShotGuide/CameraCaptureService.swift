@@ -816,7 +816,9 @@ actor CameraCaptureService {
                 "phase": phase,
                 "mode": mode.rawValue,
                 "timeout_ms": String(Int(timeout / .milliseconds(1))),
-                "session_running": String(session.isRunning),
+                // REVTOP1027: never read the wedged session. Its start thread still holds the
+                // session lock, so `isRunning` here would park this actor for good.
+                "session_running": "wedged",
                 "quarantined_sessions": String(sessionRuntime.processLifetimeQuarantineCount)
             ])
             throw CaptureError.sessionStartTimedOut
@@ -1585,29 +1587,6 @@ actor CameraCaptureService {
         return result
     }
 
-    /// Main normally changes `ShotGuideCaptureSettings` and calls
-    /// `reconfigure(settings:)`. This convenience keeps preview-only clients
-    /// on the same settings-driven path without introducing another model.
-    func setHorizonLockMode(_ mode: HorizonLockMode) async throws {
-        var settings = currentSettings
-        settings.horizonLockMode = mode
-        if isConfigured {
-            _ = try await reconfigure(settings: settings)
-        } else {
-            currentSettings = settings
-        }
-    }
-
-    /// Supplies the already-selected cardinal base rotation and front-camera
-    /// mirror state. The service never applies this as a second pixel rotation.
-    func setHorizonLockOrientation(baseRotationDegrees: Double, mirrored: Bool) {
-        guard horizonLockRecorder == nil else { return }
-        horizonLockProcessor?.setOrientation(
-            baseRotationDegrees: baseRotationDegrees,
-            mirrored: mirrored
-        )
-    }
-
     nonisolated static func horizonPipelineReady(
         renderedFrames: Int, audioRequired: Bool, inputChannels: Int,
         sampleRate: Double, recordingAudioMode: Bool,
@@ -1779,13 +1758,6 @@ actor CameraCaptureService {
         throw CaptureError.captureFailed("Horizon Lock video/audio pipeline did not become ready.")
     }
 
-    func setHorizonLockTransformObserver(
-        _ observer: (@Sendable (HorizonLockTransform) -> Void)?
-    ) {
-        horizonLockTransformObserver = observer
-        videoDataMultiplexer.setHorizonTransformObserver(observer)
-    }
-
     func setHorizonLockFailureObserver(
         _ observer: (@Sendable (String) -> Void)?
     ) {
@@ -1795,10 +1767,6 @@ actor CameraCaptureService {
     func setAudioWaveformMeter(_ meter: AudioWaveformMeter) {
         audioWaveformMeter = meter
         configureAudioWaveformDelegate()
-    }
-
-    func requestAudioAuthorization() async -> Bool {
-        await CameraHardwareDiscovery.requestAuthorization(for: .audio) == .authorized
     }
 
     func prepareMicrophoneRoutes() async -> MicrophoneReadinessReport {
@@ -1819,10 +1787,6 @@ actor CameraCaptureService {
         return microphoneReadinessReport
     }
 
-    func currentMicrophoneReadiness() -> MicrophoneReadinessReport {
-        microphoneReadinessReport
-    }
-
     func currentCapability() -> CaptureCapability {
         refreshedActiveCapability()
     }
@@ -1833,10 +1797,6 @@ actor CameraCaptureService {
 
     func currentLifecycle() -> CaptureLifecycle {
         lifecycle
-    }
-
-    func currentGraph() -> CaptureGraphDescriptor? {
-        activeGraph
     }
 
     // MARK: Photo and video capture
@@ -2107,21 +2067,6 @@ actor CameraCaptureService {
             results.append(result)
         }
         return results
-    }
-
-    func saveRecoveredPhotoOriginal(
-        _ result: CaptureResult,
-        metadataSnapshot: CaptureMetadataSnapshot?
-    ) async throws -> Bool {
-        guard let data = result.photoPayload?.imageData ?? result.data else {
-            throw CaptureError.saveFailed("There is no photo original to recover.")
-        }
-        return try await savePhotoToLibrary(
-            data,
-            pairedVideoURL: result.pairedVideoURL,
-            isDeferredProxy: result.metadata["resourceType"] == "photoProxy",
-            metadataSnapshot: metadataSnapshot
-        )
     }
 
     func saveProcessedPhoto(
@@ -3182,6 +3127,9 @@ actor CameraCaptureService {
                 configureAudioWaveformDelegate()
             }
             if movieOutput.isRecording {
+                // REVTOP1027 (decided 2026-10-27): footage AVFoundation already wrote is kept.
+                // Its late `didFinish` takes the unsolicited-finish path below and, when the
+                // movie closed cleanly, saves it to Photos even though this start reports failure.
                 movieOutput.stopRecording()
             } else {
                 Self.removeFailedRecording(at: url, stage: "start")
@@ -3446,17 +3394,33 @@ actor CameraCaptureService {
                 guard recordingLifecycleGeneration == stopGeneration else {
                     throw CaptureError.cancelled
                 }
-                if stoppedSettings.mode == .cinematic {
-                    horizonLockRecorder?.cancel()
-                    horizonLockRecorder = nil
-                    videoDataMultiplexer.setHorizonLock(processor: horizonLockProcessor, sink: nil,
-                                                       transformObserver: horizonLockTransformObserver)
-                    configureAudioWaveformDelegate()
-                    restoreIdlePreviewConfiguration(for: stoppedSettings)
-                }
-                Self.removeFailedRecording(at: url, stage: "readback")
-                lifecycle = .failed
-                throw error
+                // REVTOP1027: a failed readback used to delete the whole take. The checks it
+                // runs (audio track present, PTS order, A/V start skew, geometry, one decoded
+                // frame) describe a degraded movie, not a missing one — a route that drops
+                // mid-take leaves video with no audio track. Keep the footage and let the
+                // normal save path continue; if the file really is unusable, the Photos save
+                // fails and the original stays on disk. Multi-camera already preserves its
+                // staging on the same failure (`multicam_failed_staging_preserved`).
+                let reason = String(describing: error)
+                CameraDiagnostics.shared.record("recording_readback_failed_footage_kept", fields: [
+                    "mode": stoppedSettings.mode.rawValue,
+                    "file_extension": url.pathExtension.lowercased(),
+                    "expects_audio": String(expectsAudio),
+                    "reason": reason
+                ])
+                var metadata = result.metadata
+                metadata["recordingReadbackFailure"] = reason
+                result = CaptureResult(
+                    kind: result.kind,
+                    data: result.data,
+                    fileURL: result.fileURL,
+                    pairedVideoURL: result.pairedVideoURL,
+                    mode: result.mode,
+                    capturedAt: result.capturedAt,
+                    metadata: metadata,
+                    photoPayload: result.photoPayload,
+                    savedToPhotos: result.savedToPhotos
+                )
             }
         }
         do {
@@ -3779,38 +3743,20 @@ actor CameraCaptureService {
                     String(format: "%.3f", abs($0 - videoStart) * 1_000)
                 } ?? "none"
             ]
-            CameraDiagnostics.shared.record("recording_track_readback", fields: [
-                "file_extension": url.pathExtension.lowercased(),
-                "duration_seconds": String(readback.durationSeconds),
-                "nominal_frame_rate": String(Double(trackValues.1)),
-                "measured_frame_rate": String(format: "%.3f", measuredFrameRate),
-                "video_sample_count": String(readback.video.sampleCount),
-                "audio_sample_count": String(readback.audioSampleCount),
-                "audio_track_count": String(readback.audio.count),
-                "encoded_width": String(geometry.encodedWidth),
-                "encoded_height": String(geometry.encodedHeight),
-                "presentation_width": String(geometry.presentationWidth),
-                "presentation_height": String(geometry.presentationHeight),
-                "track_rotation_degrees": String(format: "%.3f", geometry.rotationDegrees),
-                "video_start_seconds": String(format: "%.6f", videoStart),
-                "video_last_pts_seconds": String(
-                    format: "%.6f",
-                    readback.video.lastPresentationSeconds
-                ),
-                "video_end_seconds": String(format: "%.6f", readback.video.maximumEndSeconds),
-                "video_max_pts_regression_ms": String(
-                    format: "%.3f",
-                    readback.video.maximumRegressionSeconds * 1_000
-                ),
-                "audio_start_seconds": audioStart.map { String(format: "%.6f", $0) } ?? "none",
-                "audio_end_seconds": readback.lastAudioEndSeconds.map {
-                    String(format: "%.6f", $0)
-                } ?? "none",
-                "audio_video_start_skew_ms": audioStart.map {
-                    String(format: "%.3f", abs($0 - videoStart) * 1_000)
-                } ?? "none",
-                "video_decode": "true"
-            ])
+            CameraDiagnostics.shared.record(
+                "recording_track_readback",
+                fields: readback.timelineDiagnosticFields.merging([
+                    "file_extension": url.pathExtension.lowercased(),
+                    "nominal_frame_rate": String(Double(trackValues.1)),
+                    "measured_frame_rate": String(format: "%.3f", measuredFrameRate),
+                    "encoded_width": String(geometry.encodedWidth),
+                    "encoded_height": String(geometry.encodedHeight),
+                    "presentation_width": String(geometry.presentationWidth),
+                    "presentation_height": String(geometry.presentationHeight),
+                    "track_rotation_degrees": String(format: "%.3f", geometry.rotationDegrees),
+                    "video_decode": "true"
+                ]) { $1 }
+            )
             return metadata
         } catch {
             CameraMediaReadbackAdapter.recordSkewFailure(error)
@@ -3983,14 +3929,6 @@ actor CameraCaptureService {
     }
 
     // MARK: Camera controls
-
-    func selectCamera(position: CameraLensPosition) throws {
-        var settings = currentSettings
-        settings.position = position
-        settings.lensID = nil
-        currentSettings = settings
-        try configureSession(for: settings)
-    }
 
     func selectLens(id: String) throws {
         guard let lens = capability.lenses.first(where: { $0.id == id }) else {
@@ -4407,10 +4345,6 @@ actor CameraCaptureService {
         ])
     }
 
-    func setFlashMode(_ mode: CaptureFlashMode) {
-        currentSettings.flashMode = mode
-    }
-
     func setTorchLevel(_ level: Float) throws {
         guard let device = currentVideoInput?.device, device.hasTorch else {
             throw CaptureError.unsupported("Torch")
@@ -4440,7 +4374,7 @@ actor CameraCaptureService {
         let wasRunning = session.isRunning
         let previousSettings = lastConfiguredSettings
         let wasMultiCam = session is AVCaptureMultiCamSession
-        var horizonSupportResolution = preflightedHorizonSupportResolution
+        let horizonSupportResolution = preflightedHorizonSupportResolution
             ?? resolveHorizonLockSupport(for: settings, resolvedDevice: nil)
         let horizonSupport = horizonSupportResolution.support
         guard horizonSupport.isSupported else {

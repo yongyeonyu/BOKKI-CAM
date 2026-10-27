@@ -806,19 +806,6 @@ struct OverlayGridEditorView: View {
         }
     }
 
-    private func bezierPoints(
-        from start: OverlayNormalizedPoint,
-        to end: OverlayNormalizedPoint
-    ) -> [OverlayNormalizedPoint] {
-        let deltaX = end.x - start.x
-        return [
-            start,
-            OverlayNormalizedPoint(x: start.x + deltaX / 3, y: start.y),
-            OverlayNormalizedPoint(x: start.x + deltaX * 2 / 3, y: end.y),
-            end
-        ]
-    }
-
     private func rectanglePoints(
         from start: OverlayNormalizedPoint,
         to end: OverlayNormalizedPoint

@@ -70,8 +70,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var editingOverlayGridSlot: CameraOverlayGridSlot?
     @State private var overlayGridLoadError: String?
     @State private var overlayGridPhotoLoadError: String?
-    @State private var showingEditor = false
-    @State private var showingGuides = false
     @State private var showingRecentCapture = false
     @State private var showingAdvancedSettings = false
     @State private var showingDualRecordingSettings = false
@@ -2611,6 +2609,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onDiagnostics: camera.exportDiagnostics,
             onLUT: { showingLUTPicker = true },
             lutIsActive: camera.selectedLUTIdentifier != "identity",
+            showsLUTButton: camera.settings.effectiveVideoStabilizationIntent != .action,
             processingOptions: Bindable(camera).processingOptions,
             onDualRecordingSettings: { showingDualRecordingSettings = true },
             onCreatorSettings: { showingCreatorSettings = true },

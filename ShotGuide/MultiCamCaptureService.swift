@@ -1545,6 +1545,7 @@ actor MultiCamCaptureService {
                         .contains("-ShotGuideUITestForceScreenPiP")
                     #endif
                     if explicitScreenFallbackTest, let region = realtimePiPRequest.screenCaptureRegion {
+                        #if !targetEnvironment(simulator)
                         do {
                             realtimeRecorder = try await PiPScreenCaptureFallback.prepare(
                                 outputURL: takeDirectory.appendingPathComponent("pip-screen.mov"),
@@ -1562,6 +1563,10 @@ actor MultiCamCaptureService {
                         } catch {
                             realtimeFailure = nativeFailure + ";screen_fallback:" + String(describing: error)
                         }
+                        #else
+                        // ScreenCaptureKit is not part of the iPhoneSimulator SDK.
+                        realtimeFailure = nativeFailure + ";screen_fallback:unsupported_on_simulator"
+                        #endif
                     } else { realtimeFailure = nativeFailure + ";deferred_composition_from_native_sources" }
                 }
             }
@@ -2149,11 +2154,6 @@ actor MultiCamCaptureService {
                 naturalSize: values.0,
                 preferredTransform: values.1
             )
-            let audioStartSeconds = readback.firstAudioPresentationSeconds
-            let videoStartSeconds = readback.video.minimumPresentationSeconds
-            let audioVideoStartSkewMilliseconds = audioStartSeconds.map {
-                abs($0 - videoStartSeconds) * 1_000
-            }
             let measuredDuration = max(
                 readback.video.maximumEndSeconds - readback.video.minimumPresentationSeconds,
                 0
@@ -2161,42 +2161,22 @@ actor MultiCamCaptureService {
             let measuredFrameRate = measuredDuration > 0
                 ? Double(readback.video.sampleCount) / measuredDuration
                 : 0
-            CameraDiagnostics.shared.record("multicam_recording_track_readback", fields: [
-                "side": side,
-                "file_extension": url.pathExtension.lowercased(),
-                "encoded_width": String(geometry.encodedWidth),
-                "encoded_height": String(geometry.encodedHeight),
-                "presentation_width": String(geometry.presentationWidth),
-                "presentation_height": String(geometry.presentationHeight),
-                "nominal_fps": String(values.2),
-                "measured_fps": String(format: "%.3f", measuredFrameRate),
-                "estimated_bit_rate": String(values.3),
-                "duration_seconds": String(readback.durationSeconds),
-                "file_bytes": String(fileSize),
-                "video_sample_count": String(readback.video.sampleCount),
-                "audio_sample_count": String(readback.audioSampleCount),
-                "audio_track_count": String(readback.audio.count),
-                "video_start_seconds": String(format: "%.6f", videoStartSeconds),
-                "video_last_pts_seconds": String(
-                    format: "%.6f",
-                    readback.video.lastPresentationSeconds
-                ),
-                "video_end_seconds": String(format: "%.6f", readback.video.maximumEndSeconds),
-                "video_max_pts_regression_ms": String(
-                    format: "%.3f",
-                    readback.video.maximumRegressionSeconds * 1_000
-                ),
-                "audio_start_seconds": audioStartSeconds.map {
-                    String(format: "%.6f", $0)
-                } ?? "none",
-                "audio_end_seconds": readback.lastAudioEndSeconds.map {
-                    String(format: "%.6f", $0)
-                } ?? "none",
-                "audio_video_start_skew_ms": audioVideoStartSkewMilliseconds.map {
-                    String(format: "%.3f", $0)
-                } ?? "none",
-                "video_decode": String(videoDecode)
-            ])
+            CameraDiagnostics.shared.record(
+                "multicam_recording_track_readback",
+                fields: readback.timelineDiagnosticFields.merging([
+                    "side": side,
+                    "file_extension": url.pathExtension.lowercased(),
+                    "encoded_width": String(geometry.encodedWidth),
+                    "encoded_height": String(geometry.encodedHeight),
+                    "presentation_width": String(geometry.presentationWidth),
+                    "presentation_height": String(geometry.presentationHeight),
+                    "nominal_fps": String(values.2),
+                    "measured_fps": String(format: "%.3f", measuredFrameRate),
+                    "estimated_bit_rate": String(values.3),
+                    "file_bytes": String(fileSize),
+                    "video_decode": String(videoDecode)
+                ]) { $1 }
+            )
             return DualCaptureTrackReadback(
                 encodedWidth: geometry.encodedWidth,
                 encodedHeight: geometry.encodedHeight,

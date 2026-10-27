@@ -29,29 +29,6 @@ struct GuideLayerDrawing: View {
     }
 }
 
-struct GuideOverlayView: View {
-    let layers: [GuideLayer]
-
-    var body: some View {
-        GeometryReader { proxy in
-            ForEach(layers) { layer in
-                let transform = layer.editorTransform
-                GuideLayerDrawing(layer: layer)
-                    .frame(
-                        width: max(12, transform.size.width * proxy.size.width),
-                        height: max(12, transform.size.height * proxy.size.height)
-                    )
-                    .position(
-                        x: transform.center.x * proxy.size.width,
-                        y: transform.center.y * proxy.size.height
-                    )
-                    .rotationEffect(.radians(transform.rotation))
-            }
-        }
-        .allowsHitTesting(false)
-    }
-}
-
 struct CrosshairShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()

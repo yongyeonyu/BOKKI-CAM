@@ -328,7 +328,7 @@ final class CameraPreviewView: UIView {
     private var hasRequestedAnyBinding = false
 
     private func requestBinding(to session: AVCaptureSession, previousGeneration: Int) {
-        guard pendingBindingSession !== session, let onBindingRequest else { return }
+        guard pendingBindingSession !== session, onBindingRequest != nil else { return }
         cancelPendingBinding()
         pendingBindingSession = session
         let isLaunchBinding = !hasRequestedAnyBinding

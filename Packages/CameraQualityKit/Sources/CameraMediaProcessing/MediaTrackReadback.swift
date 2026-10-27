@@ -53,6 +53,32 @@ public struct MovieTrackReadback: Equatable, Sendable {
     public var audioSampleCount: Int {
         audio.reduce(0) { $0 + $1.sampleCount }
     }
+
+    /// REVTOP1027: the timeline keys shared by every `*_recording_track_readback`
+    /// diagnostic (single, dual-aspect and multi-camera). Callers merge in their own
+    /// geometry, frame-rate and decode keys.
+    public var timelineDiagnosticFields: [String: String] {
+        let videoStart = video.minimumPresentationSeconds
+        let audioStart = firstAudioPresentationSeconds
+        return [
+            "duration_seconds": String(durationSeconds),
+            "video_sample_count": String(video.sampleCount),
+            "audio_sample_count": String(audioSampleCount),
+            "audio_track_count": String(audio.count),
+            "video_start_seconds": String(format: "%.6f", videoStart),
+            "video_last_pts_seconds": String(format: "%.6f", video.lastPresentationSeconds),
+            "video_end_seconds": String(format: "%.6f", video.maximumEndSeconds),
+            "video_max_pts_regression_ms": String(
+                format: "%.3f",
+                video.maximumRegressionSeconds * 1_000
+            ),
+            "audio_start_seconds": audioStart.map { String(format: "%.6f", $0) } ?? "none",
+            "audio_end_seconds": lastAudioEndSeconds.map { String(format: "%.6f", $0) } ?? "none",
+            "audio_video_start_skew_ms": audioStart.map {
+                String(format: "%.3f", abs($0 - videoStart) * 1_000)
+            } ?? "none"
+        ]
+    }
 }
 
 public struct MediaTrackSkewEvidence: Equatable, Sendable {

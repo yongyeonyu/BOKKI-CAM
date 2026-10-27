@@ -528,34 +528,14 @@ actor DualAspectVideoProcessor {
               abs(naturalSize.height - expectedSize.height) < 1 else {
             throw CaptureError.captureFailed("The simultaneous-ratio result video does not satisfy the actual orientation or identity transform condition.")
         }
-        let videoStart = readback.video.minimumPresentationSeconds
-        let audioStart = readback.firstAudioPresentationSeconds
-        CameraDiagnostics.shared.record("dual_aspect_recording_track_readback", fields: [
-            "file_extension": url.pathExtension.lowercased(),
-            "encoded_width": String(Int(naturalSize.width.rounded())),
-            "encoded_height": String(Int(naturalSize.height.rounded())),
-            "duration_seconds": String(readback.durationSeconds),
-            "video_sample_count": String(readback.video.sampleCount),
-            "audio_sample_count": String(readback.audioSampleCount),
-            "audio_track_count": String(readback.audio.count),
-            "video_start_seconds": String(format: "%.6f", videoStart),
-            "video_last_pts_seconds": String(
-                format: "%.6f",
-                readback.video.lastPresentationSeconds
-            ),
-            "video_end_seconds": String(format: "%.6f", readback.video.maximumEndSeconds),
-            "video_max_pts_regression_ms": String(
-                format: "%.3f",
-                readback.video.maximumRegressionSeconds * 1_000
-            ),
-            "audio_start_seconds": audioStart.map { String(format: "%.6f", $0) } ?? "none",
-            "audio_end_seconds": readback.lastAudioEndSeconds.map {
-                String(format: "%.6f", $0)
-            } ?? "none",
-            "audio_video_start_skew_ms": audioStart.map {
-                String(format: "%.3f", abs($0 - videoStart) * 1_000)
-            } ?? "none"
-        ])
+        CameraDiagnostics.shared.record(
+            "dual_aspect_recording_track_readback",
+            fields: readback.timelineDiagnosticFields.merging([
+                "file_extension": url.pathExtension.lowercased(),
+                "encoded_width": String(Int(naturalSize.width.rounded())),
+                "encoded_height": String(Int(naturalSize.height.rounded()))
+            ]) { $1 }
+        )
     }
 
     nonisolated static func outputSize(

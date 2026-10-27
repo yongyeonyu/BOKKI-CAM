@@ -224,10 +224,12 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         // MTLDrawable uses Core Animation's host clock. Convert our uptime
         // origin once; completion of a command buffer is a separate metric.
         let inputHostTime = CACurrentMediaTime() - (ProcessInfo.processInfo.systemUptime - inputUptime)
+        #if !targetEnvironment(simulator)
         drawable.addPresentedHandler { [weak self] displayed in
             guard displayed.presentedTime > 0 else { return }
             self?.recordLatency(stage, milliseconds: (displayed.presentedTime - inputHostTime) * 1_000)
         }
+        #endif
     }
 
     func timingReadback() -> [String: String] {

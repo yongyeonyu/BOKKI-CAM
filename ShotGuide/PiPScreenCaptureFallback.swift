@@ -1,3 +1,4 @@
+#if !targetEnvironment(simulator)
 @preconcurrency import AVFoundation
 @preconcurrency import CoreImage
 import CoreMedia
@@ -1112,3 +1113,4 @@ private final class StreamStartGate: @unchecked Sendable {
 
 private enum PickerTimeout { static let error = NSError(domain: "RTPIPH1006", code: 30, userInfo: [NSLocalizedDescriptionKey: "screen_capture_picker_timeout"]) }
 private enum PickerCancelled { static let error = NSError(domain: "RTPIPH1006", code: 31, userInfo: [NSLocalizedDescriptionKey: "screen_capture_picker_cancelled"]) }
+#endif

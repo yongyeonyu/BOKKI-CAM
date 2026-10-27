@@ -2096,6 +2096,12 @@ final class CameraCaptureController {
                 && configuration.portraitEffects.effectiveApertureFNumber != nil
                 && !capability.hardwareApertureStatus.isSupported
             : configuration.softwareApertureEnabled && !capability.hardwareApertureStatus.isSupported
+        // ACTIONNATIVE1027: with the action lookahead active the viewfinder stays on the native
+        // layer, so analysis overlays must not re-open the frame tap either. The LUT already
+        // follows this rule through `lutPreviewFramesRequired`.
+        let actionPreviewNative = VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
+            sharesHighRateMovieData: configuration.sharesHighRateMovieData,
+            intent: configuration.effectiveVideoStabilizationIntent)
         return SingleCameraPreviewFrameDeliveryPolicy.requiresSoftwarePreviewFrames(
             mode: configuration.isSingleSensorCreator ? .video : configuration.mode,
             dualAspectUsesIndependentLenses:
@@ -2106,7 +2112,8 @@ final class CameraCaptureController {
             analysisOverlaysEnabled: analysisEnabled,
             portraitLightingEnabled: portraitLightingEnabled,
             softwareApertureEnabled: apertureEnabled,
-            stabilizedVideoPreviewEnabled: configuration.stabilizedSingleCameraPreviewEnabled
+            stabilizedVideoPreviewEnabled: configuration.stabilizedSingleCameraPreviewEnabled,
+            actionPreviewNative: actionPreviewNative
         )
     }
 
@@ -5662,141 +5669,6 @@ final class CameraCaptureController {
         }
     }
 
-    private func loadPendingMultiPhotoJob() async throws -> RecoveredMultiPhotoJob? {
-        try await Task.detached(priority: .utility) {
-            let root = try FileManager.default.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
-            let pendingRoot = root
-                .appendingPathComponent("ShotGuide", isDirectory: true)
-                .appendingPathComponent("MultiPhoto", isDirectory: true)
-                .appendingPathComponent("Pending", isDirectory: true)
-            guard FileManager.default.fileExists(atPath: pendingRoot.path) else { return nil }
-            let quarantineRoot = pendingRoot
-                .deletingLastPathComponent()
-                .appendingPathComponent("Quarantine", isDirectory: true)
-            func quarantine(_ directory: URL, reason: String) {
-                do {
-                    try FileManager.default.createDirectory(
-                        at: quarantineRoot,
-                        withIntermediateDirectories: true
-                    )
-                    var destination = quarantineRoot.appendingPathComponent(
-                        directory.lastPathComponent,
-                        isDirectory: true
-                    )
-                    if FileManager.default.fileExists(atPath: destination.path) {
-                        destination = quarantineRoot.appendingPathComponent(
-                            directory.lastPathComponent + "-" + UUID().uuidString,
-                            isDirectory: true
-                        )
-                    }
-                    try FileManager.default.moveItem(at: directory, to: destination)
-                    CameraDiagnostics.shared.record("multi_photo_staging_quarantined", fields: [
-                        "take_id": directory.lastPathComponent,
-                        "reason": reason
-                    ])
-                } catch {
-                    CameraDiagnostics.shared.record(
-                        error: error,
-                        event: "multi_photo_staging_quarantine_failed",
-                        fields: ["take_id": directory.lastPathComponent, "reason": reason]
-                    )
-                }
-            }
-            let directories = try FileManager.default.contentsOfDirectory(
-                at: pendingRoot,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            )
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            var candidates: [(StoredMultiPhotoStagingManifest, URL)] = []
-            for directory in directories {
-                guard (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
-                    continue
-                }
-                let journalURL = directory.appendingPathComponent("staging.json")
-                guard let data = try? Data(contentsOf: journalURL),
-                      let journal = try? decoder.decode(
-                          StoredMultiPhotoStagingManifest.self,
-                          from: data
-                      ) else {
-                    quarantine(directory, reason: "invalid_journal")
-                    continue
-                }
-                guard !journal.hasReachedRecoveryAttemptLimit else {
-                    quarantine(directory, reason: "recovery_retry_limit")
-                    continue
-                }
-                candidates.append((journal, directory))
-            }
-            for (journal, directory) in candidates.sorted(by: { $0.0.capturedAt < $1.0.capturedAt }) {
-                var dataByAssetID: [String: Data] = [:]
-                var byteCount = 0
-                var isValid = true
-                for asset in journal.take.assets {
-                    guard let filename = journal.assetFiles[asset.id],
-                          filename == URL(fileURLWithPath: filename).lastPathComponent,
-                          let data = try? Data(
-                            contentsOf: directory.appendingPathComponent(filename),
-                            options: .mappedIfSafe
-                          ) else {
-                        isValid = false
-                        break
-                    }
-                    byteCount += data.count
-                    guard byteCount <= 128 * 1024 * 1024 else {
-                        isValid = false
-                        break
-                    }
-                    dataByAssetID[asset.id] = data
-                }
-                guard isValid, dataByAssetID.count == journal.take.assets.count else {
-                    quarantine(directory, reason: "missing_or_oversized_original")
-                    continue
-                }
-                return RecoveredMultiPhotoJob(
-                    staged: MultiPhotoStagedResult(
-                        take: journal.take,
-                        phaseTimings: journal.phaseTimings,
-                        dataByAssetID: dataByAssetID
-                    ),
-                    lutConfiguration: journal.lutConfiguration,
-                    outputFormat: journal.outputFormat,
-                    saveToPhotos: journal.saveToPhotos,
-                    outputStoragePolicy: journal.outputStoragePolicy,
-                    compositionRequest: journal.compositionRequest,
-                    photoLibraryIdentifiers: journal.photoLibraryIdentifiers,
-                    photoLibraryFailures: journal.photoLibraryFailures,
-                    metadataSnapshot: journal.metadataSnapshot,
-                    directory: directory
-                )
-            }
-            return nil
-        }.value
-    }
-
-    private func recordMultiPhotoRecoveryAttempt(at directory: URL) async throws {
-        try await Task.detached(priority: .utility) {
-            let journalURL = directory.appendingPathComponent("staging.json")
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let current = try decoder.decode(
-                StoredMultiPhotoStagingManifest.self,
-                from: Data(contentsOf: journalURL)
-            )
-            let updated = current.recordingRecoveryAttempt(at: Date())
-            try CameraPrivacySanitizer.sanitizedJSONData(
-                updated,
-                dateEncodingStrategy: .iso8601
-            ).write(to: journalURL, options: .atomic)
-        }.value
-    }
-
     private func validateMultiPhotoCapture(generation: Int) throws {
         try Task.checkCancellation()
         guard isLifecycleActive,
@@ -5804,11 +5676,6 @@ final class CameraCaptureController {
               settings.mode == .multiPhoto else {
             throw CancellationError()
         }
-    }
-
-    func toggleRecording() {
-        guard settings.mode.requiresVideoRecording || isRecording else { return }
-        capture(source: "toggle_recording")
     }
 
     func toggleRecordingPause() {
@@ -6134,29 +6001,6 @@ final class CameraCaptureController {
         quickSettings.videoResolution = .hd1080
         isQuickTake = true
         startRecording(settings: quickSettings, source: "quick_take")
-    }
-
-    func stopQuickTake() {
-        guard isQuickTake, isRecording else { return }
-        stopRecording(restorePreviewSettings: true)
-    }
-
-    func setQualityLabEnabled(_ enabled: Bool) {
-        qualityLab.setOptIn(enabled)
-        qualityLabEnabled = enabled
-        refreshPreviewFrameDeliveryAfterControlChange()
-    }
-
-    func qualityLabExportURL() -> URL? {
-        qualityLab.exportURL()
-    }
-
-    func deleteAllQualitySamples() {
-        do {
-            try qualityLab.deleteAll()
-        } catch {
-            publishError(error)
-        }
     }
 
     func selectLUT(_ identifier: String) {
@@ -7326,6 +7170,61 @@ final class CameraCaptureController {
         }
     }
 
+    /// REVTOP1027: the same off-main read for status text and diagnostics, but bounded. A
+    /// wedged `startRunning()` can hold the session lock indefinitely, so this gives up after
+    /// `timeout` and returns nil ("unknown") rather than parking its caller behind the start.
+    nonisolated private static func sessionStateSnapshot(
+        _ session: AVCaptureSession,
+        timeout: Duration = .milliseconds(250)
+    ) async -> (running: Bool, interrupted: Bool)? {
+        await withCheckedContinuation { continuation in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            let finish: @Sendable ((running: Bool, interrupted: Bool)?) -> Void = { value in
+                let first = resumed.withLock { done -> Bool in
+                    defer { done = true }
+                    return !done
+                }
+                if first { continuation.resume(returning: value) }
+            }
+            DispatchQueue.global(qos: .utility).async {
+                finish((session.isRunning, session.isInterrupted))
+            }
+            let milliseconds = Int(timeout / .milliseconds(1))
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(milliseconds)) {
+                finish(nil)
+            }
+        }
+    }
+
+    /// REVTOP1027: logs a session notification with its running/interrupted state without
+    /// reading that state on main. The event is recorded once the bounded read returns.
+    private static func recordSessionNotification(
+        _ event: String,
+        fields: [String: String],
+        session: AVCaptureSession?
+    ) {
+        guard let session else {
+            CameraDiagnostics.shared.record(event, fields: fields)
+            return
+        }
+        Task.detached(priority: .utility) {
+            let state = await sessionStateSnapshot(session)
+            CameraDiagnostics.shared.record(
+                event,
+                fields: fields.merging(sessionStateFields(state)) { $1 }
+            )
+        }
+    }
+
+    nonisolated private static func sessionStateFields(
+        _ state: (running: Bool, interrupted: Bool)?
+    ) -> [String: String] {
+        [
+            "session_running": state.map { String($0.running) } ?? "unknown",
+            "session_interrupted": state.map { String($0.interrupted) } ?? "unknown"
+        ]
+    }
+
     private func prepareSensorBufferPool(
         for driver: CameraSensorDriver,
         resolution: CaptureVideoResolution
@@ -7433,7 +7332,9 @@ final class CameraCaptureController {
         // UXSTA1024K: the retry window is bounded by CaptureStartRetryPolicy.totalLimit (6s)
         // and the user is told why on the first failure, not after the window closes.
         if case CaptureError.cameraUnavailable = error {
-            let reason = startFailureReason()
+            let sessionState = await Self.sessionStateSnapshot(previewSession)
+            guard isLifecycleActive, lifecycleGeneration == generation else { return }
+            let reason = Self.startFailureReason(sessionState)
             let now = ContinuousClock.now
             let beganAt: ContinuousClock.Instant
             if let existing = startFailureBeganAt {
@@ -7456,10 +7357,8 @@ final class CameraCaptureController {
                     "delay_ms": String(Int(delay / .milliseconds(1))),
                     "spent_ms": String(Int(spent / .milliseconds(1))),
                     "remaining_ms": String(Int(CaptureStartRetryPolicy.remaining(spent: spent) / .milliseconds(1))),
-                    "mode": settings.mode.rawValue,
-                    "session_running": String(previewSession.isRunning),
-                    "session_interrupted": String(previewSession.isInterrupted)
-                ])
+                    "mode": settings.mode.rawValue
+                ].merging(Self.sessionStateFields(sessionState)) { $1 })
                 await resetAllCaptureResources(reason: "startup_retry")
                 guard isLifecycleActive, lifecycleGeneration == generation else { return }
                 startupTask = nil
@@ -7610,8 +7509,9 @@ final class CameraCaptureController {
             // a modal alert would repeat the same sentence and block that button. The alert is
             // still used for every other failure, which has no inline surface of its own.
             if case .failed = startStatus {
+                let reason = Self.startFailureReason(await Self.sessionStateSnapshot(previewSession))
                 CameraDiagnostics.shared.record("camera_start_alert_suppressed", fields: [
-                    "reason": startFailureReason().rawValue,
+                    "reason": reason.rawValue,
                     "mode": settings.mode.rawValue
                 ])
             } else {
@@ -7652,12 +7552,19 @@ final class CameraCaptureController {
                   startupTask != nil,
                   accessState != .ready,
                   startStatus == .idle else { return }
+            // This fires while the start is still running, which is exactly when the
+            // session lock is held, so the reason is read off main and re-checked after.
+            let reason = Self.startFailureReason(await Self.sessionStateSnapshot(previewSession))
+            guard lifecycleGeneration == generation,
+                  startupTask != nil,
+                  accessState != .ready,
+                  startStatus == .idle else { return }
             if startFailureBeganAt == nil {
                 startFailureBeganAt = requestedAt
                 startRetrySpent = .zero
             }
             publishStartStatus(
-                .preparing(startFailureReason()),
+                .preparing(reason),
                 elapsed: ContinuousClock.now - requestedAt
             )
         }
@@ -7667,8 +7574,12 @@ final class CameraCaptureController {
     ///
     /// Only two cases are observable here. "Another app is using the camera" arrives as a
     /// session interruption, so it is reported as `sessionInterrupted` rather than guessed.
-    private func startFailureReason() -> CameraStartFailureReason {
-        previewSession.isInterrupted ? .sessionInterrupted : .unavailable
+    /// REVTOP1027: takes a snapshot from `sessionStateSnapshot` instead of reading the session
+    /// on main. An unknown state (timed-out read) is reported as `.unavailable`.
+    private static func startFailureReason(
+        _ state: (running: Bool, interrupted: Bool)?
+    ) -> CameraStartFailureReason {
+        state?.interrupted == true ? .sessionInterrupted : .unavailable
     }
 
     private func publishStartStatus(_ status: CameraStartStatus, elapsed: Duration) {
@@ -8833,7 +8744,7 @@ final class CameraCaptureController {
                 try await captureSessionCoordinator.reserveRecordingStart(
                     generation: sessionGeneration
                 )
-                let airPodsActive = usesScreenCapture ? false
+                _ = usesScreenCapture ? false
                     : try await prepareAirPodsRecording(settings: captureSettings)
                 await applyVideoRotation(
                     for: orientationState,
@@ -8969,24 +8880,7 @@ final class CameraCaptureController {
                     if requestedSettings != nil { isQuickTake = false }
                 }
                 if recordingStartCoordinator.owns(startIdentity) {
-                    recordingOrientationState = nil
-                    recordingPhysicalOrientation = nil
-                    recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
-                    recordingDualAspectSourceStartPTS = nil
-                    recordingDualAspectConfiguration = nil
-                    recordingDualAspectAppliedConfiguration = nil
-                    recordingDualPreviewConfiguration = nil
-                    recordingCompositionSession = nil
-                    recordingCommonEpoch = nil
-                    recordingLUTSnapshot = nil
-                    recordingOutputStoragePolicySnapshot = nil
-                    recordingRideHUDStyleSnapshot = nil
-                    recordingRideHUDDerivedOutputSnapshot = nil
-                    recordingRideTelemetryTimeline = RideTelemetryTimeline()
-                    isRecordingRideTelemetry = false
-                    let metrics = rideTelemetryReducer.cancelRecording()
-                    rideTelemetry = rideTelemetry?.applyingRecordingMetrics(metrics)
-                    recordingMetadataSnapshot = nil
+                    clearRecordingStartSnapshots()
                 }
                 setCaptureReliabilityState("cancelled", mode: captureSettings.mode)
                 CameraDiagnostics.shared.record("recording_start_cancelled", fields: [
@@ -9013,28 +8907,34 @@ final class CameraCaptureController {
                     reliabilitySoakFinalResultValue = "fail:recording_start"
                 }
                 if recordingStartCoordinator.owns(startIdentity) {
-                    recordingOrientationState = nil
-                    recordingPhysicalOrientation = nil
-                    recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
-                    recordingDualAspectSourceStartPTS = nil
-                    recordingDualAspectConfiguration = nil
-                    recordingDualAspectAppliedConfiguration = nil
-                    recordingDualPreviewConfiguration = nil
-                    recordingCompositionSession = nil
-                    recordingCommonEpoch = nil
-                    recordingLUTSnapshot = nil
-                    recordingOutputStoragePolicySnapshot = nil
-                    recordingRideHUDStyleSnapshot = nil
-                    recordingRideHUDDerivedOutputSnapshot = nil
-                    recordingRideTelemetryTimeline = RideTelemetryTimeline()
-                    isRecordingRideTelemetry = false
-                    let metrics = rideTelemetryReducer.cancelRecording()
-                    rideTelemetry = rideTelemetry?.applyingRecordingMetrics(metrics)
-                    recordingMetadataSnapshot = nil
+                    clearRecordingStartSnapshots()
                 }
             }
         }
         recordingStartTask = task
+    }
+
+    /// REVTOP1027: drops every per-take snapshot captured for a start that did not become a
+    /// recording. Shared by the cancelled and failed start paths so the two cannot drift.
+    private func clearRecordingStartSnapshots() {
+        recordingOrientationState = nil
+        recordingPhysicalOrientation = nil
+        recordingDualAspectRotationSamples.removeAll(keepingCapacity: false)
+        recordingDualAspectSourceStartPTS = nil
+        recordingDualAspectConfiguration = nil
+        recordingDualAspectAppliedConfiguration = nil
+        recordingDualPreviewConfiguration = nil
+        recordingCompositionSession = nil
+        recordingCommonEpoch = nil
+        recordingLUTSnapshot = nil
+        recordingOutputStoragePolicySnapshot = nil
+        recordingRideHUDStyleSnapshot = nil
+        recordingRideHUDDerivedOutputSnapshot = nil
+        recordingRideTelemetryTimeline = RideTelemetryTimeline()
+        isRecordingRideTelemetry = false
+        let metrics = rideTelemetryReducer.cancelRecording()
+        rideTelemetry = rideTelemetry?.applyingRecordingMetrics(metrics)
+        recordingMetadataSnapshot = nil
     }
 
     private func discardStartedRecording(
@@ -9234,7 +9134,7 @@ final class CameraCaptureController {
                         guard let source = native.fileURL else {
                             throw CaptureError.saveFailed("There is no recording original file.")
                         }
-                        let staged = try stageSingleVideoForDeferredSave(source, moveSource: true)
+                        let staged = try await stageSingleVideoForDeferredSave(source, moveSource: true)
                         directory = staged.directory
                         captureFields = native.metadata
                         if let message = native.metadata["cinematicHorizonError"] {
@@ -10016,7 +9916,7 @@ final class CameraCaptureController {
                                         "There is no Dual Aspect recording settings snapshot."
                                     )
                                 }
-                                let staged = try stageSingleVideoForDeferredSave(sourceURL)
+                                let staged = try await stageSingleVideoForDeferredSave(sourceURL)
                                 stagingDirectories.insert(staged.directory)
                                 let processingPlan = PendingDualAspectProcessingPlan(
                                     sourceURL: staged.url,
@@ -10049,7 +9949,7 @@ final class CameraCaptureController {
                             }
                         } else if wantsPhotoLibrarySave, !result.savedToPhotos {
                             do {
-                                let staged = try stageSingleVideoForDeferredSave(sourceURL)
+                                let staged = try await stageSingleVideoForDeferredSave(sourceURL)
                                 stagingDirectories.insert(staged.directory)
                                 let saveSummary = await saveDualCaptureArtifacts(
                                     videoURLs: [staged.url],
@@ -10274,7 +10174,7 @@ final class CameraCaptureController {
                             var metadata = result.metadata
                             var photoLibrarySaveComplete = !shouldSaveToPhotos
                             if shouldSaveToPhotos {
-                                let stagedDerivative = try stageSingleVideoForDeferredSave(
+                                let stagedDerivative = try await stageSingleVideoForDeferredSave(
                                     derivative.derivativeURL
                                 )
                                 stagingDirectories.insert(stagedDerivative.directory)
@@ -11406,20 +11306,24 @@ final class CameraCaptureController {
         ).appendingPathComponent("ShotGuide/DualCaptures", isDirectory: true)
     }
 
+    /// REVTOP1027: a 4K take can be several GB, and `copyItem` of it on the main actor stalls
+    /// the UI long enough for the watchdog. The file work runs off main; callers await it.
     private func stageSingleVideoForDeferredSave(
         _ sourceURL: URL,
         moveSource: Bool = false
-    ) throws -> (url: URL, directory: URL) {
-        let directory = try dualCaptureStagingRoot()
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stableURL = directory.appendingPathComponent(sourceURL.lastPathComponent)
-        if moveSource {
-            try FileManager.default.moveItem(at: sourceURL, to: stableURL)
-        } else {
-            try FileManager.default.copyItem(at: sourceURL, to: stableURL)
-        }
-        return (stableURL, directory)
+    ) async throws -> (url: URL, directory: URL) {
+        let root = try dualCaptureStagingRoot()
+        return try await Task.detached(priority: .userInitiated) {
+            let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let stableURL = directory.appendingPathComponent(sourceURL.lastPathComponent)
+            if moveSource {
+                try FileManager.default.moveItem(at: sourceURL, to: stableURL)
+            } else {
+                try FileManager.default.copyItem(at: sourceURL, to: stableURL)
+            }
+            return (url: stableURL, directory: directory)
+        }.value
     }
 
     private func persistPendingDualCapturePhotoSave(
@@ -11448,47 +11352,6 @@ final class CameraCaptureController {
         try? FileManager.default.removeItem(
             at: directory.appendingPathComponent("photo-library-pending.json")
         )
-    }
-
-    private func loadPendingDualCapturePhotoSaves() -> [
-        (directory: URL, job: PendingDualCapturePhotoSave)
-    ] {
-        guard let applicationSupport = try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        ) else { return [] }
-        let shotGuideRoot = applicationSupport.appendingPathComponent("ShotGuide", isDirectory: true)
-        let entries = ["DualCaptures", "DualAspectCaptures", "DualAspect"].flatMap { name in
-            (try? FileManager.default.contentsOfDirectory(
-                at: shotGuideRoot.appendingPathComponent(name, isDirectory: true),
-                includingPropertiesForKeys: [.isDirectoryKey]
-            )) ?? []
-        }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return entries.compactMap { directory in
-            guard let values = try? directory.resourceValues(forKeys: [.isDirectoryKey]),
-                  values.isDirectory == true else { return nil }
-            let journalURL = directory.appendingPathComponent("photo-library-pending.json")
-            guard let data = try? Data(contentsOf: journalURL),
-                  let job = try? decoder.decode(PendingDualCapturePhotoSave.self, from: data),
-                  !job.videoURLs.isEmpty else {
-                return nil
-            }
-            let sourceURLs = job.videoURLs
-                + job.audioURLs
-                + (job.dualAspectProcessingPlan.map { [$0.sourceURL] } ?? [])
-                + (job.audioRenderPlan?.unusedRouteSources.map(\.sourceURL) ?? [])
-                + (job.audioRenderPlan?.finalMixSources.map(\.sourceURL) ?? [])
-            guard sourceURLs.allSatisfy({
-                FileManager.default.fileExists(atPath: $0.path)
-            }) else { return nil }
-            return (directory: directory, job: job)
-        }.sorted {
-            $0.directory.path < $1.directory.path
-        }
     }
 
     private func saveDualCaptureArtifacts(
@@ -11545,136 +11408,6 @@ final class CameraCaptureController {
             ])
         }
         return DualCapturePhotoSaveSummary(job)
-    }
-
-    private func processPendingDualAspectProcessing(
-        _ pending: PendingDualCapturePhotoSave,
-        directory: URL
-    ) async -> PendingDualCapturePhotoSave {
-        guard let plan = pending.dualAspectProcessingPlan else { return pending }
-        do {
-            let set = try await dualAspectProcessor.process(
-                sourceURL: plan.sourceURL,
-                verticalResolution: plan.appliedConfiguration?.appliedVerticalResolution
-                    ?? plan.configuration.verticalResolution,
-                horizontalResolution: plan.appliedConfiguration?.appliedHorizontalResolution
-                    ?? plan.configuration.horizontalResolution,
-                verticalFrameRate: plan.appliedConfiguration?.appliedVerticalFrameRate
-                    ?? plan.configuration.verticalFrameRate,
-                horizontalFrameRate: plan.appliedConfiguration?.appliedHorizontalFrameRate
-                    ?? plan.configuration.horizontalFrameRate,
-                verticalCenter: plan.configuration.verticalCenter.point,
-                horizontalCenter: plan.configuration.appliedHorizontalCenter.point,
-                sourceFraming: plan.configuration.sourceFraming,
-                verticalMirrored: plan.configuration.verticalMirror,
-                horizontalMirrored: plan.configuration.horizontalMirror,
-                verticalOrientation: plan.configuration.verticalOrientation,
-                horizontalOrientation: plan.configuration.horizontalOrientation,
-                metadataSnapshot: pending.metadataSnapshot,
-                rotationTimeline: plan.rotationTimeline
-            )
-            var verticalURL = set.vertical.fileURL
-            var horizontalURL = set.horizontal.fileURL
-            var processingFailures: [String: String] = [:]
-            if let lutIdentifier = plan.lutIdentifier,
-               lutIdentifier != "identity",
-               plan.lutIntensity > 0 {
-                if let item = availableLUTs.first(where: { $0.id == lutIdentifier }) {
-                    do {
-                        let verticalSourceURL = verticalURL
-                        let horizontalSourceURL = horizontalURL
-                        async let vertical = lutVideoProcessor.process(
-                            sourceURL: verticalSourceURL,
-                            item: item,
-                            intensity: plan.lutIntensity,
-                            metadataSnapshot: pending.metadataSnapshot?.addingMediaFields([
-                                "outputRole": "vertical"
-                            ])
-                        )
-                        async let horizontal = lutVideoProcessor.process(
-                            sourceURL: horizontalSourceURL,
-                            item: item,
-                            intensity: plan.lutIntensity,
-                            metadataSnapshot: pending.metadataSnapshot?.addingMediaFields([
-                                "outputRole": "horizontal"
-                            ])
-                        )
-                        let derivatives = try await (vertical, horizontal)
-                        verticalURL = derivatives.0.derivativeURL
-                        horizontalURL = derivatives.1.derivativeURL
-                    } catch {
-                        processingFailures["dualAspectProcessing.lut"] = String(describing: error)
-                        CameraDiagnostics.shared.record(
-                            error: error,
-                            event: "dual_aspect_pending_lut_failed"
-                        )
-                    }
-                } else {
-                    processingFailures["dualAspectProcessing.lut"] = "unavailable_\(lutIdentifier)"
-                    CameraDiagnostics.shared.record("dual_aspect_pending_lut_unavailable", fields: [
-                        "lut_identifier": lutIdentifier
-                    ])
-                    // Preserve the native derivatives when an imported LUT has
-                    // since been removed; the capture must still be recoverable.
-                }
-            }
-            let processingDirectory = set.masterURL.deletingLastPathComponent()
-            let syncManifestURL = processingDirectory.appendingPathComponent("sync.json")
-            let syncManifest = DualAspectCommonEpochManifest(
-                commonEpoch: plan.commonEpoch,
-                sourcePolicy: plan.configuration.lensConfiguration.sourcePolicy,
-                verticalLensID: plan.configuration.lensConfiguration.verticalLensID,
-                horizontalLensID: plan.configuration.lensConfiguration.horizontalLensID,
-                verticalURL: verticalURL,
-                horizontalURL: horizontalURL,
-                appliedConfiguration: plan.appliedConfiguration?.applyingCommonEpoch(plan.commonEpoch)
-            )
-            do {
-                try CameraPrivacySanitizer.sanitizedJSONData(syncManifest).write(
-                    to: syncManifestURL,
-                    options: .atomic
-                )
-            } catch {
-                processingFailures["dualAspectProcessing.manifest"] = String(describing: error)
-                CameraDiagnostics.shared.record(
-                    error: error,
-                    event: "dual_aspect_pending_manifest_failed"
-                )
-            }
-            let processedVideoURLs = Self.videoOutputURLs(
-                processed: [verticalURL, horizontalURL],
-                processingOriginals: [],
-                storagePolicy: .processedOnly
-            )
-            let photoLibraryVideoURLs = Self.videoOutputURLs(
-                processed: processedVideoURLs,
-                processingOriginals: [set.masterURL],
-                storagePolicy: plan.outputStoragePolicy
-            )
-            let updated = pending.replacingDualAspectProcessing(
-                with: photoLibraryVideoURLs,
-                processingDirectory: processingDirectory,
-                failures: processingFailures
-            )
-            try? persistPendingDualCapturePhotoSave(updated, directory: directory)
-            CameraDiagnostics.shared.record("dual_aspect_pending_processing_completed", fields: [
-                "source": plan.sourceURL.lastPathComponent,
-                "vertical_resolution": "\(set.vertical.outputWidth)x\(set.vertical.outputHeight)",
-                "horizontal_resolution": "\(set.horizontal.outputWidth)x\(set.horizontal.outputHeight)",
-                "lut": plan.lutIdentifier ?? "identity",
-                "storage_policy": plan.outputStoragePolicy.rawValue
-            ])
-            return updated
-        } catch {
-            let updated = pending.recordingDualAspectProcessing(error: String(describing: error))
-            try? persistPendingDualCapturePhotoSave(updated, directory: directory)
-            CameraDiagnostics.shared.record(
-                error: error,
-                event: "dual_aspect_pending_processing_failed",
-                fields: ["source": plan.sourceURL.lastPathComponent]
-            )
-            return updated
-        }
     }
 
     private func retryPendingDualCapturePhotoSavesIfNeeded() {
@@ -12196,18 +11929,17 @@ final class CameraCaptureController {
                     let reason = (notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?
                         .stringValue ?? "unknown"
                     let isCurrent = self?.isCurrentSession(notification.object) == true
-                    var fields = [
+                    let fields = [
                         "session": self?.sessionName(for: notification.object) ?? "unknown",
                         "reason": reason,
                         "is_current": String(isCurrent)
                     ]
-                    if let session = notification.object as? AVCaptureSession {
-                        fields["session_running"] = String(session.isRunning)
-                        fields["session_interrupted"] = String(session.isInterrupted)
-                    }
-                    CameraDiagnostics.shared.record(
+                    // REVTOP1027: the session state is read off main and logged when it arrives,
+                    // so the finalize/cancel below never waits behind a session restart.
+                    Self.recordSessionNotification(
                         "capture_session_interrupted",
-                        fields: fields
+                        fields: fields,
+                        session: notification.object as? AVCaptureSession
                     )
                     guard let self, isCurrent, self.isLifecycleActive else { return }
                     if self.isRecording {
@@ -12232,17 +11964,14 @@ final class CameraCaptureController {
             ) { [weak self] notification in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    var fields = [
+                    let fields = [
                         "session": self.sessionName(for: notification.object),
                         "finalization_in_flight": String(self.recordingFinalizeTask != nil)
                     ]
-                    if let session = notification.object as? AVCaptureSession {
-                        fields["session_running"] = String(session.isRunning)
-                        fields["session_interrupted"] = String(session.isInterrupted)
-                    }
-                    CameraDiagnostics.shared.record(
+                    Self.recordSessionNotification(
                         "capture_session_interruption_ended",
-                        fields: fields
+                        fields: fields,
+                        session: notification.object as? AVCaptureSession
                     )
                     guard self.isLifecycleActive else { return }
                     if self.recordingFinalizeTask != nil {
@@ -12927,8 +12656,6 @@ final class CameraCaptureController {
             ?? (pane == .front ? .front : .back)
         return sensorRole(for: position, lensID: lensID)
     }
-
-    var dualBackSensorRole: MultiCameraRole { dualSensorRole(for: .back) }
 
     func dualPaneRotation(for pane: MultiCamPreviewPane) -> CameraSensorRotation {
         dualPaneRotations[pane] ?? sensorRotation(for: dualSensorRole(for: pane))

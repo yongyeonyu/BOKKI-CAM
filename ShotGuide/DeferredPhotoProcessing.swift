@@ -496,37 +496,7 @@ actor DeferredPhotoProcessing {
     }
 
     func processPending() async -> Bool {
-        migrateLegacyJobsIfNeeded()
-        guard let directories = jobDirectories() else { return true }
-
-        var allComplete = true
-        for directory in directories {
-            guard var job = try? Self.loadJob(at: directory) else {
-                allComplete = false
-                continue
-            }
-            if job.stage == .completed {
-                guard !pendingOutputsAreComplete(
-                    for: job,
-                    at: directory,
-                    includeComposition: true
-                ) else { continue }
-                job.stage = .outputsPersisted
-                try? Self.persist(job, at: directory)
-            }
-            guard job.isRunnable else {
-                allComplete = false
-                continue
-            }
-            let finished = await processPendingJob(
-                jobID: job.takeID,
-                at: directory,
-                includeComposition: true
-            )
-            if Task.isCancelled { return false }
-            if !finished { allComplete = false }
-        }
-        return allComplete
+        await processPendingJobs(includeComposition: true)
     }
 
     /// Processes photo derivatives at caller priority. Composition remains
@@ -534,6 +504,12 @@ actor DeferredPhotoProcessing {
     @discardableResult
     func processPendingPriority() async -> Bool {
         _ = await savePendingOriginals()
+        return await processPendingJobs(includeComposition: false)
+    }
+
+    /// REVTOP1027: the one job loop behind `processPending` and `processPendingPriority`;
+    /// the two differ only in whether composition outputs count toward completion.
+    private func processPendingJobs(includeComposition: Bool) async -> Bool {
         migrateLegacyJobsIfNeeded()
         guard let directories = jobDirectories() else { return true }
 
@@ -547,7 +523,7 @@ actor DeferredPhotoProcessing {
                 guard !pendingOutputsAreComplete(
                     for: job,
                     at: directory,
-                    includeComposition: false
+                    includeComposition: includeComposition
                 ) else { continue }
                 job.stage = .outputsPersisted
                 try? Self.persist(job, at: directory)
@@ -559,7 +535,7 @@ actor DeferredPhotoProcessing {
             let finished = await processPendingJob(
                 jobID: job.takeID,
                 at: directory,
-                includeComposition: false
+                includeComposition: includeComposition
             )
             if Task.isCancelled { return false }
             if !finished { allComplete = false }
@@ -1482,18 +1458,6 @@ actor DeferredPhotoProcessing {
         return archive.lastPathComponent
     }
 
-    // SOAK301005: read back every requested original, derivative and composition
-    // from this exact durable job; never infer ownership from album timestamps.
-    func longRunCompletedPhotoIdentifiers(takeID: String) throws -> [String]? {
-        let id = try validatedTakeID(takeID)
-        let directory = try jobDirectory(for: id, create: false)
-        let job = try Self.loadJob(at: directory)
-        guard job.stage == .completed,
-              pendingOutputsAreComplete(for: job, at: directory, includeComposition: true) else { return nil }
-        return Array(Set(Array(job.originalPhotoLibraryIdentifiers.values)
-            + Array(job.derivativePhotoLibraryIdentifiers.values)
-            + Array(job.compositionPhotoLibraryIdentifiers.values))).sorted()
-    }
 #endif
 
     func queueSnapshot() -> [CaptureProcessingQueueItem] {
@@ -1519,22 +1483,6 @@ actor DeferredPhotoProcessing {
     }
 
     func prepareQueueInventory() -> Bool { migrateLegacyJobsIfNeeded() }
-
-    func autoRetryFailedJobs() async {
-        for directory in jobDirectories() ?? [] {
-            let takeID = directory.lastPathComponent
-            while !Task.isCancelled,
-                  autoRetryAttempts.canRetry(takeID),
-                  let job = try? Self.loadJob(at: directory), queueItem(for: job).canRetry {
-                guard let attempt = autoRetryAttempts.reserveAttempt(for: takeID) else { break }
-                try? await Task.sleep(for: .seconds(attempt.delaySeconds))
-                CameraDiagnostics.shared.record("processing_queue_auto_retry", fields: [
-                    "kind": "photo", "job": takeID, "attempt": String(attempt.number)
-                ])
-                try? await retryQueueJob(takeID)
-            }
-        }
-    }
 
     /// QRETRY2801: removes a queued photo job and its working files. Active jobs are kept.
     @discardableResult

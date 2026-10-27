@@ -469,7 +469,7 @@ extension CameraCaptureController {
                     return
                 }
                 if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestActionHighMatchedArm") {
-                    try await runActionHighMotionComparisonProbe()
+                    await runActionHighMotionComparisonProbe()
                     return
                 }
                 if multiCamHorizonReadback {

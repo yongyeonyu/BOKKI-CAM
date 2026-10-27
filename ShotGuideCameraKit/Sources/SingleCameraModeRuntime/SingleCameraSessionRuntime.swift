@@ -92,21 +92,24 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
         // PRVCRS1003: remove previews before stripping their old graph. A view
         // may still exist, but no queued bind may attach to this retired identity.
         detachPreviews(from: oldSession)
-        // CRASH1001A: retain outputs alongside quarantined sessions. Pending
-        // Fig configuration notifications must not observe deallocated outputs.
-        if #available(iOS 26.7, *) {
-            let outputs = oldSession.outputs
-            Self.retiredOutputs.withLock { $0.append(contentsOf: outputs) }
-        }
         // FSTALL1026A: a session whose startRunning() never returned still has a
         // thread inside it. Tearing it down would wait on the same wedged media
         // service, and releasing it could deallocate under that thread. Publish the
         // replacement and keep the wedged one for the process lifetime instead.
+        // REVTOP1027: this check runs before anything reads the old session —
+        // `outputs` takes the same lock the wedged start thread holds. The
+        // quarantined session keeps its outputs alive on its own.
         if Self.isWedged(oldSession) {
             let replacement = Self.makeSession(multiCam: multiCam)
             Self.processLifetimeQuarantine.withLock { $0.append(oldSession) }
             state.withLock { $0.active = replacement }
             return replacement
+        }
+        // CRASH1001A: retain outputs alongside quarantined sessions. Pending
+        // Fig configuration notifications must not observe deallocated outputs.
+        if #available(iOS 26.7, *) {
+            let outputs = oldSession.outputs
+            Self.retiredOutputs.withLock { $0.append(contentsOf: outputs) }
         }
         Self.teardown(oldSession)
         let replacement = Self.makeSession(multiCam: multiCam)
@@ -231,7 +234,7 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
             let key = ObjectIdentifier(binding)
             guard let requestedSession = request.session else {
                 if binding.layer.session != nil { binding.layer.session = nil }
-                state.withLock { $0.previews.removeValue(forKey: key) }
+                _ = state.withLock { $0.previews.removeValue(forKey: key) }
                 return .detached
             }
             guard requestedSession === session else { return .retiredSession }
@@ -241,7 +244,7 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
             // the superseded attachment here before the next actor operation.
             guard binding.isCurrent(request) else {
                 binding.layer.session = nil
-                state.withLock { $0.previews.removeValue(forKey: key) }
+                _ = state.withLock { $0.previews.removeValue(forKey: key) }
                 return .superseded
             }
             state.withLock { $0.previews[key] = binding }

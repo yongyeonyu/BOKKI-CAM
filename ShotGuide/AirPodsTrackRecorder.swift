@@ -128,11 +128,6 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         set { stateLock.lock(); defer { stateLock.unlock() }; airPodsChannelStorage = newValue }
     }
 
-    var lastStatus: String {
-        stateLock.lock(); defer { stateLock.unlock() }
-        return statusStorage
-    }
-
     var statusHandler: (@Sendable (String) -> Void)? {
         get { stateLock.lock(); defer { stateLock.unlock() }; return statusHandlerStorage }
         set { stateLock.lock(); defer { stateLock.unlock() }; statusHandlerStorage = newValue }

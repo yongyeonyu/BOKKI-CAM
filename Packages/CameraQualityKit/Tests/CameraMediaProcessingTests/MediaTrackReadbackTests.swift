@@ -18,6 +18,39 @@ final class MediaTrackReadbackTests: XCTestCase {
         }
     }
 
+    // REVTOP1027: the three `*_recording_track_readback` events read these exact keys.
+    func testTimelineDiagnosticFieldsFormatSharedKeys() {
+        let readback = MovieTrackReadback(
+            durationSeconds: 1,
+            video: MediaSampleTimeline(
+                sampleCount: 30, firstPresentationSeconds: 0.1, minimumPresentationSeconds: 0.1,
+                lastPresentationSeconds: 0.966, maximumEndSeconds: 1, maximumRegressionSeconds: 0.002
+            ),
+            audio: [MediaSampleTimeline(
+                sampleCount: 48_000, firstPresentationSeconds: 0.2, minimumPresentationSeconds: 0.2,
+                lastPresentationSeconds: 0.99, maximumEndSeconds: 1.2, maximumRegressionSeconds: 0
+            )]
+        )
+        XCTAssertEqual(readback.timelineDiagnosticFields, [
+            "duration_seconds": "1.0",
+            "video_sample_count": "30",
+            "audio_sample_count": "48000",
+            "audio_track_count": "1",
+            "video_start_seconds": "0.100000",
+            "video_last_pts_seconds": "0.966000",
+            "video_end_seconds": "1.000000",
+            "video_max_pts_regression_ms": "2.000",
+            "audio_start_seconds": "0.200000",
+            "audio_end_seconds": "1.200000",
+            "audio_video_start_skew_ms": "100.000"
+        ])
+
+        let silent = MovieTrackReadback(durationSeconds: 1, video: readback.video, audio: [])
+        XCTAssertEqual(silent.timelineDiagnosticFields["audio_start_seconds"], "none")
+        XCTAssertEqual(silent.timelineDiagnosticFields["audio_end_seconds"], "none")
+        XCTAssertEqual(silent.timelineDiagnosticFields["audio_video_start_skew_ms"], "none")
+    }
+
     func testTrackGeometryPreservesPortraitTransformAndRoundsDimensions() throws {
         let geometry = try MediaTrackGeometryValidator.validate(
             naturalSize: CGSize(width: 1_920.49, height: 1_080.51),
@@ -250,7 +283,7 @@ final class MediaTrackReadbackTests: XCTestCase {
             // rejects this real offset fixture at range validation first.
             XCTAssertEqual(
                 error,
-                .sampleRangeMismatch(label: "시작 skew fixture 오디오 1")
+                .sampleRangeMismatch(label: "시작 skew fixture audio 1")
             )
         }
     }
@@ -403,7 +436,7 @@ final class MediaTrackReadbackTests: XCTestCase {
         } catch let error as MediaTrackReadbackError {
             XCTAssertEqual(
                 error,
-                .samplePTSRegression(label: "PTS regression fixture 영상")
+                .samplePTSRegression(label: "PTS regression fixture video")
             )
         }
     }

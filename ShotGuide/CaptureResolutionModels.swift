@@ -7,6 +7,7 @@ import CameraMediaProcessing
 import CameraModesKit
 import CameraUI
 import CoreGraphics
+import struct DualAspectModeRuntime.DualAspectCaptureResolution
 import enum DualCameraEngine.DualEncoderTopology
 import enum DualCameraEngine.VideoEncodingQualityFloor
 import enum DualCameraEngine.VideoPerformancePolicy
@@ -226,30 +227,15 @@ struct CaptureVideoResolution: RawRepresentable, Codable, Hashable, Sendable {
         }
     }
 
+    /// REVTOP1027: the crop math lives once, in `DualAspectCaptureResolution`.
     func maximumAspectCrop(
         portrait: Bool,
         deviceOrientation: CameraPhysicalOrientation
     ) -> CaptureVideoResolution {
         guard !isAutomatic else { return self }
-        let deviceIsPortrait = deviceOrientation == .portrait
-            || deviceOrientation == .portraitUpsideDown
-        let canvasWidth = deviceIsPortrait ? min(width, height) : max(width, height)
-        let canvasHeight = deviceIsPortrait ? max(width, height) : min(width, height)
-        let targetRatio = portrait ? 9.0 / 16.0 : 16.0 / 9.0
-        let canvasRatio = Double(canvasWidth) / Double(max(canvasHeight, 1))
-        let even: (Double, Int) -> Int = { value, maximum in
-            min(maximum, max(2, Int((value / 2).rounded()) * 2))
-        }
-        if canvasRatio > targetRatio {
-            return CaptureVideoResolution(
-                width: even(Double(canvasHeight) * targetRatio, canvasWidth),
-                height: canvasHeight
-            )
-        }
-        return CaptureVideoResolution(
-            width: canvasWidth,
-            height: even(Double(canvasWidth) / targetRatio, canvasHeight)
-        )
+        let crop = DualAspectCaptureResolution(width: width, height: height)
+            .maximumAspectCrop(portrait: portrait, deviceOrientation: deviceOrientation)
+        return CaptureVideoResolution(width: crop.width, height: crop.height)
     }
 
     func displayLabel(portrait: Bool) -> String {

@@ -70,6 +70,16 @@ final class SingleCameraPreviewFrameDeliveryPolicyTests: XCTestCase {
         ))
     }
 
+    // ACTIONNATIVE1027: action lookahead keeps analysis overlays off the frame tap.
+    func testActionPreviewNativeKeepsAnalysisOverlaysOffTheFrameTap() {
+        XCTAssertTrue(requiresFrames(.video, analysis: true))
+        XCTAssertFalse(SingleCameraPreviewFrameDeliveryPolicy.requiresSoftwarePreviewFrames(
+            mode: .video, dualAspectUsesIndependentLenses: false, horizonLockEnabled: false,
+            lutRequiresFrames: false, qualityLabEnabled: false, analysisOverlaysEnabled: true,
+            portraitLightingEnabled: false, actionPreviewNative: true
+        ))
+    }
+
     private func requiresFrames(
         _ mode: CameraMode,
         independentDualAspectLenses: Bool = false,

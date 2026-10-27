@@ -104,9 +104,6 @@ final class CameraLevelMonitor: ObservableObject {
     /// Hysteresis on each boundary prevents colour flicker on hand shake.
     enum LevelAlignment { case off, aligned, precise }
     @Published private(set) var alignment: LevelAlignment = .off
-    /// Kept for existing callers: true for aligned OR precise (green/blue),
-    /// which is the "level enough → save full resolution" condition.
-    var isLevel: Bool { alignment != .off }
     // Green (aligned) band: engage ≤2°, release >3°.
     private static let alignedEngageDegrees = 2.0
     private static let alignedReleaseDegrees = 3.0

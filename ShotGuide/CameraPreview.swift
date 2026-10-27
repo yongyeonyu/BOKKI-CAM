@@ -1016,15 +1016,6 @@ final class CameraSensorDriver: NSObject,
         lock.unlock()
     }
 
-    func discardBufferPool() {
-        lock.lock()
-        pixelBufferPool = nil
-        preallocatedPoolBuffers.removeAll(keepingCapacity: false)
-        preparedPoolSignature = nil
-        preparedPixelFormatType = nil
-        preparedPoolMaximumBufferCount = nil
-        lock.unlock()
-    }
 }
 
 
@@ -3048,15 +3039,6 @@ final class MultiCamPreviewView: UIView {
         activePane = pane
         setNeedsLayout()
         onActivePaneChanged?(pane)
-    }
-
-    func swapPanes() {
-        var updated = configuration
-        updated.mainPane = updated.mainPane.opposite
-        configuration = updated
-        setActivePane(updated.mainPane)
-        onConfigurationChanged?(updated)
-        setNeedsLayout()
     }
 
     @objc private func handlePaneTap(_ recognizer: UITapGestureRecognizer) {

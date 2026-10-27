@@ -4991,19 +4991,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
-    private func setSustainableFormat(
-        on device: AVCaptureDevice,
-        role: MultiCameraRole? = nil,
-        preferLowestCost: Bool,
-        requested: MultiPhotoDimensions? = nil
-    ) throws {
-        let target = try preferredSustainableFormat(
-            for: device, preferLowestCost: preferLowestCost,
-            requested: role.flatMap { requestedPhotoDimensionsByRole[$0] } ?? requested
-        )
-        try applySustainableFormat(target, on: device)
-    }
-
     private func applySustainableFormat(
         _ target: AVCaptureDevice.Format,
         on device: AVCaptureDevice

@@ -527,20 +527,6 @@ struct SensorPreviewMenuView: View {
     }
 }
 
-struct SensorPreviewMenuOverlay: View {
-    let aspectRatio: CGFloat?
-    let menu: AnyView
-
-    var body: some View {
-        GeometryReader { proxy in
-            let bounds = CGRect(origin: .zero, size: proxy.size)
-            let ratio = aspectRatio.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-            let frame = ratio.map { AVMakeRect(aspectRatio: CGSize(width: $0, height: 1), insideRect: bounds) } ?? bounds
-            SensorPreviewFrameMenuOverlay(frame: frame, menu: menu)
-        }
-    }
-}
-
 struct SensorPreviewFrameMenuOverlay: View {
     let frame: CGRect
     let menu: AnyView

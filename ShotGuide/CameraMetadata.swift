@@ -22,8 +22,6 @@ struct AppVersionInfo: Sendable, Equatable {
         build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
     )
 
-    /// e.g. "1.0.0 (90918)" — the form shown in Settings.
-    var displayString: String { "\(version) (\(build))" }
 }
 
 struct CaptureLocationSnapshot: Codable, Equatable, Sendable {

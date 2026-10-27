@@ -40,14 +40,6 @@ final class CameraQualityLab {
         self.rootURL = rootURL ?? Self.defaultRootURL(fileManager: fileManager)
     }
 
-    /// The default is false. Call this only as the result of a visible,
-    /// deliberate user action in a quality-testing screen.
-    var isOptedIn: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return optedIn
-    }
-
     var currentLifecycle: CameraQualityLabLifecycle {
         lock.lock()
         defer { lock.unlock() }
@@ -145,15 +137,6 @@ final class CameraQualityLab {
         lock.lock()
         recordCount = 0
         lifecycle = optedIn ? .enabled : .disabled
-        lock.unlock()
-    }
-
-    func deleteRecord(identifier: UUID) throws {
-        let recordURL = rootURL.appendingPathComponent(identifier.uuidString, isDirectory: true)
-        guard fileManager.fileExists(atPath: recordURL.path) else { return }
-        try fileManager.removeItem(at: recordURL)
-        lock.lock()
-        recordCount = max(0, recordCount - 1)
         lock.unlock()
     }
 

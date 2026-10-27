@@ -152,14 +152,6 @@ extension ShotGuideCaptureSettings {
 
 // MARK: - Camera controls
 
-private struct ModePickerCenterPreferenceKey: PreferenceKey {
-    static var defaultValue: [String: CGFloat] = [:]
-
-    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
-    }
-}
-
 enum CameraSettingsUIStyle {
     static let sectionSpacing: CGFloat = 10
     static let rowSpacing: CGFloat = 6
@@ -258,6 +250,9 @@ struct CameraControlsView: View {
     /// "identity"). Drives the LUT icon colour: white on the Apple default,
     /// yellow when a colour LUT is active.
     var lutIsActive: Bool = false
+    /// ACTIONNATIVE1027: hidden in action mode, where the LUT preview is not delivered.
+    /// The selected LUT is kept and applies again when action mode is left.
+    var showsLUTButton: Bool = true
     @Binding var processingOptions: CameraProcessingOptions
     let onDualRecordingSettings: () -> Void
     let onCreatorSettings: () -> Void
@@ -350,6 +345,7 @@ struct CameraControlsView: View {
         onDiagnostics: @escaping () -> Void = {},
         onLUT: @escaping () -> Void = {},
         lutIsActive: Bool = false,
+        showsLUTButton: Bool = true,
         processingOptions: Binding<CameraProcessingOptions> = .constant(CameraProcessingOptions()),
         onDualRecordingSettings: @escaping () -> Void = {},
         onCreatorSettings: @escaping () -> Void = {},
@@ -408,6 +404,7 @@ struct CameraControlsView: View {
         self.onDiagnostics = onDiagnostics
         self.onLUT = onLUT
         self.lutIsActive = lutIsActive
+        self.showsLUTButton = showsLUTButton
         self._processingOptions = processingOptions
         self.onDualRecordingSettings = onDualRecordingSettings
         self.onCreatorSettings = onCreatorSettings
@@ -986,7 +983,7 @@ struct CameraControlsView: View {
     private var stabilizationTint: Color {
         switch actionStabilizationState {
         case .blocked, .reduced: return .orange
-        case .unavailable: return .white.opacity(0.35)
+        case .unavailable: return BokkiColors.textDisabled.color
         default: break
         }
         return settings.effectiveVideoStabilizationIntent.isEnabled ? .yellow : .white
@@ -1289,14 +1286,16 @@ struct CameraControlsView: View {
             .accessibilityIdentifier("shotguide.camera.microphoneMode")
             .bokkiControlStatus(microphoneStatus, value: settings.effectiveMicrophoneMode.title)
 
-            // 7. LUT / color filter (always available)
-            Button(action: onLUT) {
-                Image(systemName: "camera.filters")
-                    .foregroundStyle(lutIsActive ? .yellow : .white)
-                    .rotationEffect(.degrees(contentRotationDegrees))
+            // 7. LUT / color filter (hidden in action mode)
+            if showsLUTButton {
+                Button(action: onLUT) {
+                    Image(systemName: "camera.filters")
+                        .foregroundStyle(lutIsActive ? .yellow : .white)
+                        .rotationEffect(.degrees(contentRotationDegrees))
+                }
+                .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
+                .accessibilityIdentifier("shotguide.camera.lut")
             }
-            .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
-            .accessibilityIdentifier("shotguide.camera.lut")
 
             // 7b. Focus
             CameraTopSelectionMenu(

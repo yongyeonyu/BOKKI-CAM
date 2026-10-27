@@ -195,29 +195,6 @@ struct PendingDualCapturePhotoSave: Codable, Sendable {
             && pendingAudioURLs.isEmpty
     }
 
-    func updatingRenderedAudio(
-        videoURLs renderedVideoURLs: [URL],
-        audioURLs renderedAudioURLs: [URL],
-        remainingPlan: DualCaptureAudioRenderPlan?,
-        renderFailures: [String: String]
-    ) -> PendingDualCapturePhotoSave {
-        var updatedFailures = failures.filter { !$0.key.hasPrefix("render:") }
-        for (key, value) in renderFailures {
-            updatedFailures["render:\(key)"] = value
-        }
-        return PendingDualCapturePhotoSave(
-            videoURLs: videoURLs + renderedVideoURLs,
-            audioURLs: audioURLs + renderedAudioURLs,
-            metadataSnapshot: metadataSnapshot,
-            audioRenderPlan: remainingPlan,
-            dualAspectProcessingPlan: dualAspectProcessingPlan,
-            dualAspectProcessingDirectory: dualAspectProcessingDirectory,
-            videoIdentifiers: videoIdentifiers,
-            audioIdentifiers: audioIdentifiers,
-            failures: updatedFailures
-        )
-    }
-
     func recording(
         identifier: String,
         for url: URL,

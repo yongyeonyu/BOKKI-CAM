@@ -150,7 +150,9 @@ check_sources() {
   if (( ${#source_roots[@]} == 0 )); then
     return
   fi
-  matches="$(rg -n --glob '*.swift' "$pattern" "${source_roots[@]}" || true)"
+  # REVTOP1027: a type named in a `//` or `///` comment is documentation, not a dependency.
+  matches="$(rg -n --glob '*.swift' "$pattern" "${source_roots[@]}" \
+    | rg -v '^[^:]+:[0-9]+:[[:space:]]*//' || true)"
   if [[ -n "$matches" ]]; then
     print -u2 "Boundary violation: $rule_name"
     print -u2 -r -- "$matches"

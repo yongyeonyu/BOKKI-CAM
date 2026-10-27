@@ -255,10 +255,6 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         observer?(current)
     }
 
-    var latestTransform: HorizonLockTransform? {
-        lock.withLock { lastTransform }
-    }
-
     /// A sensor-derived cardinal direction, or nil until gravity can resolve it.
     var sensorCardinalDegrees: Double? {
         lock.withLock { latestSensorCardinalDegrees }

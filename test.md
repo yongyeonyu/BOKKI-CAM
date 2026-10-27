@@ -1,3 +1,17 @@
+## DUOSIM1027 — iPhone Duo 시뮬레이터 사용·폐기 기록 (2026-10-27, SIMRUL1003)
+- 용도: 대표님 요청 "iPhone Duo에서 어떻게 보이는지". 기존 기기 `BOKKI-duo`(`CF87138B-6004-4621-BEB8-A8BA40303D9F`, iPhone Duo iPhone19,4, iOS 27.1 runtime은 대표님이 설치)를 부팅만 했다. **새 기기·runtime 생성 없음.**
+- 결과:
+  - 시뮬레이터 빌드는 처음에 실패했다. 원인은 `PiPScreenCaptureFallback.swift`의 `import ScreenCaptureKit`(iPhoneSimulator SDK에 없음)과 `MTLDrawable.addPresentedHandler`(시뮬레이터 미제공)였다. 둘 다 `#if !targetEnvironment(simulator)`로 감싸 해결했다.
+  - 그 뒤 앱 설치·실행(pid 64735)까지 성공했다.
+  - **화면 캡처는 4회 모두 검은 화면**(`simctl io screenshot`, 106,123바이트로 동일)이었다. 이 Xcode에는 `Simulator.app`이 없어 창도 열 수 없었다. 원인 미규명.
+  - **Duo 화면 확인은 미달성.** 대신 외관·내부 HTML 목업(예시 배치)을 전달했다.
+- 폐기(대표님 "정리하기" 선택, 같은 날):
+  - `simctl uninstall`(com.taption.shotguide), `simctl shutdown`. `BOKKI-duo`는 기존 기기라 삭제하지 않았다.
+  - 기본 DerivedData `BOKKI_CAM-bdroznntfznshnagtzycfnewzioy`(2026-10-24 Xcode 생성, 공용)에서 `*-iphonesimulator` 경로 12개만 삭제했다. 목록은 `/private/tmp/SG2801-devlogs/REVTOP1027/sim-cleanup-paths.txt`.
+  - 스크래치 스크린샷도 삭제했다.
+  - readback: `BOKKI-duo` Shutdown, `Debug-iphonesimulator` 없음, 앱 컨테이너 없음. 확보 용량 **575,200 KB**.
+- 보존: iOS 27.1 runtime(대표님 설치), `BOKKI-duo` 기기, 기기용 DerivedData 산출물.
+
 ## LAT6025 — 60fps 비디오 미리보기 1초 지연 규명 (2026-10-25)
 - 요청: 대표님 "60fps 비디오에서 미리보기 딜레이 있음. 로그 확인" + `ShotGuideLogs-20261025-201807.jsonl`(2026-10-18~25, 80세션 45,246건, build **104**, iPhone19,7). 지연 세션 `3EC0503A`(20:17 KST).
 - **실측**: 같은 세션 안에서 30fps 구간 `staleness_ms` p50 **−33.9ms**(32표본) → 60fps 전환 직후 p50 **−1051.2ms**(51표본). 20:17:38 `−35.4` → 20:17:40 `−1048.4`로 계단. `raw_staleness_ms`와 `staleness_ms`가 1ms 이내 일치하므로 클럭 변환 오차가 아니라 **프레임이 실제로 1.05초 늙은 것**이다.

@@ -145,8 +145,6 @@ struct RideHUDMapSnapshotProvider {
             return storedReadbackFailure
         }
 
-        var persistentCacheDirectory: URL { cacheDirectory }
-
         /// Returns the most recent precomputed map at or before media time.
         /// A no-GPS entry deliberately returns nil instead of falling back to
         /// an older image.
