@@ -1,3 +1,10 @@
+## TF113-1028 — TestFlight 빌드 113 (2026-10-28)
+- 기준 커밋: `88c127c` (시네마틱 센서 목록·센서/줌 싱크·프롬프터 메뉴·편집 화면·Creator 자유 PiP·인물 미리보기 블러·해상도 즉시 반영·시네마틱 조리개/깊이·RGB LUT 아이콘·PiP 아이콘·Multi Photo 센서 스왑).
+- 실행: `./Scripts/testflight_release.sh --check` PREFLIGHT PASSED(13) → `./Scripts/testflight_release.sh` (112 → 113, 1.0.3).
+- 결과: `UPLOAD SUCCEEDED`, Delivery UUID `5f58f188-adc6-4121-8f3a-7a80ca36f250`, processingState=VALID, `BOKKI CAM Internal` 그룹 목록에 113 노출(`asc.py group-builds` readback: 113/112/111 VALID).
+- 로그: `build/validation/FIX26-1028/testflight-113.log`.
+- 미검증: 빌드 113 실기기 설치·동작(iPhone 18 Pro Max는 devicectl unavailable).
+
 ## AUDREC1028 — iPhone 11 Pro 오디오·인핸스드 녹음 실기기 테스트 + 메뉴 전체 점검 (미커밋, 2026-10-28)
 - 메뉴 전체 점검: `MENUWALK1028Tests/testWalkEveryMenu` passed(1866초, 15개 구성) + `testRestoreWalkSideEffects` passed (`build/validation/UIFIX1028D-ip11/walk.log`, `restore.log`). iPhone 11 Pro(망원 2x) 비디오 후면: 줌 바 `0.5 1 2 4 8` 탭마다 유지, 0.5→Ultra Wide, 1→Wide, 2·4·8→2x Telephoto (센서 메뉴↔줌 숫자 싱크 확인). 노트의 `summary=-`는 복원 후 메뉴 식별자가 바뀌어 스크립트가 옛 식별자를 찾은 것(앱의 "—" 아님).
 - 녹음 테스트: `ShotGuideUITests/testVideoShutterCapturesValidatedMovieOnRealDevice`(후면), 신규 `testFrontVideoShutterCapturesValidatedMovieOnRealDevice`(전면) 모두 passed (`build/validation/AUDREC1028-ip11/audio5.log`, `audio5.xcresult`). 저장 MOV: Photos 저장, 트랙 readback valid, 오디오 샘플·오디오 트랙 > 0, A/V 시작 차이 ≤ 120ms, 오류 0.
