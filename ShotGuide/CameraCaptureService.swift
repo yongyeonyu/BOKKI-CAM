@@ -2726,9 +2726,7 @@ actor CameraCaptureService {
             if let mode = airPodsSavedAudioMode, let input = currentAudioInput,
                input.isMultichannelAudioModeSupported(mode) {
                 input.multichannelAudioMode = mode
-                audioDataOutput.spatialAudioChannelLayoutTag = mode == .firstOrderAmbisonics
-                    ? (currentSettings.mode == .cinematic ? kAudioChannelLayoutTag_Stereo : kAudioChannelLayoutTag_HOA_ACN_SN3D | 4)
-                    : kAudioChannelLayoutTag_Unknown
+                audioDataOutput.spatialAudioChannelLayoutTag = Self.audioLayoutTag(for: input, mode: currentSettings.mode)
             }
             if let highQuality = airPodsSavedBluetoothHQ {
                 session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = highQuality
@@ -4637,15 +4635,15 @@ actor CameraCaptureService {
             }
         }
         if let currentAudioInput {
-            if settings.singleCameraMode == .video {
+            if SingleCameraAudioPolicy.appliesMicrophoneDirection(singleCameraModeIsVideo: settings.singleCameraMode == .video) {
                 CaptureMicrophoneConfiguration.apply(settings.effectiveMicrophoneMode, cameraPosition: settings.position,
                     to: currentAudioInput, sessionKind: microphoneSessionKind,
                     externalRouteActive: AirPodsTrackRecorder.shared.isActive)
             } else {
                 CaptureMicrophoneConfiguration.clearStereoPattern()
-                if currentAudioInput.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
-                    currentAudioInput.multichannelAudioMode = .firstOrderAmbisonics
-                }
+                // LIBDEV1028C: kept as before — this path has never checked the AirPods recorder.
+                Self.applyFirstOrderAmbisonicsIfWanted(to: currentAudioInput, settings: settings,
+                                                       externalRouteActive: false)
             }
         }
         let fastPreviewProxy = wantsFastIndependentVideoPreview(for: settings)
@@ -4678,7 +4676,7 @@ actor CameraCaptureService {
                   let input = preparedAudioInput ?? CameraHardwareDiscovery.makeDefaultAudioInput(),
                   session.canAddInput(input) {
             session.addInput(input)
-            if settings.singleCameraMode == .video {
+            if SingleCameraAudioPolicy.appliesMicrophoneDirection(singleCameraModeIsVideo: settings.singleCameraMode == .video) {
                 CaptureMicrophoneConfiguration.apply(settings.effectiveMicrophoneMode, cameraPosition: settings.position,
                     to: input, sessionKind: microphoneSessionKind,
                     externalRouteActive: AirPodsTrackRecorder.shared.isActive)
@@ -4686,9 +4684,8 @@ actor CameraCaptureService {
                 CaptureMicrophoneConfiguration.clearStereoPattern()
             }
             currentAudioInput = input
-            if !AirPodsTrackRecorder.shared.isActive, settings.singleCameraMode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
-                input.multichannelAudioMode = .firstOrderAmbisonics
-            }
+            Self.applyFirstOrderAmbisonicsIfWanted(to: input, settings: settings,
+                                                   externalRouteActive: AirPodsTrackRecorder.shared.isActive)
         }
 
         if currentVideoInput?.device.uniqueID != device.uniqueID {
@@ -4717,11 +4714,7 @@ actor CameraCaptureService {
         // requires FOA or Stereo. A stale Stereo tag left over from a prior FOA
         // mode makes -[AVCaptureSession _validateAudioConfiguration:] throw on
         // video entry (input is forced to .none there).
-        audioDataOutput.spatialAudioChannelLayoutTag = currentAudioInput?.multichannelAudioMode == .firstOrderAmbisonics
-            ? (settings.mode == .cinematic
-                ? kAudioChannelLayoutTag_Stereo
-                : kAudioChannelLayoutTag_HOA_ACN_SN3D | 4)
-            : kAudioChannelLayoutTag_Unknown
+        audioDataOutput.spatialAudioChannelLayoutTag = Self.audioLayoutTag(for: currentAudioInput, mode: settings.mode)
         try configureOutput(
             audioDataOutput,
             enabled: needsAudio && currentAudioInput != nil,
@@ -7905,7 +7898,7 @@ actor CameraCaptureService {
         }
         session.beginConfiguration()
         session.addInput(input)
-        if currentSettings.singleCameraMode == .video {
+        if SingleCameraAudioPolicy.appliesMicrophoneDirection(singleCameraModeIsVideo: currentSettings.singleCameraMode == .video) {
             CaptureMicrophoneConfiguration.apply(currentSettings.effectiveMicrophoneMode,
                 cameraPosition: currentSettings.position, to: input,
                 sessionKind: microphoneSessionKind,
@@ -7913,17 +7906,9 @@ actor CameraCaptureService {
         } else {
             CaptureMicrophoneConfiguration.clearStereoPattern()
         }
-        if !AirPodsTrackRecorder.shared.isActive, currentSettings.singleCameraMode != .video, input.isMultichannelAudioModeSupported(.firstOrderAmbisonics) {
-            input.multichannelAudioMode = .firstOrderAmbisonics
-        }
-        // A Cinematic derivative encodes stereo AAC. Ask this data output for
-        // the system's stereo render of FOA; retain FOA input/native movie
-        // capture and its spatial tracks. Non-FOA input requires Unknown.
-        audioDataOutput.spatialAudioChannelLayoutTag = input.multichannelAudioMode == .firstOrderAmbisonics
-            ? (currentSettings.mode == .cinematic
-                ? kAudioChannelLayoutTag_Stereo
-                : kAudioChannelLayoutTag_HOA_ACN_SN3D | 4)
-            : kAudioChannelLayoutTag_Unknown
+        Self.applyFirstOrderAmbisonicsIfWanted(to: input, settings: currentSettings,
+                                               externalRouteActive: AirPodsTrackRecorder.shared.isActive)
+        audioDataOutput.spatialAudioChannelLayoutTag = Self.audioLayoutTag(for: input, mode: currentSettings.mode)
         session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = !AirPodsTrackRecorder.shared.isActive
         ensureBluetoothCapableAudioSession()
         if !session.outputs.contains(where: { $0 === audioDataOutput }),
@@ -8029,8 +8014,8 @@ actor CameraCaptureService {
         // MICROUTE1026C: Cinematic takes the route too — it forbids the enhanced
         // pair but still allows a single aux or AirPods input, which is exactly
         // what the policy returns for that session kind.
-        let recordsAudio = currentSettings.singleCameraMode == .video
-            || currentSettings.mode == .cinematic
+        let recordsAudio = SingleCameraAudioPolicy.refreshesMicrophoneRoute(
+            singleCameraModeIsVideo: currentSettings.singleCameraMode == .video, mode: currentSettings.mode)
         guard recordsAudio, let input = currentAudioInput else { return }
         let audioSession = AVAudioSession.sharedInstance()
         // VIDLOG1015: changing preferred input while capture is negotiating an
@@ -8055,11 +8040,8 @@ actor CameraCaptureService {
                 // FIX26-1028 (cinematic crash): the policy above writes .none/.stereo, but Cinematic
                 // configures FOA like the session build does. Losing FOA while the data output kept
                 // its Stereo tag made the next commit throw "Invalid spatialAudioChannelLayoutTag".
-                if currentSettings.singleCameraMode != .video, !AirPodsTrackRecorder.shared.isActive,
-                   input.isMultichannelAudioModeSupported(.firstOrderAmbisonics),
-                   input.multichannelAudioMode != .firstOrderAmbisonics {
-                    input.multichannelAudioMode = .firstOrderAmbisonics
-                }
+                Self.applyFirstOrderAmbisonicsIfWanted(to: input, settings: currentSettings,
+                                                       externalRouteActive: AirPodsTrackRecorder.shared.isActive)
                 syncAudioDataOutputLayoutTag()
                 // Most built-in routes share one capture device. USB changes can expose a new device.
             if let device = CameraHardwareDiscovery.defaultAudioDevice(),
@@ -8122,15 +8104,33 @@ actor CameraCaptureService {
     /// mode (FOA: Stereo for Cinematic or HOA; anything else: Unknown) before the next commit.
     private var currentAudioInputForLayout: AVCaptureDeviceInput?
     private func syncAudioDataOutputLayoutTag() {
-        let input = currentAudioInputForLayout ?? currentAudioInput
-        let tag = input?.multichannelAudioMode == .firstOrderAmbisonics
-            ? (currentSettings.mode == .cinematic
-                ? kAudioChannelLayoutTag_Stereo
-                : kAudioChannelLayoutTag_HOA_ACN_SN3D | 4)
-            : kAudioChannelLayoutTag_Unknown
+        let tag = Self.audioLayoutTag(for: currentAudioInputForLayout ?? currentAudioInput, mode: currentSettings.mode)
         if audioDataOutput.spatialAudioChannelLayoutTag != tag {
             audioDataOutput.spatialAudioChannelLayoutTag = tag
         }
+    }
+
+    /// LIBDEV1028C: the rules are `SingleCameraAudioPolicy` (CameraModesKit, host tested).
+    private static func audioLayoutTag(for input: AVCaptureDeviceInput?, mode: CameraMode) -> AudioChannelLayoutTag {
+        switch SingleCameraAudioPolicy.layout(
+            inputUsesFirstOrderAmbisonics: input?.multichannelAudioMode == .firstOrderAmbisonics, mode: mode) {
+        case .unknown: kAudioChannelLayoutTag_Unknown
+        case .stereo: kAudioChannelLayoutTag_Stereo
+        case .firstOrderAmbisonics: kAudioChannelLayoutTag_HOA_ACN_SN3D | 4
+        }
+    }
+
+    private static func applyFirstOrderAmbisonicsIfWanted(
+        to input: AVCaptureDeviceInput,
+        settings: ShotGuideCaptureSettings,
+        externalRouteActive: Bool
+    ) {
+        guard SingleCameraAudioPolicy.inputWantsFirstOrderAmbisonics(
+            singleCameraModeIsVideo: settings.singleCameraMode == .video,
+            externalRouteActive: externalRouteActive,
+            supported: input.isMultichannelAudioModeSupported(.firstOrderAmbisonics)),
+            input.multichannelAudioMode != .firstOrderAmbisonics else { return }
+        input.multichannelAudioMode = .firstOrderAmbisonics
     }
 
     private func configureAudioWaveformDelegate() {
@@ -8672,73 +8672,72 @@ actor CameraCaptureService {
             }
         }
 
-        // FIX26-1028 (portrait): front Portrait needs TrueDepth depth. A saved front Ultra Wide
-        // lens has no active depth format, so the preview fell back to person segmentation on a
-        // square 4032x4032 frame and the blur mask landed half a frame off.
-        if settings.mode == .portrait, position == .front,
-           let trueDepth = devices.first(where: { $0.deviceType == .builtInTrueDepthCamera }) {
-            return ResolvedCameraDevice(device: trueDepth)
-        }
-        if settings.mode == .portrait, position == .back,
-           let lidar = portraitVariableApertureDepthDevice(for: settings, candidates: devices) {
-            return ResolvedCameraDevice(device: lidar)
-        }
-        if let substitute = depthMonitorDeviceSubstitute(for: settings, candidates: devices, position: position) {
-            return substitute
-        }
-        if settings.mode == .photo, position == .back,
-           settings.lensID == nil || devices.first(where: { $0.uniqueID == settings.lensID })?.isVirtualDevice == true {
-            let physical = devices.filter {
-                !$0.isVirtualDevice && [.builtInWideAngleCamera, .builtInUltraWideCamera,
-                                       .builtInTelephotoCamera].contains($0.deviceType)
-            }.sorted { $0.displayVideoZoomFactorMultiplier < $1.displayVideoZoomFactorMultiplier }
-            if let selected = physical.last(where: {
-                Double($0.minAvailableVideoZoomFactor * $0.displayVideoZoomFactorMultiplier)
-                    <= settings.zoomFactor + 0.01
-            }) ?? physical.first {
-                return ResolvedCameraDevice(device: selected)
+        // LIBDEV1028A: the rules are `SingleCameraDeviceSelectionPolicy` (CameraModesKit, host
+        // tested); this adapter supplies the devices and answers its format questions.
+        let request = Self.deviceSelectionRequest(for: settings)
+        let decision = SingleCameraDeviceSelectionPolicy.decide(
+            request,
+            candidates: devices.map(Self.deviceCandidate),
+            portraitLiDARWithVariableAperture: { [self] in
+                portraitVariableApertureDepthDevice(for: settings)?.uniqueID
+            },
+            depthMonitorLiDAR: { [self] requiresExactVideoFormat in
+                depthMonitorLiDARDevice(for: settings, requiresExactVideoFormat: requiresExactVideoFormat)?.uniqueID
             }
-        }
-        if let lensID = settings.lensID,
-           let lens = devices.first(where: { $0.uniqueID == lensID }) {
-            return ResolvedCameraDevice(device: lens)
-        }
-        if position == .front {
-            let defaultDevice = devices.first(where: { $0.deviceType == .builtInTrueDepthCamera })
-                ?? devices.first(where: { $0.deviceType == .builtInWideAngleCamera })
-                ?? devices.first
-            if settings.lensID == nil,
-               settings.singleCameraMode == .video,
-               let defaultDevice,
-               let resolvedDevice = automaticVideoDevice(
-                   for: settings,
-                   defaultDevice: defaultDevice,
-                   candidates: devices
-               ) {
-                return resolvedDevice
+        )
+        switch decision {
+        case .none:
+            return nil
+        case .device(let id, let reason):
+            guard let device = devices.first(where: { $0.uniqueID == id })
+                ?? Self.lidarDevice(id: id) else { return nil }
+            if reason == .depthMonitorLiDAR, !settings.mode.isPhotoMode {
+                return ResolvedCameraDevice(device: device, videoFormatInventory: CameraVideoFormatInventory(device: device))
             }
-            return defaultDevice.map { ResolvedCameraDevice(device: $0) }
+            return ResolvedCameraDevice(device: device)
+        case .automaticVideo(let id, _):
+            guard let defaultDevice = devices.first(where: { $0.uniqueID == id }) else { return nil }
+            return automaticVideoDevice(for: settings, defaultDevice: defaultDevice, candidates: devices)
+                ?? ResolvedCameraDevice(device: defaultDevice)
         }
-        let preferredBackTypes: [AVCaptureDevice.DeviceType] = [
-            .builtInTripleCamera,
-            .builtInDualWideCamera,
-            .builtInDualCamera,
-            .builtInWideAngleCamera
-        ]
-        let defaultDevice = preferredBackTypes.lazy
-            .compactMap { type in devices.first(where: { $0.deviceType == type }) }
-            .first ?? devices.first
-        if settings.lensID == nil,
-           settings.singleCameraMode == .video,
-           let defaultDevice,
-           let resolvedDevice = automaticVideoDevice(
-               for: settings,
-               defaultDevice: defaultDevice,
-               candidates: devices
-           ) {
-            return resolvedDevice
+    }
+
+    static func deviceSelectionRequest(for settings: ShotGuideCaptureSettings) -> SingleCameraDeviceRequest {
+        SingleCameraDeviceRequest(
+            mode: settings.mode,
+            isFront: settings.position == .front,
+            lensID: settings.lensID,
+            zoomFactor: settings.zoomFactor,
+            depthMonitorEnabled: settings.depthMonitorEnabled,
+            usesMultiCamSession: settings.usesMultiCamSession,
+            singleCameraModeIsVideo: settings.singleCameraMode == .video
+        )
+    }
+
+    static func deviceCandidate(_ device: AVCaptureDevice) -> CameraDeviceCandidate {
+        let kind: CameraDeviceKind = switch device.deviceType {
+        case .builtInWideAngleCamera: .wide
+        case .builtInUltraWideCamera: .ultraWide
+        case .builtInTelephotoCamera: .telephoto
+        case .builtInTrueDepthCamera: .trueDepth
+        case .builtInLiDARDepthCamera: .lidarDepth
+        case .builtInDualWideCamera: .dualWide
+        case .builtInDualCamera: .dual
+        case .builtInTripleCamera: .triple
+        default: .other
         }
-        return defaultDevice.map { ResolvedCameraDevice(device: $0) }
+        return CameraDeviceCandidate(
+            id: device.uniqueID,
+            kind: kind,
+            isVirtual: device.isVirtualDevice,
+            displayZoomMultiplier: Double(device.displayVideoZoomFactorMultiplier),
+            minimumHardwareZoom: Double(device.minAvailableVideoZoomFactor)
+        )
+    }
+
+    private static func lidarDevice(id: String) -> AVCaptureDevice? {
+        CameraHardwareDiscovery.discoverVideoDevices(position: .back, deviceTypes: [.builtInLiDARDepthCamera])
+            .first { $0.uniqueID == id }
     }
 
     private func automaticVideoDevice(
@@ -8809,15 +8808,12 @@ actor CameraCaptureService {
     /// physical lens aperture (virtual devices expose none). The LiDAR depth camera is the
     /// physical wide lens with depth, so it is preferred only when it has a depth-capable
     /// format that also reports a variable aperture; otherwise the previous device stands.
+    /// The LiDAR depth camera when it has a depth-capable format with a variable aperture.
+    /// `SingleCameraDeviceSelectionPolicy` decides when back Portrait asks (wide framing only).
     private func portraitVariableApertureDepthDevice(
-        for settings: ShotGuideCaptureSettings,
-        candidates: [AVCaptureDevice]
+        for settings: ShotGuideCaptureSettings
     ) -> AVCaptureDevice? {
         guard #available(iOS 27, *) else { return nil }
-        let selected = settings.lensID.flatMap { id in candidates.first { $0.uniqueID == id } }
-        // Only the wide framing: an explicit 0.5x / telephoto physical lens is kept.
-        if let selected, !selected.isVirtualDevice, selected.deviceType != .builtInWideAngleCamera { return nil }
-        guard settings.zoomFactor < 1.95 else { return nil }
         let lidarDevices = CameraHardwareDiscovery.discoverVideoDevices(
             position: .back, deviceTypes: [.builtInLiDARDepthCamera])
         let usable = lidarDevices.first { device in
@@ -8828,7 +8824,6 @@ actor CameraCaptureService {
         CameraDiagnostics.shared.record("portrait_depth_device_selection", fields: [
             "lidar_devices": String(lidarDevices.count),
             "lidar_depth_variable_aperture": String(usable != nil),
-            "selected_lens_virtual": String(selected?.isVirtualDevice ?? true),
             "zoom_factor": String(format: "%.2f", settings.zoomFactor)
         ])
         return usable
@@ -8843,26 +8838,35 @@ actor CameraCaptureService {
         candidates: [AVCaptureDevice],
         position: AVCaptureDevice.Position
     ) -> ResolvedCameraDevice? {
-        // VIDNR1018B: photo and video modes. Video keeps its native MovieFileOutput recording on
-        // the LiDAR camera (no re-encoding writer); the substitution requires the requested format there.
-        guard settings.depthMonitorEnabled, position == .back, !settings.usesMultiCamSession,
-              settings.mode.isPhotoMode || settings.mode.requiresVideoRecording,
-              settings.mode != .cinematic, settings.mode != .spatialVideo, settings.mode != .slowMotion,
-              settings.mode != .pano, settings.mode != .portrait, settings.zoomFactor < 1.95,
-              settings.lensID.flatMap({ id in candidates.first { $0.uniqueID == id } })
-                  .map({ $0.isVirtualDevice || $0.deviceType == .builtInWideAngleCamera }) ?? true,
-              let lidar = CameraHardwareDiscovery.discoverVideoDevices(position: .back, deviceTypes: [.builtInLiDARDepthCamera]).first
+        var request = Self.deviceSelectionRequest(for: settings)
+        request.isFront = position == .front
+        guard SingleCameraDeviceSelectionPolicy.depthMonitorSubstitutionApplies(
+            request, candidates: candidates.map(Self.deviceCandidate)) else { return nil }
+        let requiresExactVideoFormat = !settings.mode.isPhotoMode
+        guard let lidar = depthMonitorLiDARDevice(for: settings, requiresExactVideoFormat: requiresExactVideoFormat)
         else { return nil }
-        if settings.mode.isPhotoMode {
+        return requiresExactVideoFormat
+            ? ResolvedCameraDevice(device: lidar, videoFormatInventory: CameraVideoFormatInventory(device: lidar))
+            : ResolvedCameraDevice(device: lidar)
+    }
+
+    /// DPTMON1018B/C/VIDNR1018B: the LiDAR depth camera for the depth monitor. Video keeps its
+    /// native MovieFileOutput recording there, so it needs the requested format on that device.
+    private func depthMonitorLiDARDevice(
+        for settings: ShotGuideCaptureSettings,
+        requiresExactVideoFormat: Bool
+    ) -> AVCaptureDevice? {
+        guard let lidar = CameraHardwareDiscovery.discoverVideoDevices(
+            position: .back, deviceTypes: [.builtInLiDARDepthCamera]).first else { return nil }
+        guard requiresExactVideoFormat else {
             CameraDiagnostics.shared.record("depth_monitor_device", fields: ["mode": settings.mode.rawValue, "lidar": "true"])
-            return ResolvedCameraDevice(device: lidar)
+            return lidar
         }
-        let inventory = CameraVideoFormatInventory(device: lidar)
-        let usable = inventory.exactFormat(for: settings) != nil
+        let usable = CameraVideoFormatInventory(device: lidar).exactFormat(for: settings) != nil
         CameraDiagnostics.shared.record("depth_monitor_device", fields: [
             "mode": settings.mode.rawValue, "lidar": String(usable)
         ])
-        return usable ? ResolvedCameraDevice(device: lidar, videoFormatInventory: inventory) : nil
+        return usable ? lidar : nil
     }
 
     private func discoverDevices() -> [AVCaptureDevice] {

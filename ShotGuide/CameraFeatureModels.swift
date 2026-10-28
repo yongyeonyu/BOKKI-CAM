@@ -428,28 +428,34 @@ struct CameraZoomPreset: Identifiable, Hashable, Sendable {
 
     var id: String { String(format: "%.3f", factor) }
 
-    /// FIX26-1028 (zoom strip): the strip is a property of the camera side, not of the lens that
-    /// happens to be active. The active device's own presets shrank to [1, 2] on the pinned wide
-    /// lens and to [4, 8] on the telephoto, so the numbers changed with every tap. This list is
-    /// every physical lens's switch-over factor plus the 1x/2x/4x/8x crops the best lens can reach.
-    static func stablePresets(physical: [CameraLens], maximumZoom: Double) -> [CameraZoomPreset] {
-        let lenses = physical.filter { !$0.isVirtualDevice }
-        guard !lenses.isEmpty else { return [] }
-        var factors = Set(lenses.map { ($0.minimumZoomFactor * 10).rounded() / 10 })
-        for crop in [1.0, 2.0, 4.0, 8.0] where crop <= maximumZoom + 0.01 { factors.insert(crop) }
-        return factors.sorted().map(CameraZoomPreset.init(factor:))
-    }
-
+    // LIBDEV1028B: the strip rules are `LensStripPolicy` (CameraModesKit, host tested).
     static func mergingPhysicalLenses(_ presets: [CameraZoomPreset], lenses: [CameraLens]) -> [CameraZoomPreset] {
-        // minimumZoomFactor comes from the device's system zoom range and
-        // display multiplier; nativeZoomFactor is an optical FOV estimate.
-        let physical = lenses.filter { !$0.isVirtualDevice }
-        let ultraWide = physical.first { $0.kind == .ultraWide }
-        let base = presets.map(\.factor).filter { ultraWide == nil || $0 >= 1 }
-        let systemFactors = physical.filter { $0.kind != .ultraWide }.map(\.minimumZoomFactor)
-            + (ultraWide.map { [$0.minimumZoomFactor] } ?? [])
-        return Set((base + systemFactors).map { ($0 * 10).rounded() / 10 })
-            .sorted().map(CameraZoomPreset.init(factor:))
+        LensStripPolicy.mergingPhysicalLenses(presets.map(\.factor), lenses: lenses.map(\.lensStripLens))
+            .map(CameraZoomPreset.init(factor:))
+    }
+}
+
+extension CameraLens {
+    /// LIBDEV1028B: this lens as the zoom strip policy sees it. `minimumZoomFactor` is the
+    /// system switch-over zoom; `nativeZoomFactor` is only an optical estimate.
+    var lensStripLens: LensStripLens {
+        LensStripLens(id: id, kind: kind.deviceKind, isVirtual: isVirtualDevice,
+                      minimumZoom: minimumZoomFactor, maximumZoom: maximumZoomFactor)
+    }
+}
+
+extension CameraLensKind {
+    var deviceKind: CameraDeviceKind {
+        switch self {
+        case .wide: .wide
+        case .ultraWide: .ultraWide
+        case .telephoto: .telephoto
+        case .trueDepth: .trueDepth
+        case .dual: .dual
+        case .dualWide: .dualWide
+        case .triple: .triple
+        case .unknown: .other
+        }
     }
 }
 

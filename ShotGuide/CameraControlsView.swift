@@ -5,6 +5,7 @@ import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiPhotoCompositionFOV
 import CameraInteractionKit
 import CameraMediaProcessing
+import CameraModesKit
 import CameraUI
 import MultiCameraModes
 import enum DualCameraEngine.DualEncoderTopology
@@ -1479,20 +1480,20 @@ struct CameraControlsView: View {
 
 
 
+    // LIBDEV1028B: the strip rules are `LensStripPolicy` (CameraModesKit, host tested).
+    private var sideStripLenses: [LensStripLens] {
+        availableLenses.filter { $0.position == settings.position }.map(\.lensStripLens)
+    }
+
     private var lensStripPresets: [CameraZoomPreset] {
-        let existing = capability.zoomPresets.isEmpty
-            ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets
-        guard mode == .video || mode.isPhotoMode else { return existing }
-        // FIX26-1028: front Portrait always runs on TrueDepth; offer only its own zoom range.
-        if mode == .portrait, settings.position == .front { return existing }
-        let sideLenses = capability.lenses.filter { $0.position == settings.position }
-        let stable = CameraZoomPreset.stablePresets(
-            physical: sideLenses.filter { !$0.isVirtualDevice },
-            maximumZoom: sideLenses.map(\.maximumZoomFactor).max() ?? 1
-        )
-        if !stable.isEmpty { return stable }
-        let physical = availableLenses.filter { !$0.isVirtualDevice && $0.position == settings.position }
-        return CameraZoomPreset.mergingPhysicalLenses(existing, lenses: physical)
+        LensStripPolicy.presets(
+            mode: mode,
+            isFront: settings.position == .front,
+            zoomFactor: settings.zoomFactor,
+            activePresets: capability.zoomPresets.map(\.factor),
+            sideLenses: capability.lenses.filter { $0.position == settings.position }.map(\.lensStripLens),
+            fallbackLenses: sideStripLenses
+        ).map(CameraZoomPreset.init(factor:))
     }
 
     private var lensStrip: some View {
@@ -1501,15 +1502,11 @@ struct CameraControlsView: View {
                 ForEach(lensStripPresets) { preset in
                     Button {
                         var updated = settings
-                        // FIX26-1028: one rule for every mode — the lens with the highest switch-over
-                        // factor at or below the preset (0.5 ultra wide, 1 and 2 wide, 4 and 8 telephoto).
-                        if mode == .video || mode.isPhotoMode,
-                           !(mode == .portrait && settings.position == .front),
-                           let lens = availableLenses.filter({
-                               !$0.isVirtualDevice && $0.position == settings.position
-                                   && $0.minimumZoomFactor <= preset.factor + 0.01
-                           }).max(by: { $0.minimumZoomFactor < $1.minimumZoomFactor }) {
-                            updated.lensID = lens.id
+                        if let lensID = LensStripPolicy.lensID(
+                            forPreset: preset.factor, mode: mode,
+                            isFront: settings.position == .front, lenses: sideStripLenses
+                        ) {
+                            updated.lensID = lensID
                         }
                         updated.zoomFactor = preset.factor
                         settings = updated
@@ -1524,12 +1521,8 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier(
                         "shotguide.camera.zoom.\(String(format: "%.1f", preset.factor))"
                     )
-                    .disabled(isRecording && (mode == .video || mode.isPhotoMode)
-                        && availableLenses.contains {
-                            !$0.isVirtualDevice && $0.position == settings.position
-                                && $0.id != settings.lensID
-                                && ($0.minimumZoomFactor * 10).rounded() / 10 == preset.factor
-                        })
+                    .disabled(isRecording && LensStripPolicy.presetIsLockedWhileRecording(
+                        preset.factor, mode: mode, currentLensID: settings.lensID, lenses: sideStripLenses))
                     .accessibilityAddTraits(isSelectedZoom(preset.factor) ? .isSelected : [])
                 }
             }
@@ -2860,7 +2853,7 @@ struct CameraControlsView: View {
     }
 
     private func isSelectedZoom(_ factor: Double) -> Bool {
-        abs(settings.zoomFactor - factor) < 0.06
+        LensStripPolicy.isSelected(factor, zoomFactor: settings.zoomFactor)
     }
 
     private func zoomPresetTitle(_ factor: Double, selected: Bool) -> String {

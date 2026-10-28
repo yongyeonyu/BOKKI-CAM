@@ -15033,3 +15033,80 @@ final class MENUWALK1028Tests: XCTestCase {
         add(attachment)
     }
 }
+
+/// FIX1028C: device checks for front Portrait on TrueDepth, 2x zoom with the depth monitor on,
+/// the Cinematic back/front switch, and repeated starts. Evidence is the app's diagnostics log,
+/// pulled from the device after the run; the tests drive the UI and attach screenshots.
+final class FIX1028CDeviceChecks: XCTestCase {
+    private func launch(_ mode: String, position: String? = nil, extra: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        // Never persist: a saved depth monitor or lens would leak into the user's camera.
+        app.launchArguments = ["-ShotGuideUITestNoPreferencePersistence", "-ShotGuideUITestIsolatePendingWork",
+                               "-ShotGuideUITestSkipPhotoSave", "-ShotGuideInitialMode", mode]
+            + (extra.contains("-camera.depthMonitor") ? [] : ["-camera.depthMonitor", "NO"]) + extra
+        if let position { app.launchArguments += ["-ShotGuideUITestCameraPosition", position] }
+        app.launch()
+        sleep(5)
+        return app
+    }
+
+    private func shot(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func assertCameraStarted(_ app: XCUIApplication, _ label: String) {
+        XCTAssertEqual(app.state, .runningForeground, "\(label): app is not running")
+        XCTAssertFalse(app.staticTexts["Camera did not start"].exists, "\(label): camera did not start")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "\(label): an error alert is shown")
+    }
+
+    func testZoomTwoXWithDepthMonitor() {
+        let app = launch("photo", extra: ["-camera.depthMonitor", "YES"])
+        assertCameraStarted(app, "photo depth")
+        for factor in ["1.0", "2.0", "1.0", "2.0", "8.0", "2.0", "1.0"] {
+            let button = app.buttons["shotguide.camera.zoom.\(factor)"]
+            guard button.waitForExistence(timeout: 3) else { XCTFail("zoom \(factor) missing"); continue }
+            button.tap()
+            sleep(3)
+            shot(app, "zoom-\(factor)")
+        }
+        assertCameraStarted(app, "photo depth after zoom")
+        app.terminate()
+    }
+
+    func testFrontPortraitRunsOnTrueDepth() {
+        let app = launch("portrait", position: "front")
+        assertCameraStarted(app, "portrait front")
+        sleep(4)
+        shot(app, "portrait-front")
+        app.terminate()
+    }
+
+    func testCinematicBackFrontSwitch() {
+        let app = launch("cinematic")
+        assertCameraStarted(app, "cinematic back")
+        let flip = app.buttons["shotguide.camera.flip"]
+        for step in 0..<4 {
+            guard flip.waitForExistence(timeout: 5) else { XCTFail("flip missing"); break }
+            flip.tap()
+            sleep(6)
+            shot(app, "cinematic-flip-\(step)")
+            assertCameraStarted(app, "cinematic flip \(step)")
+        }
+        app.terminate()
+    }
+
+    func testRepeatedStartsKeepTheCamera() {
+        for attempt in 0..<4 {
+            let app = launch(attempt % 2 == 0 ? "photo" : "video")
+            sleep(2)
+            assertCameraStarted(app, "start \(attempt)")
+            shot(app, "start-\(attempt)")
+            app.terminate()
+            sleep(1)
+        }
+    }
+}

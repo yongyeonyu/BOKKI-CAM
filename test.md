@@ -1,3 +1,29 @@
+## LIBDEV1028C — 오디오 구성 규칙을 CameraModesKit으로 추출 (미커밋, 2026-10-28)
+- 요청: LIBDEV1028B 다음 순위 "B" — 오디오 구성 규칙 추출.
+- 변경: `ShotGuideCameraKit/Sources/CameraModesKit/SingleCameraAudioPolicy.swift` 신설(AVFoundation·CoreAudio 없음). 데이터 출력 채널 레이아웃(FOA 아니면 Unknown, FOA면 시네마틱 Stereo·그 외 HOA), 입력 FOA 여부(비디오 아님·AirPods 녹음 아님·지원), 마이크 방향 적용(비디오만), 마이크 경로 갱신(비디오·시네마틱). `CameraCaptureService`의 같은 규칙 5곳(세션 구성 기존/새 입력, 마이크 추가, 경로 갱신·입력 교체, AirPods 반환)은 `audioLayoutTag(for:mode:)`·`applyFirstOrderAmbisonicsIfWanted` 두 어댑터로 정책 호출.
+- 동작 보존: 세션 구성 시 기존 입력에 FOA를 거는 경로는 원래 AirPods 녹음 여부를 보지 않았으므로 그대로 둠(`externalRouteActive: false`). AirPods 녹음 중 모드 전환 시 FOA가 다시 켜질 수 있는 잠재 문제 — 수정 여부는 사용자 결정.
+- 호스트: `cd ShotGuideCameraKit && swift test --filter CameraModesKitTests` 79/79 passed (새 `SingleCameraAudioPolicyTests` 5개 포함, `build/validation/FIX26-1028/libdev-audio-modeskit-tests.log`).
+- 앱 빌드: iPad 대상 build-for-testing TEST BUILD SUCCEEDED (`build/validation/FIX26-1028/build31-audio.log`).
+- 실기기: iPhone 11 Pro는 잠김으로 시작 못 함 → 사용자 지시로 나중에. iPad `FIX1028CDeviceChecks` 2회 모두 "Timed out while enabling automation mode"로 테스트 러너 초기화 실패(잠금 아님, `build/validation/LIBDEV1028C/ipad-attempt1.log`, `ipad.log`) → 실기기 회귀 미확인. iPad는 마이크 권한도 없어 오디오 경로 자체는 어차피 확인 불가.
+
+## LIBDEV1028B — 줌 바(프리셋·렌즈 선택) 규칙을 CameraModesKit으로 추출 (미커밋, 2026-10-28)
+- 요청: LIBDEV1028A 다음 순위 "B" — 줌 프리셋·렌즈 선택도 같은 방식으로 추출.
+- 변경: `ShotGuideCameraKit/Sources/CameraModesKit/LensStripPolicy.swift` 신설(AVFoundation·SwiftUI 없음). 줌 바 숫자(측면 고정 목록, 폴백 병합), 탭한 숫자의 렌즈, 녹화 중 잠기는 숫자, 선택 허용 오차. `CameraControlsView`는 `CameraLens.lensStripLens` 매핑과 숫자 표기만 담당. `CameraZoomPreset.mergingPhysicalLenses`는 정책 호출 래퍼로 남김(기존 앱 테스트 HZLENS0001 유지), 미사용 `stablePresets` 래퍼 제거. 장치별 프리셋 계산(`VideoZoomPolicy`)은 이미 VideoModes 패키지에 있어 변경 없음.
+- 호스트: `cd ShotGuideCameraKit && swift test --filter CameraModesKitTests` 74/74 passed (새 `LensStripPolicyTests` 9개 포함).
+- 앱 빌드: iPad 대상 build·build-for-testing 성공 (`build/validation/FIX26-1028/build30-lensstrip.log`, `build/validation/LIBDEV1028B-ipad/build-for-testing.log`).
+- iPad Pro(iPad14,6) 회귀: `FIX1028CDeviceChecks` 4/4, `MENUWALK1028Tests/testWalkEveryMenu` passed (`build/validation/LIBDEV1028B-ipad/run.log`, `run.xcresult`). 사진·비디오 전/후면 모두 줌 바 `0.5 1 2 4 8`이 탭마다 유지, 0.5→Ultra Wide, 1·2·4·8→Wide(iPad는 망원 없음). 이후 `testRestoreWalkSideEffects`로 설정 원복 passed (`restore.log`).
+- 미검증: iPhone 18 Pro Max(망원 4·8배 렌즈 전환, 녹화 중 잠금) 실기기.
+
+## LIBDEV1028A — 장치·렌즈 결정 규칙을 CameraModesKit으로 추출 (미커밋, 2026-10-28)
+- 요청: "라이브러리로 알고리즘·코어 동작 묶기" → 추천안 A(버그 줄이기·기기 없는 테스트) 1순위.
+- 변경: `ShotGuideCameraKit/Sources/CameraModesKit/SingleCameraDeviceSelectionPolicy.swift` 신설(AVFoundation 없음). 전면 인물 TrueDepth, 후면 인물 LiDAR 가변 조리개, 깊이 모니터 LiDAR(<2배, 비디오는 정확 포맷 필요), 후면 사진 줌별 물리 렌즈, 선택 렌즈, 전/후면 기본 장치 규칙. 앱 `CameraCaptureService.resolveDevice`는 장치 목록·포맷 확인·진단 기록만 담당하는 어댑터로 축소. 2배 경계 재구성 규칙(`CameraCaptureController`)도 같은 정책의 `zoomChangeSwapsDepthMonitorDevice` 사용. 슬로모션·시네마틱은 포맷 인벤토리 의존이라 앱에 유지.
+- 호스트: `swift test --filter SingleCameraDeviceSelectionPolicyTests` 14/14 passed, `--filter CameraModesKitTests` 65/65 passed (`build/validation/FIX26-1028/libdev-host-tests.log`, `libdev-modeskit-tests.log`).
+- 앱 빌드: iPad 대상 `build-for-testing` TEST BUILD SUCCEEDED (`build28-libdev.log`, `build29-libdev.log`).
+- iPad Pro(iPad14,6) 회귀: `FIX1028CDeviceChecks` 4/4 passed (`build/validation/FIX1028C-ipad/run2.log`, `run3.log`). 진단상 추출 전과 동일: 인물 전면 TrueDepth 640x480, 깊이 모니터 사진 1배 LiDAR → 2배·8배 Wide, 비디오 1배 LiDAR.
+- 부수 수정: iPad 점검 테스트가 깊이 모니터 설정을 저장해 이후 실행에 남던 문제 → `-ShotGuideUITestNoPreferencePersistence` + 기본 `-camera.depthMonitor NO`. `testRestoreWalkSideEffects`로 iPad 설정 원복(passed).
+- 디스크 정리: 공간 부족(132MB)으로 빌드 실패 → 이 프로젝트 재생성 가능 캐시만 삭제(`ShotGuideCameraKit/.build`, DerivedData `BOKKI_CAM-*`·`BOKKI-*`·`ShotGuideCameraKit-*`, 약 17GB). Taption 계열 DerivedData·공유 모듈 캐시·DeviceSupport·검증 증거·시뮬레이터는 보존.
+- 미검증: iPhone 18 Pro Max 실기기(연결 끊김).
+
 ## FIX1028C — 인물(전면)·2배 줌·시네마틱 튕김·"Camera did not start" 근본원인 (미커밋, 2026-10-28)
 - 근거: iCloud `ShotGuideLogs-20261028-092621.jsonl` (build 111 세션 DE8D2A3D, F1625890; build 107/110 세션 B72B8DEC, 425D5AE9, 2D72EB54).
 - **2배 줌 무시**: 깊이 모니터 켜짐 → 후면 사진 2배 미만은 LiDAR 깊이 카메라로 대체, 이 장치 줌 상한 1.0 → `camera_zoom_applied requested_display 2.0 → applied 1.0 clamped`. 수정: 2배 경계를 넘는 줌 변경은 장치 재구성(`CameraCaptureController` needsReconfiguration). 8배는 로그상 정상 적용(applied 8.0).
@@ -6,6 +32,12 @@
 - **Camera did not start(-11800/-12780)**: 현재 세션이 reason 3(다른 클라이언트가 사용 중)으로 중단, 같은 순간 앱 내부 미추적 세션("unknown")이 중단 해제 후 running=true로 재개해 카메라 점유 → 재시도 반복 후 실패. 수정: 미추적 세션 시작/재개 즉시 정지(`stray_capture_session_stopped` 기록), 세션 폐기 시 interrupted 상태도 stopRunning.
 - 실행: `xcodebuild ... -destination 'generic/platform=iOS' build-for-testing` → TEST BUILD SUCCEEDED (`build/validation/FIX26-1028/build24.log`), `Scripts/run_host_tests.sh` exit 0, `audit_design_tokens.sh` exit 0.
 - **미검증**: iPhone 18 Pro Max가 연결 끊김(unavailable)이라 실기기 확인 안 함. 장치 크래시 리포트도 못 받음.
+
+- **iPad 검증 추가 (iPad Pro 12.9 6세대 iPad14,6, iPadOS 27.0.1, iPhone 호환 모드)**: `xcodebuild test-without-building -only-testing:ShotGuideUITests/FIX1028CDeviceChecks` 4개 모두 passed (`build/validation/FIX1028C-ipad/run.log`, `run.xcresult`, 진단 `camera-latest.jsonl`).
+  - 인물 전면: `preview_depth_output_configured device=TrueDepth active_depth=640x480` 확인(수정 전 iPhone 18은 Front Ultra Wide·깊이 0x0).
+  - 깊이 모니터 켠 사진 2배: 1배 LiDAR → 2배 탭 시 Wide로 전환되어 `applied_display 2.0`, 다시 1배에서 LiDAR 복귀 확인.
+  - 반복 시작 4회(사진/비디오): 오류·중단 0건. 원래 증상(미추적 세션 점유)은 재현되지 않아 `stray_capture_session_stopped`는 기록 없음 → 수정 자체는 iPhone 18에서 재검증 필요.
+  - 시네마틱: iPad는 모든 렌즈의 cinematic 포맷 0개라 시작 불가 → 사진으로 폴백(기존 동작). 마이크 권한도 없어 시네마틱 오디오 수정은 검증 불가.
 
 ## PORTRAIT1028 — 인물 미리보기 흐림 이상·설정 버튼 겹침·메뉴 자동 점검 (2026-10-28 새벽)
 - 요청: 대표님 "인물모드 이상함"(4:3, 전면, Studio), "미리보기가 전체인 경우 카메라 설정이 하단 메뉴랑 겹치지 않게", "시네마 모드 전면/후면 센서 변경 안됨·설정 아이콘 눌러도 안 됨", "앱의 모든 메뉴를 하나씩 다 변경해서 전부 확인", 이후 "난 자러간다. 알아서 다 수정해줘". 기기 `00008160-000E195A1140000A`.

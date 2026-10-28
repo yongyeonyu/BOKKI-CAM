@@ -3401,8 +3401,9 @@ final class CameraCaptureController {
             // FIX26-1028 (zoom): with the depth monitor on, back photo/video below 2x runs on the
             // LiDAR depth camera, whose zoom tops out at 1x. Crossing 2x must swap the device,
             // otherwise 2x stayed clamped at 1x.
-            || (updated.depthMonitorEnabled && !updated.usesMultiCamSession && updated.position == .back
-                && (previous.zoomFactor < 1.95) != (updated.zoomFactor < 1.95))
+            || SingleCameraDeviceSelectionPolicy.zoomChangeSwapsDepthMonitorDevice(
+                from: previous.zoomFactor, to: updated.zoomFactor,
+                request: CameraCaptureService.deviceSelectionRequest(for: updated))
             || previous.isSingleSensorCreator != updated.isSingleSensorCreator
             || previous.position != updated.position
             || previous.lensID != updated.lensID
