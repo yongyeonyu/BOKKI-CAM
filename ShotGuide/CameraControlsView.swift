@@ -1483,6 +1483,12 @@ struct CameraControlsView: View {
         let existing = capability.zoomPresets.isEmpty
             ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets
         guard mode == .video || mode.isPhotoMode else { return existing }
+        let sideLenses = capability.lenses.filter { $0.position == settings.position }
+        let stable = CameraZoomPreset.stablePresets(
+            physical: sideLenses.filter { !$0.isVirtualDevice },
+            maximumZoom: sideLenses.map(\.maximumZoomFactor).max() ?? 1
+        )
+        if !stable.isEmpty { return stable }
         let physical = availableLenses.filter { !$0.isVirtualDevice && $0.position == settings.position }
         return CameraZoomPreset.mergingPhysicalLenses(existing, lenses: physical)
     }
@@ -1493,17 +1499,13 @@ struct CameraControlsView: View {
                 ForEach(lensStripPresets) { preset in
                     Button {
                         var updated = settings
-                        if mode == .photo,
+                        // FIX26-1028: one rule for every mode — the lens with the highest switch-over
+                        // factor at or below the preset (0.5 ultra wide, 1 and 2 wide, 4 and 8 telephoto).
+                        if mode == .video || mode.isPhotoMode,
                            let lens = availableLenses.filter({
                                !$0.isVirtualDevice && $0.position == settings.position
                                    && $0.minimumZoomFactor <= preset.factor + 0.01
                            }).max(by: { $0.minimumZoomFactor < $1.minimumZoomFactor }) {
-                            updated.lensID = lens.id
-                        } else if mode == .video || mode.isPhotoMode,
-                           let lens = availableLenses.first(where: {
-                               !$0.isVirtualDevice && $0.position == settings.position
-                                   && ($0.minimumZoomFactor * 10).rounded() / 10 == preset.factor
-                           }) {
                             updated.lensID = lens.id
                         }
                         updated.zoomFactor = preset.factor

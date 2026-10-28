@@ -428,6 +428,18 @@ struct CameraZoomPreset: Identifiable, Hashable, Sendable {
 
     var id: String { String(format: "%.3f", factor) }
 
+    /// FIX26-1028 (zoom strip): the strip is a property of the camera side, not of the lens that
+    /// happens to be active. The active device's own presets shrank to [1, 2] on the pinned wide
+    /// lens and to [4, 8] on the telephoto, so the numbers changed with every tap. This list is
+    /// every physical lens's switch-over factor plus the 1x/2x/4x/8x crops the best lens can reach.
+    static func stablePresets(physical: [CameraLens], maximumZoom: Double) -> [CameraZoomPreset] {
+        let lenses = physical.filter { !$0.isVirtualDevice }
+        guard !lenses.isEmpty else { return [] }
+        var factors = Set(lenses.map { ($0.minimumZoomFactor * 10).rounded() / 10 })
+        for crop in [1.0, 2.0, 4.0, 8.0] where crop <= maximumZoom + 0.01 { factors.insert(crop) }
+        return factors.sorted().map(CameraZoomPreset.init(factor:))
+    }
+
     static func mergingPhysicalLenses(_ presets: [CameraZoomPreset], lenses: [CameraLens]) -> [CameraZoomPreset] {
         // minimumZoomFactor comes from the device's system zoom range and
         // display multiplier; nativeZoomFactor is an optical FOV estimate.

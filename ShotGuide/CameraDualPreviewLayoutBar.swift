@@ -92,7 +92,10 @@ struct DualPreviewLayoutBar: View {
                 Button {
                     isPromptMenuPresented.toggle()
                 } label: {
+                    // FIX26-1028: "Prompt" wrapped to "Pro / mpt" once the layout label got wider.
                     Label("Prompt", systemImage: "text.bubble")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .frame(minWidth: 44, minHeight: 44)
                 }
                 .buttonStyle(.plain)

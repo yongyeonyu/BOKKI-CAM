@@ -3053,6 +3053,21 @@ actor CameraCaptureService {
             lifecycle = .recording
             return
         }
+        // FILLW1027 follow-up: at some formats (action's 1920x1440 fallback on iPhone 18 Pro Max) the
+        // movie output offers only ProRes. Leaving the codec unset then records ProRes, which needs
+        // Pro Video Storage and aborted the app. Refuse the start instead of recording an unrequested codec.
+        let offersRequestedCodec = requested.videoCodec == .proRes422
+            || movieOutput.availableVideoCodecTypes.contains(requested.videoCodec.avCodec)
+        guard offersRequestedCodec else {
+            CameraDiagnostics.shared.record("movie_codec_unavailable", fields: [
+                "requested_codec": requested.videoCodec.rawValue,
+                "available_codecs": movieOutput.availableVideoCodecTypes.map(\.rawValue).joined(separator: ","),
+                "mode": requested.mode.rawValue
+            ])
+            throw CaptureError.configurationFailed(
+                "\(requested.videoCodec.rawValue) is not offered at this format. Choose another format or codec."
+            )
+        }
         recordingLifecycleGeneration &+= 1
         let startGeneration = recordingLifecycleGeneration
         let delegate = MovieRecordingDelegate(
@@ -3075,6 +3090,19 @@ actor CameraCaptureService {
         recordingURL = url
         stopTimedOutRecordingURL = nil
         configureMovieOutput(for: requested)
+        // FILLW1027 follow-up: which codec the movie output really holds before start. ProRes here
+        // needs Pro Video Storage and raised an NSException on iPhone 18 Pro Max (2/2 action runs).
+        CameraDiagnostics.shared.record("movie_codec_before_start", fields: [
+            "requested_codec": requested.videoCodec.rawValue,
+            "available_prores": String(movieOutput.availableVideoCodecTypes.contains(.proRes422)),
+            "available_codecs": movieOutput.availableVideoCodecTypes.map(\.rawValue).joined(separator: ","),
+            "codec_key_supported": (movieOutput.connection(with: .video).map {
+                String(movieOutput.supportedOutputSettingsKeys(for: $0).contains(AVVideoCodecKey))
+            }) ?? "no_connection",
+            "output_codec": (movieOutput.connection(with: .video).flatMap {
+                movieOutput.outputSettings(for: $0)[AVVideoCodecKey] as? String
+            }) ?? "unset"
+        ])
         recordMovieFrameRateReadback(for: requested, phase: "output_configured")
         movieOutput.metadata = metadataSnapshot.quickTimeMetadataItems
         do {
@@ -3090,7 +3118,25 @@ actor CameraCaptureService {
                         guard !Task.isCancelled else { return }
                         await self?.movieRecordingStartTimedOut(generation: startGeneration)
                     }
-                    movieOutput.startRecording(to: url, recordingDelegate: delegate)
+                    // FILLW1027 follow-up: AVCaptureMovieFileOutput raises an NSException here for some
+                    // connection states, and an uncaught one aborts the app (2/2 action-mode runs on
+                    // iPhone 18 Pro Max). Report it as a start failure with AVFoundation's reason.
+                    var caught: NSError?
+                    let started = SGRunCatchingObjCException({
+                        movieOutput.startRecording(to: url, recordingDelegate: delegate)
+                    }, &caught)
+                    if !started {
+                        let reason = caught?.localizedDescription ?? "unknown"
+                        CameraDiagnostics.shared.record("movie_start_exception_caught", fields: [
+                            "reason": reason,
+                            "name": (caught?.userInfo["ExceptionName"] as? String) ?? "unknown",
+                            "mode": requested.mode.rawValue
+                        ])
+                        completeMovieStart(
+                            .failure(CaptureError.configurationFailed("Starting the movie recording failed: \(reason)")),
+                            generation: startGeneration
+                        )
+                    }
                 }
             }, onCancel: { [weak self] in
                 Task { await self?.cancelMovieStart(generation: startGeneration) }

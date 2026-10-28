@@ -3217,6 +3217,9 @@ final class CameraCaptureController {
 
     func pinDefaultLensIfNeeded(_ candidate: inout ShotGuideCaptureSettings) {
         guard candidate.lensID == nil, Self.pinsDefaultLens(candidate) else { return }
+        // Back photo chooses its lens from the zoom (`resolveDevice`), so pinch zoom reaches the
+        // telephoto; a pinned lens would freeze that. The menu already reads the observed lens.
+        if candidate.mode == .photo, candidate.position == .back { return }
         candidate.lensID = defaultPhysicalLensID(position: candidate.position, mode: candidate.mode)
     }
 
@@ -6597,8 +6600,10 @@ final class CameraCaptureController {
                 }
                 // FIX26-1028: a launch into any single-camera mode pins the default lens and,
                 // outside Video, resolves the automatic format sentinels before the graph starts.
+                let videoNeedsFormat = settings.mode == .video && !settings.usesMultiCamSession
+                    && (settings.videoResolution.isAutomatic || !(settings.frameRate > 0))
                 if Self.pinsDefaultLens(settings),
-                   settings.lensID == nil || Self.needsDefaultVideoFormat(settings) {
+                   settings.lensID == nil || Self.needsDefaultVideoFormat(settings) || videoNeedsFormat {
                     if capability.formats.isEmpty {
                         capability = try await discoverAuthorizedCapabilities()
                         guard isLifecycleActive, lifecycleGeneration == generation else { return }
@@ -6607,6 +6612,9 @@ final class CameraCaptureController {
                     pinDefaultLensIfNeeded(&launchSettings)
                     if Self.needsDefaultVideoFormat(launchSettings) {
                         applyHighestVideoFormat(&launchSettings)
+                    } else if videoNeedsFormat {
+                        // FIX26-1028 (#6): a front video launch left the sentinels, so the menu read "—".
+                        _ = selectMaximumCombinationFormat(&launchSettings)
                     }
                     if launchSettings != settings {
                         settings = launchSettings

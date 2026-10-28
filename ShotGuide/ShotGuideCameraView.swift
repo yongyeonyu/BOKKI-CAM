@@ -1085,7 +1085,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 y: CGFloat(creatorPromptGeometry.camera.y) * proxy.size.height,
                                 width: CGFloat(creatorPromptGeometry.camera.width) * proxy.size.width,
                                 height: CGFloat(creatorPromptGeometry.camera.height) * proxy.size.height
-                            ) : nil
+                            ) : singleMenuFrameAboveLensStrip
                     )
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
@@ -1101,6 +1101,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             if let frame = dualMenuFrames[pane] {
                                 SensorPreviewFrameMenuOverlay(frame: dualMenuFrame(frame, pane: pane),
                                     menu: AnyView(sensorMenu(for: camera.dualSensorRole(for: pane), multiPane: pane)),
+                                    // FIX26-1028: Creator's reader overlay covers the lower pane; keep its button above it.
+                                    availableFrame: creatorOverlayMenuLimit(proxy.size, promptY: Double(creatorPromptGeometry.prompt.y)),
                                     // PIPMENU1018A: in PiP the inset (small) pane's menu moves to its top-right corner
                                     // so it no longer overlaps the main pane's bottom-right menu.
                                     atTop: camera.dualPreviewConfiguration.mode == .pictureInPicture
@@ -1735,6 +1737,19 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         ])
     }
 
+    /// FILLW1027 follow-up: a frame that runs under the zoom rail (16:9 video, cinematic) put the
+    /// settings button on top of the flip button. Keep the button inside the part of the preview
+    /// that sits above the lens strip. Both frames are measured in the surface coordinate space.
+    private var singleMenuFrameAboveLensStrip: CGRect? {
+        guard !singleLensStripFrame.isEmpty else { return nil }
+        let maxY = singleLensStripFrame.minY - CameraSinglePreviewLayout.controlClearance
+        guard maxY > singleMenuFrame.minY + CameraPreviewMenuPlacement.controlSize else { return nil }
+        return CGRect(
+            x: singleMenuFrame.minX, y: singleMenuFrame.minY,
+            width: singleMenuFrame.width, height: min(singleMenuFrame.maxY, maxY) - singleMenuFrame.minY
+        )
+    }
+
     private func singlePreviewViewport(in proxy: GeometryProxy) -> CGRect {
         let size = proxy.size
         if camera.settings.mode == .creator && camera.settings.isSingleSensorCreator {
@@ -1804,6 +1819,13 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 close()
             }
         }
+    }
+
+    private func creatorOverlayMenuLimit(_ size: CGSize, promptY: Double) -> CGRect? {
+        guard camera.settings.mode == .creator, !camera.settings.isSingleSensorCreator,
+              creatorPromptPresentation == .overlay else { return nil }
+        return CGRect(x: 0, y: 0, width: size.width,
+                      height: CGFloat(promptY) * size.height)
     }
 
     private func dualMenuFrame(_ frame: CGRect, pane: MultiCamPreviewPane) -> CGRect {
@@ -2083,11 +2105,19 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     ) ? .low : .standard
                 )
             }
+        // FIX26-1028: the sensor advertises both orientations of a raster, so the front photo list
+        // showed "1080 × 1920" and "2160 × 3840" twice. One entry per label, keeping the selected one.
+        var seenResolutionTitles = Set<String>()
+        let selectedResolutionKey = photo ? photoResolution.rawValue : nil
+        let uniqueResolutions = resolutions
+            .sorted { ($0.id == selectedResolutionKey ? 0 : 1) < ($1.id == selectedResolutionKey ? 0 : 1) }
+            .filter { seenResolutionTitles.insert($0.title).inserted }
+        let orderedResolutions = resolutions.filter { option in uniqueResolutions.contains { $0.id == option.id } }
         return SensorPreviewMenuView(
             sensorID: menuID,
             sensorOptions: sensors.map { .init(id: $0.id, title: sensorTitle($0)) },
             selectedSensorID: selectedSensorID,
-            resolutionOptions: resolutions,
+            resolutionOptions: orderedResolutions,
             selectedResolutionID: photo ? photoResolution.rawValue : (menuVideoResolutions.first { max($0.width, $0.height) == max(videoResolution.width, videoResolution.height) && min($0.width, $0.height) == min(videoResolution.width, videoResolution.height) } ?? videoResolution).rawValue,
             frameRateOptions: Array(Set(options.filter { camera.settings.mode == .video || videoResolution.isAutomatic || VideoModeSelectionPolicy.sameRaster($0.width, $0.height, as: videoResolution.width, videoResolution.height) }.map(\.frameRate))).sorted().map {
                 .init(id: String($0), title: "\(Int($0)) FPS")
@@ -2248,7 +2278,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         pane: DualAspectPreviewPane?
     ) -> [CameraLens] {
         if pane != nil || camera.settings.usesMultiCamSession || camera.settings.isSingleSensorCreator {
-            return camera.capability.lenses.filter { !$0.isVirtualDevice }
+            let physical = camera.capability.lenses.filter { !$0.isVirtualDevice }
+            // FIX26-1028: a multi-camera pane keeps its own camera position, so list only
+            // lenses on the same side as that pane's current role.
+            if pane == nil, camera.settings.usesMultiCamSession, !camera.settings.isSingleSensorCreator {
+                let side: CameraLensPosition = role == .front ? .front : .back
+                let sameSide = physical.filter { $0.position == side }
+                if !sameSide.isEmpty { return sameSide }
+            }
+            return physical
         }
         if camera.settings.mode == .multiPhoto {
             let lenses = camera.capability.lenses.filter { !$0.isVirtualDevice }
@@ -2264,7 +2302,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
         // Exclude "Auto ..." virtual devices (auto lens-switching) from the
         // sensor picker in single modes too — only physical lenses are listed.
-        return camera.availableLenses.filter { !$0.isVirtualDevice }
+        let lenses = camera.availableLenses.filter { !$0.isVirtualDevice }
+        // FIX26-1028 (#4): cinematic on the front only exists on lenses that advertise cinematic
+        // formats (iPhone 18 Pro Max: the ultra wide). Listing a lens with none showed an empty
+        // resolution page; the back keeps all three because its cinematic formats sit on the
+        // virtual device.
+        if camera.settings.mode == .cinematic, camera.settings.position == .front {
+            let capable = lenses.filter { lens in
+                camera.capability.formats.contains { $0.deviceID == lens.id && $0.supportsCinematicVideo }
+            }
+            if !capable.isEmpty { return capable }
+        }
+        return lenses
     }
 
     private func selectedPreviewSensorID(

@@ -1374,16 +1374,19 @@ final class ShotGuideUITests: XCTestCase {
         keepScreenshot("MAPDIR1005-compass-northUp")
     }
 
+    @MainActor
     func testRECICL1005CinematicAndVideoShuttersSavePhotosWithoutStrandedStart() async throws {
         try await verifyRECICL1005RecordingSequence(modes: ["cinematic", "cinematic", "video"],
                                                    resolution: "3840x2160")
     }
 
+    @MainActor
     func testRECICL1005VideoShutterRepeatedlySavesPhotos() async throws {
         try await verifyRECICL1005RecordingSequence(modes: ["video", "video"],
                                                    resolution: "1920x1080")
     }
 
+    @MainActor
     private func verifyRECICL1005RecordingSequence(modes: [String], resolution: String) async throws {
         try XCTSkipIf(isSimulator, "Recording and PhotoKit resources require a physical iPhone")
         try authorizeCinematicPhotosReadback()
@@ -14630,4 +14633,403 @@ final class ShotGuideUITests: XCTestCase {
 
 private extension CGRect {
     var center: CGPoint { CGPoint(x: midX, y: midY) }
+}
+
+// MENUWALK1028: walks every mode, every sensor menu category (changing one option each) and
+// every top control on the device, keeping a screenshot of each state and a text log of what
+// each menu offered. Review material for the UI/UX sweep; it asserts nothing about values.
+final class MENUWALK1028Tests: XCTestCase {
+    private var app: XCUIApplication!
+    private var log: [String] = []
+    private var shots = 0
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = true
+    }
+
+    func testWalkEveryMenu() throws {
+        // One launch per configuration: the mode rail scrolls, so a launch argument is the only
+        // dependable way to land on a mode. Front variants cover the sensor lists of the front camera;
+        // the landscape passes show how the rotated overlays (layout bar, PiP menu) sit.
+        let configurations: [(mode: String, position: String?, landscape: Bool)] = [
+            ("photo", nil, false), ("photo", "front", false), ("portrait", nil, false), ("portrait", "front", false),
+            ("video", nil, false), ("video", "front", false), ("cinematic", nil, false), ("cinematic", "front", false),
+            ("dualCapture", nil, false), ("multiPhoto", nil, false), ("creator", nil, false),
+            ("photo", nil, true), ("dualCapture", nil, true), ("creator", nil, true), ("video", nil, true)
+        ]
+        for configuration in configurations {
+            let label = configuration.mode + (configuration.position.map { "-\($0)" } ?? "")
+                + (configuration.landscape ? "-landscape" : "")
+            XCUIDevice.shared.orientation = configuration.landscape ? .landscapeLeft : .portrait
+            app = XCUIApplication()
+            app.launchArguments = ["-ShotGuideUITestNoPreferencePersistence", "-ShotGuideUITestIsolatePendingWork",
+                                   "-ShotGuideUITestSkipPhotoSave", "-camera.depthMonitor", "NO",
+                                   "-ShotGuideInitialMode", configuration.mode]
+            if let position = configuration.position {
+                app.launchArguments += ["-ShotGuideUITestCameraPosition", position]
+            }
+            app.launch()
+            guard app.wait(for: .runningForeground, timeout: 15),
+                  app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 20) else {
+                note("\(label): camera surface did not appear"); app.terminate(); continue
+            }
+            settle(5)
+            leaveAlbumIfOpen()
+            note("== \(label) | shutter=\(app.buttons["shotguide.capture"].label)")
+            shot("\(label)-00-start")
+            if ["photo", "portrait", "video"].contains(configuration.mode), !configuration.landscape {
+                checkZoomStripStaysFixed(label: label)
+            }
+            walkSensorMenus(mode: label)
+            leaveAlbumIfOpen()
+            walkTopControls(mode: label)
+            leaveAlbumIfOpen()
+            app.terminate()
+        }
+        XCUIDevice.shared.orientation = .portrait
+        let attachment = XCTAttachment(string: log.joined(separator: "\n"))
+        attachment.name = "MENUWALK1028-log"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        print("MENUWALK1028 shots=\(shots)")
+    }
+
+    /// Puts back what an earlier walk or test left in UserDefaults: the per-sensor rotation, the video
+    /// aspect (both saved directly, not through the no-persistence gate) and the depth monitor.
+    func testRestoreWalkSideEffects() throws {
+        XCUIDevice.shared.orientation = .portrait
+        // Photo, back: rotation Auto on every lens; photo aspect 4:3 and depth monitor off are
+        // re-saved from the launch arguments by the first settings change (a zoom tap).
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "photo", "-camera.depthMonitor", "NO",
+                               "-camera.photo.aspectRatio", "4:3"]
+        app.launch()
+        XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 20))
+        settle(5)
+        for zoom in ["0.5", "4", "1.0"] {
+            let button = app.buttons["shotguide.camera.zoom.\(zoom)"]
+            if button.exists { tapCenter(button); settle(2) }
+            setRotationAuto(label: "photo-back@\(zoom)")
+        }
+        app.terminate()
+        // Photo, front.
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "photo", "-ShotGuideUITestCameraPosition", "front",
+                               "-camera.depthMonitor", "NO", "-camera.photo.aspectRatio", "4:3"]
+        app.launch()
+        XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 20))
+        settle(5)
+        setRotationAuto(label: "photo-front")
+        app.terminate()
+        // Video: aspect 16:9 (the key is only written by the menu pick).
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", "video", "-camera.depthMonitor", "NO"]
+        app.launch()
+        XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 20))
+        settle(5)
+        if let trigger = sensorTriggerIDs().first {
+            tapCenter(app.buttons[trigger]); settle(0.8)
+            let row = app.buttons["\(trigger).aspect"]
+            if row.exists {
+                tapCenter(row); settle(0.6)
+                let wide = app.buttons["\(trigger).aspect.16:9"]
+                if wide.exists { tapCenter(wide); settle(1.5); note("video aspect restored to 16:9") }
+            }
+        }
+        shot("restore-video")
+        app.terminate()
+        let attachment = XCTAttachment(string: log.joined(separator: "\n"))
+        attachment.name = "RESTORE1028-log"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    /// The inset pane's sensor menu must open when tapped (walk: "creator/back: panel did not open").
+    func testInsetSensorMenusOpen() throws {
+        XCUIDevice.shared.orientation = .portrait
+        for mode in ["creator", "dualCapture"] {
+            app = XCUIApplication()
+            app.launchArguments = ["-ShotGuideUITestNoPreferencePersistence", "-ShotGuideUITestIsolatePendingWork",
+                                   "-ShotGuideUITestSkipPhotoSave", "-camera.depthMonitor", "NO", "-ShotGuideInitialMode", mode]
+            app.launch()
+            XCTAssertTrue(app.otherElements["shotguide.camera.controls"].waitForExistence(timeout: 20))
+            settle(6)
+            for id in sensorTriggerIDs() {
+                let button = app.buttons[id]
+                note("\(mode)/\(id): frame=\(button.frame) hittable=\(button.isHittable) enabled=\(button.isEnabled)")
+                button.tap()
+                settle(1.0)
+                let opened = app.descendants(matching: .any)["\(id).panel"].exists
+                note("\(mode)/\(id): opened by native tap = \(opened)")
+                shot("\(mode)-\(id.split(separator: ".").last ?? "")-after-tap")
+                if opened {
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap(); settle(0.6)
+                }
+                XCTAssertTrue(opened, "\(mode): \(id) did not open")
+            }
+            app.terminate()
+        }
+        let attachment = XCTAttachment(string: log.joined(separator: "\n"))
+        attachment.name = "INSETMENU-log"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func setRotationAuto(label: String) {
+        guard let trigger = sensorTriggerIDs().first else { note("\(label): no sensor menu"); return }
+        tapCenter(app.buttons[trigger]); settle(0.8)
+        let row = app.buttons["\(trigger).rotation"]
+        guard row.exists else { note("\(label): no rotation row"); return }
+        tapCenter(row); settle(0.6)
+        let auto = app.buttons["\(trigger).rotation.auto"]
+        if auto.exists { tapCenter(auto); settle(1.2) }
+        note("\(label): rotation now \(app.buttons[trigger].value as? String ?? "?")")
+        if app.descendants(matching: .any)["\(trigger).panel"].exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).tap(); settle(0.5)
+        }
+    }
+
+    private func zoomStripIDs() -> [String] {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.camera.zoom."))
+            .allElementsBoundByIndex.map(\.identifier).sorted()
+    }
+
+    /// The numbers under the preview (0.5, 1, 2, 4, 8 on the back) must not change when one is tapped.
+    private func checkZoomStripStaysFixed(label: String) {
+        let initial = zoomStripIDs()
+        note("\(label)/zoom strip initial: \(initial.map { String($0.dropFirst("shotguide.camera.zoom.".count)) }.joined(separator: " "))")
+        guard initial.count > 1 else { return }
+        var sequence = initial
+        sequence += initial.reversed()
+        for id in sequence {
+            let button = app.buttons[id]
+            guard button.exists else { XCTFail("\(label): zoom button \(id) vanished"); continue }
+            tapCenter(button)
+            settle(1.6)
+            let now = zoomStripIDs()
+            let lensSummary = sensorTriggerIDs().first.flatMap { app.buttons[$0].value as? String } ?? "-"
+            note("\(label)/zoom tap \(id.dropFirst("shotguide.camera.zoom.".count)) -> strip \(now.map { String($0.dropFirst("shotguide.camera.zoom.".count)) }.joined(separator: " ")) | lens=\(lensSummary)")
+            XCTAssertEqual(now, initial, "\(label): the zoom numbers changed after tapping \(id)")
+            if now != initial { shot("\(label)-zoom-changed-after-\(id.dropFirst("shotguide.camera.zoom.".count))") }
+        }
+        shot("\(label)-zoom-strip-end")
+    }
+
+    private func isOnScreen(_ element: XCUIElement) -> Bool {
+        let frame = element.frame
+        return element.exists && frame.width > 0 && app.frame.insetBy(dx: 4, dy: 0).contains(frame)
+    }
+
+    private func activeModeID(order: [String]) -> String {
+        let shutter = app.buttons["shotguide.capture"]
+        return shutter.exists ? (shutter.label.isEmpty ? "?" : shutter.label) : "-"
+    }
+
+    private func goToMode(_ mode: String, order: [String]) -> Bool {
+        guard let target = order.firstIndex(of: mode) else { return false }
+        for _ in 0..<8 {
+            let button = app.buttons["shotguide.camera.mode.\(mode)"]
+            if isOnScreen(button) {
+                tapCenter(button)
+                settle(1.5)
+                return true
+            }
+            // Tap the on-screen mode button closest to the target, moving toward it.
+            let visible = order.enumerated().filter { isOnScreen(app.buttons["shotguide.camera.mode.\($0.element)"]) }
+            guard let next = visible.min(by: { abs($0.offset - target) < abs($1.offset - target) }),
+                  next.element != mode else { return false }
+            tapCenter(app.buttons["shotguide.camera.mode.\(next.element)"])
+            settle(1.5)
+        }
+        return false
+    }
+
+    /// The Photos album sits behind the recent-capture thumbnail; a stray tap can open it.
+    private func leaveAlbumIfOpen() {
+        guard app.buttons["shotguide.photo.library.showGrid"].exists || app.buttons["shotguide.photo.library.info"].exists else { return }
+        note("album was open; closing")
+        let back = app.buttons.matching(NSPredicate(format: "label == 'Back' OR label == 'Close' OR identifier == 'shotguide.photo.library.close'")).firstMatch
+        if back.exists { tapCenter(back) } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.04)).tap() }
+        settle(1.2)
+    }
+
+    // MARK: - Sensor menus
+
+    private func sensorTriggerIDs() -> [String] {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu."))
+            .allElementsBoundByIndex
+            .map(\.identifier)
+            .filter { id in
+                let tail = id.dropFirst("shotguide.sensorMenu.".count)
+                return !tail.contains(".panel") && !tail.hasPrefix("interval") && tail.split(separator: ".").count <= 2
+            }
+    }
+
+    private func optionLabels(prefix: String) -> [(id: String, label: String, selected: Bool)] {
+        let query = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
+        return query.allElementsBoundByIndex.compactMap { element in
+            guard element.exists else { return nil }
+            let id = element.identifier
+            return id.hasSuffix(".low") ? nil : (id, element.label, (element.value as? String) == "Selected")
+        }
+    }
+
+    private func walkSensorMenus(mode: String) {
+        let initial = sensorTriggerIDs()
+        note("\(mode): sensor menus \(initial.joined(separator: ","))")
+        for index in initial.indices {
+            // A sensor pick renames the menu (backWide -> backUltraWide), so resolve by position.
+            let ids = sensorTriggerIDs()
+            guard ids.indices.contains(index) else { continue }
+            let id = ids[index]
+            let trigger = app.buttons[id]
+            guard trigger.exists else { continue }
+            let short = String(id.dropFirst("shotguide.sensorMenu.".count))
+            tapCenter(trigger)
+            let panel = app.descendants(matching: .any)["\(id).panel"]
+            guard panel.waitForExistence(timeout: 4) else { note("\(mode)/\(short): panel did not open"); continue }
+            settle(0.6)
+            note("\(mode)/\(short): summary=\(trigger.value as? String ?? "")")
+            shot("\(mode)-\(short)-root")
+            for category in ["resolution", "fps", "aspect", "rotation", "interval", "source", "captureFraming", "sensor"] {
+                guard app.buttons[id].exists else { break }
+                let row = app.buttons["\(id).\(category)"]
+                guard row.exists else { continue }
+                guard row.isEnabled else { note("\(mode)/\(short)/\(category): disabled (\(row.value as? String ?? ""))"); continue }
+                tapCenter(row)
+                settle(0.6)
+                let options = optionLabels(prefix: "\(id).\(category).")
+                note("\(mode)/\(short)/\(category): \(options.count) options: \(options.map { $0.label }.joined(separator: " | "))")
+                shot("\(mode)-\(short)-\(category)")
+                if category == "resolution" {
+                    let more = app.buttons["\(id).resolution.low"]
+                    if more.exists {
+                        tapCenter(more); settle(0.5)
+                        let low = optionLabels(prefix: "\(id).resolution.low.")
+                        note("\(mode)/\(short)/resolution/more: \(low.count) options: \(low.map { $0.label }.joined(separator: " | "))")
+                        shot("\(mode)-\(short)-resolution-more")
+                        let back = app.buttons["\(id).back"]
+                        if back.exists { tapCenter(back); settle(0.4) }
+                    }
+                }
+                // Change the value once (the last option that is not selected), log what the menu
+                // reports, then put the original choice back so the walk leaves no setting behind.
+                let original = options.first(where: { $0.selected })
+                if options.count > 1, !(category == "sensor" && mode == "multiPhoto"),
+                   let target = options.last(where: { !$0.selected }), app.buttons[target.id].exists {
+                    let pickedLabel = target.label
+                    tapCenter(app.buttons[target.id])
+                    settle(2.0)
+                    let nowTriggers = sensorTriggerIDs()
+                    let current = nowTriggers.indices.contains(index) ? nowTriggers[index] : id
+                    let summary = app.buttons[current].exists ? (app.buttons[current].value as? String ?? "") : "-"
+                    note("\(mode)/\(short)/\(category): picked \(pickedLabel) -> menu \(current) | summary=\(summary)")
+                    shot("\(mode)-\(short)-\(category)-picked")
+                    if let original {
+                        let suffix = original.id.components(separatedBy: ".\(category).").last ?? ""
+                        if !app.descendants(matching: .any)["\(current).panel"].exists, app.buttons[current].exists {
+                            tapCenter(app.buttons[current]); settle(0.8)
+                            if app.buttons["\(current).\(category)"].exists { tapCenter(app.buttons["\(current).\(category)"]); settle(0.6) }
+                        }
+                        let restore = app.buttons["\(current).\(category).\(suffix)"]
+                        if restore.exists {
+                            tapCenter(restore); settle(2.0)
+                            note("\(mode)/\(short)/\(category): restored \(original.label) -> summary=\(app.buttons[current].exists ? (app.buttons[current].value as? String ?? "") : "-")")
+                        } else {
+                            note("\(mode)/\(short)/\(category): COULD NOT RESTORE \(original.label)")
+                        }
+                    }
+                    if current != id { break }   // the menu was renamed; the loop resumes with the next position
+                    if !panel.exists {
+                        tapCenter(app.buttons[id])
+                        _ = panel.waitForExistence(timeout: 3)
+                        settle(0.5)
+                    }
+                }
+                let back = app.buttons["\(id).back"]
+                if back.exists { tapCenter(back); settle(0.4) }
+            }
+            if app.descendants(matching: .any)["\(id).panel"].exists, app.buttons[id].exists {
+                tapCenter(app.buttons[id]); settle(0.5)
+            }
+            if app.descendants(matching: .any)["\(id).panel"].exists {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).tap(); settle(0.5)
+            }
+        }
+    }
+
+    // MARK: - Top controls
+
+    private func walkTopControls(mode: String) {
+        let toggles: Set<String> = ["shotguide.camera.horizonLock", "shotguide.camera.depthMonitor",
+                                    "shotguide.camera.backgroundComposition", "shotguide.portrait.background.toggle",
+                                    "shotguide.portrait.guide.toggle", "shotguide.portrait.facePriority.toggle"]
+        let controls = ["shotguide.camera.lut", "shotguide.camera.timer", "shotguide.camera.grid",
+                        "shotguide.camera.horizonLock", "shotguide.camera.stabilization",
+                        "shotguide.camera.microphoneMode", "shotguide.camera.whiteBalance", "shotguide.camera.focus",
+                        "shotguide.camera.depthMonitor", "shotguide.camera.multiCamProcessingMode",
+                        "shotguide.camera.output.storagePolicy", "shotguide.camera.backgroundComposition",
+                        "shotguide.camera.multiPhotoCompositionFOV", "shotguide.portrait.lighting.menu",
+                        "shotguide.portrait.background.menu", "shotguide.camera.dual.layout",
+                        "shotguide.creator.prompt.menu", "shotguide.ride.hud.menu",
+                        "shotguide.camera.dualRecording.settings", "shotguide.camera.creatorPrompt.settings",
+                        "shotguide.camera.settings"]
+        for id in controls {
+            let control = app.descendants(matching: .any)[id].firstMatch
+            guard control.exists else { continue }
+            let short = String(id.split(separator: ".").last ?? "")
+            guard control.isEnabled else { note("\(mode)/top/\(short): disabled label=\(control.label) value=\(control.value as? String ?? "")"); continue }
+            tapCenter(control)
+            settle(0.9)
+            let popover = app.descendants(matching: .any)["shotguide.camera.topPopover"].firstMatch
+            let panel = app.descendants(matching: .any)["shotguide.camera.settingsPanel"].firstMatch
+            let options = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.camera.topPopover.option."))
+                .allElementsBoundByIndex.map { $0.label }
+            note("\(mode)/top/\(short): popover=\(popover.exists) panel=\(panel.exists) options=\(options.joined(separator: " | ")) value=\(control.value as? String ?? "")")
+            shot("\(mode)-top-\(short)")
+            if toggles.contains(id) {
+                tapCenter(control); settle(0.6)
+            } else if popover.exists || panel.exists {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).tap()
+                settle(0.5)
+                if popover.exists || panel.exists {
+                    let close = app.buttons["shotguide.camera.settings"]
+                    if panel.exists, close.exists { tapCenter(close); settle(0.4) }
+                }
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func captureInfo() -> String {
+        let row = app.descendants(matching: .any)["shotguide.camera.captureInfoRow"].firstMatch
+        guard row.exists else { return "-" }
+        return (row.value as? String).flatMap { $0.isEmpty ? nil : $0 } ?? row.label
+    }
+
+    private func tapCenter(_ element: XCUIElement) {
+        let frame = element.frame
+        guard frame.width > 0, frame.height > 0 else { return }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+    }
+
+    private func settle(_ seconds: TimeInterval) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    private func note(_ line: String) {
+        log.append(line)
+        print("MENUWALK1028 \(line)")
+    }
+
+    private func shot(_ name: String) {
+        shots += 1
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = String(format: "%03d-", shots) + name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
 }

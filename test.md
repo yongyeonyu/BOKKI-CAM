@@ -1,3 +1,23 @@
+## PORTRAIT1028 — 인물 미리보기 흐림 이상·설정 버튼 겹침·메뉴 자동 점검 (2026-10-28 새벽)
+- 요청: 대표님 "인물모드 이상함"(4:3, 전면, Studio), "미리보기가 전체인 경우 카메라 설정이 하단 메뉴랑 겹치지 않게", "시네마 모드 전면/후면 센서 변경 안됨·설정 아이콘 눌러도 안 됨", "앱의 모든 메뉴를 하나씩 다 변경해서 전부 확인", 이후 "난 자러간다. 알아서 다 수정해줘". 기기 `00008160-000E195A1140000A`.
+- **수정됨 — 설정 버튼 겹침**: `singleMenuFrameAboveLensStrip`(ShotGuideCameraView). 미리보기가 줌 레일 아래까지 내려가는 경우(16:9 비디오·시네마틱) 설정(슬라이더) 버튼을 레일 위 영역 안에 둔다. 기기 스크린샷 `build/validation/FIX26-1028/head-cinematic-front.png`에서 플립 버튼과 분리 확인. "시네마 모드 센서 변경·설정 아이콘 안 됨"은 이 겹침(설정 버튼이 플립 버튼 위를 덮음)으로 보고 같은 수정으로 처리. 전면/후면은 메뉴가 아니라 플립 버튼으로 바꾸는 구조(메뉴는 현재 면의 렌즈만 나열).
+- **원인 확정 못 함 — 인물 미리보기**: 다음을 모두 기기에서 확인했다.
+  - 2efba7c(108)·ffca5ed(110)·HEAD 세 빌드 모두 가만히 있으면 정상, 움직이거나 폰을 가로로 돌리면 깨짐 → 특정 커밋 회귀가 아니라 조건 의존.
+  - 정지 셀피 프레임으로 기기에서 Vision 분할(default/usesCPUOnly/setComputeDevice(cpu), balanced/accurate) + `PortraitEffectsRenderer` 실행: 마스크 또렷, Studio 결과 정상(`FIX26PortraitChainDeviceTests`, 첨부 `build/validation/FIX26-1028/chain2/`). Metal 커널은 합성 테스트 `FIX26PortraitRendererDeviceTests`도 통과.
+  - 실시간 덤프(`-ShotGuidePortraitMaskDump` 또는 `Documents/PortraitDebug/enable` 마커, 4초마다 입력·분석·마스크·출력·drawable·geometry 저장, 120회 상한): 세로로 들었을 때 입력 3024×4032, 마스크 또렷, 출력 정상, drawable 539×718(열 상태 serious로 캐던스 축소), viewBounds 440×587.
+  - 깨진 순간(폰 가로, `Native output 4032×3024`)의 화면은 미리보기 영역에 같은 장면이 위아래로 두 번 그려졌고, 그 시각 덤프의 LUT drawable 자체는 정상 세로 이미지였다 → 이상은 LUT 렌더러 안이 아니라 그 위(SwiftUI 배치/표시) 단계. `-ShotGuideUITestPhysicalOrientation landscapeLeft`로 컨트롤러 방향만 강제하면 재현되지 않음(회전 코디네이터 경로가 빠짐). 실제 회전 없이는 재현 불가.
+  - 지금 폰에 설치된 빌드(build14)는 마커 파일로 덤프가 켜져 있다. 대표님이 다음에 인물 모드에서 폰을 돌리면 그 순간의 `Documents/PortraitDebug/NNN-{1-oriented,3-mask,5-output,6-drawable,7-geometry}`가 남는다.
+- **메뉴 전체 자동 점검(`MENUWALK1028Tests`)**: 모든 모드 → 센서 메뉴 각 카테고리(옵션 하나씩 변경) → 상단 컨트롤 순으로 스크린샷·로그를 남기는 UI 테스트를 추가했다(ShotGuideUITests.swift 끝). 두 번 모두 `Timed out while enabling automation mode`(화면 잠김)로 시작하지 못함. 실행 조건: 폰 잠금 해제 + 화면 켜짐 + 20분간 조작 금지. 명령: `xcodebuild test-without-building -xctestrun ".../ShotGuideUITests_ShotGuideUITests_iphoneos27.1-arm64.xctestrun" -destination 'platform=iOS,id=00008160-000E195A1140000A' -only-testing:ShotGuideUITests/MENUWALK1028Tests`.
+- 부수: 어제 밤 "시네마 모드 전환 중 튕김" 신고는 제가 bisect 빌드(108)를 설치·재실행한 시점과 일치하며 기기에 새 크래시 리포트 없음(최신 `ShotGuide-2026-10-28-000713.ips`). iCloud 로그 내보내기도 00:07 이후 없음.
+- 기타 관찰(미수정): 인물 전면 readback 스트립이 "Auto · 1x · Checking"으로 남음(렌즈 미고정 설계). `devicectl copy`는 10 MB 한도.
+- 근거: `build/validation/FIX26-1028/{portrait-dump/, chain2/, bisect-*.png, head-*.png, menuwalk*.log, build7~14.log}`.
+
+## MENUFIX1028B — Creator 뒤 센서 메뉴·멀티캠 렌즈 목록 (미커밋)
+- 변경: Creator 오버레이 프롬프트 위로 멀티캠 센서 버튼 이동(`creatorOverlayMenuLimit`), 멀티캠 pane 렌즈 목록을 같은 면(front/back)으로 제한.
+- 실행: `xcodebuild ... build-for-testing` (build23.log) 후 `test-without-building -only-testing:ShotGuideUITests/MENUWALK1028Tests/testInsetSensorMenusOpen`, `testRestoreWalkSideEffects` — iPhone 18 Pro Max 둘 다 passed.
+- artifact: `build/validation/FIX26-1028/run-*.log`
+- 미해결: 멀티포토 해상도 선택 무시, 인물모드 회전 시 프리뷰 깨짐(실제 회전 덤프 필요).
+
 ## FIX26-1028 — 26개 모드별 UI·기본값·크래시 수정 (2026-10-28)
 - 요청: 대표님 26개 항목 목록(시네마틱·비디오·사진·인물·멀티카메라·멀티포토·크리에이터 기본값, 더보기 해상도, PiP, 마이크 위젯, 회전 메뉴, 수평고정 크롭, 조명 메뉴, 앨범 삭제, 인물 전환 크래시, 센서 시작 실패). 기기 `00008160-000E195A1140000A`(iPhone19,7, iOS 27.2, USB). DerivedData `/private/tmp/HZBLK92301-device-derived`.
 - 대표님 결정: #14 어떤 각도든 모서리 안 잘리게(해상도 고정), #13 멀티포토 세션에 깊이 출력 추가, #26 증상은 "Camera did not start + Retry".
@@ -25,6 +45,53 @@
 ### 미검증
 - 센서 메뉴 화면 자체(렌즈·해상도·fps 기본값 표시, 더보기 분류), 앨범 삭제, 조명 아이콘, 프롬프트 버튼 간격, 수평고정 모서리, 3초 배너: 육안·수동 확인 필요.
 - 시네마틱 전면은 이 기기에서 전면 울트라와이드 기기만 시네마틱 포맷을 가져 readback이 "Ultra Wide · 0.5x"로 나온다(기본 렌즈도 그 렌즈). 대표님 확인 필요.
+
+## DEV18TEST1027 — 아이폰 18 Pro Max USB 실기기 검증 · 액션 모드 크래시 원인 확정 (2026-10-27)
+- 요청: 대표님 "아이폰 18 USB 연결함. 나머지 테스트 진행해". 기기 `00008160-000E195A1140000A`(iPhone19,7, iOS 27.2, 유선). 빌드 DerivedData는 `/private/tmp/HZBLK92301-device-derived` 하나만 사용.
+- 빌드: `xcodebuild ... build-for-testing`(서명, `-allowProvisioningUpdates`) → `TEST BUILD SUCCEEDED`. 최종 빌드 로그 `build/validation/DEV18TEST1027/build9.log`.
+- 호스트: `ShotGuideCameraKit` `swift test` 2465건 합산 실패 0. `audit_design_tokens.sh`, `audit_camera_package_boundaries.sh` 통과.
+
+### 단위 테스트 (기기, `-only-testing:ShotGuideTests`)
+- 1차: 865건 중 실패 9건(`build/validation/DEV18TEST1027/unit.log`). 이 중 6건은 `f0f4a4e`에 이미 기록된 기존 실패다(ACTPER1005 VideoAndCreator, ASPECT1020, HFR1020 ×3, PRVCRS1003 Preparing).
+- `BubbleLevelHaptics`와 `ACTPER1005 MultiCamera`는 단독 재실행 시 통과(부하 의존 플레이크로 판정).
+- `HorizonLockTests.testSTBOF1015A…`: `HZSEIS1024`(d679fb3)로 gyro translation을 다시 켠 뒤 남아 있던 옛 계약이었다. 테스트를 `testHZSEIS1024GyroTranslationShiftsCoreImageAndMetalFrames`로 바꿔 gyro-on 계약으로 맞췄고, `HorizonLockTests` 48/48 통과(`unit-hzseis.log`).
+
+### 제품 수정
+1. **액션 모드 녹화 시작 크래시(재현 2/2 → 수정 후 abort 없음)**
+   - 원인(기기 진단으로 확정): 액션 모드가 1920x1080 대신 **1920x1440**(`formatUnsupported`, 5→3→1 사다리)으로 떨어졌다. 이 포맷의 movie output이 제공하는 코덱은 `apch, apcn, apcs, apco`(ProRes뿐)였다. HEVC는 목록에 없었다(`movie_codec_unavailable`, `available_codecs`).
+   - 그런데 ProRes는 `usesProVideoStorage` 없이 녹화할 수 없어 `NSInvalidArgumentException`이 발생했고, 처리되지 않아 앱이 abort했다(`ShotGuide-2026-10-27-232930.ips`).
+   - 수정: (a) `startRecording`의 `movieOutput.startRecording`을 `SGRunCatchingObjCException`으로 감싸 예외를 시작 실패로 바꾸고 `movie_start_exception_caught`에 사유를 남긴다. (b) 요청 코덱(ProRes 제외)이 output에 없으면 시작 전에 `configurationFailed`로 거부하고 `movie_codec_unavailable`을 남긴다. ProRes를 조용히 녹화하지 않는다.
+   - 결과: 액션 테스트는 크래시 없이 `state=failed`로 끝난다(`ui-action-r6.xcresult`, 원인 `movie_codec_unavailable`). **액션 모드는 이 포맷에서 여전히 녹화되지 않는다.** 대표님 결정 필요(아래 질문).
+2. **미리보기 가로 맞춤(FILLW1027)**: 단일 카메라 미리보기가 viewport를 항상 채운다(`fillsBounds: !fitsCreatorPane`). `CameraSinglePreviewLayout`은 폭을 줄이지 않는다. 스크린샷 `fill-photo.png`에서 0.5x 사진 + SW 조리개 상태가 화면 폭을 채움을 확인했다. 주의: 이 상태의 처리 프레임은 9:16이고 사진은 3024x4032이므로 미리보기 시야가 저장본보다 좁다.
+3. **테스트 코드 수정**: `testRECICL1005…` 2건과 `verifyRECICL1005RecordingSequence`에 `@MainActor`를 붙였다. XCUIApplication launch가 메인 스레드를 요구한다.
+
+### UI 테스트 (기기, test-without-building; `build/validation/DEV18TEST1027/ui-summary.tsv`)
+- 통과: `testDualCaptureFiveRunPerformanceWhenExplicitlyRequested` (rc=0, 95초).
+- 실패(원인별):
+  - 화면 잠금 상태 `Timed out while enabling automation mode`: `RECICL1005 ×2`(초기 실행), `CAPMAX0908`, `VID4K60`. 이후 잠금 해제 상태에서 재실행했다.
+  - `CAPMAX0908`: `sensor.isHittable` 실패(`shotguide.sensorMenu.backWide`). 알려진 접근성 프레임 오탐(PRVZM1015A 계열).
+  - `RECICL1005 VideoShutter`: 1419행 `capture.isHittable` 실패(같은 오탐 계열).
+  - `RECICL1005 Cinematic…`: 14297행 "cinematic 모드 버튼 선택 후 mode rail readback이 갱신되지 않았습니다". 원인 미확인.
+  - `ACTION2701`: 위 액션 모드 결정 대기(`state=failed`, `movie_codec_unavailable`).
+  - `ACTMODE1024`: Horizon Lock이 30초 안에 arm되지 않음(`off`). 폰이 평평하게 놓인 상태(`gravityZ=-1`, `reason=nearFlat`)였으므로 환경 영향이 크다. 재실행 필요.
+  - `MPHZN27001`: 같은 원인(`reason=nearFlat`). 재실행 필요.
+  - `CNHZN27001`: `off != on`(Horizon 상태), 환경 영향 추정. 재실행 필요.
+  - `HZICN9221A`, `LANDCHK281`, `CROPBOX001`, `DualAspect`, `MultiPhoto duplicate-shutter`: 이 세션에서 실패 원문만 확인했고 재실행하지 않았다. `MultiPhoto`의 중복 셔터 차단 실패는 `멀티사진 셔터가 중복 입력을 차단하지 않았습니다`.
+
+### 미수행(이 세션에서 하지 못한 것)
+- Horizon UI 테스트 재실행(폰을 세워서), 야간 자동·음성 분리·C10 시작 시간의 기기 증거 수집 — 진단 파일 `camera-latest.jsonl`에는 이번 세션 녹화 시작 로그까지만 있다. `night_scene*`, `voice_isolation`, `low_light_noise_reduction`, C10 commit 시간은 아직 확인하지 않았다.
+- 이 기록은 **UI/단위 테스트 통과를 기능 통과로 처리하지 않는다.** 실패한 항목은 실패로 남긴다.
+
+- 참고: 이 기록의 기기 결과는 DEV18TEST1027 자체 빌드 기준이다. 이후 오버레이 세션이 같은 DerivedData로 빌드하고 `ShotGuide.app`(1.0.3/110, 오버레이 포함)을 아이폰 18에 설치했다. 그 빌드는 이 기록에서 검증하지 않았다.
+
+### 근거 경로
+- 로그: `build/validation/DEV18TEST1027/{unit.log, unit-hzseis.log, build9.log, ui-*.log, ui-summary.tsv}`
+- xcresult: `build/validation/DEV18TEST1027/ui-*.xcresult`, `unit*.xcresult`
+- 크래시: `build/validation/DEV18TEST1027/crash/ShotGuide-2026-10-27-232930.ips`
+- 진단: `build/validation/DEV18TEST1027/camera-r3.jsonl`, `camera-r6.jsonl`(`movie_codec_unavailable`), `camera-latest.jsonl`
+- 스크린샷: `build/validation/DEV18TEST1027/{fill-photo.png, screen-now.png, screen-r6.png}`
+- 설정 파일: `build/validation/DEV18TEST1027/prefs.plist`(modeFormats에 ProRes 없음 확인)
+- 실행 스크립트(커밋 대상 아님): `build/validation/DEV18TEST1027/run-ui.sh`
 
 ## DUOSIM1027 — iPhone Duo 시뮬레이터 사용·폐기 기록 (2026-10-27, SIMRUL1003)
 - 용도: 대표님 요청 "iPhone Duo에서 어떻게 보이는지". 기존 기기 `BOKKI-duo`(`CF87138B-6004-4621-BEB8-A8BA40303D9F`, iPhone Duo iPhone19,4, iOS 27.1 runtime은 대표님이 설치)를 부팅만 했다. **새 기기·runtime 생성 없음.**
