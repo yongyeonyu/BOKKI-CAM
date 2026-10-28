@@ -175,6 +175,62 @@ struct MultiCamPreviewNormalizedRect: Equatable, Codable, Sendable {
     }
 }
 
+/// CRTPIP1028: Creator's PiP is stored relative to the main camera box like every PiP, but may
+/// sit outside it anywhere in `canvas` (between the top bar and the bottom controls). The
+/// recording clamps the same rectangle into the frame (`clamped`), so a PiP outside the camera
+/// box is recorded at the nearest edge.
+struct MultiCamFreePiPLayout: Equatable, Sendable {
+    let main: CGRect
+    let canvas: CGRect
+
+    func pipFrame(_ rect: MultiCamPreviewNormalizedRect, mask: MultiCamPreviewMask,
+                  outputAspectRatio: CGFloat?) -> CGRect {
+        guard main.width > 0, main.height > 0 else { return .zero }
+        let size = rect.resolvedPiP(in: main, mask: mask, outputAspectRatio: outputAspectRatio).size
+        let center = CGPoint(x: main.minX + (rect.x + rect.width / 2) * main.width,
+                             y: main.minY + (rect.y + rect.height / 2) * main.height)
+        return bounded(CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                              width: size.width, height: size.height))
+    }
+
+    func moved(_ start: MultiCamPreviewNormalizedRect, by translation: CGPoint, mask: MultiCamPreviewMask,
+               outputAspectRatio: CGFloat?) -> MultiCamPreviewNormalizedRect {
+        guard main.width > 0, main.height > 0 else { return start }
+        var moved = start
+        moved.x += translation.x / main.width
+        moved.y += translation.y / main.height
+        return normalized(pipFrame(moved, mask: mask, outputAspectRatio: outputAspectRatio), size: moved)
+    }
+
+    func resized(_ current: MultiCamPreviewNormalizedRect, scale: CGFloat, mask: MultiCamPreviewMask,
+                 outputAspectRatio: CGFloat?, startSize: CGSize) -> MultiCamPreviewNormalizedRect {
+        guard main.width > 0, main.height > 0, scale.isFinite, scale > 0,
+              startSize.width > 0, startSize.height > 0 else { return current }
+        let factor = min(max(scale, 0.12 / startSize.width), 1 / max(startSize.width, startSize.height))
+        var resized = current
+        resized.width = startSize.width * factor
+        resized.height = startSize.height * factor
+        resized.x = current.x + current.width / 2 - resized.width / 2
+        resized.y = current.y + current.height / 2 - resized.height / 2
+        return normalized(pipFrame(resized, mask: mask, outputAspectRatio: outputAspectRatio), size: resized)
+    }
+
+    private func bounded(_ frame: CGRect) -> CGRect {
+        guard !canvas.isEmpty else { return frame }
+        return CGRect(x: min(max(frame.minX, canvas.minX), max(canvas.minX, canvas.maxX - frame.width)),
+                      y: min(max(frame.minY, canvas.minY), max(canvas.minY, canvas.maxY - frame.height)),
+                      width: frame.width, height: frame.height)
+    }
+
+    /// Back to main-box units, keeping the stored size and moving its centre to the frame's.
+    private func normalized(_ frame: CGRect, size: MultiCamPreviewNormalizedRect) -> MultiCamPreviewNormalizedRect {
+        MultiCamPreviewNormalizedRect(
+            x: (frame.midX - main.minX) / main.width - size.width / 2,
+            y: (frame.midY - main.minY) / main.height - size.height / 2,
+            width: size.width, height: size.height)
+    }
+}
+
 /// Pure preview configuration. It is safe to retain this value in SwiftUI
 /// state and pass a new value to `MultiCamPreview` without changing the
 /// underlying AVCaptureMultiCamSession.

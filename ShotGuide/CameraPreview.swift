@@ -2249,6 +2249,7 @@ struct MultiCamPreview: UIViewRepresentable {
     let onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)?
     let onPaneFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)?
     let onVideoFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)?
+    let freePiPLayout: MultiCamFreePiPLayout?
 
     init(
         session: AVCaptureMultiCamSession,
@@ -2281,8 +2282,10 @@ struct MultiCamPreview: UIViewRepresentable {
         onConfigurationChanged: ((MultiCamPreviewConfiguration) -> Void)? = nil,
         onFocusRequested: ((MultiCamPreviewPane, CGPoint) -> Void)? = nil,
         onPaneFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)? = nil,
-        onVideoFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)? = nil
+        onVideoFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)? = nil,
+        freePiPLayout: MultiCamFreePiPLayout? = nil
     ) {
+        self.freePiPLayout = freePiPLayout
         self.allowsCustomization = allowsCustomization
         self.fillsPreviewBounds = fillsPreviewBounds
         self.automaticallyTilesPanes = automaticallyTilesPanes
@@ -2335,6 +2338,7 @@ struct MultiCamPreview: UIViewRepresentable {
         view.onFocusRequested = onFocusRequested
         view.onPaneFramesChanged = onPaneFramesChanged
         view.onVideoFramesChanged = onVideoFramesChanged
+        view.freePiPScreenLayout = freePiPLayout
         view.configure(
             session: session,
             captureSessionCoordinator: captureSessionCoordinator,
@@ -2410,6 +2414,20 @@ final class MultiCamPreviewView: UIView {
     var onVideoFramesChanged: (([MultiCamPreviewPane: CGRect]) -> Void)?
     private var focusPoints: [MultiCamPreviewPane: CGPoint] = [:]
     private var pipPanStartRect: MultiCamPreviewNormalizedRect?
+    /// CRTPIP1028: Creator's PiP moves over the whole screen band, not only the camera box.
+    /// Given in window coordinates so it does not depend on how SwiftUI placed this view.
+    var freePiPScreenLayout: MultiCamFreePiPLayout? {
+        didSet {
+            guard freePiPScreenLayout != oldValue else { return }
+            backgroundColor = freePiPScreenLayout == nil ? .black : .clear
+            setNeedsLayout()
+        }
+    }
+
+    private var freePiPLayout: MultiCamFreePiPLayout? {
+        guard let screen = freePiPScreenLayout, window != nil else { return nil }
+        return MultiCamFreePiPLayout(main: convert(screen.main, from: nil), canvas: convert(screen.canvas, from: nil))
+    }
     private var pipPinchStartRect: MultiCamPreviewNormalizedRect?
     private var previewConnectionStates: [AVCaptureDevice.Position: PreviewConnectionState] = [:]
     private var rotationCoordinators: [AVCaptureDevice.Position: AVCaptureDevice.RotationCoordinator] = [:]
@@ -2702,6 +2720,7 @@ final class MultiCamPreviewView: UIView {
 
     /// FIX26-1028 (#8): the canvas the PiP rectangle is normalized against.
     private var pipCanvas: CGRect {
+        if let freePiPLayout { return freePiPLayout.canvas }
         let inset = bounds.inset(by: safeAreaInsets)
         return inset.isEmpty ? bounds : inset
     }
@@ -2709,6 +2728,11 @@ final class MultiCamPreviewView: UIView {
     override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
         setNeedsLayout()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if freePiPScreenLayout != nil { setNeedsLayout() }
     }
 
     override func layoutSubviews() {
@@ -2725,7 +2749,7 @@ final class MultiCamPreviewView: UIView {
         let pipPane = presentationLayoutMode == .pictureInPicture ? configuration.mainPane.opposite : nil
         if pipPane != nil, let window {
             PiPScreenCaptureSurfaceStore.shared.update(.init(
-                rectInScreenPoints: convert(bounds, to: window),
+                rectInScreenPoints: convert(freePiPLayout?.main ?? bounds, to: window),
                 screenSizeInPoints: window.bounds.size, nativeScale: window.screen.nativeScale))
         } else { PiPScreenCaptureSurfaceStore.shared.update(nil) }
         frontLayerView.gridLayers = effectiveGridLayers(for: .front, pipPane: pipPane)
@@ -2928,6 +2952,14 @@ final class MultiCamPreviewView: UIView {
         }
         switch presentationLayoutMode {
         case .pictureInPicture:
+            if let freePiPLayout {
+                return [
+                    configuration.mainPane: freePiPLayout.main,
+                    configuration.mainPane.opposite: freePiPLayout.pipFrame(
+                        configuration.pipRect, mask: configuration.pipMask ?? .roundedRectangle,
+                        outputAspectRatio: outputAspectRatio(for: configuration.mainPane.opposite))
+                ]
+            }
             let mainFrame = bounds
             // FIX26-1028 (#8): the view runs full-bleed, so a PiP near the top sat under the
             // Dynamic Island and the display corners and looked cut. The PiP lives in the
@@ -3063,6 +3095,17 @@ final class MultiCamPreviewView: UIView {
         guard presentationLayoutMode == .pictureInPicture else { return }
         let pipPane = configuration.mainPane.opposite
         switch recognizer.state {
+        case .began where freePiPLayout != nil:
+            pipPanStartRect = configuration.pipRect
+        case .changed where freePiPLayout != nil:
+            guard let start = pipPanStartRect, let free = freePiPLayout else { return }
+            var updated = configuration
+            updated.pipRect = free.moved(start, by: recognizer.translation(in: self),
+                mask: configuration.pipMask ?? .roundedRectangle,
+                outputAspectRatio: outputAspectRatio(for: pipPane))
+            configuration = updated
+            setNeedsLayout()
+            onConfigurationChanged?(updated)
         case .began:
             guard pipCanvas.width > 0, pipCanvas.height > 0 else { return }
             pipPanStartRect = configuration.pipRect.resizedPiP(
@@ -3102,13 +3145,23 @@ final class MultiCamPreviewView: UIView {
         switch recognizer.state {
         case .began:
             guard pipCanvas.width > 0, pipCanvas.height > 0 else { return }
-            pipPinchStartRect = configuration.pipRect.resizedPiP(
+            pipPinchStartRect = freePiPLayout != nil ? configuration.pipRect : configuration.pipRect.resizedPiP(
                 in: pipCanvas, scale: 1, mask: configuration.pipMask ?? .roundedRectangle,
                 outputAspectRatio: outputAspectRatio(for: configuration.mainPane.opposite),
                 referenceCanvasAspectRatio: configuration.pipReferenceCanvasAspectRatio)
         case .changed:
             guard let start = pipPinchStartRect else { return }
             var updated = configuration
+            if let free = freePiPLayout {
+                updated.pipRect = free.resized(configuration.pipRect, scale: recognizer.scale,
+                    mask: configuration.pipMask ?? .roundedRectangle,
+                    outputAspectRatio: outputAspectRatio(for: configuration.mainPane.opposite),
+                    startSize: CGSize(width: start.width, height: start.height))
+                configuration = updated
+                setNeedsLayout()
+                onConfigurationChanged?(updated)
+                return
+            }
             // PIPMAX1003: the visible mask reaches the first canvas edge without changing aspect.
             updated.pipRect = start.resizedPiP(
                 in: pipCanvas, scale: recognizer.scale,
@@ -3124,6 +3177,13 @@ final class MultiCamPreviewView: UIView {
         default:
             break
         }
+    }
+
+    // CRTPIP1028: the free-PiP view spans the screen; outside its two panes it lets touches
+    // reach the prompter and controls underneath.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard let freePiPLayout else { return super.point(inside: point, with: event) }
+        return freePiPLayout.main.contains(point) || pipContains(point)
     }
 
     private func pipContains(_ point: CGPoint) -> Bool {

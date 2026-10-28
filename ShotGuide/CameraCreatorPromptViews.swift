@@ -2,6 +2,7 @@ import CameraOverlayKit
 import CameraUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 private struct CreatorScriptTextView: UIViewRepresentable {
     @Binding var text: String
@@ -114,6 +115,8 @@ struct CreatorTeleprompterOverlay: View {
     let dimming: Double
     @Binding var isEditing: Bool
     @Binding var editorFocused: Bool
+    let onOpenSettings: () -> Void
+    let onOpenFile: () -> Void
     var body: some View {
         creatorContent()
         .onChange(of: isRecording) { _, recording in
@@ -141,9 +144,21 @@ struct CreatorTeleprompterOverlay: View {
         .accessibilityIdentifier("shotguide.creator.prompt.surface")
     }
 
+    private var showsReader: Bool {
+        isRecording || isPreparingRecording
+            || (!isEditing && !editorFocused && !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    /// PRMEDT1028: while the script is edited the surface is the app's own editor, independent
+    /// of the prompter's layout colors: a dark field with white system text.
+    private var editorActive: Bool { !showsReader && (isEditing || editorFocused) }
+
     private func creatorContent() -> some View {
         ZStack(alignment: .topTrailing) {
-            if isRecording {
+            if editorActive {
+                CreatorPromptEditorStyle.background
+                    .allowsHitTesting(false)
+            } else if isRecording {
                 recordingBackgroundColor.opacity(presentation.tintOpacity(opacity, editorFocused: false))
                     .allowsHitTesting(false)
             } else {
@@ -157,24 +172,27 @@ struct CreatorTeleprompterOverlay: View {
             }
             // CRTPOS1006: apply selected dimming only to the preview behind the
             // reader, leaving text/controls bright and independent panels undimmed.
-            if presentation.permitsDimming {
+            if presentation.permitsDimming && !editorActive {
                 Color.black.opacity(presentation.dimmingOpacity(dimming))
                     .allowsHitTesting(false)
             }
-            if isRecording || isPreparingRecording || (!isEditing && !editorFocused && !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            if showsReader {
                 CreatorTeleprompterReader(
                     script: script.isEmpty ? cameraUIString("camera.creator.prompt") : script,
                     fontSize: fontSize, secondsPerCharacter: secondsPerCharacter, textColor: textColor,
                     isRecording: isRecording,
                     isPreparingRecording: isPreparingRecording,
-                    onEdit: { isEditing = true; editorFocused = true }
+                    onEdit: { isEditing = true; editorFocused = true },
+                    onOpenFile: onOpenFile,
+                    onSettings: onOpenSettings
                 )
             } else {
                 ZStack(alignment: .topLeading) {
                     if script.isEmpty {
                         Text(cameraUIString("camera.creator.prompt"))
-                            .font(.system(size: fontSize, weight: .semibold, design: .rounded))
-                            .foregroundStyle(textColor.opacity(0.68))
+                            .font(editorActive ? CreatorPromptEditorStyle.font
+                                  : .system(size: fontSize, weight: .semibold, design: .rounded))
+                            .foregroundStyle((editorActive ? Color.white : textColor).opacity(0.5))
                             .padding(.horizontal, 20)
                             .padding(.vertical, 24)
                             .allowsHitTesting(false)
@@ -183,7 +201,7 @@ struct CreatorTeleprompterOverlay: View {
                         text: $script,
                         isFirstResponder: $editorFocused,
                         isEditing: $isEditing,
-                        font: .systemFont(ofSize: fontSize, weight: .semibold),
+                        font: editorActive ? CreatorPromptEditorStyle.uiFont : .systemFont(ofSize: fontSize, weight: .semibold),
                         accessibilityLabel: cameraUIString("camera.creator.script")
                     )
                     .simultaneousGesture(TapGesture(count: 2).onEnded {
@@ -191,10 +209,63 @@ struct CreatorTeleprompterOverlay: View {
                         editorFocused = true
                     })
                 }
+                // PRMMNU1028: an empty script has no reader, so its settings and pencil menu sit here.
+                if !editorActive {
+                    HStack(spacing: 4) {
+                        Button(action: onOpenSettings) {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 19, weight: .semibold))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(textColor)
+                        .accessibilityLabel(Text("Display Settings"))
+                        .accessibilityIdentifier("shotguide.creator.reader.settings")
+                        CreatorPromptEditMenu(textColor: textColor, disabled: false,
+                            onEdit: { isEditing = true; editorFocused = true }, onOpenFile: onOpenFile)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                }
             }
             // KBDBTN1002: keyboard dismissal lives only in the UITextView accessory bar.
         }
         .clipShape(Rectangle())
+    }
+}
+
+/// PRMEDT1028: the script editor uses the app's dark input style (Claude Code's chat field:
+/// near-black surface, white 17 pt system text), not the prompter's colors and size.
+enum CreatorPromptEditorStyle {
+    static let background = Color(red: 0x26 / 255, green: 0x26 / 255, blue: 0x24 / 255)
+    static let uiFont = UIFont.systemFont(ofSize: 17, weight: .regular)
+    static let font = Font.system(size: 17, weight: .regular)
+}
+
+/// PRMMNU1028: the pencil opens a menu with Edit Prompt and Open Text File.
+struct CreatorPromptEditMenu: View {
+    let textColor: Color
+    let disabled: Bool
+    let onEdit: () -> Void
+    let onOpenFile: () -> Void
+
+    var body: some View {
+        Menu {
+            Button(action: onEdit) { Label("Edit Prompt", systemImage: "pencil") }
+                .accessibilityIdentifier("shotguide.creator.reader.edit")
+            Button(action: onOpenFile) { Label("Open Text File", systemImage: "doc.text") }
+                .accessibilityIdentifier("shotguide.creator.reader.openFile")
+        } label: {
+            Image(systemName: "pencil")
+                .font(.system(size: 19, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(disabled ? Color(white: 0.6) : textColor)
+        .disabled(disabled)
+        .accessibilityLabel(Text("Edit Prompt"))
+        .accessibilityIdentifier("shotguide.creator.reader.editMenu")
     }
 }
 
@@ -275,5 +346,125 @@ extension Color {
             Int((green * 255).rounded()),
             Int((blue * 255).rounded())
         )
+    }
+}
+
+/// PRMMNU1028: opening a script file is its own action (the reader's pencil menu). It used to
+/// live in the settings sheet behind a request counter: the sheet was recreated with its handled
+/// count at 0, so opening Settings after Open File replayed the file picker, and Open File always
+/// showed the settings sheet first.
+struct CreatorPromptFileImporter: ViewModifier {
+    @Binding var isPresented: Bool
+    @Binding var script: String
+    @State private var promptImportError: String?
+    @State private var pendingImportedScript: String?
+    @State private var pendingImportedFilename = ""
+
+    func body(content: Content) -> some View {
+            content.fileImporter(
+                isPresented: $isPresented,
+                allowedContentTypes: [
+                    .text,
+                    .plainText,
+                    UTType(filenameExtension: "md") ?? .text
+                ],
+                allowsMultipleSelection: false
+            ) { result in
+                importPrompt(result)
+            }
+            .alert(
+                cameraUIString("camera.creator.prompt"),
+                isPresented: Binding(
+                    get: { promptImportError != nil },
+                    set: { if !$0 { promptImportError = nil } }
+                )
+            ) {
+                Button(cameraUIString("camera.alert.ok"), role: .cancel) { promptImportError = nil }
+            } message: {
+                Text(promptImportError ?? "")
+            }
+            .confirmationDialog(
+                "Replace Script",
+                isPresented: Binding(
+                    get: { pendingImportedScript != nil },
+                    set: { if !$0 { pendingImportedScript = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Replace", role: .destructive) {
+                    if let pendingImportedScript {
+                        script = pendingImportedScript
+                    }
+                    self.pendingImportedScript = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingImportedScript = nil
+                }
+            } message: {
+                Text("Replace the current script with \(pendingImportedFilename)?")
+            }
+    }
+
+    private func importPrompt(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else {
+            if case .failure(let error) = result {
+                promptImportError = error.localizedDescription
+            }
+            return
+        }
+
+        let didStartAccessing = url.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccessing { url.stopAccessingSecurityScopedResource() }
+        }
+
+        do {
+            let values = try url.resourceValues(forKeys: [.fileSizeKey])
+            if let fileSize = values.fileSize, fileSize > 1_048_576 {
+                throw PromptImportError.tooLarge
+            }
+            let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+            guard data.count <= 1_048_576 else { throw PromptImportError.tooLarge }
+            let text = Self.decodeText(data)
+            guard let text else { throw PromptImportError.invalidEncoding }
+            let importedScript = text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            guard !script.isEmpty, script != importedScript else {
+                script = importedScript
+                return
+            }
+            pendingImportedScript = importedScript
+            pendingImportedFilename = url.lastPathComponent
+        } catch let error as PromptImportError {
+            promptImportError = error.localizedDescription
+        } catch {
+            promptImportError = error.localizedDescription
+        }
+    }
+
+    private static func decodeText(_ data: Data) -> String? {
+        if data.starts(with: [0xFF, 0xFE]) {
+            return String(data: data.dropFirst(2), encoding: .utf16LittleEndian)
+        }
+        if data.starts(with: [0xFE, 0xFF]) {
+            return String(data: data.dropFirst(2), encoding: .utf16BigEndian)
+        }
+        // BOM-less data that is not UTF-8 is rejected rather than guessed as UTF-16,
+        // which would silently turn CP949/Windows-1252 bytes into garbled text.
+        guard let utf8 = String(data: data, encoding: .utf8) else { return nil }
+        return utf8.hasPrefix("\u{FEFF}") ? String(utf8.dropFirst()) : utf8
+    }
+
+    private enum PromptImportError: LocalizedError {
+        case tooLarge
+        case invalidEncoding
+
+        var errorDescription: String? {
+            switch self {
+            case .tooLarge: return "Choose a script file no larger than 1 MiB."
+            case .invalidEncoding: return "Choose a UTF-8 or UTF-16 text file."
+            }
+        }
     }
 }

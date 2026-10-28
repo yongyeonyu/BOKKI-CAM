@@ -11,6 +11,8 @@ struct CreatorTeleprompterReader: View {
     let isRecording: Bool
     let isPreparingRecording: Bool
     let onEdit: () -> Void
+    let onOpenFile: () -> Void
+    let onSettings: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var plan: TeleprompterReadingPlan?
@@ -365,7 +367,11 @@ struct CreatorTeleprompterReader: View {
                 lastButton
             }
             Spacer(minLength: 0)
-            editButton
+            // PRMMNU1028: settings and the pencil menu (edit, open file) sit together.
+            HStack(spacing: 4) {
+                settingsButton
+                editMenu
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
@@ -460,11 +466,17 @@ struct CreatorTeleprompterReader: View {
         }
     }
 
-    private var editButton: some View {
-        control("Edit Prompt", symbol: "pencil", id: "edit", disabled: isRecording || isPreparingRecording) {
+    private var settingsButton: some View {
+        control("Display Settings", symbol: "gearshape", id: "settings", disabled: isRecording || isPreparingRecording) {
             settleInterval()
             playback.pause()
-            onEdit()
+            onSettings()
         }
+    }
+
+    private var editMenu: some View {
+        CreatorPromptEditMenu(textColor: textColor, disabled: isRecording || isPreparingRecording,
+            onEdit: { settleInterval(); playback.pause(); onEdit(); recordAction("edit") },
+            onOpenFile: { settleInterval(); playback.pause(); onOpenFile(); recordAction("open_file") })
     }
 }

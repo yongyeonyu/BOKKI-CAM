@@ -31,6 +31,42 @@ final class PortraitBackgroundWeightTests: XCTestCase {
         }
     }
 
+    /// PRVBLR1028: the preview's built-in normalization matches the Metal kernel's math
+    /// (`weighted / coverage`, original where coverage is zero) at any image origin.
+    func testBuiltInNormalizationDividesByCoverageAndKeepsOriginalWithoutCoverage() {
+        let context = CIContext(options: [
+            .workingColorSpace: NSNull(),
+            .outputColorSpace: NSNull(),
+            .cacheIntermediates: false
+        ])
+        for origin in [CGPoint.zero, CGPoint(x: 37, y: -20)] {
+            let move = CGAffineTransform(translationX: origin.x, y: origin.y)
+            let extent = CGRect(origin: origin, size: CGSize(width: 64, height: 64))
+            let original = fixture(seed: 3, premultipliedAlpha: false, grey: false).transformed(by: move)
+            let rawCoverage = fixture(seed: 4, premultipliedAlpha: false, grey: true)
+            // Left quarter has no coverage at all.
+            let coverage = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 64))
+                .composited(over: rawCoverage.applyingFilter("CIColorMatrix", parameters: [
+                    "inputBiasVector": CIVector(x: 0.05, y: 0.05, z: 0.05, w: 0)
+                ]).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64)))
+                .transformed(by: move)
+            let weighted = PortraitEffectsRenderer.weightedBackground(image: original, samplingMask: coverage)
+            let output = PortraitEffectsRenderer.builtInBackgroundNormalize(
+                weighted: weighted, coverage: coverage, original: original)
+            XCTAssertEqual(output.extent, extent)
+            let w = render(weighted, extent, context), c = render(coverage, extent, context)
+            let o = render(original, extent, context), actual = render(output, extent, context)
+            var worst: Float = 0
+            for i in stride(from: 0, to: actual.count, by: 4) {
+                for k in 0..<3 {
+                    let expected = c[i] > 0.0001 ? w[i + k] / c[i] : o[i + k]
+                    worst = max(worst, abs(actual[i + k] - expected))
+                }
+            }
+            XCTAssertLessThanOrEqual(worst, 2 / 255, "origin \(origin)")
+        }
+    }
+
     private func fixture(seed: UInt32, premultipliedAlpha: Bool, grey: Bool) -> CIImage {
         let size = 64
         var state = seed

@@ -112,6 +112,11 @@ public enum LensStripPolicy {
         return lenses.contains { !$0.isVirtual && $0.id != currentLensID && rounded($0.minimumZoom) == preset }
     }
 
+    /// SNSMNU1028A: the zoom a lens chosen elsewhere (the sensor menu) lands on, so the strip
+    /// highlights the number that selects the same lens. Choosing 4x Telephoto used to keep
+    /// zoom 1: the strip lit 1x and the readback said "Limited".
+    public static func zoom(forLens lens: LensStripLens) -> Double { rounded(lens.minimumZoom) }
+
     public static func isSelected(_ preset: Double, zoomFactor: Double) -> Bool {
         abs(zoomFactor - preset) < selectionTolerance
     }

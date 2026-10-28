@@ -1,3 +1,53 @@
+## AUDREC1028 — iPhone 11 Pro 오디오·인핸스드 녹음 실기기 테스트 + 메뉴 전체 점검 (미커밋, 2026-10-28)
+- 메뉴 전체 점검: `MENUWALK1028Tests/testWalkEveryMenu` passed(1866초, 15개 구성) + `testRestoreWalkSideEffects` passed (`build/validation/UIFIX1028D-ip11/walk.log`, `restore.log`). iPhone 11 Pro(망원 2x) 비디오 후면: 줌 바 `0.5 1 2 4 8` 탭마다 유지, 0.5→Ultra Wide, 1→Wide, 2·4·8→2x Telephoto (센서 메뉴↔줌 숫자 싱크 확인). 노트의 `summary=-`는 복원 후 메뉴 식별자가 바뀌어 스크립트가 옛 식별자를 찾은 것(앱의 "—" 아님).
+- 녹음 테스트: `ShotGuideUITests/testVideoShutterCapturesValidatedMovieOnRealDevice`(후면), 신규 `testFrontVideoShutterCapturesValidatedMovieOnRealDevice`(전면) 모두 passed (`build/validation/AUDREC1028-ip11/audio5.log`, `audio5.xcresult`). 저장 MOV: Photos 저장, 트랙 readback valid, 오디오 샘플·오디오 트랙 > 0, A/V 시작 차이 ≤ 120ms, 오류 0.
+- 인핸스드 녹음(마이크 Auto): 진단(`camera-latest5.jsonl`, build 112, 13:12–13:13Z) — 전면·후면 모두 `enhanced_applied=true`, `enhanced_inputs=back+front`, 극패턴 Stereo, multichannel stereo, 입력 2채널(앞면/뒷면 데이터 소스); 후면 녹화 writer `channels=2, 48000Hz AAC`.
+- 테스트 수정: 녹화 헬퍼가 `-ShotGuideControlsExpanded`로 큰 설정 패널을 띄워 셔터를 가렸고, XCUITest가 가려지지 않은 셔터도 not hittable로 보고 → 패널 플래그 제거, 셔터는 중앙 좌표 탭. 앱 코드 변경 없음.
+- 관찰: 세션당 `microphone_mode_applied` 6회(시작·경로 갱신·녹화 시작/종료) — 값은 매번 동일(멱등), 문제 증상 없음.
+- 미검증: 전면 녹화의 writer 채널 수(해당 경로 이벤트 없음), 저장 파일을 기기에서 꺼내 채널 직접 확인은 안 함, 외부 마이크·AirPods.
+
+## CRTPIP1028 — Creator PiP 화면 밖 이동 + 녹화는 가장자리 (미커밋, 2026-10-28)
+- 요청: Creator PiP를 카메라 화면 밖으로 이동(멀티카메라 PiP처럼). 사용자 선택: 녹화에서는 가장 가까운 가장자리에 넣기.
+- 변경: `MultiCamFreePiPLayout`(MultiCamPreviewModels) — PiP는 메인 카메라 상자 기준으로 저장하되 상자 밖(상단 바 아래~하단 컨트롤 위 프롬프트 영역)까지 이동·확대 가능. Creator 멀티 PiP에서는 미리보기 뷰가 화면 전체를 쓰고 메인 카메라는 원래 상자에, 두 창 밖의 터치는 아래(프롬프터·컨트롤)로 통과. 독립형 프롬프터일 때 미리보기를 프롬프터 위 레이어로. 녹화(`DualCapturePiPVideoProcessor`)는 기존 `clamped`로 상자 안 가장 가까운 가장자리에 배치. 화면녹화 대체 경로 영역은 메인 상자만.
+- 테스트: `ShotGuideTests/CameraFeatureModelsTests/testCRTPIP1028FreePiPMovesOutsideTheBoxAndRecordsAtTheEdge`, `testCRTPIP1028FreePiPPinchKeepsItsCentre` + `testHZLENS0001…` + `CameraChromeLayoutTests` 5개 → iPhone 11 Pro 실기기 8/8 passed (`build/validation/UIFIX1028D-ip11/unit.log`).
+- 실기기 스크린샷(iPhone 11 Pro, `devicectl process launch` + `capture screenshot`): `creator.png` — 상단 Prompt 메뉴 없음, 프롬프터 우하단 톱니+연필, PiP 세로 직사각형 아이콘, LUT 아이콘 RGB; `photo.png` — LUT 아이콘 위 빨강·우하 초록·좌하 파랑, 줌 바·"Wide · 1x · Physical" 일치.
+- 재시도(사용자 요청 "자동화 다시 시도"): iPhone 11 Pro에서 자동화 모드 정상 시작 → `FIX1028CDeviceChecks` 5/5 passed (`build/validation/UIFIX1028D-ip11/ui3.log`). 첫 드래그는 시작점이 카메라 상자 위라 PiP를 못 잡아 좌표 수정 후 재실행 passed (`ui4.log`). `creator-pip-after.png`: PiP가 카메라 상자 아래 프롬프터 영역까지 이동, 프롬프터 위에 그려지고 영역 하단에서 멈춤.
+- 미검증: 녹화 결과의 가장자리 배치(녹화 파일 미확인), iPhone 18 Pro Max(devicectl unavailable), iPad.
+
+## UIFIX1028D — 멀티포토 센서 스왑·프롬프터 메뉴·편집 화면·LUT 아이콘·해상도 즉시 반영·인물 미리보기 블러·시네마틱 조리개/깊이 (미커밋, 2026-10-28)
+- **MPSWAP1028 멀티포토 센서 변경**: Custom 레이아웃은 칸 위치를 센서별로 저장해서 순서 교환만으로는 화면이 안 바뀜 → `CameraPreviewCustomization.swapPanes`로 두 센서의 칸(위치·크기·겹침 순서)을 교환. 센서 메뉴 선택과 "Preview position" 교환 모두 적용.
+- **PRMMNU1028 프롬프터 메뉴**: 상단 "Prompt" 메뉴 제거 → 프롬프터 우하단 연필 옆에 톱니(설정) 추가. 연필은 메뉴(Edit Prompt / Open Text File). 원인: 파일 열기가 설정 시트를 열고 요청 카운터로 파일 선택기를 띄웠는데, 시트가 새로 만들어질 때 처리 카운터가 0이라 이후 "설정"도 파일 선택기를 다시 띄움. 파일 열기를 `CreatorPromptFileImporter`로 분리, 설정 시트에서 가져오기 버튼·카운터 제거(설정은 설정만). 스크립트가 비어 리더가 없을 때도 같은 톱니·연필이 보임.
+- **PRMEDT1028 편집 화면**: 편집 중에는 상단 안전영역부터 키보드 위까지 전체 사용, 레이아웃 색과 무관하게 어두운 배경(#262624)·흰 글자·시스템 17pt. 레이어를 상단 컨트롤 위로. (Claude 앱 전용 서체는 앱에 넣을 수 없어 시스템 서체 사용.)
+- **PIPICN1028**: PiP 둥근 마스크 아이콘 → `rectangle.portrait.fill`.
+- **LUTRGB1028**: 상단 LUT 아이콘을 위→시계방향 빨강·초록·파랑 원 3개로. 켜짐은 노랑 대신 옅게 채움.
+- **RESFIT1028 해상도 변경 시 미리보기**: 사진/인물은 적용된 해상도가 재구성 후에야 들어와 화면을 꽉 채웠다가 4:3으로 줄었음 → 요청한 해상도로 바로 뷰포트 결정. 비디오 경로는 변경 없음.
+- **PRVBLR1028 인물 미리보기 블러 위치 어긋남**(Natural/Studio/Contour만, Stage 계열 정상, 저장 사진 정상): 블러 배경을 합성하는 Metal 처리 커널 경로만 미리보기에서 어긋남(Stage는 배경을 대체해 가려짐). 미리보기는 내장 Core Image 필터(Divide + BlendWithMask)로 같은 계산을 하도록 변경, 저장 사진 경로는 그대로. 호스트 테스트 `testBuiltInNormalizationDividesByCoverageAndKeepsOriginalWithoutCoverage`(원점 0·(37,-20)) 추가.
+- **CINAPR1028**: 시네마틱에서 장치가 조절 가능한 조리개 범위를 주지 않으면(미지원·고정값) 조리개 버튼 비활성.
+- **CINDPT1028 시네마틱 LiDAR 미리보기**: iCloud 로그(build 110) `preview_depth_output_unavailable` — 시네마틱 장치(후면 Wide "Back Camera has no depth sensor", 전면 UW "No depth in the 3840×2160 format")에 깊이 포맷 없음, LiDAR 카메라는 시네마틱 포맷 없음 → 하드웨어상 불가. 깊이 모니터 토글을 시네마틱에서 "unavailable"로 비활성, 오버레이 숨김.
+- 실행: `cd Packages/CameraQualityKit && swift test --filter "PortraitBackgroundWeightTests|PortraitEffectsRendererTests"` 14/14 passed; `xcodebuild ... build-for-testing` TEST BUILD SUCCEEDED (`build/validation/FIX26-1028/build36.log`); `./Scripts/run_host_tests.sh` exit 0 (`host-tests-1028d.log`).
+- 미검증: 실기기 전부(iPhone 18 Pro Max 연결 끊김, iPad UI 테스트 러너 초기화 실패). Creator PiP 화면 밖 이동은 녹화 결과 처리 방식 결정 대기로 미구현.
+
+## SNSMNU1028A — 시네마틱 센서 목록·"—" 제거·센서 메뉴↔줌 바 싱크·PiP 아이콘 (미커밋, 2026-10-28)
+- 요청: ① 시네마틱 전면 Ultra Wide 고정 ② 센서 "—"가 선택된 상태로 보이면 안 됨(모든 모드) ③ 시네마틱 후면은 1x Wide만 가능 → 불가능 센서 목록에서 제거 ④ 센서 메뉴에서 바꾼 렌즈와 하단 배율 숫자·설정 표시 불일치(4x Telephoto 선택 시 1x 강조, "Telephoto · 4x · Limited") ⑤ PiP 모양 버튼을 세로 직사각형으로.
+- 근거: iCloud `ShotGuideLogs-20261028-093456.jsonl` `cinematic_device_inventory`(iPhone19,7, build 107–111): 후면 Wide 12개, 후면 UW/Tele/가상 0개; 전면 Ultra Wide 12개, 전면 Wide/TrueDepth 0개.
+- 변경:
+  - `CameraModesKit/SensorMenuPolicy.swift` 신설: 시네마틱 포맷이 있는 렌즈만 목록(양면), 저장된 시네마틱 렌즈가 불가능하면 교체, 메뉴 선택값은 항상 목록에 있는 렌즈.
+  - `ShotGuideCameraView`: 시네마틱 센서 목록에 정책 적용(후면 1x Wide, 전면 Ultra Wide만), 센서 선택 표시를 정책으로 보정(요청 lens → 관측 lens → 첫 렌즈). 센서 메뉴에서 렌즈 선택 시 줌을 그 렌즈의 줌 바 숫자로(`LensStripPolicy.zoom(forLens:)`; 이전엔 시네마틱 외 모두 1로 고정되어 4x Telephoto가 1x로 남음).
+  - `CameraCaptureController.pinDefaultLensIfNeeded`·실행 시 점검: 시네마틱 불가능 렌즈가 저장돼 있으면 가능한 렌즈로 교체하고 줌도 맞춤.
+  - `CameraDualPreviewLayoutBar`: PiP 둥근 마스크 아이콘 `rectangle.roundedtop.fill` → `rectangle.portrait.fill`.
+- 호스트: `cd ShotGuideCameraKit && swift test --filter CameraModesKitTests` 84/84 passed (새 `SensorMenuPolicyTests` 4개, 줌 싱크 테스트 1개).
+- 앱 빌드: build-for-testing TEST BUILD SUCCEEDED (`build/validation/FIX26-1028/build32-sensormenu.log`, `build33-pipicon.log`).
+- 실기기: iPad UI 테스트 러너가 3회째 "Timed out while enabling automation mode"(`build/validation/SNSMNU1028A/ipad.log`) → 미검증. iPad는 시네마틱 포맷이 없어 ①③ 확인 대상도 아님. iPhone 18 Pro Max 연결 끊김, iPhone 11 Pro 보류.
+- 남은 범위: 해상도·FPS 항목의 "—"는 이번에 손대지 않음(선택값이 목록에 없을 때만 발생).
+
+## TF112-1028 — TestFlight 빌드 112 (2026-10-28)
+- 기준 커밋: `8091d5b` (a50fcfb 수정 + LIBDEV1028A/B/C 추출 포함).
+- 실행: `./Scripts/testflight_release.sh --check` PREFLIGHT PASSED(13) → `./Scripts/testflight_release.sh` (빌드 111 → 112, 1.0.3).
+- 결과: `UPLOAD SUCCEEDED`, Delivery UUID `de63f295-183c-4aff-b436-41ff24e7f47e`, processingState=VALID, `BOKKI CAM Internal` 그룹 빌드 목록에 112 노출. 업로드 중 ASC 500 오류 2회(list-builds, GET UPLOAD STATE)는 altool 재시도로 통과.
+- readback: `asc.py group --group 6a07ae25-…` → internal=True, build 112 VALID expired=False.
+- 로그: `build/validation/FIX26-1028/testflight-112.log`. archive는 스크립트 기본값대로 삭제.
+- 미검증: 빌드 112 실기기 설치·동작(iPhone 18 Pro Max·iPhone 11 Pro).
+
 ## LIBDEV1028C — 오디오 구성 규칙을 CameraModesKit으로 추출 (미커밋, 2026-10-28)
 - 요청: LIBDEV1028B 다음 순위 "B" — 오디오 구성 규칙 추출.
 - 변경: `ShotGuideCameraKit/Sources/CameraModesKit/SingleCameraAudioPolicy.swift` 신설(AVFoundation·CoreAudio 없음). 데이터 출력 채널 레이아웃(FOA 아니면 Unknown, FOA면 시네마틱 Stereo·그 외 HOA), 입력 FOA 여부(비디오 아님·AirPods 녹음 아님·지원), 마이크 방향 적용(비디오만), 마이크 경로 갱신(비디오·시네마틱). `CameraCaptureService`의 같은 규칙 5곳(세션 구성 기존/새 입력, 마이크 추가, 경로 갱신·입력 교체, AirPods 반환)은 `audioLayoutTag(for:mode:)`·`applyFirstOrderAmbisonicsIfWanted` 두 어댑터로 정책 호출.

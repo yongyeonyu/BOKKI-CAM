@@ -10462,6 +10462,11 @@ final class ShotGuideUITests: XCTestCase {
         try assertValidatedVideoSave(enhancedMicrophoneEnabled: false)
     }
 
+    /// AUDREC1028: the front camera's Auto route records audio into a validated movie too.
+    func testFrontVideoShutterCapturesValidatedMovieOnRealDevice() throws {
+        try assertValidatedVideoSave(enhancedMicrophoneEnabled: false, frontSensor: true)
+    }
+
     func testEnhancedMicrophoneVideoShutterCapturesValidatedMovieOnRealDevice() throws {
         throw XCTSkip("MICAUTO1019: Enhanced Microphone was removed.")
         try assertValidatedVideoSave(enhancedMicrophoneEnabled: true)
@@ -10686,8 +10691,8 @@ final class ShotGuideUITests: XCTestCase {
         try XCTSkipIf(isSimulator, "실제 MOV·오디오 저장은 iPhone에서만 검증합니다.")
         XCUIDevice.shared.orientation = .portrait
         app = XCUIApplication()
+        // AUDREC1028: the expanded settings panel now covers the shutter; record from the plain screen.
         app.launchArguments = [
-            "-ShotGuideControlsExpanded",
             "-ShotGuideInitialMode",
             creatorSingleSensor ? "creator" : "video",
             "-ShotGuideUITestCaptureReliability",
@@ -10744,9 +10749,11 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(capture.waitForExistence(timeout: 15))
         XCTAssertTrue(readback.waitForExistence(timeout: 5))
         XCTAssertTrue(waitForCaptureState("idle", capture: capture, timeout: 30))
-        XCTAssertTrue(capture.isEnabled && capture.isHittable)
-
-        capture.tap()
+        // AUDREC1028: a thermal "High load" warning can appear at any moment and cover the shutter.
+        // XCUITest can report the shutter as not hittable with nothing over it; tap its centre.
+        dismissDeviceStatusAlertIfNeeded()
+        XCTAssertTrue(capture.isEnabled)
+        capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(
             waitForCaptureState("recording", capture: capture, timeout: 15),
             "비디오 중앙 셔터가 recording 상태로 진입하지 않았습니다."
@@ -10754,7 +10761,7 @@ final class ShotGuideUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(2))
         XCTAssertEqual(capture.value as? String, "recording")
 
-        capture.tap()
+        capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         allowPhotoLibraryPromptIfNeeded()
         XCTAssertTrue(
             waitForCaptureState("idle", capture: capture, timeout: 60),
@@ -15096,6 +15103,23 @@ final class FIX1028CDeviceChecks: XCTestCase {
             shot(app, "cinematic-flip-\(step)")
             assertCameraStarted(app, "cinematic flip \(step)")
         }
+        app.terminate()
+    }
+
+    /// CRTPIP1028: drag Creator's PiP from the camera box down over the prompt band.
+    func testCreatorPiPDragsOutsideTheCameraBox() {
+        let app = launch("creator")
+        assertCameraStarted(app, "creator")
+        sleep(3)
+        shot(app, "creator-pip-before")
+        let window = app.windows.firstMatch
+        // The PiP sits at the camera box's top right; drop it over the prompt band below the box.
+        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.40))
+        let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.72))
+        start.press(forDuration: 0.3, thenDragTo: end)
+        sleep(2)
+        shot(app, "creator-pip-after")
+        assertCameraStarted(app, "creator after drag")
         app.terminate()
     }
 

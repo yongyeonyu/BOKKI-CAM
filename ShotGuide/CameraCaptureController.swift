@@ -3211,12 +3211,29 @@ final class CameraCaptureController {
             ?? physical.first { $0.kind == .trueDepth })?.id
     }
 
+    func cinematicLensNeedsReplacement(_ settings: ShotGuideCaptureSettings) -> Bool {
+        guard settings.mode == .cinematic, !settings.usesMultiCamSession else { return false }
+        return SensorMenuPolicy.cinematicLensNeedsReplacement(
+            lensID: settings.lensID,
+            sideLensIDs: capability.lenses.filter { $0.position == settings.position && !$0.isVirtualDevice }.map(\.id),
+            cinematicCapable: Set(capability.formats.filter(\.supportsCinematicVideo).map(\.deviceID)))
+    }
+
     private static func pinsDefaultLens(_ settings: ShotGuideCaptureSettings) -> Bool {
         !settings.usesMultiCamSession && settings.mode != .multiPhoto && settings.mode != .dualAspect
     }
 
     func pinDefaultLensIfNeeded(_ candidate: inout ShotGuideCaptureSettings) {
+        // SNSMNU1028A: a saved Cinematic lens without cinematic formats (front Wide, back Ultra
+        // Wide or Telephoto on iPhone 18 Pro Max) is replaced by the lens that has them.
+        let replacesCinematicLens = cinematicLensNeedsReplacement(candidate)
+        if replacesCinematicLens { candidate.lensID = nil }
         guard candidate.lensID == nil, Self.pinsDefaultLens(candidate) else { return }
+        defer {
+            if replacesCinematicLens, let lens = capability.lenses.first(where: { $0.id == candidate.lensID }) {
+                candidate.zoomFactor = LensStripPolicy.zoom(forLens: lens.lensStripLens)
+            }
+        }
         // Back photo chooses its lens from the zoom (`resolveDevice`), so pinch zoom reaches the
         // telephoto; a pinned lens would freeze that. The menu already reads the observed lens.
         if candidate.mode == .photo, candidate.position == .back { return }
@@ -6609,7 +6626,8 @@ final class CameraCaptureController {
                 let videoNeedsFormat = settings.mode == .video && !settings.usesMultiCamSession
                     && (settings.videoResolution.isAutomatic || !(settings.frameRate > 0))
                 if Self.pinsDefaultLens(settings),
-                   settings.lensID == nil || Self.needsDefaultVideoFormat(settings) || videoNeedsFormat {
+                   settings.lensID == nil || Self.needsDefaultVideoFormat(settings) || videoNeedsFormat
+                    || cinematicLensNeedsReplacement(settings) {
                     if capability.formats.isEmpty {
                         capability = try await discoverAuthorizedCapabilities()
                         guard isLifecycleActive, lifecycleGeneration == generation else { return }

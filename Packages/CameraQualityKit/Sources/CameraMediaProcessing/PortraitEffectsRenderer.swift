@@ -30,7 +30,8 @@ public enum PortraitEffectsRenderer {
         apertureFNumber: Double?,
         lighting: PortraitLightingEffect,
         lightingIntensity: Double,
-        maskSource: PortraitLightingMaskSource = .personSegmentation
+        maskSource: PortraitLightingMaskSource = .personSegmentation,
+        builtInNormalization: Bool = false
     ) -> PortraitEffectsRenderResult {
         let amount = lightingIntensity.isFinite ? min(max(lightingIntensity, 0), 1) : 0
         if apertureFNumber == nil, lighting == .natural || amount == 0 {
@@ -59,7 +60,8 @@ public enum PortraitEffectsRenderer {
         if let apertureFNumber {
             let radius = blurRadius(fNumber: apertureFNumber, extent: image.extent)
             if radius > 0, !image.extent.isEmpty {
-                guard let blurredBackground = blurredBackground(image: image, mask: mask, radius: radius) else {
+                guard let blurredBackground = blurredBackground(image: image, mask: mask, radius: radius,
+                                                                builtInNormalization: builtInNormalization) else {
                     return PortraitEffectsRenderResult(image: image, backgroundBlurApplied: false,
                         lightingStatus: .unavailable(effect: lighting, intensity: lightingIntensity, reason: .renderFailed))
                 }
@@ -89,7 +91,8 @@ public enum PortraitEffectsRenderer {
         )
     }
 
-    private static func blurredBackground(image: CIImage, mask: CIImage, radius: Double) -> CIImage? {
+    private static func blurredBackground(image: CIImage, mask: CIImage, radius: Double,
+                                          builtInNormalization: Bool) -> CIImage? {
         // PORQLT1004: ambiguous edge RGB already contains the person. It may
         // blend at the silhouette, but must not seed the background blur.
         let samplingMask = mask.applyingFilter("CIColorMatrix", parameters: [
@@ -109,8 +112,38 @@ public enum PortraitEffectsRenderer {
         let blurredCoverage = samplingMask.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
             .cropped(to: image.extent)
+        if builtInNormalization {
+            return builtInBackgroundNormalize(weighted: blurredColor, coverage: blurredCoverage, original: image)
+        }
         return CameraMetalImageKernels.portraitBackgroundNormalize(
             weighted: blurredColor, coverage: blurredCoverage, original: image, extent: image.extent)
+    }
+
+    /// PRVBLR1028: the live preview's normalization with built-in filters only. On iPhone 18 Pro
+    /// Max the Metal processor kernel drew the blurred background shifted by half a frame in the
+    /// preview (Natural, Studio, Contour show it; Stage replaces the background, so it hid the
+    /// error) while full-resolution stills came out right. Same math: `weighted / coverage`
+    /// where coverage is non-zero, the original pixel elsewhere.
+    static func builtInBackgroundNormalize(weighted: CIImage, coverage: CIImage, original: CIImage) -> CIImage {
+        let extent = original.extent
+        let divided = coverage.applyingFilter("CIDivideBlendMode", parameters: [
+            kCIInputBackgroundImageKey: weighted
+        ]).cropped(to: extent)
+        // coverage > 0.0001 -> 1, else 0 (the Metal kernel's cut-off).
+        let hasCoverage = coverage.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 10_000, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 10_000, y: 0, z: 0, w: 0),
+            "inputBVector": CIVector(x: 10_000, y: 0, z: 0, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputBiasVector": CIVector(x: -1, y: -1, z: -1, w: 1)
+        ]).applyingFilter("CIColorClamp", parameters: [
+            "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
+            "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
+        ]).cropped(to: extent)
+        return divided.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: original,
+            kCIInputMaskImageKey: hasCoverage
+        ]).cropped(to: extent)
     }
 
     // PORMAT1003: normalized convolution uses only background RGB samples.

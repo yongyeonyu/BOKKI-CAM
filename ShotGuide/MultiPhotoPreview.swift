@@ -146,6 +146,7 @@ struct MultiPhotoPreview: View {
                             if let sourceIndex = order.firstIndex(of: source) {
                                 order.swapAt(sourceIndex, index)
                                 roleOrder = order
+                                customization.swapPanes(source.rawValue, destination.rawValue, key: "photo")
                                 recordPreviewEvent("multi_photo_position_swapped", fields: [
                                     "source_role": source.rawValue,
                                     "destination_role": destination.rawValue

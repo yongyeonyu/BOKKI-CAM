@@ -857,6 +857,17 @@ struct CameraControlsView: View {
             cinematicDefault: cinematicDefaultAperture, rotationDegrees: contentRotationDegrees,
             source: apertureReadbackSource, graph: apertureReadbackGraph,
             alignLens: alignLensForHardwareAperture, notifySettingsChanged: notifySettingsChanged)
+            // CINAPR1028: Cinematic's aperture is the device's simulated aperture. When the
+            // active format reports no adjustable range (no Cinematic, or a fixed value), the
+            // control is shown disabled instead of offering values that do nothing.
+            .disabled(mode == .cinematic && !cinematicApertureAdjustable)
+    }
+
+    private var cinematicApertureAdjustable: Bool {
+        let minimum = cinematicApertureMinimum
+        let maximum = cinematicApertureMaximum
+        return capability.supportsCinematic && minimum.isFinite && maximum.isFinite
+            && minimum > 0 && maximum > minimum + 0.05
     }
 
     /// Enhanced microphone is offered in the recording modes that route audio
@@ -1088,6 +1099,12 @@ struct CameraControlsView: View {
         if settings.usesMultiCamSession {
             return .unsupported("Depth monitor is unavailable in a multi-camera session")
         }
+        // CINDPT1028: Cinematic runs only on the back 1x Wide and the front Ultra Wide, and
+        // neither offers a depth format (iPhone 18 Pro Max: "Back Camera has no depth sensor",
+        // "No depth in the 3840×2160 format"). The LiDAR camera has no Cinematic formats.
+        if mode == .cinematic {
+            return .unsupported("Depth monitor is unavailable in Cinematic")
+        }
         // LIDAR1024T: 토글은 그래프를 다시 만든다(깊이 카메라로 기기를 바꾼다). 녹화 중에는
         // 기기를 바꿀 수 없으므로 다른 상단 컨트롤과 같은 규칙을 적용한다.
         if isRecording { return .disabled("Unavailable while recording") }
@@ -1109,7 +1126,7 @@ struct CameraControlsView: View {
     }
 
     private var depthMonitorDeviceAvailable: Bool {
-        capability.hasDepthMonitorDevice(
+        mode != .cinematic && capability.hasDepthMonitorDevice(
             at: settings.position,
             lensID: settings.lensID,
             zoomFactor: settings.zoomFactor
@@ -1290,8 +1307,7 @@ struct CameraControlsView: View {
             // 7. LUT / color filter (hidden in action mode)
             if showsLUTButton {
                 Button(action: onLUT) {
-                    Image(systemName: "camera.filters")
-                        .foregroundStyle(lutIsActive ? .yellow : .white)
+                    LUTRGBIcon(isActive: lutIsActive)
                         .rotationEffect(.degrees(contentRotationDegrees))
                 }
                 .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
@@ -3238,4 +3254,27 @@ struct CameraControlsView: View {
             )
             .ignoresSafeArea()
         }
+}
+
+/// LUTRGB1028: the color filter icon's three rings read red, green, blue clockwise from the top.
+/// The active state fills them lightly instead of turning the icon yellow.
+private struct LUTRGBIcon: View {
+    let isActive: Bool
+
+    var body: some View {
+        let colors: [Color] = [.red, .green, .blue]
+        ZStack {
+            ForEach(0..<3, id: \.self) { index in
+                // Clockwise from 12 o'clock: top, lower right, lower left.
+                let angle = -Double.pi / 2 + Double(index) * 2 * Double.pi / 3
+                Circle()
+                    .fill(colors[index].opacity(isActive ? 0.35 : 0))
+                    .overlay(Circle().stroke(colors[index], lineWidth: 1.6))
+                    .frame(width: 12, height: 12)
+                    .offset(x: cos(angle) * 4.5, y: sin(angle) * 4.5)
+            }
+        }
+        .frame(width: 24, height: 24)
+        .accessibilityHidden(true)
+    }
 }

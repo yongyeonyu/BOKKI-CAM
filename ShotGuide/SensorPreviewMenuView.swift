@@ -618,6 +618,23 @@ final class CameraPreviewCustomization: ObservableObject {
         panes.removeAll { $0 == pane }; panes.append(pane); order[key] = panes
     }
 
+    /// MPSWAP1028: two panes trade places (frame and stacking), so a sensor swap in a custom
+    /// layout moves the previews instead of only relabelling them.
+    func swapPanes(_ first: String, _ second: String, key: String) {
+        guard enabled.contains(key), first != second else { return }
+        let firstKey = key + "." + first, secondKey = key + "." + second
+        let firstRect = rectangles[firstKey]
+        rectangles[firstKey] = rectangles[secondKey]
+        rectangles[secondKey] = firstRect
+        if var panes = order[key] {
+            let i = panes.firstIndex(of: first), j = panes.firstIndex(of: second)
+            if let i { panes[i] = second }
+            if let j { panes[j] = first }
+            order[key] = panes
+        }
+        save()
+    }
+
     func zIndex(_ pane: String, key: String) -> Double { Double(order[key]?.firstIndex(of: pane) ?? -1) }
     func finish() { editing = false; save() }
     private func save() {

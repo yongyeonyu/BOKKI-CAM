@@ -881,7 +881,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                     image: filtered, backgroundMask: backgroundMask,
                     apertureFNumber: softwareApertureFNumber,
                     lighting: portraitLighting, lightingIntensity: portraitLightingIntensity,
-                    maskSource: segmentationSample?.source == "avdepthdata_preview" ? .depth : .personSegmentation
+                    maskSource: segmentationSample?.source == "avdepthdata_preview" ? .depth : .personSegmentation,
+                    builtInNormalization: true
                 )
                 filtered = effects.image
                 if effects.lightingStatus.unavailableReason != nil {

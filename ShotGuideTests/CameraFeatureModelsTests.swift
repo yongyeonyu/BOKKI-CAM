@@ -586,6 +586,38 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(VideoFramingGeometry.croppedSize(source: .zero, ratio: 4 / 3), .zero)
     }
 
+    /// CRTPIP1028: Creator's PiP leaves the camera box in the preview, stays inside the prompt
+    /// band, and the recording (`clamped`) puts it at the nearest edge of the frame.
+    func testCRTPIP1028FreePiPMovesOutsideTheBoxAndRecordsAtTheEdge() {
+        let layout = MultiCamFreePiPLayout(main: CGRect(x: 0, y: 100, width: 400, height: 300),
+                                           canvas: CGRect(x: 0, y: 100, width: 400, height: 700))
+        let start = MultiCamPreviewNormalizedRect(x: 0.6, y: 0.1, width: 0.3, height: 0.3)
+        // Drag 450 pt down: below the camera box, over the prompt band.
+        let moved = layout.moved(start, by: CGPoint(x: 0, y: 450), mask: .roundedRectangle, outputAspectRatio: nil)
+        let frame = layout.pipFrame(moved, mask: .roundedRectangle, outputAspectRatio: nil)
+        XCTAssertGreaterThan(frame.minY, layout.main.maxY, "the PiP left the camera box")
+        XCTAssertTrue(layout.canvas.insetBy(dx: -0.5, dy: -0.5).contains(frame), "it stays inside the band")
+        XCTAssertGreaterThan(moved.y, 1)
+        let recorded = moved.clamped(minimumSize: .zero)
+        XCTAssertEqual(recorded.y + recorded.height, 1, accuracy: 0.0001, "recorded at the bottom edge")
+        XCTAssertEqual(recorded.x, moved.x, accuracy: 0.0001)
+        // A drag far past the band stops at its edge.
+        let far = layout.moved(start, by: CGPoint(x: 0, y: 5_000), mask: .roundedRectangle, outputAspectRatio: nil)
+        XCTAssertEqual(layout.pipFrame(far, mask: .roundedRectangle, outputAspectRatio: nil).maxY,
+                       layout.canvas.maxY, accuracy: 0.5)
+    }
+
+    func testCRTPIP1028FreePiPPinchKeepsItsCentre() {
+        let layout = MultiCamFreePiPLayout(main: CGRect(x: 0, y: 0, width: 400, height: 400),
+                                           canvas: CGRect(x: 0, y: 0, width: 400, height: 800))
+        let current = MultiCamPreviewNormalizedRect(x: 0.2, y: 1.2, width: 0.3, height: 0.3)
+        let resized = layout.resized(current, scale: 1.5, mask: .roundedRectangle, outputAspectRatio: nil,
+                                     startSize: CGSize(width: 0.3, height: 0.3))
+        XCTAssertEqual(resized.width, 0.45, accuracy: 0.0001)
+        XCTAssertEqual(resized.x + resized.width / 2, 0.35, accuracy: 0.0001)
+        XCTAssertEqual(resized.y + resized.height / 2, 1.35, accuracy: 0.0001)
+    }
+
     func testHZLENS0001OnlySystemZoomFactorsAreShown() {
         for system in [0.5, 0.6] {
             let ultra = CameraLens(id: "ultra", position: .back, kind: .ultraWide,

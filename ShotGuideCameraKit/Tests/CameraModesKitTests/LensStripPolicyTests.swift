@@ -90,6 +90,16 @@ final class LensStripPolicyTests: XCTestCase {
                                                                    lenses: back))
     }
 
+    func testALensChosenInTheSensorMenuLightsItsOwnNumber() {
+        for lens in back where !lens.isVirtual {
+            let zoom = LensStripPolicy.zoom(forLens: lens)
+            let strip = presets(.video, active: [])
+            XCTAssertTrue(strip.contains { LensStripPolicy.isSelected($0, zoomFactor: zoom) }, lens.id)
+            XCTAssertEqual(LensStripPolicy.lensID(forPreset: zoom, mode: .video, isFront: false, lenses: back),
+                           lens.id, "tapping the lit number keeps \(lens.id)")
+        }
+    }
+
     func testSelectionTolerance() {
         XCTAssertTrue(LensStripPolicy.isSelected(2, zoomFactor: 2.05))
         XCTAssertFalse(LensStripPolicy.isSelected(2, zoomFactor: 2.1))

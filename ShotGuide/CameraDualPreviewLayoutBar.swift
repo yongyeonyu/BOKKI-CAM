@@ -23,13 +23,9 @@ struct DualPreviewLayoutBar: View {
     let onToggleRideHUDDerivedOutput: () -> Void
     let onSetRideHUDOpacity: (Double) -> Void
     let onSetRideHUDMapBackgroundEnabled: (Bool) -> Void
-    let onPromptEdit: () -> Void
-    let onPromptOpenTextFile: () -> Void
-    let onPromptSettings: () -> Void
     let creatorPromptPresentation: CreatorPromptPresentation
     let onSelectCreatorPromptPresentation: (CreatorPromptPresentation) -> Void
     @State private var isRideHUDMenuPresented = false
-    @State private var isPromptMenuPresented = false
 
     var body: some View {
         HStack(spacing: 4) {
@@ -63,7 +59,8 @@ struct DualPreviewLayoutBar: View {
                 .overlay(.white.opacity(0.35))
             if selected == .pictureInPicture {
                 Button(action: onToggleMask) {
-                    Image(systemName: mask == .circle ? "circle.fill" : "rectangle.roundedtop.fill")
+                    // PIPICN1028: the rounded mask reads as the tall PiP window itself.
+                    Image(systemName: mask == .circle ? "circle.fill" : "rectangle.portrait.fill")
                         .frame(width: 44, height: 44)
                 }
                 .disabled(isRideHUDEditing || isCustomLayoutEditing)
@@ -89,49 +86,7 @@ struct DualPreviewLayoutBar: View {
                 .accessibilityValue(creatorPromptPresentation.localizedTitle)
                 .accessibilityHint(creatorPromptPresentation.toggled.localizedTitle)
                 .accessibilityIdentifier("shotguide.creator.prompt.presentation")
-                Button {
-                    isPromptMenuPresented.toggle()
-                } label: {
-                    // FIX26-1028: "Prompt" wrapped to "Pro / mpt" once the layout label got wider.
-                    Label("Prompt", systemImage: "text.bubble")
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .popover(
-                    isPresented: $isPromptMenuPresented,
-                    attachmentAnchor: .rect(.bounds),
-                    arrowEdge: .top
-                ) {
-                    CameraBoundedScrollContent(maxHeight: 260) {
-                        Button {
-                            onPromptEdit()
-                            isPromptMenuPresented = false
-                        } label: {
-                            Label("Edit Prompt", systemImage: "pencil")
-                        }
-                        .disabled(isRecording || isRideHUDEditing)
-                        Button {
-                            onPromptOpenTextFile()
-                            isPromptMenuPresented = false
-                        } label: {
-                            Label("Open Text File", systemImage: "doc.text")
-                        }
-                        .disabled(isRecording)
-                        Button {
-                            onPromptSettings()
-                            isPromptMenuPresented = false
-                        } label: {
-                            Label("Display Settings", systemImage: "slider.horizontal.3")
-                        }
-                        .disabled(isRecording)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .cameraTopPopoverSurface()
-                }
-                .accessibilityLabel("Prompt")
-                .accessibilityIdentifier("shotguide.creator.prompt.menu")
+                // PRMMNU1028: prompt edit / file / settings moved to the reader's own controls.
             } else {
                 Button {
                     isRideHUDMenuPresented.toggle()

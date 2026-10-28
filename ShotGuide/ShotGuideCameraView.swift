@@ -90,7 +90,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var creatorEditorFocused = false
     @State private var creatorPromptPresentationOverride: CreatorPromptPresentation?
     @State private var creatorPromptDimmingOverride: Double?
-    @State private var creatorPromptOpenFileRequest = 0
+    @State private var creatorPromptImporting = false
     @State private var keyboardVisibleTop: CGFloat?
     @State private var rideHUDLayout: RideHUDLayoutSnapshot
     @State private var keyboardHeight: CGFloat = 0
@@ -382,11 +382,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             let creatorPromptAvailableBottom = isCreatorPromptEditing
                 ? keyboardSafeBottom
                 : min(cameraLayout.bottomControlsTop, keyboardSafeBottom)
+            // PRMEDT1028: the script editor uses the whole screen from the top safe edge down to
+            // the keyboard; reading keeps the area below the top controls.
+            let creatorPromptAvailableTop = isCreatorPromptEditing ? safeTop : cameraLayout.previewTop
             let creatorPromptAvailable = CameraOverlayKit.NormalizedRect(
                 x: Double(safeLeading / max(proxy.size.width, 1)),
-                y: Double(cameraLayout.previewTop / max(proxy.size.height, 1)),
+                y: Double(creatorPromptAvailableTop / max(proxy.size.height, 1)),
                 width: Double(safeWidth / max(proxy.size.width, 1)),
-                height: Double(max(1, creatorPromptAvailableBottom - cameraLayout.previewTop)
+                height: Double(max(1, creatorPromptAvailableBottom - creatorPromptAvailableTop)
                     / max(proxy.size.height, 1))
             )
             let creatorBaseGeometry = CreatorPromptLayoutEngine().geometry(
@@ -448,6 +451,22 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     height: proxy.size.height + safeTop + proxy.safeAreaInsets.bottom
                 )
                 : creatorFramingFrame
+            // CRTPIP1028: Creator's PiP may leave the camera box like Multi Camera's PiP. The
+            // preview then spans the screen, keeps the main camera in its box, and lets the PiP
+            // move anywhere in the prompt band; the recording places it at the nearest edge.
+            let creatorFreePiP: MultiCamFreePiPLayout? = {
+                guard camera.settings.mode == .creator, !camera.settings.isSingleSensorCreator,
+                      previewSurface == .multiCam, camera.dualPreviewConfiguration.mode == .pictureInPicture,
+                      !isCreatorPromptEditing else { return nil }
+                let global = proxy.frame(in: .global).origin
+                let band = CGRect(x: CGFloat(creatorPromptAvailable.x) * proxy.size.width,
+                                  y: CGFloat(creatorPromptAvailable.y) * proxy.size.height,
+                                  width: CGFloat(creatorPromptAvailable.width) * proxy.size.width,
+                                  height: CGFloat(creatorPromptAvailable.height) * proxy.size.height)
+                    .union(creatorCameraFrame)
+                return MultiCamFreePiPLayout(main: creatorCameraFrame.offsetBy(dx: global.x, dy: global.y),
+                                             canvas: band.offsetBy(dx: global.x, dy: global.y))
+            }()
             ZStack {
                 Color.black.ignoresSafeArea()
 
@@ -603,7 +622,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 DispatchQueue.main.async {
                                     if dualHUDVideoFrames != frames { dualHUDVideoFrames = frames }
                                 }
-                            }
+                            },
+                            freePiPLayout: creatorFreePiP
                         )
                         .overlay {
                             if camera.settings.horizonLockMode.isEnabled {
@@ -658,9 +678,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             ? max(1, multiPhotoPreviewBottom - multiPhotoPreviewTop) : proxy.size.height
                     )))
                     .frame(
-                        width: camera.settings.mode == .creator
+                        width: camera.settings.mode == .creator && creatorFreePiP == nil
                             ? creatorCameraFrame.width : proxy.size.width,
-                        height: camera.settings.mode == .creator
+                        height: camera.settings.mode == .creator && creatorFreePiP == nil
                             ? creatorCameraFrame.height : proxy.size.height
                     )
                     .clipped()
@@ -668,15 +688,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         isEnabled: camera.settings.mode == .creator && previewSurface == .single
                     ))
                     .position(
-                        x: camera.settings.mode == .creator
+                        x: camera.settings.mode == .creator && creatorFreePiP == nil
                             ? creatorCameraFrame.midX : proxy.size.width / 2,
-                        y: camera.settings.mode == .creator
+                        y: camera.settings.mode == .creator && creatorFreePiP == nil
                             ? creatorCameraFrame.midY : proxy.size.height / 2
                     )
                     // FLTCRN1001: the image-corner menus must stay above the
                     // controls' full-canvas touch surface, even with HUD enabled.
                     // Expanded settings retain their overlay priority.
-                    .zIndex(previewSurface == .multiPhoto ? (controlsExpanded ? 1 : 3) : 0)
+                    // CRTPIP1028: an independent prompt sits beside the camera box, so the free
+                    // PiP is drawn above it (touches outside the two panes pass through).
+                    .zIndex(previewSurface == .multiPhoto ? (controlsExpanded ? 1 : 3)
+                        : (creatorFreePiP != nil && creatorPromptPresentation != .overlay ? 6.5 : 0))
                     // Do not inherit the mode rail's animation for viewport geometry.
                     .transaction { transaction in
                         transaction.animation = nil
@@ -796,19 +819,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         onToggleRideHUDDerivedOutput: toggleRideHUDDerivedOutput,
                         onSetRideHUDOpacity: setRideHUDOpacity,
                         onSetRideHUDMapBackgroundEnabled: setRideHUDMapBackgroundEnabled,
-                        onPromptEdit: {
-                            guard camera.settings.mode == .creator, !camera.isRecording else { return }
-                            creatorPromptEditing = true
-                        },
-                        onPromptOpenTextFile: {
-                            guard camera.settings.mode == .creator, !camera.isRecording else { return }
-                            creatorPromptOpenFileRequest &+= 1
-                            showingCreatorSettings = true
-                        },
-                        onPromptSettings: {
-                            guard camera.settings.mode == .creator, !camera.isRecording else { return }
-                            showingCreatorSettings = true
-                        },
                         creatorPromptPresentation: creatorPromptPresentation,
                         onSelectCreatorPromptPresentation: setCreatorPromptPresentation
                     )
@@ -961,8 +971,17 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         presentation: creatorPromptPresentation,
                         dimming: creatorPromptDimmingValue,
                         isEditing: $creatorPromptEditing,
-                        editorFocused: $creatorEditorFocused
+                        editorFocused: $creatorEditorFocused,
+                        onOpenSettings: {
+                            guard !camera.isRecording else { return }
+                            showingCreatorSettings = true
+                        },
+                        onOpenFile: {
+                            guard !camera.isRecording else { return }
+                            creatorPromptImporting = true
+                        }
                     )
+                    .modifier(CreatorPromptFileImporter(isPresented: $creatorPromptImporting, script: $creatorScript))
                     .simultaneousGesture(
                         LongPressGesture(minimumDuration: 0.6).onEnded { _ in
                             guard creatorPromptPresentation == .overlay, !camera.isRecording,
@@ -981,8 +1000,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         )
                     )
                     // PRMCEN1002: the bounded prompt owns its reading controls
-                    // above full-canvas preview/menu positioning layers.
-                    .zIndex(6)
+                    // above full-canvas preview/menu positioning layers. PRMEDT1028: the
+                    // full-screen editor also sits above the top control rows.
+                    .zIndex(isCreatorPromptEditing ? 7.5 : 6)
                 }
 
                 if creatorPromptFrameEditing, camera.settings.mode == .creator,
@@ -1030,7 +1050,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     hasDepthDevice: camera.capability.hasDepthMonitorDevice(
                         at: camera.settings.position, lensID: camera.settings.lensID,
                         zoomFactor: camera.settings.zoomFactor)
-                ), !camera.settings.usesMultiCamSession, !isCreatorPromptEditing {
+                ), !camera.settings.usesMultiCamSession, !isCreatorPromptEditing,
+                   camera.settings.mode != .cinematic {  // CINDPT1028: no depth in Cinematic.
                     // DPTMOV1018A: drag to move, pinch to resize (like the HUD widget); placement is kept.
                     GeometryReader { monitorProxy in
                         PortraitDepthMonitorView(store: camera.sensorDriver.depthMonitor, sourceTitle: depthSourceTitle,
@@ -1983,7 +2004,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             showsRotationMenu = true
         }
         let sensors = previewSensorLenses(for: role, pane: pane)
-        let selectedSensorID = multiPane.map { $0 == .front ? camera.settings.dualFrontLensID : camera.settings.dualBackLensID } ?? selectedPreviewSensorID(for: role, pane: pane, sensors: sensors)
+        // SNSMNU1028A: the menu never reads "—"; an unlisted or missing id falls back to a listed lens.
+        let selectedSensorID = SensorMenuPolicy.selectedID(
+            preferred: [multiPane.map { $0 == .front ? camera.settings.dualFrontLensID : camera.settings.dualBackLensID }
+                ?? selectedPreviewSensorID(for: role, pane: pane, sensors: sensors),
+                        camera.capability.zoomReadback.activeLensID],
+            listed: sensors.map(\.id))
         let portrait = pane.map { $0 == .vertical } ?? (Int((multiPane.map { camera.dualPaneRotationAngle(for: $0) } ?? camera.previewRotationAngle(for: role)).rounded()) % 180 != 0)
         let options = multiPane.map { $0 == .front ? camera.availableDualFrontVideoOptions : camera.availableDualBackVideoOptions } ?? sensorVideoOptions(for: role, pane: pane)
         let videoResolution = pane.map { camera.dualAspectPreviewConfiguration.resolution(for: $0) }
@@ -2139,6 +2165,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                           let targetIndex = order.firstIndex(of: targetRole) else { return }
                     order.swapAt(sourceIndex, targetIndex)
                     multiPhotoRoleOrder = order
+                    // MPSWAP1028: in a custom layout the slots are stored per sensor; trade them
+                    // so the chosen sensor appears in this slot and the old one moves away.
+                    previewCustomization.swapPanes(role.rawValue, targetRole.rawValue, key: "photo")
                     camera.preferMultiPhotoCaptureRole(targetRole)
                 } else if dual {
                     camera.setDualSensor(lens.id, pane: multiPane ?? .back)
@@ -2146,9 +2175,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     var updated = camera.settings
                     updated.position = lens.position
                     updated.lensID = lens.id
-                    // FIX26-1028 (#3): cinematic chooses its device from the zoom, so the
-                    // 0.5x / 4x lens pick has to land on that lens's optical factor.
-                    updated.zoomFactor = camera.settings.mode == .cinematic ? lens.nativeZoomFactor : 1
+                    // SNSMNU1028A: every mode lands on the lens's own strip number (0.5, 1, 4),
+                    // so the zoom strip and the readback name the lens the menu shows.
+                    updated.zoomFactor = LensStripPolicy.zoom(forLens: lens.lensStripLens)
                     camera.applySettings(updated)
                 }
             },
@@ -2303,22 +2332,22 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         // Exclude "Auto ..." virtual devices (auto lens-switching) from the
         // sensor picker in single modes too — only physical lenses are listed.
         let lenses = camera.availableLenses.filter { !$0.isVirtualDevice }
-        // FIX26-1028 (#4): cinematic on the front only exists on lenses that advertise cinematic
-        // formats (iPhone 18 Pro Max: the ultra wide). Listing a lens with none showed an empty
-        // resolution page; the back keeps all three because its cinematic formats sit on the
-        // virtual device.
         // FIX26-1028: front Portrait runs on TrueDepth (built on the front wide lens) only.
         if camera.settings.mode == .portrait, camera.settings.position == .front {
             let wide = lenses.filter { $0.position == .front && $0.kind == .wide }
             if !wide.isEmpty { return wide }
         }
-        if camera.settings.mode == .cinematic, camera.settings.position == .front {
-            let capable = lenses.filter { lens in
-                camera.capability.formats.contains { $0.deviceID == lens.id && $0.supportsCinematicVideo }
-            }
-            if !capable.isEmpty { return capable }
+        // SNSMNU1028A: Cinematic lists only lenses with cinematic formats, on both sides
+        // (iPhone 18 Pro Max: back 1x Wide, front Ultra Wide). The others could never record it.
+        if camera.settings.mode == .cinematic {
+            let ids = SensorMenuPolicy.cinematicLensIDs(lenses.map(\.id), cinematicCapable: cinematicCapableLensIDs)
+            return lenses.filter { ids.contains($0.id) }
         }
         return lenses
+    }
+
+    private var cinematicCapableLensIDs: Set<String> {
+        Set(camera.capability.formats.filter(\.supportsCinematicVideo).map(\.deviceID))
     }
 
     private func selectedPreviewSensorID(
@@ -2394,7 +2423,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             dimming: creatorPromptDimmingBinding,
                             textColor: $creatorTextColor,
                             backgroundColor: $creatorBackgroundColor,
-                            openFileRequest: $creatorPromptOpenFileRequest,
                             isRecording: camera.isRecording || camera.countdown != nil,
                             onDone: closeSettingsPanels
                         )
@@ -3095,14 +3123,20 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             return landscapeCapturePreviewIsQuarterTurn ? 1 / ratio : ratio
         }
         let sourceRatio: CGFloat
-        if camera.settings.mode == .portrait, let source = photoCaptureSourceRaster,
+        // RESFIT1028: a sensor-menu resolution change sizes the viewport from the requested
+        // raster at once. The applied raster arrives only after the session reconfigures, so the
+        // preview used to fill the screen first and then shrink to 4:3.
+        let photoViewportRaster = (camera.settings.mode == .photo || camera.settings.mode == .portrait)
+            ? CGSize(width: camera.settings.photoResolution.width, height: camera.settings.photoResolution.height)
+            : photoCaptureSourceRaster
+        if camera.settings.mode == .portrait, let source = photoViewportRaster,
            CameraCaptureService.portraitNeedsAspectCrop(
                source, targetRatio: CameraCaptureService.portraitTargetLongShortRatio(camera.settings.photoResolution)) {
             // APRPOR1018E: the preview viewport is the selected-resolution crop; the layer fills it.
             let ratio = CameraCaptureService.portraitTargetLongShortRatio(camera.settings.photoResolution)
             sourceRatio = source.width >= source.height ? ratio : 1 / ratio
         } else if (camera.settings.mode == .photo || camera.settings.mode == .portrait),
-           let source = photoCaptureSourceRaster {
+           let source = photoViewportRaster {
             sourceRatio = source.width / source.height
         } else if camera.settings.mode.isPhotoMode {
             sourceRatio = switch camera.settings.aspectRatio {
