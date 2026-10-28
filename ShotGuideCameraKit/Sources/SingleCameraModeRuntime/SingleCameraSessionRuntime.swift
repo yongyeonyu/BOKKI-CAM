@@ -203,7 +203,7 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
             let active = session
             // A wedged session reports not-running anyway; the guard keeps a future
             // caller from waiting on a stop that can never finish.
-            guard !Self.isWedged(active), active.isRunning else { return }
+            guard !Self.isWedged(active), active.isRunning || active.isInterrupted else { return }
             active.stopRunning()
         }
     }
@@ -265,7 +265,9 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
         // FSTALL1026A: never touch a session whose startRunning() never returned.
         // Both calls below go through the media service that is already stuck.
         if isWedged(session) { return }
-        if session.isRunning { session.stopRunning() }
+        // FIX26-1028: an interrupted session reports isRunning == false but resumes on its own
+        // when the interruption ends, taking the camera back from its replacement. Stop it too.
+        if session.isRunning || session.isInterrupted { session.stopRunning() }
         session.beginConfiguration()
         session.controls.forEach(session.removeControl)
         for connection in session.connections { session.removeConnection(connection) }

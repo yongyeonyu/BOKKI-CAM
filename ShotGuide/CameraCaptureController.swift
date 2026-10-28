@@ -3398,6 +3398,11 @@ final class CameraCaptureController {
         let needsReconfiguration = (retryMultiCamFormat && updated.usesMultiCamSession
                 && appliedDualVideoConfiguration?.hasRequestedFormatMismatch == true)
             || previous.mode != updated.mode
+            // FIX26-1028 (zoom): with the depth monitor on, back photo/video below 2x runs on the
+            // LiDAR depth camera, whose zoom tops out at 1x. Crossing 2x must swap the device,
+            // otherwise 2x stayed clamped at 1x.
+            || (updated.depthMonitorEnabled && !updated.usesMultiCamSession && updated.position == .back
+                && (previous.zoomFactor < 1.95) != (updated.zoomFactor < 1.95))
             || previous.isSingleSensorCreator != updated.isSingleSensorCreator
             || previous.position != updated.position
             || previous.lensID != updated.lensID
@@ -12109,6 +12114,7 @@ final class CameraCaptureController {
                         fields: fields,
                         session: notification.object as? AVCaptureSession
                     )
+                    self.stopStrayCaptureSession(notification.object, trigger: "interruption_ended")
                     guard self.isLifecycleActive else { return }
                     if self.recordingFinalizeTask != nil {
                         self.interruptionRecoveryPending = true
@@ -12130,6 +12136,15 @@ final class CameraCaptureController {
                         return
                     }
                     self.resumePreview()
+                }
+            },
+            notifications.addObserver(
+                forName: AVCaptureSession.didStartRunningNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                Task { @MainActor [weak self] in
+                    self?.stopStrayCaptureSession(notification.object, trigger: "did_start_running")
                 }
             },
             notifications.addObserver(
@@ -12541,6 +12556,38 @@ final class CameraCaptureController {
 
     func dismissThermalWarning() {
         thermalWarningMessage = nil
+    }
+
+    /// FIX26-1028 ("Camera did not start"): diagnostics on iPhone 18 Pro Max showed an
+    /// untracked session of this app ("unknown": a retired graph) resuming when an interruption
+    /// ended and holding the camera. The current session was then interrupted with reason 3
+    /// (video device in use by another client), its start timed out, the retry built yet another
+    /// session, and the cycle ran until "Camera did not start" / AVError -11800 (-12780).
+    /// No untracked session may run: stop it as soon as it starts or resumes. Dual Aspect owns a
+    /// session this controller does not name, so it is left alone while that graph is active.
+    private func stopStrayCaptureSession(_ object: Any?, trigger: String) {
+        guard let session = object as? AVCaptureSession,
+              sessionName(for: session) == "unknown",
+              activeCaptureGraph != .dualAspect else { return }
+        nonisolated(unsafe) let stray = session
+        Task { @MainActor [weak self] in
+            // Let a graph hand-over finish naming its new session before judging it stray.
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, self.sessionName(for: stray) == "unknown",
+                  self.activeCaptureGraph != .dualAspect, !self.isModeTransitioning else { return }
+            // A wedged session can block on its own lock; never touch it on the main actor.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let inputs = stray.inputs.compactMap { ($0 as? AVCaptureDeviceInput)?.device.deviceType.rawValue }
+                let wasRunning = stray.isRunning
+                if wasRunning || stray.isInterrupted { stray.stopRunning() }
+                CameraDiagnostics.shared.record("stray_capture_session_stopped", fields: [
+                    "trigger": trigger,
+                    "was_running": String(wasRunning),
+                    "inputs": inputs.isEmpty ? "none" : inputs.joined(separator: ","),
+                    "family": stray is AVCaptureMultiCamSession ? "multi" : "single"
+                ])
+            }
+        }
     }
 
     private func sessionName(for object: Any?) -> String {

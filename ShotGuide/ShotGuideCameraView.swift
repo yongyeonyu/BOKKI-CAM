@@ -2307,6 +2307,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         // formats (iPhone 18 Pro Max: the ultra wide). Listing a lens with none showed an empty
         // resolution page; the back keeps all three because its cinematic formats sit on the
         // virtual device.
+        // FIX26-1028: front Portrait runs on TrueDepth (built on the front wide lens) only.
+        if camera.settings.mode == .portrait, camera.settings.position == .front {
+            let wide = lenses.filter { $0.position == .front && $0.kind == .wide }
+            if !wide.isEmpty { return wide }
+        }
         if camera.settings.mode == .cinematic, camera.settings.position == .front {
             let capable = lenses.filter { lens in
                 camera.capability.formats.contains { $0.deviceID == lens.id && $0.supportsCinematicVideo }

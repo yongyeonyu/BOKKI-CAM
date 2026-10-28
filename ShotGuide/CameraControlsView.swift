@@ -1483,6 +1483,8 @@ struct CameraControlsView: View {
         let existing = capability.zoomPresets.isEmpty
             ? [CameraZoomPreset(factor: settings.zoomFactor)] : capability.zoomPresets
         guard mode == .video || mode.isPhotoMode else { return existing }
+        // FIX26-1028: front Portrait always runs on TrueDepth; offer only its own zoom range.
+        if mode == .portrait, settings.position == .front { return existing }
         let sideLenses = capability.lenses.filter { $0.position == settings.position }
         let stable = CameraZoomPreset.stablePresets(
             physical: sideLenses.filter { !$0.isVirtualDevice },
@@ -1502,6 +1504,7 @@ struct CameraControlsView: View {
                         // FIX26-1028: one rule for every mode — the lens with the highest switch-over
                         // factor at or below the preset (0.5 ultra wide, 1 and 2 wide, 4 and 8 telephoto).
                         if mode == .video || mode.isPhotoMode,
+                           !(mode == .portrait && settings.position == .front),
                            let lens = availableLenses.filter({
                                !$0.isVirtualDevice && $0.position == settings.position
                                    && $0.minimumZoomFactor <= preset.factor + 0.01

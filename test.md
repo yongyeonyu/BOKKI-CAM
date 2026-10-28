@@ -1,3 +1,12 @@
+## FIX1028C — 인물(전면)·2배 줌·시네마틱 튕김·"Camera did not start" 근본원인 (미커밋, 2026-10-28)
+- 근거: iCloud `ShotGuideLogs-20261028-092621.jsonl` (build 111 세션 DE8D2A3D, F1625890; build 107/110 세션 B72B8DEC, 425D5AE9, 2D72EB54).
+- **2배 줌 무시**: 깊이 모니터 켜짐 → 후면 사진 2배 미만은 LiDAR 깊이 카메라로 대체, 이 장치 줌 상한 1.0 → `camera_zoom_applied requested_display 2.0 → applied 1.0 clamped`. 수정: 2배 경계를 넘는 줌 변경은 장치 재구성(`CameraCaptureController` needsReconfiguration). 8배는 로그상 정상 적용(applied 8.0).
+- **시네마틱 튕김**: 전면 시네마틱 진입 후 마이크 경로 갱신이 FOA를 none으로 바꾸고 오디오 출력 태그는 Stereo로 남음 → `session_commit_configuration_exception: Invalid spatialAudioChannelLayoutTag` 후 세션 종료. 수정: 갱신 시 비디오 외 모드는 FOA 유지 + `syncAudioDataOutputLayoutTag()`로 commit 전 태그 동기화.
+- **인물 전면 깨짐**: 저장된 Front Ultra Wide 렌즈로 실행(깊이 포맷 비활성 0x0) → Vision 분할 마스크가 정사각 4032x4032 프레임에 반 프레임 어긋남. 수정: 전면 인물은 항상 TrueDepth(`resolveDevice`), 줌 레일·센서 메뉴도 TrueDepth 기준만.
+- **Camera did not start(-11800/-12780)**: 현재 세션이 reason 3(다른 클라이언트가 사용 중)으로 중단, 같은 순간 앱 내부 미추적 세션("unknown")이 중단 해제 후 running=true로 재개해 카메라 점유 → 재시도 반복 후 실패. 수정: 미추적 세션 시작/재개 즉시 정지(`stray_capture_session_stopped` 기록), 세션 폐기 시 interrupted 상태도 stopRunning.
+- 실행: `xcodebuild ... -destination 'generic/platform=iOS' build-for-testing` → TEST BUILD SUCCEEDED (`build/validation/FIX26-1028/build24.log`), `Scripts/run_host_tests.sh` exit 0, `audit_design_tokens.sh` exit 0.
+- **미검증**: iPhone 18 Pro Max가 연결 끊김(unavailable)이라 실기기 확인 안 함. 장치 크래시 리포트도 못 받음.
+
 ## PORTRAIT1028 — 인물 미리보기 흐림 이상·설정 버튼 겹침·메뉴 자동 점검 (2026-10-28 새벽)
 - 요청: 대표님 "인물모드 이상함"(4:3, 전면, Studio), "미리보기가 전체인 경우 카메라 설정이 하단 메뉴랑 겹치지 않게", "시네마 모드 전면/후면 센서 변경 안됨·설정 아이콘 눌러도 안 됨", "앱의 모든 메뉴를 하나씩 다 변경해서 전부 확인", 이후 "난 자러간다. 알아서 다 수정해줘". 기기 `00008160-000E195A1140000A`.
 - **수정됨 — 설정 버튼 겹침**: `singleMenuFrameAboveLensStrip`(ShotGuideCameraView). 미리보기가 줌 레일 아래까지 내려가는 경우(16:9 비디오·시네마틱) 설정(슬라이더) 버튼을 레일 위 영역 안에 둔다. 기기 스크린샷 `build/validation/FIX26-1028/head-cinematic-front.png`에서 플립 버튼과 분리 확인. "시네마 모드 센서 변경·설정 아이콘 안 됨"은 이 겹침(설정 버튼이 플립 버튼 위를 덮음)으로 보고 같은 수정으로 처리. 전면/후면은 메뉴가 아니라 플립 버튼으로 바꾸는 구조(메뉴는 현재 면의 렌즈만 나열).

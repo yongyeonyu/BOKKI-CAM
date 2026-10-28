@@ -4980,6 +4980,7 @@ actor CameraCaptureService {
                     outputAttached = false
                     pendingVideoDataOutputRemoval = false
                 }
+                syncAudioDataOutputLayoutTag()
                 do { try Self.commitCatchingObjCException(session) }
                 catch {
                     requiresGraphReplacement = true
@@ -8051,6 +8052,15 @@ actor CameraCaptureService {
                     sessionKind: microphoneSessionKind,
                     audioSession: audioSession
                 )
+                // FIX26-1028 (cinematic crash): the policy above writes .none/.stereo, but Cinematic
+                // configures FOA like the session build does. Losing FOA while the data output kept
+                // its Stereo tag made the next commit throw "Invalid spatialAudioChannelLayoutTag".
+                if currentSettings.singleCameraMode != .video, !AirPodsTrackRecorder.shared.isActive,
+                   input.isMultichannelAudioModeSupported(.firstOrderAmbisonics),
+                   input.multichannelAudioMode != .firstOrderAmbisonics {
+                    input.multichannelAudioMode = .firstOrderAmbisonics
+                }
+                syncAudioDataOutputLayoutTag()
                 // Most built-in routes share one capture device. USB changes can expose a new device.
             if let device = CameraHardwareDiscovery.defaultAudioDevice(),
                device.uniqueID != input.device.uniqueID,
@@ -8061,9 +8071,12 @@ actor CameraCaptureService {
                 if swapped {
                     replacement.multichannelAudioMode = .none
                     session.addInput(replacement)
+                    currentAudioInputForLayout = replacement
                 } else {
                     session.addInput(input)
                 }
+                syncAudioDataOutputLayoutTag()
+                currentAudioInputForLayout = nil
                 // REVTOP1027 (E5): record the replacement only once the session accepted it;
                 // on a failed commit put the previous input back.
                 do {
@@ -8102,6 +8115,21 @@ actor CameraCaptureService {
                     "multichannel_mode": currentAudioInput.map { String($0.multichannelAudioMode.rawValue) } ?? "none",
                 "spatial_layout": String(audioDataOutput.spatialAudioChannelLayoutTag)
             ])
+        }
+    }
+
+    /// FIX26-1028: the audio data output's layout tag must follow the mic input's multichannel
+    /// mode (FOA: Stereo for Cinematic or HOA; anything else: Unknown) before the next commit.
+    private var currentAudioInputForLayout: AVCaptureDeviceInput?
+    private func syncAudioDataOutputLayoutTag() {
+        let input = currentAudioInputForLayout ?? currentAudioInput
+        let tag = input?.multichannelAudioMode == .firstOrderAmbisonics
+            ? (currentSettings.mode == .cinematic
+                ? kAudioChannelLayoutTag_Stereo
+                : kAudioChannelLayoutTag_HOA_ACN_SN3D | 4)
+            : kAudioChannelLayoutTag_Unknown
+        if audioDataOutput.spatialAudioChannelLayoutTag != tag {
+            audioDataOutput.spatialAudioChannelLayoutTag = tag
         }
     }
 
@@ -8644,6 +8672,13 @@ actor CameraCaptureService {
             }
         }
 
+        // FIX26-1028 (portrait): front Portrait needs TrueDepth depth. A saved front Ultra Wide
+        // lens has no active depth format, so the preview fell back to person segmentation on a
+        // square 4032x4032 frame and the blur mask landed half a frame off.
+        if settings.mode == .portrait, position == .front,
+           let trueDepth = devices.first(where: { $0.deviceType == .builtInTrueDepthCamera }) {
+            return ResolvedCameraDevice(device: trueDepth)
+        }
         if settings.mode == .portrait, position == .back,
            let lidar = portraitVariableApertureDepthDevice(for: settings, candidates: devices) {
             return ResolvedCameraDevice(device: lidar)
