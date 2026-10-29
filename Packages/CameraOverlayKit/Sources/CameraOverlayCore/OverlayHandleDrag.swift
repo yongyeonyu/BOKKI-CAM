@@ -19,6 +19,13 @@ public enum OverlayHandleDrag {
         return indices
     }
 
+    /// OVLSTR1029: a finished freehand stroke keeps only its handle points, so the segments
+    /// between handles are straight lines and every visible point is a vertex of its own.
+    public static func straightened(_ points: [OverlayNormalizedPoint], kind: OverlayVectorPathKind) -> [OverlayNormalizedPoint] {
+        guard kind == .freehand, points.count > 12 else { return points }
+        return handleIndices(pointCount: points.count, kind: kind).map { points[$0] }
+    }
+
     /// The path's points after moving the handle at `index` to `target`.
     public static func points(
         _ points: [OverlayNormalizedPoint],

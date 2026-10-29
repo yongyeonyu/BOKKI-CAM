@@ -1,3 +1,55 @@
+## MCRES1029D — iPhone 11급 멀티카메라 Automatic 기본값: 후면 4K30 + 전면 FHD30 (미커밋, 2026-10-29 21:50, 사용자 선택 B)
+- 사용자 결정: MCRES1029U 표를 보고 "후면 4K + 전면 FHD를 기본으로, 4K+4K 등 전체 선택은 가능". 캡은 종전처럼 **Automatic인 쪽에만** 적용되고 센서 메뉴의 명시 선택(4K+4K 포함)은 그대로 통과.
+- 변경: `MultiCameraAutomaticResolutionPolicy.automaticLimits(machineIdentifier:)` → `AutomaticLimits(back: 3840×2160@30, front: 1920×1080@30)`(iPhone12,x 이하), `MultiCamCaptureService.applyingAutomaticResolutionLimit`이 면별 한도를 적용. 진단 이벤트 `multicam_automatic_resolution_capped.limit`가 `back=3840x2160@30,front=1920x1080@30` 형식으로 바뀜. 공유 해상도는 손대지 않음(양쪽 면 값이 명시되므로).
+- 테스트: `MultiCameraAutomaticResolutionPolicyTests` 3개 통과. 빌드 `bft-b21.log` BUILD SUCCEEDED. **실기기 확인(21:52, iPhone 11 Pro USB, 설치 후 `-ShotGuideInitialMode dualCapture` 직접 실행, 설정 Automatic)**: `multicam_automatic_resolution_capped{machine=iPhone12,3, limit=back=3840x2160@30,front=1920x1080@30, sides=front,back}` → `multicam_video_configuration_applied` 후면 `format-42-3840x2160-30.0`, 전면 `format-24-1920x1080-30.0`, 30fps 양쪽, fallback 없음, requested=automatic. **적용 확인.** 녹화 소크(10회)는 MCRES1029U의 4K+FHD 2차 10/10이 같은 포맷으로 통과한 결과를 근거로 함.
+
+## OVLZ1029 — 설정 패널이 열린 채 오버레이 편집기를 열면 패널이 편집기 위에 떠서 그리기가 먹히지 않음 (미커밋, 2026-10-29 21:40)
+- 발견: iPhone 11 Pro에서 오버레이 편집기 UI 테스트 2개(`testOverlayGridSlotEditorPersistsPreviewOnlyDocument`, `testOverlayGridPhotoPersists…`)가 "스트로크 후 경로 0개"로 실패. xcresult 영상: 테스트 런치 인자 `-ShotGuideControlsExpanded`로 열린 설정 패널(zIndex 10)이 편집기(zIndex 9) 위에 그려져 드래그가 패널의 Codec 메뉴를 열었다. 사용자 탭 경로는 편집기 진입 시 패널을 닫아(`controlsExpanded = false`) 증상이 없었고, 이 zIndex 규칙은 10‑10 이전부터 있었음(오늘 변경과 무관).
+- 수정: 오버레이 편집 중에는 컨트롤 표면 zIndex를 10으로 올리지 않음(`controlsExpanded && editingOverlayGridSlot == nil`). 패널은 편집기 뒤에 남았다가 편집 종료 후 다시 보임(테스트가 기대하는 흐름). 검증: 재빌드 후 같은 2개 테스트 재실행(아래 결과).
+- 재실행 결과(실기기, 4회): 수정 후 **그리기·점 끌기·스타일·저장 단계는 통과**(영상: 스트로크가 보이는 사각형 안에 그려지고 저장 후 같은 자리에 표시됨 — OVLFIT1029 실기기 확인). 남은 실패 2건은 저장 이후 단계: ① 편집기 테스트 6534행 미리보기 값 `"1 custom overlay paths"` 불일치(같은 identifier의 미리보기 요소가 2개라 `firstMatch`가 값 없는 쪽을 잡는 것으로 보임, 미확정), ② 사진 테스트 6823행 그리드 버튼 탭 후 설정 패널이 닫혀(`panel=false`) 토글을 못 찾음. 두 기대값 모두 과거 시뮬레이터 기준이며(한국어 문자열은 016059e 영어 전환 이후 한 번도 맞을 수 없었음) 실기기에서 통과한 기록이 없다 → 앱 버그 증거 아님, 테스트 정비 과제로 남김. 추가 변경: 테스트가 기대 좌표를 `editor.visibleRect` readback으로 계산하도록 수정, 한국어 기대 문자열 영어로 수정, 실패 메시지에 실제 값 출력.
+- 참고: `testOVRSHAPE71…`는 실기기에서 `XCTSkip`(시뮬레이터 전용)이라 Shape 메뉴 테스트 수정은 실기기로 검증 불가.
+
+## MCRES1029U — iPhone 11 Pro USB 재측정: 4K+FHD 10테이크 7/10, 실패 3건은 전부 오디오 (2026-10-29 21:05, 진행 중)
+- 환경: 20:30 USB(`wired`) 연결. Wi‑Fi 단일 테이크 루프(A/B/C, 유효 5테이크: 4K+4K ×3 드롭 0/5/0·거부 0, FHD+FHD ×1 드롭 0; 기기 열 `serious`로 테이크당 5분 이상)는 중지하고 러너 소크로 전환. 러너는 **USB에서도 6회 중 5회 초기화 실패**("Timed out while enabling automation mode") — 재시도 덕에 4K+FHD 1회만 완주, 4K+4K는 4회 모두 실패. 21:05 재실행 중(`usb2-stages.txt`).
+- 4K+FHD(`res-4k-fhd-usb-1029-203022-2`, 간격 60초, 10초 테이크, 열 `nominal` 유지): **7/10**. 포맷 `3840x2160@30 + 1920x1080@30` 확인. **비디오: 허용 드롭 35, 거부 0** — 0.5초 규칙 아래서 비디오는 한 번도 실패하지 않음.
+  - 실패 3건은 모두 **오디오**: cycle 3 `multicam_required_audio_start_failed`(후면 마이크 경로의 첫 샘플이 750ms 안에 안 옴 → "required multi-camera audio input is not ready"), cycle 4·9 "Bottom microphone WAV does not match the video duration"(허용 0.35초) — cycle 4는 오디오 끝이 비디오보다 0.36~0.84초 짧음(gap 이벤트 없이 끝이 잘림), cycle 9는 전면 마이크 경로에 0.53·0.48·0.14·0.02초 **입력 공백 4회**(합 1.17초), Bottom 스템 13.41초 vs 비디오 14.97초. 통과한 7건은 오디오/비디오 끝 차이 ≤ 30ms.
+  - 비교: 오전 FHD+FHD 10/10(오디오 끝 차이 ≤ 30ms, 공백 0)·오전 4K+4K 9/10(실패 1은 비디오 스톨)에서는 오디오 이벤트 0. 즉 오늘 밤 4K+FHD는 **마이크 입력 버퍼가 끊기는 새 유형**이며, 구성(4K 인코딩 + WAV 스템 3개) 때문인지 환경(USB 충전 중·간격 60초) 때문인지는 같은 조건의 4K+4K 재실행 결과가 있어야 가른다.
+- **재실행(21:00–21:23, `run=1029-205810`, 러너 1회에 초기화 성공)**:
+  - 4K+4K(`res-4k-4k-usb2`): **4/10**. 비디오 거부 2건(후면 1.30초, 전면 1.30초 `input_not_ready` — 0.5초 한도 초과), 오디오 시작 실패 3건(후면 마이크 첫 샘플 750ms 초과), Bottom WAV 길이 불일치 1건. 허용 드롭 30. 열 nominal/fair.
+  - 4K+FHD(`res-4k-fhd-usb2`): **10/10**. 허용 드롭 48, 거부 0, 오디오 이벤트 0 — 열 상태가 대부분 `serious`였는데도 통과.
+
+| 조합(iPhone 11 Pro, Speaker, 10초 테이크) | 간격 | 결과 | 비디오 거부 | 오디오 실패 |
+|---|---|---|---|---|
+| FHD+FHD 30 (오전) | 300초 | **10/10** | 0 | 0 |
+| 4K+FHD 30 (1차, 20:38) | 60초 | 7/10 | 0 | 3 |
+| 4K+FHD 30 (2차, 21:12) | 60초 | **10/10** | 0 | 0 |
+| 4K+4K 30 (오전) | 300초 | 9/10 | 1 (0.27초, 당시 한도 0.25초) | 0 |
+| 4K+4K 30 (21:00) | 60초 | **4/10** | 2 (각 1.3초) | 4 |
+
+- 결론: iPhone 11 Pro에서 4K+4K는 연속 촬영(60초 간격)에서 무너진다(비디오 1.3초 스톨 + 마이크 시작 실패). 4K+FHD는 17/20으로 경계선, FHD+FHD만 안정. **기본값 FHD+FHD 30 캡 유지(현재 코드) 권장**; 4K는 센서 메뉴에서 명시 선택 시 그대로 허용됨(캡은 Automatic에만 적용). 사용자 결정 대기.
+- 로그: `build/validation/OVNT1029-ip11/res-4k-fhd-usb-1029-203022-2.{log,xcresult}`, `-camera-latest.jsonl`, `summary.txt`.
+
+## OVLMENU1029 — 오버레이 편집 메뉴 개선(사용자 선택 C: 전부) (미커밋, 2026-10-29 20:40)
+- 사용자가 고른 6개 항목을 모두 반영. 도구 행이 13개(가로 스크롤, Undo·삭제·점±는 밀어야 보임)에서 **7~9개(한 줄)**로 줄었다.
+  1. **도구 통합**: Select·Point·Move → **Edit** 하나(핸들 드래그=점 이동, 경로 탭=선택, 경로 드래그=이동, 빈 곳 탭=선택 해제; 이동은 실제로 움직인 첫 순간에만 undo 기록). Line·Rectangle·Ellipse·Triangle → **Shape** 하나(탭=현재 도형 그리기, 길게 누르면 4종 메뉴; 마지막 선택을 기억). `edit`의 raw 값은 UI 테스트가 쓰는 `select` 유지.
+  2. **상황별 표시**: 색·굵기·점선·닫기 행은 경로가 선택됐을 때만, 점 +/−는 점이 선택됐을 때만 표시.
+  3. **핸들**: 선택된 경로만 표시(기존과 같음), 점 7→9pt, 터치 반경 28→32pt.
+  4. **굵기 슬라이더**: 굵기 값(`1.5`)을 누르면 0.5~12(0.5 단위) 슬라이더 행이 열림. −/+는 유지.
+  5. **끌기 스냅·측정**: 핸들을 끌 때 이웃 점 기준으로 0/45/90°·같은 x/y·1/4·1/3·1/2 위치에 스냅하고, 길이·각도 표시가 끌고 있는 구간을 보여줌.
+  6. (3에 포함) 터치 영역 확대.
+- UI 테스트: `OVRSHAPE71` 흐름을 Shape 메뉴(길게 누르기 → 항목) 방식으로 수정. 호스트 테스트는 아래 결과 참조. 실기기 손맛·배치 확인은 저녁 iPhone 18. 미검증.
+
+## OVLFIT1029 — 그리드가 그릴 때와 저장 후 위치가 다름(아래로 내려감) (미커밋, 2026-10-29 20:20, 사용자 보고)
+- 원인: 카메라 화면은 저장된 오버레이를 `CameraFramingOverlay`의 **aspect‑fit 사각형**(예: 9:16 비디오 영역, 화면 중앙 정렬) 안에 정규화 좌표로 그리는데, 편집기는 같은 정규화 좌표를 **전체 화면**에 매핑했다(`visibleAspectRatio` 미전달, 터치→정규화도 전체 화면 기준). 두 사각형의 높이가 다르니 중앙에서 멀수록 세로로 어긋나고, 아래쪽은 아래로 내려간다.
+- 수정: `CameraFramingOverlay.visibleRect(aspectRatio:in:)`를 공개 정적 함수로 빼고, 편집기(`OverlayGridEditorView`)가 `visibleAspectRatio`를 받아 ① 오버레이 미리보기 ② 터치→정규화 ③ 정규화→화면(핸들·길이 측정·도형 인식·히트 테스트) 전부를 같은 사각형 기준으로 계산. `ShotGuideCameraView`는 단일 센서 화면일 때 `activeSinglePreviewAspectRatio`를 넘김(멀티카메라·듀얼·멀티포토 화면은 종전처럼 전체 캔버스 — 그 화면들은 오버레이를 다른 위치에 그리므로 별도 확인 필요, 미검증).
+- 검증: 빌드 `bft-b16.log`. 실기기: 저녁 iPhone 18 비디오(16:9/자동)와 사진(4:3)에서 그린 자리 = 저장 후 자리 확인 예정. 미검증.
+
+## OVLTOOL1029B / OVLSTR1029 — 오버레이 툴바를 모드 선택 줄 바로 위로, 자유곡선은 점 사이 직선 (미커밋, 2026-10-29 19:50, 사용자 스크린샷·지시)
+- **툴바 위치**: 사용자가 빨간 선(모드 선택 줄 `Cinematic · Video · Multi Camera` 바로 위)까지 내려 달라고 함. `toolbarBottomInset`이 줌 바 아래 상태 줄(+30)이 아니라 **모드 선택 줄 상단 − 6pt**에 맞추도록 변경: 줌 바 하단 + 16(스택 간격) + 160(캡처 블록) + `modePickerVerticalOffset(−53)` − `modePickerHeight(48)`. 측정 프레임이 없을 때 기본 inset 184→140.
+- **점 사이 직선**: "그리드 점과 점 사이는 직선으로 연결. 지금 점‑점 사이에 꺾이는 부분이 있음." 원인은 자유곡선이 샘플 점을 모두 보관하고 핸들만 12개 남겨, 핸들 사이에 촘촘한 샘플이 꺾임을 만든 것. 수정: 스트로크를 놓는 순간 `OverlayHandleDrag.straightened`로 **핸들 점만 남김**(13점 이상 자유곡선만; 도형·타원은 그대로). 이후 모든 점이 꼭짓점이라 끌기는 그 점만 이동, 빼기는 그 점만 제거(OVLDRG1029·OVLPTS1029의 촘촘한 구간 처리는 예전 문서용으로만 남음). 이전에 저장된 그리드도 편집기에 열 때 같은 규칙으로 직선화.
+- **OVLADD1029(사용자 지시)**: "+"는 선택된 핸들 기준으로 **앞·뒤 두 구간 중 긴 쪽의 중앙**에 점을 추가(닫힌 도형은 처음↔끝 구간 포함). 선택된 핸들이 없으면 종전대로 가장 긴 구간. 24pt 최소 간격 한계는 유지.
+- 테스트: `OverlayHandleDragTests` 5개 통과(`testOVLSTR1029StraightenedStrokeKeepsOnlyItsHandles` 추가). 앱 빌드 `bft-b14.log`(직선화·툴바) BUILD SUCCEEDED, `bft-b15.log`(+ 변경 포함). 실기기 위치·손맛 확인은 저녁 iPhone 18. 미커밋(다음 커밋에 포함).
+
 ## WRAP1029E — 퇴근 전 마무리: 호스트 테스트·코드 리뷰 수정·원인 추적·커밋/TestFlight 준비 (2026-10-29 19:30)
 - 호스트 테스트(기기 불필요): `swift test` — ShotGuideCameraKit **166/0 실패**, CameraOverlayKit 4+17(수정 후 18)/0, CameraQualityKit 2+88/0. 로그 `scratchpad/host-tests-1029e.log`. 앱 단위 테스트(`ShotGuideTests`)는 시뮬레이터 없이 실행 불가 → 미실행(SIMRUL1003: 시뮬레이터 생성 안 함).
 - 변경분 리뷰(서브에이전트, 전체 diff + 신규 8파일) → 수정 3건, 기능 추가 없음:

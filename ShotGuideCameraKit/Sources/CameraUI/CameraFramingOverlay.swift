@@ -263,6 +263,12 @@ public struct CameraFramingOverlay: View {
     }
 
     private func aspectFitRect(in size: CGSize) -> CGRect {
+        Self.visibleRect(aspectRatio: visibleAspectRatio, in: size)
+    }
+
+    /// OVLFIT1029: the rectangle the grid and overlay document are drawn into. The overlay
+    /// editor maps its touches through the same rule, so a saved grid lands where it was drawn.
+    public static func visibleRect(aspectRatio visibleAspectRatio: CGFloat?, in size: CGSize) -> CGRect {
         guard let visibleAspectRatio,
               visibleAspectRatio.isFinite,
               visibleAspectRatio > 0,

@@ -3557,28 +3557,36 @@ actor MultiCamCaptureService {
         to requested: DualCaptureVideoConfiguration
     ) -> DualCaptureVideoConfiguration {
         let machine = CameraDiagnostics.hardwareModel()
-        guard let limit = MultiCameraAutomaticResolutionPolicy.automaticLimit(machineIdentifier: machine),
-              let capped = CaptureVideoResolution(rawValue: "\(limit.width)x\(limit.height)") else { return requested }
+        guard let limits = MultiCameraAutomaticResolutionPolicy.automaticLimits(machineIdentifier: machine),
+              let backCap = CaptureVideoResolution(rawValue: "\(limits.back.width)x\(limits.back.height)"),
+              let frontCap = CaptureVideoResolution(rawValue: "\(limits.front.width)x\(limits.front.height)")
+        else { return requested }
         let frontCapped = requested.resolution(for: .front).isAutomatic
         let backCapped = requested.resolution(for: .back).isAutomatic
         guard frontCapped || backCapped else { return requested }
         CameraDiagnostics.shared.record("multicam_automatic_resolution_capped", fields: [
-            "machine": machine, "limit": "\(limit.width)x\(limit.height)@\(Int(limit.frameRate))",
+            "machine": machine,
+            "limit": "back=\(limits.back.width)x\(limits.back.height)@\(Int(limits.back.frameRate))"
+                + ",front=\(limits.front.width)x\(limits.front.height)@\(Int(limits.front.frameRate))",
             "sides": [frontCapped ? "front" : nil, backCapped ? "back" : nil].compactMap { $0 }.joined(separator: ",")
         ])
-        // A side whose frame rate is automatic (0) is pinned to the limit's rate as well.
-        func cappedRate(_ rate: Double?, when capped: Bool, fallback: Double) -> Double? {
-            capped && (rate ?? fallback) <= 0 ? limit.frameRate : rate
+        // A side whose frame rate is automatic (0) is pinned to its limit's rate as well.
+        func cappedRate(_ rate: Double?, when capped: Bool, limit: Double, fallback: Double) -> Double? {
+            capped && (rate ?? fallback) <= 0 ? limit : rate
         }
         return DualCaptureVideoConfiguration(
-            resolution: requested.resolution.isAutomatic ? capped : requested.resolution,
+            // The shared resolution only feeds a side without its own value; both capped sides
+            // get explicit values below, so it is left as requested.
+            resolution: requested.resolution,
             // The shared rate is pinned only when both sides are capped; an explicit side keeps
             // its own automatic pick through the per-side rates below.
-            frameRate: frontCapped && backCapped && requested.frameRate <= 0 ? limit.frameRate : requested.frameRate,
-            frontResolution: frontCapped ? capped : requested.frontResolution,
-            frontFrameRate: cappedRate(requested.frontFrameRate, when: frontCapped, fallback: requested.frameRate),
-            backResolution: backCapped ? capped : requested.backResolution,
-            backFrameRate: cappedRate(requested.backFrameRate, when: backCapped, fallback: requested.frameRate),
+            frameRate: frontCapped && backCapped && requested.frameRate <= 0 ? limits.back.frameRate : requested.frameRate,
+            frontResolution: frontCapped ? frontCap : requested.frontResolution,
+            frontFrameRate: cappedRate(requested.frontFrameRate, when: frontCapped, limit: limits.front.frameRate,
+                                       fallback: requested.frameRate),
+            backResolution: backCapped ? backCap : requested.backResolution,
+            backFrameRate: cappedRate(requested.backFrameRate, when: backCapped, limit: limits.back.frameRate,
+                                      fallback: requested.frameRate),
             codec: requested.codec,
             hdrEnabled: requested.hdrEnabled,
             performancePolicy: requested.performancePolicy,

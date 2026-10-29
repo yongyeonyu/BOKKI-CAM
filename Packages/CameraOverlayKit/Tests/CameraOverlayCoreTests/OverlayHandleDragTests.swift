@@ -54,4 +54,14 @@ final class OverlayHandleDragTests: XCTestCase {
         XCTAssertGreaterThan(moved[1].y, 0.5)
         XCTAssertEqual(moved[23], line[23], "the ends are adjacent, so no point lies in the wrapped span")
     }
+
+    func testOVLSTR1029StraightenedStrokeKeepsOnlyItsHandles() {
+        let straight = OverlayHandleDrag.straightened(line, kind: .freehand)
+        XCTAssertEqual(straight, [0, 3, 6, 9, 12, 15, 18, 21, 24].map { line[$0] })
+        XCTAssertEqual(OverlayHandleDrag.handleIndices(pointCount: straight.count, kind: .freehand), Array(0..<9),
+                       "every remaining point is a handle, so a drag moves just that vertex")
+        let sparse = Array(line.prefix(5))
+        XCTAssertEqual(OverlayHandleDrag.straightened(sparse, kind: .freehand), sparse)
+        XCTAssertEqual(OverlayHandleDrag.straightened(line, kind: .smoothClosed), line)
+    }
 }

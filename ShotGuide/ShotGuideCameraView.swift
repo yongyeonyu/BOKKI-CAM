@@ -1079,8 +1079,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         isPortrait: portraitLayout,
                         canvasSize: controlsCanvasSize
                     )
+                    // OVLZ1029: the overlay editor (zIndex 9) covers the expanded panel while a
+                    // grid is edited; the panel comes back when the editor closes.
                     .zIndex(
-                        controlsExpanded
+                        controlsExpanded && editingOverlayGridSlot == nil
                             ? 10
                             : isRideHUDEditing || previewCustomization.editing
                             ? 6
@@ -1187,6 +1189,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         initialDocument: overlayGridLibrary.document(for: editingOverlayGridSlot),
                         overlayPhoto: editingOverlayPhoto,
                         controlsBand: singleLensStripFrame,
+                        // OVLFIT1029: same aspect-fit rectangle as CameraLevelFramingOverlay below.
+                        visibleAspectRatio: previewSurface == .single ? activeSinglePreviewAspectRatio : nil,
                         onCancel: {
                             self.editingOverlayGridSlot = nil
                             self.editingOverlayPhoto = nil

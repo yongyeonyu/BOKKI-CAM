@@ -6476,8 +6476,28 @@ final class ShotGuideUITests: XCTestCase {
             withVelocity: .slow,
             thenHoldForDuration: 0
         )
-        let expectedAnchor = isSimulator ? "0.250,0.250" : "0.160,0.200"
-        XCTAssertTrue(waitForAccessibilityValue(expectedAnchor, in: anchorReadback, timeout: 10))
+        // OVLFIT1029: document coordinates are relative to the preview's aspect-fit rectangle,
+        // so the expected anchor is derived from the editor's visible-rect readback.
+        let visibleRectReadback = app.descendants(matching: .any)
+            .matching(identifier: "shotguide.camera.overlayGrid.editor.visibleRect")
+            .firstMatch
+        XCTAssertTrue(visibleRectReadback.waitForExistence(timeout: 10))
+        let rectParts = (visibleRectReadback.value as? String ?? "").split(separator: ",").compactMap { Double($0) }
+        XCTAssertEqual(rectParts.count, 4, "visible rect readback")
+        let canvasFrame = canvas.frame
+        let expectedX = (anchorDestinationOffset.dx * canvasFrame.width - (rectParts.count == 4 ? rectParts[0] : 0))
+            / (rectParts.count == 4 ? rectParts[2] : canvasFrame.width)
+        let expectedY = (anchorDestinationOffset.dy * canvasFrame.height - (rectParts.count == 4 ? rectParts[1] : 0))
+            / (rectParts.count == 4 ? rectParts[3] : canvasFrame.height)
+        let anchorMatches = NSPredicate { object, _ in
+            guard let value = (object as? XCUIElement)?.value as? String else { return false }
+            let parts = value.split(separator: ",").compactMap { Double($0) }
+            // Snapping (grid anchors, neighbour alignment) may move the point by up to ~2 %.
+            return parts.count == 2 && abs(parts[0] - expectedX) < 0.025 && abs(parts[1] - expectedY) < 0.025
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: anchorMatches, object: anchorReadback)],
+                                      timeout: 10), .completed,
+                       "anchor \(anchorReadback.value ?? "nil") expected ≈ \(expectedX),\(expectedY)")
         XCTAssertTrue(delete.isEnabled)
         delete.tap()
         XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
@@ -6509,7 +6529,8 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.camera.overlayGrid.preview")
             .firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("1 custom overlay paths", in: preview, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValue("1 custom overlay paths", in: preview, timeout: 10),
+                      "preview=\(preview.value ?? "nil") grid=\(grid.value ?? "nil") previews=\(app.descendants(matching: .any).matching(identifier: "shotguide.camera.overlayGrid.preview").count)")
         XCTAssertTrue(capture.isEnabled && capture.isHittable)
         keepScreenshot("CAM30GRID1-overlay-grid-saved-preview")
 
@@ -6647,20 +6668,24 @@ final class ShotGuideUITests: XCTestCase {
             .matching(identifier: "shotguide.camera.overlayGrid.editor.style")
             .firstMatch
         let toolbar = app.scrollViews["shotguide.camera.overlayGrid.toolbar"]
-        let rectangle = app.buttons["shotguide.camera.overlayGrid.tool.rectangle"]
-        let ellipse = app.buttons["shotguide.camera.overlayGrid.tool.ellipse"]
+        // OVLMENU1029: the four shapes sit behind one Shape button; long-press lists them.
+        let shape = app.buttons["shotguide.camera.overlayGrid.tool.shape"]
+        func pickShape(_ name: String) {
+            if !shape.isHittable { toolbar.swipeLeft() }
+            shape.press(forDuration: 0.8)
+            let item = app.buttons["shotguide.camera.overlayGrid.tool.\(name)"]
+            XCTAssertTrue(item.waitForExistence(timeout: 5), name)
+            item.tap()
+        }
         XCTAssertTrue(canvas.waitForExistence(timeout: 10))
         XCTAssertTrue(pathCount.waitForExistence(timeout: 10))
         XCTAssertTrue(selectedPath.waitForExistence(timeout: 10))
         XCTAssertTrue(styleReadback.waitForExistence(timeout: 10))
         XCTAssertTrue(toolbar.waitForExistence(timeout: 10))
-        XCTAssertTrue(rectangle.waitForExistence(timeout: 10))
-        XCTAssertTrue(ellipse.waitForExistence(timeout: 10))
-        XCTAssertEqual(rectangle.label, "Rectangle")
-        XCTAssertEqual(ellipse.label, "Ellipse")
+        XCTAssertTrue(shape.waitForExistence(timeout: 10))
         XCTAssertEqual(app.buttons["shotguide.camera.overlayGrid.save"].label, "Save")
 
-        rectangle.tap()
+        pickShape("rectangle")
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.32)).press(
             forDuration: 0.05,
             thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.58)),
@@ -6670,9 +6695,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("Yellow|1.5|Solid|Closed", in: styleReadback, timeout: 10))
 
-        if !ellipse.isHittable { toolbar.swipeLeft() }
-        XCTAssertTrue(ellipse.isHittable)
-        ellipse.tap()
+        pickShape("ellipse")
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.42)).press(
             forDuration: 0.05,
             thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.70)),
@@ -6787,7 +6810,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertTrue(preview.waitForExistence(timeout: 10))
         XCTAssertTrue(
             waitForAccessibilityValue(
-                "50% 오버레이 사진, 1 custom overlay paths",
+                "50% overlay photo, 1 custom overlay paths",
                 in: preview,
                 timeout: 10
             )
@@ -6797,7 +6820,8 @@ final class ShotGuideUITests: XCTestCase {
         let grid = app.buttons["shotguide.camera.grid"]
         XCTAssertTrue(grid.waitForExistence(timeout: 10))
         grid.tap()
-        XCTAssertTrue(app.buttons["shotguide.camera.overlayGrid.photo.toggle.2"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.buttons["shotguide.camera.overlayGrid.photo.toggle.2"].waitForExistence(timeout: 2),
+                      "grid=\(grid.value ?? "nil") panel=\(app.scrollViews["shotguide.camera.expandedPanel"].exists) toggles=\(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'shotguide.camera.overlayGrid.photo.toggle'")).count)")
 
         app.terminate()
         app.launchArguments = [
