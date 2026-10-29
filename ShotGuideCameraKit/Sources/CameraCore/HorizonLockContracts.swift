@@ -92,13 +92,15 @@ public struct HorizonLockSupport: Equatable, Sendable {
     public let sourceWidth: Int
     public let sourceHeight: Int
     public let frameRate: Double
+    /// HZFIX1029: the user's fixed leveling angle; nil keeps the mode's default crop.
+    public var fixedCropMaximumDegrees: Double? = nil
 
     /// Horizon rendering is a fixed crop from the selected source dimensions.
     public var outputDimensions: HorizonLockOutputDimensions {
         let dimensions = HorizonLockGeometry.outputDimensions(
             width: sourceWidth,
             height: sourceHeight,
-            maximumCorrectionDegrees: mode.fixedCropMaximumDegrees
+            maximumCorrectionDegrees: fixedCropMaximumDegrees ?? mode.fixedCropMaximumDegrees
         )
         return HorizonLockOutputDimensions(width: dimensions.width, height: dimensions.height)
     }

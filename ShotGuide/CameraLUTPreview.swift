@@ -876,9 +876,25 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         // runs against a placeholder frame.
         if portraitMode {
             let state: String
+            var portraitEffectsMask: CIImage?
             if !preparingLUT, let backgroundMask, requiresMask {
+                // PORHEAT1030: the delivered frame is the photo raster (12 MP on iPhone 11 Pro)
+                // and the blur ran on all of it at up to 24 fps, which took the A13 to a
+                // "serious" thermal state within two minutes. The effects only need the pixels
+                // that reach the drawable, so the frame and its mask are scaled to the fill
+                // size first; the later fit/fill scale then becomes 1.
+                let drawable = view.drawableSize
+                let fill = max(drawable.width / max(filtered.extent.width, 1),
+                               drawable.height / max(filtered.extent.height, 1))
+                if drawable.width > 0, drawable.height > 0, fill < 0.98 {
+                    let shrink = CGAffineTransform(scaleX: fill, y: fill)
+                    filtered = filtered.transformed(by: shrink)
+                    portraitEffectsMask = backgroundMask.transformed(by: shrink)
+                } else {
+                    portraitEffectsMask = backgroundMask
+                }
                 let effects = PortraitEffectsRenderer.render(
-                    image: filtered, backgroundMask: backgroundMask,
+                    image: filtered, backgroundMask: portraitEffectsMask ?? backgroundMask,
                     apertureFNumber: softwareApertureFNumber,
                     lighting: portraitLighting, lightingIntensity: portraitLightingIntensity,
                     maskSource: segmentationSample?.source == "avdepthdata_preview" ? .depth : .personSegmentation,
@@ -910,7 +926,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 CameraDiagnostics.shared.record("portrait_preview_effects_state", fields: [
                     "state": state, "mask": segmentationSample?.source ?? "unavailable",
                     "aperture": softwareApertureFNumber.map { String(format: "f/%.1f", $0) } ?? "off",
-                    "lighting": portraitLighting.rawValue
+                    "lighting": portraitLighting.rawValue,
+                    "effects_extent": "\(Int(filtered.extent.width))x\(Int(filtered.extent.height))"
                 ])
             }
         } else if !preparingLUT, softwareApertureActive, let fNumber = softwareApertureFNumber,

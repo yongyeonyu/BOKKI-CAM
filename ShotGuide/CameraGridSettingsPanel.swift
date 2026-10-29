@@ -28,6 +28,9 @@ struct CameraGridSettingsPanel: View {
     let onOverlayGridSlot: (CameraOverlayGridSlot) -> Void
     let onOverlayGridPhotoSelected: (CameraOverlayGridSlot, PhotosPickerItem) -> Void
     let onOverlayGridPhotoRemoved: (CameraOverlayGridSlot) -> Void
+    let onOverlaySlotToggle: (CameraOverlayGridSlot) -> Void
+    let onOverlayGridLayerToggle: (CameraOverlayGridSlot) -> Void
+    let onOverlayPhotoLayerToggle: (CameraOverlayGridSlot) -> Void
     let gridPresetTitle: (CameraGridPreset) -> String
 
     @ViewBuilder
@@ -48,58 +51,91 @@ struct CameraGridSettingsPanel: View {
                 .foregroundStyle(.white.opacity(0.68))
                 .padding(.top, 4)
 
+            // OVLSEP1030: one checkbox per slot (show/hide), then its Grid and Photo layers as
+            // their own checkboxes. The pencil opens the editor; the trash removes the photo.
             ForEach(CameraOverlayGridSlot.allCases) { slot in
-                VStack(alignment: .leading, spacing: 2) {
+                let active = settings.overlayGridSlot == slot
+                let hasGrid = configuredOverlayGridSlots.contains(slot)
+                let hasPhoto = configuredOverlayPhotoSlots.contains(slot)
+                VStack(alignment: .leading, spacing: 0) {
                     Button {
-                        isGridSelectionPopoverPresented = false
-                        onOverlayGridSlot(slot)
+                        onOverlaySlotToggle(slot)
                     } label: {
-                        Label("Overlay \(slot.rawValue)", systemImage: overlayGridSlotSymbolName(slot))
+                        Label("Overlay \(slot.rawValue)", systemImage: active ? "checkmark.square.fill" : "square")
                     }
                     .accessibilityIdentifier("shotguide.camera.overlayGrid.slot.\(slot.rawValue)")
                     .accessibilityValue(overlayGridSlotAccessibilityValue(slot))
 
-                    if configuredOverlayPhotoSlots.contains(slot) {
+                    HStack(spacing: 4) {
+                        Button {
+                            onOverlayGridLayerToggle(slot)
+                        } label: {
+                            Label(hasGrid ? "Grid" : "Grid · none",
+                                  systemImage: active && settings.overlayShowsGrid && hasGrid ? "checkmark.square.fill" : "square")
+                                .font(.subheadline)
+                        }
+                        .disabled(!hasGrid)
+                        .opacity(hasGrid ? 1 : 0.5)
+                        .accessibilityIdentifier("shotguide.camera.overlayGrid.layer.grid.\(slot.rawValue)")
                         Button {
                             isGridSelectionPopoverPresented = false
-                            onOverlayGridPhotoRemoved(slot)
+                            onOverlayGridSlot(slot)
                         } label: {
-                            Label("Remove Photo", systemImage: "checkmark.square.fill")
+                            Image(systemName: "pencil")
+                                .frame(width: 36, height: 36)
                         }
-                        .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.toggle.\(slot.rawValue)")
-                        .accessibilityLabel("Remove Photo from Overlay \(slot.rawValue)")
-                        .accessibilityValue("Imported · 50% opacity")
-                    } else {
-                        PhotosPicker(
-                            selection: Binding<PhotosPickerItem?>(
-                                get: { nil },
-                                set: { item in
-                                    guard let item else { return }
-                                    isGridSelectionPopoverPresented = false
-                                    onOverlayGridPhotoSelected(slot, item)
-                                }
-                            ),
-                            matching: .images,
-                            preferredItemEncoding: .current,
-                            photoLibrary: .shared()
-                        ) {
-                            Label("Add Photo", systemImage: "photo.on.rectangle")
-                        }
-                        .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.import.\(slot.rawValue)")
-                        .accessibilityLabel("Add Photo to Overlay \(slot.rawValue)")
-                        .accessibilityValue("None")
+                        .accessibilityLabel("Edit Overlay \(slot.rawValue)")
+                        .accessibilityIdentifier("shotguide.camera.overlayGrid.edit.\(slot.rawValue)")
                     }
+                    .padding(.leading, 18)
+
+                    HStack(spacing: 4) {
+                        if hasPhoto {
+                            Button {
+                                onOverlayPhotoLayerToggle(slot)
+                            } label: {
+                                Label("Photo", systemImage: active && settings.overlayShowsPhoto ? "checkmark.square.fill" : "square")
+                                    .font(.subheadline)
+                            }
+                            .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.toggle.\(slot.rawValue)")
+                            .accessibilityValue("Imported · 50% opacity")
+                            Button {
+                                isGridSelectionPopoverPresented = false
+                                onOverlayGridPhotoRemoved(slot)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .frame(width: 36, height: 36)
+                            }
+                            .accessibilityLabel("Remove Photo from Overlay \(slot.rawValue)")
+                            .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.remove.\(slot.rawValue)")
+                        } else {
+                            PhotosPicker(
+                                selection: Binding<PhotosPickerItem?>(
+                                    get: { nil },
+                                    set: { item in
+                                        guard let item else { return }
+                                        isGridSelectionPopoverPresented = false
+                                        onOverlayGridPhotoSelected(slot, item)
+                                    }
+                                ),
+                                matching: .images,
+                                preferredItemEncoding: .current,
+                                photoLibrary: .shared()
+                            ) {
+                                Label("Add Photo", systemImage: "photo.on.rectangle")
+                                    .font(.subheadline)
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("shotguide.camera.overlayGrid.photo.import.\(slot.rawValue)")
+                            .accessibilityLabel("Add Photo to Overlay \(slot.rawValue)")
+                            .accessibilityValue("None")
+                        }
+                    }
+                    .padding(.leading, 18)
                 }
                 .padding(.vertical, 2)
             }
-
-            Button {
-                clearOverlayGridSelection()
-            } label: {
-                Label("Overlay Off", systemImage: settings.overlayGridSlot == nil
-                    ? "checkmark.square.fill" : "square")
-            }
-            .accessibilityIdentifier("shotguide.camera.overlayGrid.off")
               }
 
               Divider()

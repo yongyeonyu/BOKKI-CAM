@@ -83,6 +83,9 @@ final class CameraLevelMonitor: ObservableObject {
     /// as it tilts. Used to level a still photo at capture time (PHZLOCK91E).
     /// nil when gravity is too close to flat to derive a reliable roll.
     private(set) var gravityRollRadians: Double?
+    /// HZFIX1029: the roll quantized to 0.5°, published so the leveled-output readouts
+    /// (label, status chip, crop box) refresh as the phone tilts without a 60 Hz re-render.
+    @Published private(set) var quantizedRollRadians: Double?
     private var motionPublicationGate = MotionHUDPublicationGate()
 
     /// Three-stage horizon alignment relative to the nearest cardinal
@@ -203,6 +206,8 @@ final class CameraLevelMonitor: ObservableObject {
             bubbleX = nextBubbleX
             bubbleY = gravity.z
             gravityRollRadians = nextRoll
+            let quantized = nextRoll.map { ($0 * 180 / .pi * 2).rounded() / 2 * .pi / 180 }
+            if quantized != quantizedRollRadians { quantizedRollRadians = quantized }
             userAccelerationG = nextAcceleration
             updateIsLevel(rollDegrees: rawRoll * 180 / .pi)
             let centered = Self.bubbleIsCentered(

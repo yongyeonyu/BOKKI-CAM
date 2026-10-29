@@ -1734,6 +1734,21 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var microphoneMode: CaptureMicrophoneMode? = nil
     var effectiveMicrophoneMode: CaptureMicrophoneMode { microphoneMode ?? .auto }
     var horizonLockMode: HorizonLockMode = .off
+    /// OVLSEP1030: the active overlay slot's vector grid and album photo are shown
+    /// independently (grid popup checkboxes); both default to shown.
+    var overlayShowsGrid: Bool = true
+    var overlayShowsPhoto: Bool = true
+    /// HZFIX1029: the tilt a fixed leveling crop is sized for (photo at an explicit
+    /// resolution, and every video). Chosen in the sensor menu while Horizon is on.
+    var horizonFixedCropAngle: HorizonFixedCropAngle = .default
+    /// HZFIX1029: Photo "Auto" resolution — the largest leveled crop for the current tilt
+    /// (the output size changes with the tilt). Off: `photoResolution` cropped for the
+    /// fixed angle, so every photo has the same size up to that tilt.
+    var photoResolutionAutomatic: Bool = false
+    /// The fixed-crop tilt to use for a still, or nil when the crop follows the live roll.
+    var photoFixedCropRadians: Double? {
+        mode == .photo && horizonLockMode.isEnabled && !photoResolutionAutomatic ? horizonFixedCropAngle.radians : nil
+    }
     /// Independent from `horizonLockMode` (roll levelling). Selects the
     /// AVFoundation hardware-stabilization mode; Horizon Lock takes precedence
     /// and disables connection stabilization while the roll renderer runs.

@@ -103,6 +103,7 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         source: CVPixelBuffer,
         destination: CVPixelBuffer,
         rotationDegrees: Double,
+        zoom: Double = 1,
         translationX: Double = 0,
         translationY: Double = 0
     ) -> Bool {
@@ -121,8 +122,11 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
             return false
         }
         let radians = rotationDegrees * .pi / 180
-        let cosine = Float(cos(radians))
-        let sine = Float(sin(radians))
+        // HZFIX1029: the shader maps destination → source through this rotation matrix, so
+        // dividing by the zoom samples a smaller (magnified) source region.
+        let magnification = zoom.isFinite && zoom > 1 ? zoom : 1
+        let cosine = Float(cos(radians) / magnification)
+        let sine = Float(sin(radians) / magnification)
         let txLuma = Float(translationX)
         let tyLuma = Float(translationY)
 

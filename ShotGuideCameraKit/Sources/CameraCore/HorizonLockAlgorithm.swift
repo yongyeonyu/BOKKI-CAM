@@ -159,11 +159,15 @@ public struct HorizonLockTransform: Equatable, Sendable {
     /// A fixed per-session safe-crop factor. It never changes with the current
     /// roll and determines the reduced output raster dimensions.
     public let cropScale: Double
+    /// HZFIX1029: extra magnification for a roll beyond the fixed crop's angle, so the
+    /// output raster (sized by `cropScale`) stays fully covered instead of showing corners.
+    /// 1 while the roll is within the angle.
+    public var zoom: Double = 1
     public let sourceWidth: Int
     public let sourceHeight: Int
 
     public init(presentationTimestamp: Double, hostTimestamp: Double, rotationDegrees: Double,
-                translationX: Double = 0, translationY: Double = 0, cropScale: Double,
+                translationX: Double = 0, translationY: Double = 0, cropScale: Double, zoom: Double = 1,
                 sourceWidth: Int, sourceHeight: Int) {
         self.presentationTimestamp = presentationTimestamp
         self.hostTimestamp = hostTimestamp
@@ -171,6 +175,7 @@ public struct HorizonLockTransform: Equatable, Sendable {
         self.translationX = translationX
         self.translationY = translationY
         self.cropScale = cropScale
+        self.zoom = zoom.isFinite && zoom > 1 ? zoom : 1
         self.sourceWidth = sourceWidth
         self.sourceHeight = sourceHeight
     }
@@ -188,7 +193,7 @@ public struct HorizonLockTransform: Equatable, Sendable {
     }
 
     public var isIdentity: Bool {
-        abs(rotationDegrees) < 0.000_001 && abs(cropScale - 1) < 0.000_001
+        abs(rotationDegrees) < 0.000_001 && abs(cropScale - 1) < 0.000_001 && abs(zoom - 1) < 0.000_001
             && abs(translationX) < 0.000_001 && abs(translationY) < 0.000_001
     }
 
@@ -205,6 +210,7 @@ public struct HorizonLockTransform: Equatable, Sendable {
         // 3. Translate back to source center, then apply the stabilization
         //    offset so the sampled region shifts to cancel the shake.
         return CGAffineTransform(translationX: outputCenterX, y: outputCenterY)
+            .scaledBy(x: CGFloat(zoom), y: CGFloat(zoom))
             .rotated(by: CGFloat(rotationDegrees * .pi / 180))
             .translatedBy(
                 x: -sourceCenterX - CGFloat(translationX),
@@ -215,15 +221,20 @@ public struct HorizonLockTransform: Equatable, Sendable {
 
 public struct HorizonLockAngleFilter: Sendable {
     public private(set) var mode: HorizonLockMode
+    /// HZFIX1029: the tilt the fixed crop is sized for; nil means the mode's own default.
+    public let fixedCropMaximumDegrees: Double?
     private var previousRoll: Double?
     private var unwrappedRoll = 0.0
     // The safe crop depends on format and mode, never on the instantaneous roll.
     private var cropFormat: (width: Int, height: Int)?
     private var cropScale = 1.0
 
-    public init(mode: HorizonLockMode) {
+    public init(mode: HorizonLockMode, fixedCropMaximumDegrees: Double? = nil) {
         self.mode = mode
+        self.fixedCropMaximumDegrees = fixedCropMaximumDegrees
     }
+
+    public var cropMaximumDegrees: Double { fixedCropMaximumDegrees ?? mode.fixedCropMaximumDegrees }
 
     /// The accumulated turn actually used for the correction, in degrees. The
     /// per-frame diagnostics record this so a divergence from the measured roll
@@ -266,15 +277,19 @@ public struct HorizonLockAngleFilter: Sendable {
         if cropFormat?.width != width || cropFormat?.height != height {
             cropScale = HorizonLockGeometry.fixedCropScale(
                 width: width, height: height,
-                maximumCorrectionDegrees: mode.fixedCropMaximumDegrees
+                maximumCorrectionDegrees: cropMaximumDegrees
             )
             cropFormat = (width, height)
         }
+        // HZFIX1029: beyond the fixed angle the frame is magnified so no corner shows.
+        let needed = HorizonLeveling.boundingScale(width: Double(width), height: Double(height),
+                                                   radians: target * .pi / 180)
         return HorizonLockTransform(
             presentationTimestamp: timestamp,
             hostTimestamp: timestamp,
             rotationDegrees: target,
             cropScale: cropScale,
+            zoom: max(1, needed / cropScale),
             sourceWidth: width,
             sourceHeight: height
         )

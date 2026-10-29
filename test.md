@@ -1,3 +1,58 @@
+## OVLDASH1030 / OVLBOT1030 — 선 종류 버튼 터치 영역·점선 간격, 편집 메뉴 바닥으로 (미커밋, 2026-10-30 01:25, 사용자 지시)
+- 스타일 행 버튼 5개(색·굵기·선 종류·점+·닫기)에 `contentShape(Rectangle())`과 최소 높이 44 적용(아이콘 바깥 빈 영역 탭도 인식). 점선 패턴 `[8,5]→[14,10]`, 점 `[2,4]→[3,9]`(더 듬성듬성). 이름 판정은 옛 패턴도 인식.
+- 편집기 2줄 메뉴 하단을 셔터 줄 기준에서 **화면 바닥(홈 인디케이터 위 2pt)**으로 이동(`toolbarBottomInset`, 키 윈도우 safe area 폴백).
+- OVLDEL1030: 핸들을 지우면 경로의 다음 핸들이 자동 선택돼 휴지통 연타로 연속 삭제(마지막이면 끝 핸들, 2점이 되면 직선의 가까운 끝점).
+- 빌드 `bft-b35.log` BUILD SUCCEEDED, iPhone 11 Pro 설치(01:48).
+
+## ZEBFIT1030 / OVLBAR1030 — 제브라 위치 어긋남, 편집기 상단 바 한 줄 (미커밋, 2026-10-30 01:10, 사용자 스크린샷)
+- **제브라**: 분석 오버레이(`CameraAnalysisOverlay`, 제브라·피킹 Metal 뷰)가 전체 화면 중앙에 aspect‑fit으로 놓였는데 단일 미리보기는 상단 크롬과 줌 바 사이의 자체 뷰포트(`singlePreviewViewport`)에 놓여 세로로 약 40pt 어긋났다(스크린샷: 밝은 영역보다 아래쪽에 줄무늬). 오버레이를 같은 뷰포트에 `frame/position`으로 맞춤. 히스토그램·파형 등 같은 뷰의 다른 레이어도 함께 이동(뷰 기준 좌표). 미검증(실기기 확인 필요).
+- **상단 바**: "Show"·"Overlay grid 1"이 두 줄로 꺾임 → subheadline, `lineLimit(1)`, 축소 0.8, 간격·패딩 축소, 높이 52→48. 빌드 `bft-b33.log`.
+
+## PORHEAT1030 — iPhone 11 Pro 인물 모드 심도 조절 시 과열: 원인과 수정 (미커밋, 2026-10-30 00:40, 사용자 보고)
+- 기기 로그(`camera-latest.jsonl`, 23:09–23:31 KST): 인물 모드 진입(23:24) 뒤 열 상태 nominal → fair(23:27) → **serious(23:29)**, 2분 만에 상승. `lut_preview_heartbeat`: `image_extent=3024x4032`(12MP 사진 raster 그대로), `last_gpu_execution_ms≈100–110`, `last_encode_ms≈143–177`, 입력→완료 ≈1초, `processing_fps_cap=24`, `segmentation_stride=1`(매 프레임 Vision 인물 분할), `dropped_frames=823`, `copy_allocation_failures=97`. 즉 **A13에서 12MP 전체 프레임에 매 프레임 배경 블러+분할을 돌려** GPU가 포화됐다. 정상이 아니다.
+- 수정(`CameraLUTPreview.draw`): 인물 모드 효과(블러·조명) 입력을 **드로어블 채움 크기**(iPhone 11 Pro 세로 1125×2436, 열 단계에 따라 더 작게)로 먼저 축소하고 마스크도 같은 배율로 축소 → 처리 픽셀 12MP → ≤2.7MP(약 4.5배↓, 열 `serious`면 960 한도로 ≈ 11배↓). 이후 drawable 맞춤 배율은 1이 되어 중복 패스 없음. 이벤트 `portrait_preview_effects_state.effects_extent`로 실제 처리 크기 기록.
+- 실기기 재측정(01:38–01:41, iPhone 11 Pro, 인물 모드 3분, 수정 빌드): `effects_extent` **720×960**(열 `serious` 단계의 드로어블 한도), 프레임 `image_extent` 1128×1504, `last_gpu_execution_ms` **7–24**(수정 전 100–110), `last_encode_ms` **6–8**(전 143–177), 입력→표시 **55–104ms**(전 ≈1000ms), 20초 창에서 드롭 82→104·완료 594→662(프레임 흐름 정상). 열 상태는 직전 소크·측정으로 이미 `serious`였던 기기라 그대로였고, 식은 상태에서의 상승 곡선 재측정은 미실시. 피사체가 없어 `subject_pending`/`person_mask_ready`가 번갈아 기록됨(책상 위 촬영). 빌드 `bft-b31.log` 이후.
+
+## OVLSEP1030 — 오버레이 그리드/사진 독립 표시, 팝업 체크박스 토글, 메뉴 확대 (미커밋, 2026-10-30 00:40, 사용자 선택 1‑A·2‑A·3‑B)
+- 설정 `overlayShowsGrid`/`overlayShowsPhoto`(키 `camera.overlay.showsGrid/showsPhoto`) 추가: 활성 슬롯의 그리드·사진을 각각 켜고 끔. `activeOverlayDocument`·`refreshActiveOverlayPhoto`가 플래그를 따름. 사진 추가는 슬롯 켬+사진 켬만(그리드 플래그 불변). 편집기 Show 체크박스·Save는 그리드 플래그를 조작.
+- 그리드 팝업(`CameraGridSettingsPanel`): 슬롯 행 `Overlay N` 체크박스 = 슬롯 보이기/숨기기(편집기 진입 아님); 아래 `Grid ✓` + 연필(편집기), `Photo ✓` + 휴지통(사진 삭제) 또는 `Add Photo`. "Overlay Off" 행 삭제. 팝업 폭 280→330(`cameraTopPopoverSurface(width:)`), 하위 행 subheadline.
+- 미검증: 실기기 조작. 빌드 `bft-b31.log`.
+
+## OVLSHOW1029 — 편집기 상단 바: 왼쪽 Show 체크박스, 오른쪽 Cancel·Save (미커밋, 2026-10-30 00:15, 사용자 지시)
+- 상단 바 왼쪽에 **Show** 체크박스(`checkmark.square`), 가운데 슬롯 이름, 오른쪽에 Cancel·Save. 체크 해제 시 즉시 카메라의 오버레이 슬롯을 끔(`overlayGridSlot = nil`), 체크 시 해당 슬롯 활성. Cancel해도 체크 상태가 유지되고, Save는 체크가 켜져 있을 때만 슬롯을 활성화한다(종전엔 Save가 항상 활성화).
+- 진입 시 체크 기본값 켜짐(새 슬롯·활성 슬롯 편집 모두). 빌드 `bft-b29.log`.
+
+## OVLEDIT1029 — 그리기 후 손을 떼면 Edit 모드로 (미커밋, 2026-10-30 00:05, 사용자 지시)
+- `commitLivePath`에서 경로를 추가한 뒤 `tool = .edit`. Draw·도형 모두 적용(손을 뗀 다음 터치는 방금 그린 경로의 핸들/이동 조작). 다시 그리려면 Draw/Shape를 누른다. 빌드 `bft-b28.log`.
+
+## OVLMENU1029C / OVLADD1029B / OVLCIR1029B / HZLIVE1029 — 편집기 3차 + 수평 라벨 실시간 (미커밋, 2026-10-29 23:50, 사용자 지시)
+- **닫기(선 잇기) 아이콘 복귀**: 윗줄 점+ 옆에 `link.circle` 토글 다시 추가(사용자 요청 번복).
+- **핸들 연속 추가가 안 되던 원인**: 자유곡선은 점이 6개를 넘으면 다시 6개로 핸들을 솎아 내서, 점을 하나 추가하면(7점) 방금 넣은 점이 핸들에서 빠지고 선택이 깨졌다. 수정: 24점 이하 자유곡선은 **모든 점이 핸들**(편집된 경로), 25점 이상만 옛 촘촘한 스트로크로 보고 솎음(`OverlayHandleDrag.densePointThreshold`, `decimatedIndices`). 24pt 최소 간격 한계는 유지. 테스트 보강(7점·24점 모두 핸들).
+- **원형 인식 추가 완화**: 순서를 바꿔 **뾰족한 모서리(≥55°) 3·4개면 삼각형·사각형 먼저** 판정하고, 그 뒤 타원 판정을 넓힘(std/mean 0.10→0.18, 최대 편차 0.30→0.42, 끝점 간격 34→40%). 정지 판정도 0.5초·6pt → **0.4초·10pt**(손가락 미세 흔들림 허용).
+- **Leveled output 라벨이 실시간으로 안 바뀌던 원인**: `CameraLevelMonitor.gravityRollRadians`가 @Published가 아니고 카메라 화면이 모니터를 구독하지 않아, 수평계 색 단계가 바뀔 때만 다시 그려졌다. 수정: 0.5° 단위로 양자화한 `quantizedRollRadians`를 발행하고, 카메라 화면이 사진 모드+수평 ON일 때만 그 값으로 재렌더(`levelRollTick`). 상단 라벨·상태 줄·크롭 박스 모두 기울기 따라 갱신.
+- 사진 모드 해상도 행은 수평 ON일 때 **잘린 고정 크기만** 표시(화살표 제거, 사용자 지시); 비디오 행은 `원래 → 잘린 크기` 유지.
+- 테스트: CameraOverlayKit 23/0. 빌드 `bft-b27.log` BUILD SUCCEEDED, iPhone 11 Pro 설치(23:58, 사진 모드 실행). 실기기 손 확인 대기.
+
+## HZFIX1029 — 수평 보정 고정 각도: 사진 Auto/고정 해상도, 비디오 고정 크롭, 메뉴에 줄어든 해상도 표시 (미커밋, 2026-10-29 23:20, 사용자 지시 1‑D·2‑A·3‑B·4‑A)
+- 결정: 기준 각도를 메뉴에서 선택(±10/15/20/30°, 기본 15°), 고정 출력은 잘라낸 크기 그대로 저장(업스케일 없음), 인물 모드 제외(사진만), 비디오도 같은 각도. 기준 각도를 넘기면: 사진은 더 잘라냄(수평 유지), 비디오는 출력 크기를 못 바꾸므로 **프레임을 확대**(zoom)해 모서리를 가림.
+- 수학(`CameraCore/HorizonLeveling`): `outputCropRect/outputDimensions/level`에 `fixedCropRadians` 추가 — 크롭 각도 = max(실제 roll, 고정 각도). `HorizonFixedCropAngle` 열거(10/15/20/30, `outputDimensions(width:height:)`). 테스트 `HorizonFixedCropAngleTests` 3개(4:3 4032×3024 ±15° → 3076×2308, 모든 기울기 동일; 초과 시 더 작아짐; nil이면 종전과 동일).
+- 비디오(`HorizonLockAngleFilter`): `fixedCropMaximumDegrees` 주입(기본 nil=모드 기본 90°). 크롭 스케일은 고정 각도로, `HorizonLockTransform.zoom = max(1, boundingScale(roll)/cropScale)`를 affine·샘플링 영역·Metal 셰이더(cos/sin ÷ zoom)에 적용. 출력 크기(writer)는 불변. 테스트 `HorizonLockFixedAngleZoomTests` 2개(16:9 ±15° → 1346×756 고정, 초과 시 zoom>1, 확대된 역변환이 출력 네 모서리를 소스 안에 둠).
+- 설정: `horizonFixedCropAngle`(키 `camera.horizon.fixedCropAngle`), `photoResolutionAutomatic`(키 `camera.photo.resolutionAutomatic`). `photoFixedCropRadians` = 사진 모드·수평 ON·Auto 아님일 때 고정 각도.
+- 사진 저장(`CameraCaptureService.horizonLevelledPhotoResult`): `fixedCropRadians: settings.photoFixedCropRadians` 전달, 메타데이터 `shotguideHorizonFixedCropDegrees`. Auto는 포맷의 최대 raster를 요청(`selectedPhotoDimensions`).
+- 센서 메뉴(`ShotGuideCameraView.sensorMenu`): 사진 모드 해상도 목록 맨 위 **Auto**(수평 ON이면 "Auto · size follows tilt"), 수평 ON이면 각 해상도 행이 `원래 → 잘린 크기`로 표시(사진 고정·비디오), 목록 끝에 **Leveling ±10/15/20/30°** 행(현재 값 ✓). 상태 줄·크롭 박스·미리보기 오버레이(`photoCaptureCropSize`, `photoCaptureBox`, `PhotoHorizonCropOverlay`)는 고정 크롭이면 기울기와 무관하게 같은 크기, Auto면 실시간. 멀티카메라 수평 출력 크기도 선택 각도 사용.
+- 빌드 `bft-b24.log` BUILD SUCCEEDED(패키지 테스트: HorizonLock·Leveling·FixedAngle 31개 통과), iPhone 11 Pro 설치(23:30). 미검증(러너 없이 사진 캡처·수평 ON을 자동화할 수 없음 — `resetHorizonForLaunch`가 런치 시 수평을 끔): 실기기 사진 저장 크기(고정/Auto), 비디오 녹화 파일 크기·초과 각도 확대 화질, 메뉴 표시. 사용자 손 확인 필요.
+
+## OVLMENU1029B / OVLHND1029 / OVLCIR1029 — 오버레이 편집 메뉴 2차 (미커밋, 2026-10-29 22:20, 사용자 지시 7건 + 제안 2건 채택)
+- **메뉴 2줄, 하단 메인 메뉴 자리**: 편집 중에는 `CameraControlsView` 캡처 블록(모드 선택·셔터·하단 바)을 숨기고(`hidesLensStrip`가 투명·비활성 처리, 레이아웃은 유지) 그 자리에 편집기 2줄을 둔다(하단 = 셔터 줄 하단). 윗줄(그리드 선택 시만): 색 ● · 굵기 값 · 선 종류 · 점+. 아랫줄: Edit(화살표 `cursorarrow`) · Draw · Shape · Undo · Redo · 휴지통 — 6개가 폭을 균등 분할해 버튼이 커짐. 닫기(경로 닫기) 버튼 삭제(사용자: 없어도 됨).
+- **굵기**: −/+ 삭제, 값을 누르면 슬라이더(0.5~12, 0.5 단위).
+- **색**: 왼쪽 컬러휠 삭제. ● 탭=6색 순환, **길게 누르면 컬러휠 팝오버**(`presentationCompactAdaptation(.popover)`).
+- **휴지통**: 핸들이 선택돼 있으면 핸들 삭제, 아니면 그리드 삭제. **길게 누르면 항상 그리드 전체 삭제**(햅틱). 별도 점− 버튼 삭제.
+- **점+**: 윗줄 선 종류 버튼 옆으로 이동(선택된 핸들 기준 긴 구간 중앙, OVLADD1029 규칙 유지).
+- **핸들 수**: 자유곡선 핸들 12→**6**(`OverlayHandleDrag.freehandHandleCount`); 직선화도 6점 유지. 테스트 5개 갱신·통과(CameraOverlayKit 23/0).
+- **원형 인식**: 닫힘 판정 끝점 간격 길이의 20%→34%, 둥근 정도 허용 std/mean 0.08→0.10·최대 편차 0.22→0.30(정사각형 corner 분산 ≈0.11이라 사각형은 여전히 구분). 인식 순간 `UIImpactFeedbackGenerator(.medium)` 햅틱.
+- UI 테스트: 스타일 행 흐름을 새 컨트롤(굵기 슬라이더·닫기 없음)에 맞춰 수정(정규식 기대값 `White|<w>|Dashed|Open`). 빌드 `bft-b22.log` BUILD SUCCEEDED, iPhone 11 Pro 설치(22:05).
+- 실기기 영상 확인(`ovl-editor5-1029-220712.xcresult`, 22:07): 하단 메인 메뉴 자리에 편집기 2줄(윗줄 ● · 1.5 · 선 종류 · ⊕, 아랫줄 Edit 화살표 · Draw · Line · Undo · Redo · 휴지통)이 표시되고 셔터·모드 줄은 숨겨짐; 스트로크가 **핸들 6개** 직선 구간으로 저장·선택됨. 테스트 자체는 러너의 느린 드래그가 10초 대기를 넘겨 1차 단언(6437행)에서 실패 — 앱 동작 문제 아님(프레임 33~43초에 경로 1개·선택 상태 확인). 휴지통 길게 누르기·색 길게 누르기·원형 인식·햅틱은 사용자 손으로 확인 필요(미검증).
+
 ## TF115 — TestFlight 1.0.3(115) 업로드·검증 완료 (2026-10-29 22:00)
 - 커밋 `7ed201a`(편집기 개선·위치 정렬·패널 z‑order·기본 4K+FHD) 푸시 후 `./Scripts/testflight_release.sh --check` 13/13 PASS → `./Scripts/testflight_release.sh`: 빌드 114→115, `UPLOAD SUCCEEDED`, Delivery UUID `ea71c1b1-8804-4c7f-8d3f-c090c564093f`, ASC `115 VALID ea71c1b1-8804-4c7f-8d3f-c090c564093f`, `BOKKI CAM Internal` 그룹 빌드 목록에 115 노출. 네 조건 모두 확인. 영수증 `build/testflight/20261029T125202Z/verification.json`.
 - 미검증: iPhone 18 Pro Max 실기기(오늘 UI 변경·포트레이트 미리보기·Speaker/Split 재실행).

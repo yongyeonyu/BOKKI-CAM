@@ -52,7 +52,7 @@ private enum OverlayGridEditorTool: String, CaseIterable, Identifiable {
 
     var symbolName: String {
         switch self {
-        case .edit: "hand.point.up.left"
+        case .edit: "cursorarrow"
         case .freehand: "pencil.tip"
         case .line: "line.diagonal"
         case .rectangle: "rectangle"
@@ -81,6 +81,8 @@ struct OverlayGridEditorView: View {
     /// OVLFIT1029: the preview's visible aspect ratio. The camera draws the saved overlay in
     /// the aspect-fit rectangle of this ratio, so the editor draws and measures in it too.
     let visibleAspectRatio: CGFloat?
+    /// OVLSHOW1029: the "Show" checkbox in the top bar; off hides the overlay on the camera.
+    @Binding var showsOverlay: Bool
     let onCancel: () -> Void
     let onSave: (OverlayVectorDocument) throws -> Void
 
@@ -89,6 +91,8 @@ struct OverlayGridEditorView: View {
     @State private var shapeTool = OverlayGridEditorTool.line
     @State private var moveDidPushUndo = false
     @State private var showsWidthSlider = false
+    /// OVLMENU1029B: long-pressing the colour dot opens the full colour wheel.
+    @State private var showsColorWheel = false
     @State private var paths: [OverlayVectorPath]
     @State private var undoHistory: [OverlayGridEditorState] = []
     @State private var redoHistory: [OverlayGridEditorState] = []
@@ -111,6 +115,7 @@ struct OverlayGridEditorView: View {
         overlayPhoto: CGImage? = nil,
         controlsBand: CGRect = .zero,
         visibleAspectRatio: CGFloat? = nil,
+        showsOverlay: Binding<Bool> = .constant(true),
         onCancel: @escaping () -> Void,
         onSave: @escaping (OverlayVectorDocument) throws -> Void
     ) {
@@ -118,6 +123,7 @@ struct OverlayGridEditorView: View {
         self.overlayPhoto = overlayPhoto
         self.controlsBand = controlsBand
         self.visibleAspectRatio = visibleAspectRatio
+        _showsOverlay = showsOverlay
         self.onCancel = onCancel
         self.onSave = onSave
         // OVLSTR1029: strokes saved before this rule are straightened the same way on edit.
@@ -225,37 +231,52 @@ struct OverlayGridEditorView: View {
         }
     }
 
+    /// OVLSHOW1029: Show checkbox on the left, Cancel and Save on the right.
     private var editorTopBar: some View {
-        HStack {
+        // OVLBAR1030: one line at phone width — smaller type, no wrapping, auto-shrink.
+        HStack(spacing: 10) {
+            Button {
+                showsOverlay.toggle()
+            } label: {
+                Label("Show", systemImage: showsOverlay ? "checkmark.square.fill" : "square")
+                    .labelStyle(.titleAndIcon)
+            }
+            .foregroundStyle(showsOverlay ? .yellow : .white)
+            .accessibilityValue(showsOverlay ? "on" : "off")
+            .accessibilityIdentifier("shotguide.camera.overlayGrid.show")
+            Spacer(minLength: 4)
+            Text(slot.title)
+                .font(.subheadline.weight(.semibold))
+                .accessibilityIdentifier("shotguide.camera.overlayGrid.header")
+            Spacer(minLength: 4)
             Button("Cancel", action: onCancel)
                 .accessibilityIdentifier("shotguide.camera.overlayGrid.cancel")
-            Spacer()
-            Text(slot.title)
-                .font(.headline)
-                .accessibilityIdentifier("shotguide.camera.overlayGrid.header")
-            Spacer()
             Button("Save", action: save)
                 .foregroundStyle(.yellow)
                 .disabled(displayDocument.isEmpty)
                 .accessibilityIdentifier("shotguide.camera.overlayGrid.save")
         }
-        .font(.body.weight(.semibold))
+        .font(.subheadline.weight(.semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
         .foregroundStyle(.white)
-        .padding(.horizontal, 18)
-        .frame(height: 52)
+        .padding(.horizontal, 14)
+        .frame(height: 48)
         .background(.black.opacity(0.72), in: Capsule())
         .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
     }
 
-    /// OVLTOOL1029B: the tool rows end just above the mode picker (Cinematic · Video · …).
-    /// From the lens strip's bottom: 16 pt stack spacing, then the 160 pt capture block whose
-    /// mode picker is bottom-aligned with its vertical offset.
+    /// OVLMENU1029B: the two editor rows sit in the camera's bottom control band, whose capture
+    /// controls are hidden while editing. From the lens strip's bottom: 16 pt stack spacing,
+    /// then the 160 pt capture block; the rows end where the shutter row ends.
+    /// OVLBOT1030: the rows sit at the very bottom of the screen (just above the home indicator).
     private func toolbarBottomInset(in proxy: GeometryProxy) -> CGFloat {
-        guard !controlsBand.isEmpty else { return 140 }
-        let editorBottom = proxy.frame(in: .global).maxY
-        let modePickerTop = controlsBand.maxY + 16 + 160
-            + CameraUIControlMetrics.modePickerVerticalOffset - CameraUIControlMetrics.modePickerHeight
-        return max(8, editorBottom - (modePickerTop - 6))
+        // The editor ignores the safe area, so its proxy may report no inset; fall back to
+        // the key window's inset to stay clear of the home indicator.
+        let windowInset = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            .first?.safeAreaInsets.bottom ?? 0
+        return max(6, max(proxy.safeAreaInsets.bottom, windowInset) + 2)
     }
 
     @ViewBuilder
@@ -272,17 +293,19 @@ struct OverlayGridEditorView: View {
                         .background(.black.opacity(0.72), in: Capsule())
                 }
                 if showsWidthSlider, selectedPathIndex != nil { widthSlider }
-                if selectedPathIndex != nil { strokeControls }
-                ScrollView(.horizontal, showsIndicators: false) {
+                // OVLMENU1029B: two rows in the bottom control band (the camera's capture
+                // controls are hidden while editing): style above, tools below.
+                VStack(spacing: 8) {
+                    if selectedPathIndex != nil { strokeControls }
                     HStack(spacing: 6) {
                         toolItems
                     }
                     .padding(.horizontal, 2)
+                    .accessibilityIdentifier("shotguide.camera.overlayGrid.toolbar")
                 }
-                .accessibilityIdentifier("shotguide.camera.overlayGrid.toolbar")
                 .padding(7)
-                .background(.black.opacity(0.72), in: Capsule())
-                .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
+                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(.white.opacity(0.14), lineWidth: 1))
                 .padding(.horizontal, 14)
                 .padding(.bottom, bottomInset)
             }
@@ -307,8 +330,9 @@ struct OverlayGridEditorView: View {
         }
     }
 
-    /// OVLMENU1029: Edit · Draw · Shape, then history and the point actions. Point add/remove
-    /// appear only while a point is selected, so the row fits without scrolling.
+    /// OVLMENU1029B: Edit · Draw · Shape · Undo · Redo · Trash. The trash removes the selected
+    /// point when one is selected, otherwise the selected path; a long press always removes
+    /// the whole path.
     @ViewBuilder
     private var toolItems: some View {
         toolButton(.edit)
@@ -317,12 +341,10 @@ struct OverlayGridEditorView: View {
         Divider().overlay(.white.opacity(0.22)).frame(height: 32)
         actionButton("arrow.uturn.backward", identifier: "undo", enabled: !undoHistory.isEmpty, action: undo)
         actionButton("arrow.uturn.forward", identifier: "redo", enabled: !redoHistory.isEmpty, action: redo)
-        actionButton("trash", identifier: "delete", enabled: selectedPathIndex != nil, action: deleteSelectedPath)
-        if selectedPointHandle != nil {
-            actionButton("plus.circle", identifier: "addPoint", enabled: pointInsertionSegment != nil,
-                         action: insertPointInSelectedPath)
-            actionButton("minus.circle", identifier: "deletePoint", enabled: true, action: deleteSelectedPoint)
-        }
+        actionButton("trash", identifier: "delete", enabled: selectedPathIndex != nil,
+                     action: { if selectedPointHandle != nil { deleteSelectedPoint() } else { deleteSelectedPath() } },
+                     longPressAction: deleteSelectedPath)
+            .accessibilityValue(selectedPointHandle != nil ? "point" : "path")
     }
 
     private func selectTool(_ candidate: OverlayGridEditorTool) {
@@ -342,6 +364,7 @@ struct OverlayGridEditorView: View {
         }
         .foregroundStyle(selected ? .yellow : .white)
         .frame(minWidth: 48, minHeight: 42)
+        .frame(maxWidth: .infinity)
         .background(selected ? .white.opacity(0.1) : .clear, in: Capsule())
     }
 
@@ -405,98 +428,108 @@ struct OverlayGridEditorView: View {
         _ symbol: String,
         identifier: String,
         enabled: Bool,
-        action: @escaping () -> Void
+        action: @escaping () -> Void,
+        longPressAction: (() -> Void)? = nil
     ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 38, height: 42)
-                .background(.white.opacity(0.08), in: Circle())
+                .frame(minWidth: 44, minHeight: 42)
+                .frame(maxWidth: .infinity)
+                .background(.white.opacity(0.08), in: Capsule())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.35)
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in
+            guard enabled, let longPressAction else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            longPressAction()
+        })
         .accessibilityIdentifier("shotguide.camera.overlayGrid.\(identifier)")
     }
 
+    /// OVLMENU1029B: colour dot (tap cycles six presets, long press opens the wheel), width
+    /// value (tap opens the slider), line style, add point.
     private var strokeControls: some View {
         HStack(spacing: 5) {
-            ColorPicker(
-                "Line Color",
-                selection: selectedPathColorBinding,
-                supportsOpacity: true
-            )
-            .labelsHidden()
-            .frame(width: 36, height: 40)
-            .disabled(selectedPathIndex == nil)
-            .accessibilityIdentifier("shotguide.camera.overlayGrid.style.colorPicker")
-
             Button(action: cycleSelectedPathColor) {
                 Circle()
                     .fill(swiftUIColor(activeStrokeColor))
                     .frame(width: 24, height: 24)
                     .overlay(Circle().stroke(.white.opacity(0.8), lineWidth: 1))
-                    .frame(width: 36, height: 40)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(selectedPathIndex == nil)
+            .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in showsColorWheel = true })
+            .popover(isPresented: $showsColorWheel, arrowEdge: .bottom) {
+                ColorPicker("Line Color", selection: selectedPathColorBinding, supportsOpacity: true)
+                    .labelsHidden()
+                    .padding(16)
+                    .presentationCompactAdaptation(.popover)
+                    .accessibilityIdentifier("shotguide.camera.overlayGrid.style.colorPicker")
+            }
             .accessibilityLabel("Quick Line Colors")
             .accessibilityValue(activeStrokeColorName)
             .accessibilityIdentifier("shotguide.camera.overlayGrid.style.colorPreset")
-
-            Button(action: decreaseSelectedPathWidth) {
-                Image(systemName: "minus")
-                    .frame(width: 30, height: 40)
-            }
-            .buttonStyle(.plain)
-            .disabled(selectedPathIndex == nil || activeLineWidth <= 0.5)
-            .accessibilityIdentifier("shotguide.camera.overlayGrid.style.width.decrease")
 
             Button {
                 showsWidthSlider.toggle()
             } label: {
                 Text(String(format: "%.1f", activeLineWidth))
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .frame(width: 38, height: 40)
+                    .font(.callout.monospacedDigit().weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Line Width")
             .accessibilityValue(String(format: "%.1f", activeLineWidth))
             .accessibilityIdentifier("shotguide.camera.overlayGrid.style.width")
 
-            Button(action: increaseSelectedPathWidth) {
-                Image(systemName: "plus")
-                    .frame(width: 30, height: 40)
-            }
-            .buttonStyle(.plain)
-            .disabled(selectedPathIndex == nil || activeLineWidth >= 12)
-            .accessibilityIdentifier("shotguide.camera.overlayGrid.style.width.increase")
-
             Button(action: cycleSelectedPathDash) {
                 Image(systemName: activeDashPattern.isEmpty ? "line.diagonal" : "ellipsis")
-                    .frame(width: 36, height: 40)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(selectedPathIndex == nil)
             .accessibilityLabel("Line Style")
             .accessibilityValue(activeDashName)
             .accessibilityIdentifier("shotguide.camera.overlayGrid.style.dash")
 
+            Button(action: insertPointInSelectedPath) {
+                Image(systemName: "plus.circle")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(pointInsertionSegment == nil)
+            .opacity(pointInsertionSegment == nil ? 0.35 : 1)
+            .accessibilityLabel("Add Point")
+            .accessibilityIdentifier("shotguide.camera.overlayGrid.addPoint")
+
+            // OVLMENU1029C: the close-path toggle is back (user request).
             Button(action: toggleSelectedPathClosed) {
                 Image(systemName: selectedPathIsClosed ? "link.circle.fill" : "link.circle")
-                    .frame(width: 36, height: 40)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!selectedPathCanClose)
+            .opacity(selectedPathCanClose ? 1 : 0.35)
             .accessibilityLabel("Close Path")
             .accessibilityValue(selectedPathIsClosed ? "Closed" : "Open")
             .accessibilityIdentifier("shotguide.camera.overlayGrid.style.closed")
         }
+        .font(.system(size: 17, weight: .semibold))
         .foregroundStyle(.white)
         .padding(.horizontal, 7)
-        .background(.black.opacity(0.72), in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
     }
 
     private var displayDocument: OverlayVectorDocument {
@@ -549,8 +582,8 @@ struct OverlayGridEditorView: View {
     private var activeDashName: String {
         switch activeDashPattern {
         case []: "Solid"
-        case [8, 5]: "Dashed"
-        case [2, 4]: "Dotted"
+        case [14, 10], [8, 5]: "Dashed"
+        case [3, 9], [2, 4]: "Dotted"
         default: "Custom Pattern"
         }
     }
@@ -624,35 +657,23 @@ struct OverlayGridEditorView: View {
         updateSelectedPath { replacing($0, strokeColor: nextColor) }
     }
 
-    private func decreaseSelectedPathWidth() {
-        updateSelectedPath {
-            replacing($0, lineWidth: max(0.5, ($0.lineWidth * 2).rounded() / 2 - 0.5))
-        }
-    }
-
     private func setSelectedPathWidth(_ width: Double) {
         updateSelectedPath { replacing($0, lineWidth: min(12, max(0.5, (width * 2).rounded() / 2))) }
     }
 
-    private func increaseSelectedPathWidth() {
-        updateSelectedPath {
-            replacing($0, lineWidth: min(12, ($0.lineWidth * 2).rounded() / 2 + 0.5))
-        }
+    private func toggleSelectedPathClosed() {
+        updateSelectedPath { replacing($0, closed: !$0.closed) }
     }
 
     private func cycleSelectedPathDash() {
         let nextPattern: [Double]
         switch activeDashPattern {
-        case []: nextPattern = [8, 5]
-        case [8, 5]: nextPattern = [2, 4]
+        // OVLDASH1030: sparser patterns (user: the dots were too dense).
+        case []: nextPattern = [14, 10]
+        case [14, 10]: nextPattern = [3, 9]
         default: nextPattern = []
         }
         updateSelectedPath { replacing($0, dashPattern: nextPattern) }
-    }
-
-    private func toggleSelectedPathClosed() {
-        guard selectedPathCanClose else { return }
-        updateSelectedPath { replacing($0, closed: !$0.closed) }
     }
 
     private var livePath: OverlayVectorPath? {
@@ -804,6 +825,9 @@ struct OverlayGridEditorView: View {
         // OVLSTR1029: a drawn stroke is kept as its handle points joined by straight lines.
         paths.append(replacing(livePath, points: OverlayHandleDrag.straightened(livePath.points, kind: livePath.kind)))
         selectedPathIndex = paths.indices.last
+        // OVLEDIT1029: lifting the finger after a stroke or shape lands in Edit, so the next
+        // touch adjusts what was just drawn instead of starting another path.
+        tool = .edit
     }
 
     private func pushUndoState() {
@@ -1041,6 +1065,9 @@ struct OverlayGridEditorView: View {
         } else {
             points.remove(at: handle.pointIndex)
         }
+        // OVLDEL1030: the next point along the path becomes selected, so repeated taps on the
+        // trash keep removing points without re-selecting.
+        var nextSelection: OverlayPathPointHandle?
         if points.count < 2 {
             paths.remove(at: handle.pathIndex)
             selectedPathIndex = paths.isEmpty ? nil : min(handle.pathIndex, paths.count - 1)
@@ -1048,13 +1075,17 @@ struct OverlayGridEditorView: View {
             // OVLPTS1029: two points are a straight line, whatever shape they came from.
             paths[handle.pathIndex] = OverlayVectorPath(points: points, closed: false, lineWidth: path.lineWidth,
                 kind: .line, strokeColor: path.strokeColor, dashPattern: path.dashPattern)
+            nextSelection = OverlayPathPointHandle(pathIndex: handle.pathIndex, pointIndex: min(handle.pointIndex, 1))
         } else if path.kind == .smoothClosed, points.count < 3 {
             paths.remove(at: handle.pathIndex)
             selectedPathIndex = paths.isEmpty ? nil : min(handle.pathIndex, paths.count - 1)
         } else {
             paths[handle.pathIndex] = replacing(path, points: points)
+            let handles = editablePointIndices(for: paths[handle.pathIndex])
+            let next = handles.first { $0 >= handle.pointIndex } ?? handles.last
+            nextSelection = next.map { OverlayPathPointHandle(pathIndex: handle.pathIndex, pointIndex: $0) }
         }
-        selectedPointHandle = nil
+        selectedPointHandle = nextSelection
     }
 
     /// OVLDRAW1027: smallest on-screen gap a new point may leave on either side of it.
@@ -1117,11 +1148,12 @@ struct OverlayGridEditorView: View {
 
     /// Restarts the 0.5 s hold timer whenever the finger moves more than a little.
     private func restartHoldTimer(at location: CGPoint, in size: CGSize) {
-        if let holdAnchor, hypot(location.x - holdAnchor.x, location.y - holdAnchor.y) < 6 { return }
+        // OVLCIR1029B: a resting finger drifts a little; 10 pt still counts as "held".
+        if let holdAnchor, hypot(location.x - holdAnchor.x, location.y - holdAnchor.y) < 10 { return }
         holdAnchor = location
         holdTask?.cancel()
         holdTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
+            try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled, tool == .freehand, gestureStart != nil else { return }
             recognizeHeldStroke(in: size)
         }
@@ -1133,6 +1165,8 @@ struct OverlayGridEditorView: View {
             return OverlayProjectedPoint(x: display.x, y: display.y)
         }
         guard let shape = OverlayShapeRecognizer().recognize(stroke) else { return }
+        // OVLCIR1029: a short tap of haptics says "the shape took".
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         func normalizedPoints(_ points: [OverlayProjectedPoint]) -> [OverlayNormalizedPoint] {
             points.map { normalized(CGPoint(x: $0.x, y: $0.y), in: size) }
         }

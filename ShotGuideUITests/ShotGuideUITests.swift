@@ -6507,19 +6507,22 @@ final class ShotGuideUITests: XCTestCase {
         redo.tap()
         XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
 
+        // OVLMENU1029B: the style row is colour dot · width value (tap opens a slider) · line
+        // style · add point; there is no close button any more.
         let colorPreset = app.buttons["shotguide.camera.overlayGrid.style.colorPreset"]
-        let widthIncrease = app.buttons["shotguide.camera.overlayGrid.style.width.increase"]
+        let width = app.buttons["shotguide.camera.overlayGrid.style.width"]
         let dash = app.buttons["shotguide.camera.overlayGrid.style.dash"]
-        let closed = app.buttons["shotguide.camera.overlayGrid.style.closed"]
         XCTAssertTrue(colorPreset.waitForExistence(timeout: 10))
-        XCTAssertTrue(widthIncrease.waitForExistence(timeout: 10))
+        XCTAssertTrue(width.waitForExistence(timeout: 10))
         XCTAssertTrue(dash.waitForExistence(timeout: 10))
-        XCTAssertTrue(closed.waitForExistence(timeout: 10))
         colorPreset.tap()
-        widthIncrease.tap()
+        width.tap()
+        let widthSlider = app.sliders.firstMatch
+        XCTAssertTrue(widthSlider.waitForExistence(timeout: 5))
+        widthSlider.adjust(toNormalizedSliderPosition: 0.5)
         dash.tap()
-        closed.tap()
-        XCTAssertTrue(waitForAccessibilityValue("White|2.0|Dashed|Closed", in: styleReadback, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValueMatching("White\\|[0-9.]+\\|Dashed\\|Open", in: styleReadback, timeout: 10),
+                      "style=\(styleReadback.value ?? "nil")")
         keepScreenshot("CAM30GRID1-overlay-grid-editor")
         save.tap()
 
@@ -6549,7 +6552,7 @@ final class ShotGuideUITests: XCTestCase {
             XCTAssertTrue(editor.waitForExistence(timeout: 10))
             XCTAssertTrue(pathCount.waitForExistence(timeout: 10))
             XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
-            XCTAssertTrue(waitForAccessibilityValue("White|2.0|Dashed|Closed", in: styleReadback, timeout: 10))
+            XCTAssertTrue(waitForAccessibilityValueMatching("White\\|[0-9.]+\\|Dashed\\|Open", in: styleReadback, timeout: 10))
             app.buttons["shotguide.camera.overlayGrid.cancel"].tap()
             return
         }
@@ -6559,7 +6562,7 @@ final class ShotGuideUITests: XCTestCase {
         slots[0].tap()
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("1", in: pathCount, timeout: 10))
-        XCTAssertTrue(waitForAccessibilityValue("White|2.0|Dashed|Closed", in: styleReadback, timeout: 10))
+        XCTAssertTrue(waitForAccessibilityValueMatching("White\\|[0-9.]+\\|Dashed\\|Open", in: styleReadback, timeout: 10))
         XCTAssertTrue(waitForAccessibilityValue("", in: preview, timeout: 5), "편집 중 저장된 오버레이를 이중 표시하면 안 됩니다.")
         app.buttons["shotguide.camera.overlayGrid.cancel"].tap()
         XCTAssertTrue(waitForAccessibilityValue("1 custom overlay paths", in: preview, timeout: 5))
@@ -14290,6 +14293,16 @@ final class ShotGuideUITests: XCTestCase {
         timeout: TimeInterval
     ) -> Bool {
         let predicate = NSPredicate(format: "value == %@", expectedValue)
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func waitForAccessibilityValueMatching(
+        _ regex: String,
+        in element: XCUIElement,
+        timeout: TimeInterval
+    ) -> Bool {
+        let predicate = NSPredicate(format: "value MATCHES %@", regex)
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }

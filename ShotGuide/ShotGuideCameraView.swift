@@ -68,6 +68,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var editingOverlayPhoto: CGImage?
     @State private var overlayGridPhotoImportTask: Task<Void, Never>?
     @State private var editingOverlayGridSlot: CameraOverlayGridSlot?
+    /// OVLSHOW1029: the editor's Show checkbox; mirrors whether the edited slot is active.
+    @State private var editingOverlayShown = true
     @State private var overlayGridLoadError: String?
     @State private var overlayGridPhotoLoadError: String?
     @State private var showingRecentCapture = false
@@ -101,6 +103,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var dualHUDVideoFrames: [MultiCamPreviewPane: CGRect] = [:]
     @State private var singleMenuFrame: CGRect = .zero
     @State private var singleLensStripFrame: CGRect = .zero
+    @State private var levelRollTick: UInt64 = 0
     // TOPCLR1025: measured top chrome; the single preview is laid out below it.
     @State private var singleTopBarFrame: CGRect = .zero
     @State private var multiPreviewOrigin: CGPoint = .zero
@@ -212,8 +215,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     var body: some View {
         let _ = camera.orientationApplicationRevision
+        let _ = levelRollTick
         cameraSurface
             .background(.black)
+            // HZFIX1029: re-render the leveled-output readouts as the roll changes (0.5° steps)
+            // while Horizon is on in a still mode; the monitor's roll is not otherwise observed.
+            .onReceive(camera.levelMonitor.$quantizedRollRadians) { _ in
+                guard camera.settings.horizonLockMode.isEnabled, camera.settings.mode.isPhotoMode else { return }
+                levelRollTick &+= 1
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
                 updateKeyboardHeight(from: notification)
             }
@@ -766,6 +776,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     || camera.settings.waveformEnabled
                     || camera.settings.rgbParadeEnabled
                     || camera.settings.vectorscopeEnabled {
+                    // ZEBFIT1030: the zebra/peaking Metal view used to be centred in the whole
+                    // screen while the single preview sits in its own viewport (between the top
+                    // chrome and the lens strip), so the stripes landed ~40 pt below the pixels
+                    // they belonged to. Frame the overlay on the same viewport as the preview.
+                    let analysisViewport = singlePreviewViewport(in: proxy)
                     CameraAnalysisOverlay(
                         sensorDriver: camera.sensorDriver,
                         visibleAspectRatio: activeSinglePreviewAspectRatio ?? 0.75,
@@ -777,6 +792,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         rgbParadeEnabled: camera.settings.rgbParadeEnabled,
                         vectorscopeEnabled: camera.settings.vectorscopeEnabled
                     )
+                    .frame(width: analysisViewport.width, height: analysisViewport.height)
+                    .position(x: analysisViewport.midX, y: analysisViewport.midY)
                     .ignoresSafeArea()
                 }
 
@@ -1191,6 +1208,21 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         controlsBand: singleLensStripFrame,
                         // OVLFIT1029: same aspect-fit rectangle as CameraLevelFramingOverlay below.
                         visibleAspectRatio: previewSurface == .single ? activeSinglePreviewAspectRatio : nil,
+                        showsOverlay: Binding(
+                            get: { editingOverlayShown },
+                            set: { shown in
+                                editingOverlayShown = shown
+                                // Applies at once, so Cancel also leaves the overlay off/on as chosen.
+                                var updated = camera.settings
+                                if shown {
+                                    updated.overlayGridSlot = editingOverlayGridSlot
+                                    updated.overlayShowsGrid = true
+                                } else if updated.overlayGridSlot == editingOverlayGridSlot {
+                                    updated.overlayShowsGrid = false
+                                }
+                                camera.applySettings(updated)
+                            }
+                        ),
                         onCancel: {
                             self.editingOverlayGridSlot = nil
                             self.editingOverlayPhoto = nil
@@ -1907,7 +1939,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             let dimensions = HorizonLockGeometry.outputDimensions(
                 width: Int(source.width),
                 height: Int(source.height),
-                maximumCorrectionDegrees: camera.settings.horizonLockMode.fixedCropMaximumDegrees
+                maximumCorrectionDegrees: Double(camera.settings.horizonFixedCropAngle.rawValue)
             )
             output = CGSize(width: dimensions.width, height: dimensions.height)
         } else {
@@ -2106,8 +2138,31 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         // Video's combination policy owns its minimum resolution and Action
         // exceptions. Preserve the existing 1080p floor for other video modes
         // and Multi Photo.
-        let resolutions: [SensorPreviewMenuOption] = photo
-            ? photoResolutions
+        // HZFIX1029: with Horizon on, every row shows the size it actually saves: photos at an
+        // explicit resolution and videos are cropped for the fixed leveling angle.
+        let horizonOn = camera.settings.horizonLockMode.isEnabled && !multiPhoto
+        let fixedAngle = camera.settings.horizonFixedCropAngle
+        let singlePhoto = camera.settings.mode == .photo
+        // Photo rows show only the fixed size (user: no "original → cropped" arrow); video rows
+        // keep the arrow so the FPS suffix still reads as the sensor format.
+        func leveledLabel(_ label: String, width: Int, height: Int, degrees: Double, sizeOnly: Bool = false) -> String {
+            let out = HorizonLockGeometry.outputDimensions(width: width, height: height,
+                                                           maximumCorrectionDegrees: degrees)
+            guard out.width > 0, out.height > 0 else { return label }
+            let (w, h) = portrait ? (min(out.width, out.height), max(out.width, out.height))
+                : (max(out.width, out.height), min(out.width, out.height))
+            return sizeOnly ? "\(w) × \(h)" : "\(label) → \(w) × \(h)"
+        }
+        let angleRows: [SensorPreviewMenuOption] = horizonOn && (singlePhoto && !camera.settings.photoResolutionAutomatic
+                                                                 || camera.settings.mode == .video)
+            ? HorizonFixedCropAngle.allCases.map { angle in
+                .init(id: "horizonAngle.\(angle.rawValue)",
+                      title: angle == fixedAngle ? "Leveling \(angle.title) ✓" : "Leveling \(angle.title)")
+            }
+            : []
+        let resolutions: [SensorPreviewMenuOption] = (photo
+            ? (singlePhoto ? [SensorPreviewMenuOption(id: "automatic", title: horizonOn ? "Auto · size follows tilt" : "Auto")] : [])
+                + photoResolutions
                 .filter { !multiPhoto || $0.atLeastHD1080 }
                 .map { resolution in
                     // MORE1026A: photo and portrait fold the intermediate rasters
@@ -2117,9 +2172,13 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         mode: camera.settings.mode,
                         position: camera.settings.position
                     ) ? .low : .standard
+                    let label = resolution.displayLabel(portrait: portrait)
                     return .init(
                         id: resolution.rawValue,
-                        title: resolution.displayLabel(portrait: portrait),
+                        title: horizonOn && singlePhoto
+                            ? leveledLabel(label, width: resolution.width, height: resolution.height,
+                                           degrees: Double(fixedAngle.rawValue), sizeOnly: true)
+                            : label,
                         group: group
                     )
                 }
@@ -2127,15 +2186,19 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 .filter { camera.settings.mode == .video || $0.atLeastHD1080 }
                 .map { resolution in
                 let maximumFPS = options.filter { max($0.resolution.width, $0.resolution.height) == max(resolution.width, resolution.height) && min($0.resolution.width, $0.resolution.height) == min(resolution.width, resolution.height) }.map(\.frameRate).max() ?? 0
+                let label = horizonOn && camera.settings.mode == .video
+                    ? leveledLabel(resolution.displayLabel(portrait: portrait), width: resolution.width,
+                                   height: resolution.height, degrees: Double(fixedAngle.rawValue))
+                    : resolution.displayLabel(portrait: portrait)
                 return .init(
                     id: resolution.rawValue,
-                    title: "\(resolution.displayLabel(portrait: portrait)) · Up to \(Int(maximumFPS)) FPS",
+                    title: "\(label) · Up to \(Int(maximumFPS)) FPS",
                     // FIX26-1028 (#5, #7): the video More page is an explicit list per side.
                     group: resolution.belongsBehindMoreResolutionPage(
                         position: multiPane == .front ? .front : camera.settings.position
                     ) ? .low : .standard
                 )
-            }
+            }) + angleRows
         // FIX26-1028: the sensor advertises both orientations of a raster, so the front photo list
         // showed "1080 × 1920" and "2160 × 3840" twice. One entry per label, keeping the selected one.
         var seenResolutionTitles = Set<String>()
@@ -2149,7 +2212,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             sensorOptions: sensors.map { .init(id: $0.id, title: sensorTitle($0)) },
             selectedSensorID: selectedSensorID,
             resolutionOptions: orderedResolutions,
-            selectedResolutionID: photo ? photoResolution.rawValue : (menuVideoResolutions.first { max($0.width, $0.height) == max(videoResolution.width, videoResolution.height) && min($0.width, $0.height) == min(videoResolution.width, videoResolution.height) } ?? videoResolution).rawValue,
+            selectedResolutionID: photo ? (singlePhoto && camera.settings.photoResolutionAutomatic ? "automatic" : photoResolution.rawValue) : (menuVideoResolutions.first { max($0.width, $0.height) == max(videoResolution.width, videoResolution.height) && min($0.width, $0.height) == min(videoResolution.width, videoResolution.height) } ?? videoResolution).rawValue,
             frameRateOptions: Array(Set(options.filter { camera.settings.mode == .video || videoResolution.isAutomatic || VideoModeSelectionPolicy.sameRaster($0.width, $0.height, as: videoResolution.width, videoResolution.height) }.map(\.frameRate))).sorted().map {
                 .init(id: String($0), title: "\(Int($0)) FPS")
             },
@@ -2187,12 +2250,27 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
             },
             onResolutionSelected: { id in
+                // HZFIX1029: leveling-angle rows and the photo Auto row share this page.
+                if id.hasPrefix("horizonAngle."),
+                   let angle = Int(id.dropFirst("horizonAngle.".count)).flatMap(HorizonFixedCropAngle.init(rawValue:)) {
+                    var updated = camera.settings
+                    updated.horizonFixedCropAngle = angle
+                    camera.applySettings(updated)
+                    return
+                }
+                if photo, id == "automatic" {
+                    var updated = camera.settings
+                    updated.photoResolutionAutomatic = true
+                    camera.applySettings(updated)
+                    return
+                }
                 if photo {
                     guard let resolution = CapturePhotoResolution(rawValue: id) else { return }
                     if multiPhoto { camera.setMultiPhotoResolution(resolution, for: role) }
                     else {
                         var updated = camera.settings
                         updated.photoResolution = resolution
+                        updated.photoResolutionAutomatic = false
                         camera.applySettings(updated)
                     }
                 } else {
@@ -2728,6 +2806,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onOverlayGridSlot: selectOverlayGridSlot,
             onOverlayGridPhotoSelected: importOverlayGridPhoto,
             onOverlayGridPhotoRemoved: removeOverlayGridPhoto,
+            onOverlaySlotToggle: toggleOverlaySlot,
+            onOverlayGridLayerToggle: toggleOverlayGridLayer,
+            onOverlayPhotoLayerToggle: toggleOverlayPhotoLayer,
             onMultiPhotoCompositionFOVChanged: camera.setMultiPhotoCompositionFOV,
             orientationLock: camera.orientationLock,
             onOrientationLockChanged: camera.setOrientationLock,
@@ -2898,6 +2979,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private var activeOverlayDocument: OverlayVectorDocument? {
         guard editingOverlayGridSlot == nil,
+              camera.settings.overlayShowsGrid,
               let slot = camera.settings.overlayGridSlot else { return nil }
         return overlayGridLibrary.document(for: slot)
     }
@@ -2915,12 +2997,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         guard var raster = photoCaptureSourceRaster else { return nil }
         guard camera.settings.photoCodec != .raw,
               !camera.settings.livePhotoEnabled else { return raster }
-        if camera.settings.horizonLockMode.isEnabled,
-           let roll = camera.levelMonitor.gravityRollRadians, roll.isFinite,
-           abs(roll) > 0.5 * .pi / 180 {
-            raster = HorizonLeveling.outputDimensions(
-                width: Int(raster.width), height: Int(raster.height), rollRadians: roll
-            )
+        if camera.settings.horizonLockMode.isEnabled {
+            // HZFIX1029: a fixed crop applies at every tilt; Auto follows the live roll.
+            let fixed = camera.settings.photoFixedCropRadians
+            let roll = camera.levelMonitor.gravityRollRadians.flatMap { $0.isFinite ? $0 : nil } ?? 0
+            if fixed != nil || abs(roll) > 0.5 * .pi / 180 {
+                raster = HorizonLeveling.outputDimensions(
+                    width: Int(raster.width), height: Int(raster.height), rollRadians: roll, fixedCropRadians: fixed
+                )
+            }
         }
         if camera.settings.mode == .portrait {
             // APRPOR1018E: Portrait frames and saves the selected sensor-menu resolution's ratio.
@@ -2975,12 +3060,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
         guard showsPhotoCaptureCropBox else { return nil }
         var leveledRaster = raster
-        if camera.settings.horizonLockMode.isEnabled,
-           let roll = camera.levelMonitor.gravityRollRadians, roll.isFinite,
-           abs(roll) > 0.5 * .pi / 180 {
-            leveledRaster = HorizonLeveling.outputDimensions(
-                width: Int(raster.width), height: Int(raster.height), rollRadians: roll
-            )
+        if camera.settings.horizonLockMode.isEnabled {
+            let fixed = camera.settings.photoFixedCropRadians
+            let roll = camera.levelMonitor.gravityRollRadians.flatMap { $0.isFinite ? $0 : nil } ?? 0
+            if fixed != nil || abs(roll) > 0.5 * .pi / 180 {
+                leveledRaster = HorizonLeveling.outputDimensions(
+                    width: Int(raster.width), height: Int(raster.height), rollRadians: roll, fixedCropRadians: fixed
+                )
+            }
         }
         let ratio: CGFloat = switch camera.settings.photoAspectRatio {
         case .fourByThree: 4.0 / 3.0
@@ -3029,6 +3116,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             PhotoHorizonCropOverlay(
                 monitor: camera.levelMonitor,
                 source: source,
+                fixedCropRadians: camera.settings.photoFixedCropRadians,
                 preview: preview,
                 quarterTurn: Int(singleSensorPreviewRotation.rounded()) % 180 != 0,
                 captureRotationDegrees: camera.sensorDriver.previewOrientationTargetSnapshot.map {
@@ -3175,6 +3263,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     private func selectOverlayGridSlot(_ slot: CameraOverlayGridSlot) {
         guard overlayGridLibrary.document(for: slot) != nil else {
             controlsExpanded = false
+            editingOverlayShown = true
             editingOverlayGridSlot = slot
             editingOverlayPhoto = overlayGridPhotoStore.previewImage(
                 for: slot,
@@ -3188,6 +3277,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
         if camera.settings.overlayGridSlot == slot {
             controlsExpanded = false
+            editingOverlayShown = camera.settings.overlayShowsGrid
             editingOverlayGridSlot = slot
             editingOverlayPhoto = overlayGridPhotoStore.previewImage(
                 for: slot,
@@ -3221,7 +3311,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         )
         overlayGridLibrary = updatedLibrary
         var updatedSettings = camera.settings
-        updatedSettings.overlayGridSlot = slot
+        // OVLSHOW1029/OVLSEP1030: Save activates the slot and its grid only while the Show
+        // checkbox is on; off hides the grid (the slot stays for its photo).
+        if editingOverlayShown {
+            updatedSettings.overlayGridSlot = slot
+            updatedSettings.overlayShowsGrid = true
+        } else if updatedSettings.overlayGridSlot == slot {
+            updatedSettings.overlayShowsGrid = false
+        }
         camera.applySettings(updatedSettings)
         refreshActiveOverlayPhoto(for: slot)
         editingOverlayGridSlot = nil
@@ -3275,7 +3372,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     library: overlayGridPhotoLibrary
                 )
                 var updated = camera.settings
+                // OVLSEP1030: a photo switches the slot on and shows the photo; whether the
+                // slot's grid is shown is the Grid checkbox's business.
                 updated.overlayGridSlot = slot
+                updated.overlayShowsPhoto = true
                 camera.applySettings(updated)
                 refreshActiveOverlayPhoto(for: slot)
                 controlsExpanded = false
@@ -3293,6 +3393,39 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 ])
             }
         }
+    }
+
+    // OVLSEP1030: grid popup checkboxes. The slot row shows/hides the whole slot; the Grid and
+    // Photo rows show/hide each layer and switch the active slot when they belong to another.
+    private func toggleOverlaySlot(_ slot: CameraOverlayGridSlot) {
+        var updated = camera.settings
+        updated.overlayGridSlot = updated.overlayGridSlot == slot ? nil : slot
+        camera.applySettings(updated)
+        refreshActiveOverlayPhoto()
+    }
+
+    private func toggleOverlayGridLayer(_ slot: CameraOverlayGridSlot) {
+        var updated = camera.settings
+        if updated.overlayGridSlot == slot {
+            updated.overlayShowsGrid.toggle()
+        } else {
+            updated.overlayGridSlot = slot
+            updated.overlayShowsGrid = true
+        }
+        camera.applySettings(updated)
+        refreshActiveOverlayPhoto()
+    }
+
+    private func toggleOverlayPhotoLayer(_ slot: CameraOverlayGridSlot) {
+        var updated = camera.settings
+        if updated.overlayGridSlot == slot {
+            updated.overlayShowsPhoto.toggle()
+        } else {
+            updated.overlayGridSlot = slot
+            updated.overlayShowsPhoto = true
+        }
+        camera.applySettings(updated)
+        refreshActiveOverlayPhoto()
     }
 
     private func removeOverlayGridPhoto(_ slot: CameraOverlayGridSlot) {
@@ -3321,7 +3454,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     }
 
     private func refreshActiveOverlayPhoto(for slot: CameraOverlayGridSlot? = nil) {
-        guard let selectedSlot = slot ?? camera.settings.overlayGridSlot else {
+        guard camera.settings.overlayShowsPhoto,
+              let selectedSlot = slot ?? camera.settings.overlayGridSlot else {
             activeOverlayPhoto = nil
             return
         }
@@ -3873,6 +4007,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 struct PhotoHorizonCropOverlay: View {
     @ObservedObject var monitor: CameraLevelMonitor
     let source: CGSize
+    /// HZFIX1029: the fixed leveling crop for an explicit photo resolution; nil follows the roll.
+    var fixedCropRadians: Double? = nil
     let preview: CGRect
     let quarterTurn: Bool
     let captureRotationDegrees: Double?
@@ -3881,9 +4017,10 @@ struct PhotoHorizonCropOverlay: View {
     var body: some View {
         let roll = monitor.gravityRollRadians ?? 0
         if roll.isFinite {
-            let crop = abs(roll) > 0.5 * .pi / 180
+            let crop = fixedCropRadians != nil || abs(roll) > 0.5 * .pi / 180
                 ? HorizonLeveling.outputCropRect(
-                    width: Int(source.width), height: Int(source.height), rollRadians: roll
+                    width: Int(source.width), height: Int(source.height), rollRadians: roll,
+                    fixedCropRadians: fixedCropRadians
                 ) : CGRect(origin: .zero, size: source)
             let box = VideoFramingGeometry.previewCropRect(
                 source: source, crop: crop, preview: preview, quarterTurn: quarterTurn

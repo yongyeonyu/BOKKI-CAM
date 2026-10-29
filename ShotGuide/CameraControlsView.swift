@@ -263,6 +263,9 @@ struct CameraControlsView: View {
     let onOverlayGridSlot: (CameraOverlayGridSlot) -> Void
     let onOverlayGridPhotoSelected: (CameraOverlayGridSlot, PhotosPickerItem) -> Void
     let onOverlayGridPhotoRemoved: (CameraOverlayGridSlot) -> Void
+    let onOverlaySlotToggle: (CameraOverlayGridSlot) -> Void
+    let onOverlayGridLayerToggle: (CameraOverlayGridSlot) -> Void
+    let onOverlayPhotoLayerToggle: (CameraOverlayGridSlot) -> Void
     let onSettingsChanged: (ShotGuideCaptureSettings) -> Void
     let onMultiPhotoCompositionFOVChanged: (MultiPhotoCompositionFOV) -> Void
     let videoCaptureCropSize: CGSize?
@@ -359,6 +362,9 @@ struct CameraControlsView: View {
         onOverlayGridSlot: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
         onOverlayGridPhotoSelected: @escaping (CameraOverlayGridSlot, PhotosPickerItem) -> Void = { _, _ in },
         onOverlayGridPhotoRemoved: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
+        onOverlaySlotToggle: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
+        onOverlayGridLayerToggle: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
+        onOverlayPhotoLayerToggle: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
         onSettingsChanged: @escaping (ShotGuideCaptureSettings) -> Void = { _ in },
         onMultiPhotoCompositionFOVChanged: @escaping (MultiPhotoCompositionFOV) -> Void = { _ in },
         orientationLock: CameraOrientationLock = .automatic,
@@ -420,6 +426,9 @@ struct CameraControlsView: View {
         self.onOverlayGridSlot = onOverlayGridSlot
         self.onOverlayGridPhotoSelected = onOverlayGridPhotoSelected
         self.onOverlayGridPhotoRemoved = onOverlayGridPhotoRemoved
+        self.onOverlaySlotToggle = onOverlaySlotToggle
+        self.onOverlayGridLayerToggle = onOverlayGridLayerToggle
+        self.onOverlayPhotoLayerToggle = onOverlayPhotoLayerToggle
         self.onSettingsChanged = onSettingsChanged
         self.onMultiPhotoCompositionFOVChanged = onMultiPhotoCompositionFOVChanged
         self.videoCaptureCropSize = videoCaptureCropSize
@@ -847,7 +856,8 @@ struct CameraControlsView: View {
             CameraBoundedScrollContent(maxHeight: boundedPopoverHeight) {
                 gridSelectionMenuItems
             }
-            .cameraTopPopoverSurface()
+            // OVLSEP1030: the grid menu carries two columns of checkboxes; a little wider.
+            .cameraTopPopoverSurface(width: 330)
         }
         .accessibilityLabel(cameraUIString("camera.grid.title"))
         .accessibilityValue(gridSelectionTitle)
@@ -2351,12 +2361,16 @@ struct CameraControlsView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(modeSwitchOnly || hidesLensStrip)
             }
+            // OVLMENU1029B: while an overlay grid is edited the editor's rows take this band.
+            .opacity(hidesLensStrip ? 0 : 1)
+            .allowsHitTesting(!hidesLensStrip)
+            .accessibilityHidden(hidesLensStrip)
             .background(alignment: .center) {
                 RoundedRectangle(
                     cornerRadius: CameraUIControlMetrics.bottomControlsCornerRadius,
                     style: .continuous
                 )
-                    .fill(.black.opacity(0.42))
+                    .fill(.black.opacity(hidesLensStrip ? 0 : 0.42))
                     .frame(height: 112)
                     .padding(.horizontal, 8)
                     .offset(y: 3)
@@ -3175,6 +3189,9 @@ struct CameraControlsView: View {
             onOverlayGridSlot: onOverlayGridSlot,
             onOverlayGridPhotoSelected: onOverlayGridPhotoSelected,
             onOverlayGridPhotoRemoved: onOverlayGridPhotoRemoved,
+            onOverlaySlotToggle: onOverlaySlotToggle,
+            onOverlayGridLayerToggle: onOverlayGridLayerToggle,
+            onOverlayPhotoLayerToggle: onOverlayPhotoLayerToggle,
             gridPresetTitle: gridPresetTitle
         )
     }

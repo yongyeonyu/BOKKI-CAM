@@ -18,14 +18,20 @@ public enum HorizonLeveling {
 
     /// Pixel window used by `level(_:rollRadians:outputFormat:)`. Kept here so
     /// the live crop readout and the encoder use the same integral rounding.
-    public static func outputCropRect(width: Int, height: Int, rollRadians: Double) -> CGRect {
+    /// HZFIX1029: the crop may be sized for a fixed angle (`fixedCropRadians`) larger than
+    /// the actual roll, so every still or video taken within that angle has the same output
+    /// size. The crop always covers the actual roll, so a tilt beyond the fixed angle simply
+    /// crops more rather than leaving corners uncovered.
+    public static func outputCropRect(
+        width: Int, height: Int, rollRadians: Double, fixedCropRadians: Double? = nil
+    ) -> CGRect {
         guard width > 1, height > 1, rollRadians.isFinite else { return .zero }
         let w = CGFloat(width)
         let h = CGFloat(height)
         let center = CGPoint(x: w / 2, y: h / 2)
         // FIX26-1028 (#14): the picture is rotated by the whole roll, so the crop must cover
         // the whole roll too; the old 30° clamp and 2° band both left uncovered corners.
-        let excess = abs(rollRadians)
+        let excess = max(abs(rollRadians), abs(fixedCropRadians ?? 0))
         let scale = CGFloat(boundingScale(
             width: Double(width), height: Double(height), radians: excess
         ))
@@ -34,8 +40,11 @@ public enum HorizonLeveling {
                       width: w / scale, height: h / scale).integral
     }
 
-    public static func outputDimensions(width: Int, height: Int, rollRadians: Double) -> CGSize {
-        outputCropRect(width: width, height: height, rollRadians: rollRadians).size
+    public static func outputDimensions(
+        width: Int, height: Int, rollRadians: Double, fixedCropRadians: Double? = nil
+    ) -> CGSize {
+        outputCropRect(width: width, height: height, rollRadians: rollRadians,
+                       fixedCropRadians: fixedCropRadians).size
     }
 
     public enum OutputFormat {
@@ -61,6 +70,7 @@ public enum HorizonLeveling {
     public static func level(
         _ data: Data,
         rollRadians: Double,
+        fixedCropRadians: Double? = nil,
         outputFormat: OutputFormat
     ) -> Data? {
         guard rollRadians.isFinite,
@@ -77,7 +87,8 @@ public enum HorizonLeveling {
             .rotated(by: rollRadians)
             .translatedBy(x: -center.x, y: -center.y)
         let rotated = ci.transformed(by: rotate)
-        let cropRect = outputCropRect(width: image.width, height: image.height, rollRadians: rollRadians)
+        let cropRect = outputCropRect(width: image.width, height: image.height, rollRadians: rollRadians,
+                                      fixedCropRadians: fixedCropRadians)
 
         let context = CIContext(options: [.useSoftwareRenderer: false])
         guard let outputCG = context.createCGImage(rotated, from: cropRect) else { return nil }
@@ -87,5 +98,26 @@ public enum HorizonLeveling {
         CGImageDestinationAddImage(destination, outputCG, (properties ?? [:]) as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return output as Data
+    }
+}
+
+/// HZFIX1029: the tilt a "fixed" leveling crop is sized for. Photos at an explicit resolution
+/// and every video keep the same output size for any tilt up to this angle (user choice from
+/// the sensor menu); a photo at the Auto resolution instead keeps the largest crop for the
+/// current tilt.
+public enum HorizonFixedCropAngle: Int, CaseIterable, Codable, Sendable, Identifiable {
+    case degrees10 = 10
+    case degrees15 = 15
+    case degrees20 = 20
+    case degrees30 = 30
+
+    public static let `default`: HorizonFixedCropAngle = .degrees15
+    public var id: Int { rawValue }
+    public var radians: Double { Double(rawValue) * .pi / 180 }
+    public var title: String { "±\(rawValue)°" }
+
+    /// Output size of a `width`×`height` raster cropped for this angle.
+    public func outputDimensions(width: Int, height: Int) -> CGSize {
+        HorizonLeveling.outputDimensions(width: width, height: height, rollRadians: 0, fixedCropRadians: radians)
     }
 }

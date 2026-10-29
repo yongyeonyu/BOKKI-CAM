@@ -69,14 +69,32 @@ public struct OverlayShapeRecognizer: Sendable {
         if endGap >= length * 0.9 {
             return .line(first, last)
         }
-        // Everything else must come back near where it started.
-        guard endGap <= length * 0.2 else { return nil }
+        // Everything else must come back near where it started. OVLCIR1029: a hand-drawn loop
+        // often stops short of, or overshoots, its start; a third of the length is still "closed".
+        guard endGap <= length * 0.4 else { return nil }
 
         let minX = stroke.map(\.x).min()!, maxX = stroke.map(\.x).max()!
         let minY = stroke.map(\.y).min()!, maxY = stroke.map(\.y).max()!
         let width = maxX - minX, height = maxY - minY
         guard width >= 12, height >= 12 else { return nil }
 
+        // OVLCIR1029B: sharp corners decide a rectangle or triangle first, so the ellipse
+        // test can be generous without turning a square into a circle.
+        let corners = closedCorners(stroke, tolerance: max(width, height) * 0.08)
+        let sharp = corners.count >= 3 && corners.indices.allSatisfy { index in
+            let previous = corners[(index + corners.count - 1) % corners.count]
+            let next = corners[(index + 1) % corners.count]
+            return turnDegrees(previous, corners[index], next) >= 55
+        }
+        if sharp, corners.count == 3 { return .triangle(corners) }
+        if sharp, corners.count == 4 {
+            return .rectangle([
+                OverlayProjectedPoint(x: minX, y: minY),
+                OverlayProjectedPoint(x: maxX, y: minY),
+                OverlayProjectedPoint(x: maxX, y: maxY),
+                OverlayProjectedPoint(x: minX, y: maxY)
+            ])
+        }
         if isEllipse(stroke, minX: minX, maxX: maxX, minY: minY, maxY: maxY) {
             let centerX = (minX + maxX) / 2, centerY = (minY + maxY) / 2
             return .ellipse([
@@ -86,20 +104,7 @@ public struct OverlayShapeRecognizer: Sendable {
                 OverlayProjectedPoint(x: minX, y: centerY)
             ])
         }
-        let corners = closedCorners(stroke, tolerance: max(width, height) * 0.08)
-        switch corners.count {
-        case 3:
-            return .triangle(corners)
-        case 4:
-            return .rectangle([
-                OverlayProjectedPoint(x: minX, y: minY),
-                OverlayProjectedPoint(x: maxX, y: minY),
-                OverlayProjectedPoint(x: maxX, y: maxY),
-                OverlayProjectedPoint(x: minX, y: maxY)
-            ])
-        default:
-            return nil
-        }
+        return nil
     }
 
     /// True when every point sits close to the ellipse inscribed in the stroke's bounding box.
@@ -115,7 +120,11 @@ public struct OverlayShapeRecognizer: Sendable {
         }
         let mean = radii.reduce(0, +) / Double(radii.count)
         let variance = radii.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(radii.count)
-        return sqrt(variance) / mean < 0.08 && radii.allSatisfy { abs($0 - mean) < 0.22 }
+        // OVLCIR1029: a square's corners sit at 1.41 × its edge midpoints (spread ≈ 0.11 of the
+        // mean), so 0.10 still rejects rectangles while accepting a wobblier hand-drawn circle.
+        // OVLCIR1029B: squares and triangles were caught by the corner test above, so a
+        // wobbly hand-drawn loop only needs to be roughly round.
+        return sqrt(variance) / mean < 0.18 && radii.allSatisfy { abs($0 - mean) < 0.42 }
     }
 
     /// Corner points of a closed stroke: Ramer–Douglas–Peucker simplification, then vertices

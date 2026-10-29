@@ -2636,6 +2636,8 @@ actor CameraCaptureService {
               let levelledData = HorizonLeveling.level(
                 sourceData,
                 rollRadians: roll,
+                // HZFIX1029: an explicit photo resolution keeps one size up to the fixed angle.
+                fixedCropRadians: settings.photoFixedCropRadians,
                 outputFormat: outputFormat
               )
         else {
@@ -2646,6 +2648,9 @@ actor CameraCaptureService {
         ])
         var metadata = result.metadata
         metadata["shotguideHorizonLevelledDegrees"] = String(format: "%.2f", roll * 180 / .pi)
+        if let fixed = settings.photoFixedCropRadians {
+            metadata["shotguideHorizonFixedCropDegrees"] = String(format: "%.0f", fixed * 180 / .pi)
+        }
         return result.replacing(
             data: .some(levelledData),
             metadata: metadata
@@ -6609,7 +6614,13 @@ actor CameraCaptureService {
         let supported = device.activeFormat.supportedMaxPhotoDimensions.map {
             StillPhotoDimensions(width: Int($0.width), height: Int($0.height))
         }
-        let requested = settings.photoResolution.dimensions
+        // HZFIX1029: Photo "Auto" captures the largest raster the format offers.
+        let automatic = settings.mode == .photo && settings.photoResolutionAutomatic
+        let requested = automatic
+            ? (supported.max { $0.width * $0.height < $1.width * $1.height }
+                .map { CMVideoDimensions(width: Int32($0.width), height: Int32($0.height)) }
+                ?? settings.photoResolution.dimensions)
+            : settings.photoResolution.dimensions
         guard let selected = StillModeFormatSelectionPolicy.selectPhotoOutputDimensions(
             from: supported,
             requestedDimensions: StillPhotoDimensions(
@@ -7568,6 +7579,7 @@ actor CameraCaptureService {
             horizonLockProcessor?.stop()
             let created = HorizonLockFrameProcessor(
                 mode: mode,
+                fixedCropMaximumDegrees: Double(settings.horizonFixedCropAngle.rawValue),
                 captureClock: session.synchronizationClock,
                 responsiveness: settings.horizonLockResponsiveness,
                 translationEnabled: shakeOn,

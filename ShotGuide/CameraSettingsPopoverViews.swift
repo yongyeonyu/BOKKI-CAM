@@ -52,6 +52,9 @@ struct CameraBoundedScrollContent<Content: View>: View {
             ScrollView(.vertical, showsIndicators: true) {
                 menuContent
             }
+            // POPEDGE1029: iOS 26 draws a hard scroll-edge line at the top of a scrolling
+            // menu inside the glass surface (the grey line in the grid popup); soften it.
+            .scrollEdgeEffectStyle(.soft, for: .vertical)
         }
         .frame(maxHeight: maxHeight)
     }
@@ -138,9 +141,10 @@ private struct CameraPopoverChrome: UIViewControllerRepresentable {
 /// Shared surface for top controls and their list dropdowns.
 private struct CameraTopPopoverSurface: ViewModifier {
     let opensBelow: Bool
+    var width: CGFloat = 280
     func body(content: Content) -> some View {
         content
-            .frame(width: 280)
+            .frame(width: width)
             .foregroundStyle(.white)
             .tint(.yellow)
             .preferredColorScheme(.dark)
@@ -170,8 +174,8 @@ private struct CameraTopPopoverSurface: ViewModifier {
 }
 
 extension View {
-    func cameraTopPopoverSurface(opensBelow: Bool = true) -> some View {
-        modifier(CameraTopPopoverSurface(opensBelow: opensBelow))
+    func cameraTopPopoverSurface(opensBelow: Bool = true, width: CGFloat = 280) -> some View {
+        modifier(CameraTopPopoverSurface(opensBelow: opensBelow, width: width))
     }
 }
 

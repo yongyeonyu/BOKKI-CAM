@@ -1,3 +1,4 @@
+import enum CameraCore.HorizonFixedCropAngle
 import enum CameraCore.RecordingPhotoLibraryPolicy
 import enum CameraCore.RecordingControlPhase
 import enum CameraCore.RecordingCaptureActionPolicy
@@ -136,6 +137,12 @@ extension CameraCaptureController {
             .flatMap(CapturePhotoResolution.init(rawValue:)) {
             settings.photoResolution = resolution
         }
+        settings.photoResolutionAutomatic = defaults.object(forKey: "camera.photo.resolutionAutomatic") as? Bool
+            ?? settings.photoResolutionAutomatic
+        settings.overlayShowsGrid = defaults.object(forKey: "camera.overlay.showsGrid") as? Bool ?? settings.overlayShowsGrid
+        settings.overlayShowsPhoto = defaults.object(forKey: "camera.overlay.showsPhoto") as? Bool ?? settings.overlayShowsPhoto
+        settings.horizonFixedCropAngle = (defaults.object(forKey: "camera.horizon.fixedCropAngle") as? Int)
+            .flatMap(HorizonFixedCropAngle.init(rawValue:)) ?? settings.horizonFixedCropAngle
         if let policy = defaults.string(forKey: "camera.video.performancePolicy")
             .flatMap(VideoPerformancePolicy.init(rawValue:)) {
             settings.videoPerformancePolicy = policy
@@ -296,6 +303,10 @@ extension CameraCaptureController {
         defaults.set(settings.whiteBalanceTint, forKey: "camera.pro.tint")
         defaults.set(settings.frontScreenLightEnabled, forKey: "camera.frontScreenLight")
         defaults.set(settings.photoResolution.rawValue, forKey: "camera.photo.resolution")
+        defaults.set(settings.photoResolutionAutomatic, forKey: "camera.photo.resolutionAutomatic")
+        defaults.set(settings.overlayShowsGrid, forKey: "camera.overlay.showsGrid")
+        defaults.set(settings.overlayShowsPhoto, forKey: "camera.overlay.showsPhoto")
+        defaults.set(settings.horizonFixedCropAngle.rawValue, forKey: "camera.horizon.fixedCropAngle")
         defaults.set(settings.videoPerformancePolicy.rawValue, forKey: "camera.video.performancePolicy")
         defaults.set(settings.videoEncodingQuality.rawValue, forKey: "camera.video.encodingQuality")
         defaults.set(settings.dualEncoderTopology.rawValue, forKey: "camera.video.encoderTopology")

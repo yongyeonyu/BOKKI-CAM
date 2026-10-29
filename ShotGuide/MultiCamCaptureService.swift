@@ -165,6 +165,7 @@ actor MultiCamCaptureService {
             ?? CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
         let front = HorizonLockFrameProcessor(
             mode: settings.horizonLockMode,
+            fixedCropMaximumDegrees: Double(settings.horizonFixedCropAngle.rawValue),
             responsiveness: settings.horizonLockResponsiveness,
             // HZSEIS1024: hardware EIS stays off for Horizon; gyro translation
             // provides the shake reduction instead.
@@ -173,6 +174,7 @@ actor MultiCamCaptureService {
         )
         let back = HorizonLockFrameProcessor(
             mode: settings.horizonLockMode,
+            fixedCropMaximumDegrees: Double(settings.horizonFixedCropAngle.rawValue),
             responsiveness: settings.horizonLockResponsiveness,
             translationEnabled: settings.effectiveVideoStabilizationIntent.isEnabled,
             rollEnabled: true

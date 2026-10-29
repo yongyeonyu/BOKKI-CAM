@@ -151,6 +151,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
 
     init(
         mode: HorizonLockMode,
+        fixedCropMaximumDegrees: Double? = nil,
         motionSource: HorizonLockMotionSource? = nil,
         context: CIContext = HorizonLockFrameProcessor.sharedRenderContext,
         captureClock: CMClock? = nil,
@@ -182,7 +183,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         self.captureClock = captureClock
         let metalEnabled = metalRendererEnabled ?? Self.metalRendererPreference
         metalRenderer = metalEnabled ? HorizonLockMetalRenderer() : nil
-        filter = HorizonLockAngleFilter(mode: mode)
+        filter = HorizonLockAngleFilter(mode: mode, fixedCropMaximumDegrees: fixedCropMaximumDegrees)
     }
 
     /// Opt-in switch for the direct Metal render path.
@@ -590,7 +591,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             heldCropScale = held?.cropScale ?? HorizonLockGeometry.fixedCropScale(
                 width: width,
                 height: height,
-                maximumCorrectionDegrees: mode.fixedCropMaximumDegrees
+                maximumCorrectionDegrees: filter.cropMaximumDegrees
             )
         }
 
@@ -831,6 +832,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 source: source,
                 destination: destination,
                 rotationDegrees: transform.rotationDegrees,
+                zoom: transform.zoom,
                 translationX: transform.translationX,
                 translationY: transform.translationY
             ) {
@@ -892,6 +894,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         let dimensions = transform.outputDimensions
         guard dimensions.isValid else { return sourceImage }
         if abs(transform.rotationDegrees) < Self.levelRotationToleranceDegrees,
+           abs(transform.zoom - 1) < 0.000_001,
            abs(transform.translationX) < 0.000_001, abs(transform.translationY) < 0.000_001 {
             let crop = CGRect(
                 x: (CGFloat(transform.sourceWidth) - CGFloat(dimensions.width)) / 2,
@@ -912,7 +915,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             sourceHeight: transform.sourceHeight,
             outputWidth: dimensions.width,
             outputHeight: dimensions.height,
-            radians: radians
+            radians: radians,
+            zoom: transform.zoom
         )
         return sourceImage
             .cropped(to: samplingRegion.offsetBy(dx: transform.translationX, dy: transform.translationY)
@@ -927,7 +931,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         sourceHeight: Int,
         outputWidth: Int,
         outputHeight: Int,
-        radians: Double
+        radians: Double,
+        zoom: Double = 1
     ) -> CGRect {
         let sourceBounds = CGRect(
             x: 0,
@@ -939,6 +944,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             translationX: CGFloat(outputWidth) / 2,
             y: CGFloat(outputHeight) / 2
         )
+        .scaledBy(x: CGFloat(zoom), y: CGFloat(zoom))
         .rotated(by: CGFloat(radians))
         .translatedBy(x: -CGFloat(sourceWidth) / 2, y: -CGFloat(sourceHeight) / 2)
         let outputBounds = CGRect(
