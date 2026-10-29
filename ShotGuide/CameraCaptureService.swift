@@ -2703,6 +2703,8 @@ actor CameraCaptureService {
     private var airPodsSavedAudioMode: AVCaptureMultichannelAudioMode?
     private var airPodsSavedBluetoothHQ: Bool?
     private var airPodsVideoOrigin: Double?
+    /// AIRPODS1028: false while the AirPods recorder owns the audio of the current take.
+    private var recordingMovieCarriesCaptureAudio = true
     private var airPodsCorrectedVideoOrigin: Double?
     func recordingCorrectedAudioOffset() -> Double? {
         guard let original = airPodsVideoOrigin, let corrected = airPodsCorrectedVideoOrigin else { return nil }
@@ -2856,10 +2858,15 @@ actor CameraCaptureService {
             var compression = encodingSettings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
             compression[AVVideoAllowFrameReorderingKey] = false
             encodingSettings[AVVideoCompressionPropertiesKey] = compression
+            // AIRPODS1028: under the AirPods dual route the session audio is a 3-channel
+            // aggregate the AAC writer rejects; the AirPods take supplies the movie's audio.
+            let movieCarriesCaptureAudio = SingleCameraAudioPolicy.movieCarriesCaptureAudio(
+                includeAudio: requested.includeAudio, externalRouteActive: AirPodsTrackRecorder.shared.isActive)
+            recordingMovieCarriesCaptureAudio = movieCarriesCaptureAudio
             let recorder = try HorizonLockRecorder(
                 outputURL: url,
                 videoSettings: encodingSettings,
-                metadata: metadataSnapshot.quickTimeMetadataItems, includeAudio: requested.includeAudio,
+                metadata: metadataSnapshot.quickTimeMetadataItems, includeAudio: movieCarriesCaptureAudio,
                 // OISAU1014A: ordinary recording keeps the selected input's
                 // channel layout; the roll writer's legacy stereo default stays intact.
                 audioSettings: audioDataOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov)
@@ -3254,7 +3261,7 @@ actor CameraCaptureService {
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 var metadata = try await Self.validateRecordingTrackReadback(
                     at: url,
-                    expectsAudio: settings.includeAudio
+                    expectsAudio: settings.includeAudio && recordingMovieCarriesCaptureAudio
                 )
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 metadata["horizonLockMode"] = settings.horizonLockMode.rawValue
@@ -8133,6 +8140,40 @@ actor CameraCaptureService {
         input.multichannelAudioMode = .firstOrderAmbisonics
     }
 
+    /// AWSTAT1029: everything that decides whether the waveform widget can show a signal, for
+    /// `audio_waveform_widget_state` / `audio_waveform_no_samples`. The widget stayed on
+    /// "waiting for signal" with AirPods connected and nothing in the log said why.
+    func audioWaveformPipelineFacts() -> [String: String] {
+        let audio = AVAudioSession.sharedInstance()
+        var fields: [String: String] = [
+            "audio_output_attached": String(session.outputs.contains { $0 === audioDataOutput }),
+            "audio_delegate_set": String(audioDataOutput.sampleBufferDelegate != nil),
+            "audio_input_present": String(currentAudioInput != nil),
+            "waveform_route": audioWaveformRouteID ?? "none",
+            "applied_route": appliedMicrophoneRoute?.kind.rawValue ?? "none",
+            "applied_enhanced": String(appliedMicrophoneRoute?.enhanced ?? false),
+            "multichannel_mode": currentAudioInput.map { String($0.multichannelAudioMode.rawValue) } ?? "none",
+            "session_running": String(session.isRunning),
+            "session_interrupted": String(session.isInterrupted),
+            "airpods_recorder_active": String(AirPodsTrackRecorder.shared.isActive),
+            "uses_app_audio_session": String(session.usesApplicationAudioSession),
+            "auto_configures_audio_session": String(session.automaticallyConfiguresApplicationAudioSession),
+            "owns_bluetooth_session": String(ownsBluetoothAudioSession),
+            "category": audio.category.rawValue,
+            "audio_mode": audio.mode.rawValue,
+            "options": String(audio.categoryOptions.rawValue),
+            "inputs": audio.currentRoute.inputs.map { "\($0.portType.rawValue):\($0.channels?.count ?? 0)" }.joined(separator: ","),
+            "outputs": audio.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ","),
+            "preferred_input": audio.preferredInput?.portType.rawValue ?? "none",
+            "input_channels": String(audio.inputNumberOfChannels),
+            "sample_rate": String(audio.sampleRate)
+        ]
+        if #available(iOS 26.0, *) {
+            fields["bluetooth_hq_recording"] = String(session.configuresApplicationAudioSessionForBluetoothHighQualityRecording)
+        }
+        return fields
+    }
+
     private func configureAudioWaveformDelegate() {
         guard session.outputs.contains(where: { $0 === audioDataOutput }) else {
             audioDataOutput.setSampleBufferDelegate(nil, queue: nil)
@@ -8156,15 +8197,15 @@ actor CameraCaptureService {
         let route: (id: String, label: String, isShared: Bool)
         switch latched?.kind {
         // FIX26-1028 (#11): the widget names the route in one word — Front / Rear / System /
-        // EXT (external input) / AirPods — so it stays readable at widget size.
+        // Ext (external input) / AirPods — so it stays readable at widget size.
         case .airPods:
             route = ("single.airpods.mic", "AirPods", true)
         case .aux:
-            route = ("single.aux", "EXT", true)
+            route = ("single.aux", "Ext", true)
         case .front:
             route = ("single.front", "Front", false)
         case .back:
-            route = ("single.back", "Rear", false)
+            route = ("single.back", "Back", false)
         case .system, .none:
             route = isBluetoothInput
                 ? ("single.airpods.mic", "AirPods", true)
@@ -8175,8 +8216,8 @@ actor CameraCaptureService {
         let actualLabel: String = {
             if let latched { return route.label }
             if isBluetoothInput { return route.label }
-            if let port = actualInput?.portType, port != .builtInMic { return "EXT" }
-            if directional { return orientation == .front ? "Front" : "Rear" }
+            if let port = actualInput?.portType, port != .builtInMic { return "Ext" }
+            if directional { return orientation == .front ? "Front" : "Back" }
             return "System"
         }()
         if audioWaveformRouteID != route.id {
@@ -8225,7 +8266,7 @@ actor CameraCaptureService {
     ) -> (id: String, label: String, isShared: Bool) {
         switch position {
         case .front: ("single.front", "Front", false)
-        case .back: ("single.back", "Rear", false)
+        case .back: ("single.back", "Back", false)
         default: ("single.shared", "System", true)
         }
     }

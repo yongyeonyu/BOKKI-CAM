@@ -44,6 +44,16 @@ public enum SingleCameraAudioPolicy {
         singleCameraModeIsVideo
     }
 
+    /// AIRPODS1028: while the AirPods recorder owns the audio (dual route), the capture
+    /// session's input is the 3-channel aggregate of the built-in pair and the HFP microphone.
+    /// The shared-data movie writer cannot encode that stream as the 2-channel AAC it was
+    /// configured for (every append failed with -11800/-12780 and the take errored out at
+    /// stop), and the AirPods take restores the audio afterwards anyway. So the movie carries
+    /// capture audio only when no external route owns it.
+    public static func movieCarriesCaptureAudio(includeAudio: Bool, externalRouteActive: Bool) -> Bool {
+        includeAudio && !externalRouteActive
+    }
+
     /// MICROUTE1026C: the route refresh runs for Video and for Cinematic, which forbids the
     /// enhanced pair but still takes a single aux or AirPods input.
     public static func refreshesMicrophoneRoute(singleCameraModeIsVideo: Bool, mode: CameraMode) -> Bool {

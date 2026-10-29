@@ -156,6 +156,12 @@ struct AdjustableAudioWaveformOverlay: View {
     }
 
     private var visibleSnapshots: [AudioWaveformSnapshot] {
+        // AIRONE1029: earbuds deliver one microphone, so they get one card and nothing else
+        // (no iPhone-track card, no camera route card) while they are the live input.
+        if let earbud = snapshots.first(where: { $0.routeID.hasPrefix("single.airpods") })
+            ?? snapshots.first(where: { $0.routeID == "airpods" }) {
+            return [earbud]
+        }
         // AIRWGT2801/MICWGT2901: take-input cards (iPhone track, AirPods) are
         // appended after the capped camera routes.
         let takeInputs = snapshots.filter { $0.routeID.hasPrefix("airpods") }
@@ -551,35 +557,15 @@ struct AudioWaveformCard: View {
             || snapshot.label.localizedCaseInsensitiveContains("Beats")
     }
 
-    private var isStereo: Bool { snapshot.channelDecibels.count == 2 }
-
-    /// Left/right earbud badges. A bud lights up while its channel carries signal. A mono
-    /// Bluetooth microphone cannot tell the buds apart, so both badges show the shared state.
-    private var earbudBadges: some View {
-        let levels = isStereo ? snapshot.channelDecibels : [snapshot.rmsDecibels, snapshot.rmsDecibels]
-        return HStack(spacing: 2) {
-            ForEach(Array(["L", "R"].enumerated()), id: \.offset) { index, side in
-                let active = levels[index] > -65
-                Text(side)
-                    .font(.system(size: 8, weight: .bold, design: .rounded))
-                    .frame(width: 12, height: 11)
-                    .background(active ? Color.orange : Color.white.opacity(0.14), in: Capsule())
-                    .foregroundStyle(active ? Color.black : Color.white.opacity(0.6))
-            }
-        }
-        .accessibilityHidden(true)
-    }
+    /// AIRONE1029: earbuds never show left/right; the app cannot tell which bud records.
+    private var isStereo: Bool { snapshot.channelDecibels.count == 2 && !isEarbudRoute }
 
     @ViewBuilder
     private var content: some View {
             if isEarbudRoute {
-                // One compact row: earbud icon plus the left/right activity badges.
-                HStack(spacing: 2) {
-                    Image(systemName: "airpods.gen3")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.orange)
-                    earbudBadges
-                }
+                Image(systemName: "airpods.gen3")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.orange)
             }
             Text(snapshot.label)
                 .font(.system(size: 10, weight: .semibold, design: .rounded))

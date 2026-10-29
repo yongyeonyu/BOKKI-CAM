@@ -18,8 +18,10 @@ public enum CreatorPromptPresentation: String, CaseIterable, Identifiable, Senda
         self == .overlay ? available : separated.camera
     }
 
+    /// PRMEDT1029: while the script is edited, the editor takes the whole available area in
+    /// every presentation and sensor layout; the camera boxes return when editing ends.
     public func expandsEditor(isEditing: Bool, isSingleSensor: Bool) -> Bool {
-        self == .overlay && isEditing && isSingleSensor
+        isEditing
     }
 
     public func dimmingOpacity(_ selected: Double) -> Double {

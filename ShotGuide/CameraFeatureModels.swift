@@ -1546,10 +1546,10 @@ enum CaptureMicrophoneMode: String, Codable, CaseIterable, Sendable {
         switch self {
         case .auto: return "Auto"
         case .front: return "Front"
-        case .back: return "Rear"
+        case .back: return "Back"
         case .system: return "System"
         case .airPods: return "AirPods"
-        case .aux: return "AUX"
+        case .aux: return "Ext"
         case .all: return "Auto"
         }
     }

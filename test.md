@@ -1,3 +1,132 @@
+## WRAP1029E — 퇴근 전 마무리: 호스트 테스트·코드 리뷰 수정·원인 추적·커밋/TestFlight 준비 (2026-10-29 19:30)
+- 호스트 테스트(기기 불필요): `swift test` — ShotGuideCameraKit **166/0 실패**, CameraOverlayKit 4+17(수정 후 18)/0, CameraQualityKit 2+88/0. 로그 `scratchpad/host-tests-1029e.log`. 앱 단위 테스트(`ShotGuideTests`)는 시뮬레이터 없이 실행 불가 → 미실행(SIMRUL1003: 시뮬레이터 생성 안 함).
+- 변경분 리뷰(서브에이전트, 전체 diff + 신규 8파일) → 수정 3건, 기능 추가 없음:
+  - **OVLDRG1029B(확인된 버그)**: `OverlayHandleDrag`가 닫힌 경로의 처음/끝 점을 항상 같은 이음새로 가정했다. 편집기의 "경로 닫기"로 닫은 자유곡선은 처음/끝 점이 다른 점이라, 첫/마지막 핸들을 끌면 반대쪽 끝 점이 끌린 위치로 순간이동하고 이웃 핸들 선택도 한 칸 건너뛰었다. 수정: 처음/끝 점이 같은 자리(1e‑6)일 때만 이음새로 취급, 아니면 감싼 이웃은 끝 핸들 자체. 테스트 `testOVLDRG1029ClosedStrokeWithDistinctEndsKeepsItsLastPoint` 추가(총 4개 통과).
+  - **MCRES1029B 보정 2건(낮은 위험)**: ① 캡이 `front === back`(단일 장치 그래프) 조기 반환 뒤에 적용돼 그 경로는 캡을 못 받았다 → 조기 반환 앞으로 이동. ② 한쪽만 캡될 때 공유 프레임레이트까지 30으로 핀돼 명시 4K 쪽이 자동 프레임레이트 대신 30을 받았다 → 공유 레이트는 양쪽 모두 캡될 때만 핀(캡된 쪽은 측면 레이트로 30).
+  - 나머지(PiP originals 콜백 중복, 0.5초 허용 정책, AirPods 단일 카드, 점 삭제 인덱스, 덤프 도구 게이트, 라벨 변경) 문제 없음.
+- **MCRES1029C**: 반복 프로브에 면별 해상도 인자 `-ShotGuideUITestRecordingBackResolution/-FrontResolution` 추가(기본은 종전 `-ShotGuideUITestRecordingResolution`). 이유: 프로브가 양면 해상도를 자체 인자로 덮어써서 오전 A/C 시도가 전부 FHD로 녹화됐었다(NO_REPORT 15건의 원인 중 하나).
+- **A/B/C 비교(iPhone 11 Pro, Wi‑Fi, 러너 없이 직접 실행) — 진행 중**: 19:22 시도에서 기기 열 상태 `serious`(오전 소크 잔열)로 프로브가 녹화 전 최대 6분 냉각 대기(`coolCamera`)에 들어가 결과가 2분 예산 안에 안 왔다. 19:32부터 테이크 사이 150초 휴식·결과 대기 9분으로 재실행(A 4K+4K / B FHD+FHD / C 4K+FHD × 5라운드, 테이크당 10초 1회). 결과는 이 항목 아래 표로 갱신. 빌드 `/private/tmp/HZBLK92301-device-derived-b`(리뷰 수정 포함, `bft-b13.log` BUILD SUCCEEDED) 설치.
+- **프로세스 2개(앱이 두 번 열림)** 추적(읽기 전용): 앱 코드에는 두 번째 인스턴스를 만들거나 옛 프로세스를 살려 둘 경로가 없다 — 백그라운드 모드는 `processing`뿐(오디오 없음), 단일 `WindowGroup`/다중 scene 키 없음, `-ShotGuideUITest*` 인자는 플래그만, 확장(appex)은 다른 실행 파일명. 백그라운드 태스크 3종은 OS 30초 한도. 결론: `devicectl install`이 새 Bundle/Application/<UUID>에 설치할 때 옛 경로의 인스턴스(pid 1032, `A77C752D…`)가 종료되지 않고 남은 **OS/설치 측 잔존**. 19:28 `devicectl device process terminate --pid 1032`로 정리. 저녁 iPhone 18에서는 설치 후 프로세스 목록이 1개인지 확인.
+- **AirPods 위젯 "신호 대기"** 추적(읽기 전용, 코드 변경 없음·7‑b 보류 유지): `data_sources` 비어 있음은 무해(라우트 id는 포트 종류로 결정). 가장 유력한 지점은 `CameraCaptureService.ensureBluetoothCapableAudioSession`(약 7980행) — HFP 경로에서 `categoryOptions`가 요청 집합과 정확히 같지 않거나 모드가 `.videoRecording`이면 매 라우트 갱신마다 `setCategory`+`setActive`를 다시 호출(10초에 최대 4회) → HFP 재협상 → 라우트 변경 → 파형 델리게이트 재구성 반복으로 메터에 샘플이 안 들어옴. 확인 방법: 기기 로그 `bluetooth_audio_options_applied` 반복 여부와 `audio_waveform_no_samples`의 `audio_delegate_set/session_interrupted/options/audio_mode`. 차순위: `AudioWaveformMeter.reset()` 뒤 세대 불일치로 버퍼 폐기.
+- 디스크: Mac 디스크 가득 참(ENOSPC)으로 18:xx 명령 실행 불가 → 사용자 승인(B)으로 스크래치패드 기기 복사본·`/private/tmp/HZBLK92301-device-derived`(6.3 GB)·`-c`(5.5 GB) 삭제, 여유 46 GB.
+- 다음: main 커밋·푸시 → `./Scripts/testflight_release.sh --check` → 빌드 114 업로드·readback(TFINT82901) → 빌드 번호 커밋·푸시. 실기기 미검증 목록은 커밋 메시지와 아래 항목들에 그대로 남김(포트레이트 미리보기 사각형 원인, iPhone 18 UI 변경, Speaker/Split 재실행, 기본 해상도 최종 결정).
+
+## MCBP1029C — 녹화 중 끊김 허용치 0.25s → 0.5s (미커밋, 2026-10-29 12:15, 사용자 지시)
+- 근거: iPhone 11 Pro 4K+4K 소크 10회 중 1회가 녹화 중 267ms `input_not_ready` 스톨로 실패(MCSOAK1029). 사용자 결정: 0.5초까지는 끊김을 허용하고 테이크를 살린다.
+- 변경: `DualCaptureVideoAppendRejectionPolicy.backPressureGapLimitSeconds = 0.5`(시작 1.5초 허용은 그대로). 0.5초 초과 스톨은 여전히 RVWAP1015A 규칙으로 테이크 실패.
+- 영향: 영상에 최대 0.5초 프레임 공백(해당 구간 마지막 프레임 유지)이 남을 수 있음; 오디오는 계속 흐름.
+- 테스트: `DualCaptureVideoAppendRejectionPolicyTests` 4개 통과(0.267·0.5 허용, 0.6 거부). 앱 빌드 진행 중. 실기기 소크는 USB 연결 후.
+
+## MCRES1029B — "Automatic" 멀티카메라 해상도를 iPhone 11 세대 이하에서 FHD로 캡 (미커밋, 2026-10-29 11:40, 사용자 선택: FHD+FHD)
+- 근거: MCRES1029 — iPhone 11 Pro 4K+4K 9/10(중간 스톨 1회), FHD+FHD 10/10(스톨 0, 시작 드롭 절반). iPhone 18 Pro Max는 4K+4K 드롭 0.
+- 정책: `MultiCameraRecordingPolicy/MultiCameraAutomaticResolutionPolicy.automaticLimit(machineIdentifier:)` — `iPhone12,x`(iPhone 11 세대, A13) 이하 번호의 iPhone은 1920×1080 한도, 그 외(iPhone13,x 이상·iPad)는 nil. 테스트 `MultiCameraAutomaticResolutionPolicyTests` 2개 통과.
+- 적용: `MultiCamCaptureService.applyVideoConfiguration`에서 협상 전 `applyingAutomaticResolutionLimit` — 요청 해상도가 **Automatic인 쪽만** FHD로 바꾸고(센서 메뉴에서 4K를 명시하면 그대로), 이벤트 `multicam_automatic_resolution_capped{machine,limit,sides}` 기록. `CameraDiagnostics.hardwareModel()`을 내부 공개로 변경.
+- 검증(11:42, 러너 없이 직접 실행): Wi‑Fi 러너가 4회 모두 안 떠서 `devicectl install/launch -ShotGuideInitialMode dualCapture`로 iPhone 11 Pro에서 실행 → 로그 `multicam_automatic_resolution_capped{machine=iPhone12,3, sides=front,back, limit=1920x1080}` → `multicam_format_plan_cached` front `format-28-1920x1080-60.0` / back `format-26-1920x1080-60.0`, `multicam_video_configuration_applied` fallback 없음. **캡 적용 확인.** 다만 `multicam_video_configuration_applied`에서 후면 `back_applied_fps=60`(전면 30) — 해상도만 낮추자 자동 프레임레이트가 1080p60을 골랐다(검증된 조합은 1080p30). → 캡에 **30fps 고정**을 추가(`PixelLimit.frameRate=30`, 자동(0)인 쪽만 핀), 이벤트 limit 표기 `1920x1080@30`. 재빌드 후 재확인(11:45, 직접 실행): `multicam_automatic_resolution_capped{limit=1920x1080@30}` → `format-24-1920x1080-30.0` ×2, `front/back_applied_fps=30`, fallback 없음 — **검증된 FHD+FHD 30fps 조합과 동일하게 적용됨.** 녹화 소크(10회)는 USB 연결 후.
+
+## MCRES1029 — iPhone 11 Pro 멀티카메라 해상도 비교 (진행 중, 2026-10-29 10:55)
+- 방법: MCSOAK1029 Speaker 10회(5분 간격, 10초 테이크), `MC_BACK_RES`/`MC_FRONT_RES`로 해상도 고정. 기기 로그 창에서 `multicam_video_back_pressure_drop_tolerated`(테이크당 최대 5건만 기록)·`multicam_video_append_rejected` 집계.
+
+| 조합 | 포맷 | 결과 | 허용 드롭(로그) | 거부(테이크 실패) |
+|---|---|---|---|---|
+| 4K + 4K (07:40–08:35) | format‑42 3840×2160@30 / format‑38 3840×2160@30 | **9/10** | 47 | **1**(녹화 중 267ms 스톨) |
+| FHD + FHD (08:40–09:28) | format‑24 1920×1080@30 ×2 | **10/10** | 25 | 0 |
+| 4K + FHD | — | 미실행: 08:35 2회 + 10:17 재시도 3회 모두 러너 초기화 실패(Wi‑Fi). 09:28 이후 iPhone 11 Pro는 어떤 단계도 러너를 띄우지 못함 → **USB 재연결 후 저녁에 실행** | | |
+
+- 중간 판단: FHD+FHD는 시작 버스트도 절반 수준이고 중간 스톨이 없었다. 4K+FHD 결과가 나와야 "전면만 FHD" 규칙(2‑B)을 정할 수 있다.
+- 환경: Wi‑Fi 전용 연결에서 러너 초기화가 두 번에 한 번꼴로 실패해 PiP/Split 재실행 단계가 건너뛰어짐 → 스크립트 재시도 횟수 1→3회로 상향(이후 시작되는 체인부터 적용).
+- 로그: `build/validation/OVNT1029-ip11/res-fhd-fhd-1029-083514-2*.{log,jsonl}`, `mc-speaker-b-1029-074036-1.log`.
+
+## OVLTOOL1029 / OVLPTS1029 — 오버레이 편집 툴바를 줌 바 자리로, 점 빼기는 직선까지 (미커밋, 2026-10-29 10:50)
+- **툴바 위치(사용자 스크린샷)**: 편집 중에는 센서 설정이 필요 없으므로 미리보기 위에 떠 있던 스타일 행+도구 행을 하단 줌 바·상태 줄(`Auto · 1x · Checking …`) 자리로 옮김. 구현: `CameraControlsView(hidesLensStrip:)`로 줌 바와 상태 줄을 투명·비활성(레이아웃·프레임 측정은 유지), `OverlayGridEditorView(controlsBand:)`에 측정된 줌 바 프레임(global)을 넘겨 툴바 하단을 상태 줄 아래에 맞춤(세로 모드). 가로 모드는 종전 오른쪽 세로 패널 유지.
+- **점 빼기(−)**: 촘촘한 자유곡선에서는 핸들 하나가 구간을 대표하므로, 빼면 양옆 핸들 사이의 샘플 점을 모두 제거해 그 구간이 직선이 된다. 어떤 도형이든 점 2개가 남으면 **열린 직선(`.line`)**으로 바뀌고, 2개 미만이면 경로 삭제(타원은 3개 미만에서 삭제).
+- **점 더하기(+)**: 기존 한계 유지 — 새 점이 양옆 이웃과 24pt 미만으로 가까워지면 비활성(`minimumInsertedPointSpacing`). 사용자 요청대로 "지금 한계까지만".
+- 검증: 앱 빌드 진행 중. 실기기 배치·손맛 확인은 저녁 iPhone 18.
+
+## OVLDRG1029 — 오버레이(그리드) 편집: 점을 끌면 뾰족하게 튀던 것을 매끄러운 늘어남으로 (미커밋, 2026-10-29 10:30)
+- 사용자: 점을 잡고 당기면 그 점만 뾰족하게 튀어나온다. 그 부분만 부드럽게 나오고 양옆 점(핸들)에서 이어지는 선이 늘어나야 한다.
+- 원인: 자유곡선(freehand)은 샘플 점을 전부 보관하고 핸들은 약 12개만 노출(`editablePointIndices`, stride). 핸들을 끌면 그 점 하나만 옮기고(`replacePathPoint`) 양옆의 촘촘한 점들은 그대로라 스파이크가 됐다.
+- 수정: `CameraOverlayCore.OverlayHandleDrag` 신설 — 핸들 인덱스 계산을 공유하고, 끌린 핸들과 양옆 핸들 사이의 점들을 코사인 감쇠(이웃 핸들에서 0)로 함께 이동. 닫힌 경로는 이음새를 넘어 감싸고 처음/끝 점을 같이 둔다. 사각형·삼각형(점 4개 이하)과 타원(`smoothClosed`, 이미 스플라인)은 종전대로 그 점만 이동.
+- 테스트: `OverlayHandleDragTests` 3개 통과(`cd Packages/CameraOverlayKit && swift test --filter OverlayHandleDragTests`). 앱 빌드 진행 중; 실기기 손맛 확인은 저녁.
+
+## PRMEDT1029 — 프롬프터 편집 화면이 카메라 영역까지 전부 덮도록 (미커밋, 2026-10-29 10:05)
+- 사용자 스크린샷: Creator 멀티캠(독립 배치)에서 편집 모드에 들어가도 위 카메라 미리보기(PiP 바)와 아래 미리보기 띠가 남고 편집 영역이 가운데 띠만 차지함.
+- 원인: `CreatorPromptPresentation.expandsEditor`가 "오버레이 + 단일 센서 + 편집"일 때만 true라, 독립 배치·멀티캠에서는 편집 중에도 카메라 영역이 유지됐다(CRTPOS1006 설계).
+- 수정: 편집 중이면 배치·센서 수와 무관하게 true → `CreatorPromptLayoutModifier`가 사용 가능 영역(상단 안전 영역~키보드 위) 전체를 에디터에 준다. 편집 종료 시 카메라 박스 복귀.
+- 테스트: `CreatorPromptPresentationTests` 기대값 갱신(패키지 테스트 통과 여부는 아래 실행 결과). 실기기 확인은 저녁 iPhone 18(멀티캠 Creator 편집 진입 시 전체 화면).
+
+## MICBTM1029 — 멀티카메라 마이크 위젯의 "EXT"는 외부 입력이 아니라 하단 내장 마이크 (미커밋, 2026-10-29 09:40)
+- 사용자: 멀티카메라 비디오에서 Front·Rear 외에 EXT가 보이는데 외부 마이크를 연결한 적이 없다.
+- 원인: 멀티캠 그래프는 내장 마이크 장치의 포트 3개(front/back/unspecified)를 모두 연결하고, 전·후면 카메라에 짝지어지지 않은 세 번째 포트(위치 `unspecified` = Apple 데이터 소스 명칭 **Bottom**)를 역할 `.unused`로 둔 뒤 `waveformLabel`이 그 역할을 MICNAM1003 때부터 "EXT"로 표기했다(로그 `multicam_audio_routes_configured`: `unspecified-0|unspecified|unused`). 이 포트는 여전히 미터링·WAV 스템 녹음된다.
+- 수정: `MultiCamCaptureService.waveformLabel`이 역할+소스 위치로 이름을 정함 — `.unused`는 front→"Front", back→"Rear", 그 외(unspecified)→**"Bottom"**. 스템 WAV readback 라벨도 동일. 멀티캠 경로에는 외부 입력 감지가 없으므로 "EXT"는 더 이상 쓰지 않는다(싱글 카메라 위젯의 EXT = 비내장 포트 판정은 그대로).
+- 검증: build-for-testing(-b) 진행, 실기기 표시는 저녁 iPhone 18 멀티카메라 비디오 위젯에서 확인 예정. 미검증.
+- **MICNAME1029(사용자 지시)**: 내장 마이크는 **Front / Back / Bottom**, 외부 연결은 **Ext**, 에어팟은 AirPods로 통일. "Rear"→"Back"(위젯 라벨·마이크 모드 제목·멀티캠 라벨·시뮬레이터 스냅샷), "EXT"/"AUX"→"Ext". 관련 호스트·UI 테스트 기대값 동일하게 갱신.
+- **AIRONE1029(사용자 지시 A)**: 라벨은 "AirPods" 유지. 위젯에서 L/R 배지 제거(earbud는 stereo 미터도 표시 안 함), 에어팟이 라이브 입력이면 **카드 하나만**(iPhone 트랙 카드·카메라 라우트 카드 숨김: `visibleSnapshots`). 실기기 확인은 저녁.
+- **AirPods 좌/우 판별**: 불가. iPhone 18 로그 `airpods_route_probe`에서 AirPods Pro 입력(BluetoothHFP)의 `data_sources`가 비어 있고 `selected_source=none` — iOS가 좌/우 중 어느 마이크를 쓰는지 앱에 노출하지 않는다(설정 > 에어팟 > 마이크의 자동/왼쪽/오른쪽만 영향).
+
+## PRVBLR1028B — 인물 미리보기 흐림 어긋남 근본원인: 마스크 extent 무한화 (미커밋, 2026-10-29 09:05)
+- 증상(사용자 스크린샷, iPhone 18 전면 인물·Natural): 배경 흐림이 피사체와 어긋나고 좌하단에 선명한 직사각형 영역이 남음. PRVBLR1028(built‑in 정규화 교체)로도 해결되지 않았다.
+- Mac 재현: `PortraitPreviewNormalizationTests.testPRVBLR1028BBuiltInNormalizationBlursEveryBackgroundRegion`(768×1024 체커보드 + 원형 피사체). 수정 전 네 모서리 출력이 1.0(과포화)·coverage 0.40. 단계별 추적 결과 `samplingMask`를 만드는 `CIColorMatrix`(bias −9)·`CIColorClamp`(alpha min 1)가 투명한 바깥을 불투명 픽셀로 만들어 **이미지 extent가 무한**이 되고, 그 뒤 `clampedToExtent()`가 아무 일도 하지 않아 Gaussian 블러가 프레임 밖을 0으로 읽는다 → 가장자리에서 coverage가 깎여 `weighted/coverage`가 틀어진다. 깊이 마스크(`CameraMaskCompositor.depthBackgroundMask`)의 bias 행렬+블러도 같은 문제.
+- 수정: `PortraitEffectsRenderer.render`의 `mask`·`samplingMask`를 `cropped(to: image.extent)`로 유한 extent로 되돌린 뒤 클램프, `depthBackgroundMask`는 크롭+`clampedToExtent()` 후 블러. Metal 경로(정지 사진)도 같은 samplingMask를 쓰므로 함께 바로잡힘.
+- 테스트: `cd Packages/CameraQualityKit && swift test --filter CameraMediaProcessingTests` **88개 0 실패**(신규 1 포함).
+- **사용자 지적(09:15)**: 미리보기만 깨지고 사진은 정상. 위 extent 문제는 미리보기·정지 사진이 공유하는 경로라 "미리보기만" 증상을 전부 설명하지 못한다(정직한 기록). 코드 추적: Portrait 미리보기 마스크는 깊이가 아니라 Vision 인물 분할(`vision_person_segmentation`, `normalizedDepth`는 portraitMode에서 nil)이고, 프레임·분석 이미지·마스크의 회전/미러/extent 처리는 일관돼 보였다. 결론은 기기 데이터가 필요 → **PRVDUMP1029**: 런치 인자 `-ShotGuidePortraitPreviewDump`로 인물 미리보기의 입력 프레임·정규화 마스크·출력을 3초마다 PNG로 `Diagnostics/portrait-dump/`에 저장(최대 20세트), 이벤트 `portrait_preview_dump`(extent 기록). 저녁 iPhone 18에서 덤프를 받아 마스크 모양·정렬을 직접 본다.
+- **FRPORT1029**(사용자 선택 A): 전면 인물 줌 바가 TrueDepth 기기 프리셋 1/2/4/8을 그대로 보여주던 것을 `LensStripPolicy.presets`에서 1x만 반환하도록 수정. 테스트 `LensStripPolicyTests.testFrontPortraitStripShowsOneXOnly`.
+- 미검증: 실기기 미리보기(iPhone 18은 사용자 외출 중, iPhone 11 Pro는 해상도 비교 체인 진행 중) — 저녁에 iPhone 18 전면/후면 인물 Natural·Studio·Contour 미리보기로 확인 예정. 스크린샷의 "직사각형" 모양이 이 원인만으로 전부 설명되는지는 기기에서 봐야 한다.
+
+## OVNT1029R — 밤샘 1차 결과 → 소크 판정·PiP readback·시작 버스트 수정 (미커밋, 2026-10-29 04:40)
+- **두 체인 재시작(01:31) 후 결과**(`build/validation/OVNT1029-ip18/summary.txt`, `OVNT1029-ip11/summary.txt`):
+  - iPhone 18: Multi Camera PiP 10회·Speaker 10회·Split 10회 모두 **촬영·저장은 성공**했으나 테스트 판정은 0/10(아래 원인). Creator PiP 10회 진행 중 9회 PASS. 체인은 계속 진행(Video→Cinematic→Photo→Portrait→MultiPhoto→점검→Video 30회→조합 스윕 7개).
+  - iPhone 11 Pro: Speaker 10회 중 6회 원본 2개 저장(판정은 0/10, 같은 원인), **4회는 `input_not_ready` 거부로 실패**. 그 뒤 모든 단계가 러너 초기화 실패(`Timed out while enabling automation mode`). 원인: `devicectl device info` 기준 iPhone 11 Pro의 Transport가 `localNetwork`(Wi‑Fi) — **USB 연결이 끊긴 상태**라 러너를 띄울 수 없다. 케이블 재연결 필요(코드 문제 아님).
+- **판정 오류 1 — Speaker/Equal Split에는 합성본이 없다**: `pipConfiguration`은 레이아웃이 PiP일 때만 만들어지고(`CameraCaptureController` 9432), Speaker/Split은 원래부터 전·후면 원본 2개만 저장한다. 로그에도 `video_originals_saved`만 있고 sidecar/composition 이벤트가 없다. MCSOAK1029 기대값을 PiP=3, Speaker/Split=2(`sensors_saved` 허용), singleSensor/Creator=1로 고쳤다.
+- **판정 오류 2 — PiP 완료 readback에 원본 ID 누락(PIPJSON1029B)**: 로그상 PiP 10회 모두 `pip_layout_sidecar_written` → `composition_continued_task_*` → 8초 뒤 `composition_continued_task_completed` → 합성본 저장. 원본 2개도 `video_originals_saved`로 저장됐지만, 합성 완료 뒤 `processPriority`가 `validCompletedReadback` 조기 반환 경로를 타서 `originalsSaved` 콜백이 호출되지 않아 readback의 `originalPhotoLibraryIdentifiers`가 비어 `videos=1`로 집계됐다. 수정: 조기 반환 전에 `completed.originalIdentifiers`로 콜백 호출(`DeferredCaptureProcessing.processPriority`).
+- **iPhone 11 Pro 시작 버스트(MCBP1029B)**: 거부 4건 모두 `gap_ms=266.7`, attempts 29–30(테이크 시작 약 1초), 그 전 13–14프레임은 허용됨. 정책을 "간격 ≤0.25s **또는** 세그먼트 시작 ≤1.5s(이전 0.5s, 간격이 있으면 무시됐음)"로 바꿨다. 패키지 테스트 `DualCaptureVideoAppendRejectionPolicyTests` 4/4 통과(`cd ShotGuideCameraKit && swift test --filter DualCaptureVideoAppendRejectionPolicyTests`).
+- 스크립트: `XCTESTRUN` 환경변수로 xctestrun 경로를 바꿀 수 있게 함(진행 중인 체인의 DerivedData를 건드리지 않고 새 빌드로 재실행하기 위해). 새 빌드는 `/private/tmp/HZBLK92301-device-derived-b`.
+- 재실행 계획: iPhone 18 체인 종료 후 `build/validation/OVNT1029-ip18/mc-rerun-stages.txt`(PiP/Speaker/Split 10@300) 자동 실행. iPhone 11 Pro는 USB 재연결 후 `OVNT1029-ip11/mc-rerun-stages.txt`.
+- **iPhone 18 체인 종료(07:49)**: Creator PiP **10/10**, Video **20/20**, Cinematic **10/10**, Photo **30/30**, 조합 스윕 Creator **19/19** 통과. 06:21–07:33 사이 러너 초기화 실패(`Timed out while enabling automation mode`)로 Portrait·MultiPhoto·점검 3개·Video 30회·조합 6개가 실행되지 못함 → `missed-stages.txt`로 멀티카메라 재실행 뒤 자동 재시도 예약. 이 시간대 iPhone 18도 `Transport: localNetwork`로 보였으나 USB에는 열거돼 있었다(환경 불안정, 코드 원인 아님).
+- iPhone 11 Pro: 07:40 Wi‑Fi(localNetwork)로 새 빌드 체인 시작, 러너 정상 초기화, Speaker 1회차 PASS(원본 2개).
+- 호스트 테스트 전체: `./Scripts/run_host_tests.sh` exit 0, 39개 0 실패(`build/validation/OVNT1029-ip18/host-tests-1029.log`).
+- iPhone 18 정리: 구 러너 `com.bokkiyaw.cam.uitests.xctrunner` 제거(사용자 선택 5‑b). 옛 앱 `com.bokkiyaw.cam`(빌드 44)도 설치돼 있음 — "앱 두 개" 실제 원인 후보, 사용자 선택(10‑A)으로 제거 완료(07:55, `devicectl device uninstall app`). 이제 iPhone 18의 `bokkiyaw` 번들 0개.
+- 사용자 결정(2‑A): 시작 1.5초 버스트 허용 정책 유지(iPhone 11 Pro 영상 첫 1초에 짧은 끊김 가능, iPhone 18 영향 없음). 1‑A: Speaker/Split은 원본 2개만 저장 유지.
+- **새 빌드 재실행 결과(08:36)**: iPhone 18 Multi Camera PiP **10/10 PASS, 매회 영상 3개**(원본 2 + 큐 합성 1) — PIPJSON1029/PIPJSON1029B 실기기 확인. iPhone 11 Pro Speaker 4K+4K **9/10**(1회 녹화 중간 267ms 스톨로 실패, 시작 버스트 20프레임은 모두 허용).
+- 08:37 사용자 출근으로 iPhone 18 체인 중단(Speaker/Split 재실행과 건너뛴 12개 단계는 저녁에 이어서). iPhone 11 Pro는 Wi‑Fi로 해상도 비교 체인(`res-stages.txt`: 4K+FHD 10회 → FHD+FHD 10회 → PiP/Split/Creator/Video/Photo/Portrait/MultiPhoto) 계속 진행 중. 해상도 비교를 위해 MCSOAK1029에 `MC_BACK_RES`/`MC_FRONT_RES`(런치 인자 `-camera.video.dual.*.resolution`) 추가, 빌드 `/private/tmp/HZBLK92301-device-derived-c`.
+- 미검증: iPhone 18 Speaker/Split 재실행·Portrait·MultiPhoto·점검·Video 30회·조합 6개(저녁 예정), iPhone 11 Pro 해상도 비교 결과(진행 중). 사용자 결정 2‑B(B: 실측 후 좋으면 고비용 기기 전면 FHD 자동 규칙) 대기.
+
+## PIPJSON1029 — PiP 녹화: 원본 2개 + 레이아웃 JSON 저장 후 합성은 큐 작업으로 (미커밋, 2026-10-29)
+- 요청: PiP 비디오는 원본 영상을 각각 녹화하고 녹화 중 PiP 위치·크기를 JSON으로 기록해 원본과 함께 폴더에 저장, 두 영상 저장 뒤 JSON 기반으로 별도 인코딩하도록 큐에 넣기.
+- 기존 구조: 녹화 중 레이아웃 변경은 이미 `RecordingCompositionSession.layoutSamples`(공통 클럭 기준 `PiPVideoLayoutSample`)로 기록돼 지연 작업 저널 `pipLayoutTimeline`에 들어가고, `DualCapturePiPVideoProcessor`가 그 타임라인으로 합성함. 다만 기본 경로는 실시간 합성(RTPIPH1006, `pip-live.mov`/`pip-realtime-mix.mov`)이고 지연 합성은 효과 사용 시 폴백이었음.
+- 변경: ① `PiPRecordingPolicy.composesInRealtime = false` — PiP 테이크는 실시간 합성 요청을 보내지 않음(`realtimePiPRequest: nil`), 원본 2개(back.mov/front.mov)만 기록. ② 정지 시 테이크 폴더에 `pip-layout.json`(`PiPLayoutSidecar`: version, createdAt, mode, commonStartSeconds, originals, 시작 configuration, samples[mediaSeconds+configuration], hudIncluded) 기록 → `pip_layout_sidecar_written` 진단 → 그 뒤 `DeferredCaptureProcessing.enqueue(job)`. 작업 저널의 `pipLayoutTimeline`은 같은 샘플을 담고, 합성은 원본 저장(`video_originals_saved`) 뒤 큐에서 타임라인 기반으로 렌더. 화면 녹화 폴백(`usesScreenCapture`)과 실시간 코드는 유지(opt-in용).
+- 테스트: `ShotGuideTests/CameraFeatureModelsTests/testPIPJSON1029LayoutSidecarRoundTrips`(JSON 왕복·샘플 순서·시각별 configuration 조회) — 실기기 실행은 밤샘 뒤. build-for-testing SUCCEEDED(`build/validation/OVNT1029-ip18/bft-pipjson.log`).
+- 실기기: 두 기기 밤샘 진행 중이라 즉시 검증 불가. 이 빌드 이후 시작되는 밤샘 Multi Camera PiP/Speaker/Split 단계(저장 영상 3개 확인)가 새 경로(원본 2개 + 큐 합성)를 그대로 검증함. 조합 스윕도 동일.
+
+## MCSOAK1029 / MCBP1029 / OVNT1029 — iPhone 11 Pro 멀티카메라 소크 → 근본원인 수정 → 밤샘 신뢰성 계획 (미커밋, 2026-10-29)
+- **MCSOAK1029 테스트 신설**(`ShotGuideUITests/MCSOAK1029Tests/testMultiCamIntervalTakes`): TEST_RUNNER_ 환경변수 MC_MODE(dualCapture/creator/video/cinematic/photo/portrait/multiPhoto), MC_LAYOUT, MC_CYCLES, MC_INTERVAL_SECONDS, MC_TAKE_SECONDS. 매 사이클 셔터 → 저장 완료 readback(비디오: state=completed + processingState completed/sensors_saved + savedToPhotos + 영상 수(Multi Camera 3 = 후면·전면·PiP 합성, 그 외 1); 사진: savedToPhotos 또는 nativeOriginalSavedToPhotos) → 스크린샷·노트, 간격 대기 중 앱 전경 유지 확인.
+- **iPhone 11 Pro Multi Camera PiP 1차(구 빌드, `build/validation/MCSOAK1029-ip11/pip.log`)**: 10회 중 확인된 3회 모두 FAIL — "Capture failed: Multi-camera video input failed: input_not_ready. The recording file is kept." 진단: 자동 설정이 전·후면 **모두 4K30** + 실시간 PiP(`video_sink=direct_append_plus_realtime_pip`), 시작 0.4초 내 `multicam_video_append_rejected reason=input_not_ready attempts=13~19 back_pressure_drops=1`, 열 상태 serious. RVWAP1015A 규칙(거부 프레임 1개라도 테이크 실패)이 매번 발동 → 기기에 `*.unfinished` 조각(0.3–1.1MB)만 남음. 사용자가 본 "iPhone 11 멀티카메라 저장 안 됨"의 원인. (10/5 SOAK301005는 FHD30으로 통과했었음.)
+- **MCBP1029 수정**: `MultiCameraRecordingPolicy/DualCaptureVideoAppendRejectionPolicy` — `input_not_ready` 거부가 직전 수락 프레임과의 간격 ≤0.25초(또는 첫 수락 전이면 세그먼트 시작 후 ≤0.5초)면 프레임 1개 드롭으로 허용(`multicam_video_back_pressure_drop_tolerated` 기록, 5회까지), 그 이상 간격은 기존대로 테이크 실패. 호스트 테스트 4개 passed. 코디네이터 `DualCaptureRecordingCoordinator` 거부 분기에 적용.
+- **미해결(보고)**: iPhone 11 Pro에서 자동 설정이 전·후면 4K30을 고르는 것 자체(열 serious) — 기본값 하향은 사용자 결정.
+- **OVNT1029 밤샘 신뢰성**: `Scripts/overnight_reliability.sh <udid> <label> <stages>` — 단계별 MCSOAK 실행, 단계마다 기기 `camera-latest.jsonl` 복사(기기 로그 32MB 회전 대비), `summary.txt` 집계. iPhone 18 단계(`build/validation/OVNT1029-ip18/stages.txt`): MC PiP/Speaker/Split 각 10회@5분, Creator PiP 10@3분, Video 20@2분, Cinematic 10@3분, Photo 30@1분, Portrait 20@1분, MultiPhoto 10@2분, FIX1028CDeviceChecks, 메뉴 전체 점검+복원, Video 30@5분(약 7.5시간). iPhone 11 Pro(`OVNT1029-ip11/stages.txt`, cinematic 제외): 진행 중인 Speaker/Split 소크 뒤 자동 시작(수정 빌드로 MC PiP 재실행 포함). 스모크(iPhone 18): photo/portrait/multiPhoto/video/creator 각 1회 PASS(creator는 합성 1개 저장이 정상이라 기대값 1로 수정).
+- **COMBO1029 조합 스윕**(사용자 요청: 사진 모드 해상도·LUT, 비디오 모드·해상도·프레임·비율·LUT·멀티카메라를 하나씩 바꿔가며): `ShotGuideUITests/COMBO1029Tests/testCombinationSweep`, TEST_RUNNER_CB_MODE / CB_TAKE_SECONDS. 기준 촬영 → (멀티카메라/Creator) 레이아웃 옵션 전부 → 센서 메뉴마다 resolution / fps(비디오) / aspect / sensor 옵션 전부 → LUT 피커 옵션 전부(identity 제외) → 기준 복귀 촬영. 옵션마다 1회 촬영·저장 검증(사진: 저장 확인, 비디오: 완료+영상 수), 각 카테고리는 스윕 후 기준값으로 복귀(one-factor-at-a-time). 오케스트레이터에 `combo <name> <mode> <take>` 단계 추가. 밤샘 단계 종료 후 자동 실행 예약: iPhone 18 `OVNT1029-ip18/combo-stages.txt`(photo/portrait/multiPhoto/video/cinematic/dualCapture/creator), iPhone 11 Pro는 cinematic 제외. 기기가 모두 사용 중이라 스모크 없이 큐에 넣음(밤샘 단계 뒤에 실행되므로 실패해도 밤샘 결과에는 영향 없음).
+- 로그: `build/validation/MCSOAK1029-ip11/`, `OVNT1029-ip18/`, `OVNT1029-ip11/`.
+
+## MCSAVE1029 / VISKIP1029 / AWSTAT1029 — "멀티카메라 저장 안 됨"·"앱 두 개"·"비디오 마이크 위젯 안 나옴" (미커밋, 2026-10-29)
+- **멀티카메라 저장**: iPhone 11 Pro에는 12:06 AM(테스트) 이후 세션·테이크가 없음(홈 화면, 앱 미실행). 실제 촬영은 iPhone 18(세션 396B46AE, 12:14–12:15 AM, dualCapture 38초, 실시간 PiP): `multicam_realtime_pip_finished failure=none` → `video_originals_saved asset_count=2` → `composition_continued_task_completed` — 정상 저장. "저장 실패"로 보인 것은 같은 기기에 쌓인 실패 작업 5건(`deferred-processing.json lastError="The recording has no audio track"`, voiceIsolation=true, 원본에 오디오 트랙 없음)이 수 초마다 재시도되며 오류를 띄운 것. 그 원본들은 Video 간격 1초 저장값으로 인해 무음 타임랩스로 찍힌 제 테스트 테이크(capturedAt 14:01:03Z, 15:04:15Z 등).
+- **VISKIP1029 수정**: `DeferredCaptureProcessing` Voice Isolation 단계에서 현재 입력에 오디오 트랙이 없으면 `voice_isolation_skipped_no_audio` 기록 후 단계 생략(원본은 이미 저장됨). 설치 후 큐가 재시도해 7건 skip 기록, 이후 `voice_isolation_failed_original_preserved` 0건, 기기의 `deferred-processing.json` 0개(막힌 작업 모두 해소).
+- **"앱이 두 개 열림"**: 앱은 단일 WindowGroup(iPhone 다중 윈도 없음). iPhone 18에 UI 테스트 러너 앱 `ShotGuideUITests-Runner`(com.taption.shotguide.uitests.xctrunner, 그리고 옛 com.bokkiyaw.cam.uitests.xctrunner)가 설치돼 있어 앱 전환기/홈에 BOKKI 앱이 두 개로 보임. 러너가 앱을 띄우는 동안 사용자가 앱을 열면 카메라 세션이 겹침 → 세션 396B46AE에서 `stray_capture_session_stopped trigger=interruption_ended`(FIX1028C 방어 동작) 1회. 러너 삭제는 사용자 결정 대기.
+- **비디오 마이크 위젯**: 오늘 iPhone 18 Video 세션 17개 중 시작 시 경로가 AirPods인 세션(9개)은 모두 `audio_waveform_first_sample_ready` 0회(위젯 "waiting for signal" 고정), 내장 마이크로 시작한 세션은 모두 샘플 도착. 사용자 확인: AirPods 해제 시 위젯 표시됨. 원인 후보: iOS 26 `configuresApplicationAudioSessionForBluetoothHighQualityRecording=true`(AirPods 고음질 녹음)에서는 녹화 전 미리듣기 샘플이 오디오 데이터 출력에 오지 않음 — 확정에는 새 진단 필요.
+- **AWSTAT1029 진단 추가**: `CameraCaptureService.audioWaveformPipelineFacts()`(오디오 출력 부착/델리게이트/입력 존재, 위젯 경로, 적용 경로, 세션 running/interrupted, AirPods 녹음기, 앱 오디오 세션 소유, BT HQ 플래그, AVAudioSession category/options/inputs/outputs/preferred/channels/rate). 컨트롤러가 위젯 표시 상태(preparing / waiting_for_signal / live:N) 전환마다 `audio_waveform_widget_state`(reason: camera_start_ready / first_sample) 기록, camera_start_ready 4초 후에도 샘플이 없으면 `audio_waveform_no_samples` 1회 기록. iPhone 18 실기기(AirPods 해제 상태) readback: `state=live:1, inputs=MicrophoneBuiltIn:2, applied_route=back, bluetooth_hq_recording=false`. AirPods 연결 상태의 `audio_waveform_no_samples` 수집은 다음 연결 때.
+- 실행: build-for-testing SUCCEEDED(`build/validation/MCSAVE1029-ip11/bft.log`, `bft2.log`), `devicectl install/launch`, 로그 `ip18-after.jsonl`, `ip18-awstat.jsonl`, 작업 저널 `job-*.json`, 스크린샷 `ip18-screen-now.png`, `ip18-after.png`.
+- 호스트 테스트: `./Scripts/run_host_tests.sh` exit 0, 6개 스위트 0 failures (`build/validation/MCSAVE1029-ip11/host-tests.log`).
+- 미검증: Voice Isolation이 켜진 정상(오디오 있는) 테이크의 실기기 회귀, 러너 앱 제거 후 "앱 두 개" 재현 여부.
+
+## AIRPODS1028 — iPhone 18 Pro Max AirPods 녹음 실기기 테스트 → 근본원인 수정 (미커밋, 2026-10-28)
+- 요청: "에어팟 녹음 테스트 아이폰18에서". AirPods Pro 연결, 마이크 Auto.
+- 1차 실행(`build/validation/AIRPODS1028-ip18/airpods.log`): AIRAUTO1018A 실패 "no audio track", AIRSRC1018A는 통과로 나왔지만 저장 파일이 0.33초 비디오 전용. 원인은 AirPods가 아니라 **기기에 저장된 Video 간격 1초**(`prefs.plist` `camera.timeLapse.interval = 1`): Video 촬영이 무음 타임랩스(`timelapse_recording_finished`)가 되고 `prepareAirPodsRecording`의 `interval == 0` 가드가 조용히 false. 이 상태에서 Voice Isolation이 "The recording has no audio track" 오류를 띄움 — 사용자 폰의 반복 오류와 동일.
+- 2차 실행(테스트에 `-camera.timeLapse.interval 0` 고정, `airpods2.log`): 둘 다 실패 "no new Photos video". 진단: `airpods_recording_selected dualRoute AirPods+iPhone` → MultiRoute 카테고리에서 캡처 세션 오디오가 3채널 집계(MicrophoneBuiltIn:2 + BluetoothHFP:1, `session_channels=3`) → 공유 데이터 무비 writer(`writer: horizon_lock`)는 AAC 2채널로 설정(`choice=requested, channels=2`) → `horizon_lock_audio_append_failed -11800/-12780` → 종료 시 `HorizonLockRecorderError` "The operation could not be completed" → 저장 없음. AirPods 테이크(ED739B2D, AirPods+iPhone 각 10.2초 PCM)는 정상 기록됐으나 무비가 없어 버려짐.
+- 수정: `SingleCameraAudioPolicy.movieCarriesCaptureAudio(includeAudio:externalRouteActive:)` 신설 — AirPods 녹음기가 오디오를 소유하면 무비 writer는 캡처 오디오를 받지 않음(`includeAudio: false`), 종료 트랙 검증도 오디오를 요구하지 않음(`recordingMovieCarriesCaptureAudio`). 지연 처리 파이프라인은 원래부터 "원본에 오디오 트랙이 없으면 AirPods 테이크로 복원"(A18MIC1005) 설계라 그대로 동작. 호스트 테스트 1개 추가(6/6 passed).
+- 3차 실행(`airpods3.log`, `airpods3.xcresult`): AIRAUTO1018A·AIRSRC1018A 모두 passed. 진단: `horizon_lock_recording_finished written_audio_samples=0`(의도), `original_independent_audio_attached sources=AirPods,iPhone video_reencoded=false`, `video_originals_saved`, `airpods_wav_saved`. 첨부 원본 MOV: HEVC 9.8초 + PCM 48kHz 모노 2트랙(AirPods, iPhone). AIRAUTO readback: audio_tracks=2, 길이 4.79s = 비디오 4.79s.
+- 4차 재확인(사용자 요청, AirPods Pro 연결 상태, `airpods4.log`/`airpods4.xcresult`): 두 테스트 passed. 세션 2C482B79·4DD8D73F 모두 `airpods_recording_selected dualRoute AirPods+iPhone` → writer 오디오 0(의도) → `original_independent_audio_attached` → `video_originals_saved` → `airpods_wav_saved`, 오류 없음. 저장 MOV: HEVC 9.8초 + PCM 모노 2트랙 9.82초; AIRAUTO readback audio_tracks=2, 4.81s/4.82s.
+- 회귀 확인(iPhone 11 Pro, `ip11-regress.log`): 실행 중 AirPods Pro가 iPhone 11 Pro로 자동 전환돼 두 세션 모두 dualRoute 녹음이 됨(의도한 "AirPods 없는 일반 경로"가 아님). 전면 테스트 passed(MovieFileOutput 경로), 후면 테스트는 캡처 무비 readback `audioSamples=0`으로 실패 — AirPods 소유 시 무비가 비디오 전용인 것은 수정의 의도이며 Photos 사본은 `airpods_wav_saved`까지 정상. 일반 경로 회귀는 AirPods 연결 해제 후 재실행 필요.
+- 일반 경로 회귀 재시도(`regress-ip18.log`, `regress-ip11.log`, `regress2-ip18.log`): 세 번 모두 실행 중 AirPods Pro가 활성 폰으로 자동 전환돼 `airpods_recording_selected dualRoute`가 됨 → AirPods 없는 경로는 여전히 미확인. AirPods 녹음기는 마이크 모드와 무관하게 Bluetooth 경로 존재만으로 시작(`AirPodsTrackRecorder.shouldDiscoverBluetoothMicrophone`)하므로, AirPods를 케이스에 넣거나 두 폰의 Bluetooth를 꺼야 일반 경로를 탈 수 있음. 첫 iPhone 18 실행은 저장된 간격 1초 때문에 타임랩스로 실패 → 녹화 헬퍼 `assertValidatedVideoSave`에 `-camera.timeLapse.interval 0` 고정(테스트만).
+- 미수정(보고): ① iPhone 18에 Video 간격 1초가 저장돼 있어 Video가 무음 타임랩스로 찍힘 — 설정 변경은 사용자 결정. ② 오디오 없는 테이크의 Voice Isolation이 오류로 표시되고 대기열에서 반복 재시도됨(`voice_isolation_failed_original_preserved` 수 초 간격) — 별도 수정 필요.
+
 ## TF113-1028 — TestFlight 빌드 113 (2026-10-28)
 - 기준 커밋: `88c127c` (시네마틱 센서 목록·센서/줌 싱크·프롬프터 메뉴·편집 화면·Creator 자유 PiP·인물 미리보기 블러·해상도 즉시 반영·시네마틱 조리개/깊이·RGB LUT 아이콘·PiP 아이콘·Multi Photo 센서 스왑).
 - 실행: `./Scripts/testflight_release.sh --check` PREFLIGHT PASSED(13) → `./Scripts/testflight_release.sh` (112 → 113, 1.0.3).

@@ -259,8 +259,11 @@ final class CameraRecordingRepeatProbe {
                 settings.timeLapseIntervalSeconds = 0
                 settings.frameRate = argument("-ShotGuideUITestRecordingFPS").flatMap(Double.init) ?? 30
             }
-            settings.dualFrontVideoResolution = settings.videoResolution
-            settings.dualBackVideoResolution = settings.videoResolution
+            // MCRES1029C: per-side overrides so a 4K + FHD mix can be probed.
+            settings.dualFrontVideoResolution = argument("-ShotGuideUITestRecordingFrontResolution")
+                .flatMap(CaptureVideoResolution.init(rawValue:)) ?? settings.videoResolution
+            settings.dualBackVideoResolution = argument("-ShotGuideUITestRecordingBackResolution")
+                .flatMap(CaptureVideoResolution.init(rawValue:)) ?? settings.videoResolution
             settings.dualFrontFrameRate = 30
             settings.dualBackFrameRate = 30
             if arguments.contains("-ShotGuideUITestRecordingPreviewCadence") {

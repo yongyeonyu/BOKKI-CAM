@@ -861,7 +861,7 @@ final class CameraDiagnostics: @unchecked Sendable {
         return formatter.string(from: date)
     }
 
-    private static func hardwareModel() -> String {
+    static func hardwareModel() -> String {
         var systemInfo = utsname()
         uname(&systemInfo)
         return withUnsafeBytes(of: &systemInfo.machine) { bytes in

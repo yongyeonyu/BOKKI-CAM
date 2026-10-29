@@ -300,6 +300,9 @@ actor DeferredCaptureProcessing {
         originalsSaved: (@Sendable ([String]) async -> Void)? = nil
     ) async throws -> (urls: [URL], photoLibraryIdentifiers: [String]) {
         if let completed = validCompletedReadback(for: jobID) {
+            // PIPJSON1029B: a queued PiP composite finishes before this pass runs, so the
+            // readback must still learn the originals' Photos identifiers from the retired job.
+            if !completed.originalIdentifiers.isEmpty { await originalsSaved?(completed.originalIdentifiers) }
             return (completed.urls, completed.photoIdentifiers)
         }
         guard priorityQueueJobs.insert(jobID).inserted else { throw ProcessingError.invalidJob("Already processing") }
@@ -1967,6 +1970,12 @@ actor DeferredCaptureProcessing {
                 ) {
                     job = reusable.job
                     currentURL = reusable.url
+                } else if try await AVURLAsset(url: currentURL).loadTracks(withMediaType: .audio).isEmpty {
+                    // VISKIP1029: a take with no audio track (a silent time-lapse, or a take whose
+                    // audio never existed) has nothing to isolate. Throwing here kept the job in
+                    // the queue forever and showed "The recording has no audio track" after every
+                    // launch and after every later take; the original is already saved.
+                    CameraDiagnostics.shared.record("voice_isolation_skipped_no_audio", fields: ["key": key])
                 } else {
                     activeQueueStage = "Voice Isolation"
                     try checkPriorityResources()

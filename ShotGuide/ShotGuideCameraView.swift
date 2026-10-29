@@ -1186,6 +1186,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         slot: editingOverlayGridSlot,
                         initialDocument: overlayGridLibrary.document(for: editingOverlayGridSlot),
                         overlayPhoto: editingOverlayPhoto,
+                        controlsBand: singleLensStripFrame,
                         onCancel: {
                             self.editingOverlayGridSlot = nil
                             self.editingOverlayPhoto = nil
@@ -2739,7 +2740,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onTopBarFrameChanged: { frame in
                 guard singleTopBarFrame != frame else { return }
                 singleTopBarFrame = frame
-            }
+            },
+            hidesLensStrip: editingOverlayGridSlot != nil
         )
         .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

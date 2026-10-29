@@ -64,6 +64,10 @@ public enum CameraMaskCompositor {
             "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
             "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
         ])
+        // PRVBLR1028B: the biased matrix made the extent infinite; crop and clamp so the
+        // edge blur replicates the frame's own depth instead of reading zeros outside it.
+        .cropped(to: extent)
+        .clampedToExtent()
         .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 2])
         .cropped(to: extent)
     }

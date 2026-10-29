@@ -53,6 +53,9 @@ public enum LensStripPolicy {
         sideLenses: [LensStripLens],
         fallbackLenses: [LensStripLens]
     ) -> [Double] {
+        // FRPORT1029: front Portrait runs on TrueDepth, whose own presets (1/2/4/8) are digital
+        // crops with no lens behind them; the strip shows 1x only.
+        if mode == .portrait, isFront { return [1] }
         let existing = activePresets.isEmpty ? [zoomFactor] : activePresets
         guard usesSideWideStrip(mode: mode, isFront: isFront) else { return existing }
         let stable = stablePresets(

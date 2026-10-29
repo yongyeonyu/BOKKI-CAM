@@ -39,12 +39,17 @@ public enum PortraitEffectsRenderer {
                 lightingStatus: PortraitLightingStatus(effect: lighting, intensity: amount,
                     maskSource: maskSource, applied: false, fallbackReason: nil, unavailableReason: nil))
         }
+        // PRVBLR1028B: a colour clamp or a biased colour matrix turns the transparent surround
+        // into opaque pixels, which gives the image an infinite extent; `clampedToExtent()`
+        // then does nothing and every blur below reads zeros outside the frame. The crop keeps
+        // the mask's extent at the image so the edge pixels are replicated instead.
         let mask = CameraMaskCompositor.normalizedMask(backgroundMask, to: image.extent)
             .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
             .applyingFilter("CIColorClamp", parameters: [
                 "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
                 "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
             ])
+            .cropped(to: image.extent)
         // PORMAT1003: a small image-relative feather removes hard cutout steps
         // without expanding the subject into a wide, sharp background halo.
         let edgeRadius = min(3, max(0.5, max(image.extent.width, image.extent.height) / 1920 * 1.25))
@@ -104,7 +109,7 @@ public enum PortraitEffectsRenderer {
         ]).applyingFilter("CIColorClamp", parameters: [
             "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
             "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
-        ])
+        ]).cropped(to: image.extent)   // PRVBLR1028B: finite extent before clampedToExtent()
         let weighted = weightedBackground(image: image, samplingMask: samplingMask)
         let blurredColor = weighted.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])

@@ -1714,7 +1714,7 @@ actor MultiCamCaptureService {
                     makeWaveformSampleHandler(for: $0)
                 },
                 waveformRouteID: waveformRouteID(for: route.descriptor),
-                waveformLabel: waveformLabel(for: route.descriptor.role),
+                waveformLabel: waveformLabel(for: route.descriptor),
                 waveformIsShared: waveformIsShared(route.descriptor),
                 waveformGeneration: waveformGeneration,
                 recordDiagnostic: { event, fields in
@@ -2039,7 +2039,7 @@ actor MultiCamCaptureService {
                     at: fileURL,
                     expectedDurationSeconds: expectedStemDuration,
                     // WAVFIX1004: use the same Front/Rear/Aux name as the meter.
-                    label: "\(waveformLabel(for: stem.role)) microphone WAV"
+                    label: "\(waveformLabel(for: stem.role, sourcePosition: audioRoutes.first { $0.descriptor.routeID == stem.routeID }?.descriptor.sourcePosition ?? "unspecified")) microphone WAV"
                 )
                 audioStemReadbackCount += 1
                 audioStemSampleCount += readback.sampleCount
@@ -2477,7 +2477,7 @@ actor MultiCamCaptureService {
                 audioRouteID: route.descriptor.routeID,
                 waveformSampleHandler: waveformSampleHandler,
                 waveformRouteID: waveformRouteID(for: route.descriptor),
-                waveformLabel: waveformLabel(for: route.descriptor.role),
+                waveformLabel: waveformLabel(for: route.descriptor),
                 waveformIsShared: waveformIsShared(route.descriptor),
                 waveformGeneration: waveformGeneration,
                 recordDiagnostic: { event, fields in
@@ -2510,14 +2510,25 @@ actor MultiCamCaptureService {
         }
     }
 
-    private func waveformLabel(for role: DualCaptureAudioRole) -> String {
+    private func waveformLabel(for descriptor: DualCaptureAudioRouteDescriptor) -> String {
+        waveformLabel(for: descriptor.role, sourcePosition: descriptor.sourcePosition)
+    }
+
+    private func waveformLabel(for role: DualCaptureAudioRole, sourcePosition: String) -> String {
         switch role {
         case .frontCamera: "Front"
-        case .backCamera: "Rear"
+        case .backCamera: "Back"
         // FIX26-1028 (#11): one vocabulary with the single-camera widget.
         case .aggregate: "System"
         // MICNAM1003: this extra input is still metered/recorded; name its UI role.
-        case .unused: "EXT"
+        // MICBTM1029: it is the phone's third built-in microphone (Apple's "Bottom" data
+        // source, position unspecified), not an external input, so it is no longer "EXT".
+        case .unused:
+            switch sourcePosition {
+            case "front": "Front"
+            case "back": "Back"
+            default: "Bottom"
+            }
         }
     }
 
@@ -2866,6 +2877,10 @@ actor MultiCamCaptureService {
                 if Task.isCancelled { scheduleRestartAfterCancelledOperation() } else { session.startRunning() }
             }
         }
+        // MCRES1029B: "Automatic" stays at 1080p on iPhone 11-class phones (policy + tests in
+        // MultiCameraRecordingPolicy); an explicit resolution from the sensor menu is untouched.
+        // Applied before the shared-device path so a single-device graph is capped too.
+        let requested = Self.applyingAutomaticResolutionLimit(to: requested)
         if front === back {
             return try await applySharedDeviceVideoConfiguration(
                 requested,
@@ -3535,6 +3550,43 @@ actor MultiCamCaptureService {
         ])
         shouldRestoreConfiguration = false
         return result
+    }
+
+    /// MCRES1029B: replaces an Automatic side with the policy's pixel limit on capped phones.
+    private static func applyingAutomaticResolutionLimit(
+        to requested: DualCaptureVideoConfiguration
+    ) -> DualCaptureVideoConfiguration {
+        let machine = CameraDiagnostics.hardwareModel()
+        guard let limit = MultiCameraAutomaticResolutionPolicy.automaticLimit(machineIdentifier: machine),
+              let capped = CaptureVideoResolution(rawValue: "\(limit.width)x\(limit.height)") else { return requested }
+        let frontCapped = requested.resolution(for: .front).isAutomatic
+        let backCapped = requested.resolution(for: .back).isAutomatic
+        guard frontCapped || backCapped else { return requested }
+        CameraDiagnostics.shared.record("multicam_automatic_resolution_capped", fields: [
+            "machine": machine, "limit": "\(limit.width)x\(limit.height)@\(Int(limit.frameRate))",
+            "sides": [frontCapped ? "front" : nil, backCapped ? "back" : nil].compactMap { $0 }.joined(separator: ",")
+        ])
+        // A side whose frame rate is automatic (0) is pinned to the limit's rate as well.
+        func cappedRate(_ rate: Double?, when capped: Bool, fallback: Double) -> Double? {
+            capped && (rate ?? fallback) <= 0 ? limit.frameRate : rate
+        }
+        return DualCaptureVideoConfiguration(
+            resolution: requested.resolution.isAutomatic ? capped : requested.resolution,
+            // The shared rate is pinned only when both sides are capped; an explicit side keeps
+            // its own automatic pick through the per-side rates below.
+            frameRate: frontCapped && backCapped && requested.frameRate <= 0 ? limit.frameRate : requested.frameRate,
+            frontResolution: frontCapped ? capped : requested.frontResolution,
+            frontFrameRate: cappedRate(requested.frontFrameRate, when: frontCapped, fallback: requested.frameRate),
+            backResolution: backCapped ? capped : requested.backResolution,
+            backFrameRate: cappedRate(requested.backFrameRate, when: backCapped, fallback: requested.frameRate),
+            codec: requested.codec,
+            hdrEnabled: requested.hdrEnabled,
+            performancePolicy: requested.performancePolicy,
+            encodingQuality: requested.encodingQuality,
+            encoderTopology: requested.encoderTopology,
+            processingMode: requested.processingMode,
+            mainPane: requested.mainPane
+        )
     }
 
     private static func descriptor(_ device: AVCaptureDevice) -> DualCaptureDeviceDescriptor {

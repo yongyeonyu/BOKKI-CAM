@@ -33,9 +33,10 @@ final class LensStripPolicyTests: XCTestCase {
         XCTAssertEqual(presets(.photo, active: [], side: short), [0.5, 1, 2, 4])
     }
 
-    func testOtherModesAndFrontPortraitKeepTheActiveDevicePresets() {
+    func testOtherModesKeepTheActiveDevicePresets() {
         XCTAssertEqual(presets(.cinematic, active: [1, 2, 3]), [1, 2, 3])
-        XCTAssertEqual(presets(.portrait, isFront: true, active: [1, 2]), [1, 2])
+        // FRPORT1029: front Portrait no longer keeps the device presets; see the test below.
+        XCTAssertEqual(presets(.portrait, isFront: true, active: [1, 2]), [1])
         XCTAssertEqual(presets(.slowMotion, active: []), [1], "no presets falls back to the current zoom")
     }
 
@@ -103,5 +104,15 @@ final class LensStripPolicyTests: XCTestCase {
     func testSelectionTolerance() {
         XCTAssertTrue(LensStripPolicy.isSelected(2, zoomFactor: 2.05))
         XCTAssertFalse(LensStripPolicy.isSelected(2, zoomFactor: 2.1))
+    }
+
+    // FRPORT1029: the TrueDepth device reports 1/2/4/8, but front Portrait shows 1x only.
+    func testFrontPortraitStripShowsOneXOnly() {
+        let presets = LensStripPolicy.presets(mode: .portrait, isFront: true, zoomFactor: 1,
+                                              activePresets: [1, 2, 4, 8], sideLenses: [], fallbackLenses: [])
+        XCTAssertEqual(presets, [1])
+        let photo = LensStripPolicy.presets(mode: .photo, isFront: true, zoomFactor: 1,
+                                            activePresets: [1, 2, 4, 8], sideLenses: [], fallbackLenses: [])
+        XCTAssertEqual(photo, [1, 2, 4, 8])
     }
 }

@@ -272,6 +272,9 @@ struct CameraControlsView: View {
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
 
     let onLensStripFrameChanged: ((CGRect) -> Void)?
+    /// OVLTOOL1029: the overlay editor puts its tool rows where the lens strip and the
+    /// status line sit; both stay laid out (so their frame is still measured) but invisible.
+    let hidesLensStrip: Bool
     // TOPCLR1025: the viewfinder needs the action bar's measured bottom edge so
     // the live image can sit below it instead of being cut by the top chrome.
     let onTopBarFrameChanged: ((CGRect) -> Void)?
@@ -364,8 +367,10 @@ struct CameraControlsView: View {
         photoCaptureCropSize: CGSize? = nil,
         multiVideoCapturePixelSizes: [MultiCamPreviewPane: CGSize] = [:],
         onLensStripFrameChanged: ((CGRect) -> Void)? = nil,
-        onTopBarFrameChanged: ((CGRect) -> Void)? = nil
+        onTopBarFrameChanged: ((CGRect) -> Void)? = nil,
+        hidesLensStrip: Bool = false
     ) {
+        self.hidesLensStrip = hidesLensStrip
         _mode = mode
         _settings = settings
         _isRecording = isRecording
@@ -2316,8 +2321,9 @@ struct CameraControlsView: View {
         VStack(spacing: 16) {
             if !settings.usesMultiCamSession && mode != .multiPhoto {
                 lensStrip
-                    .allowsHitTesting(!modeSwitchOnly)
-                    .accessibilityHidden(modeSwitchOnly)
+                    .opacity(hidesLensStrip ? 0 : 1)
+                    .allowsHitTesting(!modeSwitchOnly && !hidesLensStrip)
+                    .accessibilityHidden(modeSwitchOnly || hidesLensStrip)
             }
 
             ZStack(alignment: .bottom) {
@@ -2341,8 +2347,9 @@ struct CameraControlsView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(height: 28, alignment: .bottom)
                     .offset(y: -12)
+                    .opacity(hidesLensStrip ? 0 : 1)
                     .allowsHitTesting(false)
-                    .accessibilityHidden(modeSwitchOnly)
+                    .accessibilityHidden(modeSwitchOnly || hidesLensStrip)
             }
             .background(alignment: .center) {
                 RoundedRectangle(

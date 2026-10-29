@@ -884,6 +884,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                     maskSource: segmentationSample?.source == "avdepthdata_preview" ? .depth : .personSegmentation,
                     builtInNormalization: true
                 )
+                PortraitPreviewDump.dump(input: filtered, mask: backgroundMask, output: effects.image,
+                                         maskSource: segmentationSample?.source ?? "unavailable")
                 filtered = effects.image
                 if effects.lightingStatus.unavailableReason != nil {
                     // PORMAT1003: a failed blur/kernel must not announce success.
@@ -1414,5 +1416,50 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         ]
         renderLock.unlock()
         CameraDiagnostics.shared.record("lut_preview_heartbeat", fields: fields)
+    }
+}
+
+/// PRVDUMP1029: with `-ShotGuidePortraitPreviewDump`, the live Portrait preview writes its
+/// input frame, background mask and output every few seconds as PNGs under
+/// `Diagnostics/portrait-dump/`, so a misplaced preview blur can be inspected off the phone
+/// (stills come out right, so only the preview's own inputs explain the fault).
+enum PortraitPreviewDump {
+    static let enabled = ProcessInfo.processInfo.arguments.contains("-ShotGuidePortraitPreviewDump")
+    private static let queue = DispatchQueue(label: "shotguide.portrait.preview.dump", qos: .utility)
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+    private static let lock = NSLock()
+    private static var lastDumpUptime: TimeInterval = 0
+    private static var count = 0
+
+    static func dump(input: CIImage, mask: CIImage, output: CIImage, maskSource: String) {
+        guard enabled else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        guard now - lastDumpUptime >= 3, count < 20 else { lock.unlock(); return }
+        lastDumpUptime = now
+        count += 1
+        let index = count
+        lock.unlock()
+        let normalizedMask = CameraMaskCompositor.normalizedMask(mask, to: input.extent)
+        queue.async {
+            guard let base = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                          appropriateFor: nil, create: true) else { return }
+            let directory = base.appendingPathComponent("ShotGuide/Diagnostics/portrait-dump", isDirectory: true)
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let stamp = String(format: "%02d", index)
+            var written: [String] = []
+            for (name, image) in [("input", input), ("mask", normalizedMask), ("output", output)] {
+                let url = directory.appendingPathComponent("\(stamp)-\(name).png")
+                if let png = context.pngRepresentation(of: image.settingAlphaOne(in: image.extent),
+                                                       format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()) {
+                    try? png.write(to: url)
+                    written.append(url.lastPathComponent)
+                }
+            }
+            CameraDiagnostics.shared.record("portrait_preview_dump", fields: [
+                "index": stamp, "files": written.joined(separator: ","), "mask_source": maskSource,
+                "input_extent": "\(input.extent)", "mask_extent": "\(mask.extent)", "output_extent": "\(output.extent)"
+            ])
+        }
     }
 }

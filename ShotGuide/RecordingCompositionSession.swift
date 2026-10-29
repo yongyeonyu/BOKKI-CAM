@@ -13,6 +13,53 @@ struct PiPVideoLayoutSample: Codable, Sendable {
     }
 }
 
+/// PIPJSON1029: the PiP layout of a take as a file next to its originals. A PiP recording now
+/// records the two sensors as plain movies, samples every PiP position/size/mask/main-camera
+/// change on the take's common clock, writes this file into the take folder at stop, and the
+/// composition is queued as a separate job that renders from these samples after both originals
+/// are saved. The job journal carries the same samples; this file is the durable, inspectable copy.
+struct PiPLayoutSidecar: Codable, Sendable {
+    static let fileName = "pip-layout.json"
+    static let currentVersion = 1
+
+    let version: Int
+    let createdAt: Date
+    let mode: String
+    /// The multi-camera take's common start on the host clock, when known.
+    let commonStartSeconds: Double?
+    /// File names of the originals in the same folder, back then front.
+    let originals: [String]
+    /// The configuration the take started with (also `samples[0]`).
+    let configuration: MultiCamPreviewConfiguration
+    /// Every layout change, `mediaSeconds` from the take's common start.
+    let samples: [PiPVideoLayoutSample]
+    let hudIncluded: Bool
+
+    static func url(in directory: URL) -> URL { directory.appendingPathComponent(fileName, isDirectory: false) }
+
+    func write(to directory: URL) throws -> URL {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let url = Self.url(in: directory)
+        try encoder.encode(self).write(to: url, options: .atomic)
+        return url
+    }
+
+    static func read(from directory: URL) throws -> PiPLayoutSidecar {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(PiPLayoutSidecar.self, from: Data(contentsOf: url(in: directory)))
+    }
+}
+
+/// PIPJSON1029: PiP recordings compose after the take, from the sidecar, never during it.
+/// The realtime composite (RTPIPH1006) stays in the code for the screen-recording fallback and
+/// for a later opt-in; a PiP take asks for it only when this is true.
+enum PiPRecordingPolicy {
+    static let composesInRealtime = false
+}
+
 /// PIPBG1003A: capture sidecars separately from frame delivery and UI rendering.
 @MainActor
 final class RecordingCompositionSession {

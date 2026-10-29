@@ -2729,7 +2729,7 @@ final class ShotGuideUITests: XCTestCase {
         })
         let labels = liveWaveforms.allElementsBoundByIndex.map(\.label)
         XCTAssertTrue(labels.contains { $0.contains("Front") })
-        XCTAssertTrue(labels.contains { $0.contains("Rear") })
+        XCTAssertTrue(labels.contains { $0.contains("Back") })
         XCTAssertTrue(labels.contains { $0.contains("Omni") })
         keepScreenshot("MICWF913A1-three-live-waveforms")
     }
@@ -7546,7 +7546,7 @@ final class ShotGuideUITests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
             "-camera.video.resolution", "1920x1080", "-camera.video.frameRate", "30",
-            "-camera.video.horizonLockMode", "off", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+            "-camera.video.horizonLockMode", "off", "-camera.timeLapse.interval", "0", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         launchAndAssertSurface()
         allowSystemPermissionPromptsIfNeeded()
         dismissDeviceStatusAlertIfNeeded()
@@ -7708,7 +7708,7 @@ final class ShotGuideUITests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-ShotGuideInitialMode", "video", "-ShotGuideUITestNoPreferencePersistence",
             "-camera.video.resolution", "1920x1080", "-camera.video.frameRate", "30",
-            "-camera.video.horizonLockMode", "off",
+            "-camera.video.horizonLockMode", "off", "-camera.timeLapse.interval", "0",
             "-camera.audio.enhancedMicrophoneEnabled", ProcessInfo.processInfo.environment["AIRSRC_ENHANCED"] ?? "NO",
             "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         launchAndAssertSurface()
@@ -9657,7 +9657,7 @@ final class ShotGuideUITests: XCTestCase {
         XCTAssertEqual(liveLanes.count, 3)
         let labels = liveLanes.allElementsBoundByIndex.map(\.label)
         XCTAssertTrue(labels.contains { $0.contains("Front") })
-        XCTAssertTrue(labels.contains { $0.contains("Rear") })
+        XCTAssertTrue(labels.contains { $0.contains("Back") })
         XCTAssertTrue(labels.contains { $0.contains("Aux") })
         XCTAssertFalse(lanes[0].frame.intersects(lanes[1].frame))
         XCTAssertFalse(lanes[1].frame.intersects(lanes[2].frame))
@@ -9917,7 +9917,7 @@ final class ShotGuideUITests: XCTestCase {
         )
         let labels = liveWaveforms.allElementsBoundByIndex.map(\.label)
         XCTAssertTrue(labels.contains { $0.contains("Front") })
-        XCTAssertTrue(labels.contains { $0.contains("Rear") })
+        XCTAssertTrue(labels.contains { $0.contains("Back") })
         XCTAssertTrue(labels.contains { $0.contains("Aux") })
 
         let frontWaveform = app.descendants(matching: .any)
@@ -10699,6 +10699,8 @@ final class ShotGuideUITests: XCTestCase {
             "-ShotGuideUITestNoPreferencePersistence",
             "-camera.video.horizonLockMode",
             "off",
+            // AIRPODS1028: a stored Video interval (1 s on the test phone) makes a silent time-lapse.
+            "-camera.timeLapse.interval", "0",
             "-camera.hdr",
             "NO",
             "-camera.lut.identifier",
@@ -15132,5 +15134,453 @@ final class FIX1028CDeviceChecks: XCTestCase {
             app.terminate()
             sleep(1)
         }
+    }
+}
+
+/// MCSOAK1029: Multi Camera takes at a fixed interval on a physical iPhone, each verified as
+/// saved (originals and the PiP composite). Driven by TEST_RUNNER_ environment:
+/// MC_LAYOUT (pictureInPicture | speaker | equalSplit), MC_CYCLES, MC_INTERVAL_SECONDS,
+/// MC_TAKE_SECONDS.
+final class MCSOAK1029Tests: XCTestCase {
+    private var app: XCUIApplication!
+    private var log: [String] = []
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = true
+    }
+
+    private func note(_ text: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        log.append("\(stamp) \(text)")
+        NSLog("MCSOAK1029 %@", text)
+    }
+
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func field(_ name: String, in value: String) -> String? {
+        for pair in value.split(separator: ";") {
+            let parts = pair.split(separator: "=", maxSplits: 1)
+            if parts.count == 2, parts[0] == Substring(name) { return String(parts[1]) }
+        }
+        return nil
+    }
+
+    private func wait(_ seconds: Double) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
+
+    private func waitCapture(_ state: String, _ capture: XCUIElement, timeout: Double) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if capture.value as? String == state { return true }
+            wait(0.5)
+        }
+        return false
+    }
+
+    func testMultiCamIntervalTakes() throws {
+        let env = ProcessInfo.processInfo.environment
+        // MC_MODE: dualCapture (default) | creator | video | cinematic | photo | portrait | multiPhoto.
+        let mode = env["MC_MODE"] ?? "dualCapture"
+        let layout = env["MC_LAYOUT"] ?? "pictureInPicture"
+        let cycles = Int(env["MC_CYCLES"] ?? "10") ?? 10
+        let interval = Double(env["MC_INTERVAL_SECONDS"] ?? "300") ?? 300
+        let takeSeconds = Double(env["MC_TAKE_SECONDS"] ?? "10") ?? 10
+        let isPhotoMode = ["photo", "portrait", "multiPhoto"].contains(mode)
+        let usesLayout = ["dualCapture", "creator"].contains(mode)
+        let label = usesLayout ? "\(mode)-\(layout)" : mode
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", mode, "-ShotGuideUITestCaptureReliability",
+                               "-ShotGuideUITestNoPreferencePersistence", "-camera.timeLapse.interval", "0",
+                               "-camera.depthMonitor", "NO",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        // MCRES1029: MC_BACK_RES / MC_FRONT_RES (e.g. 3840x2160, 1920x1080) pin the Multi Camera
+        // sensor resolutions, to compare encoder stalls across resolution pairs on one device.
+        for (key, argument) in [("MC_BACK_RES", "-camera.video.dual.back.resolution"),
+                                ("MC_FRONT_RES", "-camera.video.dual.front.resolution")] {
+            if let value = env[key], !value.isEmpty { app.launchArguments += [argument, value, "-camera.video.dual.\(key == "MC_BACK_RES" ? "back" : "front").frameRate", "30"] }
+        }
+        app.launch()
+        let capture = app.buttons["shotguide.capture"]
+        let readback = app.descendants(matching: .any).matching(identifier: "shotguide.capture.reliabilityReadback").firstMatch
+        XCTAssertTrue(capture.waitForExistence(timeout: 60))
+        XCTAssertTrue(waitCapture("idle", capture, timeout: 60), "camera not idle after launch")
+        if usesLayout {
+            let layoutButton = app.buttons["shotguide.camera.dual.layout"]
+            if layoutButton.waitForExistence(timeout: 10) {
+                layoutButton.tap()
+                let option = app.buttons["shotguide.camera.dual.layout.option.\(layout)"]
+                if option.waitForExistence(timeout: 5) { option.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).tap() }
+                wait(3)
+            }
+        }
+        XCTAssertTrue(waitCapture("idle", capture, timeout: 60))
+        note("mode=\(mode) layout=\(usesLayout ? layout : "-") cycles=\(cycles) interval=\(Int(interval))s take=\(Int(takeSeconds))s back=\(env["MC_BACK_RES"] ?? "auto") front=\(env["MC_FRONT_RES"] ?? "auto")")
+        shot("MCSOAK1029-\(label)-start")
+        if isPhotoMode {
+            var passed = 0
+            for cycle in 1...cycles {
+                let cycleStart = Date()
+                let alert = app.alerts.firstMatch
+                if alert.exists, alert.buttons["OK"].exists { alert.buttons["OK"].tap() }
+                guard waitCapture("idle", capture, timeout: 60) else {
+                    note("cycle \(cycle): not idle, capture=\(capture.value ?? "nil")"); shot("MCSOAK1029-\(label)-\(cycle)-not-idle")
+                    XCTFail("cycle \(cycle) not idle"); continue
+                }
+                let before = readback.value as? String ?? ""
+                capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                // A photo with deferred effects reports completed before its Photos save lands;
+                // wait for the save itself (or a failure), not just the first state change.
+                let deadline = Date().addingTimeInterval(120)
+                var value = before
+                while Date() < deadline {
+                    value = readback.value as? String ?? ""
+                    let saved = field("savedToPhotos", in: value) == "true" || field("nativeOriginalSavedToPhotos", in: value) == "true"
+                    if value != before, field("kind", in: value) == "photo",
+                       saved || field("state", in: value) == "failed" || field("lastPhotoSaveFailed", in: value) == "true" { break }
+                    wait(1)
+                }
+                let saved = field("savedToPhotos", in: value) == "true" || field("nativeOriginalSavedToPhotos", in: value) == "true"
+                let ok = field("state", in: value) == "completed" && field("kind", in: value) == "photo"
+                    && saved && field("lastPhotoSaveFailed", in: value) != "true"
+                if ok { passed += 1 }
+                note("cycle \(cycle): \(ok ? "PASS" : "FAIL") state=\(field("state", in: value) ?? "-") kind=\(field("kind", in: value) ?? "-") saved=\(field("savedToPhotos", in: value) ?? "-") pending=\(field("pendingPhotoSaves", in: value) ?? "-") bytes=\(field("dataBytes", in: value) ?? "-") err=\(field("processingErrorDomain", in: value) ?? "-")")
+                shot("MCSOAK1029-\(label)-\(cycle)")
+                XCTAssertTrue(ok, "cycle \(cycle) readback: \(value.prefix(600))")
+                if cycle < cycles {
+                    var left = max(0, interval - Date().timeIntervalSince(cycleStart))
+                    while left > 0 {
+                        let step = min(30, left); wait(step); left -= step
+                        XCTAssertEqual(app.state, .runningForeground, "app left the foreground during cycle \(cycle) wait")
+                    }
+                }
+            }
+            note("summary: \(passed)/\(cycles) passed")
+            let attachment = XCTAttachment(string: log.joined(separator: "\n"))
+            attachment.name = "MCSOAK1029-\(label)-log"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            app.terminate()
+            return
+        }
+        // Multi Camera PiP saves back, front and the queued composite (PIPJSON1029); Speaker and
+        // Equal Split save the two originals only; Creator saves one composed movie.
+        let expectedVideos = mode == "dualCapture"
+            ? (layout == "pictureInPicture" ? 3 : (layout == "singleSensor" ? 1 : 2)) : 1
+        let compositeExpected = mode == "creator" || (mode == "dualCapture" && layout == "pictureInPicture")
+        var passed = 0
+        for cycle in 1...cycles {
+            let cycleStart = Date()
+            let alert = app.alerts.firstMatch
+            if alert.exists, alert.buttons["OK"].exists { alert.buttons["OK"].tap() }
+            guard waitCapture("idle", capture, timeout: 60) else {
+                note("cycle \(cycle): not idle, capture=\(capture.value ?? "nil")"); shot("MCSOAK1029-\(label)-\(cycle)-not-idle")
+                XCTFail("cycle \(cycle) not idle"); continue
+            }
+            capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            guard waitCapture("recording", capture, timeout: 20) else {
+                note("cycle \(cycle): start failed, readback=\(readback.value ?? "nil")"); shot("MCSOAK1029-\(label)-\(cycle)-start-failed")
+                XCTFail("cycle \(cycle) start failed"); continue
+            }
+            wait(takeSeconds)
+            capture.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let stopped = waitCapture("idle", capture, timeout: 120)
+            // Wait for the composite: processingState=completed with saved identifiers.
+            let deadline = Date().addingTimeInterval(240)
+            var value = readback.value as? String ?? ""
+            while Date() < deadline {
+                value = readback.value as? String ?? ""
+                let state = field("state", in: value) ?? ""
+                let processing = field("processingState", in: value) ?? ""
+                if state == "failed" || (state == "completed" && ["completed", "sensors_saved"].contains(processing)) { break }
+                wait(2)
+            }
+            // Processed outputs (the PiP composite) and the sensor originals are reported in two fields.
+            let identifiers = Set(((field("photoLibraryVideoIdentifiers", in: value) ?? "") + "," + (field("originalPhotoLibraryIdentifiers", in: value) ?? ""))
+                .split(separator: ",").map(String.init).filter { !$0.isEmpty && $0 != "missing" })
+            let processing = field("processingState", in: value) ?? ""
+            let ok = stopped && field("state", in: value) == "completed"
+                && (processing == "completed" || (!compositeExpected && processing == "sensors_saved"))
+                && field("savedToPhotos", in: value) == "true" && identifiers.count >= expectedVideos
+            if ok { passed += 1 }
+            note("cycle \(cycle): \(ok ? "PASS" : "FAIL") stopped=\(stopped) state=\(field("state", in: value) ?? "-") processing=\(field("processingState", in: value) ?? "-") saved=\(field("savedToPhotos", in: value) ?? "-") videos=\(identifiers.count) realtime=\(field("realtimeComposition", in: value) ?? "-") fallback=\(field("realtimeCompositionFallbackReason", in: value) ?? "-") err=\(field("processingErrorDomain", in: value) ?? "-")")
+            shot("MCSOAK1029-\(label)-\(cycle)")
+            XCTAssertTrue(ok, "cycle \(cycle) readback: \(value.prefix(600))")
+            if cycle < cycles {
+                let remaining = interval - Date().timeIntervalSince(cycleStart)
+                var left = max(0, remaining)
+                while left > 0 {
+                    let step = min(30, left); wait(step); left -= step
+                    XCTAssertEqual(app.state, .runningForeground, "app left the foreground during cycle \(cycle) wait")
+                }
+            }
+        }
+        note("summary: \(passed)/\(cycles) passed")
+        let attachment = XCTAttachment(string: log.joined(separator: "\n"))
+        attachment.name = "MCSOAK1029-\(label)-log"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        app.terminate()
+    }
+}
+
+/// COMBO1029: one-factor-at-a-time reliability sweep in one mode on a physical iPhone. From a
+/// baseline, every option of every control (sensor-menu resolution / FPS / aspect / sensor, the
+/// LUT picker, the Multi Camera layout) is selected in turn, a capture is taken and verified as
+/// saved, then the control returns to its baseline. TEST_RUNNER_ environment: CB_MODE
+/// (photo | portrait | multiPhoto | video | cinematic | dualCapture | creator), CB_TAKE_SECONDS.
+final class COMBO1029Tests: XCTestCase {
+    private var app: XCUIApplication!
+    private var log: [String] = []
+    private var mode = "photo"
+    private var takeSeconds = 5.0
+    private var passed = 0
+    private var captures = 0
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = true
+    }
+
+    private func note(_ text: String) {
+        log.append("\(ISO8601DateFormatter().string(from: Date())) \(text)")
+        NSLog("COMBO1029 %@", text)
+    }
+
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func field(_ name: String, in value: String) -> String? {
+        for pair in value.split(separator: ";") {
+            let parts = pair.split(separator: "=", maxSplits: 1)
+            if parts.count == 2, parts[0] == Substring(name) { return String(parts[1]) }
+        }
+        return nil
+    }
+
+    private func wait(_ seconds: Double) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
+
+    private func tapCenter(_ element: XCUIElement) {
+        element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
+
+    private var capture: XCUIElement { app.buttons["shotguide.capture"] }
+    private var readback: XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "shotguide.capture.reliabilityReadback").firstMatch
+    }
+
+    private func waitCapture(_ state: String, timeout: Double) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if capture.value as? String == state { return true }
+            wait(0.5)
+        }
+        return false
+    }
+
+    private var isPhotoMode: Bool { ["photo", "portrait", "multiPhoto"].contains(mode) }
+
+    private func dismissAlert() {
+        let alert = app.alerts.firstMatch
+        if alert.exists, alert.buttons["OK"].exists { alert.buttons["OK"].tap() }
+    }
+
+    private func closeMenus() {
+        for _ in 0..<2 {
+            let panels = app.descendants(matching: .any).matching(NSPredicate(format: "identifier ENDSWITH %@", ".panel"))
+            guard panels.count > 0 || app.otherElements["PopoverDismissRegion"].exists else { return }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.86)).tap()
+            wait(0.8)
+        }
+    }
+
+    /// One capture, verified. Returns true when the take was saved as expected.
+    @discardableResult
+    private func captureAndVerify(_ label: String) -> Bool {
+        captures += 1
+        closeMenus()
+        dismissAlert()
+        guard waitCapture("idle", timeout: 60) else {
+            note("\(label): not idle (capture=\(capture.value ?? "nil"))"); shot("COMBO1029-\(mode)-\(captures)-not-idle")
+            XCTFail("\(label): not idle"); return false
+        }
+        let before = readback.value as? String ?? ""
+        tapCenter(capture)
+        var value = before
+        var ok = false
+        if isPhotoMode {
+            let deadline = Date().addingTimeInterval(120)
+            while Date() < deadline {
+                value = readback.value as? String ?? ""
+                let saved = field("savedToPhotos", in: value) == "true" || field("nativeOriginalSavedToPhotos", in: value) == "true"
+                if value != before, field("kind", in: value) == "photo",
+                   saved || field("state", in: value) == "failed" || field("lastPhotoSaveFailed", in: value) == "true" { break }
+                wait(1)
+            }
+            let saved = field("savedToPhotos", in: value) == "true" || field("nativeOriginalSavedToPhotos", in: value) == "true"
+            ok = field("state", in: value) == "completed" && field("kind", in: value) == "photo" && saved
+                && field("lastPhotoSaveFailed", in: value) != "true"
+            note("\(label): \(ok ? "PASS" : "FAIL") state=\(field("state", in: value) ?? "-") saved=\(saved) bytes=\(field("dataBytes", in: value) ?? "-") err=\(field("processingErrorDomain", in: value) ?? "-")")
+        } else {
+            guard waitCapture("recording", timeout: 20) else {
+                note("\(label): start failed, readback=\(String((readback.value as? String ?? "").prefix(300)))")
+                shot("COMBO1029-\(mode)-\(captures)-start-failed"); XCTFail("\(label): start failed"); return false
+            }
+            wait(takeSeconds)
+            tapCenter(capture)
+            let stopped = waitCapture("idle", timeout: 120)
+            let deadline = Date().addingTimeInterval(240)
+            while Date() < deadline {
+                value = readback.value as? String ?? ""
+                let state = field("state", in: value) ?? ""
+                let processing = field("processingState", in: value) ?? ""
+                if state == "failed" || (state == "completed" && ["completed", "sensors_saved"].contains(processing)) { break }
+                wait(2)
+            }
+            let identifiers = Set(((field("photoLibraryVideoIdentifiers", in: value) ?? "") + "," + (field("originalPhotoLibraryIdentifiers", in: value) ?? ""))
+                .split(separator: ",").map(String.init).filter { !$0.isEmpty && $0 != "missing" })
+            let expected = mode == "dualCapture" && field("compositionRequested", in: value) != "false" ? 3 : 1
+            let processing = field("processingState", in: value) ?? ""
+            ok = stopped && field("state", in: value) == "completed"
+                && (processing == "completed" || (expected == 1 && processing == "sensors_saved"))
+                && field("savedToPhotos", in: value) == "true" && identifiers.count >= expected
+            note("\(label): \(ok ? "PASS" : "FAIL") stopped=\(stopped) state=\(field("state", in: value) ?? "-") processing=\(processing) saved=\(field("savedToPhotos", in: value) ?? "-") videos=\(identifiers.count)/\(expected) realtime=\(field("realtimeComposition", in: value) ?? "-") err=\(field("processingErrorDomain", in: value) ?? "-")")
+        }
+        if ok { passed += 1 } else { shot("COMBO1029-\(mode)-\(captures)-fail") }
+        XCTAssertTrue(ok, "\(label): \(value.prefix(500))")
+        return ok
+    }
+
+    // MARK: Controls
+
+    private func sensorTriggerIDs() -> [String] {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "shotguide.sensorMenu."))
+            .allElementsBoundByIndex.map(\.identifier)
+            .filter { id in
+                let tail = id.dropFirst("shotguide.sensorMenu.".count)
+                return !tail.contains(".panel") && !tail.hasPrefix("interval") && tail.split(separator: ".").count <= 2
+            }
+    }
+
+    private func options(prefix: String) -> [(id: String, label: String, selected: Bool)] {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).allElementsBoundByIndex.compactMap {
+            guard $0.exists, !$0.identifier.hasSuffix(".low") else { return nil }
+            return ($0.identifier, $0.label, ($0.value as? String) == "Selected")
+        }
+    }
+
+    /// Opens sensor menu `index` at `category`'s page; returns the option prefix, or nil.
+    private func openSensorPage(index: Int, category: String) -> String? {
+        closeMenus()
+        let ids = sensorTriggerIDs()
+        guard ids.indices.contains(index) else { return nil }
+        let id = ids[index]
+        tapCenter(app.buttons[id]); wait(1)
+        let row = app.buttons["\(id).\(category)"]
+        guard row.waitForExistence(timeout: 3) else { closeMenus(); return nil }
+        tapCenter(row); wait(0.8)
+        return "\(id).\(category)."
+    }
+
+    private func sweepSensorCategory(index: Int, category: String) {
+        guard let prefix = openSensorPage(index: index, category: category) else { return }
+        let list = options(prefix: prefix)
+        let baseline = list.first(where: \.selected)?.id
+        closeMenus()
+        note("\(category) menu \(index): \(list.count) options \(list.map { $0.label }.joined(separator: " | ")) baseline=\(baseline.map { String($0.dropFirst(prefix.count)) } ?? "-")")
+        guard list.count > 1 else { return }
+        for option in list where option.id != baseline {
+            guard openSensorPage(index: index, category: category) != nil, app.buttons[option.id].waitForExistence(timeout: 3) else {
+                note("\(category) \(option.label): option missing"); continue
+            }
+            tapCenter(app.buttons[option.id]); wait(2.5)
+            closeMenus()
+            captureAndVerify("\(category)=\(option.label)")
+        }
+        if let baseline, openSensorPage(index: index, category: category) != nil, app.buttons[baseline].waitForExistence(timeout: 3) {
+            tapCenter(app.buttons[baseline]); wait(2.5)
+        }
+        closeMenus()
+    }
+
+    private func sweepLUT() {
+        let button = app.buttons["shotguide.camera.lut"]
+        guard button.waitForExistence(timeout: 5) else { note("lut: button missing"); return }
+        tapCenter(button); wait(1.5)
+        let list = options(prefix: "shotguide.lut.option.")
+        let done = app.buttons["shotguide.lut.done"]
+        if done.exists { tapCenter(done) } else { closeMenus() }
+        wait(1)
+        note("lut: \(list.count) options \(list.map { $0.label }.joined(separator: " | "))")
+        for option in list where option.id != "shotguide.lut.option.identity" {
+            tapCenter(button); wait(1.5)
+            guard app.buttons[option.id].waitForExistence(timeout: 3) else { note("lut \(option.label): missing"); closeMenus(); continue }
+            tapCenter(app.buttons[option.id]); wait(1)
+            if app.buttons["shotguide.lut.done"].exists { tapCenter(app.buttons["shotguide.lut.done"]) }
+            wait(2)
+            captureAndVerify("lut=\(option.label)")
+        }
+        tapCenter(button); wait(1.5)
+        if app.buttons["shotguide.lut.option.identity"].waitForExistence(timeout: 3) { tapCenter(app.buttons["shotguide.lut.option.identity"]) }
+        if app.buttons["shotguide.lut.done"].exists { tapCenter(app.buttons["shotguide.lut.done"]) }
+        wait(1.5)
+    }
+
+    private func sweepLayouts() {
+        let button = app.buttons["shotguide.camera.dual.layout"]
+        guard button.waitForExistence(timeout: 5) else { return }
+        tapCenter(button); wait(1)
+        let list = options(prefix: "shotguide.camera.dual.layout.option.")
+        let baseline = list.first(where: \.selected)?.id ?? list.first?.id
+        closeMenus()
+        note("layout: \(list.count) options \(list.map { $0.label }.joined(separator: " | "))")
+        for option in list where option.id != baseline {
+            tapCenter(button); wait(1)
+            guard app.buttons[option.id].waitForExistence(timeout: 3) else { closeMenus(); continue }
+            tapCenter(app.buttons[option.id]); wait(4)
+            closeMenus()
+            captureAndVerify("layout=\(option.label)")
+        }
+        if let baseline { tapCenter(button); wait(1); if app.buttons[baseline].waitForExistence(timeout: 3) { tapCenter(app.buttons[baseline]) }; wait(3) }
+        closeMenus()
+    }
+
+    func testCombinationSweep() throws {
+        let env = ProcessInfo.processInfo.environment
+        mode = env["CB_MODE"] ?? "photo"
+        takeSeconds = Double(env["CB_TAKE_SECONDS"] ?? "5") ?? 5
+        app = XCUIApplication()
+        app.launchArguments = ["-ShotGuideInitialMode", mode, "-ShotGuideUITestCaptureReliability",
+                               "-ShotGuideUITestNoPreferencePersistence", "-camera.timeLapse.interval", "0",
+                               "-camera.lut.identifier", "identity", "-camera.depthMonitor", "NO",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        XCTAssertTrue(capture.waitForExistence(timeout: 60))
+        XCTAssertTrue(waitCapture("idle", timeout: 60), "camera not idle after launch")
+        note("mode=\(mode) take=\(Int(takeSeconds))s")
+        shot("COMBO1029-\(mode)-start")
+        captureAndVerify("baseline")
+        if ["dualCapture", "creator"].contains(mode) { sweepLayouts() }
+        let menuCount = sensorTriggerIDs().count
+        let categories = isPhotoMode ? ["resolution", "aspect", "sensor"] : ["resolution", "fps", "aspect", "sensor"]
+        for index in 0..<max(menuCount, 0) {
+            for category in categories { sweepSensorCategory(index: index, category: category) }
+        }
+        sweepLUT()
+        captureAndVerify("baseline-after")
+        note("summary: \(passed)/\(captures) passed")
+        let attachment = XCTAttachment(string: log.joined(separator: "\n"))
+        attachment.name = "COMBO1029-\(mode)-log"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        app.terminate()
     }
 }

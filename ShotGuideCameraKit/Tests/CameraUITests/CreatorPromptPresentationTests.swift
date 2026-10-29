@@ -28,8 +28,9 @@ final class CreatorPromptPresentationTests: XCTestCase {
         XCTAssertEqual(CreatorPromptPresentation.overlay.dimmingOpacity(.nan), 0.5)
         for single in [true, false] {
             for editing in [true, false] {
-                XCTAssertFalse(CreatorPromptPresentation.independent.expandsEditor(isEditing: editing, isSingleSensor: single))
-                XCTAssertEqual(CreatorPromptPresentation.overlay.expandsEditor(isEditing: editing, isSingleSensor: single), editing && single)
+                // PRMEDT1029: editing always takes the whole area, whatever the presentation.
+                XCTAssertEqual(CreatorPromptPresentation.independent.expandsEditor(isEditing: editing, isSingleSensor: single), editing)
+                XCTAssertEqual(CreatorPromptPresentation.overlay.expandsEditor(isEditing: editing, isSingleSensor: single), editing)
             }
         }
     }

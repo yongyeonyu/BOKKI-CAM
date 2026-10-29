@@ -77,6 +77,9 @@ private struct OverlayGridEditorState {
 struct OverlayGridEditorView: View {
     let slot: CameraOverlayGridSlot
     let overlayPhoto: CGImage?
+    /// OVLTOOL1029: the camera's lens strip + status band (global coordinates). While the
+    /// overlay is edited those controls are hidden and the editor's tool rows take their place.
+    let controlsBand: CGRect
     let onCancel: () -> Void
     let onSave: (OverlayVectorDocument) throws -> Void
 
@@ -101,11 +104,13 @@ struct OverlayGridEditorView: View {
         slot: CameraOverlayGridSlot,
         initialDocument: OverlayVectorDocument?,
         overlayPhoto: CGImage? = nil,
+        controlsBand: CGRect = .zero,
         onCancel: @escaping () -> Void,
         onSave: @escaping (OverlayVectorDocument) throws -> Void
     ) {
         self.slot = slot
         self.overlayPhoto = overlayPhoto
+        self.controlsBand = controlsBand
         self.onCancel = onCancel
         self.onSave = onSave
         let initialPaths = initialDocument?.paths.filter(\.isRenderable) ?? []
@@ -147,7 +152,7 @@ struct OverlayGridEditorView: View {
                     Spacer(minLength: 0)
                 }
 
-                editorControls(portrait: portrait)
+                editorControls(portrait: portrait, bottomInset: toolbarBottomInset(in: proxy))
 
                 Text("overlay paths")
                     .font(.system(size: 1))
@@ -217,8 +222,15 @@ struct OverlayGridEditorView: View {
         .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
     }
 
+    /// OVLTOOL1029: the tool rows end where the status line under the lens strip ends.
+    private func toolbarBottomInset(in proxy: GeometryProxy) -> CGFloat {
+        guard !controlsBand.isEmpty else { return 184 }
+        let editorBottom = proxy.frame(in: .global).maxY
+        return max(8, editorBottom - (controlsBand.maxY + 30))
+    }
+
     @ViewBuilder
-    private func editorControls(portrait: Bool) -> some View {
+    private func editorControls(portrait: Bool, bottomInset: CGFloat) -> some View {
         if portrait {
             VStack(spacing: 8) {
                 Spacer()
@@ -264,7 +276,7 @@ struct OverlayGridEditorView: View {
                 .background(.black.opacity(0.72), in: Capsule())
                 .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
                 .padding(.horizontal, 14)
-                .padding(.bottom, 184)
+                .padding(.bottom, bottomInset)
             }
         } else {
             HStack {
@@ -963,14 +975,7 @@ struct OverlayGridEditorView: View {
     }
 
     private func editablePointIndices(for path: OverlayVectorPath) -> [Int] {
-        guard path.kind == .freehand, path.points.count > 12 else {
-            return Array(path.points.indices)
-        }
-        let lastIndex = path.points.count - 1
-        let stride = max(1, Int(ceil(Double(lastIndex) / 11)))
-        var indices = Array(Swift.stride(from: 0, through: lastIndex, by: stride))
-        if indices.last != lastIndex { indices.append(lastIndex) }
-        return indices
+        OverlayHandleDrag.handleIndices(pointCount: path.points.count, kind: path.kind)
     }
 
     private func replacePathPoint(
@@ -980,8 +985,9 @@ struct OverlayGridEditorView: View {
         guard paths.indices.contains(handle.pathIndex),
               paths[handle.pathIndex].points.indices.contains(handle.pointIndex) else { return }
         let original = paths[handle.pathIndex]
-        var points = original.points
-        points[handle.pointIndex] = point
+        // OVLDRG1029: a dense stroke bends smoothly between the neighbouring handles.
+        let points = OverlayHandleDrag.points(original.points, movingHandleAt: handle.pointIndex, to: point,
+                                              kind: original.kind, closed: original.closed)
         paths[handle.pathIndex] = replacing(original, points: points)
     }
 
@@ -1007,9 +1013,24 @@ struct OverlayGridEditorView: View {
         guard path.points.indices.contains(handle.pointIndex) else { return }
         pushUndoState()
         var points = path.points
-        points.remove(at: handle.pointIndex)
-        let minimumPoints = path.kind == .smoothClosed ? 3 : 2
-        if points.count < minimumPoints {
+        let handles = OverlayHandleDrag.handleIndices(pointCount: points.count, kind: path.kind)
+        if path.kind == .freehand, points.count > 12, let position = handles.firstIndex(of: handle.pointIndex) {
+            // OVLPTS1029: on a dense stroke a handle stands for its whole span; removing it
+            // straightens the stroke between the neighbouring handles.
+            let lower = position > 0 ? handles[position - 1] : -1
+            let upper = position < handles.count - 1 ? handles[position + 1] : points.count
+            points.removeSubrange((lower + 1)..<upper)
+        } else {
+            points.remove(at: handle.pointIndex)
+        }
+        if points.count < 2 {
+            paths.remove(at: handle.pathIndex)
+            selectedPathIndex = paths.isEmpty ? nil : min(handle.pathIndex, paths.count - 1)
+        } else if points.count == 2 {
+            // OVLPTS1029: two points are a straight line, whatever shape they came from.
+            paths[handle.pathIndex] = OverlayVectorPath(points: points, closed: false, lineWidth: path.lineWidth,
+                kind: .line, strokeColor: path.strokeColor, dashPattern: path.dashPattern)
+        } else if path.kind == .smoothClosed, points.count < 3 {
             paths.remove(at: handle.pathIndex)
             selectedPathIndex = paths.isEmpty ? nil : min(handle.pathIndex, paths.count - 1)
         } else {

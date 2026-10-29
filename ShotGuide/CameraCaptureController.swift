@@ -998,6 +998,56 @@ final class CameraCaptureController {
         return microphoneReadiness.overallReadiness == .ready ? .routePrepared : .preparing
     }
 
+    // AWSTAT1029: the waveform widget's displayed state, in the log. Transitions are recorded as
+    // `audio_waveform_widget_state`; a widget still waiting a few seconds after the camera is
+    // ready records `audio_waveform_no_samples` once, with the audio pipeline facts.
+    private var lastLoggedAudioWaveformWidgetState: String?
+    private var audioWaveformNoSampleCheck: Task<Void, Never>?
+
+    private var audioWaveformWidgetDisplayState: String {
+        switch audioWaveformInputReadiness {
+        case .live: "live:\(audioWaveforms.count)"
+        case .routePrepared: "waiting_for_signal"
+        case .preparing: "preparing"
+        }
+    }
+
+    private func recordAudioWaveformWidgetState(reason: String, force: Bool = false) {
+        let state = audioWaveformWidgetDisplayState
+        guard force || state != lastLoggedAudioWaveformWidgetState else { return }
+        lastLoggedAudioWaveformWidgetState = state
+        let mode = settings.mode
+        let readiness = microphoneReadiness.readbackValue
+        let graph = activeCaptureGraph.rawValue
+        Task { [captureService] in
+            var fields = await captureService.audioWaveformPipelineFacts()
+            fields["state"] = state
+            fields["reason"] = reason
+            fields["mode"] = mode.rawValue
+            fields["graph"] = graph
+            fields["microphone_readiness"] = readiness
+            CameraDiagnostics.shared.record("audio_waveform_widget_state", fields: fields)
+        }
+    }
+
+    private func scheduleAudioWaveformNoSampleCheck(generation: Int) {
+        audioWaveformNoSampleCheck?.cancel()
+        guard settings.singleCameraMode == .video || settings.mode == .cinematic || settings.usesMultiCamSession else { return }
+        audioWaveformNoSampleCheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, let self, self.lifecycleGeneration == generation,
+                  self.audioWaveforms.isEmpty else { return }
+            let mode = self.settings.mode
+            let readiness = self.microphoneReadiness.readbackValue
+            var fields = await self.captureService.audioWaveformPipelineFacts()
+            fields["state"] = self.audioWaveformWidgetDisplayState
+            fields["mode"] = mode.rawValue
+            fields["microphone_readiness"] = readiness
+            fields["seconds_since_ready"] = "4"
+            CameraDiagnostics.shared.record("audio_waveform_no_samples", fields: fields)
+        }
+    }
+
     @ObservationIgnored lazy var captureService = CameraCaptureService(
         previewOrientationDriver: sensorDriver,
         portraitLockedPreviewCanvas: UIDevice.current.userInterfaceIdiom == .phone
@@ -2809,6 +2859,8 @@ final class CameraCaptureController {
                 "route_count": String(snapshots.count),
                 "route_prepared": String(microphoneReadiness.overallReadiness == .ready)
             ])
+            audioWaveformNoSampleCheck?.cancel()
+            recordAudioWaveformWidgetState(reason: "first_sample")
         }
 
         for snapshot in snapshots {
@@ -7221,6 +7273,8 @@ final class CameraCaptureController {
             "single_preview_frames": String(singlePreviewFrameDeliveryRequired(for: settings)),
             "microphone_readiness": microphoneReadiness.readbackValue
         ])
+        recordAudioWaveformWidgetState(reason: "camera_start_ready", force: true)
+        scheduleAudioWaveformNoSampleCheck(generation: generation)
         // BOOTSPD001: publish camera readiness before Photos/thumbnail work.
         photoLibrarySync.start()
         Task(priority: .utility) { [captureService] in
@@ -8954,13 +9008,14 @@ final class CameraCaptureController {
                         previewFrameDelivery: multiCamPreviewFrameDeliveryRequired(for: captureSettings),
                         storagePolicy: captureSettings.outputStoragePolicy,
                         savePerRouteWAV: captureSettings.savePerRouteWAV,
-                        realtimePiPRequest: recordingCompositionSession.map { session in
+                        // PIPJSON1029: originals + layout sidecar now; the composite is a queued job.
+                        realtimePiPRequest: PiPRecordingPolicy.composesInRealtime ? recordingCompositionSession.map { session in
                             RealtimeMultiCameraPiPRecordingRequest(state: session.state,
                                 admissionFailure: (captureSettings.horizonLockMode.isEnabled || colorEffectSnapshot.item != nil
                                     || self.recordingRegionalLUTSnapshot != nil || self.activeSoftwareApertureFNumber != nil
                                     || AirPodsTrackRecorder.shared.isActive) ? "Effects or external audio require synchronized deferred composition" : nil,
                                 screenCaptureRegion: PiPScreenCaptureSurfaceStore.shared.snapshot())
-                        }
+                        } : nil
                     )
                 } else {
                     await captureService.setVideoFrameSink(
@@ -9388,6 +9443,23 @@ final class CameraCaptureController {
                         slowMotion: recordingMode == .slowMotion,
                         timeLapse: recordingMode == .timeLapse
                     )
+                    // PIPJSON1029: the layout record lives next to the originals before the job
+                    // that renders from it is queued.
+                    if let pipConfiguration = job.pipConfiguration {
+                        let sidecar = PiPLayoutSidecar(
+                            version: PiPLayoutSidecar.currentVersion, createdAt: Date(), mode: recordingMode.rawValue,
+                            commonStartSeconds: commonStartSeconds, originals: originals.map(\.lastPathComponent),
+                            configuration: pipConfiguration, samples: job.pipLayoutTimeline, hudIncluded: job.hud != nil)
+                        do {
+                            let url = try sidecar.write(to: directory)
+                            CameraDiagnostics.shared.record("pip_layout_sidecar_written", fields: [
+                                "job_id": job.id.uuidString, "samples": String(sidecar.samples.count),
+                                "file": url.lastPathComponent, "realtime_composite": String(realtimeCompositionURL != nil)
+                            ])
+                        } catch {
+                            CameraDiagnostics.shared.record(error: error, event: "pip_layout_sidecar_write_failed")
+                        }
+                    }
                     try await DeferredCaptureProcessing.shared.enqueue(job)
                     // CRTSAV1005: log the concrete take plan, without changing
                     // selected effects or rewriting an existing queue journal.
@@ -13378,9 +13450,9 @@ final class CameraCaptureController {
         enhanced: Bool = false
     ) -> [AudioWaveformSnapshot] {
         let routes = enhanced
-            ? [("enhanced.front", "Front"), ("enhanced.back", "Rear"), ("enhanced.omni", "Omni")]
+            ? [("enhanced.front", "Front"), ("enhanced.back", "Back"), ("enhanced.omni", "Omni")]
             // MICNAM1003: match live route labels without changing route identifiers.
-            : [("front", "Front"), ("back", "Rear"), ("unused", "Aux")]
+            : [("front", "Front"), ("back", "Back"), ("unused", "Bottom")]
         return [
             AudioWaveformSnapshot(
                 routeID: routes[0].0,

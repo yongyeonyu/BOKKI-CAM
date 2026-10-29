@@ -89,6 +89,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private let pendingAudioDurationSeconds = 6.0
     private var videoAppendAttempts = 0
     private var videoBackPressureDrops = 0
+    private var toleratedBackPressureDrops = 0
     private var audioAppendAttempts = 0
     private var audioBackPressureDrops = 0
     private var videoAppendFailureReasons: [String: Int] = [:]
@@ -1232,19 +1233,43 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         if case let .rejected(reason) = result {
             videoBackPressureDrops += 1
             videoAppendFailureReasons[reason, default: 0] += 1
-            // RVWAP1015A: a rejected native frame must not produce a successful
-            // movie with a frozen/absent video interval and continued audio.
-            if startupError == nil {
-                // MCDIAG1019: say what failed and how far into the take, so a lost take is
-                // explainable from the log (back-pressure vs. a writer or conversion failure).
-                record("multicam_video_append_rejected", fields: [
-                    "side": "\(side)",
-                    "reason": reason,
-                    "attempts": String(videoAppendAttempts),
-                    "back_pressure_drops": String(videoBackPressureDrops)
-                ])
+            // MCBP1029: a momentary encoder back-pressure rejection costs one frame, not a
+            // frozen interval; it is dropped and logged. Longer gaps keep the RVWAP1015A rule.
+            let gapSinceLastAccepted = timestamp.flatMap { stamp in lastOutputPTS.map { stamp.seconds - $0.seconds } }
+            let sinceSegmentStart = timestamp.flatMap { stamp in segmentStart.map { stamp.seconds - $0.seconds } }
+            if DualCaptureVideoAppendRejectionPolicy.tolerates(
+                reason: reason,
+                gapSinceLastAcceptedSeconds: gapSinceLastAccepted,
+                secondsSinceSegmentStart: sinceSegmentStart
+            ) {
+                toleratedBackPressureDrops += 1
+                videoAppendFailureReasons["input_not_ready_tolerated", default: 0] += 1
+                if toleratedBackPressureDrops <= 5 {
+                    record("multicam_video_back_pressure_drop_tolerated", fields: [
+                        "side": "\(side)",
+                        "attempts": String(videoAppendAttempts),
+                        "tolerated_drops": String(toleratedBackPressureDrops),
+                        "gap_ms": gapSinceLastAccepted.map { String(format: "%.1f", $0 * 1_000) } ?? "none",
+                        "since_segment_start_ms": sinceSegmentStart.map { String(format: "%.1f", $0 * 1_000) } ?? "none"
+                    ])
+                }
+            } else {
+                // RVWAP1015A: a rejected native frame must not produce a successful
+                // movie with a frozen/absent video interval and continued audio.
+                if startupError == nil {
+                    // MCDIAG1019: say what failed and how far into the take, so a lost take is
+                    // explainable from the log (back-pressure vs. a writer or conversion failure).
+                    record("multicam_video_append_rejected", fields: [
+                        "side": "\(side)",
+                        "reason": reason,
+                        "attempts": String(videoAppendAttempts),
+                        "back_pressure_drops": String(videoBackPressureDrops),
+                        "tolerated_drops": String(toleratedBackPressureDrops),
+                        "gap_ms": gapSinceLastAccepted.map { String(format: "%.1f", $0 * 1_000) } ?? "none"
+                    ])
+                }
+                startupError = startupError ?? captureErrorFactory("Multi-camera video input failed: \(reason). The recording file is kept.")
             }
-            startupError = startupError ?? captureErrorFactory("Multi-camera video input failed: \(reason). The recording file is kept.")
         }
         pressureTransition = observeStoragePressureLocked(
             now: ProcessInfo.processInfo.systemUptime

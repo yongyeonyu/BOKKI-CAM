@@ -618,6 +618,31 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(resized.y + resized.height / 2, 1.35, accuracy: 0.0001)
     }
 
+    /// PIPJSON1029: the PiP layout sidecar round-trips through JSON with its samples in order.
+    func testPIPJSON1029LayoutSidecarRoundTrips() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PIPJSON1029-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var moved = MultiCamPreviewConfiguration.backMain
+        moved.pipRect = MultiCamPreviewNormalizedRect(x: 0.1, y: 0.6, width: 0.3, height: 0.3)
+        let sidecar = PiPLayoutSidecar(
+            version: PiPLayoutSidecar.currentVersion, createdAt: Date(), mode: "dualCapture",
+            commonStartSeconds: 1234.5, originals: ["back.mov", "front.mov"],
+            configuration: .backMain,
+            samples: [.init(mediaSeconds: 0, configuration: .backMain), .init(mediaSeconds: 2.5, configuration: moved)],
+            hudIncluded: false)
+        let url = try sidecar.write(to: directory)
+        XCTAssertEqual(url.lastPathComponent, "pip-layout.json")
+        let read = try PiPLayoutSidecar.read(from: directory)
+        XCTAssertEqual(read.version, 1)
+        XCTAssertEqual(read.originals, ["back.mov", "front.mov"])
+        XCTAssertEqual(read.samples.count, 2)
+        XCTAssertEqual(read.samples[1].mediaSeconds, 2.5)
+        XCTAssertEqual(read.samples[1].configuration.pipRect.x, 0.1, accuracy: 0.0001)
+        XCTAssertEqual(PiPVideoLayoutSample.configuration(at: 3, samples: read.samples, fallback: .frontMain).pipRect.y, 0.6, accuracy: 0.0001)
+        XCTAssertFalse(PiPRecordingPolicy.composesInRealtime)
+    }
+
     func testHZLENS0001OnlySystemZoomFactorsAreShown() {
         for system in [0.5, 0.6] {
             let ultra = CameraLens(id: "ultra", position: .back, kind: .ultraWide,
@@ -2096,8 +2121,8 @@ final class CameraFeatureModelsTests: XCTestCase {
 
     func testMicrophoneModeTitles() {
         XCTAssertEqual(CaptureMicrophoneMode.auto.title, "Auto")
-        XCTAssertEqual(CaptureMicrophoneMode.back.title, "Rear")
-        XCTAssertEqual(CaptureMicrophoneMode.aux.title, "AUX")
+        XCTAssertEqual(CaptureMicrophoneMode.back.title, "Back")
+        XCTAssertEqual(CaptureMicrophoneMode.aux.title, "Ext")
         XCTAssertEqual(CaptureMicrophoneMode.all.title, "Auto", "legacy value reads as Auto")
     }
 
@@ -4630,7 +4655,7 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         let back = CameraCaptureService.audioWaveformRoute(for: .back)
         XCTAssertEqual(back.id, "single.back")
-        XCTAssertEqual(back.label, "Rear")
+        XCTAssertEqual(back.label, "Back")
         XCTAssertFalse(back.isShared)
 
         let shared = CameraCaptureService.audioWaveformRoute(for: .unspecified)
@@ -4730,7 +4755,7 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         // Reproduce the previous OFF behavior: unchanged standard route ID
         // skipped reset even though the meter now belonged to enhanced input.
-        meter.consume(sample, routeID: "single.back", label: "Rear")
+        meter.consume(sample, routeID: "single.back", label: "Back")
         let mixedPublished = expectation(description: "mixed routes published")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { mixedPublished.fulfill() }
         wait(for: [mixedPublished], timeout: 1)
@@ -4741,7 +4766,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         // not restore the obsolete route after the standard delegate resumes.
         meter.reset()
         meter.consume(sample, routeID: "enhanced.omni", label: "Omni", generation: enhancedGeneration)
-        meter.consume(sample, routeID: "single.back", label: "Rear", generation: meter.currentGeneration())
+        meter.consume(sample, routeID: "single.back", label: "Back", generation: meter.currentGeneration())
         let standardPublished = expectation(description: "clean standard route published")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { standardPublished.fulfill() }
         wait(for: [standardPublished], timeout: 1)
@@ -4778,7 +4803,7 @@ final class CameraFeatureModelsTests: XCTestCase {
             mono = snapshot
             monoUpdate.fulfill()
         }
-        monoMeter.consume(try makePCM16SampleBuffer([0, 8_192, -16_384, 4_000]), routeID: "single.back", label: "Rear")
+        monoMeter.consume(try makePCM16SampleBuffer([0, 8_192, -16_384, 4_000]), routeID: "single.back", label: "Back")
         wait(for: [monoUpdate], timeout: 1)
         XCTAssertTrue(try XCTUnwrap(mono).channelDecibels.isEmpty)
     }

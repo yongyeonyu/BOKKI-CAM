@@ -42,6 +42,14 @@ final class SingleCameraAudioPolicyTests: XCTestCase {
         XCTAssertEqual(SingleCameraAudioPolicy.layout(inputUsesFirstOrderAmbisonics: foa, mode: .cinematic), .stereo)
     }
 
+    // MARK: Movie audio under an external route (AIRPODS1028)
+
+    func testTheMovieCarriesCaptureAudioOnlyWithoutAnExternalRoute() {
+        XCTAssertTrue(SingleCameraAudioPolicy.movieCarriesCaptureAudio(includeAudio: true, externalRouteActive: false))
+        XCTAssertFalse(SingleCameraAudioPolicy.movieCarriesCaptureAudio(includeAudio: true, externalRouteActive: true))
+        XCTAssertFalse(SingleCameraAudioPolicy.movieCarriesCaptureAudio(includeAudio: false, externalRouteActive: false))
+    }
+
     // MARK: Direction and route refresh
 
     func testDirectionAndRouteRefreshFollowTheRecordingKind() {
