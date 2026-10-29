@@ -1,3 +1,7 @@
+## TF115 — TestFlight 1.0.3(115) 업로드·검증 완료 (2026-10-29 22:00)
+- 커밋 `7ed201a`(편집기 개선·위치 정렬·패널 z‑order·기본 4K+FHD) 푸시 후 `./Scripts/testflight_release.sh --check` 13/13 PASS → `./Scripts/testflight_release.sh`: 빌드 114→115, `UPLOAD SUCCEEDED`, Delivery UUID `ea71c1b1-8804-4c7f-8d3f-c090c564093f`, ASC `115 VALID ea71c1b1-8804-4c7f-8d3f-c090c564093f`, `BOKKI CAM Internal` 그룹 빌드 목록에 115 노출. 네 조건 모두 확인. 영수증 `build/testflight/20261029T125202Z/verification.json`.
+- 미검증: iPhone 18 Pro Max 실기기(오늘 UI 변경·포트레이트 미리보기·Speaker/Split 재실행).
+
 ## MCRES1029D — iPhone 11급 멀티카메라 Automatic 기본값: 후면 4K30 + 전면 FHD30 (미커밋, 2026-10-29 21:50, 사용자 선택 B)
 - 사용자 결정: MCRES1029U 표를 보고 "후면 4K + 전면 FHD를 기본으로, 4K+4K 등 전체 선택은 가능". 캡은 종전처럼 **Automatic인 쪽에만** 적용되고 센서 메뉴의 명시 선택(4K+4K 포함)은 그대로 통과.
 - 변경: `MultiCameraAutomaticResolutionPolicy.automaticLimits(machineIdentifier:)` → `AutomaticLimits(back: 3840×2160@30, front: 1920×1080@30)`(iPhone12,x 이하), `MultiCamCaptureService.applyingAutomaticResolutionLimit`이 면별 한도를 적용. 진단 이벤트 `multicam_automatic_resolution_capped.limit`가 `back=3840x2160@30,front=1920x1080@30` 형식으로 바뀜. 공유 해상도는 손대지 않음(양쪽 면 값이 명시되므로).
