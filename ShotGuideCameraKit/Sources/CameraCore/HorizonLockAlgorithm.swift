@@ -29,6 +29,7 @@ public enum PhotoRasterGeometry {
         source: CGSize,
         requested: CGSize?,
         horizonRollRadians: Double?,
+        fixedCropRadians: Double? = nil,
         captureRotationDegrees: Double
     ) -> CGSize? {
         let resized = resizedSize(source: source, requested: requested)
@@ -37,7 +38,13 @@ public enum PhotoRasterGeometry {
               captureRotationDegrees.isFinite else { return nil }
 
         let raster: CGSize
-        if let roll = horizonRollRadians {
+        if let fixed = fixedCropRadians {
+            // A fixed-size crop is the same for every tilt (level included).
+            raster = HorizonLeveling.outputDimensions(
+                width: Int(resized.width), height: Int(resized.height),
+                rollRadians: 0, fixedCropRadians: fixed
+            )
+        } else if let roll = horizonRollRadians {
             guard roll.isFinite else { return nil }
             if abs(roll) > (0.5 * .pi / 180) {
                 raster = HorizonLeveling.outputDimensions(

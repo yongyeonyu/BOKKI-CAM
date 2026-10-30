@@ -13,7 +13,7 @@ rm -rf "$OUT/raw"; mkdir -p "$OUT/raw"
 before=$(date +%s)
 xcrun devicectl device process launch --terminate-existing --device "$UDID" "$BUNDLE" -- \
   -ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun \
-  -ShotGuideUITestPerformanceSoak -ShotGuideUITestNoPreferencePersistence \
+  -ShotGuideUITestPerformanceSoak -ShotGuideUITestNoPreferencePersistence ${SOAK_EXTRA_ARGS:-} \
   -ShotGuideUITestRecordingMode "$MODE" -ShotGuideUITestRecordingCycles 1 \
   -ShotGuideUITestRecordingSeconds "$SECONDS_REC" -ShotGuideUITestRecordingResolution "$RES" \
   -ShotGuideUITestMinimumFreeBytes 6000000000 >>"$OUT/run.log" 2>&1 || { say "launch failed"; exit 1; }

@@ -328,6 +328,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .onAppear(perform: camera.stop)
                 }
             }
+            #if SHOTGUIDE_RECORDING_ACCEPTANCE
+            .task { await runDebugLaunchActions() }
+            #endif
             .fullScreenCover(isPresented: sensorRAWReviewPresented, onDismiss: camera.resumePreview) {
                 if let review = camera.sensorRAWReview {
                     SensorRAWReviewView(review: review, onDone: camera.dismissSensorRAWReview)
@@ -552,6 +555,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 ($0, AnyView(sensorMenu(for: $0)))
                             })
                         )
+                        .horizonFixedCrop(camera.settings.horizonLockMode.isEnabled && camera.settings.photoCodec != .raw
+                            ? camera.settings.horizonFixedCropAngle.radians : nil)
                         .frame(
                             width: safeWidth,
                             height: max(1, multiPhotoPreviewBottom - multiPhotoPreviewTop)
@@ -776,48 +781,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 // keep the noninteractive level above its images and below later menus.
                 .zIndex(previewSurface == .multiPhoto ? (controlsExpanded ? 1 : 3) : 0)
                 .allowsHitTesting(false)
-
-                if !camera.settings.usesMultiCamSession,
-                   camera.settings.mode != .dualAspect,
-                   camera.settings.mode != .multiPhoto,
-                   camera.settings.histogramEnabled
-                    || camera.settings.zebraEnabled
-                    || camera.settings.focusPeakingEnabled
-                    || camera.settings.waveformEnabled
-                    || camera.settings.rgbParadeEnabled
-                    || camera.settings.vectorscopeEnabled {
-                    // ZEBFIT1030: the zebra/peaking Metal view used to be centred in the whole
-                    // screen while the single preview sits in its own viewport (between the top
-                    // chrome and the lens strip), so the stripes landed ~40 pt below the pixels
-                    // they belonged to. Frame the overlay on the same viewport as the preview.
-                    let analysisViewport = singlePreviewViewport(in: proxy)
-                    CameraAnalysisOverlay(
-                        sensorDriver: camera.sensorDriver,
-                        visibleAspectRatio: activeSinglePreviewAspectRatio ?? 0.75,
-                        rotationAngle: singleSensorPreviewRotation,
-                        histogramEnabled: camera.settings.histogramEnabled,
-                        zebraEnabled: camera.settings.zebraEnabled,
-                        focusPeakingEnabled: camera.settings.focusPeakingEnabled,
-                        waveformEnabled: camera.settings.waveformEnabled,
-                        rgbParadeEnabled: camera.settings.rgbParadeEnabled,
-                        vectorscopeEnabled: camera.settings.vectorscopeEnabled
-                    )
-                    .frame(width: analysisViewport.width, height: analysisViewport.height)
-                    // ZEBLVL1030: the live preview is levelled by a view rotation; the zebra/peaking
-                    // layer analyses the raw frame, so it must turn by the same angle and be clipped
-                    // to the same viewport or it slides against the picture when Level is on.
-                    .modifier(
-                        PhotoHorizonPreviewLevel(
-                            monitor: camera.levelMonitor,
-                            active: camera.settings.mode.isPhotoMode
-                                && camera.settings.horizonLockMode.isEnabled
-                                && camera.settings.photoCodec != .raw
-                                && !camera.settings.livePhotoEnabled
-                        )
-                    )
-                    .clipped()
-                    .position(x: analysisViewport.midX, y: analysisViewport.midY)
-                }
 
                 if camera.settings.mode == .cinematic {
                     CinematicSubjectOverlay(
@@ -1103,6 +1066,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     }
                     .zIndex(6)
                 }
+                depthMonitorUnavailableLayer(isCreatorPromptEditing: isCreatorPromptEditing)
+                analysisScopesLayer(isCreatorPromptEditing: isCreatorPromptEditing)
+                levelingResolutionNoticeLayer
                 audioWaveformOverlay(
                     safeTop: safeTop,
                     safeLeading: safeLeading,
@@ -1540,6 +1506,28 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         videoDeviceID: camera.capability.activeVideoDeviceID
                     )
                 }
+                // ZEBFIT1030: the analysis layer lives in the preview's own stack, so it gets the same
+                // frame, display rotation and Level transform as the picture by construction. It was
+                // laid out in the outer reader before, whose safe-area canvas differs from this one.
+                if camera.settings.histogramEnabled
+                    || camera.settings.zebraEnabled
+                    || camera.settings.focusPeakingEnabled
+                    || camera.settings.waveformEnabled
+                    || camera.settings.rgbParadeEnabled
+                    || camera.settings.vectorscopeEnabled {
+                    CameraAnalysisOverlay(
+                        sensorDriver: camera.sensorDriver,
+                        visibleAspectRatio: sourceSize.width / max(sourceSize.height, 1),
+                        rotationAngle: singleSensorPreviewRotation,
+                        histogramEnabled: camera.settings.histogramEnabled,
+                        zebraEnabled: camera.settings.zebraEnabled,
+                        focusPeakingEnabled: camera.settings.focusPeakingEnabled,
+                        waveformEnabled: camera.settings.waveformEnabled,
+                        rgbParadeEnabled: camera.settings.rgbParadeEnabled,
+                        vectorscopeEnabled: camera.settings.vectorscopeEnabled
+                    )
+                    .allowsHitTesting(false)
+                }
             }
             // PHZLOCK91E preview: in a photo mode with Horizon Lock on, level
             // the LIVE preview by the same shutter-time roll convention used for
@@ -1554,7 +1542,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     active: camera.settings.mode.isPhotoMode
                         && camera.settings.horizonLockMode.isEnabled
                         && camera.settings.photoCodec != .raw
-                        && !camera.settings.livePhotoEnabled
+                        && !camera.settings.livePhotoEnabled,
+                    fixedCropRadians: camera.settings.photoFixedCropRadians
                 )
             )
             // The save path rotates the source first, then crops an aligned
@@ -1614,7 +1603,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             let portraitOutputTitle = camera.settings.horizonLockMode.isEnabled
                                 && camera.settings.photoCodec != .raw
                                 && !camera.settings.livePhotoEnabled
-                                ? "Leveled output · \(Int(size.width)) × \(Int(size.height))"
+                                ? "Leveled output · \(Int(size.width)) × \(Int(size.height))" + (photoLevelingPercent.map { " · \($0)%" } ?? "")
                                 : "Native output · \(Int(size.width)) × \(Int(size.height)) · crop loss unknown"
                             Rectangle()
                                 .fill(.clear) // PRVZM1015A: retain saved-frame bounds without a yellow outline.
@@ -1635,22 +1624,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         } else {
                             nativeCropPendingLabel
                         }
-                    } else if camera.settings.mode == .photo,
-                              camera.settings.horizonLockMode.isEnabled,
-                              camera.settings.photoCodec != .raw,
-                              !camera.settings.livePhotoEnabled,
-                              let size = uprightPhotoCaptureOutputSize {
-                        // PHRES2801: show the resolution the leveling crop leaves.
-                        Text("Leveled output · \(Int(size.width)) × \(Int(size.height))")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(.black.opacity(0.72), in: Capsule())
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                            .padding(.top, 12)
-                            .allowsHitTesting(false)
-                            .accessibilityIdentifier("shotguide.camera.crop.leveledPhoto")
+                    // NOTICE1030: the leveled size is read in the bottom resolution row; this top
+                    // slot is only for short alerts, so no "Leveled output" pill here.
                     } else if camera.settings.mode == .photo,
                               camera.settings.photoCodec == .raw || camera.settings.livePhotoEnabled {
                         Rectangle()
@@ -2175,11 +2150,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 : (max(out.width, out.height), min(out.width, out.height))
             return sizeOnly ? "\(w) × \(h)" : "\(label) → \(w) × \(h)"
         }
-        let angleRows: [SensorPreviewMenuOption] = horizonOn && (singlePhoto && !camera.settings.photoResolutionAutomatic
-                                                                 || camera.settings.mode == .video)
+        // LEVELMENU1030: the Leveling angle page exists only in Photo (explicit resolution) and Multi
+        // Photo. Video, Creator, Cinematic and Multi Camera always keep the horizon fixed, so they show
+        // the cropped size in their lists but have no angle to choose.
+        let horizonAny = camera.settings.horizonLockMode.isEnabled
+        let angleRows: [SensorPreviewMenuOption] = horizonAny && (singlePhoto && !camera.settings.photoResolutionAutomatic
+                                                                  || multiPhoto)
             ? HorizonFixedCropAngle.allCases.map { angle in
                 .init(id: "horizonAngle.\(angle.rawValue)",
-                      title: angle == fixedAngle ? "Leveling \(angle.title) ✓" : "Leveling \(angle.title)")
+                      title: angle.title)
             }
             : []
         let resolutions: [SensorPreviewMenuOption] = (photo
@@ -2197,7 +2176,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     let label = resolution.displayLabel(portrait: portrait)
                     return .init(
                         id: resolution.rawValue,
-                        title: horizonOn && singlePhoto
+                        title: horizonAny && (singlePhoto || multiPhoto)
                             ? leveledLabel(label, width: resolution.width, height: resolution.height,
                                            degrees: Double(fixedAngle.rawValue), sizeOnly: true)
                             : label,
@@ -2208,9 +2187,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 .filter { camera.settings.mode == .video || $0.atLeastHD1080 }
                 .map { resolution in
                 let maximumFPS = options.filter { max($0.resolution.width, $0.resolution.height) == max(resolution.width, resolution.height) && min($0.resolution.width, $0.resolution.height) == min(resolution.width, resolution.height) }.map(\.frameRate).max() ?? 0
-                let label = horizonOn && camera.settings.mode == .video
+                let label = horizonAny
                     ? leveledLabel(resolution.displayLabel(portrait: portrait), width: resolution.width,
-                                   height: resolution.height, degrees: Double(fixedAngle.rawValue))
+                                   height: resolution.height, degrees: Double(fixedAngle.rawValue), sizeOnly: true)
                     : resolution.displayLabel(portrait: portrait)
                 return .init(
                     id: resolution.rawValue,
@@ -2220,7 +2199,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         position: multiPane == .front ? .front : camera.settings.position
                     ) ? .low : .standard
                 )
-            }) + angleRows
+            })
         // FIX26-1028: the sensor advertises both orientations of a raster, so the front photo list
         // showed "1080 × 1920" and "2160 × 3840" twice. One entry per label, keeping the selected one.
         var seenResolutionTitles = Set<String>()
@@ -2272,14 +2251,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
             },
             onResolutionSelected: { id in
-                // HZFIX1029: leveling-angle rows and the photo Auto row share this page.
-                if id.hasPrefix("horizonAngle."),
-                   let angle = Int(id.dropFirst("horizonAngle.".count)).flatMap(HorizonFixedCropAngle.init(rawValue:)) {
-                    var updated = camera.settings
-                    updated.horizonFixedCropAngle = angle
-                    camera.applySettings(updated)
-                    return
-                }
                 if photo, id == "automatic" {
                     var updated = camera.settings
                     updated.photoResolutionAutomatic = true
@@ -2367,10 +2338,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onCaptureFramingSelected: { value in
                 camera.setVideoCaptureFraming(value)
             },
-            interval: (camera.settings.mode == .video || camera.settings.mode == .timeLapse) ? camera.settings.timeLapseIntervalSeconds : nil,
+            // INTERVAL1031: interval capture lives in Photo only (a still every N seconds).
+            interval: camera.settings.mode == .photo ? camera.settings.photoIntervalSeconds : nil,
             onIntervalSelected: { interval in
                 var updated = camera.settings
-                updated.timeLapseIntervalSeconds = interval
+                updated.photoIntervalChoice = interval > 0 ? interval : nil
                 camera.applySettings(updated)
             },
             // UIMIN1017A: the still aspect is selectable again, and the value now
@@ -2393,6 +2365,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
                 var updated = camera.settings
                 updated.photoAspectRatio = ratio
+                camera.applySettings(updated)
+            },
+            levelingOptions: angleRows,
+            selectedLevelingID: "horizonAngle.\(fixedAngle.rawValue)",
+            onLevelingSelected: { id in
+                guard let angle = Int(id.dropFirst("horizonAngle.".count)).flatMap(HorizonFixedCropAngle.init(rawValue:)) else { return }
+                var updated = camera.settings
+                updated.horizonFixedCropAngle = angle
                 camera.applySettings(updated)
             },
             isPresented: Binding(
@@ -2614,6 +2594,137 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
     }
 
+
+    // DPTMON1030: with the monitor on but a lens that cannot reach the LiDAR sensor (ultra wide,
+    // telephoto), say so in place instead of silently showing nothing.
+    @ViewBuilder
+    private func depthMonitorUnavailableLayer(isCreatorPromptEditing: Bool) -> some View {
+        if camera.settings.depthMonitorEnabled,
+           camera.settings.position == .back,
+           camera.capability.hasRearLiDARDepthDevice,
+           !camera.capability.hasDepthMonitorDevice(
+               at: camera.settings.position, lensID: camera.settings.lensID,
+               zoomFactor: camera.settings.zoomFactor),
+           !camera.settings.usesMultiCamSession, !isCreatorPromptEditing,
+           camera.settings.mode != .cinematic {
+            Color.clear.frame(width: 0, height: 0)
+                .onChange(of: "\(camera.settings.lensID ?? "auto")-\(Int((camera.settings.zoomFactor * 10).rounded()))",
+                          initial: true) { _, _ in
+                    camera.publishDiagnosticsStatus("LiDAR depth works at 1x only")
+                }
+            .zIndex(6)
+        }
+    }
+
+    // SCOPES1030: histogram, waveform, RGB parade and vectorscope are separate widgets that drag,
+    // pinch and overlap like the depth monitor; the last one touched is on top.
+    @ViewBuilder
+    private func analysisScopesLayer(isCreatorPromptEditing: Bool) -> some View {
+        if !camera.settings.usesMultiCamSession,
+           camera.settings.mode != .dualAspect,
+           camera.settings.mode != .multiPhoto,
+           !isCreatorPromptEditing {
+            let kinds = analysisScopeKinds
+            if !kinds.isEmpty {
+                AnalysisScopeWidgets(kinds: kinds).zIndex(6)
+            }
+        }
+    }
+
+    /// NOTICE1030: say once, in the shared top pill, what the leveling crop will do to the photo size.
+    @ViewBuilder
+    private var levelingResolutionNoticeLayer: some View {
+        if camera.settings.mode == .photo, camera.settings.horizonLockMode.isEnabled,
+           camera.settings.photoCodec != .raw, !camera.settings.livePhotoEnabled {
+            Color.clear.frame(width: 0, height: 0)
+                .onChange(of: camera.settings.photoResolutionAutomatic, initial: true) { _, automatic in
+                    if automatic {
+                        camera.publishDiagnosticsStatus("Auto: resolution changes with tilt")
+                    } else if let size = uprightPhotoCaptureOutputSize {
+                        camera.publishDiagnosticsStatus(
+                            "Fixed: every photo is \(Int(size.width)) × \(Int(size.height))")
+                    }
+                }
+        }
+    }
+
+    private var analysisScopeKinds: [AnalysisScopeKind] {
+        var kinds: [AnalysisScopeKind] = []
+        if camera.settings.histogramEnabled { kinds.append(.histogram) }
+        if camera.settings.waveformEnabled { kinds.append(.waveform) }
+        if camera.settings.rgbParadeEnabled { kinds.append(.parade) }
+        if camera.settings.vectorscopeEnabled { kinds.append(.vectorscope) }
+        return kinds
+    }
+
+
+    #if SHOTGUIDE_RECORDING_ACCEPTANCE
+    /// ZEBFIT1030: analysis overlays reset on every mode change, so a devicectl check turns them on
+    /// (and sets the zoom) once the camera has settled.
+    private func runDebugLaunchActions() async {
+        // ZEBFIT1030: analysis overlays reset on every mode change, so a devicectl check
+        // turns the zebra on once the camera has settled.
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugPNGSelfTest") {
+            // SAVEFMT1030: HEIC in, PNG out, through the same converter the Photos save uses.
+            let image = CIImage(color: CIColor(red: 0.2, green: 0.5, blue: 0.8))
+                .cropped(to: CGRect(x: 0, y: 0, width: 640, height: 480))
+            var report = "no heic"
+            if let heic = CIContext().heifRepresentation(
+                of: image, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) {
+                var updated = camera.settings
+                updated.photoCodec = .heif
+                updated.photoPNGChoice = true
+                SaveFormatConverter.update(from: updated)
+                let png = SaveFormatConverter.photoForSaving(heic)
+                report = "heic=\(heic.count)B(\(PendingPhotoLibraryMediaStore.photoFileExtension(for: heic))) "
+                    + "out=\(png.count)B(\(PendingPhotoLibraryMediaStore.photoFileExtension(for: png)))"
+                updated.photoCodec = .jpeg
+                report += " raw-kept=\(SaveFormatConverter.photoForSaving(Data([1, 2, 3])).count)B"
+            }
+            let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("PNGTEST.txt")
+            try? report.write(to: url, atomically: true, encoding: .utf8)
+        }
+        let wantsZebra = ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugZebra")
+        let wantsPeaking = ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugPeaking")
+        let wantsScopes = ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugScopes")
+        if let modeIndex = ProcessInfo.processInfo.arguments.firstIndex(of: "-ShotGuideDebugMode"),
+           ProcessInfo.processInfo.arguments.indices.contains(modeIndex + 1),
+           let debugMode = CameraMode(rawValue: ProcessInfo.processInfo.arguments[modeIndex + 1]) {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            camera.setMode(debugMode)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            var updated = camera.settings
+            updated.horizonLockMode = .lock360
+            camera.applySettings(updated)
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugPortraitEffects") {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            camera.setPortraitEffects(true)
+            return
+        }
+        let debugZoom = ProcessInfo.processInfo.arguments.firstIndex(of: "-ShotGuideDebugZoom")
+            .flatMap { index -> Double? in
+                let arguments = ProcessInfo.processInfo.arguments
+                return arguments.indices.contains(index + 1) ? Double(arguments[index + 1]) : nil
+            }
+        guard wantsZebra || wantsPeaking || wantsScopes || debugZoom != nil else { return }
+        try? await Task.sleep(nanoseconds: 4_000_000_000)
+        var updated = camera.settings
+        updated.zebraEnabled = wantsZebra
+        updated.focusPeakingEnabled = wantsPeaking
+        if let debugZoom { updated.zoomFactor = debugZoom }
+        if wantsScopes {
+            updated.histogramEnabled = true
+            updated.waveformEnabled = true
+            updated.rgbParadeEnabled = true
+            updated.vectorscopeEnabled = true
+        }
+        camera.applySettings(updated)
+            }
+    #endif
+
     // DPTMOV1018A: depth monitor placement (normalized centre + scale), persisted per device.
     @AppStorage("camera.depthMonitor.x") private var depthMonitorNormalizedX: Double = 0.17
     @AppStorage("camera.depthMonitor.y") private var depthMonitorNormalizedY: Double = 0.30
@@ -2803,6 +2914,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             recordingRestartQueued: camera.recordingRestartQueued,
             isCaptureReady: camera.accessState == .ready,
             isModeTransitioning: camera.isModeTransitioning,
+            sensorRAWAvailable: camera.sensorRAWCaptureAvailable,
+            onSelectSensorRAW: camera.selectSensorRAW,
             resourceHealth: camera.resourceHealth,
             configuredOverlayGridSlots: overlayGridLibrary.configuredSlots,
             configuredOverlayPhotoSlots: overlayGridPhotoLibrary.configuredSlots,
@@ -2836,6 +2949,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onOrientationLockChanged: camera.setOrientationLock,
             videoCaptureCropSize: videoCaptureCropSize,
             photoCaptureCropSize: uprightPhotoCaptureOutputSize,
+            photoOutputPercent: photoLevelingPercent,
             multiVideoCapturePixelSizes: [
                 .front: multiVideoOutputPixelSize(for: .front) ?? .zero,
                 .back: multiVideoOutputPixelSize(for: .back) ?? .zero
@@ -3029,7 +3143,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         if camera.settings.horizonLockMode.isEnabled {
             // HZFIX1029: a fixed crop applies at every tilt; Auto follows the live roll.
             let fixed = camera.settings.photoFixedCropRadians
-            let roll = camera.levelMonitor.gravityRollRadians.flatMap { $0.isFinite ? $0 : nil } ?? 0
+            let roll = HorizonLeveling.clampedRoll(
+                camera.levelMonitor.gravityRollRadians.flatMap { $0.isFinite ? $0 : nil } ?? 0,
+                fixedCropRadians: camera.settings.photoFixedCropRadians)
+            // LEVEL100: Auto follows the tilt and is the full raster within 0.5 degrees. A fixed
+            // crop is the same size for every photo, level or not, so it is always shown cropped.
             if fixed != nil || abs(roll) > 0.5 * .pi / 180 {
                 raster = HorizonLeveling.outputDimensions(
                     width: Int(raster.width), height: Int(raster.height), rollRadians: roll, fixedCropRadians: fixed
@@ -3053,6 +3171,25 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         }
         let orientedRatio = raster.width >= raster.height ? ratio : 1 / ratio
         return VideoFramingGeometry.photoAspectCropRect(source: raster, ratio: orientedRatio).size
+    }
+
+    /// LEVEL100: how much of the full sensor raster survives the leveling crop, as a whole percent.
+    /// 100 when the phone is level (the save path skips the crop within 0.5 degrees).
+    private var photoLevelingPercent: Int? {
+        guard camera.settings.mode == .photo,
+              camera.settings.horizonLockMode.isEnabled,
+              camera.settings.photoCodec != .raw,
+              !camera.settings.livePhotoEnabled,
+              let raster = photoCaptureSourceRaster, raster.width > 0, raster.height > 0 else { return nil }
+        let roll = HorizonLeveling.clampedRoll(
+                camera.levelMonitor.gravityRollRadians.flatMap { $0.isFinite ? $0 : nil } ?? 0,
+                fixedCropRadians: camera.settings.photoFixedCropRadians)
+        guard camera.settings.photoFixedCropRadians != nil || abs(roll) > 0.5 * .pi / 180 else { return 100 }
+        let cropped = HorizonLeveling.outputDimensions(
+            width: Int(raster.width), height: Int(raster.height),
+            rollRadians: roll, fixedCropRadians: camera.settings.photoFixedCropRadians
+        )
+        return Int((cropped.width * cropped.height / (raster.width * raster.height) * 100).rounded())
     }
 
     /// `photoCaptureCropSize` stays in the encoded source-raster coordinate
@@ -3091,7 +3228,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         var leveledRaster = raster
         if camera.settings.horizonLockMode.isEnabled {
             let fixed = camera.settings.photoFixedCropRadians
-            let roll = camera.levelMonitor.gravityRollRadians.flatMap { $0.isFinite ? $0 : nil } ?? 0
+            let roll = HorizonLeveling.clampedRoll(
+                camera.levelMonitor.gravityRollRadians.flatMap { $0.isFinite ? $0 : nil } ?? 0,
+                fixedCropRadians: camera.settings.photoFixedCropRadians)
             if fixed != nil || abs(roll) > 0.5 * .pi / 180 {
                 leveledRaster = HorizonLeveling.outputDimensions(
                     width: Int(raster.width), height: Int(raster.height), rollRadians: roll, fixedCropRadians: fixed
@@ -3898,22 +4037,28 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     @ViewBuilder
     private var diagnosticsStatusOverlay: some View {
-        if let status = camera.diagnosticsExportStatus {
-            Text(status)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(.black.opacity(0.78), in: Capsule())
-                .padding(.top, 54)
-                .padding(.horizontal, 24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .allowsHitTesting(false)
-                .accessibilityLabel(status)
-                .accessibilityValue(status)
-                .accessibilityIdentifier("shotguide.camera.diagnosticsStatus")
+        // NOTICE1030: one pill for every short status. It stays 2 s (set by the controller), then
+        // fades out over a second instead of vanishing.
+        ZStack {
+            if let status = camera.diagnosticsExportStatus {
+                Text(status)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.78), in: Capsule())
+                    .padding(.top, 54)
+                    .padding(.horizontal, 24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .transition(.opacity)
+                    .accessibilityLabel(status)
+                    .accessibilityValue(status)
+                    .accessibilityIdentifier("shotguide.camera.diagnosticsStatus")
+            }
         }
+        .animation(.easeOut(duration: 1.0), value: camera.diagnosticsExportStatus)
+        .allowsHitTesting(false)
     }
 
     /// UXSTA1024K: the start-failure surface owns the screen while a start is failing, so it has to
@@ -4044,7 +4189,7 @@ struct PhotoHorizonCropOverlay: View {
     let accessibilityID: String
 
     var body: some View {
-        let roll = monitor.gravityRollRadians ?? 0
+        let roll = HorizonLeveling.clampedRoll(monitor.gravityRollRadians ?? 0, fixedCropRadians: fixedCropRadians)
         if roll.isFinite {
             let crop = fixedCropRadians != nil || abs(roll) > 0.5 * .pi / 180
                 ? HorizonLeveling.outputCropRect(
@@ -4085,12 +4230,15 @@ struct PhotoHorizonCropOverlay: View {
 struct PhotoHorizonPreviewLevel: ViewModifier {
     @ObservedObject var monitor: CameraLevelMonitor
     let active: Bool
+    /// LEVELFIX1030: a fixed-size crop corrects the tilt only up to its angle.
+    var fixedCropRadians: Double? = nil
 
     func body(content: Content) -> some View {
         // Keep the full camera raster at native fit. The crop is shown as an
         // overlay from the same pixel geometry used by the saved image.
-        let roll = active ? PhotoHorizonPreviewPolicy.correctionRadians(
-            residual: monitor.gravityRollRadians ?? 0
+        let roll = active ? HorizonLeveling.clampedRoll(
+            PhotoHorizonPreviewPolicy.correctionRadians(residual: monitor.gravityRollRadians ?? 0),
+            fixedCropRadians: fixedCropRadians
         ) : 0
         content
             .rotationEffect(.radians(-roll))

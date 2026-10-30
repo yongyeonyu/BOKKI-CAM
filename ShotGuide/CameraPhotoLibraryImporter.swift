@@ -1,5 +1,8 @@
+import AVFoundation
 import Foundation
+import ImageIO
 import Photos
+import UniformTypeIdentifiers
 
 // RFC1231006: A single owner for staging, Photos transactions and recovery.
 // Capture-session mutations remain in CameraCaptureService.
@@ -147,7 +150,9 @@ actor CameraPhotoLibraryImporter {
         _ url: URL,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> Bool {
-        let pending = try stagePendingVideo(url: url, metadataSnapshot: metadataSnapshot)
+        let savedURL = await SaveFormatConverter.videoForSaving(url)
+        defer { if savedURL != url { try? FileManager.default.removeItem(at: savedURL) } }
+        let pending = try stagePendingVideo(url: savedURL, metadataSnapshot: metadataSnapshot)
         let status = await requestPhotoLibraryAuthorizationIfNeeded()
         guard status == .authorized || status == .limited else {
             recordPendingPhotoLibraryMedia(pending, reason: "authorization_\(status.rawValue)")
@@ -286,6 +291,7 @@ actor CameraPhotoLibraryImporter {
         let id = UUID().uuidString
         let directory = try PendingPhotoLibraryMediaStore.root()
             .appendingPathComponent(id, isDirectory: true)
+        let data = isDeferredProxy || pairedVideoURL != nil ? data : SaveFormatConverter.photoForSaving(data)
         let fileExtension = PendingPhotoLibraryMediaStore.photoFileExtension(for: data)
         let payloadFilename = "media.\(fileExtension)"
         let pairedFilename = pairedVideoURL == nil ? nil : "paired.mov"
@@ -551,4 +557,73 @@ actor CameraPhotoLibraryImporter {
         ])
     }
 
+}
+
+
+/// SAVEFMT1030: save-time file format. Capture and the processing pipeline stay HEIC/JPEG and
+/// QuickTime; the finished file is converted just before it is staged for Photos. Any failure
+/// keeps the original file so a conversion problem can never lose a take.
+enum SaveFormatConverter {
+    private struct Choice: Sendable {
+        var container: CaptureVideoContainer = .mov
+        var photoAsPNG = false
+    }
+
+    private static let choice = NSLock()
+    nonisolated(unsafe) private static var current = Choice()
+
+    static func update(from settings: ShotGuideCaptureSettings) {
+        choice.lock(); defer { choice.unlock() }
+        // ProRes cannot live in MP4.
+        let container: CaptureVideoContainer = settings.videoCodec == .proRes422 ? .mov : settings.videoContainer
+        current = Choice(container: container, photoAsPNG: settings.savesPhotoAsPNG)
+    }
+
+    private static var snapshot: Choice {
+        choice.lock(); defer { choice.unlock() }
+        return current
+    }
+
+    /// Returns an MP4 copy of a finished movie when MP4 is selected, otherwise `url` unchanged.
+    static func videoForSaving(_ url: URL) async -> URL {
+        guard snapshot.container == .mp4, url.pathExtension.lowercased() == "mov" else { return url }
+        let output = FileManager.default.temporaryDirectory
+            .appendingPathComponent(url.deletingPathExtension().lastPathComponent + "-" + UUID().uuidString)
+            .appendingPathExtension("mp4")
+        do {
+            guard let exporter = AVAssetExportSession(
+                asset: AVURLAsset(url: url), presetName: AVAssetExportPresetPassthrough
+            ) else { throw CaptureError.saveFailed("MP4 export could not start.") }
+            try await exporter.export(to: output, as: .mp4)
+            CameraDiagnostics.shared.record("save_format_video_converted", fields: ["container": "mp4"])
+            return output
+        } catch {
+            try? FileManager.default.removeItem(at: output)
+            CameraDiagnostics.shared.record("save_format_video_kept_mov", fields: [
+                "reason": error.localizedDescription
+            ])
+            return url
+        }
+    }
+
+    /// Returns PNG data for a processed still when PNG is selected, otherwise `data` unchanged.
+    static func photoForSaving(_ data: Data) -> Data {
+        guard snapshot.photoAsPNG,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let identifier = CGImageSourceGetType(source),
+              let type = UTType(identifier as String),
+              type.conforms(to: .heic) || type.conforms(to: .jpeg),
+              CGImageSourceGetCount(source) == 1 else { return data }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output, UTType.png.identifier as CFString, 1, nil
+        ) else { return data }
+        CGImageDestinationAddImageFromSource(destination, source, 0, nil)
+        guard CGImageDestinationFinalize(destination), output.length > 0 else {
+            CameraDiagnostics.shared.record("save_format_photo_kept_original", fields: [:])
+            return data
+        }
+        CameraDiagnostics.shared.record("save_format_photo_converted", fields: ["format": "png"])
+        return output as Data
+    }
 }

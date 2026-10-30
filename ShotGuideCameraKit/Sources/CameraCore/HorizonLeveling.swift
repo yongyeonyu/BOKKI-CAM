@@ -40,6 +40,13 @@ public enum HorizonLeveling {
                       width: w / scale, height: h / scale).integral
     }
 
+    /// LEVELFIX1030: a fixed-size crop saves every photo at the same size, so the tilt that is
+    /// corrected stops at the fixed angle; a steeper tilt is only corrected up to it.
+    public static func clampedRoll(_ roll: Double, fixedCropRadians: Double?) -> Double {
+        guard let fixed = fixedCropRadians, fixed.isFinite, fixed > 0 else { return roll }
+        return min(max(roll, -fixed), fixed)
+    }
+
     public static func outputDimensions(
         width: Int, height: Int, rollRadians: Double, fixedCropRadians: Double? = nil
     ) -> CGSize {

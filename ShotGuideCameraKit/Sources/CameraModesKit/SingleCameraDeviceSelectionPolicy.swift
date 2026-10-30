@@ -116,6 +116,8 @@ public enum SingleCameraDeviceDecision: Equatable, Sendable {
 
 public enum SingleCameraDeviceSelectionPolicy {
     /// The LiDAR depth camera's zoom stops at 1x, so it serves only framings below 2x.
+    /// DPTMON1030: tried 3.95 so 2x kept the monitor, but the LiDAR substitute then took over the
+    /// session and 2x could not be selected at all (photo and video). The monitor stays 1x-only.
     public static let lidarZoomLimit = 1.95
 
     /// True when a zoom change moves across the LiDAR camera's range while the depth monitor

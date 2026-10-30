@@ -113,6 +113,7 @@ enum SensorPreviewMenuPage {
     case interval
     case captureFraming
     case sourceFraming
+    case leveling
 }
 
 struct SensorPreviewMenuView: View {
@@ -151,6 +152,11 @@ struct SensorPreviewMenuView: View {
     var aspectOptions: [SensorPreviewMenuOption] = []
     var selectedAspectID: String? = nil
     var onAspectSelected: ((String) -> Void)? = nil
+    // LEVELMENU1030: the leveling angle is its own page under Aspect Ratio, shown only while Horizon
+    // is on and the saved size is fixed (it used to be rows at the end of the resolution page).
+    var levelingOptions: [SensorPreviewMenuOption] = []
+    var selectedLevelingID: String? = nil
+    var onLevelingSelected: ((String) -> Void)? = nil
 
     @Binding var isPresented: Bool
     @Binding var page: SensorPreviewMenuPage
@@ -239,6 +245,15 @@ struct SensorPreviewMenuView: View {
                         enabled: true
                     )
                 }
+                if !levelingOptions.isEmpty {
+                    categoryButton(
+                        "Leveling",
+                        value: selectedValue(in: levelingOptions, selectedID: selectedLevelingID),
+                        identifier: "leveling",
+                        page: .leveling,
+                        enabled: true
+                    )
+                }
                 if let sourceFraming {
                     categoryButton("Source", value: sourceFraming.title, identifier: "source", page: .sourceFraming, enabled: true)
                 }
@@ -310,6 +325,14 @@ struct SensorPreviewMenuView: View {
                 options: aspectOptions,
                 selectedID: selectedAspectID,
                 action: { onAspectSelected?($0) }
+            )
+        case .leveling:
+            optionPage(
+                title: "Leveling",
+                identifier: "leveling",
+                options: levelingOptions,
+                selectedID: selectedLevelingID,
+                action: { onLevelingSelected?($0) }
             )
         case .captureFraming:
             optionPage(title: "Capture Orientation", identifier: "captureFraming",
@@ -479,7 +502,8 @@ struct SensorPreviewMenuView: View {
         let rowCount = switch page {
         case .root: 2 + (showsFrameRate ? 1 : 0) + (showsRotation ? 1 : 0)
             + (interval == nil ? 0 : 1) + (sourceFraming == nil ? 0 : 1) + (captureFraming == nil ? 0 : 1)
-            + (aspectOptions.isEmpty ? 0 : 1)
+            + (aspectOptions.isEmpty ? 0 : 1) + (levelingOptions.isEmpty ? 0 : 1)
+        case .leveling: levelingOptions.count + 1
         case .sensor: sensorOptions.count + 1
         case .aspect: aspectOptions.count + 1
         case .resolution:

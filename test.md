@@ -1,3 +1,75 @@
+## INTERVAL1031 / MODEORDER1031 (iPhone 18 Pro Max 설치, 2026-10-31)
+- **인터벌 촬영 → 포토 모드**: 포토 센서 메뉴에 Interval 행(끄기/1~60초). 간격을 정하면 셔터가 N초마다 사진 한 장씩 계속 찍고(`photo_interval_started`), 셔터를 다시 누르거나 모드 변경·백그라운드·설정 해제 시 멈춤(알림 "Interval photos stopped · N shots"). 새 설정 `photoIntervalChoice`(옵셔널, 구형 설정 호환), 저장 키 `camera.photo.interval`. 각 사진은 기존 포토 저장 경로(수평·해상도 설정 그대로).
+- **비디오에서 삭제**: 비디오 센서 메뉴의 Interval 행 제거. 저장돼 있던 `camera.timeLapse.interval`이 보이지 않게 모든 영상을 타임랩스로 만들지 않도록 로드 시 항상 0으로 초기화.
+- **모드 순서**: 하단 레일 순서를 Cinematic · Video · **Creator** · Multi Camera · Multi Photo · … · Photo로 변경(`CameraModePolicyRegistry.standardDescriptors`). 순서를 고정한 테스트 2개 갱신(CameraCoreTests, CameraFeatureModelsTests).
+- **미검증**: 인터벌 실제 촬영(사진 라이브러리에 사진이 생기므로 아직 실행 안 함), 셔터 상태 표시(인터벌 중임을 알리는 별도 UI 없음, 알림만), 호스트 테스트 미실행, 레일 순서 화면 확인.
+
+## LEVELMENU1030 / MPFIXED1030 (iPhone 18 Pro Max 설치, 2026-10-31)
+- **Leveling 메뉴 분리**: 센서 메뉴에서 해상도 목록 끝의 "Leveling ±N°" 행을 없애고, Aspect Ratio 아래의 별도 행/페이지 "Leveling"로 분리(`SensorPreviewMenuView.levelingOptions`). 수평계가 켜졌고 고정 크기일 때만 보임: **사진(해상도 직접 선택)과 멀티포토만**. 비디오·크리에이터·시네마틱·멀티카메라(전면 포함)는 각도 메뉴 없음(수평 항상 고정).
+- **비디오류 크기 표시**: 메뉴 목록의 "원본 → 자른 크기"를 자른 크기만 표시로 변경(수평계 켠 상태 전 모드). 시네마틱 하단 줄은 자른 크기(예 `1514 × 2018 · 60`)임을 실기기에서 확인.
+- **멀티포토 고정 크기**: 센서마다 고정 각도 기준으로 항상 같은 크기로 저장(`MultiPhotoCaptureService.horizonLevelled(fixedCropRadians:)`, 보정 기울기는 고정 각도까지만), 크기 라벨과 자르기 사각형(`PhotoHorizonCropOverlay`)도 고정 각도 기준. 크기 추정 함수 `uprightEstimatedOutputSize(fixedCropRadians:)` 추가.
+- **미검증**: 멀티포토의 사각형·라벨·Leveling 페이지를 폰 화면에서 보지 못함(디버그 진입이 이번 실행에서 Photo로 열림), 크리에이터·멀티카메라(전면 포함) 하단 해상도가 자른 크기인지, 비디오 모드 목록, 저장 파일 크기, 호스트 테스트.
+
+## LEVELFIX1030 (iPhone 18 Pro Max 설치, 2026-10-30) — 고정 해상도에서 모든 각도 동일 크기
+- **문제**: 고정 크기 모드에서도 기울기가 고정 각도(예: ±15°)를 넘으면 자르는 양이 커져 미리보기·"Leveled output" 알약·하단 해상도 값이 계속 바뀌었음(`outputCropRect`가 `max(|roll|, fixed)` 사용).
+- **수정**: `HorizonLeveling.clampedRoll`(CameraCore) 추가. 고정 모드에서 보정하는 기울기를 고정 각도까지로 제한 → 어떤 기울기에서도 같은 크기. 적용: 저장 보정(`CameraCaptureService`), 크기/퍼센트 표시(`photoCaptureCropSize`, `photoLevelingPercent`), 자르기 외곽선(`PhotoHorizonCropOverlay`), 미리보기 회전(`PhotoHorizonPreviewLevel`). 고정 각도보다 더 기울면 그 각도까지만 보정되고 나머지 기울기는 남음. Auto는 기존대로 기울기에 따라 변함.
+- **미검증**: 폰을 기울이며 표시 값이 일정한지, 저장 파일 크기가 표시와 같은지, 고정 각도 초과 시 미리보기 회전이 자연스러운지, 호스트 테스트 미실행(HorizonLeveling 단위 테스트에 clampedRoll 케이스 추가 필요).
+
+## PORFIX1030 / MPLEVEL1030 (iPhone 18 Pro Max, devicectl, 2026-10-30)
+- **Portrait effects 토글이 안 켜지던 원인**: Portrait 탭을 레일에서 뺄 때 `availableModes`에서 Portrait를 제외했는데, `setMode`가 그 목록으로 허용 여부를 검사해 토글의 `.portrait` 전환을 거부(`camera_mode_change_rejected`)함. `isPortraitEffectsEntry` 예외 추가, 시작 후 Portrait→Photo 강제 복귀도 같은 예외. 실기기(`-ShotGuideDebugPortraitEffects`): 모드가 Portrait로 전환, "Portrait · subject outlined"와 f/1.40 바 표시(`/tmp/zeb/pe1.png`).
+- **앨범 심도 조절**: 깊이는 Portrait effects 켠 촬영에서만 사진에 저장됨(`requestsDepthData`는 .portrait만). 경고 문구에 안내 추가.
+- **Multi Photo 수평 해상도**: 각 센서 타일에 `Leveled · W × H · NN%` 표시. 수평 각도를 못 얻는 상태(평평/모션 준비 전)는 이전엔 "Output Pending · Awaiting Horizon angle"만 나왔으나, 저장 경로도 그때는 보정하지 않으므로 전체 크기(100%)로 표시. 실기기(`-ShotGuideDebugMode multiPhoto`): 세 타일 모두 `Leveled · 3024 × 4032 · 100%`(`/tmp/zeb/mp2.png`).
+- **미검증**: 기울였을 때 Multi Photo 퍼센트 변화와 실제 저장 크기 일치, 토글을 손으로 눌러 켜지는지(코드 경로는 디버그 호출로만 확인), 11 Pro.
+
+## NOTICE1030 / LEVELFIX1030 (iPhone 18 Pro Max 설치, 2026-10-30) — 공통 알림 필, 고정 해상도 규칙
+- **공통 알림**: 모든 짧은 상태는 가운데 상단 한 개의 필(`publishDiagnosticsStatus`)로 표시, 2초 후 1초에 걸쳐 서서히 사라짐(기존 8초 → 2초). 연결한 이벤트: 기기 뜨거움(serious)/식음, AirPods 연결·끊김(오디오 경로 변경, 이름에 AirPods 포함), 사진 저장/저장 실패(재시도), 영상 Photos 저장, 백그라운드 처리 시작·완료·실패(`CameraUserNotice`/`.cameraUserNotice`), LiDAR 1배 전용 안내, 수평 보정 해상도 안내. 기존 `publishDiagnosticsStatus` 호출 약 20곳도 같은 2초 규칙을 따름.
+- **수평 해상도 규칙**: Auto = 기울기에 따라 연속 변화, 수평(0.5° 이내)이면 100%. 고정 = 모든 사진이 같은 크기: 표시도 항상 잘린 고정 크기(예: 58%), 저장도 수평이어도 고정 각도로 자름(이전엔 0.5° 이내에서 원본 크기로 저장되어 크기가 달랐음 → 저장 경로 수정). 수평계를 켜거나 Auto/고정을 바꿀 때 "Auto: resolution changes with tilt" / "Fixed: every photo is W × H" 안내.
+- **"Leveling ±N°"**: 센서 메뉴 해상도 목록의 고정 크기 각도 선택. 그 각도 안에서 기울여 찍어도 모서리가 비지 않고 크기가 같도록 미리 자르는 정도(각도가 클수록 고정 크기가 작아짐). Auto에서는 이 항목이 없음.
+- **미검증**: 알림 실제 표시(열, AirPods, 저장 등)와 2초 페이드, 고정 크기 저장 파일이 실제로 표시 크기와 같은지(촬영 확인 필요), 수평계 전원/Auto 전환 알림, AirPods 이름 판별, 호스트 테스트 미실행. 사진 저장 알림이 연사에서 반복 표시될 수 있음.
+
+## SCOPEDRAG1030 / LEVEL100 / DPTMON1030 (iPhone 18 Pro Max, 2026-10-30)
+- **스코프 위젯 끌 때 떨림**: 원인 1) 제스처를 `.position` 앞에 붙여 화면 좌표(local)가 위젯과 함께 움직여 번역값이 되먹임됨 → `coordinateSpace: .global`로 수정. 2) 프레임마다 측정·재그리기 → 8Hz 제한, 그림은 `drawingGroup`. 3) 드래그 중 저장소 쓰기 → 손 뗄 때 한 번만. 사용자 최종 체감 확인 대기.
+- **수평 100%**: 사진 모드 수평 보정 미리보기 크기를 저장 경로와 같은 규칙으로 통일(|roll| ≤ 0.5°면 전체 해상도). 고정 각도 모드에서 수평이 맞아도 미리보기는 잘린 크기를 보여 주던 불일치 해소. 상단 "Leveled output" 알약과 하단 해상도 옆에 `· NN%`(전체 래스터 대비 면적) 표시.
+- **라이다 2배 시도 → 되돌림**: 한도를 3.95로 올리자 대체 장치가 세션을 가져가 2배(사진·영상)가 선택되지 않음 → 1.95 복원. 라이다를 쓸 수 없는 줌/렌즈에서는 화면 가운데 상단에 "LiDAR depth works at 1x only" 경고(위젯 위치와 무관).
+- **미검증**: 위젯 드래그 체감, 수평 % 값이 실제 저장 크기와 일치하는지 실촬영 확인, 경고 위치 스크린샷, 사진 모드 수평계 증상(무엇이 동작 안 하는지 확인 필요).
+
+## SCOPES1030 / ALBUMINFO1030 (iPhone 18 Pro Max, devicectl, 2026-10-30) — 스코프 위젯, 앨범 정보 오버레이 확장
+- **스코프 위젯**: 히스토그램·파형·RGB 퍼레이드·벡터스코프를 SwiftUI 위젯 4개로 분리(`AnalysisScopeWidgets`, CameraAnalysisPreview.swift). 각각 드래그 이동·핀치 크기·겹침 허용·마지막 터치가 위. 위치/크기는 `camera.scope.<종류>.x/y/scale`에 저장(라이다 모니터와 같은 방식). 기존 고정 위치 CAShapeLayer 제거.
+- **측정(`AnalysisScopeMeasurer`)**: 프레임에서 128×96 샘플. 히스토그램 휘도+R/G/B 64구간(0/255 스파이크 때문에 납작해지지 않게 내부 최대로 정규화, 클리핑 % 따로 표시), 파형은 128열×64레벨 밀도 이미지, 퍼레이드 3채널 밀도, 벡터스코프 64×64 색차(Cb/Cr) 밀도.
+- **디테일**: 눈금(0/25/50/75/100), 클리핑 표시, 평균 밝기, 퍼레이드 R/G/B 라벨, 벡터스코프 원형 눈금 4단·십자·피부톤선·6색 타깃(R/Mg/B/Cy/G/Yl).
+- **실기기**: `-ShotGuideDebugScopes`(4개 모두 켜기)로 iPhone 18 Pro Max에서 4개 모두 실제 데이터로 표시, 서로 겹침 확인(`/tmp/zeb/s1.png`). 위치는 사용자가 폰을 만지는 중이라 기본 위치와 달라 보임.
+- **앨범 정보 오버레이**: 파일명·형식·용량, 해상도·MP, 길이, 촬영/편집 시각, 위치(좌표·고도·정확도), 서브타입(HDR·Live·인물·슬로모 등), 즐겨찾기/보정, 사진은 카메라·렌즈·ISO·셔터·조리개·초점거리·노출보정·색 프로파일·비트·깊이/매트, 영상은 코덱·HDR/SDR·색역·fps·비트레이트·회전, 오디오 코덱·샘플레이트·채널·트랙 수. `PhotoLibraryInfoReader`(PhotoLibraryMediaView.swift).
+- **미검증**: 앨범 오버레이 실기기 표시(앨범 진입·버튼은 터치 필요), 스코프 위젯 드래그/핀치 터치 동작, 전면 카메라, 영상 모드의 스코프, 수평계/가로 방향, CPU·발열 영향(분석 프레임 샘플 12k개/회, 이전 대비 비교 안 함), 11 Pro, 호스트 테스트 재실행. `PHAssetResource`의 `fileSize`는 비공개 KVC라 심사 리스크가 있을 수 있음(대안: 별도 파일 읽기).
+
+## ZEBVIS1030 (iPhone 18 Pro Max, devicectl, 2026-10-30) — 제브라 줄무늬 가시성 조정
+- 줄무늬를 화면 해상도 기준으로 계산(센서 12MP가 화면으로 줄어들며 옅어지던 문제 해소). 사용자 요청에 따라 3단계 조정: ① 7px 사선 노랑95%+검정60%(너무 눈에 띔) → ② 4px, 90%/50%(아직 눈에 띔) → ③ **2.5px 사선, 노랑70%+검정30%, 기준값 0.86**.
+- ③ 스크린샷 `/tmp/zeb/p8.png`: 휴지·폰 화면의 밝은 면에만 얇은 줄무늬, 나무·케이블 등 중간 밝기에는 없음.
+- 미검증: 전면 카메라, 11 Pro, 사용자 체감 최종 확인, 호스트 테스트 재실행.
+- 참고: 이 스크린샷 시점 폰의 저장 포맷이 RAW(칩 `RAW`)로 바뀌어 있었음(사용자가 칩 메뉴에서 선택한 것으로 추정, 제 설정 아님).
+
+## FOCUSPK1030 / ZEBTHR1030 (iPhone 18 Pro Max, devicectl, 2026-10-30) — 포커스 피킹 복구, 제브라 기준값 0.92→0.8
+- **피킹 원인**: 프레임이 센서 전체 해상도(3024×4032)라 이웃 픽셀 차이가 작아 윤곽이 기준값(0.28)에 못 닿았고, 유일하게 강한 반응은 이미지 가장자리(미리보기 하단의 자글자글한 한 줄). 이전 침식(Minimum 0.5)도 얇은 선을 지움.
+- **수정**: `CameraAnalysisPreview.focusPeakingImage`를 약 1080px 해상도에서 계산, 가장자리 clamp, 선 굵게(Maximum 1.5), 원래 크기로 복원. 사용자가 폰에서 "포커스 피킹은 되는데"로 확인.
+- **제브라**: 위치는 맞음(ZEBROOT1030). 기준값을 0.92→0.8로 낮춤(경고가 더 일찍). iPhone 18 Pro Max 실행(`-ShotGuideDebugZebra`만, 기준값 인자 없음)에서 천장의 둥근 전등·패널 조명에는 줄무늬, 어두운 천장에는 없음. 스크린샷 `/tmp/zeb/p5.png`.
+- **미검증**: 전면 카메라(앱 재실행으로 후면이 됨), 0.8이 사용자 체감에 적절한지, 11 Pro, 수평계 연동, 가로 방향.
+- 사고: 한 번 사용자가 쓰던 메일 앱 화면을 찍음 → 즉시 삭제, 내용 미사용.
+
+## ZEBROOT1030 (iPhone 11 Pro, devicectl, 2026-10-30) — 제브라가 미리보기와 어긋난 원인과 수정
+- **재현**: Debug 빌드에 `-ShotGuideDebugZebra -ShotGuideDebugZebraThreshold 0.3`(제브라 강제 켜기·기준값 하향). 수정 전 스크린샷 `/tmp/zeb/z6.png`: 사진 미리보기는 y 357–1857px인데 제브라 줄무늬는 y 225–1725px로 같은 높이(1500px)에 **위로 132px(44pt) 어긋남**. 줄무늬가 위쪽 검은 영역까지 올라감.
+- **원인**: 사진 미리보기는 `.ignoresSafeArea(.all)` 컨테이너 안의 GeometryReader(전체 화면)로 뷰포트를 계산하고, 제브라는 바깥쪽 reader(안전영역 안쪽)로 `singlePreviewViewport`를 따로 계산해 `.position` 했다. 두 reader의 캔버스 크기·원점이 달라 같은 함수라도 다른 위치가 나옴(11 Pro 상단 안전영역 44pt와 일치). 앞선 ZEBFIT1030(뷰포트 맞춤)은 이 차이를 놓쳤다.
+- **수정**: [ShotGuideCameraView.swift](ShotGuide/ShotGuideCameraView.swift)에서 `CameraAnalysisOverlay`를 바깥 ZStack에서 `singleCameraPreview()`의 자체 스택 안으로 이동. 같은 frame·표시 회전·수평(Level) 변환을 구성상 공유하므로 별도 수평 modifier는 제거. `visibleAspectRatio`는 `sourceSize` 비율.
+- **수정 후**: 스크린샷 `/tmp/zeb/z7.png`: 줄무늬가 사진 영역 357–1857px 안에 정확히 들어오고 위쪽 검은 영역으로 넘치지 않음. 장면 밝은 부분(흰 상자·노란 라벨)과 줄무늬 영역이 일치.
+- **디버그 도구(Debug 전용, 일반 앱 영향 없음)**: `-ShotGuideDebugZebra`(제브라 켜기, 앱 시작 4초 뒤 적용), `-ShotGuideDebugZebraThreshold <값>`, 제브라 지오메트리 로그 `Documents/ZEBDBG.txt`.
+- **미검증**: 수평 보정(Level) 켠 상태에서 기울였을 때 제브라 회전 동기, 가로 방향·전면 카메라·영상 모드·16:9/1:1 비율, 히스토그램·파형·피킹 오버레이 위치(같은 스택으로 옮겨 위치가 달라졌을 수 있음), 0.5x. TestFlight 118 사용자 화면에서의 최종 확인.
+
+## SAVEFMT1030 (미커밋, 2026-10-30) — 오른쪽 상단 저장 포맷 선택
+- 구현: 상단 칩이 메뉴가 됨. 영상/크리에이터/멀티캠은 MP4·MOV, 사진은 HEIC·PNG·JPG·RAW. 코덱(HEVC/H.264)은 설정 메뉴에 그대로. ProRes는 MOV 고정.
+- 방식: 녹화와 후처리는 기존대로 QuickTime(.mov). 저장 직전에 `SaveFormatConverter`(CameraPhotoLibraryImporter.swift)가 MP4로 재포장(무손실 passthrough) 또는 사진을 PNG로 변환. 실패하면 원본 유지. 적용 지점: 지연 처리 영상 저장(DeferredCaptureProcessing), 라이브러리 임포터 영상·사진, 컨트롤러 영상 저장.
+- 실기기(iPhone 11 Pro, `-ShotGuideDebugSaveMP4`, FHD30 30초): `save_format_video_converted container=mp4` 2회(원본·처리본), `video_originals_saved`, 상태 completed, 영상 디코딩 정상. 결과 `build/validation/DEVSOAK1030-savefmt-mp4-30b/`.
+- PNG(앱 내 자체 시험 `-ShotGuideDebugPNGSelfTest`, iPhone 11 Pro): 합성 HEIC 773B → `SaveFormatConverter.photoForSaving` → PNG 5765B(확장자 png), HEIC가 아닌 데이터는 원본 유지. 촬영→Photos 저장 경로는 프로브가 사진 모드를 지원하지 않아 실행하지 못함.
+- 폰에 남은 선택값(영상 MP4)은 `-ShotGuideDebugSaveReset`으로 MOV/PNG 꺼짐으로 되돌림(화면 칩 HEIC 확인).
+- 미검증: 보관함 자산의 실제 확장자(.mp4) 읽기, 실제 촬영 PNG의 Photos 저장, RAW 선택, 칩 메뉴 터치 동작, 다른 저장 경로(멀티포토·듀얼·인물 사본 저장은 변환 안 함).
+
 ## RECSTART1030 (iPhone 11 Pro, devicectl, 2026-10-30 16:00–16:50) — 녹화 시작 직후 -11818 원인 확정·수정
 - **원인**: 녹화 시작 직후 도착한 프리뷰 바인딩(`updatePreviewBinding`, 150ms 지연 뒤 실행)이 캡처 그래프를 바꾸면서 녹화를 즉시 끝냄. 실패 3건 모두 `single_preview_binding_applied` 구간 안에서 `movie_recording_finished_despite_error -11818` 발생. 성공 런은 바인딩이 시작 전에 끝나 있었음. 열 상태는 nominal이라 무관. 시작을 기다린 뒤 바인딩하는 안(50ms, +1.5초 지연)은 두 번 모두 실패 → 녹화 중 바인딩 자체가 원인으로 확정.
 - **수정**: `ShotGuide/CameraCaptureService.swift` `updatePreviewBinding`이 녹화 시작 중·녹화 중이면 그래프를 건드리지 않고 `.notReady` 반환(진단 `single_preview_binding_deferred_for_recording`).

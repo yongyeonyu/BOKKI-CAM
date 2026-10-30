@@ -265,6 +265,7 @@ actor DeferredCaptureProcessing {
             if validCompletedReadback(for: jobID) != nil { reportCompositionProgress(jobID, 1); return true }
             guard let job = loadNewJob(withID: jobID) else { return false }
             reportCompositionProgress(jobID, 0.01)
+            CameraUserNotice.post("Processing video in the background")
             let priority = try await runPriorityStage(job)
             reportCompositionProgress(jobID, 0.10)
             if priority.job.realtimeCompositionURL == nil {
@@ -274,9 +275,13 @@ actor DeferredCaptureProcessing {
             try Task.checkCancellation()
             try retireCompletedJob(final.job, targets: final.targets)
             reportCompositionProgress(jobID, 1)
+            CameraUserNotice.post("Processed video saved")
             return true
         } catch {
-            if !Task.isCancelled { persistFailure(at: journalURL(for: initial), error: error) }
+            if !Task.isCancelled {
+                persistFailure(at: journalURL(for: initial), error: error)
+                CameraUserNotice.post("Video processing failed")
+            }
             CameraDiagnostics.shared.record(error: error, event: "video_composition_interrupted", fields: [
                 "job_id": jobID.uuidString, "cancelled": String(Task.isCancelled), "journal_preserved": "true"
             ])
@@ -413,6 +418,7 @@ actor DeferredCaptureProcessing {
             let saved = try await saveOriginalAssets(job)
             let identifiers = saved.originalVideoURLs.compactMap { saved.photoIdentifiers[$0.path] }
             CameraPerformanceProbe.shared.saved(identifiers)
+            CameraUserNotice.post("Video saved to Photos")
             CameraDiagnostics.shared.record("video_originals_saved", fields: [
                 "job_id": jobID.uuidString, "asset_count": String(identifiers.count),
                 "duration_ms": String((ProcessInfo.processInfo.systemUptime - started) * 1000)
@@ -520,6 +526,7 @@ actor DeferredCaptureProcessing {
         }
         let idle = try await runIdleStage(priority)
         try retireCompletedJob(idle.job, targets: idle.targets)
+        CameraUserNotice.post("Processed video saved")
     }
 
     private func runPriorityStage(
@@ -2549,6 +2556,15 @@ actor DeferredCaptureProcessing {
 
         var placeholders: [String: String] = [:]
         var transactionError: Error?
+        // SAVEFMT1030: re-wrap finished movies as MP4 when selected; the journal keeps the .mov identity.
+        var converted: [String: URL] = [:]
+        if kind == .video {
+            for item in pending {
+                let output = await SaveFormatConverter.videoForSaving(item.url)
+                if output != item.url { converted[item.identity.path] = output }
+            }
+        }
+        defer { for url in converted.values { try? fileManager.removeItem(at: url) } }
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 for item in pending {
@@ -2556,11 +2572,14 @@ actor DeferredCaptureProcessing {
                     request.creationDate = item.date
                     request.location = job.metadataSnapshot?.photoLibraryLocation
                     let options = PHAssetResourceCreationOptions()
-                    options.originalFilename = item.filename
+                    let convertedURL = converted[item.identity.path]
+                    options.originalFilename = convertedURL == nil
+                        ? item.filename
+                        : (item.filename as NSString).deletingPathExtension + ".mp4"
                     options.shouldMoveFile = false
                     request.addResource(
                         with: kind == .video ? .video : .audio,
-                        fileURL: item.url,
+                        fileURL: convertedURL ?? item.url,
                         options: options
                     )
                     if let identifier = request.placeholderForCreatedAsset?.localIdentifier {
@@ -2601,7 +2620,8 @@ actor DeferredCaptureProcessing {
             date.addingTimeInterval(-0.5) as NSDate,
             date.addingTimeInterval(0.5) as NSDate
         )
-        let candidates = Set([filename])
+        // SAVEFMT1030: a take saved earlier as MP4 keeps the .mov identity in the journal.
+        let candidates = Set([filename, (filename as NSString).deletingPathExtension + ".mp4"])
         let assets = PHAsset.fetchAssets(with: options)
         var result: String?
         assets.enumerateObjects { asset, _, stop in

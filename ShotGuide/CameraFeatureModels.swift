@@ -526,7 +526,7 @@ struct CaptureCapability: Equatable, Sendable {
             // Auto (no explicit lens) or a catalog that is still empty: answer for the side.
             return supportsDepth(at: position)
         }
-        guard hasRearLiDARDepthDevice, zoomFactor < 1.95 else { return false }
+        guard hasRearLiDARDepthDevice, zoomFactor < SingleCameraDeviceSelectionPolicy.lidarZoomLimit else { return false }
         guard let lensID, let lens = lenses.first(where: { $0.id == lensID }) else { return true }
         return lens.isVirtualDevice || lens.kind == .wide
     }
@@ -643,6 +643,15 @@ enum CaptureFlashMode: String, Codable, CaseIterable, Hashable, Sendable {
     case off
     case auto
     case on
+}
+
+/// SAVEFMT1030: file container for finished movies saved to Photos. Capture and processing stay
+/// QuickTime; MP4 is a lossless re-wrap at save time, so it only applies to H.264/HEVC.
+enum CaptureVideoContainer: String, Codable, CaseIterable, Hashable, Sendable {
+    case mov
+    case mp4
+
+    var title: String { rawValue.uppercased() }
 }
 
 enum CapturePhotoCodec: String, Codable, CaseIterable, Hashable, Sendable {
@@ -1806,6 +1815,16 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var saveToPhotos: Bool
     var outputStoragePolicy: CaptureOutputStoragePolicy
     var savePerRouteWAV: Bool
+    // SAVEFMT1030: optional so settings and queued jobs written before this field still decode.
+    var videoContainerChoice: CaptureVideoContainer?
+    var photoPNGChoice: Bool?
+    /// INTERVAL1031: seconds between stills in Photo mode; nil/0 is off. Video no longer has an interval.
+    var photoIntervalChoice: Double?
+    var photoIntervalSeconds: Double { max(0, photoIntervalChoice ?? 0) }
+
+    var videoContainer: CaptureVideoContainer { videoContainerChoice ?? .mov }
+    /// PNG is a save-time conversion of the processed still; RAW keeps its DNG.
+    var savesPhotoAsPNG: Bool { (photoPNGChoice ?? false) && photoCodec != .raw }
 
     /// Launch defaults for the shipping app.
     ///

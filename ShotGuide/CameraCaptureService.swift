@@ -2642,11 +2642,14 @@ actor CameraCaptureService {
               result.pairedVideoURL == nil,
               let roll = pendingHorizonPhotoRoll,
               roll.isFinite,
-              abs(roll) > 0.5 * .pi / 180, // ignore sub-0.5° noise
+              // Ignore sub-0.5° noise, except in a fixed-size mode: every photo there is cropped
+              // to the same size, level or not.
+              settings.photoFixedCropRadians != nil || abs(roll) > 0.5 * .pi / 180,
               let sourceData = result.data,
               let levelledData = HorizonLeveling.level(
                 sourceData,
-                rollRadians: roll,
+                // LEVELFIX1030: a fixed-size crop corrects only up to its angle, so the size never varies.
+                rollRadians: HorizonLeveling.clampedRoll(roll, fixedCropRadians: settings.photoFixedCropRadians),
                 // HZFIX1029: an explicit photo resolution keeps one size up to the fixed angle.
                 fixedCropRadians: settings.photoFixedCropRadians,
                 outputFormat: outputFormat

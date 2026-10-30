@@ -464,7 +464,9 @@ final class CameraCaptureController {
             })
     }
 
-    var settings: ShotGuideCaptureSettings
+    var settings: ShotGuideCaptureSettings {
+        didSet { SaveFormatConverter.update(from: settings) }
+    }
     private(set) var isRecording = false {
         didSet {
             CameraProcessingActivity.shared.setRecording(isRecording || recordingStartTask != nil, owner: ObjectIdentifier(self))
@@ -529,6 +531,13 @@ final class CameraCaptureController {
 
     private(set) var thermalWarningMessage: String?
     private(set) var diagnosticsExportStatus: String?
+    @ObservationIgnored private var statusToken = 0
+    @ObservationIgnored private var photoIntervalTask: Task<Void, Never>?
+    @ObservationIgnored private var photoIntervalBypass = false
+    private(set) var isPhotoIntervalRunning = false
+    @ObservationIgnored private var userNoticeObserver: NSObjectProtocol?
+    @ObservationIgnored private var lastThermalNoticeState = "nominal"
+    @ObservationIgnored private var lastAirPodsRouteConnected: Bool?
     private(set) var diagnosticsShareURL: URL?
     private(set) var locationTaggingStatus = "Location tag off"
     private(set) var rideLocation: RideLocationSnapshot?
@@ -919,6 +928,20 @@ final class CameraCaptureController {
         }
     }
 
+
+    /// NOTICE1030: AirPods joining or leaving the audio route is announced once per change.
+    private func noteAirPodsRouteChange() {
+        let route = AVAudioSession.sharedInstance().currentRoute
+        let ports = route.inputs + route.outputs
+        let connected = ports.contains { port in
+            [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains(port.portType)
+                && port.portName.localizedCaseInsensitiveContains("AirPods")
+        }
+        defer { lastAirPodsRouteConnected = connected }
+        guard let previous = lastAirPodsRouteConnected, previous != connected else { return }
+        publishDiagnosticsStatus(connected ? "AirPods connected" : "AirPods disconnected")
+    }
+
     /// ACTMODE1024: map device heat onto the stabilization rung. The notification
     /// gives an immediate reaction; the 2 s cadence is what lets the three-sample
     /// debounce and the 10 s restore window actually be reached.
@@ -956,7 +979,10 @@ final class CameraCaptureController {
         airPodsRouteObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.refreshAirPodsMicrophone() }
+            Task { @MainActor [weak self] in
+                self?.refreshAirPodsMicrophone()
+                self?.noteAirPodsRouteChange()
+            }
         }
         AirPodsTrackRecorder.shared.levelHandler = { [weak self] role, rms, peak in
             Task { @MainActor [weak self] in
@@ -1940,6 +1966,7 @@ final class CameraCaptureController {
             self?.recentThumbnail = thumbnail
         }
         startAirPodsMicrophoneMonitoring()
+        startUserNoticeObserver()
         startStabilizationThermalMonitoring()
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
         // QRLIVE1018C: show the preview QR chip without a camera-visible code (UI fixture only).
@@ -2623,6 +2650,7 @@ final class CameraCaptureController {
     }
 
     func suspendForBackground() {
+        stopPhotoInterval(reason: "background")
         // OMNMX1015A: iCloud itself owns the transfer; optional progress polling
         // must not keep running after the camera leaves the foreground.
         diagnosticsUploadTask?.cancel()
@@ -2943,20 +2971,23 @@ final class CameraCaptureController {
 
     func setMode(_ mode: CameraMode) {
         guard Self.isEnabledProductMode(mode) else { return }
+        if mode != .photo { stopPhotoInterval(reason: "mode_changed") }
         if startupTask != nil, accessState != .ready {
             deferCameraControl(.mode(mode))
             return
         }
         let resolvedMode = mode == .dualCapture ? multiCameraLayout.engineMode : mode
+        // PORFIX1030: the rail no longer lists Portrait, but the "Portrait effects" toggle still enters it.
+        let isPortraitEffectsEntry = resolvedMode == .portrait && portraitEffectsAvailable
         if isCameraUIOnly {
-            guard availableModes.contains(resolvedMode) else { return }
+            guard availableModes.contains(resolvedMode) || isPortraitEffectsEntry else { return }
             var updated = settings
             updated.mode = resolvedMode
             applySettings(updated, requiresReconfiguration: false)
             return
         }
         invalidateHorizonLockPreflight()
-        let isRequestedModeAvailable = availableModes.contains(resolvedMode)
+        let isRequestedModeAvailable = availableModes.contains(resolvedMode) || isPortraitEffectsEntry
         let modeChangeDecision = CameraModeChangePolicy.decision(
             requestedMode: resolvedMode,
             currentMode: settings.mode,
@@ -3026,6 +3057,9 @@ final class CameraCaptureController {
         updated.waveformEnabled = false
         updated.rgbParadeEnabled = false
         updated.vectorscopeEnabled = false
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugZebra") { updated.zebraEnabled = true }
+        #endif
         if resolvedMode != .cinematic { cinematicSubjectStore.subjects = [] }
         let selection = CameraModePolicyRegistry.standard.settingsBySelecting(
             resolvedMode,
@@ -4425,6 +4459,18 @@ final class CameraCaptureController {
         case .ignore: return
         case .normalCapture: break
         }
+        // INTERVAL1031: with an interval set, the Photo shutter starts a still every N seconds;
+        // pressing it again stops. The loop's own shots skip this check.
+        if !photoIntervalBypass {
+            if isPhotoIntervalRunning {
+                stopPhotoInterval(reason: "shutter")
+                return
+            }
+            if settings.mode == .photo, settings.photoIntervalSeconds > 0 {
+                startPhotoInterval(source: source)
+                return
+            }
+        }
         guard !isModeTransitioning else {
             rejectCapture(for: settings.mode, reason: "mode_transitioning")
             return
@@ -4464,6 +4510,56 @@ final class CameraCaptureController {
         } else {
             capturePhoto()
         }
+    }
+
+    // MARK: Interval photos (INTERVAL1031)
+
+    private func startPhotoInterval(source: String) {
+        let seconds = settings.photoIntervalSeconds
+        guard seconds > 0, photoIntervalTask == nil else { return }
+        isPhotoIntervalRunning = true
+        publishDiagnosticsStatus("Interval photos every \(Int(seconds.rounded())) s. Press the shutter to stop.")
+        CameraDiagnostics.shared.record("photo_interval_started", fields: [
+            "interval_seconds": String(seconds), "source": source
+        ])
+        photoIntervalTask = Task { [weak self] in
+            var shots = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                if settings.mode != .photo || settings.photoIntervalSeconds <= 0 {
+                    finishPhotoInterval(shots: shots, reason: "settings_changed")
+                    return
+                }
+                if accessState == .ready, !isBusy, !isModeTransitioning {
+                    photoIntervalBypass = true
+                    capture(source: "photo_interval")
+                    photoIntervalBypass = false
+                    shots += 1
+                }
+                let wait = max(1, settings.photoIntervalSeconds)
+                try? await Task.sleep(for: .seconds(wait))
+            }
+            await self?.finishPhotoInterval(shots: shots, reason: "stopped")
+        }
+    }
+
+    func stopPhotoInterval(reason: String) {
+        guard photoIntervalTask != nil else { return }
+        photoIntervalTask?.cancel()
+        photoIntervalTask = nil
+        isPhotoIntervalRunning = false
+        CameraDiagnostics.shared.record("photo_interval_stopped", fields: ["reason": reason])
+        publishDiagnosticsStatus("Interval photos stopped")
+    }
+
+    private func finishPhotoInterval(shots: Int, reason: String) {
+        photoIntervalTask = nil
+        guard isPhotoIntervalRunning else { return }
+        isPhotoIntervalRunning = false
+        CameraDiagnostics.shared.record("photo_interval_finished", fields: [
+            "shots": String(shots), "reason": reason
+        ])
+        publishDiagnosticsStatus("Interval photos stopped · \(shots) shots")
     }
 
     /// ADJ1030: after a Portrait still with depth, offer the depth-of-field adjustment screen.
@@ -4788,6 +4884,7 @@ final class CameraCaptureController {
                 guard !Task.isCancelled else { return }
                 lastPhotoSaveFailed = false
                 markPhotoSaveCompleted(identifier: identifier, handle: handle)
+                publishDiagnosticsStatus("Photo saved")
             } catch is CancellationError {
                 return
             } catch {
@@ -4804,6 +4901,7 @@ final class CameraCaptureController {
                     markPhotoSaveCompleted(identifier: identifier, handle: handle)
                 } else {
                     lastPhotoSaveFailed = true
+                    publishDiagnosticsStatus("Photo could not be saved. It will retry.")
                     CameraDiagnostics.shared.record(
                         error: error, event: "photo_save_commit_failed",
                         fields: ["id": handle.id, "retry": "exhausted"]
@@ -5023,6 +5121,8 @@ final class CameraCaptureController {
                     requestedPhotoDimensions: multiPhotoRequestedPhotoDimensions,
                     maximumPhotoPixelCount: maximumPhotoPixelCount,
                     horizonRollRadians: multiPhotoHorizonRoll,
+                    horizonFixedCropRadians: settings.horizonLockMode.isEnabled && settings.photoCodec != .raw
+                        ? settings.horizonFixedCropAngle.radians : nil,
                     horizonOutputIsHEIF: settings.photoCodec != .jpeg
                 )
                 guard MultiPhotoProductionResultPolicy.accepts(
@@ -7036,7 +7136,7 @@ final class CameraCaptureController {
                     throw CaptureSessionCoordinatorError.graphNotPrepared
                 }
                 try await finishStartup(graph: singleGraph, plan: singleStartupPlan)
-                if !availableModes.contains(settings.mode) {
+                if !availableModes.contains(settings.mode), !(settings.mode == .portrait && portraitEffectsAvailable) {
                     setMode(.photo)
                 }
             } catch {
@@ -11951,8 +12051,15 @@ final class CameraCaptureController {
         }
         var identifiers: [String] = []
         var mutationError: Error?
+        var savedURLs: [URL] = []
+        for url in urls { savedURLs.append(await SaveFormatConverter.videoForSaving(url)) }
+        defer {
+            for (saved, original) in zip(savedURLs, urls) where saved != original {
+                try? FileManager.default.removeItem(at: saved)
+            }
+        }
         try await PHPhotoLibrary.shared().performChanges {
-            for url in urls {
+            for url in savedURLs {
                 let request = PHAssetCreationRequest.forAsset()
                 request.creationDate = metadataSnapshot?.capturedAt
                 request.location = metadataSnapshot?.photoLibraryLocation
@@ -12115,12 +12222,27 @@ final class CameraCaptureController {
         lastError = "\(description)\nDiagnostic ID: \(diagnosticID)"
     }
 
+    /// NOTICE1030: every short user-facing status (hot device, AirPods, saved, failed, background
+    /// work) uses this one top-centre pill: it shows for 2 seconds, then fades out.
     func publishDiagnosticsStatus(_ message: String) {
         diagnosticsExportStatus = message
+        statusToken &+= 1
+        let token = statusToken
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
-            guard let self, diagnosticsExportStatus == message else { return }
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, statusToken == token else { return }
             diagnosticsExportStatus = nil
+        }
+    }
+
+    /// Notices raised from outside the controller (the background processor, services) arrive here.
+    func startUserNoticeObserver() {
+        guard userNoticeObserver == nil else { return }
+        userNoticeObserver = NotificationCenter.default.addObserver(
+            forName: .cameraUserNotice, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let message = note.object as? String else { return }
+            Task { @MainActor [weak self] in self?.publishDiagnosticsStatus(message) }
         }
     }
 
@@ -12566,6 +12688,16 @@ final class CameraCaptureController {
             warningState = "memory_critical"
         } else {
             warningState = nil
+        }
+        if health.thermalState != lastThermalNoticeState {
+            let previous = lastThermalNoticeState
+            lastThermalNoticeState = health.thermalState
+            switch health.thermalState {
+            case "serious": publishDiagnosticsStatus("Device is hot. Performance may be reduced.")
+            case "nominal" where previous == "serious" || previous == "critical":
+                publishDiagnosticsStatus("Device has cooled down")
+            default: break
+            }
         }
         if warningState != lastThermalWarningState {
             lastThermalWarningState = warningState
@@ -13552,3 +13684,15 @@ private struct StoredMultiPhotoManifest: Encodable {
 
 
 
+
+
+extension Notification.Name {
+    /// NOTICE1030: object is the message string; `CameraCaptureController` shows it in the top pill.
+    static let cameraUserNotice = Notification.Name("shotguide.camera.userNotice")
+}
+
+enum CameraUserNotice {
+    static func post(_ message: String) {
+        NotificationCenter.default.post(name: .cameraUserNotice, object: message)
+    }
+}

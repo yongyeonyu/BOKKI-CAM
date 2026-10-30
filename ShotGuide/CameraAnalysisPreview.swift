@@ -72,16 +72,6 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
     private let metalView: MTKView
     private let context: CIContext?
     private let commandQueue: MTLCommandQueue?
-    private let histogramBackdrop = CAShapeLayer()
-    private let histogramLayer = CAShapeLayer()
-    private let waveformBackdrop = CAShapeLayer()
-    private let waveformLayer = CAShapeLayer()
-    private let paradeBackdrop = CAShapeLayer()
-    private let redParadeLayer = CAShapeLayer()
-    private let greenParadeLayer = CAShapeLayer()
-    private let blueParadeLayer = CAShapeLayer()
-    private let vectorscopeBackdrop = CAShapeLayer()
-    private let vectorscopeLayer = CAShapeLayer()
     private weak var sensorDriver: CameraSensorDriver?
     private var liveFrameHandlerID: UUID?
     private var liveFrameGeneration: UInt64 = 0
@@ -93,6 +83,7 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
     private var rgbParadeEnabled = false
     private var vectorscopeEnabled = false
     private var acceptedFrameIndex = 0
+    private var lastAnalysisUptime: TimeInterval = 0
     private var nextEligibleFrameUptime: TimeInterval?
     private var processingCadence = CameraPreviewProcessingCadence.resolve(
         thermalState: .nominal,
@@ -124,39 +115,6 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         metalView.delegate = self
         addSubview(metalView)
 
-        histogramBackdrop.fillColor = UIColor.black.withAlphaComponent(0.48).cgColor
-        histogramBackdrop.strokeColor = UIColor.white.withAlphaComponent(0.24).cgColor
-        histogramBackdrop.lineWidth = 1
-        layer.addSublayer(histogramBackdrop)
-        histogramLayer.fillColor = UIColor.clear.cgColor
-        histogramLayer.strokeColor = UIColor.white.cgColor
-        histogramLayer.lineWidth = 1.5
-        histogramLayer.lineJoin = .round
-        layer.addSublayer(histogramLayer)
-
-        for backdrop in [waveformBackdrop, paradeBackdrop, vectorscopeBackdrop] {
-            backdrop.fillColor = UIColor.black.withAlphaComponent(0.48).cgColor
-            backdrop.strokeColor = UIColor.white.withAlphaComponent(0.24).cgColor
-            backdrop.lineWidth = 1
-            layer.addSublayer(backdrop)
-        }
-        waveformLayer.fillColor = UIColor.clear.cgColor
-        waveformLayer.strokeColor = UIColor.cyan.cgColor
-        waveformLayer.lineWidth = 1.2
-        layer.addSublayer(waveformLayer)
-        for (scopeLayer, color) in [
-            (redParadeLayer, UIColor.systemRed),
-            (greenParadeLayer, UIColor.systemGreen),
-            (blueParadeLayer, UIColor.systemBlue)
-        ] {
-            scopeLayer.fillColor = UIColor.clear.cgColor
-            scopeLayer.strokeColor = color.cgColor
-            scopeLayer.lineWidth = 1
-            layer.addSublayer(scopeLayer)
-        }
-        vectorscopeLayer.fillColor = UIColor.cyan.withAlphaComponent(0.75).cgColor
-        vectorscopeLayer.strokeColor = UIColor.clear.cgColor
-        layer.addSublayer(vectorscopeLayer)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -166,48 +124,6 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         metalView.frame = AVMakeRect(aspectRatio: CGSize(width: visibleAspectRatio, height: 1), insideRect: bounds)
         metalView.setNeedsDisplay()
         metalView.clipsToBounds = true
-        let histogramFrame = CGRect(x: 18, y: 106, width: 144, height: 64)
-        histogramBackdrop.frame = histogramFrame
-        histogramBackdrop.path = UIBezierPath(
-            roundedRect: histogramBackdrop.bounds,
-            cornerRadius: 8
-        ).cgPath
-        histogramLayer.frame = histogramFrame.insetBy(dx: 6, dy: 6)
-        var nextY = histogramEnabled ? histogramFrame.maxY + 8 : histogramFrame.minY
-        nextY = layoutScope(
-            backdrop: waveformBackdrop,
-            contentLayers: [waveformLayer],
-            enabled: waveformEnabled,
-            y: nextY
-        )
-        nextY = layoutScope(
-            backdrop: paradeBackdrop,
-            contentLayers: [redParadeLayer, greenParadeLayer, blueParadeLayer],
-            enabled: rgbParadeEnabled,
-            y: nextY
-        )
-        _ = layoutScope(
-            backdrop: vectorscopeBackdrop,
-            contentLayers: [vectorscopeLayer],
-            enabled: vectorscopeEnabled,
-            y: nextY
-        )
-    }
-
-    private func layoutScope(
-        backdrop: CAShapeLayer,
-        contentLayers: [CAShapeLayer],
-        enabled: Bool,
-        y: CGFloat
-    ) -> CGFloat {
-        backdrop.isHidden = !enabled
-        contentLayers.forEach { $0.isHidden = !enabled }
-        guard enabled else { return y }
-        let frame = CGRect(x: 18, y: y, width: 144, height: 64)
-        backdrop.frame = frame
-        backdrop.path = UIBezierPath(roundedRect: backdrop.bounds, cornerRadius: 8).cgPath
-        contentLayers.forEach { $0.frame = frame.insetBy(dx: 6, dy: 6) }
-        return frame.maxY + 8
     }
 
     func configure(
@@ -249,8 +165,6 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             liveFrameGeneration &+= 1
         }
         stateLock.unlock()
-        histogramBackdrop.isHidden = !histogramEnabled
-        histogramLayer.isHidden = !histogramEnabled
         metalView.isHidden = !zebraEnabled && !focusPeakingEnabled
         setNeedsLayout()
         if driverChanged {
@@ -338,10 +252,12 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             return
         }
         acceptedFrameIndex += 1
-        let shouldMeasureHistogram = histogramEnabled
+        // SCOPES1030: the widgets redraw only ~8 times a second. Measuring and drawing every frame
+        // starved the main thread, so dragging a widget lagged and left trails.
+        let shouldMeasureAnalysis = (histogramEnabled || waveformEnabled || rgbParadeEnabled || vectorscopeEnabled)
             && acceptedFrameIndex.isMultiple(of: cadence.analysisSampleStride)
-        let shouldMeasureScopes = (waveformEnabled || rgbParadeEnabled || vectorscopeEnabled)
-            && acceptedFrameIndex.isMultiple(of: cadence.analysisSampleStride)
+            && now - lastAnalysisUptime >= 0.125
+        if shouldMeasureAnalysis { lastAnalysisUptime = now }
         let shouldDraw = zebraEnabled || focusPeakingEnabled
         if shouldDraw {
             latestOrientation = sourceDriver.orientationResolutionSnapshot
@@ -356,9 +272,8 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             if shouldScheduleDisplay { displayRequestPending = true }
         }
         stateLock.unlock()
-        let histogram = shouldMeasureHistogram ? Self.luminanceHistogram(pixelBuffer) : nil
-        let scopes = shouldMeasureScopes ? Self.scopeMeasurements(pixelBuffer) : nil
-        guard histogram != nil || scopes != nil || shouldScheduleDisplay else { return }
+        let analysis = shouldMeasureAnalysis ? AnalysisScopeMeasurer.measure(pixelBuffer) : nil
+        guard analysis != nil || shouldScheduleDisplay else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             stateLock.lock()
@@ -368,8 +283,7 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             }
             stateLock.unlock()
             guard isCurrentDriver else { return }
-            if let histogram { updateHistogram(histogram) }
-            if let scopes { updateScopes(scopes) }
+            if let analysis { AnalysisScopeStore.shared.snapshot = analysis }
             if shouldScheduleDisplay {
                 metalView.setNeedsDisplay()
             }
@@ -379,6 +293,22 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         view.setNeedsDisplay()
     }
+
+    #if SHOTGUIDE_RECORDING_ACCEPTANCE
+    private nonisolated(unsafe) static var lastZebLog = Date.distantPast
+    /// ZEBFIT1030: devicectl console capture is unreliable here, so geometry goes to Documents/ZEBDBG.txt.
+    static func zebLog(_ message: String) {
+        guard Date().timeIntervalSince(lastZebLog) > 1 else { return }
+        lastZebLog = Date()
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("ZEBDBG.txt")
+        let line = "\(Date()) \(message)\n"
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile(); handle.write(Data(line.utf8)); try? handle.close()
+        } else {
+            try? line.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+    #endif
 
     func draw(in view: MTKView) {
         stateLock.lock()
@@ -393,6 +323,11 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         let mirror = frameOrientation?.mirror ?? false
         let zebraEnabled = zebraEnabled
         let focusPeakingEnabled = focusPeakingEnabled
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        if UserDefaults.standard.double(forKey: "ShotGuideDebugZebraThreshold") > 0 {
+            Self.zebLog("enter zebra=\(zebraEnabled) raw=\(rawSource != nil) latestImage=\(latestImage != nil) epochMatch=\(frameOrientation?.orientationEpoch == sensorDriver?.orientationResolutionSnapshot?.orientationEpoch)")
+        }
+        #endif
         guard zebraEnabled || focusPeakingEnabled else {
             stateLock.unlock()
             return
@@ -425,6 +360,11 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             return
         }
         let source = LUTCameraPreviewView.orientedImage(rawSource, rotationAngle: angle, mirrored: mirror)
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        if UserDefaults.standard.double(forKey: "ShotGuideDebugZebraThreshold") > 0 {
+            Self.zebLog("view=\(view.bounds.size) frame=\(view.frame) parent=\(bounds.size) drawable=\(view.drawableSize) raw=\(rawSource.extent.size) oriented=\(source.extent.size) angle=\(angle) mirror=\(mirror) aspect=\(visibleAspectRatio) zebra=\(zebraEnabled)")
+        }
+        #endif
         var overlay = CIImage(color: .clear).cropped(to: source.extent)
         if zebraEnabled, let zebra = zebraImage(source) {
             overlay = zebra.composited(over: overlay)
@@ -432,6 +372,11 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         if focusPeakingEnabled, let peaking = focusPeakingImage(source) {
             overlay = peaking.composited(over: overlay)
         }
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugPeaking") {
+            Self.zebLog("peaking enabled=\(focusPeakingEnabled) image=\(focusPeakingEnabled ? (focusPeakingImage(source) != nil) : false) source=\(source.extent.size) drawable=\(view.drawableSize)")
+        }
+        #endif
         let destination = CGRect(origin: .zero, size: view.drawableSize)
         let scale = max(
             destination.width / max(overlay.extent.width, 1),
@@ -478,15 +423,29 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
               let stripes = CIFilter(name: "CIStripesGenerator"),
               let blend = CIFilter(name: "CIBlendWithMask") else { return nil }
         threshold.setValue(source, forKey: kCIInputImageKey)
-        threshold.setValue(0.92, forKey: "inputThreshold")
+        var zebraThreshold = 0.86
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        // ZEBFIT1030: a devicectl check lowers the level so ordinary scenes produce stripes.
+        let debugThreshold = UserDefaults.standard.double(forKey: "ShotGuideDebugZebraThreshold")
+        if debugThreshold > 0 { zebraThreshold = debugThreshold }
+        #endif
+        threshold.setValue(zebraThreshold, forKey: "inputThreshold")
         guard let thresholdImage = threshold.outputImage?.cropped(to: source.extent) else { return nil }
         let mask = thresholdImage.applyingFilter("CIMaskToAlpha")
-        stripes.setValue(CIVector(x: source.extent.midX, y: source.extent.midY), forKey: "inputCenter")
-        stripes.setValue(CIColor(red: 1, green: 0.88, blue: 0, alpha: 0.76), forKey: "inputColor0")
-        stripes.setValue(CIColor.clear, forKey: "inputColor1")
-        stripes.setValue(5, forKey: "inputWidth")
+        // ZEBVIS1030: the frame is a full sensor raster that is scaled ~3x down to the screen, so
+        // 5 px stripes became ~2 px and washed out. Size them at screen resolution, make them
+        // diagonal, and alternate yellow with a dark stripe so they read on white lights too.
+        let screenScale = min(1, 1_080 / max(min(source.extent.width, source.extent.height), 1))
+        let center = CIVector(x: source.extent.midX, y: source.extent.midY)
+        stripes.setValue(center, forKey: "inputCenter")
+        stripes.setValue(CIColor(red: 1, green: 0.85, blue: 0, alpha: 0.7), forKey: "inputColor0")
+        stripes.setValue(CIColor(red: 0, green: 0, blue: 0, alpha: 0.3), forKey: "inputColor1")
+        stripes.setValue(3.5 / screenScale, forKey: "inputWidth")
         stripes.setValue(1, forKey: "inputSharpness")
-        guard let stripeImage = stripes.outputImage?.cropped(to: source.extent) else { return nil }
+        let diagonal = CGAffineTransform(translationX: source.extent.midX, y: source.extent.midY)
+            .rotated(by: .pi / 4)
+            .translatedBy(x: -source.extent.midX, y: -source.extent.midY)
+        guard let stripeImage = stripes.outputImage?.transformed(by: diagonal).cropped(to: source.extent) else { return nil }
         blend.setValue(stripeImage, forKey: kCIInputImageKey)
         blend.setValue(CIImage(color: .clear).cropped(to: source.extent), forKey: kCIInputBackgroundImageKey)
         blend.setValue(mask, forKey: kCIInputMaskImageKey)
@@ -497,126 +456,101 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         guard let edges = CIFilter(name: "CIEdges"),
               let threshold = CIFilter(name: "CIColorThreshold"),
               let matrix = CIFilter(name: "CIColorMatrix") else { return nil }
-        let denoised = source.applyingFilter("CINoiseReduction", parameters: [
+        // FOCUSPK1030: the frame is a full sensor raster (3024 x 4032 on iPhone 18 Pro Max), where
+        // neighbouring pixels differ by almost nothing, so no edge reached the threshold and the only
+        // strong response was the image border (the jagged line along the bottom). Detect edges at
+        // roughly screen resolution, clamp the border so it is not an edge, then scale the result back.
+        let scale = min(1, 1_080 / max(min(source.extent.width, source.extent.height), 1))
+        let working = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let workingExtent = working.extent
+        let denoised = working.clampedToExtent().applyingFilter("CINoiseReduction", parameters: [
             "inputNoiseLevel": 0.02,
             "inputSharpness": 0.35
         ])
         edges.setValue(denoised, forKey: kCIInputImageKey)
-        edges.setValue(1.6, forKey: kCIInputIntensityKey)
-        guard let edgeImage = edges.outputImage?.cropped(to: source.extent) else { return nil }
+        edges.setValue(3.0, forKey: kCIInputIntensityKey)
+        guard let edgeImage = edges.outputImage?.cropped(to: workingExtent) else { return nil }
         threshold.setValue(edgeImage, forKey: kCIInputImageKey)
-        threshold.setValue(0.28, forKey: "inputThreshold")
+        threshold.setValue(0.22, forKey: "inputThreshold")
         guard let focusedEdges = threshold.outputImage?
-            .applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: 0.5])
-            .cropped(to: source.extent) else { return nil }
+            .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: 1.5])
+            .cropped(to: workingExtent) else { return nil }
         matrix.setValue(focusedEdges, forKey: kCIInputImageKey)
         matrix.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputRVector")
         matrix.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputGVector")
         matrix.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputBVector")
         matrix.setValue(CIVector(x: 1, y: 1, z: 1, w: 0), forKey: "inputAVector")
         matrix.setValue(CIVector(x: 1, y: 0.82, z: 0.08, w: 0), forKey: "inputBiasVector")
-        return matrix.outputImage?.cropped(to: source.extent)
+        return matrix.outputImage?
+            .cropped(to: workingExtent)
+            .transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+            .cropped(to: source.extent)
     }
+}
 
-    private func updateHistogram(_ histogram: [CGFloat]) {
-        guard !histogram.isEmpty else { return }
-        let path = UIBezierPath()
-        for (index, value) in histogram.enumerated() {
-            let x = histogramLayer.bounds.width * CGFloat(index) / CGFloat(max(histogram.count - 1, 1))
-            let y = histogramLayer.bounds.height * (1 - min(max(value, 0), 1))
-            if index == 0 { path.move(to: CGPoint(x: x, y: y)) }
-            else { path.addLine(to: CGPoint(x: x, y: y)) }
-        }
-        histogramLayer.path = path.cgPath
-    }
+// MARK: - Analysis scopes (histogram, waveform, RGB parade, vectorscope)
 
-    private struct ScopeMeasurements {
-        let waveform: [CGFloat]
-        let red: [CGFloat]
-        let green: [CGFloat]
-        let blue: [CGFloat]
-        let chromaPoints: [CGPoint]
-    }
+/// SCOPES1030: the numbers behind the four analysis widgets, measured from the live frames.
+struct AnalysisScopeSnapshot {
+    var lumaBins: [Float] = []
+    var redBins: [Float] = []
+    var greenBins: [Float] = []
+    var blueBins: [Float] = []
+    /// Fraction of samples at or below 2% / at or above 98% luma.
+    var clipLow: Float = 0
+    var clipHigh: Float = 0
+    var meanLuma: Float = 0
+    var waveform: CGImage?
+    var parade: [CGImage] = []
+    var vectorscope: CGImage?
+}
 
-    private func updateScopes(_ scopes: ScopeMeasurements) {
-        waveformLayer.path = Self.scopePath(
-            values: scopes.waveform,
-            bounds: waveformLayer.bounds,
-            horizontalRange: 0...1
-        ).cgPath
-        redParadeLayer.path = Self.scopePath(
-            values: scopes.red,
-            bounds: redParadeLayer.bounds,
-            horizontalRange: 0...(1.0 / 3.0)
-        ).cgPath
-        greenParadeLayer.path = Self.scopePath(
-            values: scopes.green,
-            bounds: greenParadeLayer.bounds,
-            horizontalRange: (1.0 / 3.0)...(2.0 / 3.0)
-        ).cgPath
-        blueParadeLayer.path = Self.scopePath(
-            values: scopes.blue,
-            bounds: blueParadeLayer.bounds,
-            horizontalRange: (2.0 / 3.0)...1
-        ).cgPath
-        let vectorPath = UIBezierPath()
-        for point in scopes.chromaPoints {
-            let center = CGPoint(
-                x: point.x * vectorscopeLayer.bounds.width,
-                y: point.y * vectorscopeLayer.bounds.height
-            )
-            vectorPath.append(UIBezierPath(
-                ovalIn: CGRect(x: center.x - 0.75, y: center.y - 0.75, width: 1.5, height: 1.5)
-            ))
-        }
-        vectorscopeLayer.path = vectorPath.cgPath
-    }
+@Observable
+final class AnalysisScopeStore: @unchecked Sendable {
+    static let shared = AnalysisScopeStore()
+    var snapshot: AnalysisScopeSnapshot?
+}
 
-    private static func scopePath(
-        values: [CGFloat],
-        bounds: CGRect,
-        horizontalRange: ClosedRange<CGFloat>
-    ) -> UIBezierPath {
-        let path = UIBezierPath()
-        guard !values.isEmpty else { return path }
-        for (index, value) in values.enumerated() {
-            let fraction = CGFloat(index) / CGFloat(max(values.count - 1, 1))
-            let normalizedX = horizontalRange.lowerBound
-                + fraction * (horizontalRange.upperBound - horizontalRange.lowerBound)
-            let point = CGPoint(
-                x: normalizedX * bounds.width,
-                y: (1 - min(max(value, 0), 1)) * bounds.height
-            )
-            if index == 0 { path.move(to: point) }
-            else { path.addLine(to: point) }
-        }
-        return path
-    }
+enum AnalysisScopeMeasurer {
+    static let bins = 64
+    static let columns = 128
+    static let sampleRows = 96
+    static let levels = 64
+    static let vectorSize = 64
 
-    private static func scopeMeasurements(_ pixelBuffer: CVPixelBuffer) -> ScopeMeasurements {
-        let bins = 48
-        var luma = [Double](repeating: 0, count: bins)
-        var red = [Double](repeating: 0, count: bins)
-        var green = [Double](repeating: 0, count: bins)
-        var blue = [Double](repeating: 0, count: bins)
-        var counts = [Int](repeating: 0, count: bins)
-        var chromaPoints: [CGPoint] = []
+    static func measure(_ pixelBuffer: CVPixelBuffer) -> AnalysisScopeSnapshot? {
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-        let isBiPlanar = CVPixelBufferIsPlanar(pixelBuffer)
-            && CVPixelBufferGetPlaneCount(pixelBuffer) >= 2
-        let width = isBiPlanar
-            ? CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
-            : CVPixelBufferGetWidth(pixelBuffer)
-        let height = isBiPlanar
-            ? CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
-            : CVPixelBufferGetHeight(pixelBuffer)
-        guard width > 0, height > 0 else {
-            return ScopeMeasurements(waveform: [], red: [], green: [], blue: [], chromaPoints: [])
+        let isBiPlanar = CVPixelBufferIsPlanar(pixelBuffer) && CVPixelBufferGetPlaneCount(pixelBuffer) >= 2
+        let width = isBiPlanar ? CVPixelBufferGetWidthOfPlane(pixelBuffer, 0) : CVPixelBufferGetWidth(pixelBuffer)
+        let height = isBiPlanar ? CVPixelBufferGetHeightOfPlane(pixelBuffer, 0) : CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 0, height > 0 else { return nil }
+
+        var hist = [[Int]](repeating: [Int](repeating: 0, count: bins), count: 4)
+        var wave = [Int](repeating: 0, count: columns * levels)
+        let paradeColumns = columns / 2
+        var parade = [[Int]](repeating: [Int](repeating: 0, count: paradeColumns * levels), count: 3)
+        var vector = [Int](repeating: 0, count: vectorSize * vectorSize)
+        var total = 0, low = 0, high = 0
+        var sum = 0.0
+
+        func quantize(_ value: Double, _ count: Int) -> Int { min(max(Int(value * Double(count)), 0), count - 1) }
+        func add(column: Int, y: Double, r: Double, g: Double, b: Double, cb: Double, cr: Double) {
+            hist[0][quantize(y, bins)] += 1
+            hist[1][quantize(r, bins)] += 1
+            hist[2][quantize(g, bins)] += 1
+            hist[3][quantize(b, bins)] += 1
+            wave[column * levels + quantize(y, levels)] += 1
+            let paradeColumn = column / 2
+            parade[0][paradeColumn * levels + quantize(r, levels)] += 1
+            parade[1][paradeColumn * levels + quantize(g, levels)] += 1
+            parade[2][paradeColumn * levels + quantize(b, levels)] += 1
+            vector[quantize(cb, vectorSize) * vectorSize + quantize(1 - cr, vectorSize)] += 1
+            total += 1
+            if y < 0.02 { low += 1 }
+            if y > 0.98 { high += 1 }
+            sum += y
         }
-        let stepX = max(1, width / 96)
-        let stepY = max(1, height / 72)
-        var sampleIndex = 0
 
         if isBiPlanar,
            let yBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0),
@@ -625,148 +559,394 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             let cbcrBytes = cbcrBase.assumingMemoryBound(to: UInt8.self)
             let yRowBytes = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
             let cbcrRowBytes = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1)
-            for y in stride(from: 0, to: height, by: stepY) {
+            for sy in 0..<sampleRows {
+                let y = min(height - 1, sy * height / sampleRows)
                 let yRow = yBytes.advanced(by: y * yRowBytes)
                 let cbcrRow = cbcrBytes.advanced(by: min(y / 2, max(height / 2 - 1, 0)) * cbcrRowBytes)
-                for x in stride(from: 0, to: width, by: stepX) {
-                    let luminance = Double(yRow[x]) / 255
-                    let chromaOffset = min((x / 2) * 2, max(cbcrRowBytes - 2, 0))
-                    let cbValue = Double(cbcrRow[chromaOffset]) / 255
-                    let crValue = Double(cbcrRow[chromaOffset + 1]) / 255
-                    let cb = cbValue - 0.5
-                    let cr = crValue - 0.5
-                    let r = min(max(luminance + 1.5748 * cr, 0), 1)
-                    let g = min(max(luminance - 0.1873 * cb - 0.4681 * cr, 0), 1)
-                    let b = min(max(luminance + 1.8556 * cb, 0), 1)
-                    accumulateScopeSample(
-                        x: x,
-                        width: width,
-                        luminance: luminance,
-                        redValue: r,
-                        greenValue: g,
-                        blueValue: b,
-                        cb: cbValue,
-                        cr: crValue,
-                        sampleIndex: sampleIndex,
-                        luma: &luma,
-                        red: &red,
-                        green: &green,
-                        blue: &blue,
-                        counts: &counts,
-                        chromaPoints: &chromaPoints
-                    )
-                    sampleIndex += 1
+                for sx in 0..<columns {
+                    let x = min(width - 1, sx * width / columns)
+                    let luma = Double(yRow[x]) / 255
+                    let offset = min((x / 2) * 2, max(cbcrRowBytes - 2, 0))
+                    let cbValue = Double(cbcrRow[offset]) / 255
+                    let crValue = Double(cbcrRow[offset + 1]) / 255
+                    let cb = cbValue - 0.5, cr = crValue - 0.5
+                    add(column: sx, y: luma,
+                        r: min(max(luma + 1.5748 * cr, 0), 1),
+                        g: min(max(luma - 0.1873 * cb - 0.4681 * cr, 0), 1),
+                        b: min(max(luma + 1.8556 * cb, 0), 1),
+                        cb: cbValue, cr: crValue)
                 }
             }
         } else if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
             let bytes = base.assumingMemoryBound(to: UInt8.self)
             let rowBytes = CVPixelBufferGetBytesPerRow(pixelBuffer)
-            for y in stride(from: 0, to: height, by: stepY) {
+            for sy in 0..<sampleRows {
+                let y = min(height - 1, sy * height / sampleRows)
                 let row = bytes.advanced(by: y * rowBytes)
-                for x in stride(from: 0, to: width, by: stepX) {
+                for sx in 0..<columns {
+                    let x = min(width - 1, sx * width / columns)
                     let pixel = row.advanced(by: x * 4)
-                    let b = Double(pixel[0]) / 255
-                    let g = Double(pixel[1]) / 255
-                    let r = Double(pixel[2]) / 255
-                    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-                    let cb = min(max(0.5 - 0.1146 * r - 0.3854 * g + 0.5 * b, 0), 1)
-                    let cr = min(max(0.5 + 0.5 * r - 0.4542 * g - 0.0458 * b, 0), 1)
-                    accumulateScopeSample(
-                        x: x,
-                        width: width,
-                        luminance: luminance,
-                        redValue: r,
-                        greenValue: g,
-                        blueValue: b,
-                        cb: cb,
-                        cr: cr,
-                        sampleIndex: sampleIndex,
-                        luma: &luma,
-                        red: &red,
-                        green: &green,
-                        blue: &blue,
-                        counts: &counts,
-                        chromaPoints: &chromaPoints
-                    )
-                    sampleIndex += 1
+                    let b = Double(pixel[0]) / 255, g = Double(pixel[1]) / 255, r = Double(pixel[2]) / 255
+                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    add(column: sx, y: luma, r: r, g: g, b: b,
+                        cb: min(max(0.5 - 0.1146 * r - 0.3854 * g + 0.5 * b, 0), 1),
+                        cr: min(max(0.5 + 0.5 * r - 0.4542 * g - 0.0458 * b, 0), 1))
                 }
             }
+        } else {
+            return nil
         }
+        guard total > 0 else { return nil }
 
-        func normalized(_ values: [Double]) -> [CGFloat] {
-            values.enumerated().map { index, value in
-                CGFloat(value / Double(max(counts[index], 1)))
+        // Histograms: scale by the tallest interior bin so a spike at pure black/white
+        // (clipping) does not flatten the rest of the curve; the clip markers report those.
+        func normalized(_ counts: [Int]) -> [Float] {
+            let interior = counts.dropFirst().dropLast().max() ?? 1
+            let peak = Float(max(interior, 1)) * 1.15
+            return counts.map { min(Float($0) / peak, 1) }
+        }
+        var snapshot = AnalysisScopeSnapshot()
+        snapshot.lumaBins = normalized(hist[0])
+        snapshot.redBins = normalized(hist[1])
+        snapshot.greenBins = normalized(hist[2])
+        snapshot.blueBins = normalized(hist[3])
+        snapshot.clipLow = Float(low) / Float(total)
+        snapshot.clipHigh = Float(high) / Float(total)
+        snapshot.meanLuma = Float(sum / Double(total))
+        snapshot.waveform = densityImage(wave, columns: columns, rows: levels, color: (0.55, 1, 0.65), flipRows: true)
+        snapshot.parade = [
+            densityImage(parade[0], columns: paradeColumns, rows: levels, color: (1, 0.3, 0.3), flipRows: true),
+            densityImage(parade[1], columns: paradeColumns, rows: levels, color: (0.35, 1, 0.4), flipRows: true),
+            densityImage(parade[2], columns: paradeColumns, rows: levels, color: (0.4, 0.55, 1), flipRows: true)
+        ].compactMap { $0 }
+        // The vectorscope index is x * size + yFromTop, so it is already column-major in image rows.
+        snapshot.vectorscope = densityImage(vector, columns: vectorSize, rows: vectorSize,
+                                            color: (0.6, 0.95, 1), flipRows: false)
+        return snapshot
+    }
+
+    /// Turns a column-major count grid into a premultiplied RGBA image; brighter where denser.
+    private static func densityImage(
+        _ counts: [Int], columns: Int, rows: Int,
+        color: (Double, Double, Double), flipRows: Bool
+    ) -> CGImage? {
+        let peak = Double(max(counts.max() ?? 1, 1))
+        var pixels = [UInt8](repeating: 0, count: columns * rows * 4)
+        for column in 0..<columns {
+            for row in 0..<rows {
+                let count = counts[column * rows + row]
+                guard count > 0 else { continue }
+                let intensity = min(1, pow(Double(count) / (peak * 0.4), 0.55))
+                let imageRow = flipRows ? rows - 1 - row : row
+                let offset = (imageRow * columns + column) * 4
+                pixels[offset] = UInt8(color.0 * intensity * 255)
+                pixels[offset + 1] = UInt8(color.1 * intensity * 255)
+                pixels[offset + 2] = UInt8(color.2 * intensity * 255)
+                pixels[offset + 3] = UInt8(intensity * 255)
             }
         }
-        return ScopeMeasurements(
-            waveform: normalized(luma),
-            red: normalized(red),
-            green: normalized(green),
-            blue: normalized(blue),
-            chromaPoints: chromaPoints
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+        return CGImage(
+            width: columns, height: rows, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: columns * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
         )
     }
+}
 
-    private static func accumulateScopeSample(
-        x: Int,
-        width: Int,
-        luminance: Double,
-        redValue: Double,
-        greenValue: Double,
-        blueValue: Double,
-        cb: Double,
-        cr: Double,
-        sampleIndex: Int,
-        luma: inout [Double],
-        red: inout [Double],
-        green: inout [Double],
-        blue: inout [Double],
-        counts: inout [Int],
-        chromaPoints: inout [CGPoint]
-    ) {
-        let bin = min(x * luma.count / max(width, 1), luma.count - 1)
-        luma[bin] += luminance
-        red[bin] += redValue
-        green[bin] += greenValue
-        blue[bin] += blueValue
-        counts[bin] += 1
-        if chromaPoints.count < 128, sampleIndex.isMultiple(of: 11) {
-            chromaPoints.append(CGPoint(x: cb, y: 1 - cr))
+enum AnalysisScopeKind: String, CaseIterable, Hashable {
+    case histogram, waveform, parade, vectorscope
+
+    var title: String {
+        switch self {
+        case .histogram: "HISTOGRAM"
+        case .waveform: "WAVEFORM"
+        case .parade: "RGB PARADE"
+        case .vectorscope: "VECTORSCOPE"
         }
     }
 
-    private static func luminanceHistogram(_ pixelBuffer: CVPixelBuffer) -> [CGFloat] {
-        let bins = 64
-        var histogram = [Int](repeating: 0, count: bins)
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-        let plane = CVPixelBufferIsPlanar(pixelBuffer) ? 0 : -1
-        let width = plane == 0 ? CVPixelBufferGetWidthOfPlane(pixelBuffer, 0) : CVPixelBufferGetWidth(pixelBuffer)
-        let height = plane == 0 ? CVPixelBufferGetHeightOfPlane(pixelBuffer, 0) : CVPixelBufferGetHeight(pixelBuffer)
-        let bytesPerRow = plane == 0
-            ? CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
-            : CVPixelBufferGetBytesPerRow(pixelBuffer)
-        let baseAddress = plane == 0
-            ? CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0)
-            : CVPixelBufferGetBaseAddress(pixelBuffer)
-        guard let baseAddress, width > 0, height > 0 else { return [] }
-        let stepX = max(1, width / 96)
-        let stepY = max(1, height / 96)
-        let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
-        for y in stride(from: 0, to: height, by: stepY) {
-            let row = bytes.advanced(by: y * bytesPerRow)
-            for x in stride(from: 0, to: width, by: stepX) {
-                let luminance: UInt8
-                if plane == 0 {
-                    luminance = row[x]
-                } else {
-                    let pixel = row.advanced(by: x * 4)
-                    luminance = UInt8((Int(pixel[0]) + Int(pixel[1]) + Int(pixel[2])) / 3)
+    var baseSize: CGSize {
+        switch self {
+        case .histogram: CGSize(width: 176, height: 112)
+        case .waveform, .parade: CGSize(width: 196, height: 124)
+        case .vectorscope: CGSize(width: 148, height: 164)
+        }
+    }
+
+    var defaultPosition: CGPoint {
+        switch self {
+        case .histogram: CGPoint(x: 0.26, y: 0.36)
+        case .waveform: CGPoint(x: 0.72, y: 0.36)
+        case .parade: CGPoint(x: 0.26, y: 0.52)
+        case .vectorscope: CGPoint(x: 0.72, y: 0.54)
+        }
+    }
+}
+
+/// The enabled scope widgets. Each one drags and pinches on its own like the depth monitor, may
+/// overlap the others, and the one touched last is drawn on top.
+struct AnalysisScopeWidgets: View {
+    let kinds: [AnalysisScopeKind]
+    @State private var front: AnalysisScopeKind?
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                ForEach(kinds, id: \.self) { kind in
+                    AnalysisScopeWidget(kind: kind, canvas: proxy.size, front: $front)
+                        .zIndex(front == kind ? 1 : 0)
                 }
-                histogram[min(Int(luminance) * bins / 256, bins - 1)] += 1
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+    }
+}
+
+private struct AnalysisScopeWidget: View {
+    let kind: AnalysisScopeKind
+    let canvas: CGSize
+    @Binding var front: AnalysisScopeKind?
+    @AppStorage private var normalizedX: Double
+    @AppStorage private var normalizedY: Double
+    @AppStorage private var scale: Double
+    /// Live gesture state. Persisting every drag step wrote UserDefaults ~60 times a second, which
+    /// re-evaluated every view that reads defaults; the value is committed once, when the touch ends.
+    @GestureState private var dragTranslation: CGSize = .zero
+    @GestureState private var pinch: CGFloat = 1
+
+    init(kind: AnalysisScopeKind, canvas: CGSize, front: Binding<AnalysisScopeKind?>) {
+        self.kind = kind
+        self.canvas = canvas
+        _front = front
+        _normalizedX = AppStorage(wrappedValue: Double(kind.defaultPosition.x), "camera.scope.\(kind.rawValue).x")
+        _normalizedY = AppStorage(wrappedValue: Double(kind.defaultPosition.y), "camera.scope.\(kind.rawValue).y")
+        _scale = AppStorage(wrappedValue: 1, "camera.scope.\(kind.rawValue).scale")
+    }
+
+    private var liveScale: Double { min(max(scale * Double(pinch), 0.6), 2.5) }
+
+    var body: some View {
+        let size = kind.baseSize
+        ScopeWidgetChrome(kind: kind)
+            .frame(width: size.width, height: size.height)
+            // Rasterised once per data update, so a drag only moves a finished layer.
+            .drawingGroup()
+            .scaleEffect(liveScale)
+            .frame(width: size.width * liveScale, height: size.height * liveScale)
+            .contentShape(Rectangle())
+            .gesture(
+                // Global space: the view moves under the finger, so a local translation would
+                // shrink as it follows and make the widget shudder.
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .updating($dragTranslation) { value, state, _ in state = value.translation }
+                    .onChanged { _ in if front != kind { front = kind } }
+                    .onEnded { value in
+                        guard canvas.width > 0, canvas.height > 0 else { return }
+                        normalizedX = min(max(normalizedX + value.translation.width / canvas.width, 0.05), 0.95)
+                        normalizedY = min(max(normalizedY + value.translation.height / canvas.height, 0.05), 0.95)
+                    }
+            )
+            .simultaneousGesture(
+                MagnificationGesture()
+                    .updating($pinch) { value, state, _ in state = value }
+                    .onChanged { _ in if front != kind { front = kind } }
+                    .onEnded { value in scale = min(max(scale * Double(value), 0.6), 2.5) }
+            )
+            .position(x: normalizedX * canvas.width + dragTranslation.width,
+                      y: normalizedY * canvas.height + dragTranslation.height)
+            .accessibilityHint(Text("Drag to move. Pinch to resize."))
+            .accessibilityIdentifier("shotguide.camera.scope.\(kind.rawValue)")
+    }
+}
+
+private struct ScopeWidgetChrome: View {
+    let kind: AnalysisScopeKind
+
+    var body: some View {
+        let snapshot = AnalysisScopeStore.shared.snapshot
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(.black.opacity(0.66))
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(.white.opacity(0.22), lineWidth: 1)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(kind.title).font(.system(size: 8, weight: .bold)).foregroundStyle(.white.opacity(0.7))
+                    Spacer(minLength: 4)
+                    if kind == .histogram, let snapshot {
+                        Text(String(format: "Avg %.0f%%", snapshot.meanLuma * 100))
+                            .font(.system(size: 8).monospacedDigit()).foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+                switch kind {
+                case .histogram: HistogramScope(snapshot: snapshot)
+                case .waveform: WaveformScope(image: snapshot?.waveform)
+                case .parade: ParadeScope(images: snapshot?.parade ?? [])
+                case .vectorscope: VectorscopeScope(image: snapshot?.vectorscope)
+                }
+            }
+            .padding(6)
+        }
+    }
+}
+
+private struct HistogramScope: View {
+    let snapshot: AnalysisScopeSnapshot?
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Canvas { context, size in
+                let plot = CGRect(origin: .zero, size: size)
+                for step in 0...4 {
+                    var line = Path()
+                    let x = plot.minX + plot.width * CGFloat(step) / 4
+                    line.move(to: CGPoint(x: x, y: plot.minY)); line.addLine(to: CGPoint(x: x, y: plot.maxY))
+                    context.stroke(line, with: .color(.white.opacity(step == 0 || step == 4 ? 0.3 : 0.14)), lineWidth: 0.5)
+                }
+                guard let snapshot, snapshot.lumaBins.count > 1 else { return }
+                func curve(_ bins: [Float]) -> Path {
+                    var path = Path()
+                    for (index, value) in bins.enumerated() {
+                        let point = CGPoint(
+                            x: plot.minX + plot.width * CGFloat(index) / CGFloat(bins.count - 1),
+                            y: plot.maxY - plot.height * CGFloat(value))
+                        if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                    }
+                    return path
+                }
+                var fill = curve(snapshot.lumaBins)
+                fill.addLine(to: CGPoint(x: plot.maxX, y: plot.maxY)); fill.addLine(to: CGPoint(x: plot.minX, y: plot.maxY))
+                fill.closeSubpath()
+                context.fill(fill, with: .color(.white.opacity(0.25)))
+                context.stroke(curve(snapshot.lumaBins), with: .color(.white.opacity(0.85)), lineWidth: 1)
+                context.blendMode = .plusLighter
+                context.stroke(curve(snapshot.redBins), with: .color(Color(red: 1, green: 0.25, blue: 0.25).opacity(0.85)), lineWidth: 0.9)
+                context.stroke(curve(snapshot.greenBins), with: .color(Color(red: 0.25, green: 1, blue: 0.35).opacity(0.85)), lineWidth: 0.9)
+                context.stroke(curve(snapshot.blueBins), with: .color(Color(red: 0.35, green: 0.5, blue: 1).opacity(0.9)), lineWidth: 0.9)
+                context.blendMode = .normal
+                if snapshot.clipLow > 0.005 {
+                    context.fill(Path(CGRect(x: plot.minX, y: plot.minY, width: 3, height: plot.height)), with: .color(.blue.opacity(0.9)))
+                }
+                if snapshot.clipHigh > 0.005 {
+                    context.fill(Path(CGRect(x: plot.maxX - 3, y: plot.minY, width: 3, height: plot.height)), with: .color(.red.opacity(0.9)))
+                }
+            }
+            HStack {
+                Text(snapshot.map { String(format: "◀ %.1f%%", $0.clipLow * 100) } ?? "◀ –")
+                Spacer()
+                Text("0   64   128   192   255")
+                Spacer()
+                Text(snapshot.map { String(format: "%.1f%% ▶", $0.clipHigh * 100) } ?? "– ▶")
+            }
+            .font(.system(size: 7).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.6))
+        }
+    }
+}
+
+private struct ScopeGraticule: View {
+    var labelsOnLeft = true
+    var body: some View {
+        Canvas { context, size in
+            for (index, fraction) in [0.0, 0.25, 0.5, 0.75, 1.0].enumerated() {
+                let y = size.height * (1 - CGFloat(fraction))
+                var line = Path()
+                line.move(to: CGPoint(x: 0, y: y)); line.addLine(to: CGPoint(x: size.width, y: y))
+                let edge = index == 0 || index == 4
+                context.stroke(line, with: .color(.white.opacity(edge ? 0.38 : 0.16)),
+                               style: StrokeStyle(lineWidth: 0.5, dash: edge ? [] : [2, 2]))
+                context.draw(Text("\(Int(fraction * 100))").font(.system(size: 6)).foregroundColor(.white.opacity(0.55)),
+                             at: CGPoint(x: 1, y: min(max(y, 4), size.height - 4)), anchor: .leading)
             }
         }
-        let maximum = max(histogram.max() ?? 1, 1)
-        return histogram.map { CGFloat($0) / CGFloat(maximum) }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct WaveformScope: View {
+    let image: CGImage?
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.35)
+            if let image {
+                Image(decorative: image, scale: 1).resizable().interpolation(.medium)
+            }
+            ScopeGraticule()
+        }
+    }
+}
+
+private struct ParadeScope: View {
+    let images: [CGImage]
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.35)
+            HStack(spacing: 0) {
+                ForEach(Array(images.enumerated()), id: \.offset) { _, image in
+                    Image(decorative: image, scale: 1).resizable().interpolation(.medium)
+                }
+            }
+            ScopeGraticule()
+            HStack {
+                ForEach(Array(["R", "G", "B"].enumerated()), id: \.offset) { index, name in
+                    Text(name).font(.system(size: 7, weight: .bold))
+                        .foregroundStyle([Color.red, .green, .blue][index].opacity(0.85))
+                        .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 3)
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+}
+
+private struct VectorscopeScope: View {
+    let image: CGImage?
+    /// BT.709 chroma of the 100% colour bars, as (Cb, Cr) offsets from neutral.
+    private static let targets: [(String, Double, Double, Color)] = [
+        ("R", -0.1146, 0.5, .red), ("Mg", 0.3854, 0.4542, .pink), ("B", 0.5, -0.0458, .blue),
+        ("Cy", 0.1146, -0.5, .cyan), ("G", -0.3854, -0.4542, .green), ("Yl", -0.5, 0.0458, .yellow)
+    ]
+
+    var body: some View {
+        ZStack {
+            Circle().fill(.black.opacity(0.35))
+            if let image {
+                Image(decorative: image, scale: 1).resizable().interpolation(.medium)
+                    .clipShape(Circle())
+            }
+            Canvas { context, size in
+                let side = min(size.width, size.height)
+                let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                let radius = side / 2
+                for fraction in [0.25, 0.5, 0.75, 1.0] {
+                    let ring = Path(ellipseIn: CGRect(x: center.x - radius * fraction, y: center.y - radius * fraction,
+                                                      width: radius * 2 * fraction, height: radius * 2 * fraction))
+                    context.stroke(ring, with: .color(.white.opacity(fraction == 1 ? 0.4 : 0.16)), lineWidth: 0.5)
+                }
+                var cross = Path()
+                cross.move(to: CGPoint(x: center.x - radius, y: center.y)); cross.addLine(to: CGPoint(x: center.x + radius, y: center.y))
+                cross.move(to: CGPoint(x: center.x, y: center.y - radius)); cross.addLine(to: CGPoint(x: center.x, y: center.y + radius))
+                context.stroke(cross, with: .color(.white.opacity(0.16)), lineWidth: 0.5)
+                // Skin-tone line: about 123 degrees counter-clockwise from the +Cb axis.
+                var skin = Path()
+                skin.move(to: center)
+                skin.addLine(to: CGPoint(x: center.x + radius * CGFloat(cos(123 * Double.pi / 180)),
+                                         y: center.y - radius * CGFloat(sin(123 * Double.pi / 180))))
+                context.stroke(skin, with: .color(Color.orange.opacity(0.7)), style: StrokeStyle(lineWidth: 0.8, dash: [3, 2]))
+                for (name, cb, cr, color) in Self.targets {
+                    let point = CGPoint(x: center.x + radius * CGFloat(cb) * 2, y: center.y - radius * CGFloat(cr) * 2)
+                    context.stroke(Path(CGRect(x: point.x - 3.5, y: point.y - 3.5, width: 7, height: 7)),
+                                   with: .color(color.opacity(0.9)), lineWidth: 0.8)
+                    context.draw(Text(name).font(.system(size: 6, weight: .bold)).foregroundColor(color.opacity(0.9)),
+                                 at: CGPoint(x: point.x + (point.x >= center.x ? -9 : 9),
+                                             y: point.y + (point.y >= center.y ? -7 : 7)))
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

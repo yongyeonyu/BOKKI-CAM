@@ -346,7 +346,17 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     /// Apply roll leveling to one sensor's encoded image when a shutter roll was
     /// captured. Falls back to the original bytes if no roll or leveling fails.
-    static func horizonLevelled(_ data: Data, rollRadians: Double?, isHEIF: Bool) -> Data {
+    static func horizonLevelled(
+        _ data: Data, rollRadians: Double?, fixedCropRadians: Double? = nil, isHEIF: Bool
+    ) -> Data {
+        if let fixed = fixedCropRadians {
+            // LEVELFIX1030: one fixed size for every shot; the corrected tilt stops at the fixed angle.
+            let roll = HorizonLeveling.clampedRoll(
+                rollRadians.flatMap { $0.isFinite ? $0 : nil } ?? 0, fixedCropRadians: fixed)
+            return HorizonLeveling.level(
+                data, rollRadians: roll, fixedCropRadians: fixed, outputFormat: isHEIF ? .heic : .jpeg
+            ) ?? data
+        }
         guard let roll = rollRadians, roll.isFinite,
               abs(roll) > (0.5 * .pi / 180) else { return data }
         return HorizonLeveling.level(
@@ -1304,6 +1314,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         requestedPhotoDimensions: MultiPhotoDimensions? = nil,
         maximumPhotoPixelCount: Int? = nil,
         horizonRollRadians: Double? = nil,
+        horizonFixedCropRadians: Double? = nil,
         horizonOutputIsHEIF: Bool = true
     ) async throws -> MultiPhotoStagedResult {
         let operation = try captureOperation.beginOperation()
@@ -1549,13 +1560,13 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             do {
                 let output = try Self.resizedPhotoData(item.data, requested: requested)
                 dataByAssetID[assetID] = Self.horizonLevelled(
-                    output.data, rollRadians: horizonRollRadians, isHEIF: horizonOutputIsHEIF
+                    output.data, rollRadians: horizonRollRadians, fixedCropRadians: horizonFixedCropRadians, isHEIF: horizonOutputIsHEIF
                 )
                 appliedDimensions[item.role] = output.dimensions
             } catch {
                 // Preserve the captured image if encoding the smaller copy fails.
                 dataByAssetID[assetID] = Self.horizonLevelled(
-                    item.data, rollRadians: horizonRollRadians, isHEIF: horizonOutputIsHEIF
+                    item.data, rollRadians: horizonRollRadians, fixedCropRadians: horizonFixedCropRadians, isHEIF: horizonOutputIsHEIF
                 )
                 appliedDimensions[item.role] = item.appliedPhotoDimensions
                 emit("photo_resize_failed", ["role": item.role.rawValue, "error": error.localizedDescription])

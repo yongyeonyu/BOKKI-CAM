@@ -2341,7 +2341,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(
             capability.availableModes,
             // SPTDEL2801: Spatial Video is not selectable even when supported.
-            [.cinematic, .video, .multiPhoto, .dualAspect, .creator, .photo, .portrait]
+            [.cinematic, .video, .creator, .multiPhoto, .dualAspect, .photo, .portrait]
         )
         XCTAssertFalse(capability.availableModes.contains(.pano))
         XCTAssertFalse(capability.availableModes.contains(.dualCapture))

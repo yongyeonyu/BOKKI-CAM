@@ -233,6 +233,9 @@ struct CameraControlsView: View {
     /// UXOPT09: a mode change is still reconfiguring the capture session. The mode label already
     /// shows the destination, so without this the rail looks settled while the preview is not.
     var isModeTransitioning: Bool = false
+    /// SAVEFMT1030: RAW is chosen from the top-right format menu; it needs the controller's RAW setup.
+    var sensorRAWAvailable: Bool = false
+    var onSelectSensorRAW: () -> Void = {}
     let resourceHealth: CameraResourceHealth
     let configuredOverlayGridSlots: Set<CameraOverlayGridSlot>
     let configuredOverlayPhotoSlots: Set<CameraOverlayGridSlot>
@@ -270,6 +273,8 @@ struct CameraControlsView: View {
     let onMultiPhotoCompositionFOVChanged: (MultiPhotoCompositionFOV) -> Void
     let videoCaptureCropSize: CGSize?
     let photoCaptureCropSize: CGSize?
+    /// LEVEL100: share of the full raster kept by the leveling crop, shown beside the resolution.
+    var photoOutputPercent: Int? = nil
     let multiVideoCapturePixelSizes: [MultiCamPreviewPane: CGSize]
     let orientationLock: CameraOrientationLock
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
@@ -337,6 +342,8 @@ struct CameraControlsView: View {
         recordingRestartQueued: Bool = false,
         isCaptureReady: Bool = false,
         isModeTransitioning: Bool = false,
+        sensorRAWAvailable: Bool = false,
+        onSelectSensorRAW: @escaping () -> Void = {},
         resourceHealth: CameraResourceHealth = .unavailable,
         configuredOverlayGridSlots: Set<CameraOverlayGridSlot> = [],
         configuredOverlayPhotoSlots: Set<CameraOverlayGridSlot> = [],
@@ -371,6 +378,7 @@ struct CameraControlsView: View {
         onOrientationLockChanged: @escaping (CameraOrientationLock) -> Void = { _ in },
         videoCaptureCropSize: CGSize? = nil,
         photoCaptureCropSize: CGSize? = nil,
+        photoOutputPercent: Int? = nil,
         multiVideoCapturePixelSizes: [MultiCamPreviewPane: CGSize] = [:],
         onLensStripFrameChanged: ((CGRect) -> Void)? = nil,
         onTopBarFrameChanged: ((CGRect) -> Void)? = nil,
@@ -401,6 +409,8 @@ struct CameraControlsView: View {
         self.recordingRestartQueued = recordingRestartQueued
         self.isCaptureReady = isCaptureReady
         self.isModeTransitioning = isModeTransitioning
+        self.sensorRAWAvailable = sensorRAWAvailable
+        self.onSelectSensorRAW = onSelectSensorRAW
         self.resourceHealth = resourceHealth
         self.configuredOverlayGridSlots = configuredOverlayGridSlots
         self.configuredOverlayPhotoSlots = configuredOverlayPhotoSlots
@@ -433,6 +443,7 @@ struct CameraControlsView: View {
         self.onMultiPhotoCompositionFOVChanged = onMultiPhotoCompositionFOVChanged
         self.videoCaptureCropSize = videoCaptureCropSize
         self.photoCaptureCropSize = photoCaptureCropSize
+        self.photoOutputPercent = photoOutputPercent
         self.multiVideoCapturePixelSizes = multiVideoCapturePixelSizes
         self.onLensStripFrameChanged = onLensStripFrameChanged
         self.onTopBarFrameChanged = onTopBarFrameChanged
@@ -720,31 +731,65 @@ struct CameraControlsView: View {
             .accessibilityLabel("\(cameraUIString("camera.menu.resolution")), \(label)")
     }
 
-    /// Right-of-Dynamic-Island chip: capture format (codec) — read-only display.
+    /// Right-of-Dynamic-Island chip: save format. Video picks the movie container (MP4/MOV);
+    /// photo picks HEIC/PNG/JPG/RAW. The codec (HEVC/H.264) stays in the settings menu.
     @ViewBuilder
     private var topFormatTrailingControl: some View {
-        let text: String = {
-            if mode.requiresVideoRecording {
-                // All video-recording modes (video, creator, multi-camera)
-                // share settings.videoCodec — show it in the trailing widget.
-                return settings.videoCodec.rawValue.uppercased()
+        if mode.requiresVideoRecording {
+            // All video-recording modes (video, creator, multi-camera) share the container choice.
+            let container: CaptureVideoContainer = settings.videoCodec == .proRes422 ? .mov : settings.videoContainer
+            saveFormatMenu(title: container.title) {
+                ForEach(CaptureVideoContainer.allCases, id: \.self) { choice in
+                    Button(choice.title) {
+                        settings.videoContainerChoice = choice
+                        notifySettingsChanged()
+                    }
+                    .disabled(choice == .mp4 && settings.videoCodec == .proRes422)
+                }
             }
-            if mode.isPhotoMode {
-                return photoCodecTitle
+        } else if mode.isPhotoMode {
+            saveFormatMenu(title: photoSaveFormatTitle) {
+                Button("HEIC") { selectPhotoSaveFormat(codec: .heif, png: false) }
+                    .disabled(!capability.photoQuality.supportsHEIF)
+                Button("PNG") { selectPhotoSaveFormat(codec: capability.photoQuality.supportsHEIF ? .heif : .jpeg, png: true) }
+                Button("JPG") { selectPhotoSaveFormat(codec: .jpeg, png: false) }
+                if mode == .photo {
+                    Button("RAW") { onSelectSensorRAW() }
+                        .disabled(!sensorRAWAvailable)
+                }
             }
-            return ""
-        }()
-        if !text.isEmpty {
-            Text(text)
+        }
+    }
+
+    private var photoSaveFormatTitle: String {
+        switch settings.photoCodec {
+        case .raw: "RAW"
+        case .jpeg: "JPG"
+        case .heif: settings.savesPhotoAsPNG ? "PNG" : "HEIC"
+        }
+    }
+
+    private func selectPhotoSaveFormat(codec: CapturePhotoCodec, png: Bool) {
+        settings.photoCodec = codec
+        settings.photoPNGChoice = png
+        notifySettingsChanged()
+    }
+
+    private func saveFormatMenu<Items: View>(title: String, @ViewBuilder items: () -> Items) -> some View {
+        Menu {
+            items()
+        } label: {
+            Text(title)
                 .font(.system(size: 9, weight: .semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
                 .foregroundStyle(.white)
                 .frame(width: CameraUIControlMetrics.trailingStatusItemSize,
                        height: CameraUIControlMetrics.trailingStatusItemSize)
-                .accessibilityLabel("Format \(text)")
-                .accessibilityIdentifier("shotguide.camera.formatTrailing")
         }
+        .disabled(isRecording)
+        .accessibilityLabel("Save format \(title)")
+        .accessibilityIdentifier("shotguide.camera.formatTrailing")
     }
 
     private var dualVideoSummaryControl: some View {
@@ -3005,7 +3050,7 @@ struct CameraControlsView: View {
         if mode == .multiPhoto { return "Per Sensor" }
         if mode == .photo || mode == .portrait {
             guard let size = photoCaptureCropSize else { return "Pending" }
-            return "\(Int(size.width)) × \(Int(size.height))"
+            return "\(Int(size.width)) × \(Int(size.height))" + (photoOutputPercent.map { " · \($0)%" } ?? "")
         }
         if mode.isPhotoMode { return "Pending" }
         return Self.resolutionOnly(settings.photoResolution.displayLabel(portrait: outputIsPortrait))

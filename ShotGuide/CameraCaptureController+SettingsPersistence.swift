@@ -184,13 +184,11 @@ extension CameraCaptureController {
             ?? settings.dualBackFrameRate
         settings.dualFrontLensID = defaults.string(forKey: "camera.video.dual.front.lensID")
         settings.dualBackLensID = defaults.string(forKey: "camera.video.dual.back.lensID")
-        let storedInterval = defaults.double(forKey: "camera.timeLapse.interval")
-        if defaults.object(forKey: "camera.timeLapse.interval") != nil,
-           [0, 0.5, 1, 2, 5, 10, 30].contains(storedInterval) {
-            // 0.5 was the old Time Lapse default, before interval capture was
-            // folded into Video. It was never an explicit Video menu choice.
-            settings.timeLapseIntervalSeconds = storedInterval == 0.5 && settings.mode != .timeLapse
-                ? 0 : storedInterval
+        // INTERVAL1031: interval capture moved to Photo; a stored Video interval must not keep
+        // turning every video into a time-lapse that can no longer be switched off.
+        settings.timeLapseIntervalSeconds = 0
+        if let storedPhotoInterval = defaults.object(forKey: "camera.photo.interval") as? Double, storedPhotoInterval > 0 {
+            settings.photoIntervalChoice = storedPhotoInterval
         }
         settings.videoCaptureFraming = defaults.string(forKey: "camera.video.captureFraming")
             .flatMap(VideoCaptureFraming.init(rawValue:)) ?? .automatic
@@ -225,6 +223,19 @@ extension CameraCaptureController {
         settings.savePerRouteWAV = defaults.object(
             forKey: "camera.audio.savePerRouteWAV"
         ) as? Bool ?? false
+        settings.videoContainerChoice = defaults.string(forKey: "camera.save.videoContainer")
+            .flatMap(CaptureVideoContainer.init(rawValue:))
+        settings.photoPNGChoice = defaults.object(forKey: "camera.save.photoPNG") as? Bool
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        // SAVEFMT1030: devicectl checks pick the save format by argument.
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugSaveMP4") { settings.videoContainerChoice = .mp4 }
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugSavePNG") { settings.photoPNGChoice = true }
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugSaveReset") {
+            settings.videoContainerChoice = .mov
+            settings.photoPNGChoice = false
+            Self.saveSettings(settings)
+        }
+        #endif
         settings.microphoneMode = defaults.string(forKey: "camera.audio.microphoneMode")
             .flatMap(CaptureMicrophoneMode.init(rawValue:))
         // HZDFLT2701: Horizon Lock is opt-in for each fresh app launch.
@@ -327,7 +338,7 @@ extension CameraCaptureController {
         } else {
             defaults.removeObject(forKey: "camera.video.dual.back.lensID")
         }
-        defaults.set(settings.timeLapseIntervalSeconds, forKey: "camera.timeLapse.interval")
+        defaults.set(settings.photoIntervalSeconds, forKey: "camera.photo.interval")
         defaults.set(settings.videoCaptureFraming.rawValue, forKey: "camera.video.captureFraming")
         defaults.set(
             settings.locationTaggingEnabled,
@@ -347,6 +358,8 @@ extension CameraCaptureController {
             settings.savePerRouteWAV,
             forKey: "camera.audio.savePerRouteWAV"
         )
+        defaults.set(settings.videoContainer.rawValue, forKey: "camera.save.videoContainer")
+        defaults.set(settings.savesPhotoAsPNG, forKey: "camera.save.photoPNG")
         defaults.set(settings.effectiveMicrophoneMode.rawValue, forKey: "camera.audio.microphoneMode")
         defaults.set(settings.horizonLockMode.rawValue, forKey: "camera.video.horizonLockMode")
         // UIMIN1017A: this used to be removed on every save, which threw the

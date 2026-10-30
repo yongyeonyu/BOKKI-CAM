@@ -1,10 +1,13 @@
 import AVKit
 import CameraContracts
 import CameraCore
+import CoreLocation
+import ImageIO
 import Photos
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct PhotoLibraryView: View {
     let recentCapture: CaptureResult?
@@ -18,6 +21,9 @@ struct PhotoLibraryView: View {
     @State private var followsRecentCapture = true
     @State private var gestureAxis: AlbumGestureAxis?
     @State private var horizontalDrag: CGFloat = 0
+    @State private var viewportWidth: CGFloat = 1
+    @State private var infoDetailLines: [String: [String]] = [:]
+    @AppStorage("shotguide.album.showsPhotoInfoOverlay") private var showsPhotoInfoOverlay = false
     @State private var dismissTranslation: CGFloat = 0
     @State private var isDismissing = false
     @State private var showsGrid = false
@@ -192,6 +198,14 @@ struct PhotoLibraryView: View {
                     alignment: .topLeading
                 )
                 .clipped()
+                .onChange(of: proxy.size.width, initial: true) { _, width in viewportWidth = width }
+                .task(id: "\(showsPhotoInfoOverlay)-\(store.assets[safe: selection]?.id ?? "")") { await loadInfoDetails() }
+                .overlay(alignment: .bottomLeading) {
+                    if showsPhotoInfoOverlay, let asset = store.assets[safe: selection] {
+                        photoInfoOverlay(for: asset)
+                            .opacity(showsChrome ? 1 : 0)
+                    }
+                }
                 .contentShape(Rectangle())
                 .offset(y: dismissTranslation)
                 .opacity(max(0.2, 1 - dismissTranslation / max(proxy.size.height, 1) * 0.45))
@@ -204,6 +218,7 @@ struct PhotoLibraryView: View {
 
             PhotoLibraryFilmstrip(assets: store.assets,
                                  selectedID: store.assets[safe: selection]?.id,
+                                 dragFraction: horizontalDrag / max(viewportWidth, 1),
                                  select: selectAsset)
                 .opacity(showsChrome ? 1 : 0).allowsHitTesting(showsChrome).accessibilityHidden(!showsChrome)
             albumToolbar.opacity(showsChrome ? 1 : 0).allowsHitTesting(showsChrome).accessibilityHidden(!showsChrome)
@@ -220,7 +235,7 @@ struct PhotoLibraryView: View {
         .alert("No depth data", isPresented: $depthUnavailable) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("This photo has no depth information to adjust.")
+            Text("This photo has no depth information to adjust. Turn on Portrait effects in the aperture panel before shooting.")
         }
     }
 
@@ -262,15 +277,15 @@ struct PhotoLibraryView: View {
 
     private var albumToolbar: some View {
         HStack {
+            // ALBUMVIEW1030: view mode switch. The thumbnail strip already covers browsing.
             Button {
-                followsRecentCapture = false
-                playbackCoordinator.pauseAll()
-                showsGrid = true
+                showsPhotoInfoOverlay.toggle()
             } label: {
-                Image(systemName: "square.grid.3x3.fill").frame(width: 48, height: 44)
+                Image(systemName: showsPhotoInfoOverlay ? "text.alignleft" : "photo")
+                    .frame(width: 48, height: 44)
             }
-            .accessibilityLabel("All Photos")
-            .accessibilityIdentifier("shotguide.photo.library.showGrid")
+            .accessibilityLabel(showsPhotoInfoOverlay ? "Hide photo info" : "Show photo info")
+            .accessibilityIdentifier("shotguide.photo.library.viewMode")
             Spacer()
             Text("\(selection + 1) / \(store.assets.count)")
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -304,6 +319,30 @@ struct PhotoLibraryView: View {
             .accessibilityIdentifier("shotguide.photo.library.delete")
         }
         .foregroundStyle(.white).padding(.horizontal, 12)
+    }
+
+    /// ALBUMVIEW1030: small, bottom-left detail lines at 80% white. Everything Photos and the file
+    /// itself can tell: file, size, date, place, camera and exposure, and for movies the tracks.
+    private func photoInfoOverlay(for item: PhotoLibraryAsset) -> some View {
+        let lines = PhotoLibraryInfoReader.basicLines(for: item) + (infoDetailLines[item.id] ?? [])
+        return VStack(alignment: .leading, spacing: 1) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in Text(line) }
+        }
+        .font(.system(size: 10, weight: .regular).monospacedDigit())
+        .foregroundStyle(.white.opacity(0.8))
+        .shadow(color: .black.opacity(0.6), radius: 1.5)
+        .padding(.leading, 16)
+        .padding(.bottom, 8)
+        .allowsHitTesting(false)
+        .accessibilityIdentifier("shotguide.photo.library.infoOverlay")
+    }
+
+    private func loadInfoDetails() async {
+        guard showsPhotoInfoOverlay, let item = store.assets[safe: selection],
+              infoDetailLines[item.id] == nil else { return }
+        let lines = await PhotoLibraryInfoReader.detailLines(for: item)
+        guard !Task.isCancelled else { return }
+        infoDetailLines[item.id] = lines
     }
 
     /// ADJ1030: reopens the depth-of-field screen for a photo whose file carries depth.
@@ -693,5 +732,215 @@ enum PhotoLibraryDeletion {
                 CameraDiagnostics.shared.record(error: error, event: "photo_library_delete_failed")
             }
         }
+    }
+}
+
+
+/// ALBUMVIEW1030: reads every detail available for the album's current item. Basic lines come from
+/// Photos synchronously; the file's own metadata (EXIF, tracks) is read off the main thread.
+enum PhotoLibraryInfoReader {
+    static func basicLines(for item: PhotoLibraryAsset) -> [String] {
+        let asset = item.asset
+        var lines: [String] = []
+        let resources = PHAssetResource.assetResources(for: asset)
+        let wanted: PHAssetResourceType = item.kind == .video ? .video : .photo
+        if let primary = resources.first(where: { $0.type == wanted }) ?? resources.first {
+            var file = primary.originalFilename
+            if let type = UTType(primary.uniformTypeIdentifier) {
+                file += " · " + (type.preferredFilenameExtension ?? type.identifier).uppercased()
+            }
+            if let bytes = (primary.value(forKey: "fileSize") as? NSNumber)?.int64Value {
+                file += " · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+            }
+            lines.append(file)
+            if resources.count > 1 {
+                lines.append("Files " + resources.map { typeName($0.type) }.joined(separator: ", "))
+            }
+        }
+        let megapixels = Double(asset.pixelWidth * asset.pixelHeight) / 1_000_000
+        lines.append("\(asset.pixelWidth) × \(asset.pixelHeight) · " + String(format: "%.1f MP", megapixels))
+        if item.kind == .video {
+            lines.append("Length " + Duration.seconds(asset.duration).formatted(.time(pattern: .minuteSecond)))
+        }
+        if let created = asset.creationDate {
+            lines.append("Taken " + created.formatted(.dateTime.year().month().day().hour().minute().second()))
+        }
+        if let modified = asset.modificationDate, modified != asset.creationDate {
+            lines.append("Edited " + modified.formatted(.dateTime.year().month().day().hour().minute()))
+        }
+        if let location = asset.location {
+            var place = String(format: "%.5f, %.5f", location.coordinate.latitude, location.coordinate.longitude)
+            if location.verticalAccuracy >= 0 { place += String(format: " · %.0f m", location.altitude) }
+            if location.horizontalAccuracy >= 0 { place += String(format: " · ±%.0f m", location.horizontalAccuracy) }
+            lines.append(place)
+        }
+        let flags = subtypeNames(asset.mediaSubtypes) + (asset.isFavorite ? ["Favorite"] : [])
+            + (asset.hasAdjustments ? ["Adjusted"] : [])
+        if !flags.isEmpty { lines.append(flags.joined(separator: " · ")) }
+        return lines
+    }
+
+    static func detailLines(for item: PhotoLibraryAsset) async -> [String] {
+        item.kind == .video ? await videoLines(item.asset) : await photoLines(item.asset)
+    }
+
+    private static func photoLines(_ asset: PHAsset) async -> [String] {
+        let url: URL? = await withCheckedContinuation { continuation in
+            let options = PHContentEditingInputRequestOptions()
+            options.isNetworkAccessAllowed = false
+            var resumed = false
+            asset.requestContentEditingInput(with: options) { input, _ in
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: input?.fullSizeImageURL)
+            }
+        }
+        guard let url, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return [] }
+        var lines: [String] = []
+        let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+        let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
+        let camera = [tiff[kCGImagePropertyTIFFMake] as? String, tiff[kCGImagePropertyTIFFModel] as? String]
+            .compactMap { $0 }.joined(separator: " ")
+        if !camera.isEmpty { lines.append(camera) }
+        if let lens = exif[kCGImagePropertyExifLensModel] as? String { lines.append(lens) }
+        var exposure: [String] = []
+        if let iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first { exposure.append("ISO \(iso)") }
+        if let time = exif[kCGImagePropertyExifExposureTime] as? Double, time > 0 {
+            exposure.append(time < 1 ? "1/\(Int((1 / time).rounded())) s" : String(format: "%.1f s", time))
+        }
+        if let f = exif[kCGImagePropertyExifFNumber] as? Double { exposure.append(String(format: "f/%.1f", f)) }
+        if let focal = exif[kCGImagePropertyExifFocalLength] as? Double { exposure.append(String(format: "%.1f mm", focal)) }
+        if let focal35 = exif[kCGImagePropertyExifFocalLenIn35mmFilm] as? Int { exposure.append("\(focal35) mm eq") }
+        if !exposure.isEmpty { lines.append(exposure.joined(separator: " · ")) }
+        if let bias = exif[kCGImagePropertyExifExposureBiasValue] as? Double, bias != 0 {
+            lines.append(String(format: "EV %+.1f", bias))
+        }
+        var format: [String] = []
+        if let profile = properties[kCGImagePropertyProfileName] as? String { format.append(profile) }
+        if let depth = properties[kCGImagePropertyDepth] as? Int { format.append("\(depth)-bit") }
+        if let model = properties[kCGImagePropertyColorModel] as? String { format.append(model) }
+        if let dpi = properties[kCGImagePropertyDPIWidth] as? Double { format.append("\(Int(dpi)) dpi") }
+        if !format.isEmpty { lines.append(format.joined(separator: " · ")) }
+        var extras: [String] = []
+        if let flash = exif[kCGImagePropertyExifFlash] as? Int, flash & 1 == 1 { extras.append("Flash") }
+        if CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, kCGImageAuxiliaryDataTypeDisparity) != nil
+            || CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, kCGImageAuxiliaryDataTypeDepth) != nil {
+            extras.append("Depth data")
+        }
+        if CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, kCGImageAuxiliaryDataTypePortraitEffectsMatte) != nil {
+            extras.append("Portrait matte")
+        }
+        if let orientation = properties[kCGImagePropertyOrientation] as? Int, orientation != 1 {
+            extras.append("Orientation \(orientation)")
+        }
+        if !extras.isEmpty { lines.append(extras.joined(separator: " · ")) }
+        return lines
+    }
+
+    private static func videoLines(_ asset: PHAsset) async -> [String] {
+        let avAsset: AVAsset? = await withCheckedContinuation { continuation in
+            let options = PHVideoRequestOptions()
+            options.isNetworkAccessAllowed = false
+            var resumed = false
+            PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: avAsset)
+            }
+        }
+        guard let avAsset else { return [] }
+        var lines: [String] = []
+        if let track = try? await avAsset.loadTracks(withMediaType: .video).first {
+            var video: [String] = []
+            if let formats = try? await track.load(.formatDescriptions), let format = formats.first {
+                video.append(codecName(CMFormatDescriptionGetMediaSubType(format)))
+                if let extensions = CMFormatDescriptionGetExtensions(format) as? [String: Any] {
+                    video.append(dynamicRange(extensions))
+                    if let primaries = extensions[kCMFormatDescriptionExtension_ColorPrimaries as String] as? String {
+                        video.append(primaries.replacingOccurrences(of: "ITU_R_", with: "BT."))
+                    }
+                }
+            }
+            if let fps = try? await track.load(.nominalFrameRate), fps > 0 { video.append(String(format: "%.2f fps", fps)) }
+            if let rate = try? await track.load(.estimatedDataRate), rate > 0 {
+                video.append(String(format: "%.1f Mbps", rate / 1_000_000))
+            }
+            lines.append(video.joined(separator: " · "))
+            if let transform = try? await track.load(.preferredTransform) {
+                let angle = Int((atan2(transform.b, transform.a) * 180 / .pi).rounded())
+                if angle != 0 { lines.append("Rotation \(angle)°") }
+            }
+        }
+        if let audio = try? await avAsset.loadTracks(withMediaType: .audio) {
+            if let track = audio.first, let formats = try? await track.load(.formatDescriptions),
+               let format = formats.first {
+                var line = "Audio " + codecName(CMFormatDescriptionGetMediaSubType(format))
+                if let basic = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee {
+                    line += String(format: " · %.1f kHz · %d ch", basic.mSampleRate / 1000, Int(basic.mChannelsPerFrame))
+                }
+                if let rate = try? await track.load(.estimatedDataRate), rate > 0 {
+                    line += String(format: " · %.0f kbps", rate / 1000)
+                }
+                if audio.count > 1 { line += " · \(audio.count) tracks" }
+                lines.append(line)
+            } else {
+                lines.append("No audio")
+            }
+        }
+        return lines
+    }
+
+    private static func dynamicRange(_ extensions: [String: Any]) -> String {
+        switch extensions[kCMFormatDescriptionExtension_TransferFunction as String] as? String {
+        case "ITU_R_2100_HLG": return "HLG HDR"
+        case "SMPTE_ST_2084_PQ": return "PQ HDR"
+        default: return "SDR"
+        }
+    }
+
+    private static func codecName(_ code: FourCharCode) -> String {
+        let text = String(format: "%c%c%c%c", (code >> 24) & 255, (code >> 16) & 255, (code >> 8) & 255, code & 255)
+        switch text {
+        case "hvc1", "hev1": return "HEVC"
+        case "avc1": return "H.264"
+        case "av01": return "AV1"
+        case "mp4a": return "AAC"
+        case "lpcm": return "PCM"
+        case "apch", "apcn", "apcs", "apco", "ap4h", "ap4x": return "ProRes"
+        default: return text.trimmingCharacters(in: .whitespaces)
+        }
+    }
+
+    private static func typeName(_ type: PHAssetResourceType) -> String {
+        switch type {
+        case .photo: "photo"
+        case .video: "video"
+        case .audio: "audio"
+        case .alternatePhoto: "alt photo"
+        case .fullSizePhoto: "edited photo"
+        case .fullSizeVideo: "edited video"
+        case .adjustmentData: "adjustments"
+        case .adjustmentBasePhoto: "base photo"
+        case .pairedVideo: "live video"
+        case .fullSizePairedVideo: "edited live video"
+        case .adjustmentBasePairedVideo: "base live video"
+        case .adjustmentBaseVideo: "base video"
+        case .photoProxy: "proxy"
+        @unknown default: "other"
+        }
+    }
+
+    private static func subtypeNames(_ subtypes: PHAssetMediaSubtype) -> [String] {
+        var names: [String] = []
+        if subtypes.contains(.photoHDR) { names.append("HDR") }
+        if subtypes.contains(.photoLive) { names.append("Live Photo") }
+        if subtypes.contains(.photoPanorama) { names.append("Panorama") }
+        if subtypes.contains(.photoScreenshot) { names.append("Screenshot") }
+        if subtypes.contains(.photoDepthEffect) { names.append("Depth effect") }
+        if subtypes.contains(.videoHighFrameRate) { names.append("Slo-mo") }
+        if subtypes.contains(.videoTimelapse) { names.append("Time-lapse") }
+        if subtypes.contains(.videoCinematic) { names.append("Cinematic") }
+        return names
     }
 }

@@ -733,10 +733,11 @@ public struct CaptureCapability: Codable, Equatable, Sendable {
         var result: [CameraMode] = []
         if supportsCinematic { result.append(.cinematic) }
         result.append(.video)
+        // MODEORDER1031: Creator follows Video in the bottom rail.
+        if supportsCreator { result.append(.creator) }
         if supportsDualCapture { result.append(.dualCapture) }
         if supportsMultiPhoto { result.append(.multiPhoto) }
         if supportsDualAspect { result.append(.dualAspect) }
-        if supportsCreator { result.append(.creator) }
         result.append(.photo)
         if supportsDepth { result.append(.portrait) }
         if supportsSpatialPhoto { result.append(.spatialPhoto) }

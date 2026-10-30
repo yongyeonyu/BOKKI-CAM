@@ -48,9 +48,9 @@ final class CameraModePolicyRegistryTests: XCTestCase {
             CameraModePolicyRegistry.standard.availableModes(for: capability),
             [
                 .video,
+                .creator,
                 .multiPhoto,
                 .dualAspect,
-                .creator,
                 .photo,
                 .portrait
             ]

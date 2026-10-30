@@ -35,6 +35,8 @@ struct MultiPhotoPreview: View {
     let service: MultiPhotoCaptureService
     let levelMonitor: CameraLevelMonitor
     let horizonLockEnabled: Bool
+    /// LEVELFIX1030: Multi Photo saves every sensor at one fixed size, cropped for this tilt.
+    private(set) var horizonFixedCropRadians: Double?
     let roles: [MultiCameraRole]
     @Binding var roleOrder: [MultiCameraRole]
     let layout: MultiPhotoPreviewLayout
@@ -63,6 +65,12 @@ struct MultiPhotoPreview: View {
     let sensorMenus: [MultiCameraRole: AnyView]
 
     @StateObject private var surfaces = MultiPhotoPreviewSurfaceCoordinator()
+    func horizonFixedCrop(_ radians: Double?) -> Self {
+        var copy = self
+        copy.horizonFixedCropRadians = radians
+        return copy
+    }
+
     @State private var previewInstanceID = UUID()
     @State private var repositioningRole: MultiCameraRole?
 
@@ -616,10 +624,9 @@ struct MultiPhotoPreview: View {
             }
             let horizonRoll: Double?
             if horizonLockEnabled {
-                guard let roll = levelMonitor.gravityRollRadians, roll.isFinite else {
-                    return "Output Pending · Awaiting Horizon angle"
-                }
-                horizonRoll = roll
+                // LEVEL100: with no usable angle (phone flat, motion not ready) the save path does
+                // not level either, so the readout shows the full size like Photo does.
+                horizonRoll = levelMonitor.gravityRollRadians.flatMap { $0.isFinite ? $0 : nil } ?? 0
             } else {
                 horizonRoll = nil
             }
@@ -628,6 +635,7 @@ struct MultiPhotoPreview: View {
                     source: size,
                     requested: requested,
                     horizonRollRadians: horizonRoll,
+                    fixedCropRadians: horizonFixedCropRadians,
                     captureRotationDegrees: orientation.sensor.photoRasterRotationDegrees(
                         forSensorAngle: orientation.captureRotationDegrees
                     )
@@ -635,7 +643,10 @@ struct MultiPhotoPreview: View {
                 return "Output Pending · Capture orientation readback"
             }
             if horizonLockEnabled {
-                return "Estimated leveled · \(Int(output.width)) × \(Int(output.height))"
+                // LEVEL100: same readout as Photo, with the share of the raster the leveling keeps.
+                let fullArea = resized.width * resized.height
+                let percent = fullArea > 0 ? Int((output.width * output.height / fullArea * 100).rounded()) : 100
+                return "Leveled · \(Int(output.width)) × \(Int(output.height)) · \(percent)%"
             }
             return "Estimated output · \(Int(output.width)) × \(Int(output.height)) · Crop unknown"
         }
@@ -669,6 +680,7 @@ struct MultiPhotoPreview: View {
                 PhotoHorizonCropOverlay(
                     monitor: levelMonitor,
                     source: resized,
+                    fixedCropRadians: horizonFixedCropRadians,
                     preview: multiPhotoContentRect(
                         sourceAspectRatio: sourceAspectRatio,
                         targetAspectRatio: targetAspectRatio,

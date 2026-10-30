@@ -42,7 +42,13 @@ struct PhotoLibraryThumbnail: View {
 struct PhotoLibraryFilmstrip: View {
     let assets: PhotoLibraryAssetCollection
     let selectedID: String?
+    /// Swipe progress of the photo pager, as a fraction of the viewport width. The strip moves
+    /// with it so the selected thumbnail stays under the center marker while the photo slides.
+    var dragFraction: CGFloat = 0
     let select: (PhotoLibraryAsset) -> Void
+
+    /// One thumbnail cell: 46 pt side + 2 pt padding on each side + 4 pt spacing.
+    private static let cellStride: CGFloat = 54
 
     var body: some View {
         ScrollViewReader { reader in
@@ -67,6 +73,7 @@ struct PhotoLibraryFilmstrip: View {
                     }
                 }
                 .padding(.horizontal, 18)
+                .offset(x: dragFraction * Self.cellStride)
             }
             .scrollIndicators(.hidden)
             .frame(height: 58)
@@ -74,9 +81,8 @@ struct PhotoLibraryFilmstrip: View {
                 if let selectedID { reader.scrollTo(selectedID, anchor: .center) }
             }
             .onChange(of: selectedID) { _, id in
-                if let id {
-                    withAnimation(.easeInOut(duration: 0.2)) { reader.scrollTo(id, anchor: .center) }
-                }
+                // No animation: the drag offset already moved the strip to the new cell.
+                if let id { reader.scrollTo(id, anchor: .center) }
             }
         }
         .accessibilityIdentifier("shotguide.photo.library.filmstrip")

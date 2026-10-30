@@ -231,10 +231,11 @@ public struct CameraModePolicyRegistry: Sendable {
         // capture pipelines remain for reuse from within video mode.
         .init(mode: .cinematic, group: .video, requirement: .cinematic),
         .init(mode: .video, group: .video, requirement: .camera),
+        // MODEORDER1031: Creator follows Video in the bottom rail.
+        .init(mode: .creator, group: .multiCamera, requirement: .creator),
         .init(mode: .dualCapture, group: .multiCamera, requirement: .dualCapture),
         .init(mode: .multiPhoto, group: .multiCamera, requirement: .multiPhoto),
         .init(mode: .dualAspect, group: .multiCamera, requirement: .dualAspect),
-        .init(mode: .creator, group: .multiCamera, requirement: .creator),
         .init(mode: .photo, group: .still, requirement: .camera),
         .init(mode: .portrait, group: .still, requirement: .depth),
         .init(mode: .spatialPhoto, group: .still, requirement: .spatialPhoto)
