@@ -1,3 +1,7 @@
+import CoreLocation
+import Photos
+import SwiftUI
+import UIKit
 import CameraMediaProcessing
 import CoreImage
 import CoreVideo
@@ -226,5 +230,308 @@ enum PortraitDepthBlurRenderer {
         guard let filter = CIFilter(name: "CIDepthBlurEffect", parameters: inputs),
               let output = filter.outputImage else { return nil }
         return output.cropped(to: extent)
+    }
+}
+
+
+extension PortraitLightingRenderer {
+    /// ADJ1030: person matte (white = person) from the capture's portrait matte, or from Vision.
+    static func personMatte(for image: CIImage, matte: CIImage?) -> CIImage? {
+        if let matte {
+            return CameraMaskCompositor.normalizedMask(matte, to: image.extent)
+        }
+        guard let background = try? CameraPersonMaskRenderer.backgroundMask(
+            for: image,
+            quality: CameraPersonMaskQualityPolicy.quality(for: .stillPhoto),
+            maximumDimension: 2048,
+            requiresPerson: true,
+            feathersEdges: false
+        ) else { return nil }
+        return CameraMaskCompositor.normalizedMask(background, to: image.extent)
+            .applyingFilter("CIColorInvert")
+    }
+
+    /// Subject and background get their own LUT (or none), alpha-blended through a feathered matte.
+    static func gradedPortraitImage(
+        _ image: CIImage,
+        matte: CIImage?,
+        subject: CameraLUTItem?,
+        background: CameraLUTItem?
+    ) -> CIImage {
+        let subject = subject.flatMap { $0.isIdentity ? nil : $0 }
+        let background = background.flatMap { $0.isIdentity ? nil : $0 }
+        guard subject != nil || background != nil, let matte else { return image }
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)
+        func graded(_ item: CameraLUTItem?) -> CIImage {
+            guard let item else { return image }
+            return CameraLUTRenderer.filteredImage(image, item: item, intensity: 1, colorSpace: p3) ?? image
+        }
+        let alpha = matte.clampedToExtent()
+            .applyingGaussianBlur(sigma: max(1, image.extent.width / 700))
+            .cropped(to: image.extent)
+        return graded(subject).applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: graded(background),
+            kCIInputMaskImageKey: alpha
+        ]).cropped(to: image.extent)
+    }
+
+    /// Full-resolution render for "Save copy": per-region LUT, then Apple's depth blur.
+    static func renderAdjustedPortrait(
+        review: PortraitDepthReview,
+        fNumber: Double,
+        subject: CameraLUTItem?,
+        background: CameraLUTItem?
+    ) -> Data? {
+        guard let image = CIImage(data: review.imageData, options: [.applyOrientationProperty: true]),
+              let aux = review.auxiliaryImages() else { return nil }
+        let disparity = aux.disparity
+        let matte = personMatte(for: image, matte: aux.matte)
+        let graded = gradedPortraitImage(image, matte: matte, subject: subject, background: background)
+        let output = PortraitDepthBlurRenderer.render(image: graded, disparity: disparity, matte: matte, fNumber: fNumber)
+        return encode(output ?? graded, codec: review.codec, sourceData: review.imageData)
+    }
+}
+
+/// ADJ1030: the still, depth plane and portrait matte kept in memory right after a Portrait
+/// capture so the depth of field can be changed before the adjusted copy is saved.
+struct PortraitDepthReview: Identifiable, Equatable, @unchecked Sendable {
+    let id = UUID()
+    let imageData: Data
+    /// Depth plane as PNG for a fresh capture; empty when the HEIF/JPEG carries it (`usesEmbeddedAuxiliary`).
+    let depthData: Data
+    let portraitEffectsMatte: Data?
+    let depthIsDisparity: Bool
+    let initialFNumber: Double
+    let codec: CapturePhotoCodec
+    let metadataSnapshot: CaptureMetadataSnapshot?
+    /// Photos album entry: depth and matte are read from the file's auxiliary images.
+    var usesEmbeddedAuxiliary = false
+    var creationDate: Date?
+    var location: CLLocation?
+
+    /// Disparity (larger = nearer) and the person matte (white = person) in the image's orientation.
+    func auxiliaryImages() -> (disparity: CIImage, matte: CIImage?)? {
+        if usesEmbeddedAuxiliary {
+            guard let disparity = CIImage(data: imageData, options: [
+                .auxiliaryDisparity: true, .applyOrientationProperty: true
+            ]) else { return nil }
+            let matte = CIImage(data: imageData, options: [
+                .auxiliaryPortraitEffectsMatte: true, .applyOrientationProperty: true
+            ])
+            return (disparity, matte)
+        }
+        guard let depth = CIImage(data: depthData, options: [.applyOrientationProperty: true]) else { return nil }
+        let disparity = depthIsDisparity ? depth : depth.applyingFilter("CIColorInvert")
+        return (disparity, portraitEffectsMatte.flatMap { CIImage(data: $0) })
+    }
+
+    /// Builds a review from a Photos album asset's original data, or nil when it has no depth.
+    static func fromAlbumData(_ data: Data, creationDate: Date?, location: CLLocation?) -> PortraitDepthReview? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, kCGImageAuxiliaryDataTypeDisparity) != nil
+                || CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, kCGImageAuxiliaryDataTypeDepth) != nil
+        else { return nil }
+        let type = CGImageSourceGetType(source) as String?
+        let codec: CapturePhotoCodec = type == "public.jpeg" ? .jpeg : .heif
+        var review = PortraitDepthReview(
+            imageData: data, depthData: Data(), portraitEffectsMatte: nil, depthIsDisparity: true,
+            initialFNumber: 2.8, codec: codec, metadataSnapshot: nil
+        )
+        review.usesEmbeddedAuxiliary = true
+        review.creationDate = creationDate
+        review.location = location
+        return review
+    }
+
+    static func == (lhs: PortraitDepthReview, rhs: PortraitDepthReview) -> Bool { lhs.id == rhs.id }
+}
+
+
+/// Downscaled inputs for the live slider preview, built once per review.
+final class PortraitDepthPreviewSource: @unchecked Sendable {
+    private let image: CIImage
+    private let disparity: CIImage
+    private let matte: CIImage?
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    init?(review: PortraitDepthReview, longEdge: CGFloat = 1400) {
+        guard let full = CIImage(data: review.imageData, options: [.applyOrientationProperty: true]),
+              let aux = review.auxiliaryImages() else { return nil }
+        let scale = min(1, longEdge / max(full.extent.width, full.extent.height))
+        let small = full.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        image = small
+        disparity = aux.disparity
+        matte = PortraitLightingRenderer.personMatte(for: small, matte: aux.matte)
+    }
+
+    func render(fNumber: Double, subject: CameraLUTItem?, background: CameraLUTItem?) -> UIImage? {
+        let graded = PortraitLightingRenderer.gradedPortraitImage(
+            image, matte: matte, subject: subject, background: background
+        )
+        guard let output = PortraitDepthBlurRenderer.render(
+            image: graded, disparity: disparity, matte: matte, fNumber: fNumber
+        ) ?? Optional(graded), let cg = Self.context.createCGImage(output, from: image.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+}
+
+/// ADJ1030: shown right after a Portrait capture; the slider re-renders the depth blur and
+/// "Save copy" adds the adjusted still to Photos next to the original.
+struct PortraitDepthReviewView: View {
+    let review: PortraitDepthReview
+    let onDone: () -> Void
+
+    @State private var fNumber: Double
+    @State private var preview: UIImage?
+    @State private var renderTask: Task<Void, Never>?
+    @State private var saving = false
+    @State private var status: String?
+    @State private var luts: [CameraLUTItem] = []
+    @State private var subjectLUT: CameraLUTItem?
+    @State private var backgroundLUT: CameraLUTItem?
+    private let source: PortraitDepthPreviewSource?
+
+    init(review: PortraitDepthReview, onDone: @escaping () -> Void) {
+        self.review = review
+        self.onDone = onDone
+        _fNumber = State(initialValue: min(max(review.initialFNumber, 1.4), 16))
+        source = PortraitDepthPreviewSource(review: review)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let preview {
+                Image(uiImage: preview).resizable().scaledToFit()
+                    .accessibilityIdentifier("shotguide.portrait.review.image")
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .safeAreaInset(edge: .top) {
+            HStack {
+                Text("Depth of field").font(.headline)
+                Spacer(minLength: 0)
+                Button(action: onDone) {
+                    Image(systemName: "xmark").font(.headline.weight(.semibold)).frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("shotguide.portrait.review.close")
+            }
+            .padding(.horizontal, 16)
+            .foregroundStyle(.white)
+            .background(.black.opacity(0.6))
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 12) {
+                HStack {
+                    Text(String(format: "f/%.1f", fNumber))
+                        .font(.title3.monospacedDigit().weight(.semibold))
+                        .frame(width: 80, alignment: .leading)
+                    Slider(value: $fNumber, in: 1.4...16)
+                        .accessibilityIdentifier("shotguide.portrait.review.slider")
+                }
+                if !luts.isEmpty {
+                    HStack(spacing: 12) {
+                        lutMenu(title: "Subject LUT", selection: $subjectLUT)
+                        lutMenu(title: "Background LUT", selection: $backgroundLUT)
+                    }
+                }
+                HStack {
+                    if let status { Text(status).font(.footnote).foregroundStyle(.secondary) }
+                    Spacer(minLength: 0)
+                    Button(saving ? "Saving…" : "Save copy") { save() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(saving)
+                        .accessibilityIdentifier("shotguide.portrait.review.save")
+                }
+            }
+            .padding(16)
+            .foregroundStyle(.white)
+            .background(.black.opacity(0.6))
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            schedulePreview()
+            Task {
+                luts = ((try? await CameraLUTLibrary().load()) ?? []).filter { !$0.isIdentity }
+            }
+        }
+        .onChange(of: fNumber) { _, _ in schedulePreview() }
+        .onChange(of: subjectLUT) { _, _ in schedulePreview() }
+        .onChange(of: backgroundLUT) { _, _ in schedulePreview() }
+    }
+
+    private func lutMenu(title: LocalizedStringKey, selection: Binding<CameraLUTItem?>) -> some View {
+        Menu {
+            Button("None") { selection.wrappedValue = nil }
+            ForEach(luts) { item in
+                Button(item.name) { selection.wrappedValue = item }
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.caption2).foregroundStyle(.secondary)
+                Text(selection.wrappedValue?.name ?? String(localized: "None"))
+                    .font(.subheadline).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .accessibilityIdentifier("shotguide.portrait.review.lut")
+    }
+
+    private func schedulePreview() {
+        renderTask?.cancel()
+        let value = fNumber
+        let subject = subjectLUT
+        let background = backgroundLUT
+        guard let source else { return }
+        renderTask = Task {
+            let image = await Task.detached(priority: .userInitiated) {
+                source.render(fNumber: value, subject: subject, background: background)
+            }.value
+            guard !Task.isCancelled, let image else { return }
+            preview = image
+        }
+    }
+
+    private func save() {
+        guard !saving else { return }
+        saving = true
+        status = nil
+        let value = fNumber
+        let review = review
+        let subject = subjectLUT
+        let background = backgroundLUT
+        Task {
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    guard let rendered = PortraitLightingRenderer.renderAdjustedPortrait(
+                        review: review, fNumber: value, subject: subject, background: background
+                    ) else { throw CocoaError(.fileWriteUnknown) }
+                    let data = review.metadataSnapshot?.embeddingImageMetadata(in: rendered, codec: review.codec)
+                        ?? rendered
+                    let options = PHAssetResourceCreationOptions()
+                    options.originalFilename = String(
+                        format: "BOKKI_Portrait_f%.1f.%@", value, review.codec == .jpeg ? "jpg" : "heic"
+                    )
+                    try await PHPhotoLibrary.shared().performChanges {
+                        let request = PHAssetCreationRequest.forAsset()
+                        request.creationDate = review.metadataSnapshot?.capturedAt ?? review.creationDate ?? Date()
+                        request.location = review.metadataSnapshot?.photoLibraryLocation ?? review.location
+                        request.addResource(with: .photo, data: data, options: options)
+                    }
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            saving = false
+            switch result {
+            case .success: status = String(format: String(localized: "Saved f/%.1f copy"), value)
+            case .failure: status = String(localized: "Could not save")
+            }
+        }
     }
 }

@@ -131,6 +131,10 @@ extension CameraCaptureController {
             "camera.pro.rgbParade",
             "camera.pro.vectorscope"
         ].forEach { defaults.removeObject(forKey: $0) }
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        // DEVCTL1030: analysis overlays are not persisted, so a devicectl check turns them on by argument.
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugZebra") { settings.zebraEnabled = true }
+        #endif
         settings.frontScreenLightEnabled = defaults.object(forKey: "camera.frontScreenLight") as? Bool
             ?? settings.frontScreenLightEnabled
         if let resolution = defaults.string(forKey: "camera.photo.resolution")

@@ -334,6 +334,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .onAppear(perform: camera.stop)
                 }
             }
+            .fullScreenCover(isPresented: Binding(
+                get: { camera.portraitDepthReview != nil },
+                set: { if !$0 { camera.dismissPortraitDepthReview() } }
+            ), onDismiss: camera.resumePreview) {
+                if let review = camera.portraitDepthReview {
+                    PortraitDepthReviewView(review: review, onDone: camera.dismissPortraitDepthReview)
+                        .id(review.id)
+                        .onAppear(perform: camera.stop)
+                }
+            }
             .sheet(isPresented: diagnosticsSharePresented) {
                 if let url = camera.diagnosticsShareURL {
                     DiagnosticsShareFallbackView(url: url) {
@@ -793,8 +803,20 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         vectorscopeEnabled: camera.settings.vectorscopeEnabled
                     )
                     .frame(width: analysisViewport.width, height: analysisViewport.height)
+                    // ZEBLVL1030: the live preview is levelled by a view rotation; the zebra/peaking
+                    // layer analyses the raw frame, so it must turn by the same angle and be clipped
+                    // to the same viewport or it slides against the picture when Level is on.
+                    .modifier(
+                        PhotoHorizonPreviewLevel(
+                            monitor: camera.levelMonitor,
+                            active: camera.settings.mode.isPhotoMode
+                                && camera.settings.horizonLockMode.isEnabled
+                                && camera.settings.photoCodec != .raw
+                                && !camera.settings.livePhotoEnabled
+                        )
+                    )
+                    .clipped()
                     .position(x: analysisViewport.midX, y: analysisViewport.midY)
-                    .ignoresSafeArea()
                 }
 
                 if camera.settings.mode == .cinematic {
@@ -2952,7 +2974,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private var modeBinding: Binding<CameraMode> {
         Binding(
-            get: { camera.selectedMode == .dualAspect ? .dualCapture : camera.selectedMode },
+            // PORMRG1030: the rail has no Portrait tab; an internal Portrait shows as Photo.
+            get: {
+                switch camera.selectedMode {
+                case .dualAspect: .dualCapture
+                case .portrait: .photo
+                default: camera.selectedMode
+                }
+            },
             set: { selectCameraMode($0) }
         )
     }

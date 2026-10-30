@@ -1,3 +1,35 @@
+## RECSTART1030 (iPhone 11 Pro, devicectl, 2026-10-30 16:00–16:50) — 녹화 시작 직후 -11818 원인 확정·수정
+- **원인**: 녹화 시작 직후 도착한 프리뷰 바인딩(`updatePreviewBinding`, 150ms 지연 뒤 실행)이 캡처 그래프를 바꾸면서 녹화를 즉시 끝냄. 실패 3건 모두 `single_preview_binding_applied` 구간 안에서 `movie_recording_finished_despite_error -11818` 발생. 성공 런은 바인딩이 시작 전에 끝나 있었음. 열 상태는 nominal이라 무관. 시작을 기다린 뒤 바인딩하는 안(50ms, +1.5초 지연)은 두 번 모두 실패 → 녹화 중 바인딩 자체가 원인으로 확정.
+- **수정**: `ShotGuide/CameraCaptureService.swift` `updatePreviewBinding`이 녹화 시작 중·녹화 중이면 그래프를 건드리지 않고 `.notReady` 반환(진단 `single_preview_binding_deferred_for_recording`).
+- **재검증**: FHD30 90초 완료(2709프레임, 30.006fps, 오디오 A/V 스큐 0, 보관함 저장), 4K30 120초 완료(failure none). 결과 `build/validation/DEVSOAK1030-fix3-4k30-120/`, 영상 판독은 `DEVSOAK1030-fix3-fhd30-90/raw/*/measurements.json`.
+- **부수 수정**: `Scripts/devicectl_soak.sh` 결과 선택을 기기-맥 시계 차이에 영향받지 않게 app_launch_uptime 기준으로 변경(이전 NO_RESULT는 스크립트 버그).
+- **장시간 재검증(RECSTART1030 후속)**: FHD30 10분 완료(600.3초, 30.005fps, 열 최대 1, 저장 2건) `build/validation/DEVSOAK1030-long-fhd30-600/`; 4K30 5분 완료(failure none, 열 최대 2, 저장 2건) `build/validation/DEVSOAK1030-long-4k30-300b/`(첫 시도 `long-4k30-300`은 devicectl 실행 오류 10004로 앱이 안 떠서 재실행). 미검증: 4K30 영상 프레임 수·fps 판독.
+- **미검증**: 4K30 5분·FHD30 10분 장시간(90~120초만 확인), 녹화 중 프리뷰가 비어 있던 경우의 재바인딩(보류된 바인딩은 다음 뷰 갱신 때까지 재시도되지 않음), 호스트 테스트 재실행 안 함, 커밋 안 함.
+
+## VERIFY1030 (iPhone 11 Pro, devicectl, 장치 잠금 뒤 실행, 2026-10-30 12:50–13:35) — 일부 실패
+- 실행: `Scripts/devicectl_verify_ip11.sh` (TaptionPlan `with-device-lock.sh` 아래). 결과 `build/validation/VERIFY1030-ip11/`, `DEVSOAK1030-ip11-4k30/`, `DEVSOAK1030-ip11-fhd30-10m/`.
+- 모드 레일: Photo 화면에 `Creator | Photo`만 표시, Portrait 탭 없음 확인(01 캡처).
+- **녹화 신뢰성 실패(재현)**: 4K30 5분·FHD30 10분 모두 `recording_start_committed` 직후 같은 초에 `movie_recording_finished_despite_error`(AVFoundation -11818)로 녹화가 끝났고, 프로브는 이를 모른 채 대기 후 `cycle_0_new_job` 시간 초과(`state=failed;kind=video;errorCount=1`)로 실패. 열 상태 0–2. 앞서 11:08의 FHD30 5분은 정상 완료. 원인 미확정(시작 직후 세션 구성이 한 번 더 바뀌는 경쟁 상태 의심, 다른 앱 점유는 장치 잠금으로 배제 못 함).
+- **미확인**: 인물 윤곽선·제브라·수평계 캡처. `-camera.mode portrait -camera.position front`는 `-ShotGuideUITestNoPreferencePersistence`와 함께 쓰면 적용되지 않아 후면 사진 모드 화면이 찍힘. 제브라는 어두운 장면이라 줄무늬가 안 나와 판정 불가. 인물 벤치는 `subject_pending` 60초(사람 없음), 시작 열 serious라 비교 무효.
+- 호스트: CameraQualityKit 88, CameraOverlayKit 19 통과, 앱 빌드 성공.
+
+## REL1030 / PORMRG1030 / DEVCTL1030 (미커밋, 2026-10-30)
+- **신뢰성(iPhone 11 Pro, devicectl 직접 실행)**: `xcrun devicectl device process launch --terminate-existing --device 00008030-001628201AD2802E com.taption.shotguide -- -ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun -ShotGuideUITestPerformanceSoak -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingCycles 1 -ShotGuideUITestRecordingSeconds 300 -ShotGuideUITestRecordingResolution hd1080 -ShotGuideUITestMinimumFreeBytes 3000000000`. 결과 `build/validation/REL1030-ip11/probe3/28129C08-…/measurements.json`: 1/1 사이클 완료, 실패 없음, FHD30 5분, 열 0, 사진 보관함 저장 자산 2건, 프레임 드롭·PTS 역행 0 보고(전달 프레임 수는 이 경로에서 미측정). XCUITest(`run_shotguide_ui_reliability.sh`)는 "Timed out while enabling automation mode"로 시작 실패(`soak-results/fhd30.xcresult`).
+- **미실행**: 4K30, 60fps, 사진·멀티캠 신뢰성.
+- **규칙**: `AGENTS.md` DEVCTL1030, `docs/engineering-rules.md` §10에 추가(실기기 테스트 기본은 devicectl, XCUITest는 예외).
+- **인물 탭 제거(PORMRG1030)**: 모드 레일에서 Portrait 제외, 내부 모드 Portrait는 레일에서 Photo로 표시. Photo의 조리개 패널 맨 위 "Portrait effects" 토글로 진입/해제(Photo ↔ 내부 Portrait). 블러·조명·구성 가이드는 기존 Portrait 바 그대로. 빌드 성공, iPhone 11 Pro 설치. 미검증: 실기기 토글 동작, 저장된 모드가 Portrait인 사용자의 복원 표시, UI 테스트(Portrait 탭 의존 시나리오는 갱신 필요).
+
+## ADJ1030b: 촬영 직후 조절 화면에 사람/배경 LUT 선택 (미커밋)
+- `PortraitDepthReviewView`에 Subject LUT·Background LUT 메뉴(없음 포함). 사람 매트(촬영 매트, 없으면 Vision 인물 분할)를 약간 번지게(가우시안) 알파로 두 LUT 결과를 섞고, 그 위에 Apple 깊이 블러 적용. 저장도 같은 경로(전해상도, `renderAdjustedPortrait`).
+- 빌드 성공, iPhone 11 Pro 설치. 미검증: 실기기에서 LUT 전환 응답, 경계 품질, 저장 사본의 LUT 반영.
+
+## ADJ1030 / ZEBLVL1030: 인물 실시간 블러 제거, 촬영 직후 심도 조절, 제브라 수평 보정 (미커밋, 사용자 지시 A)
+- 인물 미리보기: 블러 제거, 사람 윤곽선(`CIMorphologyGradient` 띠)만 표시. 상태 `subject_outline`.
+- 촬영 직후(Portrait + 깊이 있음, 수평 보정 크롭 없음): `PortraitDepthReviewView` 전체 화면. f/1.4–16 슬라이더, `Save copy`는 원본·기본 심도 사본은 그대로 두고 조절 사본을 Photos에 추가. 후면(깊이 없음)은 화면 없음.
+- 제브라: 수평계(Horizon Lock) 켠 미리보기가 뷰 회전(`PhotoHorizonPreviewLevel`)으로 수평을 맞추는데 제브라 레이어는 원본 프레임이라 반대로 움직이던 문제 → 같은 회전·같은 뷰포트 클립 적용. 이전 `ignoresSafeArea()`도 제거(좌표가 proxy 기준). 둘 다 실기기 미검증.
+- 빌드 성공(`/private/tmp/edge1030-dd`), iPhone 11 Pro 설치. iPhone 18 Pro Max는 무선 설치 오류 4016.
+- 미검증: 슬라이더 응답, 저장 사본, 윤곽선 모양, 제브라 정렬, 소크 테스트(다른 xcodebuild 대기 중 미시작).
+
 ## CPUOPT1030: 인물 미리보기 CPU 추가 절감 (iPhone 11 Pro, 디버그)
 - 변경: 라이브 깊이 정규화 출력 해상도 1/2(stride 2) + 격자 표본, 인물 모드 프레임 복사 상한 24fps(`setFrameCopyRateCap`, 인물에서만).
 - 프로파일(`build/validation/CPUPROF1030/after.trace` → `after2.trace`, 시작 재시도 큐 제외 후 정상 구간 샘플): 정규화 1437 → 673. 프레임 복사(`makeOwnedPixelBuffer`) 1560 → 1635로 변화 없음(복사 상한 효과는 이 측정에서 확인되지 않음, 측정 시 열 상태가 달라 비교 불확실).

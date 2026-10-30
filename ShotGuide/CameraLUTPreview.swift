@@ -898,77 +898,33 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             var portraitEffectsMask: CIImage?
             // PORHEAT1030e: at a serious thermal state the depth blur runs on every other frame and
             // the previous result is reused in between, so the preview keeps going with the blur on.
-            let thermalSerious = ProcessInfo.processInfo.thermalState.rawValue
-                >= ProcessInfo.ThermalState.serious.rawValue
-            portraitBlurCounter &+= 1
-            let reuseBlurFrame = (thermalSerious || PortraitBench.alternateBlur) && portraitBlurCounter % 2 == 1
+            // ADJ1030: the live preview no longer blurs. It outlines the recognised person; the depth of
+            // field is applied to the captured still (adjustable right after the shot).
             if PortraitBench.effectsOff {
                 state = "bench_effects_off"
                 lightingStatusLabel.text = nil
-            } else if reuseBlurFrame, let lastPortraitBlurred {
-                filtered = lastPortraitBlurred
-                state = "depth_blur_reused"
-                lightingStatusLabel.text = String(localized: "Portrait · effects ready")
             } else if !preparingLUT, let backgroundMask, requiresMask {
-                // PORHEAT1030: the delivered frame is the photo raster (12 MP on iPhone 11 Pro)
-                // and the blur ran on all of it at up to 24 fps, which took the A13 to a
-                // "serious" thermal state within two minutes. The effects only need the pixels
-                // that reach the drawable, so the frame and its mask are scaled to the fill
-                // size first; the later fit/fill scale then becomes 1.
                 let drawable = view.drawableSize
                 let fill = max(drawable.width / max(filtered.extent.width, 1),
-                               drawable.height / max(filtered.extent.height, 1)) * PortraitBench.resolutionScale
+                               drawable.height / max(filtered.extent.height, 1))
+                var outlineSource = backgroundMask
                 if drawable.width > 0, drawable.height > 0, fill < 0.98 {
                     let shrink = CGAffineTransform(scaleX: fill, y: fill)
                     filtered = filtered.transformed(by: shrink)
-                    portraitEffectsMask = backgroundMask.transformed(by: shrink)
-                } else {
-                    portraitEffectsMask = backgroundMask
+                    outlineSource = backgroundMask.transformed(by: shrink)
                 }
-                // OFFBLUR1030: Apple's depth blur on the live depth plane (oriented like the frame)
-                // for natural lighting; the person-mask blur below stays as the fallback.
-                var officialBlur: CIImage?
-                portraitDepthLock.lock()
-                let depthCache = portraitDepthCache
-                portraitDepthLock.unlock()
-                if portraitLighting == .natural, let fNumber = softwareApertureFNumber,
-                   let depthCache, ProcessInfo.processInfo.systemUptime - depthCache.uptime <= 1.5 {
-                    let orientedDepth = Self.orientedImage(CIImage(cvPixelBuffer: depthCache.buffer),
-                                                           rotationAngle: depthCache.rotation, mirrored: depthCache.mirrored)
-                    // OFFBLUR1030b: the person mask (foreground white) is the matte, as on stills.
-                    let personMatte = backgroundMask.applyingFilter("CIColorInvert")
-                    officialBlur = PortraitDepthBlurRenderer.render(
-                        image: filtered, disparity: orientedDepth.applyingFilter("CIColorInvert"),
-                        matte: personMatte, fNumber: fNumber)
-                }
-                if let officialBlur {
-                    filtered = officialBlur
-                    lastPortraitBlurred = officialBlur
-                    state = "depth_blur_ci"
-                    lightingStatusLabel.text = String(localized: "Portrait · effects ready")
-                } else {
-                    let effects = PortraitEffectsRenderer.render(
-                        image: filtered, backgroundMask: portraitEffectsMask ?? backgroundMask,
-                        apertureFNumber: softwareApertureFNumber,
-                        lighting: portraitLighting, lightingIntensity: portraitLightingIntensity,
-                        maskSource: segmentationSample?.source == "avdepthdata_preview" ? .depth : .personSegmentation,
-                        builtInNormalization: true
-                    )
-                    PortraitPreviewDump.dump(input: filtered, mask: backgroundMask, output: effects.image,
-                                             maskSource: segmentationSample?.source ?? "unavailable")
-                    filtered = effects.image
-                    if effects.lightingStatus.unavailableReason != nil {
-                        // PORMAT1003: a failed blur/kernel must not announce success.
-                        state = "effects_unavailable"
-                        lightingStatusLabel.text = String(localized: "Portrait · effects unavailable")
-                    } else if effects.backgroundBlurApplied || effects.lightingStatus.applied {
-                        state = "person_mask_ready"
-                        lightingStatusLabel.text = String(localized: "Portrait · effects ready")
-                    } else {
-                        state = "effects_off"
-                        lightingStatusLabel.text = nil
-                    }
-                }
+                // Morphological gradient of the person matte = a thin band along its edge.
+                let radius = max(1.5, filtered.extent.width / 320)
+                let band = outlineSource
+                    .applyingFilter("CIMorphologyGradient", parameters: [kCIInputRadiusKey: radius])
+                    .cropped(to: filtered.extent)
+                let line = CIImage(color: CIColor(red: 1, green: 0.85, blue: 0.2)).cropped(to: filtered.extent)
+                filtered = line.applyingFilter("CIBlendWithMask", parameters: [
+                    kCIInputBackgroundImageKey: filtered,
+                    kCIInputMaskImageKey: band
+                ]).cropped(to: filtered.extent)
+                state = "subject_outline"
+                lightingStatusLabel.text = String(localized: "Portrait · subject outlined")
             } else if requiresMask {
                 state = "subject_pending"
                 lightingStatusLabel.text = String(localized: "Portrait · finding subject")

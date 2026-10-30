@@ -54,7 +54,18 @@ actor CameraCaptureService {
     // configure/start/stop/reset. UI readiness alone cannot protect setSession.
     func updatePreviewBinding(
         _ reference: CameraNativePreviewLayerReference
-    ) -> SingleCameraNativePreviewBinding.Outcome {
+    ) async -> SingleCameraNativePreviewBinding.Outcome {
+        // RECSTART1030: a bind that lands while a take is starting or running ended it at once
+        // with AVError -11818 (iPhone 11 Pro FHD30/4K30 soak: the bind arrived 150 ms after the
+        // start and every such run died inside its apply). The take wins; the preview binds
+        // again on the next view update.
+        if movieStartContinuation != nil || movieOutput.isRecording {
+            CameraDiagnostics.shared.record("single_preview_binding_deferred_for_recording", fields: [
+                "start_pending": String(movieStartContinuation != nil),
+                "recording": String(movieOutput.isRecording)
+            ])
+            return .notReady
+        }
         // MODSW1015A: binding mutates the live graph on this actor; record its cost.
         let bindingStart = ProcessInfo.processInfo.systemUptime
         let outcome: SingleCameraNativePreviewBinding.Outcome

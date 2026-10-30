@@ -7,6 +7,7 @@
 - `UIMIN1017A`: 메뉴·설정 항목·컨트롤은 요청 없이 추가하지 않는다. 같은 기능을 두 곳에서 조작하는 중복 UI를 만들지 않으며, 새 컨트롤이 필요해 보이면 보고에서 제안하고 사용자가 결정한다. UI는 최소·단순을 기본으로 한다.
 - `DOCUPD2901`: 코드 변경 규칙(완료 정의·성능·구조·빌드)은 `docs/engineering-rules.md`를 따른다. 문서 목록은 `docs/README.md`.
 - 완료 보고에는 실행 명령과 artifact 경로를 함께 남기며, build/install만으로 실기기 기능을 통과 처리하지 않는다.
+- `DEVCTL1030`: 실기기 테스트는 `xcrun devicectl device process launch`로 앱을 직접 실행하는 방식을 기본으로 한다(앱 내장 프로브와 런치 인자, 예: `-ShotGuideUITestRecordingRepeat`·`-ShotGuidePortraitBench`, 결과는 앱 `Documents`의 전용 폴더에서 `devicectl device copy from`으로 수집). XCUITest(`xcodebuild test`)는 기기 자동화 모드 활성화 시간 초과("Timed out while enabling automation mode")가 반복되므로 devicectl로 검증할 수 없는 UI 조작에만 사용하고, 그 경우 이유를 보고에 남긴다. 화면 확인은 `devicectl device capture screenshot`을 쓴다.
 - `SIMRUL1003`: 검증은 iPhone 11 Pro와 iPhone 18 Pro Max 두 실기기를 기본으로 한다. 시뮬레이터 기기 생성·runtime 다운로드/설치 전에는 용도·대상·예상 용량을 설명하고 사용자의 명시적 확인을 받는다. 실기기 연결 불가 또는 과거 승인만으로 새 시뮬레이터를 만들지 않는다. 승인은 해당 용도에만 적용하며, 용도가 끝나면 결과 요약을 남기고 임시 기기·이번에 추가한 runtime·해당 simulator 생성 산출물을 폐기한다. 사용자 원본·소스·실기기 산출물·배포 archive 및 다른 작업의 공유 자원은 보존한다. 상세 절차는 `docs/engineering-rules.md` §10을 따른다.
 
 - `SEP0926A01`: 이 프로젝트 채팅은 ShotGuide 전용이다. TaptionPlan 구현·빌드·Git·배포·정리는 별도 채팅에서 수행한다. 상세 경계와 인계 기준은 `docs/shotguide-session-protocol.md`를 따른다.

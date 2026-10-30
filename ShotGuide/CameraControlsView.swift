@@ -871,7 +871,9 @@ struct CameraControlsView: View {
             editingRange: mode == .cinematic ? cinematicApertureRange : softwareApertureRange,
             cinematicDefault: cinematicDefaultAperture, rotationDegrees: contentRotationDegrees,
             source: apertureReadbackSource, graph: apertureReadbackGraph,
-            alignLens: alignLensForHardwareAperture, notifySettingsChanged: notifySettingsChanged)
+            alignLens: alignLensForHardwareAperture, notifySettingsChanged: notifySettingsChanged,
+            portraitEffectsAvailable: capability.availableModes.contains(.portrait),
+            onTogglePortraitEffects: { mode = $0 ? .portrait : .photo })
             // CINAPR1028: Cinematic's aperture is the device's simulated aperture. When the
             // active format reports no adjustable range (no Cinematic, or a fixed value), the
             // control is shown disabled instead of offering values that do nothing.

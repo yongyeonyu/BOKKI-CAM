@@ -17,6 +17,8 @@ struct CameraLiveApertureButton: View {
     let graph: ActiveCaptureGraph
     let alignLens: () -> Void
     let notifySettingsChanged: () -> Void
+    var portraitEffectsAvailable = false
+    var onTogglePortraitEffects: ((Bool) -> Void)?
 
     private struct PollKey: Hashable {
         let request: CameraApertureReadbackRequest
@@ -103,7 +105,9 @@ struct CameraLiveApertureButton: View {
                     softwareApertureBinding: editingBinding, softwareApertureRange: editingRange,
                     alignLensForHardwareAperture: alignLens, notifySettingsChanged: notifySettingsChanged,
                     automaticAperture: automatic ? applied : nil,
-                    liveAppliedAperture: capability.hardwareApertureStatus.isSupported ? applied : nil)
+                    liveAppliedAperture: capability.hardwareApertureStatus.isSupported ? applied : nil,
+                    portraitEffectsAvailable: portraitEffectsAvailable,
+                    onTogglePortraitEffects: onTogglePortraitEffects)
             }
             .cameraTopPopoverSurface()
         }

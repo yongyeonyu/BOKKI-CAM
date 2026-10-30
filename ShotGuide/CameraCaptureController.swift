@@ -506,6 +506,7 @@ final class CameraCaptureController {
     private(set) var lastPhotoSaveFailed = false
     private var pendingReadbackRefresh = false
     private(set) var sensorRAWReview: SensorRAWReview?
+    private(set) var portraitDepthReview: PortraitDepthReview?
     private(set) var screenRecordingRecovery: MultiCameraScreenRecovery?
     private(set) var presentsScreenRecordingRecovery = false
     func dismissScreenRecordingRecovery(id: UUID? = nil) {
@@ -2068,8 +2069,18 @@ final class CameraCaptureController {
         }
     }
 
+    /// PORMRG1030: Portrait is no longer a tab. It is reached from Photo's aperture panel
+    /// (`setPortraitEffects`), so the mode rail lists every enabled mode except Portrait.
     var availableModes: [CameraMode] {
-        capability.availableModes.filter(Self.isEnabledProductMode)
+        capability.availableModes.filter { Self.isEnabledProductMode($0) && $0 != .portrait }
+    }
+
+    var portraitEffectsAvailable: Bool {
+        capability.availableModes.contains(.portrait)
+    }
+
+    func setPortraitEffects(_ enabled: Bool) {
+        setMode(enabled ? .portrait : .photo)
     }
 
     var availableLenses: [CameraLens] {
@@ -4455,6 +4466,33 @@ final class CameraCaptureController {
         }
     }
 
+    /// ADJ1030: after a Portrait still with depth, offer the depth-of-field adjustment screen.
+    private func presentPortraitDepthReview(
+        nativeResult: CaptureResult,
+        settings: ShotGuideCaptureSettings,
+        codec: CapturePhotoCodec,
+        metadataSnapshot: CaptureMetadataSnapshot?
+    ) {
+        guard settings.mode == .portrait, codec != .raw,
+              let payload = nativeResult.photoPayload,
+              let depth = payload.depthData,
+              nativeResult.metadata["shotguideHorizonLevelledDegrees"] == nil else { return }
+        let formats: Set<OSType> = [kCVPixelFormatType_DisparityFloat16, kCVPixelFormatType_DisparityFloat32]
+        portraitDepthReview = PortraitDepthReview(
+            imageData: nativeResult.data ?? payload.imageData,
+            depthData: depth,
+            portraitEffectsMatte: payload.portraitEffectsMatte,
+            depthIsDisparity: nativeResult.metadata["depthDataPixelFormat"].flatMap(UInt32.init).map(formats.contains) ?? false,
+            initialFNumber: settings.portraitEffects.effectiveApertureFNumber ?? 2.8,
+            codec: codec,
+            metadataSnapshot: metadataSnapshot
+        )
+    }
+
+    func dismissPortraitDepthReview() {
+        portraitDepthReview = nil
+    }
+
     func capturePhoto() {
         guard accessState == .ready, !isBusy, !isModeTransitioning else {
             rejectCapture(for: settings.mode, reason: "photo_gate_not_ready")
@@ -4673,6 +4711,10 @@ final class CameraCaptureController {
                 if let takeID = result.metadata["processingJobID"] {
                     schedulePriorityPhotoProcessing(takeID: takeID)
                 }
+                presentPortraitDepthReview(
+                    nativeResult: nativeResult, settings: captureSettings,
+                    codec: request.photoCodec, metadataSnapshot: metadataSnapshot
+                )
                 if let data = result.data {
                     // PHSAVE1025: decode a thumbnail, not the full frame.
                     // `UIImage(data:)` deferred a full-resolution decode to the

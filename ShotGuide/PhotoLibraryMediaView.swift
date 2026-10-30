@@ -22,6 +22,9 @@ struct PhotoLibraryView: View {
     @State private var isDismissing = false
     @State private var showsGrid = false
     @State private var showsInfo = false
+    @State private var depthReview: PortraitDepthReview?
+    @State private var depthLoading = false
+    @State private var depthUnavailable = false
     @State private var showsChrome = true
     @State private var systemPickerItem: PhotosPickerItem?
     @StateObject private var systemPickerSelection = PhotoLibraryPickerSelection()
@@ -211,6 +214,14 @@ struct PhotoLibraryView: View {
         .sheet(isPresented: $showsInfo) {
             if let asset = store.assets[safe: selection] { PhotoLibraryAssetInfo(asset: asset) }
         }
+        .fullScreenCover(item: $depthReview) { review in
+            PortraitDepthReviewView(review: review, onDone: { depthReview = nil })
+        }
+        .alert("No depth data", isPresented: $depthUnavailable) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("This photo has no depth information to adjust.")
+        }
     }
 
     private var albumHeader: some View {
@@ -267,6 +278,15 @@ struct PhotoLibraryView: View {
             Spacer()
             Button {
                 playbackCoordinator.pauseAll()
+                openDepthAdjustment()
+            } label: {
+                Image(systemName: "camera.aperture").frame(width: 48, height: 44)
+            }
+            .disabled(store.assets[safe: selection]?.kind != .photo || depthLoading)
+            .accessibilityLabel("Adjust depth of field")
+            .accessibilityIdentifier("shotguide.photo.library.depth")
+            Button {
+                playbackCoordinator.pauseAll()
                 showsInfo = true
             } label: {
                 Image(systemName: "info.circle").frame(width: 48, height: 44)
@@ -284,6 +304,25 @@ struct PhotoLibraryView: View {
             .accessibilityIdentifier("shotguide.photo.library.delete")
         }
         .foregroundStyle(.white).padding(.horizontal, 12)
+    }
+
+    /// ADJ1030: reopens the depth-of-field screen for a photo whose file carries depth.
+    private func openDepthAdjustment() {
+        guard let item = store.assets[safe: selection], item.kind == .photo, !depthLoading else { return }
+        depthLoading = true
+        let asset = item.asset
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.version = .original
+        PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, _, _, _ in
+            let review = data.flatMap {
+                PortraitDepthReview.fromAlbumData($0, creationDate: asset.creationDate, location: asset.location)
+            }
+            DispatchQueue.main.async {
+                depthLoading = false
+                if let review { depthReview = review } else { depthUnavailable = true }
+            }
+        }
     }
 
     /// FIX26-1028 (#25): Delete like the Photos app — the system shows its own

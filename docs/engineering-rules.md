@@ -78,6 +78,8 @@
 - 삭제는 생성 기록과 플랫폼/소유 범위를 대조한 정확한 경로·기기/runtime ID로 한다. 공용 환경에 `simctl delete all`이나 전체 DerivedData 삭제를 사용하지 않는다. Xcode 앱/SDK 도구체인, 다른 작업의 공유 runtime, 사용자 원본, 앱/테스트 소스, 실기기 검증 산출물, Release archive·IPA·dSYM은 보존한다. 공유 여부가 불명확하면 임의로 삭제하지 말고 정리 대상을 확인한다.
 - 정리 후 해당 임시 기기/runtime·생성 파일이 사라졌는지와 확보 용량을 readback해 `test.md`에 기록한다. 다시 필요해지면 새로 사전 확인을 받는다. 시뮬레이터 용도는 폐기 확인까지 끝나야 완료로 보고한다.
 
+- **실기기 테스트 실행 방식 — DEVCTL1030**: 기본은 `xcrun devicectl device process launch --terminate-existing --device <UDID> com.taption.shotguide -- <런치 인자>`로 앱 내장 프로브(디버그 `SHOTGUIDE_RECORDING_ACCEPTANCE`)를 직접 실행하는 것이다. 반복 녹화는 `-ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun -ShotGuideUITestPerformanceSoak -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode … -ShotGuideUITestMinimumFreeBytes …`, 인물 벤치는 `-ShotGuidePortraitBench`. 결과는 앱 `Documents`(소크는 `PERF1011A1`, 인물 벤치는 `PORBENCH`)에서 `devicectl device copy from`으로 복사하고 화면은 `devicectl device capture screenshot`으로 확인한다. XCUITest는 "Timed out while enabling automation mode"가 반복되므로 devicectl로 할 수 없는 UI 조작에만 쓰고 그 이유를 보고에 적는다.
+
 ## 11. 리뷰·패키지·비용 관리 — RELPKG1005
 - 독립 범위를 나눠 리뷰하되 확정 결함은 재현으로 확인한다. 리뷰의 추정·오탐·실행 대기를 기록하고, 후보를 실제 성능 개선으로 보고하지 않는다.
 - 순수 정책은 기존 platform-neutral 패키지로 분리한다. 같은 로직의 앱/패키지 사본이나 새 의존 계층을 만들지 않는다. 한 요청의 구조 변경은 책임 단위 최대10개로 제한한다.

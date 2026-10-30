@@ -29,6 +29,8 @@ struct CameraApertureSettingsPanel: View {
     let notifySettingsChanged: () -> Void
     var automaticAperture: Double? = nil
     var liveAppliedAperture: Double? = nil
+    var portraitEffectsAvailable = false
+    var onTogglePortraitEffects: ((Bool) -> Void)?
 
     // APRFIX1015: Portrait renders its own depth setting; edit that same value.
     private var usesPortraitDepth: Bool { settings.mode == .portrait && !capability.hardwareApertureStatus.isSupported }
@@ -66,6 +68,17 @@ struct CameraApertureSettingsPanel: View {
     /// APRAUT1007: the inactive override is Auto; preserve the saved manual value.
     private var softwareAperturePopoverContent: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if portraitEffectsAvailable, settings.mode == .photo || settings.mode == .portrait {
+                // PORMRG1030: Portrait lives under Photo now (depth blur, lighting, composition guide).
+                Toggle("Portrait effects", isOn: Binding(
+                    get: { settings.mode == .portrait },
+                    set: { onTogglePortraitEffects?($0) }
+                ))
+                .toggleStyle(.switch)
+                .tint(.yellow)
+                .accessibilityIdentifier("shotguide.camera.portraitEffectsToggle")
+                .disabled(isRecording)
+            }
             Toggle(isOn: Binding(
                 get: { manualEnabled },
                 set: {
