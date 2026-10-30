@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import AudioToolbox
+import AVFoundation
 import CameraContracts
 import CameraPreviewKit
 import enum CameraCore.CameraPhysicalOrientation
@@ -146,6 +147,13 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var portraitLighting: PortraitLightingEffect = .natural
     private var portraitLightingIntensity: Double = 1
     private var portraitMode = false
+    /// PORDEPTH1030: the latest depth plane with its orientation. It is reused until the next
+    /// depth frame, so the depth blur no longer flips on and off with each segmentation sample.
+    private let portraitDepthLock = NSLock()
+    private var portraitDepthCache: (buffer: CVPixelBuffer, rotation: CGFloat, mirrored: Bool, uptime: TimeInterval)?
+    /// PORHEAT1030e: the last depth-blurred frame, reused on the frames skipped at a serious state.
+    private var lastPortraitBlurred: CIImage?
+    private var portraitBlurCounter = 0
     private var lastPortraitPreviewState: String?
     private let lightingStatusLabel = UILabel()
     /// The delivered colour profile and its resolved source colour space only
@@ -652,9 +660,15 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             requiresPerson: portraitMode,
             requiresColorMask: backgroundOnly || requiresRegionalMask || portraitMode,
             requiresApertureMask: softwareApertureActive && !portraitMode,
-            normalizedDepth: requiresMask && !portraitMode
+            // OFFBLUR1030: Portrait needs the depth plane for Apple's depth blur as well.
+            normalizedDepth: requiresMask
                 ? sourceDriver.currentDepthFrame(matching: timestamp)?.pixelBuffer : nil
         )
+        if portraitMode, let depth = segmentationFrame.normalizedDepth {
+            portraitDepthLock.lock()
+            portraitDepthCache = (depth, segmentationFrame.rotationAngle, segmentationFrame.mirrored, now)
+            portraitDepthLock.unlock()
+        }
         let segmentationGeneration = self.segmentationGeneration
         var segmentationFrameToSchedule: SegmentationFrame?
         var changedMaskSource: String?
@@ -676,7 +690,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                     latestBackgroundMaskSource = sample.source
                     segmentationWork.discardPending()
                 }
-            } else if cadence.samplesSegmentation(frameIndex: acceptedFrameCount) {
+            } else if cadence.samplesSegmentation(frameIndex: acceptedFrameCount),
+                      !portraitMode || (acceptedFrameCount % Self.portraitSegmentationStride == 1
+                                        && !PortraitBench.effectsOff) {
+                // PORHEAT1030b: in Portrait the person mask is re-run every few frames and reused
+                // in between (the latest sample stays fresh for 0.75 s), which cuts the per-frame
+                // Vision work that kept the phone hot.
                 segmentationFrameToSchedule = segmentationWork.offer(segmentationFrame)
             }
         }
@@ -877,7 +896,20 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         if portraitMode {
             let state: String
             var portraitEffectsMask: CIImage?
-            if !preparingLUT, let backgroundMask, requiresMask {
+            // PORHEAT1030e: at a serious thermal state the depth blur runs on every other frame and
+            // the previous result is reused in between, so the preview keeps going with the blur on.
+            let thermalSerious = ProcessInfo.processInfo.thermalState.rawValue
+                >= ProcessInfo.ThermalState.serious.rawValue
+            portraitBlurCounter &+= 1
+            let reuseBlurFrame = (thermalSerious || PortraitBench.alternateBlur) && portraitBlurCounter % 2 == 1
+            if PortraitBench.effectsOff {
+                state = "bench_effects_off"
+                lightingStatusLabel.text = nil
+            } else if reuseBlurFrame, let lastPortraitBlurred {
+                filtered = lastPortraitBlurred
+                state = "depth_blur_reused"
+                lightingStatusLabel.text = String(localized: "Portrait · effects ready")
+            } else if !preparingLUT, let backgroundMask, requiresMask {
                 // PORHEAT1030: the delivered frame is the photo raster (12 MP on iPhone 11 Pro)
                 // and the blur ran on all of it at up to 24 fps, which took the A13 to a
                 // "serious" thermal state within two minutes. The effects only need the pixels
@@ -885,7 +917,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 // size first; the later fit/fill scale then becomes 1.
                 let drawable = view.drawableSize
                 let fill = max(drawable.width / max(filtered.extent.width, 1),
-                               drawable.height / max(filtered.extent.height, 1))
+                               drawable.height / max(filtered.extent.height, 1)) * PortraitBench.resolutionScale
                 if drawable.width > 0, drawable.height > 0, fill < 0.98 {
                     let shrink = CGAffineTransform(scaleX: fill, y: fill)
                     filtered = filtered.transformed(by: shrink)
@@ -893,26 +925,49 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 } else {
                     portraitEffectsMask = backgroundMask
                 }
-                let effects = PortraitEffectsRenderer.render(
-                    image: filtered, backgroundMask: portraitEffectsMask ?? backgroundMask,
-                    apertureFNumber: softwareApertureFNumber,
-                    lighting: portraitLighting, lightingIntensity: portraitLightingIntensity,
-                    maskSource: segmentationSample?.source == "avdepthdata_preview" ? .depth : .personSegmentation,
-                    builtInNormalization: true
-                )
-                PortraitPreviewDump.dump(input: filtered, mask: backgroundMask, output: effects.image,
-                                         maskSource: segmentationSample?.source ?? "unavailable")
-                filtered = effects.image
-                if effects.lightingStatus.unavailableReason != nil {
-                    // PORMAT1003: a failed blur/kernel must not announce success.
-                    state = "effects_unavailable"
-                    lightingStatusLabel.text = String(localized: "Portrait · effects unavailable")
-                } else if effects.backgroundBlurApplied || effects.lightingStatus.applied {
-                    state = "person_mask_ready"
+                // OFFBLUR1030: Apple's depth blur on the live depth plane (oriented like the frame)
+                // for natural lighting; the person-mask blur below stays as the fallback.
+                var officialBlur: CIImage?
+                portraitDepthLock.lock()
+                let depthCache = portraitDepthCache
+                portraitDepthLock.unlock()
+                if portraitLighting == .natural, let fNumber = softwareApertureFNumber,
+                   let depthCache, ProcessInfo.processInfo.systemUptime - depthCache.uptime <= 1.5 {
+                    let orientedDepth = Self.orientedImage(CIImage(cvPixelBuffer: depthCache.buffer),
+                                                           rotationAngle: depthCache.rotation, mirrored: depthCache.mirrored)
+                    // OFFBLUR1030b: the person mask (foreground white) is the matte, as on stills.
+                    let personMatte = backgroundMask.applyingFilter("CIColorInvert")
+                    officialBlur = PortraitDepthBlurRenderer.render(
+                        image: filtered, disparity: orientedDepth.applyingFilter("CIColorInvert"),
+                        matte: personMatte, fNumber: fNumber)
+                }
+                if let officialBlur {
+                    filtered = officialBlur
+                    lastPortraitBlurred = officialBlur
+                    state = "depth_blur_ci"
                     lightingStatusLabel.text = String(localized: "Portrait · effects ready")
                 } else {
-                    state = "effects_off"
-                    lightingStatusLabel.text = nil
+                    let effects = PortraitEffectsRenderer.render(
+                        image: filtered, backgroundMask: portraitEffectsMask ?? backgroundMask,
+                        apertureFNumber: softwareApertureFNumber,
+                        lighting: portraitLighting, lightingIntensity: portraitLightingIntensity,
+                        maskSource: segmentationSample?.source == "avdepthdata_preview" ? .depth : .personSegmentation,
+                        builtInNormalization: true
+                    )
+                    PortraitPreviewDump.dump(input: filtered, mask: backgroundMask, output: effects.image,
+                                             maskSource: segmentationSample?.source ?? "unavailable")
+                    filtered = effects.image
+                    if effects.lightingStatus.unavailableReason != nil {
+                        // PORMAT1003: a failed blur/kernel must not announce success.
+                        state = "effects_unavailable"
+                        lightingStatusLabel.text = String(localized: "Portrait · effects unavailable")
+                    } else if effects.backgroundBlurApplied || effects.lightingStatus.applied {
+                        state = "person_mask_ready"
+                        lightingStatusLabel.text = String(localized: "Portrait · effects ready")
+                    } else {
+                        state = "effects_off"
+                        lightingStatusLabel.text = nil
+                    }
                 }
             } else if requiresMask {
                 state = "subject_pending"
@@ -921,6 +976,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 state = "effects_off"
                 lightingStatusLabel.text = nil
             }
+            PortraitBenchRecorder.shared.noteState(state)
             if lastPortraitPreviewState != state {
                 lastPortraitPreviewState = state
                 CameraDiagnostics.shared.record("portrait_preview_effects_state", fields: [
@@ -1035,15 +1091,20 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         cadenceResolvedUptime = uptime
         cadenceLock.unlock()
         let processInfo = ProcessInfo.processInfo
-        let resolved = CameraPreviewProcessingCadence.resolve(
+        let base = CameraPreviewProcessingCadence.resolve(
             thermalState: processInfo.thermalState,
             lowPowerMode: processInfo.isLowPowerModeEnabled
         )
+        // PORHEAT1030c/d: Portrait previews at up to 30 fps (the platform's own ceiling).
+        let resolved = portraitMode ? base.limitingFramesPerSecond(PortraitBench.fpsCap ?? 24) : base
         cadenceLock.lock()
         cachedResolvedCadence = resolved
         cadenceLock.unlock()
         return resolved
     }
+
+    /// PORHEAT1030b: Portrait re-runs the person mask every third frame.
+    private static let portraitSegmentationStride = 3
 
     private func scheduleSegmentation(
         frame: SegmentationFrame?,
@@ -1225,6 +1286,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 ) * 1_000
             }
             lastEncodeDurationMs = inFlightEncodeDurationMs
+            PortraitBenchRecorder.shared.noteFrame(gpuMs: lastGPUExecutionDurationMs,
+                                                   endToEndMs: lastInputToCompletionDurationMs)
             consecutiveRenderFailures = 0
             firstRenderFailureUptime = nil
         } else if commandBuffer != nil {
@@ -1478,5 +1541,188 @@ enum PortraitPreviewDump {
                 "input_extent": "\(input.extent)", "mask_extent": "\(mask.extent)", "output_extent": "\(output.extent)"
             ])
         }
+    }
+}
+
+/// PORBENCH1030: overnight portrait-preview benchmark. Variants are chosen by launch argument
+/// (`-ShotGuidePortraitBench v0…v4`) in debug/acceptance builds only; without it nothing changes.
+enum PortraitBench {
+    struct Variant {
+        let name: String
+        let resolutionScale: CGFloat
+        let alternateBlur: Bool
+        let fpsCap: Double?
+        let effectsOff: Bool
+    }
+
+    static let variant: Variant? = {
+        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-ShotGuidePortraitBench"),
+              arguments.indices.contains(index + 1) else { return nil }
+        switch arguments[index + 1].lowercased() {
+        case "v0": return Variant(name: "v0", resolutionScale: 1, alternateBlur: false, fpsCap: nil, effectsOff: false)
+        case "v1": return Variant(name: "v1", resolutionScale: 0.5, alternateBlur: false, fpsCap: nil, effectsOff: false)
+        case "v2": return Variant(name: "v2", resolutionScale: 0.5, alternateBlur: true, fpsCap: nil, effectsOff: false)
+        case "v3": return Variant(name: "v3", resolutionScale: 0.5, alternateBlur: false, fpsCap: 24, effectsOff: false)
+        case "v4": return Variant(name: "v4", resolutionScale: 1, alternateBlur: false, fpsCap: nil, effectsOff: true)
+        default: return nil
+        }
+        #else
+        return nil
+        #endif
+    }()
+
+    static var resolutionScale: CGFloat { variant?.resolutionScale ?? 0.5 }
+    static var alternateBlur: Bool { variant?.alternateBlur ?? false }
+    static var fpsCap: Double? { variant?.fpsCap }
+    static var effectsOff: Bool { variant?.effectsOff ?? false }
+    static var minutes: Double {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-ShotGuidePortraitBenchMinutes"),
+              arguments.indices.contains(index + 1), let value = Double(arguments[index + 1]) else { return 10 }
+        return max(0.5, value)
+    }
+}
+
+/// Samples the portrait preview once a second and writes small result files that can be copied
+/// back reliably (`Documents/PORBENCH/<run>/summary.json` + `samples.json`).
+final class PortraitBenchRecorder: @unchecked Sendable {
+    static let shared = PortraitBenchRecorder()
+
+    private let lock = NSLock()
+    private var started = false
+    private var finished = false
+    private var startUptime = 0.0
+    private var frames = 0
+    private var gpuSum = 0.0, gpuCount = 0
+    private var e2eSum = 0.0, e2eCount = 0
+    private var latestState = ""
+    private var stateSamples: [String: Int] = [:]
+    private var interruptions = 0
+    private var samples: [[String: Any]] = []
+    private var lastFrames = 0
+    private var lastCPU = 0.0
+    private var lastWall = 0.0
+    private var directory: URL?
+    private var timer: Timer?
+    private var observers: [NSObjectProtocol] = []
+    private var firstSeconds: [String: Double] = [:]
+    private var thermalSamples: [Int: Int] = [:]
+
+    func noteState(_ state: String) {
+        guard PortraitBench.variant != nil else { return }
+        lock.lock(); latestState = state; lock.unlock()
+        startIfNeeded()
+    }
+
+    func noteFrame(gpuMs: Double?, endToEndMs: Double?) {
+        guard PortraitBench.variant != nil else { return }
+        lock.lock()
+        frames += 1
+        if let gpuMs { gpuSum += gpuMs; gpuCount += 1 }
+        if let endToEndMs { e2eSum += endToEndMs; e2eCount += 1 }
+        lock.unlock()
+        startIfNeeded()
+    }
+
+    private func startIfNeeded() {
+        lock.lock()
+        guard !started, let variant = PortraitBench.variant else { lock.unlock(); return }
+        started = true
+        startUptime = ProcessInfo.processInfo.systemUptime
+        lastWall = startUptime
+        lastCPU = Double(clock()) / Double(CLOCKS_PER_SEC)
+        let position = UserDefaults.standard.string(forKey: "camera.position") ?? "unknown"
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PORBENCH/\(variant.name)-\(position)-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        directory = folder
+        lock.unlock()
+        DispatchQueue.main.async { [self] in
+            UIApplication.shared.isIdleTimerDisabled = true
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            let center = NotificationCenter.default
+            observers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.lock.lock(); self?.interruptions += 1; self?.lock.unlock()
+            })
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.sample() }
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
+        }
+    }
+
+    private func sample() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let cpuNow = Double(clock()) / Double(CLOCKS_PER_SEC)
+        lock.lock()
+        guard !finished, let variant = PortraitBench.variant else { lock.unlock(); return }
+        let elapsed = now - startUptime
+        let wall = max(0.001, now - lastWall)
+        let thermal = ProcessInfo.processInfo.thermalState.rawValue
+        let framesDelta = frames - lastFrames
+        let cpuPercent = max(0, cpuNow - lastCPU) / wall * 100
+        let gpuAverage = gpuCount > 0 ? gpuSum / Double(gpuCount) : nil
+        let e2eAverage = e2eCount > 0 ? e2eSum / Double(e2eCount) : nil
+        gpuSum = 0; gpuCount = 0; e2eSum = 0; e2eCount = 0
+        lastFrames = frames; lastCPU = cpuNow; lastWall = now
+        thermalSamples[thermal, default: 0] += 1
+        stateSamples[latestState, default: 0] += 1
+        for (name, level) in [("fair", 1), ("serious", 2), ("critical", 3)] where thermal >= level && firstSeconds[name] == nil {
+            firstSeconds[name] = elapsed
+        }
+        var row: [String: Any] = [
+            "t": (elapsed * 10).rounded() / 10, "thermal": thermal, "fps": framesDelta,
+            "cpu_pct": (cpuPercent * 10).rounded() / 10, "state": latestState,
+            "interruptions": interruptions,
+            "battery": UIDevice.current.batteryLevel, "charging": UIDevice.current.batteryState.rawValue
+        ]
+        if let gpuAverage { row["gpu_ms"] = (gpuAverage * 100).rounded() / 100 }
+        if let e2eAverage { row["e2e_ms"] = (e2eAverage * 100).rounded() / 100 }
+        samples.append(row)
+        let done = elapsed >= PortraitBench.minutes * 60
+        if done { finished = true }
+        let shouldWrite = done || samples.count % 30 == 0
+        let snapshot = shouldWrite ? summary(variant: variant, elapsed: elapsed, complete: done) : nil
+        let allSamples = shouldWrite ? samples : []
+        let folder = directory
+        lock.unlock()
+        if done {
+            timer?.invalidate(); timer = nil
+            observers.forEach(NotificationCenter.default.removeObserver); observers = []
+        }
+        if let snapshot, let folder {
+            write(snapshot, to: folder.appendingPathComponent("summary.json"))
+            write(allSamples, to: folder.appendingPathComponent("samples.json"))
+        }
+    }
+
+    /// Caller holds `lock`.
+    private func summary(variant: PortraitBench.Variant, elapsed: Double, complete: Bool) -> [String: Any] {
+        let steady = samples.filter { ($0["t"] as? Double ?? 0) >= 10 }
+        func mean(_ key: String) -> Double? {
+            let values = steady.compactMap { ($0[key] as? Double) ?? ($0[key] as? Int).map(Double.init) }
+            return values.isEmpty ? nil : (values.reduce(0, +) / Double(values.count) * 100).rounded() / 100
+        }
+        var result: [String: Any] = [
+            "variant": variant.name, "complete": complete, "seconds": (elapsed * 10).rounded() / 10,
+            "samples": samples.count, "device": CameraDiagnostics.hardwareModel(),
+            "position": UserDefaults.standard.string(forKey: "camera.position") ?? "unknown",
+            "first_thermal_seconds": firstSeconds, "thermal_samples": thermalSamples.reduce(into: [String: Int]()) { $0[String($1.key)] = $1.value },
+            "states": stateSamples, "interruptions": interruptions,
+            "start_thermal": (samples.first?["thermal"] as? Int) ?? -1,
+            "min_battery": samples.compactMap { $0["battery"] as? Float }.min() ?? -1
+        ]
+        if let value = mean("fps") { result["mean_fps"] = value }
+        if let value = mean("cpu_pct") { result["mean_cpu_pct"] = value }
+        if let value = mean("gpu_ms") { result["mean_gpu_ms"] = value }
+        if let value = mean("e2e_ms") { result["mean_e2e_ms"] = value }
+        return result
+    }
+
+    private func write(_ object: Any, to url: URL) {
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? data.write(to: url, options: .atomic)
     }
 }

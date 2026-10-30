@@ -2289,6 +2289,7 @@ final class CameraCaptureController {
             return
         }
         sensorDriver.setFrameCopyPolicy(singleCopyPolicy)
+        sensorDriver.setFrameCopyRateCap(configuration.mode == .portrait ? 24 : nil)
         dualFrontSensorDriver.setFrameCopyPolicy(multiCamCopyPolicy)
         dualBackSensorDriver.setFrameCopyPolicy(multiCamCopyPolicy)
         dualAspectLensService.verticalSensorDriver.setFrameCopyPolicy(dualAspectCopyPolicy)

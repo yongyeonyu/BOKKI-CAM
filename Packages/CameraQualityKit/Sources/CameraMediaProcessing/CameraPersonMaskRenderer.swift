@@ -26,6 +26,8 @@ public enum CameraPersonMaskRenderer {
 
         let request = VNGeneratePersonSegmentationRequest()
         Self.restrictToCPU(request, when: usesCPUOnly)
+        // PORANE1030: the live person mask runs on the Neural Engine whenever Vision offers it.
+        if !usesCPUOnly { Self.restrictToNeuralEngine(request) }
         request.qualityLevel = quality
         request.outputPixelFormat = kCVPixelFormatType_OneComponent8
         let handler = VNImageRequestHandler(
@@ -80,6 +82,15 @@ public enum CameraPersonMaskRenderer {
                   return false
               }) else { return }
         request.setComputeDevice(cpu, for: .main)
+    }
+
+    static func restrictToNeuralEngine(_ request: VNRequest) {
+        guard let devices = try? request.supportedComputeStageDevices[.main],
+              let neuralEngine = devices.first(where: {
+                  if case .neuralEngine = $0 { return true }
+                  return false
+              }) else { return }
+        request.setComputeDevice(neuralEngine, for: .main)
     }
 
     public static func analysisImage(_ source: CIImage, maximumDimension: CGFloat) -> CIImage {

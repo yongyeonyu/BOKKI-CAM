@@ -55,6 +55,17 @@ public struct CameraPreviewProcessingCadence: Equatable, Sendable {
         return true
     }
 
+    /// PORHEAT1030c: the same cadence with a lower frame-rate ceiling (Portrait preview).
+    public func limitingFramesPerSecond(_ limit: Double) -> CameraPreviewProcessingCadence {
+        CameraPreviewProcessingCadence(
+            maximumFramesPerSecond: min(maximumFramesPerSecond, max(1, limit)),
+            analysisSampleStride: analysisSampleStride,
+            segmentationSampleStride: segmentationSampleStride,
+            maximumSegmentationDimension: maximumSegmentationDimension,
+            maximumDrawableDimension: maximumDrawableDimension
+        )
+    }
+
     public func samplesSegmentation(frameIndex: Int) -> Bool {
         guard frameIndex > 0 else { return false }
         return (frameIndex - 1) % max(1, segmentationSampleStride) == 0

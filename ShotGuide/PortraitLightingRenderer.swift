@@ -35,6 +35,21 @@ extension PortraitLightingRenderer {
             CameraMaskCompositor.normalizedMask($0, to: image.extent)
                 .applyingFilter("CIColorInvert")
         }
+        // OFFBLUR1030: Apple's depth blur (CIDepthBlurEffect) when the still has depth, the
+        // portrait matte and an aperture. Lighting effects keep the older path.
+        let foregroundMatte = portraitEffectsMatteData.flatMap { CIImage(data: $0) }.map {
+            CameraMaskCompositor.normalizedMask($0, to: image.extent)
+        }
+        if let fNumber = apertureFNumber, effect == .natural,
+           let depthData, let depthImage = CIImage(data: depthData, options: [.applyOrientationProperty: true]) {
+            let disparity = depthIsDisparity ? depthImage : depthImage.applyingFilter("CIColorInvert")
+            if let blurred = PortraitDepthBlurRenderer.render(image: image, disparity: disparity,
+                                                              matte: foregroundMatte, fNumber: fNumber),
+               let encoded = encode(blurred, codec: codec, sourceData: imageData) {
+                return (encoded, PortraitLightingRenderer.render(image: image, effect: effect, intensity: amount).status,
+                        true, "depth_blur_ci")
+            }
+        }
         // PORMAT1003: depth metadata remains available to the capture pipeline,
         // but its normalized midpoint/invalid holes cannot define a person.
         let resolvedMask = CameraMaskCompositor.selectPortraitBackgroundMask(
@@ -156,5 +171,60 @@ extension PortraitLightingRenderer {
         properties[kCGImageDestinationLossyCompressionQuality as String] = 0.95
         CGImageDestinationAddImage(destination, outputImage, properties as CFDictionary)
         return CGImageDestinationFinalize(destination) ? output as Data : nil
+    }
+}
+
+/// OFFBLUR1030: Apple's `CIDepthBlurEffect` for Portrait. The depth plane supplies the blur
+/// falloff, the portrait matte keeps hair and edges on the subject, and the aperture is the
+/// shot's f-number. Used for stills and the live preview; callers fall back to the older
+/// mask blur when this returns nil.
+enum PortraitDepthBlurRenderer {
+    /// - Parameters:
+    ///   - disparity: depth as disparity, oriented like `image` (larger = nearer).
+    ///   - matte: subject matte with white = person, or nil when only depth is available.
+    static func render(
+        image: CIImage,
+        disparity: CIImage,
+        matte: CIImage?,
+        fNumber: Double
+    ) -> CIImage? {
+        let extent = image.extent.integral
+        guard extent.width > 1, extent.height > 1, fNumber.isFinite, extent.width.isFinite else { return nil }
+        let depthExtent = disparity.extent
+        guard depthExtent.width > 0, depthExtent.height > 0, depthExtent.width.isFinite else { return nil }
+        // Map the depth plane onto the image's extent (its raster can be smaller).
+        let fitted = disparity
+            .transformed(by: CGAffineTransform(translationX: -depthExtent.minX, y: -depthExtent.minY))
+            .transformed(by: CGAffineTransform(
+                scaleX: extent.width / depthExtent.width,
+                y: extent.height / depthExtent.height
+            ))
+            .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+            .cropped(to: extent)
+        var inputs: [String: Any] = [
+            kCIInputImageKey: image.cropped(to: extent),
+            "inputDisparityImage": fitted,
+            "inputAperture": min(max(fNumber, 1.4), 16),
+            "inputScaleFactor": 1.0
+        ]
+        if let matte {
+            // OFFBLUR1030b: the person matte keeps hair and edges sharp, as Apple's portrait does.
+            let matteExtent = matte.extent
+            let fittedMatte: CIImage
+            if matteExtent.width > 0, matteExtent.height > 0 {
+                fittedMatte = matte
+                    .transformed(by: CGAffineTransform(translationX: -matteExtent.minX, y: -matteExtent.minY))
+                    .transformed(by: CGAffineTransform(scaleX: extent.width / matteExtent.width,
+                                                       y: extent.height / matteExtent.height))
+                    .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+                    .cropped(to: extent)
+            } else {
+                fittedMatte = matte.cropped(to: extent)
+            }
+            inputs["inputMatteImage"] = fittedMatte
+        }
+        guard let filter = CIFilter(name: "CIDepthBlurEffect", parameters: inputs),
+              let output = filter.outputImage else { return nil }
+        return output.cropped(to: extent)
     }
 }

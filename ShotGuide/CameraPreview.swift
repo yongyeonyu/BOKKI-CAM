@@ -172,6 +172,7 @@ final class CameraSensorDriver: NSObject,
     private var frameDeliveryEnabled = true
     private var frameDeliveryGeneration: UInt64 = 0
     private var frameCopyPolicy: CameraPreviewFrameCopyPolicy = .fullRate
+    private var copyFrameRateCap: Double?
     private var lastResolvedCopyCadence = CameraPreviewProcessingCadence.resolve(
         thermalState: .nominal,
         lowPowerMode: false
@@ -325,6 +326,18 @@ final class CameraSensorDriver: NSObject,
             preparedPoolMinimumBufferCount = nil
             requestedPoolMaximumBufferCount = nil
             lastReportedFrameSignature = nil
+        }
+        lock.unlock()
+    }
+
+    /// CPUOPT1030: Portrait processes at most this many frames per second, so copying more is wasted.
+    func setFrameCopyRateCap(_ cap: Double?) {
+        lock.lock()
+        if copyFrameRateCap != cap {
+            copyFrameRateCap = cap
+            copyCadenceResolvedUptime = 0
+            activeCopyCadence = nil
+            nextEligibleCopyUptime = nil
         }
         lock.unlock()
     }
@@ -702,10 +715,12 @@ final class CameraSensorDriver: NSObject,
     private func resolvedCopyCadence(at uptime: TimeInterval) -> CameraPreviewProcessingCadence {
         guard uptime - copyCadenceResolvedUptime >= 0.5 else { return lastResolvedCopyCadence }
         let processInfo = ProcessInfo.processInfo
-        lastResolvedCopyCadence = CameraPreviewProcessingCadence.resolve(
+        var resolved = CameraPreviewProcessingCadence.resolve(
             thermalState: processInfo.thermalState,
             lowPowerMode: processInfo.isLowPowerModeEnabled
         )
+        if let copyFrameRateCap { resolved = resolved.limitingFramesPerSecond(copyFrameRateCap) }
+        lastResolvedCopyCadence = resolved
         copyCadenceResolvedUptime = uptime
         return lastResolvedCopyCadence
     }
@@ -913,16 +928,23 @@ final class CameraSensorDriver: NSObject,
 
     func currentDepthFrame(
         matching videoTimestamp: CMTime,
-        maximumDeltaSeconds: Double = 0.25
+        maximumDeltaSeconds: Double? = nil
     ) -> DepthFrame? {
         lock.lock()
         let frame = latestDepthFrame
         lock.unlock()
+        // DEPTHFRESH1030: depth is refreshed every 0.15 s nominal but 0.3–0.8 s when warm, so a
+        // fixed 0.25 s window dropped every frame on a warm phone ("no depth"). The window now
+        // follows the same thermal interval that paces depth delivery.
+        let window = maximumDeltaSeconds ?? max(0.25, 2.5 * Self.depthNormalizationInterval(
+            thermalState: ProcessInfo.processInfo.thermalState,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        ))
         guard let frame,
               Self.depthTimestampIsFresh(
                 videoTimestamp: videoTimestamp,
                 depthTimestamp: frame.timestamp,
-                maximumDeltaSeconds: maximumDeltaSeconds
+                maximumDeltaSeconds: window
               ) else { return nil }
         return frame
     }

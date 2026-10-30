@@ -57,7 +57,7 @@ enum PhotoDepthMapNormalizer {
     }
 
     static func normalizedPixelBuffer(_ pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
-        guard let normalized = normalize(pixelBuffer) else { return nil }
+        guard let normalized = normalize(pixelBuffer, maximumSamples: 4_096, outputStride: 2) else { return nil }
         var output: CVPixelBuffer?
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault,
@@ -84,7 +84,15 @@ enum PhotoDepthMapNormalizer {
         return output
     }
 
-    private static func normalize(_ pixelBuffer: CVPixelBuffer) -> NormalizedPixels? {
+    /// `maximumSamples` bounds the percentile estimate. Stills keep the dense default; the live
+    /// preview path passes a small value so the per-frame sort stays negligible (CPUPROF1030:
+    /// the dense sort plus per-pixel loops were ~57% of preview CPU on iPhone 11 Pro).
+    @_optimize(speed)
+    private static func normalize(
+        _ pixelBuffer: CVPixelBuffer,
+        maximumSamples: Int = 65_536,
+        outputStride: Int = 1
+    ) -> NormalizedPixels? {
         guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_DepthFloat32 else {
             return nil
         }
@@ -97,17 +105,37 @@ enum PhotoDepthMapNormalizer {
         guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
         let rowStride = CVPixelBufferGetBytesPerRow(pixelBuffer) / MemoryLayout<Float>.stride
         let source = baseAddress.assumingMemoryBound(to: Float.self)
-        let sampleStep = max(1, width * height / 65_536)
-        var samples: [Float] = []
-        samples.reserveCapacity(min(width * height, 65_536))
-        var sampleIndex = 0
-        for y in 0..<height {
-            for x in 0..<width {
-                let value = source[y * rowStride + x]
-                if sampleIndex.isMultiple(of: sampleStep), value.isFinite, value > 0 {
-                    samples.append(value)
+        let total = width * height
+        let sampleStep = max(1, total / max(1, maximumSamples))
+        var samples = [Float]()
+        samples.reserveCapacity(min(total, maximumSamples) + width)
+        if outputStride > 1 {
+            // Live path: a coarse grid is enough for the 5th/95th percentile.
+            let step = max(1, Int(Double(total / max(1, maximumSamples)).squareRoot()))
+            var y = 0
+            while y < height {
+                let row = source + y * rowStride
+                var x = 0
+                while x < width {
+                    let value = row[x]
+                    if value.isFinite, value > 0 { samples.append(value) }
+                    x += step
                 }
-                sampleIndex += 1
+                y += step
+            }
+        } else {
+            var sampleIndex = 0
+            for y in 0..<height {
+                let row = source + y * rowStride
+                var x = 0
+                while x < width {
+                    if sampleIndex % sampleStep == 0 {
+                        let value = row[x]
+                        if value.isFinite, value > 0 { samples.append(value) }
+                    }
+                    sampleIndex += 1
+                    x += 1
+                }
             }
         }
         guard samples.count >= 2 else { return nil }
@@ -117,28 +145,38 @@ enum PhotoDepthMapNormalizer {
         guard far - near > max(0.001, near * 0.01) else { return nil }
 
         var validPixelCount = 0
-        var pixels = Data(count: width * height)
+        let scale = 255 / (far - near)
+        let stride = max(1, outputStride)
+        let outWidth = (width + stride - 1) / stride
+        let outHeight = (height + stride - 1) / stride
+        var pixels = Data(count: outWidth * outHeight)
         pixels.withUnsafeMutableBytes { bytes in
             guard let destination = bytes.bindMemory(to: UInt8.self).baseAddress else { return }
-            for y in 0..<height {
-                for x in 0..<width {
-                    let value = source[y * rowStride + x]
-                    guard value.isFinite, value > 0 else {
-                        destination[y * width + x] = 0
-                        continue
+            var outY = 0
+            while outY < outHeight {
+                let row = source + (outY * stride) * rowStride
+                let out = destination + outY * outWidth
+                var outX = 0
+                while outX < outWidth {
+                    let value = row[outX * stride]
+                    if value.isFinite, value > 0 {
+                        validPixelCount += 1
+                        let scaled = (value - near) * scale
+                        out[outX] = UInt8(min(max(scaled, 0), 255).rounded())
+                    } else {
+                        out[outX] = 0
                     }
-                    validPixelCount += 1
-                    let normalized = min(max((value - near) / (far - near), 0), 1)
-                    destination[y * width + x] = UInt8((normalized * 255).rounded())
+                    outX += 1
                 }
+                outY += 1
             }
         }
-        let validPixelRatio = Double(validPixelCount) / Double(width * height)
+        let validPixelRatio = Double(validPixelCount) / Double(outWidth * outHeight)
         guard validPixelRatio >= 0.2 else { return nil }
         return NormalizedPixels(
             data: pixels,
-            width: width,
-            height: height,
+            width: outWidth,
+            height: outHeight,
             nearDepthMeters: near,
             farDepthMeters: far,
             validPixelRatio: validPixelRatio

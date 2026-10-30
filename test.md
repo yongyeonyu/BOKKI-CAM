@@ -1,3 +1,44 @@
+## CPUOPT1030: 인물 미리보기 CPU 추가 절감 (iPhone 11 Pro, 디버그)
+- 변경: 라이브 깊이 정규화 출력 해상도 1/2(stride 2) + 격자 표본, 인물 모드 프레임 복사 상한 24fps(`setFrameCopyRateCap`, 인물에서만).
+- 프로파일(`build/validation/CPUPROF1030/after.trace` → `after2.trace`, 시작 재시도 큐 제외 후 정상 구간 샘플): 정규화 1437 → 673. 프레임 복사(`makeOwnedPixelBuffer`) 1560 → 1635로 변화 없음(복사 상한 효과는 이 측정에서 확인되지 않음, 측정 시 열 상태가 달라 비교 불확실).
+- 남은 정상 구간 CPU: 영상 프레임 수신/복사 약 1.8k, 미리보기 그리기 약 1.3k, 깊이 정규화 약 0.7k(18초당 ms).
+- 미검증: 24fps 복사 상한 효과, 깊이 블러 경계 품질(깊이 해상도 1/2), 발열 체감, 정규화 단위 테스트(기기 필요).
+- 후면 깊이(듀얼 광각 장치로 열기)는 장치·FOV 변경이 따라서 미착수.
+
+## CPUPROF1030: 깊이 정규화 CPU 병목 제거 (iPhone 11 Pro)
+- 측정: `xcrun xctrace record --template 'Time Profiler' --device 00008030-001628201AD2802E --launch -- com.taption.shotguide <portrait v3 인자>` 25초. 결과 `build/validation/CPUPROF1030/{v3d,after}.trace`.
+- 원인: `CameraSensorDriver.ingestDepth` → `PhotoDepthMapNormalizer.normalize` 가 CPU 샘플의 57%(16.4k/29.4k). 깊이 프레임마다 6.5만 개 정렬 + 전 화소 루프(디버그 빌드라 더 느림).
+- 수정: `PhotoDepthMapNormalizer.swift` 라이브 경로 표본 4096개로 축소, 포인터 루프, `@_optimize(speed)`. 사진 인코딩 경로는 기존 6.5만 표본 그대로.
+- 결과: 해당 함수 16.4k → 1.4k 샘플, 전체 29.4k → 14.5k. 3분 벤치 평균 CPU 158% → 62% (`build/validation/PORBENCH1030-after/`).
+- 주의: 벤치 시작 열이 serious(프로파일링 직후)라 fps 16.6, 중단 1회는 비교 무효. 발열 체감·fps는 미검증.
+- 남은 큰 항목: 포그라운드 진입 시 지연 사진 큐 재시도(`CaptureIdleScheduler.startAutoRetry`, LUT 라이브러리 로드 반복, 최대 3회 유한), `makeOwnedPixelBuffer` 프레임 복사 약 1.5k.
+- 측정은 디버그 빌드. TestFlight(릴리스)는 CPU가 더 낮을 것.
+
+## PORBENCH1030 적용: 인물 미리보기 기본값 = 반해상도 + 24fps (v3)
+- 변경: `CameraLUTPreview.swift` 기본 resolutionScale 0.5, 인물 fps 상한 24. 벤치 인자로 v0~v4 선택은 그대로.
+- 빌드: `xcodebuild build -scheme "BOKKI CAM"` BUILD SUCCEEDED, 아이폰 11 Pro 설치.
+- 미검증: 실사용 발열 체감, 경계 품질(0.5배), 아이폰 18 설치. 커밋·TF116 보류.
+
+## PORBENCH1030 — 인물 모드 미리보기 발열·성능 야간 벤치마크 (진행 중, 2026-10-30 야간)
+
+## PORBENCH1030 결과 (iPhone 11 Pro 완료, iPhone 18 Pro Max 진행 중)
+- 명령: `./Scripts/portrait_bench.sh 00008030-001628201AD2802E ip11 10 12` / 결과 `build/validation/PORBENCH1030-ip11/table.txt`.
+- 스크립트 버그: 복사 경로 가정이 달라 results.tsv가 전부 NO_SUMMARY. 데이터는 `<run>/<variant>-<pos>-<id>/summary.json`에 있음.
+- 전면(10분): v3(0.5배+24fps)만 `nominal` 시작, 434초에 fair, serious 없음, 23.7fps, CPU 158%. v0/v1/v4는 serious로 시작해 12분 냉각 부족으로 비교 무효(오염).
+- v4(효과 없음) 전면도 CPU 113%, 23.7fps: 카메라+깊이 스트림 자체가 CPU 큼.
+- 후면: 효과 없음(no depth), CPU 약 56%, 열 영향 없음.
+- 미검증: 깨끗한 시작 조건의 v0/v1/v2/v4 비교, 품질 PNG 비교, iPhone 18 결과(무선 복사 불안정).
+
+- 목적: 아이폰 11 Pro(A13)에서 인물 모드를 켜 두기만 해도 발열 → `serious`에서 iOS가 카메라를 끊어(시스템 압박 reason 5) 미리보기가 검게 되는 문제를, 측정으로 변형별 비교해 기본값을 정한다. 로그 복사(`camera-latest.jsonl`)는 시점이 뒤섞여 신뢰할 수 없어 전용 결과 파일(`Documents/PORBENCH/<run>/summary.json`, `samples.json`)을 만들었다.
+- 구현: `CameraLUTPreview.swift`에 `PortraitBench`(런치 인자 `-ShotGuidePortraitBench v0…v4`, 디버그/acceptance 빌드 전용, 인자 없으면 동작 불변)와 `PortraitBenchRecorder`(1초마다 열 상태·처리 fps·GPU ms·입력→표시 ms·프로세스 CPU%·효과 경로·세션 중단·배터리). 변형: v0 현재(30fps·채움 크기·분할 3프레임마다·serious 격프레임), v1 효과 반해상도, v2 v1+항상 격프레임 블러, v3 v1+24fps, v4 효과 없음(카메라+깊이 스트림만, 바닥값). 스크립트 `Scripts/portrait_bench.sh <udid> <label> [분] [냉각분]`: 변형 순서 라벨 시드로 무작위, 전·후면 각 10분 실행→복사→앱 종료→12분 냉각. 결과 `build/validation/PORBENCH1030-<label>/{results.tsv,run.log,<variant>-<position>/}`.
+- 스모크(아이폰 11 Pro 전면 v0 1분, 03:17경): 샘플 60개, 평균 fps 25.9, GPU 20.4ms, 입력→표시 51ms, **평균 CPU 172%**(코어 1.7개 상시), `fair` 59초에 도달, 중단 0. CPU가 높은 것이 발열 단서 → 변형별 CPU 비교로 확인.
+- 실행: ip11(유선) `Scripts/portrait_bench.sh 00008030-001628201AD2802E ip11 10 12`, ip18(무선) `… 00008160-000E195A1140000A ip18 10 12`, 각 약 4시간(초기 냉각 15분 + 10 실행 × 22분). 커밋·푸시·TF116 없음.
+
+## TF116 보류 (2026-10-30, 사용자 결정 A)
+- 아카이브는 성공했으나 App Store Connect 500 오류로 서명 프로파일 조회가 실패했고, 재시도 사전 점검은 내부 그룹 조회 실패로 막혔다. 업로드는 수행하지 않았다.
+- 작업 트리에 기기에서 확인하지 않은 인물 블러(`CIDepthBlurEffect`) 변경이 남아 있어 보류한다. 빌드 번호 116은 `project.pbxproj`에 미커밋 상태.
+- 재개 조건: 아이폰 11 Pro 인물 모드에서 공식 블러 결과 확인 → 커밋 → `./Scripts/testflight_release.sh --build 116`(번호 고정).
+
 ## OVLDASH1030 / OVLBOT1030 — 선 종류 버튼 터치 영역·점선 간격, 편집 메뉴 바닥으로 (미커밋, 2026-10-30 01:25, 사용자 지시)
 - 스타일 행 버튼 5개(색·굵기·선 종류·점+·닫기)에 `contentShape(Rectangle())`과 최소 높이 44 적용(아이콘 바깥 빈 영역 탭도 인식). 점선 패턴 `[8,5]→[14,10]`, 점 `[2,4]→[3,9]`(더 듬성듬성). 이름 판정은 옛 패턴도 인식.
 - 편집기 2줄 메뉴 하단을 셔터 줄 기준에서 **화면 바닥(홈 인디케이터 위 2pt)**으로 이동(`toolbarBottomInset`, 키 윈도우 safe area 폴백).
