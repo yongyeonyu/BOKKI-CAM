@@ -118,7 +118,6 @@ extension CameraCaptureController {
         let recordingUsesMultiCam = ctx.recordingUsesMultiCam
         let permitsAutomaticDenoiseCopy = ctx.permitsAutomaticDenoiseCopy
         let multiCamHorizonRequested = ctx.multiCamHorizonRequested
-        let commonEpoch = ctx.commonEpoch
         let colorEffectSnapshot = ctx.colorEffectSnapshot
         let regionalLUTSnapshot = ctx.regionalLUTSnapshot
         let outputStoragePolicySnapshot = ctx.outputStoragePolicySnapshot
@@ -406,7 +405,6 @@ extension CameraCaptureController {
         _ canDeleteStaging: inout Bool,
         _ backendRecordingStopped: inout Bool
     ) async throws -> CaptureResult {
-        let commonEpoch = ctx.commonEpoch
         let colorEffectSnapshot = ctx.colorEffectSnapshot
         let outputStoragePolicySnapshot = ctx.outputStoragePolicySnapshot
         let dualAspectConfigurationSnapshot = ctx.dualAspectConfigurationSnapshot
@@ -1032,7 +1030,6 @@ extension CameraCaptureController {
     ) async throws -> CaptureResult {
         let recordingMode = ctx.recordingMode
         let permitsAutomaticDenoiseCopy = ctx.permitsAutomaticDenoiseCopy
-        let commonEpoch = ctx.commonEpoch
         let colorEffectSnapshot = ctx.colorEffectSnapshot
         let regionalLUTSnapshot = ctx.regionalLUTSnapshot
         let outputStoragePolicySnapshot = ctx.outputStoragePolicySnapshot
@@ -1634,7 +1631,6 @@ extension CameraCaptureController {
     ) async {
         let stopRequestedAt = ctx.stopRequestedAt
         let recordingMode = ctx.recordingMode
-        let recordingUsesScreenCapture = ctx.recordingUsesScreenCapture
         let soakCompletion = CameraDiagnostics.shared.finishReliabilitySoak(
             reason: soakReason,
             result: soakResult,
