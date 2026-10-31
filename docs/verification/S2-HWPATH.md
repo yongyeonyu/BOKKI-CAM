@@ -17,39 +17,59 @@
 | H10 | 보류(결정 필요) | 아래 §4 |  |
 | H7 | 분석만 | 아래 §5 |  |
 
-## 2. iPhone 11 Pro A/B (같은 장면, 연속 측정)
-- 방법: 같은 위치·장면에서 기준 앱(`baseline-ShotGuide.app`, `4e5b584`) 설치 → 매트릭스 → 변경 앱(`after1-ShotGuide.app`, `59a4202`) 설치 → 매트릭스. 스크립트 `scratchpad/ab_ip11.sh`, 산출물 `/private/tmp/SG2801-devlogs/S2HW/ab-{A,B}-matrix/`.
-- 명령: BASELINE1101 §1과 같은 `-ShotGuideUITestPerformance …` 인자.
-- 요청=적용: 두 실행 모두 `requested_format`과 `format` 불일치 0, 저장 자산 17개(3024×4032 15개, 2304×3074 2개)로 같다.
-- 열: A는 nominal(0)로 시작해 끝에 fair, **B는 A 직후라 처음부터 fair(1)**, 끝에 serious(2). B에 불리한 조건이다.
+## 2. iPhone 11 Pro A/B (같은 장면, 연속 측정, 순서 바꿔 2쌍)
+- 방법: 같은 위치·장면에서 앱을 번갈아 설치하고 같은 매트릭스(BASELINE1101 §1 인자)를 연속 실행.
+  - 1쌍(00:49–01:00): A 기준(`baseline-ShotGuide.app`, `4e5b584`) → B 변경(`after1`, `59a4202`).
+  - 2쌍(02:10–02:22, 소크 뒤 10분 냉각): B2 변경(`after2`, `59936a0` = after1 + frameQueue QoS + 테스트 플래그 게이트) → A2 기준. 순서를 뒤집어 열 순서 편향을 상쇄.
+  - 스크립트 `scratchpad/ab_ip11.sh`, `ab2_ip11.sh`; 산출물 `/private/tmp/SG2801-devlogs/S2HW/ab{,2}-{A,B}-matrix/run/*/measurements.json`, 진단 `…/camera-latest.jsonl`.
+- 유효성: 네 실행 모두 `status=completed`, 실행 중 다른 앱 실행·장면 전환 없음, `requested_format`≠`format` 0건, 저장 자산 17개(쌍 안에서 해상도 구성 동일).
+- 열: 1쌍 A는 nominal 위주, B는 처음부터 fair(B에 불리). 2쌍은 둘 다 fair, A2 끝에 serious.
 
-| 항목 | A 기준 | B 변경 | 차이 |
+| 항목 | 1쌍 A → B | 2쌍 A2 ← B2 | 두 쌍 모두 같은 방향? |
 |---|---|---|---|
-| 프로세스 peak RSS | 396.7 MB | **368.3 MB** | −28.4 MB (−7.2%) |
-| 미리보기 60 s RSS (Horizon off / on) | 291 / 291 MB | **241 / 276 MB** | −50 / −15 MB |
-| 앱 시작 → 유효 미리보기 | 2,192 ms | 2,078 ms | −114 ms |
-| 모드 전환 중앙값 / p95 / 최대 | 668 / 1,361 / 1,370 ms | 602 / 1,319 / 1,819 ms | 중앙값 −66 ms, 최대는 1회 튐 |
-| 렌즈 전환 중앙값 | 531 ms | 525 ms | 동일 수준 |
-| 첫 사진 셔터 → 보관함 | 2,365 ms | 2,200 ms | −165 ms |
-| 사진 10장 중앙값 | 1,680 ms | 1,659 ms | 동일 수준 |
-| 녹화 시작 중앙값 | 323 ms | 343 ms | 동일 수준 |
-| 미리보기 프레임 간격 p95 (off / on) | 33.4 / 33.3 ms | 33.4 / 33.3 ms | 동일 |
-| 누락 프레임 (off / on) | 3 / 0 | 3 / 0 | 동일 |
-| Horizon on 콜백 처리 p95 | 9.75 ms | 8.38 ms | −1.4 ms |
-| CPU 시간 / 60 s (off / on) | 25.0 / 31.0 s | 25.0 / 30.6 s | 동일 수준 |
+| 모드 전환 중앙값 | 668 → 602 ms | 675 → 638 ms | 예, −37~−66 ms |
+| 모드 전환 p95 | 1,361 → 1,319 ms | 1,271 → 1,265 ms | 예(작음) |
+| 첫 사진 셔터→보관함 | 2,365 → 2,200 ms | 1,426 → 1,383 ms | 예, −43~−165 ms |
+| 사진 10장 중앙값 | 1,680 → 1,659 ms | 885 → 891 ms | 아니오(동일 수준) |
+| Horizon on 콜백 처리 p95 | 9.75 → 8.38 ms | 10.13 → 8.75 ms | 예, −1.4 ms |
+| 미리보기 60 s RSS off / on | 291/291 → 241/276 MB | 265/280 → 250/273 MB | 예, −7~−50 MB |
+| 프로세스 peak RSS | 396.7 → 368.3 MB | 362.5 → 363.7 MB | **아니오** (1쌍만 −28 MB) |
+| 렌즈 전환 중앙값 | 531 → 525 ms | 516 → 527 ms | 아니오(동일 수준) |
+| 녹화 시작 중앙값 | 323 → 343 ms | 326 → 325 ms | 동일 수준 |
+| 프레임 간격 p95 (off / on) | 33.4/33.3 → 33.4/33.3 | 33.4/33.3 → 33.4/33.3 | 동일 |
+| 누락 프레임 (off / on) | 3/0 → 3/0 | 3/0 → 2/0 | 동일 |
+| CPU 시간 / 60 s (off / on) | 25.0/31.0 → 25.0/30.6 s | 25.5/30.2 → 25.6/30.6 s | 동일 |
 
-- H4 실행 근거: 변경 앱 진단 `gpu_kernel_warmup outcome=ready_5`(앱 시작 직후, `ab-B-matrix/camera-latest.jsonl`).
-- 해석: 확실한 효과는 메모리(공유 CIContext·텍스처 캐시)다. 시간 항목은 한 번씩만 잰 값이라 ±수십 ms는 잡음 범위로 본다. 프레임 간격·드롭·CPU는 변하지 않았다(품질 동일).
+- H4 실행 근거: 변경 앱 진단 `gpu_kernel_warmup outcome=ready_5`(앱 시작 직후).
+- 해석(보수적): 두 쌍에서 같은 방향으로 나온 것은 모드 전환 중앙값(−37~−66 ms), 첫 사진(−43~−165 ms), Horizon 콜백 p95(−1.4 ms), 미리보기 상주 메모리(−7~−50 MB)다. 프로세스 peak RSS 감소는 1쌍에서만 보여 효과로 주장하지 않는다. 각 항목 1회씩 측정이므로 수십 ms 차이는 잡음일 수 있다. 프레임 간격·드롭·CPU는 동일(품질·부하 회귀 없음).
 
-## 3. 10분 녹화 소크 (변경 → 냉각 → 기준)
-(측정 중)
+## 3. 10분 녹화 소크 (변경 → 10분 냉각 → 기준)
+- 명령: BASELINE1101 §2 인자(Video, 기본 포맷 4032×3024@30, 600 s, 1회). 산출물 `ab-B-soak/run/3EB57E54-…`, `ab-A-soak/run/33CE70B9-…`.
+- 두 실행 모두 실행 중 다른 앱 실행·장면 전환·중단 이벤트 없음. 냉각 대기(01:25–01:47) 동안 다른 세션이 잠금을 지키며 같은 기기를 사용했다(그래서 A가 오히려 nominal에서 시작).
+- 프로브 상태 `failed`는 둘 다 `Missing or reused Photos assets`(저장 자산 확인기의 기존 문제, ARCHHW1031 기준선과 같음). 녹화 자체는 둘 다 정상 마감·저장(`savedToPhotos=true`, `trackReadback=valid`).
+
+| 항목 | A 기준 | B 변경 |
+|---|---|---|
+| 기록 길이 / 비디오 샘플 | 600.38 s / 18,008 | 600.30 s / 18,006 |
+| 측정 FPS / 인코딩 크기 | 30.000 / 3024×4032 | 30.000 / 3024×4032 |
+| 전달 프레임 / PTS 기준 누락 / PTS 역행 | 18,023 / 6 / 0 | 18,021 / 6 / 0 |
+| 프레임 간격 p95 / 최대 | 33.4 / 133.3 ms | 33.4 / 133.3 ms |
+| 콜백 처리 p95 | 3.5 ms | 3.5 ms |
+| CPU 시간 (600 s) | 260.1 s | 259.1 s |
+| peak RSS | 241.5 MB | 240.5 MB |
+| 열 상태 | nominal → fair(약 90 s 후), serious 없음 | 시작부터 fair, serious 없음 |
+| 녹화 시작 / 정지→idle / 정지→원본 저장 | 616 / 5,222 / 5,809 ms | 588 / 5,217 / 5,811 ms |
+| 배터리 | 측정 불가(USB 충전) | 측정 불가 |
+
+- 해석: 기본 Video 녹화는 네이티브 movie 경로라 S2 변경이 지나가지 않는다. 그래서 같은 값이 나온 것이 맞고, 회귀가 없다는 근거로만 쓴다.
 
 ## 4. 보류한 항목과 이유
 ### H5 — 호라이즌 `waitUntilCompleted`
 - 기준선에서 Horizon on 4K30은 드롭 0, 콜백 p95 9.75 ms(33 ms 예산의 30%)다.
 - 비동기화(완료 핸들러 + 최대 2프레임 in-flight)는 호출부 `CameraVideoDataMultiplexer.swift`(S3 소유)와 writer append 스레드까지 바꿔야 효과가 난다. S2 파일만 바꾸면 쓰이지 않는 코드가 된다.
 - 초안 패치는 보관: `scratchpad/H5-async-draft.patch`. 4K60 Horizon에서 드롭이 확인되면 S3와 함께 적용하는 것을 제안한다.
-- frameQueue QoS(`.userInitiated`)는 S3에 정확한 줄과 함께 요청했다(S3 브랜치에서 적용).
+- frameQueue QoS(`.userInitiated`)는 메인 세션의 소유권 예외 허가로 S2 브랜치 `59936a0`에 넣었다. S3도 같은 줄을 `4ea528c`에 넣었다(글자 그대로 같아 병합 시 동일 변경). 2쌍 B2에 포함되어 측정됨.
+- `-ShotGuideUITestPiPGestures`는 `#if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE`로 막았다(S3 요청). `-ShotGuideDebugPeaking`(`CameraAnalysisPreview.swift`)과 두 플래그의 `LaunchArguments.has(...)` 교체는 S3 브랜치의 `LaunchArguments.swift`가 필요해 병합 후 메인 세션 몫.
 
 ### H10 — 멀티캠 세그먼트 교체
 - 세그먼트 교체는 저장 압력 상태가 바뀔 때만 일어나고, CRITFL1005에 따라 비트레이트 축소는 fresh thermal/memory **critical**에서만 일어난다. 즉 이 경로는 기기가 가장 뜨거울 때만 탄다.
@@ -67,7 +87,7 @@
 ## 6. 테스트
 - `swift test --disable-sandbox` (`Packages/CameraQualityKit`): XCTest 89개 + Swift Testing 12개, 실패 0 (`/private/tmp/SG2801-devlogs/S2HW/pkg-quality-tests-full2.log`). 추가 테스트: `testConcurrentPipelineRequestsShareOneState`(H4), `testSegmentationSessionReusesItsRequestPerConfiguration`(H6). S1 `CameraGPUResourcesTests` 6개 통과.
 - 앱 빌드: Debug, iPhone 11 Pro 대상 `** BUILD SUCCEEDED **` (`/private/tmp/SG2801-devlogs/S2-after-build.log`).
-- 앱 단위 테스트(ShotGuideTests): (미실행 — §8)
+- 앱 단위 테스트(iPhone 18 Pro Max, `xcodebuild test -only-testing:` HorizonLockMetalRendererTests·HorizonLockTests·CameraProcessingTests·DeferredPhotoProcessingTests·RealtimePiPRecordingTests·RegionLUTTests): 249개 실행, 22개 skip, 실패 14개 테스트(22 failures, 8 unexpected) — **모두 CameraProcessingTests이며 기준 코드(`4e5b584`로 S2 파일만 되돌려 같은 기기에서 실행)에서도 똑같은 14개가 실패**한다(ACTPER1005 ×3, APPREF0908, ASPECT1020, HFR1020 ×3, MICRES1020, PORMAT1003 ×2, PhotoDepthNormalizer, RECICL1005, RESTART1020). S2 변경으로 새로 실패한 테스트는 없다. 나머지 5개 클래스는 전부 통과. 로그 `/private/tmp/SG2801-devlogs/S2HW/app-tests-18.log`, 기준 `app-tests-18-baseline.log`.
 
 ## 7. iPhone 18 Pro Max 스모크
 - 변경 앱 설치 후 매트릭스: 모드 20/20, 렌즈 20/20, 미리보기 60 s ×2(off 1,796프레임·누락 4, on 1,801·누락 0), 사진 10장(8064×6048, 중앙값 3,333 ms) 통과. 녹화 단계에서 프로브 Task가 `CancellationError`로 끝남(원인 미확정, 같은 시간대 기기 파일 서비스가 멈춰 진단 로그를 못 가져옴). 산출물 `after-18-matrix/run/measurements.json`.
@@ -78,4 +98,4 @@
 - 배터리 감소(USB 충전 중).
 - 멀티캠 PiP 녹화에서 H1/H3 효과(매트릭스는 단일 카메라 녹화만).
 - Release(-O) 빌드 수치.
-- 앱 단위 테스트(ShotGuideTests) 기기 실행.
+- 기존 실패 14개 테스트의 원인(S2 범위 밖, 기준 코드에서도 실패).
