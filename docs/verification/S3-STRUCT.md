@@ -1,0 +1,48 @@
+# S3-STRUCT — 구조 정리·정리·엣지 케이스 (STRUCT1101 / EDGE1101)
+
+브랜치 `claude/s3-structure-2893d2` (기준 main `4e5b584`). 동작·UI 변경 없음이 원칙이며, 예외(의도된 변경)는 아래 "동작이 달라지는 곳"에 모두 적었다.
+
+## 1. 책임 단위 (10개 이내)
+| # | 단위 | 결과 |
+|---|---|---|
+| 1 | `stopRecording` 분해 | `CameraCaptureController+RecordingLifecycle.swift`(신규). finalize Task 본문(≈1,420줄)을 단계 메서드로 이동: `…StageDeferredSave`(PHSAVE1025) / `…StageIndependentDualAspect` / `…StageMultiCam` / `…StageSingleCamera` / `…StageAirPodsAudio` / `…StageCleanupStaging` / `…StagePublishResult` / `…StageRestorePreview` / `…StageHandleFailure` / `…StageComplete`. 본문은 그대로 옮기고 값 입력은 `RecordingStopContext`, 가변 상태는 같은 이름의 `inout` 인자로 넘긴다(RECSP1015A 순서 불변). 컨트롤러 13,892 → 12,462줄 |
+| 2 | Photos 저장 분리(R6) | `CapturePhotoLibraryWriter.swift`(신규): `saveVideos`, `saveMediaArtifacts`, `existingIdentifiers`, `originalFilename`. 컨트롤러에는 같은 이름의 얇은 전달 메서드만 남김(호출부·테스트 불변). 멀티 사진 저장은 컨트롤러 상태를 많이 써서 이번에 옮기지 않음 |
+| 3 | readback 하나로 | `RecordingReadbackVerifier.swift`(신규). 단일 카메라 `validateRecordingTrackReadback`과 멀티캠 `validateTrackReadback`이 같은 `verify`를 쓴다. **더 엄격한 쪽(멀티캠)을 택함**: 빈 파일 거부, MCFRZ1015A 내부 영상 PTS 공백 1초 한도, 영상 프레임 디코드(10% 지점, 0초 폴백). 단일 카메라의 첫 프레임 `AVAssetReader` 디코드는 같은 효력의 이미지 제너레이터 디코드로 대체. 시간 간격 촬영(`.timeLapse`)은 구조상 프레임 간격이 1초를 넘을 수 있어 공백 한도에서 제외(`forwardGapLimit`) |
+| 4 | `MultiCamCaptureService` 분리(R7) | 3,663 → 1,504줄 + `+Recording`(941) / `+VideoConfiguration`(982) / `+WaveformOrientation`(198). 야간 노출 코드는 본 파일에 그대로(S1이 `SceneMonitor`로 교체) |
+| 5 | 테스트 전용 런치 인자 게이트 | `LaunchArguments.swift`(신규): `LaunchFlag` 열거형(112개)과 `LaunchArguments.has/contains/index`. 인자 문자열은 `#if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE` 안에만 있다 |
+| 6 | 죽은 코드 | shim 타깃 4개(`CameraEngineKit`·`CameraLUTKit`·`CameraImageKit`·`CameraQualityKit`, import 0곳 확인)와 미사용 `CameraEngineStateMachine`(+그 테스트) 삭제. pbxproj의 미참조 product 항목 1개 삭제. `CameraControlsView`의 미사용 private 2개 삭제. 이름 1회만 나오는 함수 전수 검사에서 더 이상 증명된 것 없음 |
+| 7 | 구조 리뷰 | `docs/review-2026-11-01/ARCH1101.md` |
+| 8 | 엣지 감사 | `docs/review-2026-11-01/EDGE1101.md` + 아래 즉시 수정 2건 |
+
+## 2. 동작이 달라지는 곳 (의도)
+1. 단일 카메라 녹화 readback이 멀티캠과 같이 엄격해졌다(빈 파일·1초 이상 영상 공백 거부). 정상 take는 영향 없다고 보지만 **기기 반복 녹화로 확인 전**이다.
+2. EDGE1101 f1: 백그라운드 시간 만료 핸들러가 이제 `endBackgroundTask`를 호출한다(녹화 마무리, 멀티 사진). 이전에는 로그만 남겨 시스템이 앱을 종료할 수 있었다.
+3. EDGE1101 e1: 단일 카메라 녹화에 2초 주기의 critical 점검(열·메모리 critical에서만 안전 종료, Photos 저장은 보류)을 추가했다. CRITFL1005 범위 안. 멀티캠은 기존 감시기를 그대로 쓴다.
+
+## 3. 검증
+| 항목 | 명령 | 결과 |
+|---|---|---|
+| 앱 Debug 빌드(기기용 generic, 서명 없음) | `xcodebuild -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO … -derivedDataPath /private/tmp/s3-derived build` | BUILD SUCCEEDED (각 단계 직후 반복) |
+| 앱 테스트 빌드 | 같은 명령, `build-for-testing` | TEST BUILD SUCCEEDED (`RecordingStageTests` 3건 포함) |
+| 패키지 호스트 테스트 | `cd ShotGuideCameraKit && swift test --jobs 4` | 176 XCTest 0 실패 + Swift Testing 전부 통과 |
+| `Packages/CameraEngineKit` | `swift test` | 19 통과 (StateMachine 테스트 1건 제거 후) |
+| Release 문자열 | `xcodebuild … -configuration Release … build` 후 `strings -a ShotGuide.app/ShotGuide \| grep -E '^-ShotGuide…$'` | 게이트 전 첫 Release 측정 55개(일부만 게이트된 중간 상태) → 최종 3개. main 원본 Release의 개수는 측정하지 않았다. 남은 3개(`-ShotGuideUITestPiPGestures`는 `CameraPreview.swift`, `-ShotGuideUITestNoPreferencePersistence`·`-ShotGuideUITestPerformanceStabilization`은 패키지 `VideoModeRuntime/VideoStabilizationRuntime.swift`)는 S2·S1 소유 영역이라 요청으로 넘김 |
+| 기기 서명 빌드 | `-destination 'id=00008030-…' -allowProvisioningUpdates` | BUILD SUCCEEDED, iPhone 11 Pro 설치 성공 |
+
+참고: 이 프로젝트의 Release 구성은 `-O`이지만 WMO가 아니라 `-incremental`로 컴파일된다(`SWIFT_COMPILATION_MODE` 미설정). 그래서 `@inline(__always)`/`@_transparent` 함수의 문자열 인자가 지워지지 않아 `StaticString` 방식이 실패했고, 문자열을 `#if` 안의 열거형으로 옮겼다. 릴리스 최적화를 위해 `SWIFT_COMPILATION_MODE = wholemodule` 검토를 제안한다(별도 결정).
+
+## 4. 실기기 반복 녹화 — 결과와 한계
+- iPhone 11 Pro에 S3 빌드를 설치하고 `-ShotGuideUITest -ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingCycles 2 -ShotGuideUITestRecordingSeconds 4`로 실행(`devicectl`).
+- 산출물 `/private/tmp/s3-dev/after/rec/…/measurements.json`: 영상 take 저장 계획(`single_video_save_plan`, `video_originals_saved`)과 `recording_track_readback`(새 verifier 경유)까지 기록됨. 이어서 프로브가 `cycle_0_derived_saved`에서 `Missing or reused Photos assets`로 실패. **같은 시각에 다른 세션이 같은 기기·같은 번들 ID로 작업 중이었고(S2 소크를 내가 끊었을 가능성도 있음) 비교용 분리 전 빌드를 같은 기기에서 돌리지 못해서**, 이 실패가 분리 때문인지 환경 때문인지 판정하지 못했다. 통과로 보고하지 않는다.
+- 멀티캠 반복 녹화, iPhone 18 Pro Max 실행(서명 프로파일에 기기가 없어 설치 실패)과 분리 전 빌드 비교는 **미수행**. 디스크 여유가 4 GB 안팎이라 분리 전 빌드를 따로 만들지 못했다.
+- 재현 절차(기기 잠금 해제·락 확보 후): `xcrun devicectl device process launch --terminate-existing --device 00008030-001628201AD2802E com.taption.shotguide -- <위 인자>` → 90초 후 `devicectl device copy from … --source Documents/REC11T1004`. 같은 명령을 분리 전 커밋 `4e5b584` 빌드로도 한 번 실행해 `measurements.json`의 `phase`/`failure`와 저장 개수를 비교해야 한다.
+
+## 5. 다른 세션 파일에 대한 요청
+- S2 → `CameraPreview.swift`(`-ShotGuideUITestPiPGestures`), `CameraAnalysisPreview.swift`(`-ShotGuideDebugPeaking`): `LaunchArguments.has(.uiTestPiPGestures)` 등으로 교체(메시지 전달 완료).
+- S1(또는 패키지 소유자) → `ShotGuideCameraKit/Sources/VideoModeRuntime/VideoStabilizationRuntime.swift`의 `-ShotGuideUITestPerformanceStabilization`·`-ShotGuideUITestNoPreferencePersistence`: 앱 타깃 헬퍼는 패키지에서 쓸 수 없으므로 패키지 쪽에 같은 `#if` 게이트가 필요.
+- S1: 컨트롤러 엔진 진입점, S2: `CameraCaptureService.swift` frameQueue QoS — 이 브랜치에는 아직 도착하지 않아 적용하지 않았다(병합 시 줄 단위 충돌은 없을 것으로 본다).
+
+## 6. 열린 결정
+- 디스크 여유 부족(전체 4 GB 안팎)이 빌드·실기기 검증을 막는다. 다른 세션의 DerivedData 정리 필요.
+- 단일 카메라 readback 강화(공백 1초 한도)를 기기에서 확인한 뒤 유지할지.
+- EDGE1101의 H 항목 중 저장공간 점검 정책값, 녹화 중 크래시 복구(S2의 writer `movieFragmentInterval` 선행)는 별도 요청.
