@@ -3303,8 +3303,7 @@ actor CameraCaptureService {
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 var metadata = try await Self.validateRecordingTrackReadback(
                     at: url,
-                    expectsAudio: settings.includeAudio && recordingMovieCarriesCaptureAudio,
-                    mode: settings.mode
+                    expectsAudio: settings.includeAudio && recordingMovieCarriesCaptureAudio
                 )
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 metadata["horizonLockMode"] = settings.horizonLockMode.rawValue
@@ -3474,8 +3473,7 @@ actor CameraCaptureService {
             do {
                 let readbackMetadata = try await Self.validateRecordingTrackReadback(
                     at: url,
-                    expectsAudio: expectsAudio,
-                    mode: stoppedSettings.mode
+                    expectsAudio: expectsAudio
                 )
                 guard recordingLifecycleGeneration == stopGeneration else {
                     throw CaptureError.cancelled
@@ -3560,7 +3558,7 @@ actor CameraCaptureService {
                         guard recordingLifecycleGeneration == stopGeneration else {
                             throw CaptureError.cancelled
                         }
-                        _ = try await Self.validateRecordingTrackReadback(at: rendered, expectsAudio: expectsAudio, mode: stoppedSettings.mode)
+                        _ = try await Self.validateRecordingTrackReadback(at: rendered, expectsAudio: expectsAudio)
                         guard recordingLifecycleGeneration == stopGeneration else {
                             throw CaptureError.cancelled
                         }
@@ -3793,15 +3791,14 @@ actor CameraCaptureService {
 
     private static func validateRecordingTrackReadback(
         at url: URL,
-        expectsAudio: Bool,
-        mode: CameraMode
+        expectsAudio: Bool
     ) async throws -> [String: String] {
         do {
             let result = try await RecordingReadbackVerifier.verify(
                 at: url,
                 label: "Recording",
                 expectsAudio: expectsAudio,
-                maximumVideoForwardPTSGapSeconds: RecordingReadbackVerifier.forwardGapLimit(for: mode)
+                maximumVideoForwardPTSGapSeconds: RecordingReadbackVerifier.singleCameraForwardGapLimitSeconds
             )
             let readback = result.timeline
             let geometry = result.geometry

@@ -1,12 +1,13 @@
 // STRUCT1101: the one recording readback used by single-camera and multicam.
 //
 // Before this file the two services each had a `validate…TrackReadback` with a different algorithm.
-// The stricter checks of both are kept: the multicam checks (non-empty file, internal forward PTS gap
-// from MCFRZ1015A, decoded image at ~10% of the take with a zero-time fallback) and the common
-// track-timeline/geometry validation. The single-camera first-frame AVAssetReader decode is replaced
-// by the image-generator decode, which decodes a real frame through the same display transform.
+// The stricter checks of both are kept: the multicam checks (non-empty file, decoded image at ~10% of
+// the take with a zero-time fallback) and the common track-timeline/geometry validation. The
+// internal forward PTS gap (MCFRZ1015A) is a parameter: multicam passes 1 s; single-camera passes none
+// until a device run shows real takes stay inside it. The single-camera first-frame AVAssetReader
+// decode is replaced by the image-generator decode, which decodes a real frame through the display
+// transform.
 import AVFoundation
-import enum CameraCore.CameraMode
 import CameraMediaProcessing
 import Foundation
 
@@ -21,10 +22,11 @@ enum RecordingReadbackVerifier {
         let videoDecode: Bool
     }
 
-    /// Internal video hole limit. Time-lapse takes are sparse by design, so they are exempt.
-    static func forwardGapLimit(for mode: CameraMode) -> Double? {
-        mode == .timeLapse ? nil : 1
-    }
+    /// Internal video hole limit. Multicam takes use 1 s (MCFRZ1015A). Single-camera takes keep no
+    /// limit for now: a 1 s limit there is stricter than before and is not yet device-verified, and
+    /// time-lapse takes are sparse by design.
+    static let multiCamForwardGapLimitSeconds: Double? = 1
+    static let singleCameraForwardGapLimitSeconds: Double? = nil
 
     static func verify(
         at url: URL,

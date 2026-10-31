@@ -7,7 +7,7 @@
 |---|---|---|
 | 1 | `stopRecording` 분해 | `CameraCaptureController+RecordingLifecycle.swift`(신규). finalize Task 본문(≈1,420줄)을 단계 메서드로 이동: `…StageDeferredSave`(PHSAVE1025) / `…StageIndependentDualAspect` / `…StageMultiCam` / `…StageSingleCamera` / `…StageAirPodsAudio` / `…StageCleanupStaging` / `…StagePublishResult` / `…StageRestorePreview` / `…StageHandleFailure` / `…StageComplete`. 본문은 그대로 옮기고 값 입력은 `RecordingStopContext`, 가변 상태는 같은 이름의 `inout` 인자로 넘긴다(RECSP1015A 순서 불변). 컨트롤러 13,892 → 12,462줄 |
 | 2 | Photos 저장 분리(R6) | `CapturePhotoLibraryWriter.swift`(신규): `saveVideos`, `saveMediaArtifacts`, `existingIdentifiers`, `originalFilename`. 컨트롤러에는 같은 이름의 얇은 전달 메서드만 남김(호출부·테스트 불변). 멀티 사진 저장은 컨트롤러 상태를 많이 써서 이번에 옮기지 않음 |
-| 3 | readback 하나로 | `RecordingReadbackVerifier.swift`(신규). 단일 카메라 `validateRecordingTrackReadback`과 멀티캠 `validateTrackReadback`이 같은 `verify`를 쓴다. **더 엄격한 쪽(멀티캠)을 택함**: 빈 파일 거부, MCFRZ1015A 내부 영상 PTS 공백 1초 한도, 영상 프레임 디코드(10% 지점, 0초 폴백). 단일 카메라의 첫 프레임 `AVAssetReader` 디코드는 같은 효력의 이미지 제너레이터 디코드로 대체. 시간 간격 촬영(`.timeLapse`)은 구조상 프레임 간격이 1초를 넘을 수 있어 공백 한도에서 제외(`forwardGapLimit`) |
+| 3 | readback 하나로 | `RecordingReadbackVerifier.swift`(신규). 단일 카메라 `validateRecordingTrackReadback`과 멀티캠 `validateTrackReadback`이 같은 `verify`를 쓴다. **더 엄격한 쪽(멀티캠) 알고리즘을 택함**: 빈 파일 거부, 영상 프레임 디코드(10% 지점, 0초 폴백), 트랙 타임라인·기하 검증. 단일 카메라의 첫 프레임 `AVAssetReader` 디코드는 이미지 제너레이터 디코드로 대체. MCFRZ1015A 내부 영상 PTS 공백 한도(1초)는 인자로 두고 멀티캠만 1초, 단일 카메라는 한도 없음(분리 전과 동일)으로 둔다. 단일 카메라에 1초 한도를 걸면 더 엄격해지는데 기기 검증이 없고 time-lapse는 간격이 1초를 넘을 수 있어서다 |
 | 4 | `MultiCamCaptureService` 분리(R7) | 3,663 → 1,504줄 + `+Recording`(941) / `+VideoConfiguration`(982) / `+WaveformOrientation`(198). 야간 노출 코드는 본 파일에 그대로(S1이 `SceneMonitor`로 교체) |
 | 5 | 테스트 전용 런치 인자 게이트 | `LaunchArguments.swift`(신규): `LaunchFlag` 열거형(112개)과 `LaunchArguments.has/contains/index`. 인자 문자열은 `#if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE` 안에만 있다 |
 | 6 | 죽은 코드 | shim 타깃 4개(`CameraEngineKit`·`CameraLUTKit`·`CameraImageKit`·`CameraQualityKit`, import 0곳 확인)와 미사용 `CameraEngineStateMachine`(+그 테스트) 삭제. pbxproj의 미참조 product 항목 1개 삭제. `CameraControlsView`의 미사용 private 2개 삭제. 이름 1회만 나오는 함수 전수 검사에서 더 이상 증명된 것 없음 |
@@ -15,7 +15,7 @@
 | 8 | 엣지 감사 | `docs/review-2026-11-01/EDGE1101.md` + 아래 즉시 수정 2건 |
 
 ## 2. 동작이 달라지는 곳 (의도)
-1. 단일 카메라 녹화 readback이 멀티캠과 같이 엄격해졌다(빈 파일·1초 이상 영상 공백 거부). 정상 take는 영향 없다고 보지만 **기기 반복 녹화로 확인 전**이다.
+1. 단일 카메라 녹화 readback에 빈 파일 거부와 이미지 제너레이터 디코드가 더해졌다(공백 한도는 분리 전과 같이 없음). **기기 반복 녹화로 확인 전**이다.
 2. EDGE1101 f1: 백그라운드 시간 만료 핸들러가 이제 `endBackgroundTask`를 호출한다(녹화 마무리, 멀티 사진). 이전에는 로그만 남겨 시스템이 앱을 종료할 수 있었다.
 3. EDGE1101 e1: 단일 카메라 녹화에 2초 주기의 critical 점검(열·메모리 critical에서만 안전 종료, Photos 저장은 보류)을 추가했다. CRITFL1005 범위 안. 멀티캠은 기존 감시기를 그대로 쓴다.
 
@@ -34,6 +34,7 @@
 ## 4. 실기기 반복 녹화 — 결과와 한계
 - iPhone 11 Pro에 S3 빌드를 설치하고 `-ShotGuideUITest -ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingCycles 2 -ShotGuideUITestRecordingSeconds 4`로 실행(`devicectl`).
 - 산출물 `/private/tmp/s3-dev/after/rec/…/measurements.json`: 영상 take 저장 계획(`single_video_save_plan`, `video_originals_saved`)과 `recording_track_readback`(새 verifier 경유)까지 기록됨. 이어서 프로브가 `cycle_0_derived_saved`에서 `Missing or reused Photos assets`로 실패. **같은 시각에 다른 세션이 같은 기기·같은 번들 ID로 작업 중이었고(S2 소크를 내가 끊었을 가능성도 있음) 비교용 분리 전 빌드를 같은 기기에서 돌리지 못해서**, 이 실패가 분리 때문인지 환경 때문인지 판정하지 못했다. 통과로 보고하지 않는다.
+- 마지막 기기 실행(video, 후속 dualCapture): 설치 단계가 서명 오류(`LibMISErrorNumber -402620388`)로 실패해 **기기에 있던 앱이 내 최신 빌드인지 확인하지 못했다**. 그 실행에서 video 프로브는 `recording_track_readback_failed`(`The Recording audio 1 sample PTS does not match the track range.`, `MediaTrackReadback` 오디오 검증; 이 검증은 분리 전과 같은 패키지 코드)로 job이 failed가 되었고 dualCapture는 `cycle_0_photos_resource_validation`에서 실패했다. 원인이 분리인지 기존 문제인지 **미확정**이며 통과 근거로 쓰지 않는다. 산출물 `/private/tmp/s3-dev/final2/`.
 - 멀티캠 반복 녹화, iPhone 18 Pro Max 실행(서명 프로파일에 기기가 없어 설치 실패)과 분리 전 빌드 비교는 **미수행**. 디스크 여유가 4 GB 안팎이라 분리 전 빌드를 따로 만들지 못했다.
 - 재현 절차(기기 잠금 해제·락 확보 후): `xcrun devicectl device process launch --terminate-existing --device 00008030-001628201AD2802E com.taption.shotguide -- <위 인자>` → 90초 후 `devicectl device copy from … --source Documents/REC11T1004`. 같은 명령을 분리 전 커밋 `4e5b584` 빌드로도 한 번 실행해 `measurements.json`의 `phase`/`failure`와 저장 개수를 비교해야 한다.
 

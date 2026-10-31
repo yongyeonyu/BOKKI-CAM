@@ -889,7 +889,7 @@ extension MultiCamCaptureService {
                 label: "\(side) recording",
                 expectsAudio: expectsAudio,
                 // MCFRZ1015A: endpoint A/V skew alone misses an internal video hole.
-                maximumVideoForwardPTSGapSeconds: 1
+                maximumVideoForwardPTSGapSeconds: RecordingReadbackVerifier.multiCamForwardGapLimitSeconds
             )
             let readback = result.timeline
             let geometry = result.geometry

@@ -12,10 +12,9 @@ final class RecordingStageTests: XCTestCase {
         XCTAssertFalse(stop(.serious, false, true, false), "CRITFL1005: serious never ends a recording")
     }
 
-    func testForwardGapLimitExemptsTimeLapseOnly() {
-        XCTAssertEqual(RecordingReadbackVerifier.forwardGapLimit(for: .video), 1)
-        XCTAssertEqual(RecordingReadbackVerifier.forwardGapLimit(for: .slowMotion), 1)
-        XCTAssertNil(RecordingReadbackVerifier.forwardGapLimit(for: .timeLapse))
+    func testForwardGapLimitsKeepPreSplitBehaviour() {
+        XCTAssertEqual(RecordingReadbackVerifier.multiCamForwardGapLimitSeconds, 1)
+        XCTAssertNil(RecordingReadbackVerifier.singleCameraForwardGapLimitSeconds)
     }
 
     func testLaunchArgumentsAreReadOnlyInGatedBuilds() {
