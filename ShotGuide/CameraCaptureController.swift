@@ -2569,8 +2569,12 @@ final class CameraCaptureController {
         recordingFinalizationCoordinator.beginBackgroundTask {
             UIApplication.shared.beginBackgroundTask(
                 withName: "ShotGuide Recording Finalization"
-            ) {
+            ) { [weak self] in
                 CameraDiagnostics.shared.record("recording_finalization_background_time_expired")
+                // EDGE1101: an expired task that is never ended makes the system terminate the app.
+                Task { @MainActor [weak self] in
+                    self?.endRecordingFinalizationBackgroundTask()
+                }
             }
         }
     }
@@ -5464,13 +5468,17 @@ final class CameraCaptureController {
         existingPhotoLibraryFailures: [String: String] = [:],
         processingIdentity: MultiPhotoProcessingIdentity
     ) async {
+        // EDGE1101: the expiry handler must end the task itself, so it reads the identifier from a box.
+        let backgroundTaskBox = MultiPhotoBackgroundTaskBox()
         let backgroundTask = UIApplication.shared.beginBackgroundTask(
             withName: "ShotGuide Multi Photo"
         ) {
             CameraDiagnostics.shared.record("multi_photo_background_time_expired", fields: [
                 "take_id": staged.take.takeID
             ])
+            backgroundTaskBox.end()
         }
+        backgroundTaskBox.identifier = backgroundTask
         var stagingDirectory = existingStagingDirectory
         defer {
             if ownsMultiPhotoProcessing(processingIdentity) {
@@ -5483,9 +5491,7 @@ final class CameraCaptureController {
                 multiPhotoProcessingTask = nil
                 multiPhotoProcessingTaskIdentity = nil
             }
-            if backgroundTask != .invalid {
-                UIApplication.shared.endBackgroundTask(backgroundTask)
-            }
+            backgroundTaskBox.end()
         }
 
         do {
@@ -9380,6 +9386,8 @@ final class CameraCaptureController {
                 startRecordingTimer()
                 if usesMultiCam {
                     startDualResourceMonitor()
+                } else {
+                    startSingleCameraCriticalPressureGuard()
                 }
                 CameraDiagnostics.shared.record("recording_start_committed", fields: [
                     "mode": captureSettings.mode.rawValue,
@@ -9729,6 +9737,48 @@ final class CameraCaptureController {
                     ]
                 )
                 stopRecording(deferPhotoLibrarySave: thermalWarning)
+                return
+            }
+        }
+    }
+
+    /// EDGE1101 (CRITFL1005): single-camera recordings had no periodic critical check, only one
+    /// thermal notification that was ignored while `isBusy`. Critical pressure is the one condition
+    /// that may end a recording; it finishes the file first and defers the Photos save.
+    nonisolated static func shouldSafeStopForCriticalPressure(
+        thermalState: ProcessInfo.ThermalState,
+        memoryCritical: Bool,
+        isRecording: Bool,
+        isBusy: Bool
+    ) -> Bool {
+        isRecording && !isBusy && (thermalState == .critical || memoryCritical)
+    }
+
+    private func startSingleCameraCriticalPressureGuard() {
+        dualResourceMonitorTask?.cancel()
+        let pressureToken = CameraResourcePressureToken(
+            lifecycleGeneration: lifecycleGeneration,
+            recordingEpoch: recordingEpoch
+        )
+        dualResourceMonitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, !Task.isCancelled, isRecording,
+                      pressureToken.matches(
+                          lifecycleGeneration: lifecycleGeneration,
+                          recordingEpoch: recordingEpoch
+                      ) else { return }
+                guard Self.shouldSafeStopForCriticalPressure(
+                    thermalState: ProcessInfo.processInfo.thermalState,
+                    memoryCritical: CameraDiagnostics.currentMemoryPressure == .critical,
+                    isRecording: isRecording,
+                    isBusy: isBusy
+                ) else { continue }
+                CameraDiagnostics.shared.record("single_recording_critical_pressure_finalize_requested", fields: [
+                    "thermal_state": Self.thermalStateName(ProcessInfo.processInfo.thermalState),
+                    "recording_elapsed_seconds": String(format: "%.1f", recordingDuration)
+                ])
+                stopRecording(deferPhotoLibrarySave: true)
                 return
             }
         }
@@ -12396,5 +12446,17 @@ extension Notification.Name {
 enum CameraUserNotice {
     static func post(_ message: String) {
         NotificationCenter.default.post(name: .cameraUserNotice, object: message)
+    }
+}
+
+/// EDGE1101: ends a UIKit background task exactly once, whether the work finishes or the system expires it.
+final class MultiPhotoBackgroundTaskBox: @unchecked Sendable {
+    var identifier: UIBackgroundTaskIdentifier = .invalid
+
+    func end() {
+        guard identifier != .invalid else { return }
+        let ending = identifier
+        identifier = .invalid
+        Task { @MainActor in UIApplication.shared.endBackgroundTask(ending) }
     }
 }
