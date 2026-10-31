@@ -164,3 +164,18 @@ Wave 1만 하고 구조 정리는 미룬다.
 2. [ ] 결정한 wave의 기준 측정: iPhone 11 Pro에서 같은 장면·설정으로 미리보기 프레임 간격(중앙값/p95), 모드 전환 시간, 첫 사진 시간, 10분 녹화 중 발열 상태 변화와 배터리 감소, 메모리 피크. 실행은 `xcrun devicectl device process launch` + 앱 내장 프로브(DEVCTL1030)
 3. [ ] wave 구현 → 같은 측정 반복 → `test.md`에 전후 수치 기록
 4. [ ] 다른 세션이 작업 중인 파일(현재 미커밋: `CameraCaptureController.swift`, `CameraCaptureService.swift`, `CameraControlsView.swift` 등)과 겹치므로 착수 전에 그 작업이 커밋됐는지 확인
+
+## 진행 기록 — S1 엔진 (2026-11-01, 브랜치 `claude/s1-capture-engine-8cd4e1`)
+P1·P2 구현 상태. 측정 결과와 명령은 `docs/verification/S1-ENGV2.md`.
+
+| 구성 요소 | 파일 | 상태 |
+|---|---|---|
+| `GPUResources` (ENGV2GPU01) | `Packages/CameraQualityKit/Sources/CameraQualityRender/CameraGPUResources.swift` | 공개 API 고정·S2 전달. 역할별 CIContext 4개(realtime/background/software/unmanagedColor), 공용 texture cache와 `makeTexture`, 백그라운드 1회 커널 예열. 앱 사용처 이주는 S2 |
+| `FrameBus` (ENGV2BUS01/02) | `CaptureEngine/FrameBus*.swift`, `FrameIntervalWindow.swift` | 참조 전달, 보관 소비자만 프레임당 1회 IOSurface 풀 복사(평면 단위 memcpy), 풀 상한 초과 시 증가 대신 미리보기 쪽 전달만 생략, 소비자별 샘플링 주기 |
+| `ResourceGovernor` (ENGV2GOV01) | `ResourceGovernor*.swift` | `ProcessInfo` 열·저전력 + 엔진의 `systemPressureState` KVO → 계획이 바뀔 때만 구독자 통지·진단. 계획에 품질 필드 없음(CRITFL1005) |
+| `SceneMonitor` (ENGV2SCN01) | `SceneMonitor.swift` | 장치 1개당 1개. EV 히스테리시스·바이어스 상승·노출 상한을 한 곳에서. 정지·렌즈 변경·야간 해제·취소 모두 상한과 사용자 바이어스를 복원(단일 카메라 서비스 결함 수정은 엔진 경로에서만) |
+| `EngineDiagnostics` / `EngineTestHooks` | `CaptureEngineSelection.swift`, `EngineTestHooks.swift` | 훅은 `#if DEBUG \|\| SHOTGUIDE_RECORDING_ACCEPTANCE`에서만 존재 |
+| `CaptureEngine` actor (ENGV2ACT01) | `CaptureEngine.swift`, `CaptureEngineRequest.swift` | 전용 직렬 큐 executor. 계획→차이→`begin/commitConfiguration` 1회. 세션은 actor 밖으로 나가지 않고 미리보기 레이어만 붙임. 사진(AVCapturePhotoOutput)·영상(AVCaptureMovieFileOutput) 캡처 |
+| 앱 연결 (ENGV2HOOK01) | `ShotGuide/CaptureEngineV2Controller.swift`, `CaptureEngineV2Probe.swift` | `-CaptureEngineV2`일 때만. 컨트롤러 훅 5줄 + 상태 게시 함수 1개는 S3 소유 파일이라 S3에 요청 |
+
+P2 범위 밖(엔진이 아직 적용하지 않음): 안정화·코덱 선택·줌·수동 노출/초점/WB(요청값을 `engine_v2_unapplied_settings`로 기록), Horizon·LUT·Live Photo·HDR 영상·RAW·멀티캠(요청 시 기존 서비스로 넘김, `engine_v2_ineligible`). UI의 셔터·녹화 버튼은 P2에서 아직 기존 서비스로 간다 — V2 경로의 사진·영상 저장은 프로브로만 확인한다(P3 `RecordingPipeline`에서 연결).
