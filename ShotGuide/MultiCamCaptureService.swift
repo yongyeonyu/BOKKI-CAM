@@ -2138,47 +2138,15 @@ actor MultiCamCaptureService {
         expectsAudio: Bool
     ) async throws -> DualCaptureTrackReadback {
         do {
-            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-            let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-            guard fileSize > 0 else {
-                throw CaptureError.captureFailed("The \(side) video file is empty.")
-            }
-            let asset = AVURLAsset(url: url)
-            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-                throw CaptureError.captureFailed("The \(side) video has no video track.")
-            }
-            let readback = try await MediaTrackReadback.validateMovie(
+            let result = try await RecordingReadbackVerifier.verify(
                 at: url,
-                expectsAudio: expectsAudio,
                 label: "\(side) recording",
+                expectsAudio: expectsAudio,
                 // MCFRZ1015A: endpoint A/V skew alone misses an internal video hole.
                 maximumVideoForwardPTSGapSeconds: 1
             )
-            let videoDecode = try await Self.validateVideoFrameDecode(
-                at: url,
-                durationSeconds: readback.durationSeconds
-            )
-            async let naturalSize = track.load(.naturalSize)
-            async let transform = track.load(.preferredTransform)
-            async let frameRate = track.load(.nominalFrameRate)
-            async let dataRate = track.load(.estimatedDataRate)
-            let values = try await (
-                naturalSize,
-                transform,
-                frameRate,
-                dataRate
-            )
-            let geometry = try MediaTrackGeometryValidator.validate(
-                naturalSize: values.0,
-                preferredTransform: values.1
-            )
-            let measuredDuration = max(
-                readback.video.maximumEndSeconds - readback.video.minimumPresentationSeconds,
-                0
-            )
-            let measuredFrameRate = measuredDuration > 0
-                ? Double(readback.video.sampleCount) / measuredDuration
-                : 0
+            let readback = result.timeline
+            let geometry = result.geometry
             CameraDiagnostics.shared.record(
                 "multicam_recording_track_readback",
                 fields: readback.timelineDiagnosticFields.merging([
@@ -2188,27 +2156,27 @@ actor MultiCamCaptureService {
                     "encoded_height": String(geometry.encodedHeight),
                     "presentation_width": String(geometry.presentationWidth),
                     "presentation_height": String(geometry.presentationHeight),
-                    "nominal_fps": String(values.2),
-                    "measured_fps": String(format: "%.3f", measuredFrameRate),
-                    "estimated_bit_rate": String(values.3),
-                    "file_bytes": String(fileSize),
-                    "video_decode": String(videoDecode)
+                    "nominal_fps": String(result.nominalFrameRate),
+                    "measured_fps": String(format: "%.3f", result.measuredFrameRate),
+                    "estimated_bit_rate": String(result.estimatedDataRate),
+                    "file_bytes": String(result.fileBytes),
+                    "video_decode": String(result.videoDecode)
                 ]) { $1 }
             )
             return DualCaptureTrackReadback(
                 encodedWidth: geometry.encodedWidth,
                 encodedHeight: geometry.encodedHeight,
-                nominalFrameRate: Double(values.2),
-                measuredFrameRate: measuredFrameRate,
+                nominalFrameRate: Double(result.nominalFrameRate),
+                measuredFrameRate: result.measuredFrameRate,
                 durationSeconds: readback.durationSeconds,
                 videoSampleCount: readback.video.sampleCount,
                 audioSampleCount: readback.audioSampleCount,
                 audioTrackCount: readback.audio.count,
                 videoEndSeconds: readback.video.maximumEndSeconds,
-                videoDecode: videoDecode
+                videoDecode: result.videoDecode
             )
         } catch {
-            var fields = await Self.trackReadbackFailureFields(at: url)
+            var fields = await RecordingReadbackVerifier.failureFields(at: url)
             fields["side"] = side
             fields["file_extension"] = url.pathExtension.lowercased()
             CameraMediaReadbackAdapter.recordSkewFailure(error)
@@ -2223,80 +2191,6 @@ actor MultiCamCaptureService {
             )
             throw CameraMediaReadbackAdapter.captureError(error)
         }
-    }
-
-    private static func validateVideoFrameDecode(
-        at url: URL,
-        durationSeconds: Double
-    ) async throws -> Bool {
-        let asset = AVURLAsset(url: url)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        let previewSeconds = durationSeconds.isFinite
-            ? min(max(durationSeconds * 0.1, 0.05), 0.5)
-            : 0
-        do {
-            _ = try await generator.image(
-                at: CMTime(seconds: previewSeconds, preferredTimescale: 600)
-            )
-            return true
-        } catch {
-            _ = try await generator.image(at: .zero)
-            return true
-        }
-    }
-
-    private static func trackReadbackFailureFields(at url: URL) async -> [String: String] {
-        var fields: [String: String] = [
-            "file_exists": String(FileManager.default.fileExists(atPath: url.path))
-        ]
-        if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-           let fileSize = attributes[.size] as? NSNumber {
-            fields["file_bytes"] = String(fileSize.int64Value)
-        }
-        let asset = AVURLAsset(url: url)
-        if let duration = try? await asset.load(.duration), duration.isNumeric,
-           duration.seconds.isFinite {
-            fields["file_duration_seconds"] = String(format: "%.6f", duration.seconds)
-        }
-        guard let videoTracks = try? await asset.loadTracks(withMediaType: .video),
-              let video = videoTracks.first,
-              let videoRange = try? await video.load(.timeRange),
-              videoRange.start.isNumeric,
-              videoRange.duration.isNumeric else {
-            return fields
-        }
-        let videoEndSeconds = CMTimeRangeGetEnd(videoRange).seconds
-        fields["video_track_start_seconds"] = String(
-            format: "%.6f",
-            videoRange.start.seconds
-        )
-        fields["video_track_end_seconds"] = String(format: "%.6f", videoEndSeconds)
-        guard let audioTracks = try? await asset.loadTracks(withMediaType: .audio) else {
-            return fields
-        }
-        var longestAudioEndSeconds: Double?
-        for audio in audioTracks {
-            guard let range = try? await audio.load(.timeRange),
-                  range.start.isNumeric,
-                  range.duration.isNumeric else { continue }
-            let endSeconds = CMTimeRangeGetEnd(range).seconds
-            guard endSeconds.isFinite else { continue }
-            longestAudioEndSeconds = max(longestAudioEndSeconds ?? endSeconds, endSeconds)
-        }
-        if let longestAudioEndSeconds {
-            fields["audio_track_end_seconds"] = String(
-                format: "%.6f",
-                longestAudioEndSeconds
-            )
-            fields["audio_video_end_skew_ms"] = String(
-                format: "%.3f",
-                abs(longestAudioEndSeconds - videoEndSeconds) * 1_000
-            )
-        }
-        return fields
     }
 
     private func requestAuthorization() async throws {

@@ -3303,7 +3303,8 @@ actor CameraCaptureService {
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 var metadata = try await Self.validateRecordingTrackReadback(
                     at: url,
-                    expectsAudio: settings.includeAudio && recordingMovieCarriesCaptureAudio
+                    expectsAudio: settings.includeAudio && recordingMovieCarriesCaptureAudio,
+                    mode: settings.mode
                 )
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 metadata["horizonLockMode"] = settings.horizonLockMode.rawValue
@@ -3473,7 +3474,8 @@ actor CameraCaptureService {
             do {
                 let readbackMetadata = try await Self.validateRecordingTrackReadback(
                     at: url,
-                    expectsAudio: expectsAudio
+                    expectsAudio: expectsAudio,
+                    mode: stoppedSettings.mode
                 )
                 guard recordingLifecycleGeneration == stopGeneration else {
                     throw CaptureError.cancelled
@@ -3558,7 +3560,7 @@ actor CameraCaptureService {
                         guard recordingLifecycleGeneration == stopGeneration else {
                             throw CaptureError.cancelled
                         }
-                        _ = try await Self.validateRecordingTrackReadback(at: rendered, expectsAudio: expectsAudio)
+                        _ = try await Self.validateRecordingTrackReadback(at: rendered, expectsAudio: expectsAudio, mode: stoppedSettings.mode)
                         guard recordingLifecycleGeneration == stopGeneration else {
                             throw CaptureError.cancelled
                         }
@@ -3791,34 +3793,19 @@ actor CameraCaptureService {
 
     private static func validateRecordingTrackReadback(
         at url: URL,
-        expectsAudio: Bool
+        expectsAudio: Bool,
+        mode: CameraMode
     ) async throws -> [String: String] {
         do {
-            let readback = try await MediaTrackReadback.validateMovie(
+            let result = try await RecordingReadbackVerifier.verify(
                 at: url,
+                label: "Recording",
                 expectsAudio: expectsAudio,
-                label: "Recording"
+                maximumVideoForwardPTSGapSeconds: RecordingReadbackVerifier.forwardGapLimit(for: mode)
             )
-            let asset = AVURLAsset(url: url)
-            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-                throw CaptureError.captureFailed("The recording has no video track.")
-            }
-            async let naturalSize = track.load(.naturalSize)
-            async let nominalFrameRate = track.load(.nominalFrameRate)
-            async let preferredTransform = track.load(.preferredTransform)
-            let trackValues = try await (naturalSize, nominalFrameRate, preferredTransform)
-            let geometry = try MediaTrackGeometryValidator.validate(
-                naturalSize: trackValues.0,
-                preferredTransform: trackValues.2
-            )
-            let measuredDuration = max(
-                readback.video.maximumEndSeconds - readback.video.minimumPresentationSeconds,
-                0
-            )
-            let measuredFrameRate = measuredDuration > 0
-                ? Double(readback.video.sampleCount) / measuredDuration
-                : 0
-            try await validateVideoFrameDecode(at: url)
+            let readback = result.timeline
+            let geometry = result.geometry
+            let measuredFrameRate = result.measuredFrameRate
             let videoStart = readback.video.minimumPresentationSeconds
             let audioStart = readback.firstAudioPresentationSeconds
             let metadata: [String: String] = [
@@ -3830,7 +3817,7 @@ actor CameraCaptureService {
                 "recordingPresentationWidth": String(geometry.presentationWidth),
                 "recordingPresentationHeight": String(geometry.presentationHeight),
                 "recordingTrackRotationDegrees": String(format: "%.3f", geometry.rotationDegrees),
-                "recordingNominalFrameRate": String(Double(trackValues.1)),
+                "recordingNominalFrameRate": String(Double(result.nominalFrameRate)),
                 "recordingMeasuredFrameRate": String(format: "%.3f", measuredFrameRate),
                 "recordingDurationSeconds": String(format: "%.6f", readback.durationSeconds),
                 "recordingVideoSampleCount": String(readback.video.sampleCount),
@@ -3860,7 +3847,7 @@ actor CameraCaptureService {
                 "recording_track_readback",
                 fields: readback.timelineDiagnosticFields.merging([
                     "file_extension": url.pathExtension.lowercased(),
-                    "nominal_frame_rate": String(Double(trackValues.1)),
+                    "nominal_frame_rate": String(Double(result.nominalFrameRate)),
                     "measured_frame_rate": String(format: "%.3f", measuredFrameRate),
                     "encoded_width": String(geometry.encodedWidth),
                     "encoded_height": String(geometry.encodedHeight),
@@ -3880,32 +3867,6 @@ actor CameraCaptureService {
             )
             throw CameraMediaReadbackAdapter.captureError(error)
         }
-    }
-
-    private static func validateVideoFrameDecode(at url: URL) async throws {
-        let asset = AVURLAsset(url: url)
-        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-            throw CaptureError.captureFailed("The recording video track could not be decoded.")
-        }
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(
-            track: track,
-            outputSettings: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-            ]
-        )
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else {
-            throw CaptureError.captureFailed("The recording video decoder could not be configured.")
-        }
-        reader.add(output)
-        guard reader.startReading(),
-              let sample = output.copyNextSampleBuffer(),
-              CMSampleBufferGetNumSamples(sample) > 0,
-              CMSampleBufferGetImageBuffer(sample) != nil else {
-            throw reader.error ?? CaptureError.captureFailed("Decoding the first frame of the recording failed.")
-        }
-        reader.cancelReading()
     }
 
     private func retimedVideoResult(_ result: CaptureResult) async throws -> CaptureResult {
