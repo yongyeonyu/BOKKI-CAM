@@ -189,7 +189,7 @@ actor CameraCaptureService {
     private var metadataOutput = AVCaptureMetadataOutput()
     private let cinematicMetadataMonitor: CinematicMetadataMonitor
     private let focusStackMerger = FocusStackMerger()
-    private let frameQueue = DispatchQueue(label: "com.taption.shotguide.camera.frames")
+    private let frameQueue = DispatchQueue(label: "com.taption.shotguide.camera.frames", qos: .userInitiated) // HWPATH-H5: capture callbacks (Horizon render, writer appends) run ahead of utility work.
     private let depthFrameQueue = DispatchQueue(label: "com.taption.shotguide.camera.depth")
     private let audioWaveformQueue = DispatchQueue(label: "com.taption.shotguide.camera.audio.waveform")
     private let videoDataMultiplexer = CameraVideoDataMultiplexer()
