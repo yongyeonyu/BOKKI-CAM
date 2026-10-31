@@ -126,9 +126,11 @@ extension CaptureEngineV2Probe {
             try await Task.sleep(for: .seconds(5))
             let recorded = try await host.engine.stopRecording()
             var movieRow = try await CaptureEngineV2Probe.describeMovie(recorded)
+            let videosBefore = PHAsset.fetchAssets(with: .video, options: nil).count
             let saved = try await host.photoImporter.saveVideoToLibrary(recorded, metadataSnapshot: nil)
             movieRow["metric"] = "video_saved"
             movieRow["saved"] = String(saved)
+            movieRow["library_video_count_delta"] = String(PHAsset.fetchAssets(with: .video, options: nil).count - videosBefore)
             movieRow.merge(CaptureEngineV2Probe.latestAsset(.video, since: recordBegan)) { $1 }
             rows.append(movieRow)
 
@@ -211,13 +213,14 @@ extension CaptureEngineV2Probe {
 
     static func latestAsset(_ type: PHAssetMediaType, since date: Date) -> [String: String] {
         let options = PHFetchOptions()
-        options.predicate = NSPredicate(format: "creationDate >= %@", date.addingTimeInterval(-2) as NSDate)
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         options.fetchLimit = 1
         guard let asset = PHAsset.fetchAssets(with: type, options: options).firstObject else {
             return ["library_asset": "missing"]
         }
-        return describe(asset)
+        var row = describe(asset)
+        row["library_created_after_start"] = String((asset.creationDate ?? .distantPast) >= date.addingTimeInterval(-2))
+        return row
     }
 
     static func describe(_ asset: PHAsset) -> [String: String] {
