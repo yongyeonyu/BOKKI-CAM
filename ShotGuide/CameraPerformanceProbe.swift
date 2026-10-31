@@ -10,7 +10,7 @@ import QuartzCore
 
 /// IP11OPT001: inert unless explicitly launched by the real-device test plan.
 final class CameraPerformanceProbe: @unchecked Sendable {
-    static let enabled = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformance")
+    static let enabled = LaunchArguments.contains(ProcessInfo.processInfo.arguments, .uiTestPerformance)
     // REC11T1004: keep restored user jobs out of explicitly isolated device
     // benchmarks; new takes still use the normal per-job processing APIs.
     static var isolatesPendingWork: Bool {
@@ -29,11 +29,11 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     static func isolatesPendingWork(arguments: [String]) -> Bool {
         #if SHOTGUIDE_RECORDING_ACCEPTANCE
         // IP11V1013A: queue isolation must not select a different capture probe.
-        return (arguments.contains("-ShotGuideUITestIsolatePendingWork")
-                && arguments.contains("-ShotGuideUITestNoPreferencePersistence"))
-            || arguments.contains("-ShotGuideUITestRecordingRepeat")
-            || (arguments.contains("-ShotGuideUITestCameraRestricted")
-                && arguments.contains("-ShotGuideUITestPerformanceManualStart"))
+        return (LaunchArguments.contains(arguments, .uiTestIsolatePendingWork)
+                && LaunchArguments.contains(arguments, .uiTestNoPreferencePersistence))
+            || LaunchArguments.contains(arguments, .uiTestRecordingRepeat)
+            || (LaunchArguments.contains(arguments, .uiTestCameraRestricted)
+                && LaunchArguments.contains(arguments, .uiTestPerformanceManualStart))
         #else
         false
         #endif
@@ -625,7 +625,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
             diagnostics.flush()
             try CameraSessionLogExporter.export(source: diagnostics.logURL, directory: directory,
                 sessionID: diagnostics.sessionIdentifier,
-                maximumSegmentBytes: ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceSoak")
+                maximumSegmentBytes: LaunchArguments.contains(ProcessInfo.processInfo.arguments, .uiTestPerformanceSoak)
                     ? 4 * 1_024 * 1_024 : Int.max)
         }
     }

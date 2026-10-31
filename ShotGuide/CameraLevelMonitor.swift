@@ -306,7 +306,7 @@ final class CameraLevelMonitor: ObservableObject {
             #if SHOTGUIDE_RECORDING_ACCEPTANCE
             // Debug only: `-ShotGuideDebugRoll <degrees>` stands in for a tilted phone so the viewfinder
             // rotation can be checked from a screenshot.
-            if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "-ShotGuideDebugRoll"),
+            if let index = LaunchArguments.index(in: ProcessInfo.processInfo.arguments, .debugRoll),
                ProcessInfo.processInfo.arguments.indices.contains(index + 1),
                let degrees = Double(ProcessInfo.processInfo.arguments[index + 1]) {
                 let forced = degrees * .pi / 180

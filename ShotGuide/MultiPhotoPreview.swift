@@ -845,7 +845,7 @@ struct MultiPhotoPreview: View {
         if let resolutionLabel = photoResolutionLabels[role] {
             value += ", \(resolutionLabel)"
         }
-        if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestMultiPhotoReliability") {
+        if LaunchArguments.contains(ProcessInfo.processInfo.arguments, .uiTestMultiPhotoReliability) {
             if let sourceAspectRatio {
                 value += String(format: ", aspect=%.4f", sourceAspectRatio)
             }
@@ -862,7 +862,7 @@ struct MultiPhotoPreview: View {
     private func focusAccessibilityDescription(for role: MultiCameraRole) -> String {
         guard let state = focusStates[role] else { return "" }
         var value = ", focus=\(state.phase.rawValue), hardwareLock=\(state.isHardwareLocked)"
-        if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestMultiPhotoReliability") {
+        if LaunchArguments.contains(ProcessInfo.processInfo.arguments, .uiTestMultiPhotoReliability) {
             value += String(
                 format: ", displayPoint=%.4f:%.4f, devicePoint=%.4f:%.4f, rotation=%.0f, mirror=%@, physical=%@, orientationEpoch=%llu",
                 state.displayPoint.x,

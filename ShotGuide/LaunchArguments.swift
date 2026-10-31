@@ -11,11 +11,13 @@ enum LaunchFlag {
     case debugAlbum
     case debugCarryTest
     case debugFront
+    case debugHorizon
     case debugMode
     case debugMultiRes
     case debugPNGSelfTest
     case debugPeaking
     case debugPortraitEffects
+    case debugRoll
     case debugSaveMP4
     case debugSavePNG
     case debugSaveReset
@@ -24,6 +26,9 @@ enum LaunchFlag {
     case debugZebra
     case debugZoom
     case initialMode
+    case portraitBench
+    case portraitBenchMinutes
+    case portraitPreviewDump
     case selectAllMultiPhotoRoles
     case uiTestActionHighMatchedArm
     case uiTestAppPermissionReadback
@@ -39,8 +44,16 @@ enum LaunchFlag {
     case uiTestFakeLiveQR
     case uiTestForceScreenPiP
     case uiTestHUDLongPace
+    case uiTestHUDRecordingSave
     case uiTestInjectSingleGraphFailure
+    case uiTestIsolatePendingWork
+    case uiTestLongRunCleanupManifest
+    case uiTestLongRunInspectOnly
+    case uiTestLongRunPhotoCount
+    case uiTestLongRunRecoverManifest
+    case uiTestLongRunResumePhotoReport
     case uiTestManualProcessingQueue
+    case uiTestMinimumFreeBytes
     case uiTestModeBenchmark
     case uiTestModeTransitionDelay
     case uiTestMultiPhotoHorizonPhotosExport
@@ -49,19 +62,40 @@ enum LaunchFlag {
     case uiTestOpenOverlayGridSlot
     case uiTestOrientation
     case uiTestOverlayGridPhotoFixture
+    case uiTestPerformance
     case uiTestPerformanceHorizonOnly
     case uiTestPerformanceLaunchOnly
     case uiTestPerformanceManualStart
     case uiTestPerformanceMultiCamHorizon
     case uiTestPerformancePhysicalRotation
     case uiTestPerformanceRuntimeReset
+    case uiTestPerformanceSoak
     case uiTestPerformanceStabilization
     case uiTestPerformanceStabilizationPhysical
     case uiTestPerformanceVideoOnly
     case uiTestPerformanceWaitForProcessing
     case uiTestPhysicalOrientation
     case uiTestPurgeCaptureStaging
+    case uiTestRecordingAspect
+    case uiTestRecordingBackResolution
+    case uiTestRecordingColorEffect
+    case uiTestRecordingCreatorSingle
+    case uiTestRecordingCycles
+    case uiTestRecordingFPS
+    case uiTestRecordingFrontResolution
+    case uiTestRecordingLongRun
+    case uiTestRecordingMode
+    case uiTestRecordingNativeOutputOnly
+    case uiTestRecordingPreviewCadence
+    case uiTestRecordingRealtimePiP
+    case uiTestRecordingRecoverJob
     case uiTestRecordingRepeat
+    case uiTestRecordingResolution
+    case uiTestRecordingRotation
+    case uiTestRecordingSeconds
+    case uiTestRecordingSoftwarePreview
+    case uiTestRecordingStartRecovery
+    case uiTestRecordingWithoutHUD
     case uiTestResetOverlayGrid
     case uiTestResetRideHUDLayout
     case uiTestResourceCapability
@@ -73,8 +107,11 @@ enum LaunchFlag {
     case uiTestSessionChurn
     case uiTestSessionChurnIterations
     case uiTestShowResourceStatus
+    case uiTestShutterOnly
+    case uiTestSingleVideoSave
     case uiTestSkipPhotoSave
     case uiTestSoak
+    case uiTestSoakDuration
     case uiTestSoakProfile
     case uiTestStabilizationChoice
     case uiTestStabilizationPairStart
@@ -90,11 +127,13 @@ enum LaunchFlag {
         case .debugAlbum: "-ShotGuideDebugAlbum"
         case .debugCarryTest: "-ShotGuideDebugCarryTest"
         case .debugFront: "-ShotGuideDebugFront"
+        case .debugHorizon: "-ShotGuideDebugHorizon"
         case .debugMode: "-ShotGuideDebugMode"
         case .debugMultiRes: "-ShotGuideDebugMultiRes"
         case .debugPNGSelfTest: "-ShotGuideDebugPNGSelfTest"
         case .debugPeaking: "-ShotGuideDebugPeaking"
         case .debugPortraitEffects: "-ShotGuideDebugPortraitEffects"
+        case .debugRoll: "-ShotGuideDebugRoll"
         case .debugSaveMP4: "-ShotGuideDebugSaveMP4"
         case .debugSavePNG: "-ShotGuideDebugSavePNG"
         case .debugSaveReset: "-ShotGuideDebugSaveReset"
@@ -103,6 +142,9 @@ enum LaunchFlag {
         case .debugZebra: "-ShotGuideDebugZebra"
         case .debugZoom: "-ShotGuideDebugZoom"
         case .initialMode: "-ShotGuideInitialMode"
+        case .portraitBench: "-ShotGuidePortraitBench"
+        case .portraitBenchMinutes: "-ShotGuidePortraitBenchMinutes"
+        case .portraitPreviewDump: "-ShotGuidePortraitPreviewDump"
         case .selectAllMultiPhotoRoles: "-ShotGuideSelectAllMultiPhotoRoles"
         case .uiTestActionHighMatchedArm: "-ShotGuideUITestActionHighMatchedArm"
         case .uiTestAppPermissionReadback: "-ShotGuideUITestAppPermissionReadback"
@@ -118,8 +160,16 @@ enum LaunchFlag {
         case .uiTestFakeLiveQR: "-ShotGuideUITestFakeLiveQR"
         case .uiTestForceScreenPiP: "-ShotGuideUITestForceScreenPiP"
         case .uiTestHUDLongPace: "-ShotGuideUITestHUDLongPace"
+        case .uiTestHUDRecordingSave: "-ShotGuideUITestHUDRecordingSave"
         case .uiTestInjectSingleGraphFailure: "-ShotGuideUITestInjectSingleGraphFailure"
+        case .uiTestIsolatePendingWork: "-ShotGuideUITestIsolatePendingWork"
+        case .uiTestLongRunCleanupManifest: "-ShotGuideUITestLongRunCleanupManifest"
+        case .uiTestLongRunInspectOnly: "-ShotGuideUITestLongRunInspectOnly"
+        case .uiTestLongRunPhotoCount: "-ShotGuideUITestLongRunPhotoCount"
+        case .uiTestLongRunRecoverManifest: "-ShotGuideUITestLongRunRecoverManifest"
+        case .uiTestLongRunResumePhotoReport: "-ShotGuideUITestLongRunResumePhotoReport"
         case .uiTestManualProcessingQueue: "-ShotGuideUITestManualProcessingQueue"
+        case .uiTestMinimumFreeBytes: "-ShotGuideUITestMinimumFreeBytes"
         case .uiTestModeBenchmark: "-ShotGuideUITestModeBenchmark"
         case .uiTestModeTransitionDelay: "-ShotGuideUITestModeTransitionDelay"
         case .uiTestMultiPhotoHorizonPhotosExport: "-ShotGuideUITestMultiPhotoHorizonPhotosExport"
@@ -128,19 +178,40 @@ enum LaunchFlag {
         case .uiTestOpenOverlayGridSlot: "-ShotGuideUITestOpenOverlayGridSlot"
         case .uiTestOrientation: "-ShotGuideUITestOrientation"
         case .uiTestOverlayGridPhotoFixture: "-ShotGuideUITestOverlayGridPhotoFixture"
+        case .uiTestPerformance: "-ShotGuideUITestPerformance"
         case .uiTestPerformanceHorizonOnly: "-ShotGuideUITestPerformanceHorizonOnly"
         case .uiTestPerformanceLaunchOnly: "-ShotGuideUITestPerformanceLaunchOnly"
         case .uiTestPerformanceManualStart: "-ShotGuideUITestPerformanceManualStart"
         case .uiTestPerformanceMultiCamHorizon: "-ShotGuideUITestPerformanceMultiCamHorizon"
         case .uiTestPerformancePhysicalRotation: "-ShotGuideUITestPerformancePhysicalRotation"
         case .uiTestPerformanceRuntimeReset: "-ShotGuideUITestPerformanceRuntimeReset"
+        case .uiTestPerformanceSoak: "-ShotGuideUITestPerformanceSoak"
         case .uiTestPerformanceStabilization: "-ShotGuideUITestPerformanceStabilization"
         case .uiTestPerformanceStabilizationPhysical: "-ShotGuideUITestPerformanceStabilizationPhysical"
         case .uiTestPerformanceVideoOnly: "-ShotGuideUITestPerformanceVideoOnly"
         case .uiTestPerformanceWaitForProcessing: "-ShotGuideUITestPerformanceWaitForProcessing"
         case .uiTestPhysicalOrientation: "-ShotGuideUITestPhysicalOrientation"
         case .uiTestPurgeCaptureStaging: "-ShotGuideUITestPurgeCaptureStaging"
+        case .uiTestRecordingAspect: "-ShotGuideUITestRecordingAspect"
+        case .uiTestRecordingBackResolution: "-ShotGuideUITestRecordingBackResolution"
+        case .uiTestRecordingColorEffect: "-ShotGuideUITestRecordingColorEffect"
+        case .uiTestRecordingCreatorSingle: "-ShotGuideUITestRecordingCreatorSingle"
+        case .uiTestRecordingCycles: "-ShotGuideUITestRecordingCycles"
+        case .uiTestRecordingFPS: "-ShotGuideUITestRecordingFPS"
+        case .uiTestRecordingFrontResolution: "-ShotGuideUITestRecordingFrontResolution"
+        case .uiTestRecordingLongRun: "-ShotGuideUITestRecordingLongRun"
+        case .uiTestRecordingMode: "-ShotGuideUITestRecordingMode"
+        case .uiTestRecordingNativeOutputOnly: "-ShotGuideUITestRecordingNativeOutputOnly"
+        case .uiTestRecordingPreviewCadence: "-ShotGuideUITestRecordingPreviewCadence"
+        case .uiTestRecordingRealtimePiP: "-ShotGuideUITestRecordingRealtimePiP"
+        case .uiTestRecordingRecoverJob: "-ShotGuideUITestRecordingRecoverJob"
         case .uiTestRecordingRepeat: "-ShotGuideUITestRecordingRepeat"
+        case .uiTestRecordingResolution: "-ShotGuideUITestRecordingResolution"
+        case .uiTestRecordingRotation: "-ShotGuideUITestRecordingRotation"
+        case .uiTestRecordingSeconds: "-ShotGuideUITestRecordingSeconds"
+        case .uiTestRecordingSoftwarePreview: "-ShotGuideUITestRecordingSoftwarePreview"
+        case .uiTestRecordingStartRecovery: "-ShotGuideUITestRecordingStartRecovery"
+        case .uiTestRecordingWithoutHUD: "-ShotGuideUITestRecordingWithoutHUD"
         case .uiTestResetOverlayGrid: "-ShotGuideUITestResetOverlayGrid"
         case .uiTestResetRideHUDLayout: "-ShotGuideUITestResetRideHUDLayout"
         case .uiTestResourceCapability: "-ShotGuideUITestResourceCapability"
@@ -152,8 +223,11 @@ enum LaunchFlag {
         case .uiTestSessionChurn: "-ShotGuideUITestSessionChurn"
         case .uiTestSessionChurnIterations: "-ShotGuideUITestSessionChurnIterations"
         case .uiTestShowResourceStatus: "-ShotGuideUITestShowResourceStatus"
+        case .uiTestShutterOnly: "-ShotGuideUITestShutterOnly"
+        case .uiTestSingleVideoSave: "-ShotGuideUITestSingleVideoSave"
         case .uiTestSkipPhotoSave: "-ShotGuideUITestSkipPhotoSave"
         case .uiTestSoak: "-ShotGuideUITestSoak"
+        case .uiTestSoakDuration: "-ShotGuideUITestSoakDuration"
         case .uiTestSoakProfile: "-ShotGuideUITestSoakProfile"
         case .uiTestStabilizationChoice: "-ShotGuideUITestStabilizationChoice"
         case .uiTestStabilizationPairStart: "-ShotGuideUITestStabilizationPairStart"

@@ -719,7 +719,7 @@ final class CameraDiagnostics: @unchecked Sendable {
     /// runs never satisfy the test's real-sensor gate, and normal launches do
     /// not start this timer.
     func startReliabilitySoakIfRequested() {
-        guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") else { return }
+        guard LaunchArguments.contains(ProcessInfo.processInfo.arguments, .uiTestSoak) else { return }
         let expectedDuration = Self.reliabilitySoakDurationSeconds()
         lock.lock()
         guard reliabilityHeartbeatTimer == nil else {
@@ -751,7 +751,7 @@ final class CameraDiagnostics: @unchecked Sendable {
     }
 
     static func reliabilitySoakDurationSeconds(arguments: [String] = ProcessInfo.processInfo.arguments) -> Int {
-        guard let optionIndex = arguments.firstIndex(of: "-ShotGuideUITestSoakDuration"),
+        guard let optionIndex = LaunchArguments.index(in: arguments, .uiTestSoakDuration),
               arguments.indices.contains(optionIndex + 1),
               let requested = Int(arguments[optionIndex + 1]) else { return 10 * 60 }
         return min(max(requested, 60), 120 * 60)
@@ -779,7 +779,7 @@ final class CameraDiagnostics: @unchecked Sendable {
         result: String,
         fields: [String: String] = [:]
     ) -> (reason: String, result: String)? {
-        guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") else { return nil }
+        guard LaunchArguments.contains(ProcessInfo.processInfo.arguments, .uiTestSoak) else { return nil }
         lock.lock()
         let started = reliabilitySoakStartedUptime
         let timer = reliabilityHeartbeatTimer

@@ -201,7 +201,7 @@ struct RideDashboardHUD: View {
                 .position(mapCompassCenter(in: proxy.size))
                 .clipShape(Path(videoBounds))
                 .zIndex(2)
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestRideHUDPreview") {
+                if LaunchArguments.contains(ProcessInfo.processInfo.arguments, .uiTestRideHUDPreview) {
                     Color.clear
                         .frame(width: videoBounds.width, height: videoBounds.height)
                         .position(x: videoBounds.midX, y: videoBounds.midY)
