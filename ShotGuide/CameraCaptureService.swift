@@ -2647,6 +2647,7 @@ actor CameraCaptureService {
         properties[kCGImagePropertyOrientation] = 1
         properties[kCGImageDestinationLossyCompressionQuality] = 1.0
         CGImageDestinationAddImage(destination, rendered, properties as CFDictionary)
+        CameraAuxiliaryImageData.copy(from: source, to: destination)   // HDRKEEP1101: same pixel grid
         guard CGImageDestinationFinalize(destination) else { return result }
         var metadata = result.metadata
         metadata["shotguidePhotoStamp"] = [stamp.date != nil ? "date" : nil, stamp.cameraLine != nil ? "camera" : nil,
@@ -2818,6 +2819,13 @@ actor CameraCaptureService {
         var properties = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
         properties[kCGImageDestinationLossyCompressionQuality] = 1.0  // PHOTOQ1101 (user: no compression, at least Apple's size)
         CGImageDestinationAddImage(destination, cropped, properties as CFDictionary)
+        // HDRKEEP1101: crop the gain map, depth and mattes the same way (CG rect is top-left based).
+        let ciCrop = CGRect(x: cropRect.minX, y: CGFloat(image.height) - cropRect.maxY,
+                            width: cropRect.width, height: cropRect.height)
+        AuxiliaryImageGeometry.addTransformed(
+            from: source, mainSize: CGSize(width: image.width, height: image.height), outputSize: cropRect.size,
+            to: destination
+        ) { $0.cropped(to: ciCrop).transformed(by: CGAffineTransform(translationX: -ciCrop.minX, y: -ciCrop.minY)) }
         guard CGImageDestinationFinalize(destination) else { return nil }
         return output as Data
     }

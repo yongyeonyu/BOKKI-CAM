@@ -555,18 +555,23 @@ struct CameraControlsView: View {
             // codec (HEIF/JPEG/ProRAW or video codec), frame rate, and the
             // device-status icon on its right edge.
             // CRLAYT1006: equal slots, equal gaps and symmetric capsule insets.
-            HStack(alignment: .center, spacing: CameraUIControlMetrics.trailingStatusSpacing) {
-                topFormatTrailingControl
+            // FMTLEFT1101 (user): on notched iPhones the right band was too narrow and clipped the
+            // format, so the save format is its own capsule on the left of the notch/Island.
+            topFormatLeadingCapsule
+                .offset(y: -46)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            // FMTLEFT1101 (user): smaller and against the right edge, clear of the iPhone 11 notch.
+            HStack(alignment: .center, spacing: 2) {
                 resourceStatusButton
                 // Settings gear: rightmost item of the trailing Island widget.
                 Button {
                     withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
                 } label: {
                     Image(systemName: "gearshape.fill")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .rotationEffect(.degrees(contentRotationDegrees))
-                        .frame(width: CameraUIControlMetrics.trailingStatusItemSize,
-                               height: CameraUIControlMetrics.trailingStatusItemSize)
+                        .frame(width: Self.compactStatusItemSize, height: Self.compactStatusItemSize)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -574,12 +579,12 @@ struct CameraControlsView: View {
                 .accessibilityIdentifier("shotguide.camera.settings")
             }
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, CameraUIControlMetrics.trailingStatusHorizontalPadding)
+            .padding(.horizontal, 4)
             .background(.black.opacity(0.42), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("shotguide.camera.trailingStatusGroup")
-            .offset(y: -46)
+            .offset(x: CameraUIControlMetrics.topBarOuterMargin - 2, y: -46)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.top, 0)
@@ -681,19 +686,20 @@ struct CameraControlsView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
+    /// FMTLEFT1101: status and settings buttons in the notch band (28 pt; still a comfortable target).
+    static let compactStatusItemSize: CGFloat = 28
+
     private var resourceStatusButton: some View {
         Button(action: onResourceStatus) {
             Image(systemName: resourceHealth.statusSymbolName)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(resourceStatusColor)
                 .rotationEffect(.degrees(contentRotationDegrees))
-                .frame(width: CameraUIControlMetrics.trailingStatusItemSize,
-                       height: CameraUIControlMetrics.trailingStatusItemSize)
+                .frame(width: Self.compactStatusItemSize, height: Self.compactStatusItemSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(width: CameraUIControlMetrics.trailingStatusItemSize,
-               height: CameraUIControlMetrics.trailingStatusItemSize)
+        .frame(width: Self.compactStatusItemSize, height: Self.compactStatusItemSize)
         .accessibilityIdentifier("shotguide.resource.status")
         .accessibilityLabel("Device status")
         .accessibilityValue(resourceHealth.accessibilityValue)
@@ -749,7 +755,7 @@ struct CameraControlsView: View {
             .accessibilityLabel("\(cameraUIString("camera.menu.resolution")), \(label)")
     }
 
-    /// Right-of-Dynamic-Island chip: save format. Video picks the movie container (MP4/MOV);
+    /// Save format, its own capsule left of the notch/Island (FMTLEFT1101). Video picks the movie container (MP4/MOV);
     /// photo picks HEIC/PNG/JPG/RAW. The codec (HEVC/H.264) stays in the settings menu.
     @ViewBuilder
     private var topFormatTrailingControl: some View {
@@ -793,17 +799,31 @@ struct CameraControlsView: View {
         notifySettingsChanged()
     }
 
+    @ViewBuilder
+    private var topFormatLeadingCapsule: some View {
+        if mode.requiresVideoRecording || mode.isPhotoMode {
+            topFormatTrailingControl
+                .padding(.horizontal, CameraUIControlMetrics.trailingStatusHorizontalPadding)
+                .background(.black.opacity(0.42), in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                .fixedSize()
+        }
+    }
+
     private func saveFormatMenu<Items: View>(title: String, @ViewBuilder items: () -> Items) -> some View {
         Menu {
             items()
         } label: {
+            // FMTLEFT1101 (user: the format menu was hard to hit): the whole capsule is the target —
+            // a bare 9 pt label only answered on its glyphs.
             Text(title)
-                .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
                 .foregroundStyle(.white)
-                .frame(width: CameraUIControlMetrics.trailingStatusItemSize,
-                       height: CameraUIControlMetrics.trailingStatusItemSize)
+                .rotationEffect(.degrees(contentRotationDegrees))
+                .frame(minWidth: 44, minHeight: CameraUIControlMetrics.trailingStatusItemSize)
+                .contentShape(Rectangle())
         }
         .disabled(isRecording)
         .accessibilityLabel("Save format \(title)")

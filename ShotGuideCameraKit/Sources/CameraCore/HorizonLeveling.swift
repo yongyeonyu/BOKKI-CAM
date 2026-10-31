@@ -105,6 +105,14 @@ public enum HorizonLeveling {
         var encodeProperties = properties ?? [:]
         encodeProperties[kCGImageDestinationLossyCompressionQuality] = 1.0  // PHOTOQ1101 (user: no compression)
         CGImageDestinationAddImage(destination, outputCG, encodeProperties as CFDictionary)
+        // HDRKEEP1101: the gain map, depth and mattes are levelled with the picture.
+        AuxiliaryImageGeometry.addTransformed(
+            from: source, mainSize: CGSize(width: width, height: height), outputSize: cropRect.size,
+            to: destination
+        ) { image in
+            image.transformed(by: rotate).cropped(to: cropRect)
+                .transformed(by: CGAffineTransform(translationX: -cropRect.minX, y: -cropRect.minY))
+        }
         guard CGImageDestinationFinalize(destination) else { return nil }
         return output as Data
     }

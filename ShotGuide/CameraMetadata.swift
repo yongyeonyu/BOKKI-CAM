@@ -242,28 +242,11 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
 
         properties[kCGImageDestinationLossyCompressionQuality] = 1.0  // PHOTOQ1101 (user: no compression, at least Apple's size)
         CGImageDestinationAddImageFromSource(destination, source, 0, properties)
-        for auxiliaryType in Self.auxiliaryTypes {
-            guard let auxiliary = CGImageSourceCopyAuxiliaryDataInfoAtIndex(
-                source,
-                0,
-                auxiliaryType
-            ) else { continue }
-            CGImageDestinationAddAuxiliaryDataInfo(destination, auxiliaryType, auxiliary)
-        }
+        // HDRKEEP1101: the shared list also carries the HDR/ISO gain maps this fallback used to drop.
+        CameraAuxiliaryImageData.copy(from: source, to: destination)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return output as Data
     }
-
-    private static let auxiliaryTypes: [CFString] = [
-        kCGImageAuxiliaryDataTypeDepth,
-        kCGImageAuxiliaryDataTypeDisparity,
-        kCGImageAuxiliaryDataTypePortraitEffectsMatte,
-        kCGImageAuxiliaryDataTypeSemanticSegmentationSkinMatte,
-        kCGImageAuxiliaryDataTypeSemanticSegmentationHairMatte,
-        kCGImageAuxiliaryDataTypeSemanticSegmentationTeethMatte,
-        kCGImageAuxiliaryDataTypeSemanticSegmentationGlassesMatte,
-        kCGImageAuxiliaryDataTypeSemanticSegmentationSkyMatte
-    ]
 
     private static func metadataItem(
         identifier: AVMetadataIdentifier,

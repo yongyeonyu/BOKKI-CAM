@@ -31,7 +31,7 @@ final class CameraChromeLayoutTests: XCTestCase {
         }
     }
 
-    func testTrailingGroupRendersEqualSpacingAndPaddedGear() async throws {
+    func testTrailingGroupRendersCompactStatusAndGear() async throws {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .creator
         for codec in [CaptureVideoCodec.hevc, .h264] {
@@ -43,18 +43,16 @@ final class CameraChromeLayoutTests: XCTestCase {
                 let pixels = try Raster(image)
                 let capsule = try XCTUnwrap(pixels.darkBounds(in:
                     CGRect(x: pixels.width - 170, y: 0, width: 170, height: 38)))
-                let expectedWidth = 3 * CameraUIControlMetrics.trailingStatusItemSize
-                    + 2 * CameraUIControlMetrics.trailingStatusSpacing
-                    + 2 * CameraUIControlMetrics.trailingStatusHorizontalPadding
+                // FMTLEFT1101: the save format moved to its own left capsule; status + settings are two
+                // 28 pt buttons hugging the right edge, clear of a notch.
+                let expectedWidth = 2 * CameraControlsView.compactStatusItemSize + 2 + 2 * 4
                 XCTAssertEqual(capsule.width, expectedWidth, accuracy: 2)
-                XCTAssertEqual(CGFloat(pixels.width) - capsule.maxX, CameraUIControlMetrics.topBarOuterMargin, accuracy: 1)
+                XCTAssertEqual(CGFloat(pixels.width) - capsule.maxX, 2, accuracy: 1)
                 let glyphs = pixels.brightColumnGroups(in: capsule.insetBy(dx: 3, dy: 3))
-                XCTAssertEqual(glyphs.count, 3, "Codec/status/gear must render as three distinct groups: \(glyphs)")
-                if glyphs.count == 3 {
-                    XCTAssertEqual(glyphs[1].midX - glyphs[0].midX, glyphs[2].midX - glyphs[1].midX, accuracy: 2)
-                    XCTAssertGreaterThan(glyphs[0].minX - capsule.minX, 7)
-                    XCTAssertGreaterThan(capsule.maxX - glyphs[2].maxX, 7)
-                    XCTAssertEqual(glyphs[0].minX - capsule.minX, capsule.maxX - glyphs[2].maxX, accuracy: 6)
+                XCTAssertEqual(glyphs.count, 2, "Status/gear must render as two distinct groups: \(glyphs)")
+                if glyphs.count == 2 {
+                    XCTAssertGreaterThan(glyphs[0].minX - capsule.minX, 3)
+                    XCTAssertGreaterThan(capsule.maxX - glyphs[1].maxX, 3)
                 }
                 attach(image, readback: "capsule=\(capsule);glyphs=\(glyphs)", name: "CRLAYT1006-\(codec.rawValue)-pixels")
             }

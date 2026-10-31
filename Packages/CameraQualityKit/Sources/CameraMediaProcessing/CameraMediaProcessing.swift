@@ -144,6 +144,8 @@ public struct CameraEncodedImageProcessor: Sendable {
         properties[kCGImagePropertyHasAlpha] = false
         properties[kCGImageDestinationLossyCompressionQuality] = 1.0  // PHOTOQ1101 (user: no compression)
         CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
+        // HDRKEEP1101: the look moves no pixel, so the gain map, depth and mattes still line up.
+        CameraAuxiliaryImageData.copy(from: source, to: destination)
         guard CGImageDestinationFinalize(destination) else {
             throw CameraEncodedImageProcessingError.encodingFailed
         }

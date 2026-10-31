@@ -630,8 +630,36 @@ final class CameraCaptureController {
         regionalLUTPreference = value
     }
 
+    /// ACTEXCL1101: whether a colour look is in effect (single or regional).
+    var lutIsActive: Bool { selectedLUTRequiresPreviewFrames }
+
+    /// ACTEXCL1101: Action mode was just turned on, so the look goes back to Apple Default.
+    private func clearLUTForActionMode() {
+        if supportsRegionalLUT {
+            var value = regionalLUTPreference
+            value.usesRegions = false
+            value.allIdentifier = "identity"
+            regionalLUTPreference = value
+        } else {
+            selectedLUTIdentifier = "identity"
+        }
+        publishDiagnosticsStatus("LUT turned off — it can't run with Action mode.")
+    }
+
+    /// ACTEXCL1101: a look was just chosen while Action mode is on, so Action gives way.
+    private func turnOffActionForLUT(_ identifier: String) {
+        guard identifier != "identity",
+              VideoModeStabilizationPolicy.supportsUserChoice(for: settings.mode),
+              settings.effectiveVideoStabilizationIntent == .action else { return }
+        var updated = settings
+        updated.videoStabilizationChoice = .auto
+        applySettings(updated)
+        publishDiagnosticsStatus("Action mode turned off — it can't run with a LUT.")
+    }
+
     func selectEditingLUT(_ identifier: String) {
         guard !isRecording else { return }
+        turnOffActionForLUT(identifier)
         guard supportsRegionalLUT else { selectLUT(identifier); return }
         guard availableLUTs.contains(where: { $0.id == identifier }) else { return }
         var value = regionalLUTPreference
@@ -1188,6 +1216,8 @@ final class CameraCaptureController {
     private var previewFrameDeliveryControlRevision: UInt64 = 0
     var appliedPreviewFrameDeliveryPolicy: PreviewFrameDeliveryPolicySignature?
     private var previewFrameDeliveryPolicyRequestedCount: UInt64 = 0
+    /// ACTLUT1101: the Action-mode + LUT notice is shown once per time the pair is switched on.
+    private var actionLUTNoticeShown = false
     private var previewFrameDeliveryPolicyAppliedCount: UInt64 = 0
     private var previewFrameDeliveryPolicyNoOpCount: UInt64 = 0
     var recordingEpoch: UInt64 = 0
@@ -2307,6 +2337,16 @@ final class CameraCaptureController {
         // "LUT off" when reading a run.
         let lutPreviewDeferred = selectedLUTRequiresPreviewFrames
             && !lutPreviewFramesRequired(for: configuration)
+        // ACTLUT1101 (user): Action mode's look-ahead and a LUT preview cannot run together on any
+        // iPhone (11 Pro and 18 Pro Max), so say so on screen instead of a silently plain preview.
+        if lutPreviewDeferred, !actionLUTNoticeShown {
+            actionLUTNoticeShown = true
+            // Action and a LUT are kept apart (ACTEXCL1101); stabilization "On" can also take the
+            // look-ahead route, where only the preview loses the look.
+            publishDiagnosticsStatus("LUT preview is paused while stabilization looks ahead. The LUT is applied to the saved video.")
+        } else if !lutPreviewDeferred {
+            actionLUTNoticeShown = false
+        }
         let previewSource = configuration.usesMultiCamSession
             ? (multiCamEnabled ? "data_output" : "native_layer")
             : (singleEnabled ? "data_output" : "native_layer")
@@ -3259,6 +3299,26 @@ final class CameraCaptureController {
             applySettings(updated, requiresReconfiguration: false)
             return
         }
+        // ACTEXCL1101 (user): Action mode never runs together with Horizon Lock or a LUT. The
+        // switch just turned on wins and the other is turned off, with a notice.
+        var updated = updated
+        if VideoModeStabilizationPolicy.supportsUserChoice(for: updated.mode),
+           updated.effectiveVideoStabilizationIntent == .action {
+            let actionJustOn = settings.effectiveVideoStabilizationIntent != .action
+                || !VideoModeStabilizationPolicy.supportsUserChoice(for: settings.mode)
+            if updated.horizonLockMode.isEnabled {
+                if actionJustOn {
+                    updated.horizonLockMode = .off
+                    publishDiagnosticsStatus("Horizon Lock turned off — it can't run with Action mode.")
+                } else {
+                    updated.videoStabilizationChoice = .auto
+                    publishDiagnosticsStatus("Action mode turned off — it can't run with Horizon Lock.")
+                }
+            }
+            if actionJustOn, updated.effectiveVideoStabilizationIntent == .action, lutIsActive {
+                clearLUTForActionMode()
+            }
+        }
         if case .unsupported(let reason) = VideoCombinationFormatPolicy.actionHorizonLockStatus(for: updated) {
             publishDiagnosticsStatus(reason)
             return
@@ -3271,7 +3331,6 @@ final class CameraCaptureController {
             requestedHorizonActivationOrientation = Self.cameraInterfaceOrientation(from: physicalDeviceOrientation)
         }
 
-        var updated = updated
         pinDefaultLensIfNeeded(&updated)
         // ACTZEB1031: Action stabilization on the back camera feeds the analysis tools stale frames,
         // so the zebra and its siblings stood still. Until that path is fixed they are switched off
@@ -6480,6 +6539,7 @@ final class CameraCaptureController {
 
     func selectLUT(_ identifier: String) {
         guard availableLUTs.contains(where: { $0.id == identifier }) else { return }
+        turnOffActionForLUT(identifier)
         let previous = selectedLUTIdentifier
         selectedLUTIdentifier = identifier
         if settings.photoCodec == .raw {
