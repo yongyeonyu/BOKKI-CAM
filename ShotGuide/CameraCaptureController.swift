@@ -8110,6 +8110,22 @@ final class CameraCaptureController {
     }
 
     /// Clears the banner and the retry budget. Called once a start actually succeeds.
+    // ENGV2HOOK01: CaptureEngine (-CaptureEngineV2) finished a start or mode change.
+    func captureEngineV2PublishReady(mode: CameraMode, fields: [String: String]) {
+        singlePreviewGeneration &+= 1
+        activeCaptureGraph = .single
+        hasActiveCaptureSession = true
+        isModeTransitioning = false
+        hasCompletedInitialCameraCheck = true
+        accessState = .ready
+        clearStartStatus()
+        var ready = fields
+        ready["graph"] = ActiveCaptureGraph.single.rawValue
+        ready["mode"] = mode.rawValue
+        ready["engine"] = "v2"
+        CameraDiagnostics.shared.record("camera_start_ready", fields: ready)
+    }
+
     private func clearStartStatus() {
         guard startStatus != .idle || startFailureBeganAt != nil else { return }
         startStatus = .idle
