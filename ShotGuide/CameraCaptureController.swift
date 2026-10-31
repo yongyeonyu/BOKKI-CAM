@@ -183,8 +183,8 @@ enum CameraReliabilitySoakProfile: String, CaseIterable {
     }
 
     static func requested(arguments: [String]) -> CameraReliabilitySoakProfile? {
-        guard LaunchArguments.contains(arguments, "-ShotGuideUITestSoak"),
-              let optionIndex = LaunchArguments.index(in: arguments, "-ShotGuideUITestSoakProfile"),
+        guard LaunchArguments.contains(arguments, .uiTestSoak),
+              let optionIndex = LaunchArguments.index(in: arguments, .uiTestSoakProfile),
               arguments.indices.contains(optionIndex + 1) else { return nil }
         return CameraReliabilitySoakProfile(rawValue: arguments[optionIndex + 1])
     }
@@ -218,7 +218,7 @@ struct SensorRAWReview {
 @Observable
 final class CameraCaptureController {
     nonisolated static func shouldPersistCapturePreferences(arguments: [String]) -> Bool {
-        !LaunchArguments.contains(arguments, "-ShotGuideUITestNoPreferencePersistence")
+        !LaunchArguments.contains(arguments, .uiTestNoPreferencePersistence)
             && CameraReliabilitySoakProfile.requested(arguments: arguments) == nil
     }
 
@@ -459,7 +459,7 @@ final class CameraCaptureController {
     private var modePreferencesEnabled: Bool {
         !isCameraUIOnly
             && Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments)
-            && !(LaunchArguments.hasPrefix("-ShotGuideUITest") || LaunchArguments.has("-ShotGuideCameraDemo"))
+            && !(LaunchArguments.hasAnyUITestArgument || LaunchArguments.has(.cameraDemo))
     }
 
     var settings: ShotGuideCaptureSettings {
@@ -897,7 +897,7 @@ final class CameraCaptureController {
     private func refreshAirPodsMicrophone() {
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
         // AIRLR1018A: render the left/right earbud card without earbuds (UI fixture only).
-        if LaunchArguments.has("-ShotGuideUITestFakeAirPodsStereo") {
+        if LaunchArguments.has(.uiTestFakeAirPodsStereo) {
             airPodsLevelSequence &+= 1
             airPodsMicrophone = AudioWaveformSnapshot(
                 routeID: "airpods", label: "AirPods Pro", samples: [], rmsDecibels: -22,
@@ -1244,10 +1244,10 @@ final class CameraCaptureController {
     private var audioWaveformTelemetryStartedUptime = 0.0
     private var audioWaveformTelemetrySnapshotCount = 0
     private var skipsPhotoSaveForUITesting: Bool {
-        LaunchArguments.has("-ShotGuideUITestSkipPhotoSave")
+        LaunchArguments.has(.uiTestSkipPhotoSave)
     }
     private var usesRideHUDPreviewFixture: Bool {
-        LaunchArguments.has("-ShotGuideUITestRideHUDPreview")
+        LaunchArguments.has(.uiTestRideHUDPreview)
     }
     private enum DeferredCameraControl {
         case mode(CameraMode)
@@ -1373,7 +1373,7 @@ final class CameraCaptureController {
         guard settings.mode == .multiPhoto else { return false }
 #if targetEnvironment(simulator)
         // Demo graphs bypass the physical-camera resource preflight.
-        let isDemo = LaunchArguments.has("-ShotGuideCameraDemo")
+        let isDemo = LaunchArguments.has(.cameraDemo)
 #else
         let isDemo = false
 #endif
@@ -1610,7 +1610,7 @@ final class CameraCaptureController {
         self.capability = capability
         var loadedSettings = Self.loadSettings()
         let restoresModeJSON = Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments)
-            && !(LaunchArguments.hasPrefix("-ShotGuideUITest") || LaunchArguments.has("-ShotGuideCameraDemo"))
+            && !(LaunchArguments.hasAnyUITestArgument || LaunchArguments.has(.cameraDemo))
         if restoresModeJSON, let profile = CameraModeSettingsStore.shared.lastProfile {
             // UIMIN1017A: the still aspect is a global preference, so a per-mode
             // profile (which may predate this setting) must not overwrite the value
@@ -1624,7 +1624,7 @@ final class CameraCaptureController {
         loadedSettings.restoreRideHUDRecordingOutputPreference()
         let launchArguments = ProcessInfo.processInfo.arguments
         Self.purgeUITestCaptureStagingIfRequested(arguments: launchArguments)
-        let testInitialMode = LaunchArguments.index(in: launchArguments, "-ShotGuideInitialMode").flatMap {
+        let testInitialMode = LaunchArguments.index(in: launchArguments, .initialMode).flatMap {
             launchArguments.indices.contains($0 + 1)
                 ? CameraMode(rawValue: launchArguments[$0 + 1])
                 : nil
@@ -1660,7 +1660,7 @@ final class CameraCaptureController {
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
         // CRTPOS1006: explicit UI fixtures must survive automatic launch defaults.
         // Restore only supplied fields, and keep ordinary app preferences intact.
-        if LaunchArguments.contains(launchArguments, "-ShotGuideUITestNoPreferencePersistence") {
+        if LaunchArguments.contains(launchArguments, .uiTestNoPreferencePersistence) {
             if launchArguments.contains("-camera.video.resolution"),
                let requested = UserDefaults.standard.string(forKey: "camera.video.resolution")
                     .flatMap(CaptureVideoResolution.init(rawValue:)) {
@@ -1702,7 +1702,7 @@ final class CameraCaptureController {
             pendingRecoverySettings = pending
             recoveryModeAvailable = pending.mode
         }
-        if let index = LaunchArguments.index(in: launchArguments, "-ShotGuideUITestCameraPosition"),
+        if let index = LaunchArguments.index(in: launchArguments, .uiTestCameraPosition),
            launchArguments.indices.contains(index + 1),
            let position = CameraLensPosition(rawValue: launchArguments[index + 1]) {
             settings.position = position
@@ -1710,7 +1710,7 @@ final class CameraCaptureController {
             settings.zoomFactor = 1
             needsInitialVideoDefaults = false
         }
-        if LaunchArguments.contains(launchArguments, "-ShotGuideUITestRideHUDPreview") {
+        if LaunchArguments.contains(launchArguments, .uiTestRideHUDPreview) {
             settings.mode = .dualCapture
             settings.rideHUDEnabled = true
             settings.rideHUDStyle = .dashboard
@@ -1748,7 +1748,7 @@ final class CameraCaptureController {
                 distanceMeters: 0,
                 gradePercent: 3,
                 elapsedSeconds: 0,
-                recordingMetrics: LaunchArguments.contains(launchArguments, "-ShotGuideUITestHUDLongPace")
+                recordingMetrics: LaunchArguments.contains(launchArguments, .uiTestHUDLongPace)
                     ? .init(distanceMeters: 10, elapsedSeconds: 291.24) : .init()
             )
         }
@@ -1801,7 +1801,7 @@ final class CameraCaptureController {
         let rearRoles = Set(MultiPhotoProductionResultPolicy.allowedRoles)
         let restoredRoles = Set(storedRoles).intersection(rearRoles)
         selectedMultiPhotoRoles = restoredRoles.isEmpty ? rearRoles : restoredRoles
-        if LaunchArguments.contains(launchArguments, "-ShotGuideSelectAllMultiPhotoRoles") {
+        if LaunchArguments.contains(launchArguments, .selectAllMultiPhotoRoles) {
             selectedMultiPhotoRoles = rearRoles
         }
         // Existing preferences seed the first JSON profile.
@@ -1976,7 +1976,7 @@ final class CameraCaptureController {
         startStabilizationThermalMonitoring()
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
         // QRLIVE1018C: show the preview QR chip without a camera-visible code (UI fixture only).
-        if LaunchArguments.has("-ShotGuideUITestFakeLiveQR") {
+        if LaunchArguments.has(.uiTestFakeLiveQR) {
             liveQRCodes = PhotoQRCodePayload.unique(["https://www.apple.com"])
         }
         #endif
@@ -1984,7 +1984,7 @@ final class CameraCaptureController {
             for await codes in stream {
                 guard let self, !Task.isCancelled else { return }
                 #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
-                if LaunchArguments.has("-ShotGuideUITestFakeLiveQR") { continue }
+                if LaunchArguments.has(.uiTestFakeLiveQR) { continue }
                 #endif
                 let next = settings.mode.isPhotoMode ? PhotoQRCodePayload.unique(codes) : []
                 if liveQRCodes != next {
@@ -2780,8 +2780,8 @@ final class CameraCaptureController {
     // keeping its acceptance task alive. Normal lifecycle stop still cancels it.
     func pauseRecordingAcceptancePreviewForThermalHeadroom() -> Bool {
         let arguments = ProcessInfo.processInfo.arguments
-        guard LaunchArguments.contains(arguments, "-ShotGuideUITestRecordingRepeat"),
-              LaunchArguments.contains(arguments, "-ShotGuideUITestNoPreferencePersistence"),
+        guard LaunchArguments.contains(arguments, .uiTestRecordingRepeat),
+              LaunchArguments.contains(arguments, .uiTestNoPreferencePersistence),
               !isRecording, !isBusy, !isModeTransitioning else { return false }
         stopCaptureSession(backgroundTaskGeneration: nil)
         return true
@@ -3140,7 +3140,7 @@ final class CameraCaptureController {
         }
         // MODEGLOBAL1031: the six analysis tools are a top-bar choice, so they stay on across modes.
         #if SHOTGUIDE_RECORDING_ACCEPTANCE
-        if LaunchArguments.has("-ShotGuideDebugZebra") { updated.zebraEnabled = true }
+        if LaunchArguments.has(.debugZebra) { updated.zebraEnabled = true }
         #endif
         if resolvedMode != .cinematic { cinematicSubjectStore.subjects = [] }
         let selection = CameraModePolicyRegistry.standard.settingsBySelecting(
@@ -3995,11 +3995,11 @@ final class CameraCaptureController {
     /// It changes no production behaviour — it only exercises existing entry points.
     func startSessionChurnStressIfRequested() {
         let arguments = ProcessInfo.processInfo.arguments
-        guard LaunchArguments.contains(arguments, "-ShotGuideUITestSessionChurn") else { return }
+        guard LaunchArguments.contains(arguments, .uiTestSessionChurn) else { return }
         guard sessionChurnTask == nil else { return }
 
         let iterations: Int = {
-            guard let idx = LaunchArguments.index(in: arguments, "-ShotGuideUITestSessionChurnIterations"),
+            guard let idx = LaunchArguments.index(in: arguments, .uiTestSessionChurnIterations),
                   arguments.indices.contains(idx + 1),
                   let value = Int(arguments[idx + 1]) else { return 40 }
             return min(max(value, 1), 400)
@@ -5335,7 +5335,7 @@ final class CameraCaptureController {
                         "takeID": takeID,
                         "assetCount": String(staged.take.assets.count)
                     ]
-                    if LaunchArguments.has("-ShotGuideUITestMultiPhotoReliability") {
+                    if LaunchArguments.has(.uiTestMultiPhotoReliability) {
                         processingMetadata["photoRoleOrder"] = staged.take.assets
                             .sorted { $0.id < $1.id }
                             .map { $0.role.rawValue }
@@ -5851,8 +5851,8 @@ final class CameraCaptureController {
                     return
                 }
                 if pending.mode == .multiPhoto {
-                    let reliabilityProbe = LaunchArguments.has("-ShotGuideUITestMultiPhotoReliability")
-                    let exportPhotosProbe = LaunchArguments.has("-ShotGuideUITestMultiPhotoHorizonPhotosExport")
+                    let reliabilityProbe = LaunchArguments.has(.uiTestMultiPhotoReliability)
+                    let exportPhotosProbe = LaunchArguments.has(.uiTestMultiPhotoHorizonPhotosExport)
                     guard recentResult?.metadata["processingJobID"] == takeID,
                           multiPhotoCaptureReadbackValue.contains("take_id=" + takeID) else { return }
                     if !reliabilityProbe {
@@ -5987,7 +5987,7 @@ final class CameraCaptureController {
                    pending.mode == .multiPhoto,
                    self.recentResult?.metadata["processingJobID"] == takeID,
                    self.multiPhotoCaptureReadbackValue.contains("take_id=" + takeID) {
-                    if LaunchArguments.has("-ShotGuideUITestMultiPhotoReliability") {
+                    if LaunchArguments.has(.uiTestMultiPhotoReliability) {
                         let roles = pending.metadata["photoRoleOrder"] ?? ""
                         self.multiPhotoCaptureReadbackValue = Self.multiPhotoReadbackFailure(
                             takeID: takeID,
@@ -6636,7 +6636,7 @@ final class CameraCaptureController {
         guard isLifecycleActive else { return }
         guard startupTask == nil, !hasActiveCaptureSession else { return }
         // MDMUIX1001: deterministic UI-only entry on simulator or managed devices.
-        if LaunchArguments.has("-ShotGuideUITestCameraRestricted") {
+        if LaunchArguments.has(.uiTestCameraRestricted) {
             updateAccessState(from: CaptureError.cameraRestricted)
             return
         }
@@ -6680,7 +6680,7 @@ final class CameraCaptureController {
         }
         let pendingShutdown = shutdownTask
 #if targetEnvironment(simulator)
-        if LaunchArguments.has("-ShotGuideCameraDemo") {
+        if LaunchArguments.has(.cameraDemo) {
             startupTask = Task { [weak self] in
                 guard let self else { return }
                 defer {
@@ -6694,15 +6694,15 @@ final class CameraCaptureController {
                 // MODLAY1003: keep the old graph alive long enough for UI regression checks.
                 let arguments = ProcessInfo.processInfo.arguments
                 if transitionOperation != nil,
-                   let index = LaunchArguments.index(in: arguments, "-ShotGuideUITestModeTransitionDelay"),
+                   let index = LaunchArguments.index(in: arguments, .uiTestModeTransitionDelay),
                    arguments.indices.contains(index + 1),
                    let seconds = Double(arguments[index + 1]), seconds > 0, seconds <= 12 {
                     try? await Task.sleep(for: .seconds(seconds))
                 }
                 guard !Task.isCancelled else { return }
-                let previewsMultiPhoto = LaunchArguments.has("-ShotGuideUITestMultiPhotoReliability")
-                let videoFormatMenuFixture = LaunchArguments.has("-ShotGuideUITestVideoFormatMenus")
-                let sensorSelectionFixture = LaunchArguments.has("-ShotGuideUITestSensorSelection")
+                let previewsMultiPhoto = LaunchArguments.has(.uiTestMultiPhotoReliability)
+                let videoFormatMenuFixture = LaunchArguments.has(.uiTestVideoFormatMenus)
+                let sensorSelectionFixture = LaunchArguments.has(.uiTestSensorSelection)
                 var demoCapability = CameraUIOnlyPreview.fixtureCapability
                 demoCapability.supportsMultiPhoto = previewsMultiPhoto
                 if videoFormatMenuFixture {
@@ -6847,7 +6847,7 @@ final class CameraCaptureController {
                     CameraLaunchJournal.markClean()
                     hasActiveCaptureSession = true
                     if previewsMultiPhoto && settings.mode == .multiPhoto
-                        && !LaunchArguments.contains(arguments, "-ShotGuideUITestDegradedMultiPhotoPreview") {
+                        && !LaunchArguments.contains(arguments, .uiTestDegradedMultiPhotoPreview) {
                         activeCaptureGraph = .multiPhoto
                     } else if videoFormatMenuFixture && settings.usesMultiCamSession {
                         activeCaptureGraph = .multiCam
@@ -6858,7 +6858,7 @@ final class CameraCaptureController {
                     }
                     activeCaptureSignature = plan.signature
                     levelMonitor.start()
-                    if LaunchArguments.has("-ShotGuideUITestAudioLevelMeters") {
+                    if LaunchArguments.has(.uiTestAudioLevelMeters) {
                         audioWaveforms = Self.simulatorAudioLevelMeterSnapshots()
                     }
                 } catch {
@@ -8013,7 +8013,7 @@ final class CameraCaptureController {
         if !forcedStartFailureConfigured {
             forcedStartFailureConfigured = true
             let arguments = ProcessInfo.processInfo.arguments
-            if let index = LaunchArguments.index(in: arguments, "-ShotGuideUITestCameraStartFailureSeconds"),
+            if let index = LaunchArguments.index(in: arguments, .uiTestCameraStartFailureSeconds),
                arguments.indices.contains(index + 1),
                let seconds = Double(arguments[index + 1]), seconds > 0 {
                 forcedStartFailureDeadline = ContinuousClock.now.advanced(by: .seconds(seconds))
@@ -8342,7 +8342,7 @@ final class CameraCaptureController {
         to target: CaptureGraphSignature
     ) -> Bool {
 #if targetEnvironment(simulator)
-        if LaunchArguments.has("-ShotGuideCameraDemo") {
+        if LaunchArguments.has(.cameraDemo) {
             return false
         }
 #endif
@@ -8840,7 +8840,7 @@ final class CameraCaptureController {
     }
 
     var captureReliabilityReadbackRequested: Bool {
-        LaunchArguments.has("-ShotGuideUITestCaptureReliability")
+        LaunchArguments.has(.uiTestCaptureReliability)
     }
 
     func reliabilitySoakReadbackFields(
@@ -11128,7 +11128,7 @@ final class CameraCaptureController {
                         fields: fields
                     )
 #if targetEnvironment(simulator)
-                    let isDemoMode = LaunchArguments.has("-ShotGuideCameraDemo")
+                    let isDemoMode = LaunchArguments.has(.cameraDemo)
 #else
                     let isDemoMode = false
 #endif
@@ -11354,7 +11354,7 @@ final class CameraCaptureController {
 
     func refreshResourceHealth() {
 #if targetEnvironment(simulator)
-        if LaunchArguments.has("-ShotGuideCameraDemo") {
+        if LaunchArguments.has(.cameraDemo) {
             resourceHealth = .unavailable
             return
         }
@@ -12083,8 +12083,8 @@ final class CameraCaptureController {
     private static func uiTestPhysicalOrientationOverride(
         arguments: [String]
     ) -> CameraPhysicalOrientation? {
-        guard LaunchArguments.contains(arguments, "-ShotGuideUITestOrientation"),
-              let index = LaunchArguments.index(in: arguments, "-ShotGuideUITestPhysicalOrientation"),
+        guard LaunchArguments.contains(arguments, .uiTestOrientation),
+              let index = LaunchArguments.index(in: arguments, .uiTestPhysicalOrientation),
               arguments.indices.contains(index + 1) else { return nil }
         return CameraPhysicalOrientation(rawValue: arguments[index + 1])
     }
@@ -12101,9 +12101,9 @@ final class CameraCaptureController {
     }
 
     private static func purgeUITestCaptureStagingIfRequested(arguments: [String]) {
-        guard LaunchArguments.contains(arguments, "-ShotGuideUITestSoak"),
-              LaunchArguments.contains(arguments, "-ShotGuideUITestSkipPhotoSave"),
-              LaunchArguments.contains(arguments, "-ShotGuideUITestPurgeCaptureStaging"),
+        guard LaunchArguments.contains(arguments, .uiTestSoak),
+              LaunchArguments.contains(arguments, .uiTestSkipPhotoSave),
+              LaunchArguments.contains(arguments, .uiTestPurgeCaptureStaging),
               let applicationSupport = try? FileManager.default.url(
                 for: .applicationSupportDirectory,
                 in: .userDomainMask,
@@ -12265,7 +12265,7 @@ final class CameraCaptureController {
         multiPhotoPreviewLayout = [.grid2x2, .heroPlusThree].contains(layout) ? .rearThree : layout
         let allowed = Set(MultiPhotoProductionResultPolicy.allowedRoles)
         let selected = Set(profile.selectedPhotoRoles.compactMap(MultiCameraRole.init(rawValue:))).intersection(allowed)
-        if !selected.isEmpty, !LaunchArguments.has("-ShotGuideSelectAllMultiPhotoRoles") { selectedMultiPhotoRoles = selected }
+        if !selected.isEmpty, !LaunchArguments.has(.selectAllMultiPhotoRoles) { selectedMultiPhotoRoles = selected }
         let defaults = UserDefaults.standard
         let key = profile.customLayoutKey
         var enabled = Set(defaults.stringArray(forKey: "camera.preview.custom.enabled") ?? [])

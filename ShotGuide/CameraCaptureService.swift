@@ -4799,7 +4799,7 @@ actor CameraCaptureService {
             videoFormatInventory: videoFormatInventory,
             preflightedVideoFormatSelection: horizonSupportResolution.videoFormatSelection
         )
-        if LaunchArguments.has("-ShotGuideUITestInjectSingleGraphFailure"),
+        if LaunchArguments.has(.uiTestInjectSingleGraphFailure),
            lastConfiguredSettings != nil, !didInjectConfigurationFailure {
             didInjectConfigurationFailure = true
             CameraDiagnostics.shared.record("single_graph_failure_injected", fields: ["mode": settings.mode.rawValue])
@@ -7173,7 +7173,7 @@ actor CameraCaptureService {
     // STAB270001: settled connection readback for explicit real-device validation only.
     func stabilizationProbeReadback() -> [String: String] {
         guard CameraPerformanceProbe.enabled,
-              LaunchArguments.has("-ShotGuideUITestPerformanceStabilization") else { return [:] }
+              LaunchArguments.has(.uiTestPerformanceStabilization) else { return [:] }
         var fields: [String: String] = [
             "service_strength": currentSettings.shakeStabilizationStrength.rawValue,
             "service_fallback": currentSettings.stabilization.rawValue,
@@ -7254,8 +7254,8 @@ actor CameraCaptureService {
     func setPreviewStabilizationForLatencyProbe(captureMatched: Bool) {
         let arguments = ProcessInfo.processInfo.arguments
         guard CameraPerformanceProbe.enabled,
-              LaunchArguments.contains(arguments, "-ShotGuideUITestPerformanceStabilization"),
-              LaunchArguments.contains(arguments, "-ShotGuideUITestNoPreferencePersistence") else { return }
+              LaunchArguments.contains(arguments, .uiTestPerformanceStabilization),
+              LaunchArguments.contains(arguments, .uiTestNoPreferencePersistence) else { return }
         if captureMatched {
             let output = videoDataOutput
             guard let connection = output.connection(with: .video) else { return }
