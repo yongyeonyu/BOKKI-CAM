@@ -26,6 +26,7 @@ import MetalKit
 import SwiftUI
 import UIKit
 import Vision
+import CameraQualityRender
 
 private func overlayVectorBezierPaths(
     _ document: OverlayVectorDocument,
@@ -207,6 +208,13 @@ final class CameraSensorDriver: NSObject,
         self.diagnosticLabel = diagnosticLabel
         super.init()
         recentBuffers.reserveCapacity(recentBufferLimit)
+        // HWPATH-H4: the camera's drivers are built at launch; compile the photo kernels
+        // now on a utility queue (once per process) instead of on the first photo.
+        CameraGPUResources.shared?.warmUpKernelsInBackground { result in
+            CameraDiagnostics.shared.record("gpu_kernel_warmup", fields: [
+                "outcome": (try? result.get()).map { "ready_\($0)" } ?? "failed"
+            ])
+        }
     }
 
     static func boundedPoolMaximumBufferCount(
@@ -536,6 +544,9 @@ final class CameraSensorDriver: NSObject,
         // renderer are different: they come from this app's own pool and are
         // never handed back to AVFoundation, so retaining them is safe and
         // avoids a full-resolution memcpy on the capture queue for every frame.
+        // HWPATH-H1: the copy stays for camera-owned frames because latestBuffer/recentBuffers and the
+        // LUT (5), scope/zebra (2) and multicam display handlers keep the frame past this callback;
+        // holding AVFoundation's few delivery buffers would starve its pool. Copy is one memcpy/plane.
         let pixelBuffer: CVPixelBuffer
         if appOwnedBuffer {
             pixelBuffer = sourceBuffer
@@ -859,42 +870,54 @@ final class CameraSensorDriver: NSObject,
                       let destinationBase = CVPixelBufferGetBaseAddressOfPlane(destination, plane) else {
                     return false
                 }
-                let rowBytes = min(
-                    CVPixelBufferGetBytesPerRowOfPlane(source, plane),
-                    CVPixelBufferGetBytesPerRowOfPlane(destination, plane)
+                copyPlane(
+                    from: sourceBase,
+                    sourceBytesPerRow: CVPixelBufferGetBytesPerRowOfPlane(source, plane),
+                    sourceHeight: CVPixelBufferGetHeightOfPlane(source, plane),
+                    to: destinationBase,
+                    destinationBytesPerRow: CVPixelBufferGetBytesPerRowOfPlane(destination, plane),
+                    destinationHeight: CVPixelBufferGetHeightOfPlane(destination, plane)
                 )
-                let height = min(
-                    CVPixelBufferGetHeightOfPlane(source, plane),
-                    CVPixelBufferGetHeightOfPlane(destination, plane)
-                )
-                for row in 0..<height {
-                    destinationBase.advanced(by: row * CVPixelBufferGetBytesPerRowOfPlane(destination, plane))
-                        .copyMemory(
-                            from: sourceBase.advanced(by: row * CVPixelBufferGetBytesPerRowOfPlane(source, plane)),
-                            byteCount: rowBytes
-                        )
-                }
             }
         } else {
             guard let sourceBase = CVPixelBufferGetBaseAddress(source),
                   let destinationBase = CVPixelBufferGetBaseAddress(destination) else {
                 return false
             }
-            let rowBytes = min(
-                CVPixelBufferGetBytesPerRow(source),
-                CVPixelBufferGetBytesPerRow(destination)
+            copyPlane(
+                from: sourceBase,
+                sourceBytesPerRow: CVPixelBufferGetBytesPerRow(source),
+                sourceHeight: CVPixelBufferGetHeight(source),
+                to: destinationBase,
+                destinationBytesPerRow: CVPixelBufferGetBytesPerRow(destination),
+                destinationHeight: CVPixelBufferGetHeight(destination)
             )
-            let height = min(CVPixelBufferGetHeight(source), CVPixelBufferGetHeight(destination))
-            for row in 0..<height {
-                destinationBase.advanced(by: row * CVPixelBufferGetBytesPerRow(destination))
-                    .copyMemory(
-                        from: sourceBase.advanced(by: row * CVPixelBufferGetBytesPerRow(source)),
-                        byteCount: rowBytes
-                    )
-            }
         }
         CVBufferPropagateAttachments(source, destination)
         return true
+    }
+
+    /// HWPATH-H1: one memcpy per plane when the strides match (same-format IOSurface pool);
+    /// otherwise the previous row loop. Strides are read once, not per row.
+    private static func copyPlane(
+        from sourceBase: UnsafeMutableRawPointer,
+        sourceBytesPerRow: Int,
+        sourceHeight: Int,
+        to destinationBase: UnsafeMutableRawPointer,
+        destinationBytesPerRow: Int,
+        destinationHeight: Int
+    ) {
+        let rowBytes = min(sourceBytesPerRow, destinationBytesPerRow)
+        let height = min(sourceHeight, destinationHeight)
+        guard height > 0, rowBytes > 0 else { return }
+        if sourceBytesPerRow == destinationBytesPerRow {
+            destinationBase.copyMemory(from: sourceBase, byteCount: height * rowBytes)
+            return
+        }
+        for row in 0..<height {
+            destinationBase.advanced(by: row * destinationBytesPerRow)
+                .copyMemory(from: sourceBase.advanced(by: row * sourceBytesPerRow), byteCount: rowBytes)
+        }
     }
 
     func currentPixelBuffer() -> CVPixelBuffer? {
@@ -1694,10 +1717,11 @@ final class DualAspectPreviewView: UIView {
             ?? CGColorSpaceCreateDeviceRGB()
 
         init() {
-            let device = MTLCreateSystemDefaultDevice()
+            // HWPATH-H3: shared device and realtime context; the command queue stays per renderer.
+            let device = CameraGPUResources.shared?.device
             self.device = device
-            context = device.map { CIContext(mtlDevice: $0, options: [.cacheIntermediates: false]) }
-            commandQueue = device?.makeCommandQueue()
+            context = device.map { _ in CameraGPUResources.context(.realtime) }
+            commandQueue = CameraGPUResources.shared?.makeCommandQueue(label: "MultiCamPanePreview")
         }
 
         func render(

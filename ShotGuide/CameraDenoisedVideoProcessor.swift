@@ -14,7 +14,8 @@ actor CameraDenoisedVideoProcessor {
     private let context: CIContext
 
     init(usesSoftwareRenderer: Bool = false) {
-        context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer, .priorityRequestLow: true])
+        // HWPATH-H3: shared low-priority (or CPU) context instead of one per export.
+        context = CameraGPUResources.context(usesSoftwareRenderer ? .software : .background)
     }
 
     func process(

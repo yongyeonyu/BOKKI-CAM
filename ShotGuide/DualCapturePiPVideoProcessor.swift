@@ -5,6 +5,7 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
 import VideoToolbox
+import CameraQualityRender
 
 actor DualCapturePiPVideoProcessor {
     private let usesSoftwareRenderer: Bool
@@ -572,8 +573,9 @@ class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unchecked Sendabl
     }
     var supportsHDRSourceFrames: Bool { true }
     var supportsWideColorSourceFrames: Bool { true }
-    private let context = CIContext(options: [.cacheIntermediates: false, .priorityRequestLow: true])
-    private let softwareContext = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: true, .priorityRequestLow: true])
+    // HWPATH-H3: shared contexts instead of two per processor.
+    private let context = CameraGPUResources.context(.background)
+    private let softwareContext = CameraGPUResources.context(.software)
     private let missingFrameLogLock = NSLock()
     private var didLogMissingFrame = false
     private var didLogFirstRender = false

@@ -1,6 +1,7 @@
 import CoreVideo
 import Foundation
 import Metal
+import CameraQualityRender
 
 /// Direct Metal replacement for the Core Image horizon-lock render.
 ///
@@ -64,11 +65,11 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
     /// Returns `nil` when Metal or any required piece is unavailable, in which
     /// case the caller must keep using the Core Image path.
     init?() {
-        guard let device = MTLCreateSystemDefaultDevice() else { return nil }
-        guard let queue = device.makeCommandQueue() else { return nil }
-        var cache: CVMetalTextureCache?
-        guard CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache) == kCVReturnSuccess,
-              let textureCache = cache else { return nil }
+        // HWPATH-H3: shared device and texture cache; the command queue stays this renderer's own.
+        guard let resources = CameraGPUResources.shared,
+              let queue = resources.makeCommandQueue(label: "HorizonLockMetalRenderer") else { return nil }
+        let device = resources.device
+        let textureCache = resources.textureCache
 
         guard let library = device.makeDefaultLibrary(),
               let vertex = library.makeFunction(name: "hzVertex"),

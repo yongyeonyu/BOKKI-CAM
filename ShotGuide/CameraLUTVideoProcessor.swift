@@ -7,6 +7,7 @@ import CoreImage
 import Foundation
 import LUTKit
 import Vision
+import CameraQualityRender
 
 // RFTOP1013A: rendering responsibility extracted without changing the pipeline.
 struct CameraLUTVideoResult: Sendable {
@@ -122,7 +123,8 @@ actor CameraLUTVideoProcessor {
 
     init(usesSoftwareRenderer: Bool = false) {
         self.usesSoftwareRenderer = usesSoftwareRenderer
-        context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer, .priorityRequestLow: true])
+        // HWPATH-H3: shared low-priority (or CPU) context instead of one per export.
+        context = CameraGPUResources.context(usesSoftwareRenderer ? .software : .background)
     }
 
     func process(

@@ -31,7 +31,8 @@ enum SensorRAWReviewRenderer {
         filter.scaleFactor = Float(longestEdge > 0 ? min(1, maximumDimension / longestEdge) : 1)
         guard let outputImage = filter.outputImage else { return nil }
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let context = CIContext(options: [.cacheIntermediates: false])
+        // HWPATH-H3: shared context instead of one per photo.
+        let context = CameraGPUResources.context(.realtime)
         guard let imageData = context.pngRepresentation(
             of: outputImage,
             format: .RGBA8,

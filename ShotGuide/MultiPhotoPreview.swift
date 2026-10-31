@@ -9,6 +9,7 @@ import MetalKit
 import QuartzCore
 import SwiftUI
 import UIKit
+import CameraQualityRender
 
 /// The supported arrangements for a multi-photo camera surface.
 enum MultiPhotoPreviewLayout: String, CaseIterable, Hashable, Sendable {
@@ -1109,17 +1110,12 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
     private var preparedLUTCubeData: CameraPreparedLUTCube?
 
     override init() {
-        let device = MTLCreateSystemDefaultDevice()
-        self.device = device
-        imageContext = device.map {
-            CIContext(mtlDevice: $0, options: [.cacheIntermediates: false])
-        }
-        commandQueue = device?.makeCommandQueue()
-        if let device {
-            var cache: CVMetalTextureCache?
-            CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
-            textureCache = cache
-        }
+        // HWPATH-H3: shared device, realtime context and texture cache; own command queue.
+        let resources = CameraGPUResources.shared
+        self.device = resources?.device
+        imageContext = resources.map { _ in CameraGPUResources.context(.realtime) }
+        commandQueue = resources?.makeCommandQueue(label: "MultiPhotoPreview")
+        textureCache = resources?.textureCache
         super.init()
     }
 

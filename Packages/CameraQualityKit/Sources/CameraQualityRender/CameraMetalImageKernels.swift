@@ -331,42 +331,63 @@ final class CameraMetalProcessorKernel: CIImageProcessorKernel {
 
 /// REVTOP1027: one runtime-compiled library per device; pipeline states are
 /// created once and shared by every render thread.
+/// HWPATH-H4: single-flight per device library and per pipeline. The table lock only guards
+/// lookups, so a cached pipeline never waits behind another function's compile, and a first
+/// real use that races the background warm-up waits on the in-flight compile instead of
+/// compiling a second time. Errors are not cached, so a failed compile is retried next call.
 final class CameraMetalPipelineCache: @unchecked Sendable {
     static let shared = CameraMetalPipelineCache()
 
+    /// HWPATH-H4: holder whose own lock serialises the one compile for its key.
+    private final class Slot<Value>: @unchecked Sendable {
+        let lock = NSLock()
+        var value: Value?
+    }
+
     private let lock = NSLock()
-    private var libraries: [UInt64: any MTLLibrary] = [:]
-    private var pipelines: [String: any MTLComputePipelineState] = [:]
+    private var libraries: [UInt64: Slot<any MTLLibrary>] = [:]
+    private var pipelines: [String: Slot<any MTLComputePipelineState>] = [:]
 
     func pipeline(
         for function: CameraMetalImageFunction,
         device: any MTLDevice
     ) throws -> any MTLComputePipelineState {
-        lock.lock()
-        defer { lock.unlock() }
         let key = "\(device.registryID).\(function.rawValue)"
-        if let pipeline = pipelines[key] { return pipeline }
-        let library: any MTLLibrary
-        if let cached = libraries[device.registryID] {
-            library = cached
-        } else {
-            let options = MTLCompileOptions()
-            // Precise math keeps division and comparisons at the thresholds
-            // deterministic across devices.
-            options.mathMode = .safe
-            do {
-                library = try device.makeLibrary(source: CameraMetalImageKernelSource.source, options: options)
-            } catch {
-                throw CameraMetalImageKernelError.compileFailed(String(describing: error))
-            }
-            libraries[device.registryID] = library
+        let (pipelineSlot, librarySlot) = lock.withLock { () -> (Slot<any MTLComputePipelineState>, Slot<any MTLLibrary>) in
+            let pipelineSlot = pipelines[key] ?? Slot()
+            pipelines[key] = pipelineSlot
+            let librarySlot = libraries[device.registryID] ?? Slot()
+            libraries[device.registryID] = librarySlot
+            return (pipelineSlot, librarySlot)
         }
+        pipelineSlot.lock.lock()
+        defer { pipelineSlot.lock.unlock() }
+        if let pipeline = pipelineSlot.value { return pipeline }
+        let library = try Self.library(in: librarySlot, device: device)
         guard let entry = library.makeFunction(name: function.rawValue) else {
             throw CameraMetalImageKernelError.compileFailed(function.rawValue)
         }
         let pipeline = try device.makeComputePipelineState(function: entry)
-        pipelines[key] = pipeline
+        pipelineSlot.value = pipeline
         return pipeline
+    }
+
+    private static func library(in slot: Slot<any MTLLibrary>, device: any MTLDevice) throws -> any MTLLibrary {
+        slot.lock.lock()
+        defer { slot.lock.unlock() }
+        if let library = slot.value { return library }
+        let options = MTLCompileOptions()
+        // Precise math keeps division and comparisons at the thresholds
+        // deterministic across devices.
+        options.mathMode = .safe
+        let library: any MTLLibrary
+        do {
+            library = try device.makeLibrary(source: CameraMetalImageKernelSource.source, options: options)
+        } catch {
+            throw CameraMetalImageKernelError.compileFailed(String(describing: error))
+        }
+        slot.value = library
+        return library
     }
 }
 
