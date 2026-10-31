@@ -7,6 +7,7 @@ import Foundation
 import ImageIO
 import StillModes
 import UniformTypeIdentifiers
+import CameraQualityRender
 
 // RFC0181006: native photo result assembly; CameraCaptureService owns its lifetime.
 final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
@@ -210,7 +211,8 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     }
 
     private func auxiliaryImageData(from pixelBuffer: CVPixelBuffer) -> Data? {
-        let context = CIContext(options: [.cacheIntermediates: false])
+        // HWPATH-H3: shared context instead of one per photo.
+        let context = CameraGPUResources.context(.realtime)
         let image = CIImage(cvPixelBuffer: pixelBuffer)
         guard let cgImage = context.createCGImage(image, from: image.extent) else { return nil }
         let output = NSMutableData()

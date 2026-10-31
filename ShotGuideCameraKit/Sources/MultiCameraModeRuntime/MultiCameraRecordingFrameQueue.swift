@@ -38,6 +38,9 @@ public final class MultiCameraRecordingFrameQueue: @unchecked Sendable {
         preview: ((CMSampleBuffer) -> Void)? = nil,
         process: @escaping @Sendable (CMSampleBuffer) -> Void
     ) {
+        // HWPATH-H1: the FIFO keeps up to maximumQueuedFrames past this callback, more than
+        // AVFoundation's delivery pool holds, so this owner copies (one memcpy/plane into the pool).
+        // Downstream preview sees the owned attachment and retains it without a second copy.
         let hasCapacity = lock.withLock { pending < maximumQueuedFrames }
         if hasCapacity, let owned = makeOwnedSample(source) {
             preview?(owned)

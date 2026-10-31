@@ -1,4 +1,5 @@
 import CoreImage
+import Metal
 import XCTest
 @testable import CameraQualityRender
 
@@ -244,6 +245,29 @@ final class CameraMetalImageKernelsTests: XCTestCase {
     private func maxDifference(_ lhs: [Float], _ rhs: [Float]) -> Float {
         XCTAssertEqual(lhs.count, rhs.count)
         return zip(lhs, rhs).map { abs($0 - $1) }.max() ?? .infinity
+    }
+
+    // HWPATH-H4: concurrent first uses (warm-up racing a real render) share one pipeline.
+    func testConcurrentPipelineRequestsShareOneState() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let functions = CameraMetalImageFunction.allCases
+        final class Collected: @unchecked Sendable {
+            let lock = NSLock()
+            var states: [String: [ObjectIdentifier]] = [:]
+        }
+        let collected = Collected()
+        DispatchQueue.concurrentPerform(iterations: functions.count * 4) { index in
+            let function = functions[index % functions.count]
+            guard let state = try? CameraMetalPipelineCache.shared.pipeline(for: function, device: device) else { return }
+            collected.lock.withLock {
+                collected.states[function.rawValue, default: []].append(ObjectIdentifier(state as AnyObject))
+            }
+        }
+        XCTAssertEqual(collected.states.count, functions.count)
+        for identifiers in collected.states.values {
+            XCTAssertEqual(identifiers.count, 4)
+            XCTAssertEqual(Set(identifiers).count, 1)
+        }
     }
 }
 

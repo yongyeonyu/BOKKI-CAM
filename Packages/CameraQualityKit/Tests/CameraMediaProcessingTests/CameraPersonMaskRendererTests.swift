@@ -1,6 +1,7 @@
 import CoreImage
 import XCTest
-import CameraMediaProcessing
+import Vision
+@testable import CameraMediaProcessing
 
 final class CameraPersonMaskRendererTests: XCTestCase {
     func testInvalidVisionRastersAreRejectedBeforePerformingRequest() throws {
@@ -43,5 +44,17 @@ final class CameraPersonMaskRendererTests: XCTestCase {
 
         XCTAssertEqual(max(analysis.extent.width, analysis.extent.height), 512, accuracy: 0.001)
         XCTAssertEqual(analysis.extent.width / analysis.extent.height, 16.0 / 9.0, accuracy: 0.001)
+    }
+
+    // HWPATH-H6: one session reuses one request per configuration; sessions never share one.
+    func testSegmentationSessionReusesItsRequestPerConfiguration() {
+        let session = CameraPersonSegmentationSession()
+        let fast = session.slot(quality: .fast, usesCPUOnly: false)
+        XCTAssertTrue(fast === session.slot(quality: .fast, usesCPUOnly: false))
+        XCTAssertFalse(fast === session.slot(quality: .fast, usesCPUOnly: true))
+        XCTAssertFalse(fast === session.slot(quality: .balanced, usesCPUOnly: false))
+        XCTAssertFalse(fast === CameraPersonSegmentationSession().slot(quality: .fast, usesCPUOnly: false))
+        XCTAssertEqual(fast.request.qualityLevel, .fast)
+        XCTAssertEqual(fast.request.outputPixelFormat, kCVPixelFormatType_OneComponent8)
     }
 }

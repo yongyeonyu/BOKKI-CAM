@@ -6,6 +6,7 @@ import Foundation
 import Metal
 import CameraCore
 import SensorEngine
+import CameraQualityRender
 
 enum HorizonLockProcessingError: LocalizedError {
     case motionUnavailable
@@ -47,12 +48,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     /// One GPU context per process. The horizon render is a single affine
     /// sample per frame, so rebuilding the context per capture session only
     /// throws away compiled GPU state.
-    static let sharedRenderContext: CIContext = {
-        if let device = MTLCreateSystemDefaultDevice() {
-            return CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
-        }
-        return CIContext(options: [.cacheIntermediates: false])
-    }()
+    /// HWPATH-H3: the app's shared realtime context (CameraGPUResources).
+    static let sharedRenderContext: CIContext = CameraGPUResources.context(.realtime)
 
     /// Rolling one-second window of frame-path counters and render phase
     /// timings. Emitted as diagnostics only when the window closes, so the

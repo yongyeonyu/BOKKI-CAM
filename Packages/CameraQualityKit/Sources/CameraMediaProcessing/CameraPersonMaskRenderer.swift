@@ -11,7 +11,8 @@ public enum CameraPersonMaskRenderer {
         usesCPUOnly: Bool = false,
         maximumDimension: CGFloat = 0,
         requiresPerson: Bool = false,
-        feathersEdges: Bool = true
+        feathersEdges: Bool = true,
+        session: CameraPersonSegmentationSession? = nil
     ) throws -> CIImage? {
         // OMNMX1015A: Infinite procedural CIImages and subpixel crops can
         // reach Vision as 0×0. Validate the actual analysis raster first.
@@ -24,18 +25,24 @@ public enum CameraPersonMaskRenderer {
               analysis.extent.width.isFinite, analysis.extent.height.isFinite,
               analysis.extent.width >= 1, analysis.extent.height >= 1 else { return nil }
 
-        let request = VNGeneratePersonSegmentationRequest()
-        Self.restrictToCPU(request, when: usesCPUOnly)
-        // PORANE1030: the live person mask runs on the Neural Engine whenever Vision offers it.
-        if !usesCPUOnly { Self.restrictToNeuralEngine(request) }
-        request.qualityLevel = quality
-        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
         let handler = VNImageRequestHandler(
             ciImage: analysis,
             options: [:]
         )
-        try handler.perform([request])
-        guard let observation = request.results?.first else { return nil }
+        // HWPATH-H6: a per-frame caller passes its own session so one request is reused for
+        // its frame stream instead of being built (and re-prepared) every frame. Other callers,
+        // and a session whose request is busy, get a fresh request as before.
+        let observation: VNPixelBufferObservation?
+        if let slot = session?.slot(quality: quality, usesCPUOnly: usesCPUOnly), slot.lock.try() {
+            defer { slot.lock.unlock() }
+            try handler.perform([slot.request])
+            observation = slot.request.results?.first
+        } else {
+            let request = Self.makeRequest(quality: quality, usesCPUOnly: usesCPUOnly)
+            try handler.perform([request])
+            observation = request.results?.first
+        }
+        guard let observation else { return nil }
         // PORTRA1003: Vision can return an empty person mask. Portrait must
         // leave the scene sharp rather than treating the entire scene as background.
         if requiresPerson, !containsPerson(observation.pixelBuffer) { return nil }
@@ -71,6 +78,20 @@ public enum CameraPersonMaskRenderer {
         return samples > 0 && foreground >= max(3, samples / 200)
     }
 
+    /// HWPATH-H6: the same configuration the per-call request always had.
+    static func makeRequest(
+        quality: VNGeneratePersonSegmentationRequest.QualityLevel,
+        usesCPUOnly: Bool
+    ) -> VNGeneratePersonSegmentationRequest {
+        let request = VNGeneratePersonSegmentationRequest()
+        Self.restrictToCPU(request, when: usesCPUOnly)
+        // PORANE1030: the live person mask runs on the Neural Engine whenever Vision offers it.
+        if !usesCPUOnly { Self.restrictToNeuralEngine(request) }
+        request.qualityLevel = quality
+        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        return request
+    }
+
     /// REVTOP1027: `usesCPUOnly` is deprecated (iOS 17); pick the CPU compute device for the
     /// request's main stage instead. Leaves the request alone when CPU is not requested or the
     /// stage offers no CPU device.
@@ -98,5 +119,34 @@ public enum CameraPersonMaskRenderer {
         guard maximumDimension > 0, largest > maximumDimension else { return source }
         let scale = maximumDimension / largest
         return source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    }
+}
+
+/// HWPATH-H6: the person-segmentation requests of one frame stream (one live preview).
+/// Owned by that stream so its request — and Vision's per-request preparation — is reused
+/// frame to frame and never shared with another stream or with still photos.
+public final class CameraPersonSegmentationSession: @unchecked Sendable {
+    final class Slot: @unchecked Sendable {
+        let lock = NSLock()
+        let request: VNGeneratePersonSegmentationRequest
+        init(request: VNGeneratePersonSegmentationRequest) { self.request = request }
+    }
+
+    private let lock = NSLock()
+    private var slots: [String: Slot] = [:]
+
+    public init() {}
+
+    func slot(
+        quality: VNGeneratePersonSegmentationRequest.QualityLevel,
+        usesCPUOnly: Bool
+    ) -> Slot {
+        let key = "\(quality.rawValue).\(usesCPUOnly)"
+        return lock.withLock {
+            if let slot = slots[key] { return slot }
+            let slot = Slot(request: CameraPersonMaskRenderer.makeRequest(quality: quality, usesCPUOnly: usesCPUOnly))
+            slots[key] = slot
+            return slot
+        }
     }
 }

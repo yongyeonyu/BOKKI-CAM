@@ -4,6 +4,7 @@ import CameraMediaProcessing
 import CameraPreviewKit
 import CoreImage
 import Foundation
+import CameraQualityRender
 
 // RFTOP1013A: rendering responsibility extracted without changing the pipeline.
 struct DualAspectDerivative: Codable, Equatable, Sendable {
@@ -313,9 +314,8 @@ actor DualAspectVideoProcessor {
             // orientation on this branch so the request sees display-space
             // pixels before the per-frame timeline rotation.
             compositionVideo.preferredTransform = preferredTransform
-            let renderContext = CIContext(options: [
-                .cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer
-            ])
+            // HWPATH-H3: shared context instead of one per export.
+            let renderContext = CameraGPUResources.context(usesSoftwareRenderer ? .software : .realtime)
             // REVTOP1027: a CI-filtering composition has no iOS 26 `Configuration` form, and its
             // replacement initializer is iOS 27 only, so this branch stays on the mutable type.
             let filtering = try await AVMutableVideoComposition(

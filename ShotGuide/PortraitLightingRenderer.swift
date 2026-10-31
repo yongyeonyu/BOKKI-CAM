@@ -9,6 +9,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 import Vision
+import CameraQualityRender
 
 /// Keeps capture-codec and image-metadata work at the app boundary while the
 /// reusable CIImage renderer lives in CameraMediaProcessing.
@@ -140,7 +141,8 @@ extension PortraitLightingRenderer {
             &buffer
         )
         guard status == kCVReturnSuccess, let buffer else { return nil }
-        let context = CIContext(options: [.cacheIntermediates: false])
+        // HWPATH-H3: shared contexts instead of one per photo.
+        let context = CameraGPUResources.context(.realtime)
         context.render(
             CIImage(cgImage: image),
             to: buffer,
@@ -151,7 +153,7 @@ extension PortraitLightingRenderer {
     }
 
     private static func encode(_ image: CIImage, codec: CapturePhotoCodec, sourceData: Data) -> Data? {
-        let context = CIContext(options: [.cacheIntermediates: false])
+        let context = CameraGPUResources.context(.realtime)
         guard let outputImage = context.createCGImage(
             image,
             from: image.extent,
@@ -264,7 +266,7 @@ extension PortraitLightingRenderer {
             .transformed(by: CGAffineTransform(scaleX: extent.width / disparity.extent.width,
                                                y: extent.height / disparity.extent.height))
             .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
-        let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
+        let context = CameraGPUResources.context(.unmanagedColor)
         var pixel = [Float](repeating: 0, count: 4)
         let average = fitted.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: fitted.extent)])
         context.render(average, toBitmap: &pixel, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
@@ -388,7 +390,7 @@ final class PortraitDepthPreviewSource: @unchecked Sendable {
     private let image: CIImage
     private let disparity: CIImage
     private let matte: CIImage?
-    private static let context = CIContext(options: [.cacheIntermediates: false])
+    private static let context = CameraGPUResources.context(.realtime)
 
     init?(review: PortraitDepthReview, longEdge: CGFloat = 1400) {
         guard let full = CIImage(data: review.imageData, options: [.applyOrientationProperty: true]),

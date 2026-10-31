@@ -3,6 +3,7 @@ import CameraUI
 import CoreImage
 import CoreText
 import Foundation
+import CameraQualityRender
 @preconcurrency import UIKit
 
 // RFTOP1013A: rendering responsibility extracted without changing the pipeline.
@@ -138,7 +139,8 @@ actor RideHUDVideoProcessor {
     }
 
     init(usesSoftwareRenderer: Bool = false) {
-        context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer, .priorityRequestLow: true])
+        // HWPATH-H3: shared low-priority (or CPU) context instead of one per export.
+        context = CameraGPUResources.context(usesSoftwareRenderer ? .software : .background)
     }
 
     nonisolated static func makeOverlayFrame(

@@ -16,6 +16,7 @@ import MetalKit
 import SwiftUI
 import UIKit
 import Vision
+import CameraQualityRender
 
 // RFC0131006: keep analysis frame consumption, display layers and teardown together.
 struct CameraAnalysisOverlay: UIViewRepresentable {
@@ -96,10 +97,11 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
         ?? CGColorSpaceCreateDeviceRGB()
 
     override init(frame: CGRect) {
-        let device = MTLCreateSystemDefaultDevice()
+        // HWPATH-H3: shared device and realtime context; the command queue stays per view.
+        let device = CameraGPUResources.shared?.device
         metalView = MTKView(frame: frame, device: device)
-        context = device.map { CIContext(mtlDevice: $0, options: [.cacheIntermediates: false]) }
-        commandQueue = device?.makeCommandQueue()
+        context = device.map { _ in CameraGPUResources.context(.realtime) }
+        commandQueue = CameraGPUResources.shared?.makeCommandQueue(label: "CameraAnalysisOverlay")
         super.init(frame: frame)
         isUserInteractionEnabled = false
         isOpaque = false
@@ -272,6 +274,8 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             if shouldScheduleDisplay { displayRequestPending = true }
         }
         stateLock.unlock()
+        // HWPATH-H2: measured synchronously in this callback from the frame itself (read-only lock,
+        // ~12k sample points, no frame copy); only the small snapshot crosses to main.
         let analysis = shouldMeasureAnalysis ? AnalysisScopeMeasurer.measure(pixelBuffer, detail: AnalysisScopeStore.shared.detail) : nil
         guard analysis != nil || shouldScheduleDisplay else { return }
         DispatchQueue.main.async { [weak self] in
@@ -533,12 +537,15 @@ enum AnalysisScopeMeasurer {
         let sampleRows = 96 * detail
         let levels = 64 * detail
         let vectorSize = 64 * detail
+        // HWPATH-H2: reads the delivered buffer in place under a read-only lock; nothing is copied or retained.
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         let isBiPlanar = CVPixelBufferIsPlanar(pixelBuffer) && CVPixelBufferGetPlaneCount(pixelBuffer) >= 2
         let width = isBiPlanar ? CVPixelBufferGetWidthOfPlane(pixelBuffer, 0) : CVPixelBufferGetWidth(pixelBuffer)
         let height = isBiPlanar ? CVPixelBufferGetHeightOfPlane(pixelBuffer, 0) : CVPixelBufferGetHeight(pixelBuffer)
         guard width > 0, height > 0 else { return nil }
+        // HWPATH-H2: the sample columns are the same for every row, so resolve them once.
+        let sampleXs = (0..<columns).map { min(width - 1, $0 * width / columns) }
 
         var hist = [[Int]](repeating: [Int](repeating: 0, count: bins), count: 4)
         var wave = [Int](repeating: 0, count: columns * levels)
@@ -578,7 +585,7 @@ enum AnalysisScopeMeasurer {
                 let yRow = yBytes.advanced(by: y * yRowBytes)
                 let cbcrRow = cbcrBytes.advanced(by: min(y / 2, max(height / 2 - 1, 0)) * cbcrRowBytes)
                 for sx in 0..<columns {
-                    let x = min(width - 1, sx * width / columns)
+                    let x = sampleXs[sx]
                     let luma = Double(yRow[x]) / 255
                     let offset = min((x / 2) * 2, max(cbcrRowBytes - 2, 0))
                     let cbValue = Double(cbcrRow[offset]) / 255
@@ -598,7 +605,7 @@ enum AnalysisScopeMeasurer {
                 let y = min(height - 1, sy * height / sampleRows)
                 let row = bytes.advanced(by: y * rowBytes)
                 for sx in 0..<columns {
-                    let x = min(width - 1, sx * width / columns)
+                    let x = sampleXs[sx]
                     let pixel = row.advanced(by: x * 4)
                     let b = Double(pixel[0]) / 255, g = Double(pixel[1]) / 255, r = Double(pixel[2]) / 255
                     let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b

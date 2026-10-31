@@ -20,6 +20,7 @@ import MetalKit
 import SwiftUI
 import UIKit
 import Vision
+import CameraQualityRender
 
 // RFC0131006: keep LUT/Metal frame consumption, rendering and teardown together.
 /// Single-camera LUT preview. The custom renderer applies the controller's
@@ -150,6 +151,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     /// PORDEPTH1030: the latest depth plane with its orientation. It is reused until the next
     /// depth frame, so the depth blur no longer flips on and off with each segmentation sample.
     private let portraitDepthLock = NSLock()
+    /// HWPATH-H6: this preview's person-segmentation requests, reused frame to frame.
+    private let personSegmentation = CameraPersonSegmentationSession()
     private var portraitDepthCache: (buffer: CVPixelBuffer, rotation: CGFloat, mirrored: Bool, uptime: TimeInterval)?
     /// PORHEAT1030e: the last depth-blurred frame, reused on the frames skipped at a serious state.
     private var lastPortraitBlurred: CIImage?
@@ -265,10 +268,11 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         ?? CGColorSpaceCreateDeviceRGB()
 
     override init(frame: CGRect) {
-        let device = MTLCreateSystemDefaultDevice()
+        // HWPATH-H3: shared device and realtime context; the command queue stays per view.
+        let device = CameraGPUResources.shared?.device
         metalView = MTKView(frame: frame, device: device)
-        context = device.map { CIContext(mtlDevice: $0, options: [.cacheIntermediates: false]) }
-        commandQueue = device?.makeCommandQueue()
+        context = device.map { _ in CameraGPUResources.context(.realtime) }
+        commandQueue = CameraGPUResources.shared?.makeCommandQueue(label: "LUTCameraPreview")
         super.init(frame: frame)
         backgroundColor = .black
         metalView.backgroundColor = .black
@@ -1101,7 +1105,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 for: analysisImage,
                 quality: CameraPersonMaskQualityPolicy.quality(for: frame.requiresPerson ? .portraitPreview : .livePreview),
                 requiresPerson: frame.requiresPerson,
-                feathersEdges: !frame.requiresPerson
+                feathersEdges: !frame.requiresPerson,
+                session: self.personSegmentation
             )).map { CameraMaskCompositor.normalizedMask($0, to: oriented.extent) } : nil)
             let apertureMask = depthSample?.apertureBackgroundMask ?? (frame.requiresApertureMask ? (try? CameraSubjectMaskRenderer.backgroundMask(
                 for: analysisImage,
@@ -1462,7 +1467,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
 enum PortraitPreviewDump {
     static let enabled = LaunchArguments.contains(ProcessInfo.processInfo.arguments, .portraitPreviewDump)
     private static let queue = DispatchQueue(label: "shotguide.portrait.preview.dump", qos: .utility)
-    private static let context = CIContext(options: [.cacheIntermediates: false])
+    private static let context = CameraGPUResources.context(.realtime)
     private static let lock = NSLock()
     private static var lastDumpUptime: TimeInterval = 0
     private static var count = 0
