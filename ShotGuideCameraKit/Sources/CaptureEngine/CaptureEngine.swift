@@ -43,7 +43,7 @@ public actor CaptureEngine {
     private let queue: DispatchSerialQueue
     private let frameQueue = DispatchQueue(label: "com.bokkiyaw.cam.engine.frames", qos: .userInitiated)
     private let diagnostics: any EngineDiagnostics
-    private let session = AVCaptureSession()
+    private let session: AVCaptureSession
     private let photoOutput = AVCapturePhotoOutput()
     private let movieOutput = AVCaptureMovieFileOutput()
     private let videoDataOutput = AVCaptureVideoDataOutput()
@@ -64,9 +64,20 @@ public actor CaptureEngine {
 
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
+    private nonisolated let sessionIdentity: ObjectIdentifier
+
+    /// True when `object` is this engine's session. Lets the app's stray-session guard and
+    /// session-name diagnostics recognise the engine without the session leaving the actor.
+    public nonisolated func owns(_ object: AnyObject) -> Bool {
+        ObjectIdentifier(object) == sessionIdentity
+    }
+
     public init(diagnostics: any EngineDiagnostics = SilentEngineDiagnostics()) {
         queue = DispatchSerialQueue(label: "com.bokkiyaw.cam.engine.session", qos: .userInitiated)
         self.diagnostics = diagnostics
+        let session = AVCaptureSession()
+        self.session = session
+        sessionIdentity = ObjectIdentifier(session)
         let bus = FrameBus()
         frameBus = bus
         frameTap = FrameTap(bus: bus, diagnostics: diagnostics)

@@ -13073,6 +13073,7 @@ final class CameraCaptureController {
             if session === multiPhotoCaptureService.session { return "multi_photo" }
             if session === dualPreviewSession { return "multicam" }
             if session === previewSession { return "single" }
+            if CaptureEngineV2Host.shared.engine.owns(session) { return "engine_v2" }  // ENGV2HOOK01
         }
         return "unknown"
     }

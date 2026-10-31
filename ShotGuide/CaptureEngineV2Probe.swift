@@ -53,6 +53,7 @@ extension CaptureEngineV2Probe {
 
         func ready(_ mode: CameraMode) -> Bool {
             camera.accessState == .ready && !camera.isModeTransitioning && camera.settings.mode == mode
+                && (!CaptureEngineV2Host.shared.isActive || CaptureEngineV2Host.shared.isSettled)
         }
 
         func wait(_ label: String, timeout: Double = 20, _ condition: () -> Bool) async throws -> Double {

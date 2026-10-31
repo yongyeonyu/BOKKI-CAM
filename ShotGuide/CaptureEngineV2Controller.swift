@@ -28,6 +28,10 @@ final class CaptureEngineV2Host {
     private(set) var handedBack = false
     private var operation: Task<Void, Never>?
     private var generation = 0
+    private var publishedGeneration = -1
+
+    /// Every queued start or change has been applied and published.
+    var isSettled: Bool { publishedGeneration == generation }
 
     private init() {
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
@@ -104,6 +108,8 @@ final class CaptureEngineV2Host {
     }
 
     func isCurrent(_ value: Int) -> Bool { value == generation && isActive }
+
+    func markPublished(_ value: Int) { publishedGeneration = max(publishedGeneration, value) }
 
     func handBack(reason: String) {
         guard !handedBack else { return }
@@ -209,6 +215,7 @@ extension CameraCaptureController {
             do {
                 let report = try await host.engine.apply(request)
                 guard let self, host.isCurrent(generation) else { return }
+                host.markPublished(generation)
                 self.captureEngineV2PublishReady(mode: target.mode, fields: [
                     "phase": phase,
                     "engine_change": report.change,
