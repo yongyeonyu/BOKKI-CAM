@@ -189,6 +189,9 @@ actor CameraLUTVideoProcessor {
         disparityProvider = nil
 #endif
         let maskReadback = CinematicBackgroundMaskReadback()
+        // LUTFACE1101: faces are looked up every 0.2 s of movie time and reused in between.
+        let faceTracker = CameraFaceGuardEnabled.for(item) ? CameraFaceRegionTracker(interval: 0.2) : nil
+        let sensorContext = metadataSnapshot?.sensorContext
         let blurFNumber = wantsSoftwareAperture ? apertureFNumber : nil
         // REVTOP1027: a CI-filtering composition has no iOS 26 `Configuration` form and its color
         // properties are set below, so it stays on the mutable type until the iOS 27 initializer.
@@ -259,7 +262,10 @@ actor CameraLUTVideoProcessor {
                 item: item,
                 intensity: amount,
                 colorContract: colorProfile.colorContract,
-                preparedCubeData: preparedFullCube
+                preparedCubeData: preparedFullCube,
+                canvas: request.sourceImage.extent,   // LUTFORM1101: the source is clamped
+                faces: faceTracker?.faces(in: request.sourceImage, at: request.compositionTime.seconds) ?? [],
+                sensor: sensorContext   // SENSLUT1101: the take's recorded sensor state
             ) else {
                 maskReadback.record("unavailable")
                 return AVCIImageFilteringResult(

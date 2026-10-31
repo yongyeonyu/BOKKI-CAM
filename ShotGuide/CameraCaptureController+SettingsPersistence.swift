@@ -201,6 +201,9 @@ extension CameraCaptureController {
         settings.locationTaggingEnabled = defaults.object(
             forKey: "camera.metadata.locationTagging"
         ) as? Bool ?? false
+        settings.photoStampDate = defaults.bool(forKey: "camera.photo.stamp.date")          // STAMP1101
+        settings.photoStampCamera = defaults.bool(forKey: "camera.photo.stamp.camera")
+        settings.photoStampPlace = defaults.bool(forKey: "camera.photo.stamp.place")
         if let storedRideHUD = defaults.object(forKey: "camera.rideHUD.enabled") as? Bool {
             settings.rideHUDEnabled = storedRideHUD
         } else {
@@ -352,6 +355,9 @@ extension CameraCaptureController {
             settings.locationTaggingEnabled,
             forKey: "camera.metadata.locationTagging"
         )
+        defaults.set(settings.photoStampDate, forKey: "camera.photo.stamp.date")             // STAMP1101
+        defaults.set(settings.photoStampCamera, forKey: "camera.photo.stamp.camera")
+        defaults.set(settings.photoStampPlace, forKey: "camera.photo.stamp.place")
         defaults.set(settings.rideHUDEnabled, forKey: "camera.rideHUD.enabled")
         defaults.set(settings.rideHUDStyle.rawValue, forKey: "camera.rideHUD.style")
         defaults.set(

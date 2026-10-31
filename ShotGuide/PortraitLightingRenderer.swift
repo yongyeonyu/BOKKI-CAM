@@ -174,7 +174,7 @@ extension PortraitLightingRenderer {
         properties[kCGImagePropertyOrientation as String] = 1
         properties[kCGImagePropertyPixelWidth as String] = outputImage.width
         properties[kCGImagePropertyPixelHeight as String] = outputImage.height
-        properties[kCGImageDestinationLossyCompressionQuality as String] = 0.95
+        properties[kCGImageDestinationLossyCompressionQuality as String] = 1.0  // PHOTOQ1101 (user: no compression, at least Apple's size)
         CGImageDestinationAddImage(destination, outputImage, properties as CFDictionary)
         return CGImageDestinationFinalize(destination) ? output as Data : nil
     }

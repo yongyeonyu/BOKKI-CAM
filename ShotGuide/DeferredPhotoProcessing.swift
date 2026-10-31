@@ -2307,6 +2307,7 @@ actor DeferredPhotoProcessing {
             properties[kCGImagePropertyMakerAppleDictionary] = makerApple
         }
         properties[kCGImagePropertyOrientation] = 1
+        properties[kCGImageDestinationLossyCompressionQuality] = 1.0  // PHOTOQ1101 (user: no compression)
         CGImageDestinationAddImageFromSource(
             destination,
             processedSource,

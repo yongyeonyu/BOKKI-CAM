@@ -9,6 +9,15 @@ struct CameraLUTItem: Identifiable, Equatable, Sendable {
     var name: String { cube.descriptor.name }
     var isIdentity: Bool { id == "identity" }
     var isUserImported: Bool { cube.descriptor.source == .userImported }
+    /// LUTFORM1101: the look also carries a position-dependent finish (vignette, bloom, …).
+    var hasRuntimeFinish: Bool { CameraLUTFinish.finish(forIdentifier: id) != nil }
+}
+
+/// LUTFACE1101: whether a look softens itself on faces (bundled colour looks; not mono/print).
+enum CameraFaceGuardEnabled {
+    static func `for`(_ item: CameraLUTItem) -> Bool {
+        CameraLUTFaceGuard.strength(forIdentifier: item.id) != nil
+    }
 }
 
 struct CameraLUTImportResult: Sendable {
@@ -96,7 +105,7 @@ actor CameraLUTLibrary {
         "vienna_duotone": "🇦🇹", "summer_platform": "🇰🇷", "hong_kong_90s": "🇻🇳", "hong_kong_street": "🇯🇵",
         "hero_cinema": "🇺🇸", "pirate_gold": "🇫🇷", "oslo_fjord": "🇳🇴",
         "copenhagen_blossom": "🇩🇰", "berlin_gray": "🇩🇪", "prague_dusk": "🇨🇿", "singapore_neon": "🇸🇬", "quebec_autumn": "🇨🇦", "helsinki_blue": "🇫🇮",
-        "reykjavik_mono": "🇮🇸", "istanbul_sepia": "🇹🇷", "budapest_bleach": "🇭🇺", "dublin_green": "🇮🇪", "santorini_airy": "🇬🇷", "stockholm_night": "🇸🇪", "amsterdam_cross": "🇳🇱", "bali_infrared": "🇮🇩", "dubai_cyber": "🇦🇪", "marrakech_desert": "🇲🇦", "lisbon_polaroid": "🇵🇹", "barcelona_kodachrome": "🇪🇸"
+        "reykjavik_mono": "🇮🇸", "istanbul_sepia": "🇹🇷", "budapest_bleach": "🇭🇺", "dublin_green": "🇮🇪", "santorini_airy": "🇬🇷", "stockholm_night": "🇸🇪", "amsterdam_cross": "🇳🇱", "bali_infrared": "🇮🇩", "dubai_cyber": "🇦🇪", "marrakech_desert": "🇲🇦", "lisbon_polaroid": "🇵🇹", "barcelona_kodachrome": "🇪🇸", "sydney_print": "🇦🇺"
     ]
 
     static func flag(forIdentifier identifier: String) -> String? {
@@ -110,45 +119,44 @@ actor CameraLUTLibrary {
         // File names stay as they were, so a saved selection survives the rename.
         // LUTORDER1031 (user): Seoul first, right after the Apple default.
         let presets = [
+            // LUTGROUP1101 (user): looks grouped by feel, Seoul first. Each look's generator is named in
+            // ShotGuide/LUTs/ATTRIBUTION.md; file names stay fixed so a saved selection survives.
+            // Clean and bright
             ("summer_platform", "Seoul"),
-            ("maldives_vivid", "Maldives"),
-            ("golden_years_film", "Rome"),
-            ("faded_memories", "Havana"),
-            ("night_glow", "Bangkok"),
-            ("vienna_duotone", "Vienna"),
-            // In-house looks (Seoul included): Scripts/generate_summer_platform_lut.py,
-            // generate_hong_kong_90s_lut.py, generate_blockbuster_luts.py, generate_oslo_lut.py, generate_copenhagen_lut.py.
-            // LUTNOCN1031 (user): no Chinese cities — the 90s green-film look is named Hanoi; file name kept so a
-            // saved selection survives.
-            ("hong_kong_90s", "Hanoi"),
-            ("hong_kong_street", "Tokyo"),
-            ("hero_cinema", "Los Angeles"),
-            ("pirate_gold", "Paris"),
-            ("oslo_fjord", "Oslo"),
+            ("santorini_airy", "Santorini"),
             ("copenhagen_blossom", "Copenhagen"),
-            // LUTGRAY1031: only red, yellow, green and blue kept, the rest grey — Scripts/generate_berlin_lut.py.
-            ("berlin_gray", "Berlin"),
-            // LUTPRG1031 / LUTSGP1031: from the user's reference stills — Scripts/generate_prague_lut.py
-            // (low-key romantic teal/coral), generate_singapore_lut.py (night neon, amber + magenta).
+            ("maldives_vivid", "Maldives"),
+            ("night_glow", "Bangkok"),
+            // Warm, golden and film
+            ("golden_years_film", "Rome"),
+            ("pirate_gold", "Paris"),
+            ("faded_memories", "Havana"),
+            ("lisbon_polaroid", "Lisbon"),
+            ("quebec_autumn", "Quebec"),
+            ("marrakech_desert", "Marrakech"),
+            ("barcelona_kodachrome", "Barcelona"),
+            // Cinematic and night
+            ("hero_cinema", "Los Angeles"),
             ("prague_dusk", "Prague"),
             ("singapore_neon", "Singapore"),
-            // LUTQBC1031: peak autumn foliage from the user's reference stills — Scripts/generate_quebec_lut.py.
-            ("quebec_autumn", "Quebec"),
-            // LUTBLU1031: cold look with the blue family emphasised — Scripts/generate_helsinki_lut.py.
-            ("helsinki_blue", "Helsinki"),
-            // LUTWORLD1031: twelve looks that fill the remaining gaps — Scripts/generate_world_luts.py.
-            ("reykjavik_mono", "Reykjavik"),
-            ("istanbul_sepia", "Istanbul"),
-            ("budapest_bleach", "Budapest"),
-            ("dublin_green", "Dublin"),
-            ("santorini_airy", "Santorini"),
-            ("stockholm_night", "Stockholm"),
+            ("hong_kong_street", "Tokyo"),
+            ("hong_kong_90s", "Hanoi"),   // LUTNOCN1031: no Chinese cities; file name kept
             ("amsterdam_cross", "Amsterdam"),
-            ("bali_infrared", "Bali"),
             ("dubai_cyber", "Dubai"),
-            ("marrakech_desert", "Marrakech"),
-            ("lisbon_polaroid", "Lisbon"),
-            ("barcelona_kodachrome", "Barcelona")
+            // Cool and blue
+            ("oslo_fjord", "Oslo"),
+            ("helsinki_blue", "Helsinki"),
+            ("stockholm_night", "Stockholm"),
+            // Grey, selective colour and monochrome
+            ("berlin_gray", "Berlin"),
+            ("dublin_green", "Dublin"),
+            ("budapest_bleach", "Budapest"),
+            ("vienna_duotone", "Vienna"),
+            ("istanbul_sepia", "Istanbul"),
+            ("reykjavik_mono", "Reykjavik"),
+            // Art
+            ("bali_infrared", "Bali"),
+            ("sydney_print", "Sydney")   // LUTPRINT1101: screen-print poster inks
         ]
         return [CameraLUTItem(cube: LUTCatalog.identity3D(size: 17))] + (try presets.map { file, name in
             guard let url = Bundle.main.url(forResource: file, withExtension: "cube", subdirectory: "LUTs") else {

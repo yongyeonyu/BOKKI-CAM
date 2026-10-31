@@ -1854,6 +1854,8 @@ actor DeferredCaptureProcessing {
         mapSnapshots: RideHUDMapSnapshotProvider.Snapshots? = nil
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = initialJob
+        // LUTLIVE1101: a take graded live while recording is not graded a second time.
+        let applyLUT = applyLUT && !initialJob.lutBakedLive
         // APRALL2801: the software-aperture blur is baked in the same LUT export
         // pass. When there is no LUT but blur is requested, run the pass with an
         // identity LUT so only the masked background blur is applied.

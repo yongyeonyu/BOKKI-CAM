@@ -130,7 +130,10 @@ enum CameraLUTRenderer {
         intensity: Double,
         colorContract: CameraImageColorContract,
         preparedCubeData: CameraPreparedLUTCube? = nil,
-        qualityContext: CameraProcessingQualityContext? = nil
+        qualityContext: CameraProcessingQualityContext? = nil,
+        canvas: CGRect? = nil,
+        faces: [CGRect] = [],
+        sensor: CameraLUTSensorContext? = nil
     ) -> CIImage? {
         if let qualityContext,
            let resolvedQuality = CameraQualityProcessingBridge.resolve(
@@ -150,7 +153,9 @@ enum CameraLUTRenderer {
                 motionScore: resolvedQuality.motionScore,
                 frameWindow: resolvedQuality.frameWindow,
                 ghostConfidence: resolvedQuality.ghostConfidence,
-                occlusionConfidence: resolvedQuality.occlusionConfidence
+                occlusionConfidence: resolvedQuality.occlusionConfidence,
+                faces: faces,
+                sensor: sensor
             ) else { return nil }
             return rendered.image
         }
@@ -159,7 +164,10 @@ enum CameraLUTRenderer {
             lut: item.cube,
             intensity: intensity,
             colorContract: colorContract,
-            preparedCube: preparedCubeData
+            preparedCube: preparedCubeData,
+            canvas: canvas,
+            faces: faces,   // LUTFACE1101
+            sensor: sensor  // SENSLUT1101
         )
     }
 

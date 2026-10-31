@@ -138,6 +138,7 @@ extension CameraCaptureController {
         let directory: URL
         var audioPlan: DualCaptureAudioRenderPlan?
         var correctedVideoURLs: [URL]?
+        var lutBakedLive = false
         var correctedVideoOffsetsFromCommonStart: [Double]?
         var correctionFailureReason: String?
         var commonStartSeconds = 0.0
@@ -188,6 +189,7 @@ extension CameraCaptureController {
                    take.horizonOutputErrors.isEmpty {
                     correctedVideoURLs = [back, front]
                     correctedVideoOffsetsFromCommonStart = [backOffset, frontOffset]
+                    lutBakedLive = take.horizonLUTBakedLive   // LUTLIVE1101
                 } else {
                     let failures = take.horizonOutputErrors.sorted(by: { $0.key < $1.key })
                         .map { "\($0.key): \($0.value)" }.joined(separator: "; ")
@@ -216,6 +218,8 @@ extension CameraCaptureController {
             let staged = try await stageSingleVideoForDeferredSave(source, moveSource: true)
             directory = staged.directory
             captureFields = native.metadata
+            // LUTLIVE1101: the leveled movie already carries the LUT (graded in the Horizon render).
+            lutBakedLive = native.metadata["lutBakedLive"] == "true"
             if let message = native.metadata["cinematicHorizonError"] {
                 publishDiagnosticsStatus("Cinematic original preserved. Horizon copy failed: " + message)
                 correctionFailureReason = message
@@ -287,11 +291,13 @@ extension CameraCaptureController {
             correctedVideoURLs: correctedVideoURLs,
             correctedVideoOffsetsFromCommonStart: correctedVideoOffsetsFromCommonStart,
             correctionFailureReason: correctionFailureReason,
-            metadataSnapshot: metadataSnapshot,
+            // SENSLUT1101: the sensor's gain and white balance at the end of the take, for the look.
+            metadataSnapshot: metadataSnapshot?.addingMediaFields(CameraLUTSensorState.shared.current?.fields ?? [:]),
             airPodsAudioPlan: airPodsAudioPlan,
             audioPlan: audioPlan,
             lutCube: colorEffectSnapshot.item?.cube,
             lutIntensity: colorEffectSnapshot.intensity,
+            lutBakedLive: lutBakedLive,
             softwareApertureFNumber: activeSoftwareApertureFNumber,
             // CINSAVE1031 (user: "Cinematic만 원본 저장"): Cinematic keeps and publishes its native
             // original next to the processed copy even with a LUT; other modes keep LUTFST1011.

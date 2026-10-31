@@ -1817,6 +1817,23 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var rideHUDStyle: RideHUDStyle
     var rideHUDDerivedOutput: RideHUDDerivedOutputPolicy
     var backgroundCompositionEnabled: Bool = true
+    /// STAMP1101 (user): film data-back stamp lines on saved photos, each switched on its own.
+    /// Stored optional so settings documents and queued jobs written before the stamp still decode.
+    var photoStampDateStored: Bool? = nil
+    var photoStampCameraStored: Bool? = nil
+    var photoStampPlaceStored: Bool? = nil
+    var photoStampDate: Bool {
+        get { photoStampDateStored ?? false }
+        set { photoStampDateStored = newValue }
+    }
+    var photoStampCamera: Bool {
+        get { photoStampCameraStored ?? false }
+        set { photoStampCameraStored = newValue }
+    }
+    var photoStampPlace: Bool {
+        get { photoStampPlaceStored ?? false }
+        set { photoStampPlaceStored = newValue }
+    }
     var saveToPhotos: Bool
     var outputStoragePolicy: CaptureOutputStoragePolicy
     var savePerRouteWAV: Bool

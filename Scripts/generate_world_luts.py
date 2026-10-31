@@ -22,6 +22,8 @@ import math
 import sys
 from pathlib import Path
 
+from lut_skin_guard import guard  # LUTSKIN1101D: selfie check — faces keep a believable colour
+
 SIZE = 33
 
 
@@ -112,9 +114,9 @@ def santorini(r, g, b):
 def stockholm(r, g, b):
     y = luma(r, g, b)
     r, g, b = (y + (c - y) * 0.35 for c in (r, g, b))
-    # LUTBRIGHT1101 (user: "too dark"): still a moonlit night, but mid-tones sit near 0.40 instead of 0.25.
-    r, g, b = (clamp(c) ** 1.12 * 0.84 for c in (r, g, b))     # under-exposed, highlights held down
-    return (clamp(r * 0.82 + 0.01), clamp(g * 0.94 + 0.018), clamp(shoulder(b * 1.14 + 0.04)))
+    # LUTBRIGHT1101 (user: "too dark", twice): still a cool moonlit cast, but mid-grey now lands near 0.45.
+    r, g, b = (clamp(c) ** 1.02 * 0.95 for c in (r, g, b))     # highlights still held a little below white
+    return (clamp(r * 0.86 + 0.015), clamp(g * 0.96 + 0.022), clamp(shoulder(b * 1.10 + 0.045)))
 
 
 def amsterdam(r, g, b):
@@ -237,11 +239,11 @@ LOOKS = [
     ("stockholm_night", "Stockholm", stockholm),
     ("amsterdam_cross", "Amsterdam", lambda r, g, b: tuple(map(shoulder, amsterdam(r, g, b)))),
     ("bali_infrared", "Bali", lambda r, g, b: tuple(map(shoulder, bali(r, g, b)))),
-    ("dubai_cyber", "Dubai", lambda r, g, b: tuple(map(shoulder, dubai(r, g, b)))),
+    ("dubai_cyber", "Dubai", guard(lambda r, g, b: tuple(map(shoulder, dubai(r, g, b))))),
     ("marrakech_desert", "Marrakech", marrakech),
     ("lisbon_polaroid", "Lisbon", lisbon),
-    ("barcelona_kodachrome", "Barcelona", barcelona),
-    ("maldives_vivid", "Maldives", maldives),
+    ("barcelona_kodachrome", "Barcelona", guard(barcelona)),
+    ("maldives_vivid", "Maldives", guard(maldives)),
     ("vienna_duotone", "Vienna", vienna),
 ]
 

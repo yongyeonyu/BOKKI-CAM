@@ -112,7 +112,7 @@ enum CinematicBackgroundLUTRenderer {
             nil
         ) else { throw CaptureError.captureFailed("The background LUT photo encoder could not be created.") }
         CGImageDestinationAddImage(destination, outputImage, [
-            kCGImageDestinationLossyCompressionQuality: 0.95
+            kCGImageDestinationLossyCompressionQuality: 1.0  // PHOTOQ1101 (user: no compression, at least Apple's size)
         ] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
             throw CaptureError.captureFailed("The background LUT photo could not be saved.")
@@ -262,6 +262,7 @@ enum CinematicBackgroundLUTRenderer {
             properties = sourceProperties
             properties[kCGImagePropertyOrientation] = 1
         }
+        properties[kCGImageDestinationLossyCompressionQuality] = 1.0  // PHOTOQ1101 (user: no compression, at least Apple's size)
         CGImageDestinationAddImage(destination, outputImage, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
             throw CaptureError.captureFailed("The regional LUT photo could not be saved.")

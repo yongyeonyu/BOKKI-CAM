@@ -1039,7 +1039,8 @@ final class DepthBokehRenderer {
             1,
             nil
         ) else { return nil }
-        CGImageDestinationAddImage(destination, outputImage, nil)
+        CGImageDestinationAddImage(destination, outputImage,
+                                   [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)  // PHOTOQ1101 (user: no compression)
         return CGImageDestinationFinalize(destination) ? output as Data : nil
     }
 

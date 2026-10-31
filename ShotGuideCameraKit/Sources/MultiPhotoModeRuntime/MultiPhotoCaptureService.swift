@@ -423,7 +423,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         guard let destination = CGImageDestinationCreateWithData(encoded, type, 1, nil) else {
             throw MultiPhotoCaptureError.captureFailed("Photo encoder unavailable")
         }
-        metadata[kCGImageDestinationLossyCompressionQuality as String] = 0.95
+        metadata[kCGImageDestinationLossyCompressionQuality as String] = 1.0  // PHOTOQ1101 (user: no compression)
         CGImageDestinationAddImage(destination, image, metadata as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
             throw MultiPhotoCaptureError.captureFailed("Photo encoding failed")

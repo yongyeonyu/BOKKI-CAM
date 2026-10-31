@@ -112,7 +112,7 @@ public final class FocusStackMerger {
                 of: composite,
                 colorSpace: colorSpace,
                 options: [
-                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.98
+                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 1.0
                 ]
             ) else { throw FocusStackMergeError.jpegEncodingFailed }
             output = encoded
@@ -122,7 +122,7 @@ public final class FocusStackMerger {
                 format: .RGBA8,
                 colorSpace: colorSpace,
                 options: [
-                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.98
+                    kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 1.0
                 ]
             ) else { throw FocusStackMergeError.heifEncodingFailed }
             output = encoded

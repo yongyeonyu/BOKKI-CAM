@@ -64,6 +64,19 @@ public struct CameraEncodedImageProcessor: Sendable {
         self.lutRenderer = lutRenderer
     }
 
+    /// SENSLUT1101: `sensorISO/sensorCCT` from the EXIF user comment, else the EXIF ISO/exposure.
+    static func sensorContext(of source: CGImageSource) -> CameraLUTSensorContext? {
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
+        let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
+        if let comment = exif[kCGImagePropertyExifUserComment] as? String,
+           let context = CameraLUTSensorContext(userComment: comment) {
+            return context
+        }
+        let iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [Double])?.first
+        let exposure = exif[kCGImagePropertyExifExposureTime] as? Double
+        return iso == nil && exposure == nil ? nil : CameraLUTSensorContext(iso: iso, exposureSeconds: exposure)
+    }
+
     public func process(
         originalData: Data,
         lut: CubeLUT,
@@ -77,7 +90,9 @@ public struct CameraEncodedImageProcessor: Sendable {
         motionScore: Double? = nil,
         frameWindow: [CIImage] = [],
         ghostConfidence: Double? = nil,
-        occlusionConfidence: Double? = nil
+        occlusionConfidence: Double? = nil,
+        faces: [CGRect]? = nil,
+        sensor: CameraLUTSensorContext? = nil
     ) throws -> CameraEncodedImageProcessingResult {
         guard colorContract.output.bitDepth == .eight else {
             throw CameraEncodedImageProcessingError.unsupportedTenBitDataEncoding
@@ -101,7 +116,12 @@ public struct CameraEncodedImageProcessor: Sendable {
             motionScore: motionScore,
             frameWindow: frameWindow,
             ghostConfidence: ghostConfidence,
-            occlusionConfidence: occlusionConfidence
+            occlusionConfidence: occlusionConfidence,
+            // LUTFACE1101: a still is detected once here unless the caller already knows the faces.
+            faces: faces ?? (CameraLUTFaceGuard.strength(forIdentifier: lut.descriptor.identifier) == nil
+                ? [] : CameraFaceRegionDetector.detect(in: input)),
+            // SENSLUT1101: the still's own sensor state, from its EXIF user comment.
+            sensor: sensor ?? Self.sensorContext(of: source)
         )
         let cgImage = try lutRenderer.createCGImage(
             rendered.image,
@@ -122,7 +142,7 @@ public struct CameraEncodedImageProcessor: Sendable {
         let preservedMetadata = !properties.isEmpty
         properties[kCGImagePropertyOrientation] = 1
         properties[kCGImagePropertyHasAlpha] = false
-        properties[kCGImageDestinationLossyCompressionQuality] = 0.97
+        properties[kCGImageDestinationLossyCompressionQuality] = 1.0  // PHOTOQ1101 (user: no compression)
         CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
             throw CameraEncodedImageProcessingError.encodingFailed

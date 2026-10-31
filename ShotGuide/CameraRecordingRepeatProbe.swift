@@ -347,6 +347,10 @@ final class CameraRecordingRepeatProbe {
             if isSingleVideoSaveBenchmark || isPerformanceSoak {
                 camera.setLUTEditingTarget(.all)
                 if LaunchArguments.contains(arguments, .uiTestRecordingColorEffect) {
+                    // LUTLIVE1101: the bundled library loads after launch; wait for it instead of failing.
+                    try await wait("lut_library_ready") {
+                        self.camera.availableLUTs.contains { !$0.isIdentity && $0.cube.descriptor.dimension == .threeD }
+                    }
                     guard let lut = camera.availableLUTs.first(where: {
                         !$0.isIdentity && $0.cube.descriptor.dimension == .threeD
                     }) else { throw error("Color-effect acceptance requires an installed 3D LUT") }

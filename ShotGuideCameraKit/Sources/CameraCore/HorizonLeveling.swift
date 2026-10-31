@@ -102,7 +102,9 @@ public enum HorizonLeveling {
         let output = NSMutableData()
         let type = outputFormat == .jpeg ? UTType.jpeg.identifier : UTType.heic.identifier
         guard let destination = CGImageDestinationCreateWithData(output, type as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(destination, outputCG, (properties ?? [:]) as CFDictionary)
+        var encodeProperties = properties ?? [:]
+        encodeProperties[kCGImageDestinationLossyCompressionQuality] = 1.0  // PHOTOQ1101 (user: no compression)
+        CGImageDestinationAddImage(destination, outputCG, encodeProperties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return output as Data
     }

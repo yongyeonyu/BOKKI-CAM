@@ -114,5 +114,9 @@ LUTWORLD1031: `reykjavik_mono`, `istanbul_sepia`, `budapest_bleach`, `dublin_gre
 LUTFINE1031: the in-house looks were re-tuned so no two looks sit close together; the five OpenShot/FreshLUTs
 CC0 cubes above are still unmodified.
 
+`sydney_print.cube` ("Sydney", LUTPRINT1101) is generated in-house by `Scripts/generate_sydney_lut.py`: a limited-ink
+screen-print look. Its ink colours were sampled from poster images the user supplied (colour values only, no pixels
+or LUTs taken from them). No third-party LUT is used.
+
 LUTFINAL1031: `maldives_vivid.cube` ("Maldives", vivid Velvia-style landscape) and `vienna_duotone.cube` ("Vienna", navy →
 apricot duotone) replace the two removed cubes; both are generated in-house by `Scripts/generate_world_luts.py`.

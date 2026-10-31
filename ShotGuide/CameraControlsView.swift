@@ -1531,6 +1531,19 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier("shotguide.camera.output.storagePolicy")
                     .disabled(isRecording)
                 }
+                // STAMP1101 (user): film date-back stamp, each line on its own switch.
+                panelSection("Photo Stamp", enabled: mode.isPhotoMode,
+                            reason: "The stamp applies to photos only") {
+                    HStack(spacing: 8) {
+                        compactToggle(title: "Date", symbol: "calendar", isOn: stampBinding(\.photoStampDate))
+                            .accessibilityIdentifier("shotguide.camera.stamp.date")
+                        compactToggle(title: "Camera", symbol: "camera.aperture", isOn: stampBinding(\.photoStampCamera))
+                            .accessibilityIdentifier("shotguide.camera.stamp.camera")
+                        compactToggle(title: "Place", symbol: "mappin.and.ellipse", isOn: stampBinding(\.photoStampPlace))
+                            .accessibilityIdentifier("shotguide.camera.stamp.place")
+                    }
+                    .disabled(isRecording)
+                }
                 panelSection("Video", enabled: mode.requiresVideoRecording,
                             reason: "Video settings apply to video modes only") {
                     videoFormatControls
@@ -2828,6 +2841,13 @@ struct CameraControlsView: View {
         Binding(
             get: { settings.vectorscopeEnabled },
             set: { settings.vectorscopeEnabled = $0; notifySettingsChanged() }
+        )
+    }
+
+    private func stampBinding(_ keyPath: WritableKeyPath<ShotGuideCaptureSettings, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { settings[keyPath: keyPath] },
+            set: { settings[keyPath: keyPath] = $0; notifySettingsChanged() }
         )
     }
 

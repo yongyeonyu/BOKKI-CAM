@@ -343,6 +343,11 @@ extension MultiCamCaptureService {
         self.recorder = recorder
         frameTelemetry.reset()
         let generation = horizonGeneration
+        // LUTLIVE1101: set before the frame processors are attached, so every leveled frame is graded.
+        // Only leveled frames reach the role writers, and the raw originals stay ungraded.
+        if let live = horizonLiveLUT, horizonMode.isEnabled {
+            horizonProcessors.values.forEach { $0.setLiveLUT(live.item, intensity: live.intensity) }
+        }
         let frameProcessorForSide: (DualCaptureCameraSide) -> MultiCameraHorizonFrameProcessor? = { [horizonProcessors, outputStates] side in
             guard let processor = horizonProcessors[side] else { return nil }
             guard let outputState = outputStates[side] else { return nil }
@@ -676,6 +681,8 @@ extension MultiCamCaptureService {
             horizonRecorders.values.forEach { $0.cancel() }
             horizonRecorders.removeAll()
             horizonOutputStates.removeAll()
+            horizonProcessors.values.forEach { $0.setLiveLUT(nil, intensity: 0) }   // LUTLIVE1101
+            horizonLiveLUT = nil
             installHorizonPreviewDelegatesIfNeeded()
             throw error
         }
@@ -710,6 +717,18 @@ extension MultiCamCaptureService {
                 ])
             }
         }
+        let liveLUTCounts = horizonLiveLUT == nil ? [] : horizonProcessors.values.map(\.liveLUTCounts)
+        let horizonLUTBakedLive = !liveLUTCounts.isEmpty && liveLUTCounts.allSatisfy { $0.graded > 0 }
+            && horizonOutputErrors.isEmpty && finishedHorizonURLs.count == 2
+        if !liveLUTCounts.isEmpty {
+            CameraDiagnostics.shared.record("lut_live_bake_finished", fields: [
+                "graded_frames": liveLUTCounts.map { String($0.graded) }.joined(separator: ","),
+                "missed_frames": liveLUTCounts.map { String($0.missed) }.joined(separator: ","),
+                "baked": String(horizonLUTBakedLive), "multicam": "true"
+            ])
+        }
+        horizonProcessors.values.forEach { $0.setLiveLUT(nil, intensity: 0) }
+        horizonLiveLUT = nil
         horizonRecorders.removeAll()
         horizonOutputStates.removeAll()
         installHorizonPreviewDelegatesIfNeeded()
@@ -744,7 +763,8 @@ extension MultiCamCaptureService {
             realtimePiPVideoURL: realtimePiPURL,
             realtimePiPFailure: realtimePiPFailure,
             realtimePiPHostStartSeconds: realtimePiPHostStartSeconds,
-            compositionVideoBitRate: compositionBitRate
+            compositionVideoBitRate: compositionBitRate,
+            horizonLUTBakedLive: horizonLUTBakedLive
         )
         if stabilizationTailTimedOut {
             CameraDiagnostics.shared.record("multicam_stabilization_tail_timeout", fields: [
@@ -866,7 +886,8 @@ extension MultiCamCaptureService {
                 realtimePiPVideoURL: realtimePiPURL,
                 realtimePiPFailure: realtimePiPFailure,
                 realtimePiPHostStartSeconds: realtimePiPHostStartSeconds,
-                compositionVideoBitRate: compositionBitRate
+                compositionVideoBitRate: compositionBitRate,
+                horizonLUTBakedLive: horizonLUTBakedLive
             )
         } catch {
             CameraDiagnostics.shared.record("multicam_failed_staging_preserved", fields: [

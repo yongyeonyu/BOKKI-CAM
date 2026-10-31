@@ -266,6 +266,8 @@ struct DualCaptureTake: Equatable, Sendable {
     /// capture timeline when its provisional audio is replaced after capture.
     var realtimePiPHostStartSeconds: Double? = nil
     var compositionVideoBitRate: Int? = nil
+    /// LUTLIVE1101: both leveled role movies were graded live while recording.
+    var horizonLUTBakedLive = false
 }
 
 struct DualCaptureAudioOutputSource: Codable, Equatable, Sendable {

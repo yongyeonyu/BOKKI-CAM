@@ -4860,6 +4860,10 @@ final class CameraCaptureController {
                 let metadataSnapshot = captureMetadataSnapshot(
                     mediaFields: ["captureType": "photo"]
                 )
+                // STAMP1101: the English place name for the stamp; a cached name nearby, else none.
+                await captureService.setPhotoStampPlace(request.photoStampPlace
+                    ? metadataSnapshot.photoLibraryLocation.flatMap { PhotoStampPlaceNames.shared.name(near: $0) }
+                    : nil)
                 let nativeResult = try await captureService.capturePhoto(
                     settings: request,
                     metadataSnapshot: metadataSnapshot,
@@ -9340,6 +9344,18 @@ final class CameraCaptureController {
                             canvasAspectRatio: size.height / max(size.width, 1))
                         try Task.checkCancellation()
                     }
+                    // LUTLIVE1101: leveled Multi Camera sides grade inside their Horizon render, with the
+                    // same full-frame-only rule as Video.
+                    let liveLUT = colorEffectSnapshot.item.flatMap { item -> CameraLUTItem? in
+                        guard captureSettings.horizonLockMode.isEnabled,
+                              recordingRegionalLUTSnapshot == nil, activeSoftwareApertureFNumber == nil,
+                              colorEffectSnapshot.intensity > 0, !item.isIdentity,
+                              // LUTFORM1101: blur-based finishes stay in the deferred pass (A13 budget).
+                              !item.hasRuntimeFinish, HorizonLockFrameProcessor.liveLUTSupported,
+                              item.cube.descriptor.dimension == .threeD else { return nil }
+                        return item
+                    }
+                    await multiCamService.setHorizonLiveLUT(liveLUT, intensity: colorEffectSnapshot.intensity)
                     _ = try await multiCamService.startRecording(
                         metadataSnapshot: metadataSnapshot,
                         previewFrameDelivery: multiCamPreviewFrameDeliveryRequired(for: captureSettings),
@@ -9359,6 +9375,24 @@ final class CameraCaptureController {
                         previewFramesRequired ? sensorDriver : nil,
                         generation: CaptureGeneration(rawValue: UInt64(max(0, generation)))
                     )
+                    // LUTLIVE1101 (user: LUT first, right after the sensor): a leveled Video take grades
+                    // its frames inside the Horizon render instead of re-encoding afterwards. Only a
+                    // plain full-frame LUT qualifies; regional/background LUT, aperture blur and
+                    // denoise still need the ungraded frames, so those takes keep the deferred grade.
+                    let liveLUT = colorEffectSnapshot.item.flatMap { item -> CameraLUTItem? in
+                        guard captureSettings.mode == .video, captureSettings.horizonLockMode.isEnabled,
+                              captureSettings.timeLapseIntervalSeconds <= 0,
+                              recordingRegionalLUTSnapshot == nil, activeSoftwareApertureFNumber == nil,
+                              !SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
+                                  mode: captureSettings.mode,
+                                  isSingleSensorCreator: captureSettings.isSingleSensorCreator),
+                              colorEffectSnapshot.intensity > 0, !item.isIdentity,
+                              // LUTFORM1101: blur-based finishes stay in the deferred pass (A13 budget).
+                              !item.hasRuntimeFinish, HorizonLockFrameProcessor.liveLUTSupported,
+                              item.cube.descriptor.dimension == .threeD else { return nil }
+                        return item
+                    }
+                    await captureService.setHorizonLiveLUT(liveLUT, intensity: colorEffectSnapshot.intensity)
                     try await captureService.startRecording(
                         settings: captureSettings,
                         metadataSnapshot: metadataSnapshot,
@@ -10525,7 +10559,8 @@ final class CameraCaptureController {
             portraitCropsAspect: settings.mode == .portrait
                 && StillPhotoBakedEffectPolicy.portraitCropsAspect(longShortRatio: portraitRatio),
             horizonLockEnabled: settings.horizonLockMode.isEnabled && settings.mode.isPhotoMode
-        ))
+        )) || (settings.photoCodec != .raw     // STAMP1101: the stamp is burned into our own render
+            && (settings.photoStampDate || settings.photoStampCamera || settings.photoStampPlace))
     }
 
     private func captureMetadataSnapshot(

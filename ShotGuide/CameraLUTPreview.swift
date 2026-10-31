@@ -153,6 +153,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private let portraitDepthLock = NSLock()
     /// HWPATH-H6: this preview's person-segmentation requests, reused frame to frame.
     private let personSegmentation = CameraPersonSegmentationSession()
+    private let faceRegionTracker = CameraFaceRegionTracker(interval: 0.15)   // LUTFACE1101
     private var portraitDepthCache: (buffer: CVPixelBuffer, rotation: CGFloat, mirrored: Bool, uptime: TimeInterval)?
     /// PORHEAT1030e: the last depth-blurred frame, reused on the frames skipped at a serious state.
     private var lastPortraitBlurred: CIImage?
@@ -864,12 +865,16 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 filtered = oriented
             }
         } else if let item {
+            // LUTFACE1101: faces come from a background detector a few times a second.
+            let faces = CameraFaceGuardEnabled.for(item) ? faceRegionTracker.latestFaces(updatingWith: oriented) : []
             if let lutImage = CameraLUTRenderer.filteredImage(
                 oriented,
                 item: item,
                 intensity: intensity,
                 colorContract: colorContract,
-                preparedCubeData: preparedCubeData
+                preparedCubeData: preparedCubeData,
+                faces: faces,
+                sensor: CameraLUTSensorState.shared.current   // SENSLUT1101: live gain and white balance
             ) {
                 if backgroundOnly {
                     if let backgroundMask,

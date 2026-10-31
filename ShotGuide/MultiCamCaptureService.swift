@@ -80,6 +80,12 @@ actor MultiCamCaptureService {
     var realtimePiPStartFailure: String?
     var compositionVideoBitRate: Int?
     var horizonProcessors: [DualCaptureCameraSide: HorizonLockFrameProcessor] = [:]
+    /// LUTLIVE1101: the next take's full-frame LUT, graded inside each side's Horizon render.
+    var horizonLiveLUT: (item: CameraLUTItem, intensity: Double)?
+
+    func setHorizonLiveLUT(_ item: CameraLUTItem?, intensity: Double) {
+        horizonLiveLUT = item.map { ($0, intensity) }
+    }
     var horizonRecorders: [DualCaptureCameraSide: HorizonLockRecorder] = [:]
     var horizonOutputStates: [DualCaptureCameraSide: MultiCamHorizonOutputState] = [:]
     var horizonGeneration: UInt64 = 0

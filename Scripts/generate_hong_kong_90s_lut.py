@@ -15,6 +15,8 @@ import math
 import os
 import sys
 
+from lut_skin_guard import guard  # LUTSKIN1101D: selfie check — faces keep a believable colour
+
 SIZE = 33
 
 
@@ -98,7 +100,7 @@ def street(r: float, g: float, b: float):
 
 
 LOOKS = {
-    "hong_kong_90s": ("Hong Kong", film),
+    "hong_kong_90s": ("Hong Kong", guard(film)),
     "hong_kong_street": ("Tokyo", street),
 }
 

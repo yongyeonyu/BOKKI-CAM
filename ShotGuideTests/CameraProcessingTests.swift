@@ -3066,7 +3066,7 @@ final class CameraProcessingTests: XCTestCase {
 
     func testLUTSET0908BundledLooksAreCompleteAndDistinct() async throws {
         let items = try await CameraLUTLibrary().load().filter { !$0.isUserImported }
-        XCTAssertEqual(items.map(\.name).dropFirst(), ["Seoul", "Maldives", "Rome", "Havana", "Bangkok", "Vienna", "Hanoi", "Tokyo", "Los Angeles", "Paris", "Oslo", "Copenhagen", "Berlin", "Prague", "Singapore", "Quebec", "Helsinki", "Reykjavik", "Istanbul", "Budapest", "Dublin", "Santorini", "Stockholm", "Amsterdam", "Bali", "Dubai", "Marrakech", "Lisbon", "Barcelona"])
+        XCTAssertEqual(items.map(\.name).dropFirst(), ["Seoul", "Santorini", "Copenhagen", "Maldives", "Bangkok", "Rome", "Paris", "Havana", "Lisbon", "Quebec", "Marrakech", "Barcelona", "Los Angeles", "Prague", "Singapore", "Tokyo", "Hanoi", "Amsterdam", "Dubai", "Oslo", "Helsinki", "Stockholm", "Berlin", "Dublin", "Budapest", "Vienna", "Istanbul", "Reykjavik", "Bali", "Sydney"])
         XCTAssertEqual(items.first?.id, "identity")
         let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let swatches = [(0.18, 0.18, 0.18), (0.65, 0.42, 0.30), (0.15, 0.40, 0.65), (0.25, 0.55, 0.20)]

@@ -60,6 +60,9 @@ struct DeferredCaptureJob: Codable, Sendable {
     let audioPlan: DualCaptureAudioRenderPlan?
     let lutCube: CubeLUT?
     let lutIntensity: Double
+    /// LUTLIVE1101: the corrected (leveled) movie was graded live while recording, so the
+    /// priority pass must not grade it again. The untouched original stays ungraded.
+    let lutBakedLive: Bool
     /// APRALL2801: software depth-of-field f-number for Video/Multi recordings,
     /// applied as a masked background blur in the deferred post-processing stage
     /// (the same stage the LUT is baked). nil when the effect is off.
@@ -114,6 +117,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         audioPlan: DualCaptureAudioRenderPlan? = nil,
         lutCube: CubeLUT? = nil,
         lutIntensity: Double = 1,
+        lutBakedLive: Bool = false,
         softwareApertureFNumber: Double? = nil,
         storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
         publishOriginalToPhotos: Bool? = nil,
@@ -155,6 +159,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         self.audioPlan = audioPlan
         self.lutCube = lutCube
         self.lutIntensity = min(max(lutIntensity.isFinite ? lutIntensity : 0, 0), 1)
+        self.lutBakedLive = lutBakedLive
         self.softwareApertureFNumber = softwareApertureFNumber
         self.storagePolicy = storagePolicy
         self.publishOriginalToPhotos = publishOriginalToPhotos
@@ -225,7 +230,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         case metadataSnapshot, audioPlan, airPodsAudioPlan, lutCube
         case lutIntensity, storagePolicy, publishOriginalToPhotos, regionalLUT, pipConfiguration, hud, denoise, voiceIsolation
         case completesCompositionInForeground, backgroundCompositionEnabled, pipLayoutTimeline, realtimeCompositionURL, compositionVideoBitRate, realtimeCompositionHostStartSeconds, finalMixHostStartSeconds
-        case softwareApertureFNumber
+        case softwareApertureFNumber, lutBakedLive
         case dualAspectPlan, lutBackgroundOnly, lutScope, independentDualAspectConfiguration
         case independentDualAspectSourcesAreNative
         case slowMotion, timeLapse, completedOutputs, photoIdentifiers, priorityCompleted
@@ -258,6 +263,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         lutCube = try values.decodeIfPresent(CubeLUT.self, forKey: .lutCube)
         let decodedIntensity = try values.decodeIfPresent(Double.self, forKey: .lutIntensity) ?? 1
         lutIntensity = min(max(decodedIntensity.isFinite ? decodedIntensity : 0, 0), 1)
+        lutBakedLive = try values.decodeIfPresent(Bool.self, forKey: .lutBakedLive) ?? false
         softwareApertureFNumber = try values.decodeIfPresent(
             Double.self,
             forKey: .softwareApertureFNumber
@@ -350,6 +356,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         try values.encodeIfPresent(audioPlan, forKey: .audioPlan)
         try values.encodeIfPresent(lutCube, forKey: .lutCube)
         try values.encode(lutIntensity, forKey: .lutIntensity)
+        if lutBakedLive { try values.encode(lutBakedLive, forKey: .lutBakedLive) }
         try values.encodeIfPresent(softwareApertureFNumber, forKey: .softwareApertureFNumber)
         try values.encode(storagePolicy, forKey: .storagePolicy)
         try values.encodeIfPresent(publishOriginalToPhotos, forKey: .publishOriginalToPhotos)

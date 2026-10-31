@@ -67,6 +67,41 @@ final class HorizonLockTests: XCTestCase {
         }
     }
 
+    /// LUTLIVE1101: with a live LUT the leveled frame is graded in the same render (even when the
+    /// Metal renderer is enabled), counted, and clearing the LUT returns to the ungraded frame.
+    func testLUTLIVE1101LiveLUTGradesLeveledFramesAndCounts() async throws {
+        let items = try await CameraLUTLibrary().load()
+        let item = try XCTUnwrap(items.first { $0.id == "shotguide-berlin_gray" })
+        for metal in [false, true] {
+            let source = TestMotionSource()
+            let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source,
+                metalRendererEnabled: metal, translationEnabled: false)
+            try processor.start()
+            defer { processor.stop() }
+            func centre(at t: Double) throws -> [UInt8] {
+                source.emit(HorizonLockMotionSample(hostTimestamp: t, rollRadians: 0))
+                let frame = try XCTUnwrap(processor.process(try makePatternSample(width: 160, height: 120,
+                    timestamp: CMTime(seconds: t, preferredTimescale: 600))))
+                let buffer = try XCTUnwrap(CMSampleBufferGetImageBuffer(frame.sampleBuffer))
+                CVPixelBufferLockBaseAddress(buffer, .readOnly)
+                defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+                let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+                let offset = (CVPixelBufferGetHeight(buffer) / 2) * CVPixelBufferGetBytesPerRow(buffer)
+                    + (CVPixelBufferGetWidth(buffer) / 4) * 4
+                return Array(UnsafeBufferPointer(start: base + offset, count: 4))
+            }
+            let plain = try centre(at: 1)
+            processor.setLiveLUT(item, intensity: 1)
+            let graded = try centre(at: 1.1)
+            XCTAssertEqual(processor.liveLUTCounts.graded, 1)
+            XCTAssertEqual(processor.liveLUTCounts.missed, 0)
+            XCTAssertNotEqual(plain, graded, "metal=\(metal): the live LUT must change the leveled pixels")
+            processor.setLiveLUT(nil, intensity: 0)
+            XCTAssertEqual(try centre(at: 1.2), plain, "metal=\(metal): clearing the LUT restores the ungraded frame")
+            XCTAssertEqual(processor.liveLUTCounts.graded, 0)
+        }
+    }
+
     func testHZFAST2701RotationUsesFrameTimeInsteadOfFutureMotion() throws {
         let source = TestMotionSource()
         let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source,

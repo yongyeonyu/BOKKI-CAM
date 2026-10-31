@@ -419,7 +419,7 @@ public final class MultiPhotoCompositionProcessor: @unchecked Sendable {
         let properties: [CFString: Any] = [
             kCGImagePropertyOrientation: 1,
             kCGImagePropertyHasAlpha: false,
-            kCGImageDestinationLossyCompressionQuality: 0.97
+            kCGImageDestinationLossyCompressionQuality: 1.0  // PHOTOQ1101 (user: no compression)
         ]
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {

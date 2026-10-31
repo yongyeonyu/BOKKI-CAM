@@ -4,6 +4,8 @@ import CameraContracts
 import CameraCore
 import CameraHardwareKit
 import CameraMediaProcessing
+import CameraQualityRender
+import LUTKit
 import CoreImage
 import CoreMedia
 import CoreVideo
@@ -209,6 +211,47 @@ actor CameraCaptureService {
     private var nightExposureBaseline: (format: AVCaptureDevice.Format, duration: CMTime)?
     private var horizonLowLightRelaxed = false
     private var horizonLockRecorder: HorizonLockMediaSink?
+    /// STAMP1101: the place line for the next photo, set by the controller per shot.
+    private var photoStampPlaceName: String?
+
+    func setPhotoStampPlace(_ name: String?) {
+        photoStampPlaceName = name
+    }
+
+    /// SENSLUT1101: the active sensor's ISO, exposure time and white-balance temperature.
+    func currentSensorContext() -> CameraLUTSensorContext? {
+        guard let device = currentVideoInput?.device else { return nil }
+        let gains = device.deviceWhiteBalanceGains
+        let cct: Double? = gains.redGain >= 1 && gains.blueGain >= 1 && gains.greenGain >= 1
+            ? Double(device.temperatureAndTintValues(for: gains).temperature) : nil
+        let exposure = CMTimeGetSeconds(device.exposureDuration)
+        return CameraLUTSensorContext(iso: Double(device.iso), exposureSeconds: exposure.isFinite ? exposure : nil,
+                                      colorTemperature: cct.flatMap { $0.isFinite && $0 > 1000 ? $0 : nil })
+    }
+
+    /// SENSLUT1101: keeps `CameraLUTSensorState` current for the live preview (twice a second).
+    private var sensorStateTask: Task<Void, Never>?
+
+    func startSensorStateUpdates() {
+        guard sensorStateTask == nil else { return }
+        sensorStateTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                CameraLUTSensorState.shared.update(await self.currentSensorContext())
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+    }
+    /// LUTLIVE1101: the next take's full-frame LUT, baked into the Horizon Lock render when that take
+    /// records through the leveled writer with an untouched companion original. Set per take.
+    private var horizonLiveLUT: (item: CameraLUTItem, intensity: Double)?
+    private var horizonLiveLUTActive = false
+
+    /// LUTLIVE1101: the controller passes the take's LUT only when nothing else in the take needs
+    /// the ungraded leveled frames (no regional/background LUT, aperture blur or denoise).
+    func setHorizonLiveLUT(_ item: CameraLUTItem?, intensity: Double) {
+        horizonLiveLUT = item.map { ($0, intensity) }
+    }
     private var horizonLockAudioDelegate: HorizonLockAudioSampleBufferDelegate?
     private var horizonLockTransformObserver: (@Sendable (HorizonLockTransform) -> Void)?
     private var horizonLockFailureObserver: (@Sendable (String) -> Void)?
@@ -1057,6 +1100,9 @@ actor CameraCaptureService {
         timeLapseRecorder = nil
         horizonLockRecorder?.cancel()
         horizonLockRecorder = nil
+        horizonLockProcessor?.setLiveLUT(nil, intensity: 0)   // LUTLIVE1101
+        horizonLiveLUTActive = false
+        horizonLiveLUT = nil
         cancelHorizonLockReadinessWatch()
         horizonLockProcessor?.stop()
         horizonLockProcessor = nil
@@ -2270,6 +2316,8 @@ actor CameraCaptureService {
         if !defersPortraitEffects {
             transformed = portraitLightingProcessedResult(transformed, settings: settings)
         }
+        // STAMP1101: after levelling and crop, before any colour look (the deferred LUT reads this).
+        transformed = stampedPhotoResult(transformed, settings: settings)
         if settings.photoCodec == .raw,
            let data = transformed.data,
            let profile = CameraDNGMetadataReader.profile(
@@ -2569,6 +2617,60 @@ actor CameraCaptureService {
         }
     }
 
+    /// STAMP1101 (user): burns the film data-back stamp into the lower-left corner. Skips RAW, proxies
+    /// and Live Photos (the paired movie would not carry it). Re-encodes at full quality (PHOTOQ1101).
+    private func stampedPhotoResult(
+        _ result: CaptureResult,
+        settings: ShotGuideCaptureSettings
+    ) -> CaptureResult {
+        guard settings.photoStampDate || settings.photoStampCamera || settings.photoStampPlace,
+              settings.photoCodec != .raw,
+              result.metadata["resourceType"] != "photoProxy",
+              result.pairedVideoURL == nil,
+              let data = result.data,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return result }
+        var properties = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
+        let stamp = CameraFilmStamp(
+            date: settings.photoStampDate ? result.capturedAt : nil,
+            cameraLine: settings.photoStampCamera ? Self.photoStampCameraLine(properties) : nil,
+            placeLine: settings.photoStampPlace ? photoStampPlaceName : nil
+        )
+        guard !stamp.isEmpty else { return result }
+        let stamped = CameraFilmStampRenderer.apply(stamp, to: image)
+        let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        guard let rendered = CameraGPUResources.context(.realtime).createCGImage(
+                stamped, from: stamped.extent, format: .RGBA8, colorSpace: colorSpace) else { return result }
+        let output = NSMutableData()
+        let type = settings.photoCodec == .jpeg ? UTType.jpeg.identifier : UTType.heic.identifier
+        guard let destination = CGImageDestinationCreateWithData(output, type as CFString, 1, nil) else { return result }
+        properties[kCGImagePropertyOrientation] = 1
+        properties[kCGImageDestinationLossyCompressionQuality] = 1.0
+        CGImageDestinationAddImage(destination, rendered, properties as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return result }
+        var metadata = result.metadata
+        metadata["shotguidePhotoStamp"] = [stamp.date != nil ? "date" : nil, stamp.cameraLine != nil ? "camera" : nil,
+                                           stamp.placeLine != nil ? "place" : nil].compactMap { $0 }.joined(separator: ",")
+        return result.replacing(data: .some(output as Data), metadata: metadata)
+    }
+
+    /// `iPhone 18 Pro Max  24mm  f1.8  ISO 64  1/120` from the photo's own EXIF.
+    static func photoStampCameraLine(_ properties: [CFString: Any]) -> String? {
+        let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+        let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
+        var parts: [String] = []
+        if let model = tiff[kCGImagePropertyTIFFModel] as? String { parts.append(model) }
+        if let focal = exif[kCGImagePropertyExifFocalLenIn35mmFilm] as? Double, focal > 0 {
+            parts.append("\(Int(focal.rounded()))mm")
+        }
+        if let f = exif[kCGImagePropertyExifFNumber] as? Double, f > 0 { parts.append(String(format: "f%.1f", f)) }
+        if let iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [Double])?.first { parts.append("ISO \(Int(iso))") }
+        if let t = exif[kCGImagePropertyExifExposureTime] as? Double, t > 0 {
+            parts.append(t >= 1 ? String(format: "%.1fs", t) : "1/\(Int((1 / t).rounded()))")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "  ")
+    }
+
     private func transformedPhotoResult(
         _ result: CaptureResult,
         settings: ShotGuideCaptureSettings
@@ -2713,8 +2815,9 @@ actor CameraCaptureService {
         let output = NSMutableData()
         let type = settings.photoCodec == .jpeg ? UTType.jpeg.identifier : UTType.heic.identifier
         guard let destination = CGImageDestinationCreateWithData(output, type as CFString, 1, nil) else { return nil }
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
-        CGImageDestinationAddImage(destination, cropped, properties)
+        var properties = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
+        properties[kCGImageDestinationLossyCompressionQuality] = 1.0  // PHOTOQ1101 (user: no compression, at least Apple's size)
+        CGImageDestinationAddImage(destination, cropped, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return output as Data
     }
@@ -3043,6 +3146,12 @@ actor CameraCaptureService {
                     let companion = HorizonCompanionMediaSink(primary: buffered, companion: rawBuffered)
                     recorder = companion
                     horizonLockRecorder = companion
+                    // LUTLIVE1101: only with the companion, so the take keeps an ungraded original.
+                    // Set before the sink is attached below, so every recorded frame is graded.
+                    if let live = horizonLiveLUT {
+                        processor.setLiveLUT(live.item, intensity: live.intensity)
+                        horizonLiveLUTActive = true
+                    }
                 } else {
                     recorder = buffered
                     horizonLockRecorder = buffered
@@ -3266,6 +3375,11 @@ actor CameraCaptureService {
             // the recorder.
             await drainCaptureCallbackQueue(videoCallbackQueue)
             await drainCaptureCallbackQueue(audioWaveformQueue)
+            // LUTLIVE1101: the sink is detached and drained; read the take's live-grade counts, then clear.
+            let liveLUTCounts = horizonLiveLUTActive ? processor?.liveLUTCounts : nil
+            processor?.setLiveLUT(nil, intensity: 0)
+            horizonLiveLUTActive = false
+            horizonLiveLUT = nil
             guard recordingLifecycleGeneration == recorderGeneration,
                   horizonLockRecorder === recorder,
                   horizonLockProcessor === processor else {
@@ -3332,6 +3446,18 @@ actor CameraCaptureService {
                     guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 }
                 if originalCompanion != nil { metadata["horizonOriginalCompanion"] = "true" }
+                if let liveLUTCounts {
+                    // A take with any graded frame is marked baked: grading it again would double the
+                    // look on those frames. Missed frames (render failures) are reported, not hidden.
+                    metadata["lutLiveGradedFrames"] = String(liveLUTCounts.graded)
+                    metadata["lutLiveMissedFrames"] = String(liveLUTCounts.missed)
+                    if liveLUTCounts.graded > 0 { metadata["lutBakedLive"] = "true" }
+                    CameraDiagnostics.shared.record("lut_live_bake_finished", fields: [
+                        "graded_frames": String(liveLUTCounts.graded),
+                        "missed_frames": String(liveLUTCounts.missed),
+                        "original_companion": String(originalCompanion != nil)
+                    ])
+                }
                 var result = CaptureResult(
                     kind: .video,
                     fileURL: deferPostProcessing ? (originalCompanion ?? url) : url,
@@ -4723,6 +4849,7 @@ actor CameraCaptureService {
             }
             session.addInput(input)
             currentVideoInput = input
+            startSensorStateUpdates()   // SENSLUT1101
         }
 
         try configureOutput(photoOutput, enabled: graph.photoOutput, name: "Photo output")
@@ -8339,6 +8466,9 @@ actor CameraCaptureService {
     ) -> CaptureResult {
         guard let data = result.data else { return result }
         let embeddingStarted = ProcessInfo.processInfo.systemUptime
+        // SENSLUT1101: the sensor's gain, exposure and white balance travel in the EXIF user comment,
+        // so a look applied later (deferred processing) still knows the light it was shot in.
+        let snapshot = snapshot.addingMediaFields(currentSensorContext()?.fields ?? [:])
         let embedded = snapshot.embeddingImageMetadata(in: data, codec: codec)
         let embeddedData = embedded ?? data
         var metadata = result.metadata.merging(snapshot.mediaFields) { current, _ in current }

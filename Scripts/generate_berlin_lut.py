@@ -40,11 +40,15 @@ def colour_gate(s: float, v: float) -> float:
 
 def skin_weight(h: float, s: float, v: float) -> float:
     # LUTSKIN1101 (user): faces turned half skin, half grey because skin sits on the red band's fade.
-    # Only the narrow skin range keeps colour — orange-red hue 10–34°, saturation 0.18–0.52, lit (v > 0.35).
-    # LUTSKIN1101B (user: "Berlin became a plain picture"): the first, wider range kept wood, walls and warm
-    # light in colour too, so it was narrowed to this window.
-    sat = min(1.0, max(0.0, (s - 0.18) / 0.08)) * min(1.0, max(0.0, (0.52 - s) / 0.08))
-    return band(h, 22, 6, 12) * sat * min(1.0, max(0.0, (v - 0.35) / 0.15))
+    # LUTSKIN1101C (user): the whole face should read evenly, halfway between grey and its own colour —
+    # so the window is wide and soft (hue 6–40°, saturation 0.10–0.65, lit) and the colour it keeps is
+    # only half-saturated (SKIN_KEEP), which also keeps warm wood and walls from looking like a plain photo.
+    sat = min(1.0, max(0.0, (s - 0.10) / 0.12)) * min(1.0, max(0.0, (0.56 - s) / 0.10))  # LUTGRAY1101
+    # LUTSKIN1101E (user selfie): lips (≈6°) are part of the face, so the hue window reaches 0°.
+    return band(h, 18, 14, 26) * sat * min(1.0, max(0.0, (v - 0.22) / 0.18))
+
+
+SKIN_KEEP = 0.5   # LUTGRAY1101 (user: Berlin's grey got weak): back to halfway grey/original
 
 
 def grade_with(keep, grey_tint, keep_skin=False):
@@ -54,9 +58,12 @@ def grade_with(keep, grey_tint, keep_skin=False):
         if keep_skin:
             k = skin_weight(h, s, v)
             if k > 0:
-                # Skin is not boosted like the primaries: natural saturation, same tone curve.
-                sr, sg, sb = colorsys.hsv_to_rgb(h, s * 0.85, min(1.0, tone(v) * 0.96))
+                # Skin leaves the red primary: a boosted red made lips look painted on a grey face.
+                w *= 1 - k
+                # Skin is not boosted like the primaries: its own colour, blended halfway into grey.
+                sr, sg, sb = colorsys.hsv_to_rgb(h, s, min(1.0, tone(v) * 0.96))
                 base = grade_plain(r, g, b, h, s, v, w)
+                k *= SKIN_KEEP
                 return tuple(min(1.0, max(0.0, c0 * (1 - k) + c1 * k))
                              for c0, c1 in zip(base, (sr, sg, sb)))
         return grade_plain(r, g, b, h, s, v, w)

@@ -7,6 +7,9 @@ import Metal
 import CameraCore
 import SensorEngine
 import CameraQualityRender
+import CameraContracts
+import CameraMediaProcessing
+import LUTKit
 
 enum HorizonLockProcessingError: LocalizedError {
     case motionUnavailable
@@ -75,6 +78,12 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
 
     private let lock = NSLock()
     private let mode: HorizonLockMode
+    /// LUTLIVE1101 (user: LUT first, right after the sensor): while a take records, its full-frame
+    /// LUT is applied to the sensor image inside this render, ahead of the leveling crop/rotation,
+    /// so the deferred job does not re-encode the take only to grade it. nil outside a take.
+    private var liveLUT: HorizonLiveLUT?
+    private var liveLUTGraded = 0
+    private var liveLUTMissed = 0
     // VIDBLK926C: on a low-end device (A13) the Metal leveling render feeds the
     // recorder an empty/black buffer. When this is set the processor passes the
     // raw camera frame straight through (no leveling) so preview and recording
@@ -266,6 +275,54 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     /// hardware where the Metal render feeds the recorder a black buffer.
     func setForcePassthrough(_ enabled: Bool) {
         lock.withLock { forcePassthrough = enabled }
+    }
+
+    /// LUTLIVE1101: whether takes grade live inside the Horizon render. Off on every device: in the
+    /// Core Image form it cost frames — iPhone 11 Pro 4K30: 28.5 ms p95 per frame, a 0.27 s stall and
+    /// 10–13 frames lost even after warm-up; iPhone 18 Pro Max: a 1 s stall, 40 frames lost and the
+    /// take stopped at ~30 s, while the same take without the live LUT ran 60 s with none lost.
+    /// Takes keep the deferred grade (CRITFL1005) until a Metal cube lookup is measured clean.
+    static let liveLUTSupported = false
+
+    /// LUTLIVE1101: set before the take's sink is attached and cleared after it is detached, so
+    /// every recorded frame is graded exactly once. Resets the frame counters.
+    func setLiveLUT(_ item: CameraLUTItem?, intensity: Double) {
+        let lut = item.map {
+            HorizonLiveLUT(item: $0, intensity: min(max(intensity, 0), 1),
+                           prepared: CameraLUTRenderer.prepareCubeData(for: $0))
+        }
+        // First use of a cube compiles its Core Image kernel; on iPhone 11 Pro that stalled the first
+        // graded 4K frame by ~0.27 s (13 frames lost). Compile it here, before the take's sink exists.
+        if let lut { warmUp(lut) }
+        lock.withLock {
+            liveLUT = lut
+            liveLUTGraded = 0
+            liveLUTMissed = 0
+        }
+    }
+
+    /// LUTLIVE1101: renders a small frame through the same graph (cube, crop, rotation) in each
+    /// capture format, so the take's first frame does not pay for kernel compilation.
+    private func warmUp(_ lut: HorizonLiveLUT) {
+        let formats = [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+        for format in formats {
+            var source: CVPixelBuffer?
+            var destination: CVPixelBuffer?
+            let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary
+            guard CVPixelBufferCreate(kCFAllocatorDefault, 64, 48, format, attributes, &source) == kCVReturnSuccess,
+                  CVPixelBufferCreate(kCFAllocatorDefault, 64, 48, format, attributes, &destination) == kCVReturnSuccess,
+                  let source, let destination,
+                  let graded = Self.graded(CIImage(cvPixelBuffer: source), source: source, lut: lut) else { continue }
+            let image = graded.transformed(by: CGAffineTransform(translationX: 32, y: 24)
+                .rotated(by: 0.01).translatedBy(x: -32, y: -24))
+                .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 48))
+            context.render(image, to: destination, bounds: CGRect(x: 0, y: 0, width: 64, height: 48), colorSpace: nil)
+        }
+    }
+
+    /// LUTLIVE1101: frames graded live, and frames that had to leave ungraded (render failure).
+    var liveLUTCounts: (graded: Int, missed: Int) {
+        lock.withLock { (liveLUTGraded, liveLUTMissed) }
     }
 
     func setOrientation(
@@ -482,7 +539,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             lock.withLock { pipeline.nilNotStarted += 1 }
             // Never withhold a frame from preview: an unstarted processor passes
             // the original through uncorrected instead of freezing the preview.
-            return Self.passthroughFrame(sampleBuffer)
+            return fallbackFrame(sampleBuffer)
         }
         if motionSource.readiness == .failed {
             publishReadiness(.failed)
@@ -492,7 +549,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             // rather than stalling it (this was the "화면 멈춤": process() kept
             // returning nil so CameraVideoDataMultiplexer never forwarded a
             // frame to the preview sink, and it froze for 20+ seconds).
-            return Self.passthroughFrame(sampleBuffer)
+            return fallbackFrame(sampleBuffer)
         }
         guard let source = CMSampleBufferGetImageBuffer(sampleBuffer),
               CMSampleBufferGetNumSamples(sampleBuffer) > 0 else {
@@ -586,7 +643,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 // alive with the uncorrected frame instead of returning nil,
                 // which froze the preview until motion recovered (often never
                 // while the phone stayed still).
-                return Self.passthroughFrame(sampleBuffer)
+                return fallbackFrame(sampleBuffer)
             }
             let held = lock.withLock { lastTransform }
             heldRotationDegrees = held?.heldRotationDegrees(rollEnabled: rollEnabled) ?? 0
@@ -691,7 +748,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             // the preview sink and freezes the viewfinder permanently. Hand the
             // original (uncorrected) frame through so the preview keeps moving
             // while the transient render error clears.
-            return Self.passthroughFrame(sampleBuffer)
+            return fallbackFrame(sampleBuffer)
         }
         let previousRotationDegrees = lock.withLock { () -> Double? in
             let previous = lastTransform?.rotationDegrees
@@ -821,7 +878,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             return nil
         }
         let allocationSeconds = ProcessInfo.processInfo.systemUptime - allocationStart
-        if let metalRenderer {
+        // LUTLIVE1101: the Metal leveling shader has no colour cube, so a graded take renders in
+        // Core Image, where the cube and the leveling fuse into one pass.
+        let lut = lock.withLock { liveLUT }
+        if lut == nil, let metalRenderer {
             let metalStart = ProcessInfo.processInfo.systemUptime
             if metalRenderer.render(
                 source: source,
@@ -855,7 +915,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             width: dimensions.width,
             height: dimensions.height
         )
-        let image = transformedImage(source, transform: transform)
+        guard let image = transformedImage(source, transform: transform, lut: lut) else {
+            return nil
+        }
         // A bi-planar destination carries its own YCbCr matrix, so Core Image
         // must derive the conversion from the buffer instead of an RGB space.
         let colorSpace: CGColorSpace? = Self.isBiPlanarYUV(pixelFormat)
@@ -874,8 +936,59 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             pipeline.allocationSeconds += allocationSeconds
             pipeline.ciRenderSeconds += ciRenderSeconds
             lastOutputPixelFormat = pixelFormat
+            if lut != nil { liveLUTGraded += 1 }
         }
         return destination
+    }
+
+    /// The uncorrected frame handed on when leveling cannot run. While a live LUT is set the frame
+    /// is still graded (LUTLIVE1101), so a take never mixes graded and ungraded frames; only a
+    /// failed render leaves it ungraded, and that is counted.
+    private func fallbackFrame(_ sampleBuffer: CMSampleBuffer) -> HorizonLockFrame {
+        let passthrough = Self.passthroughFrame(sampleBuffer)
+        guard let lut = lock.withLock({ liveLUT }) else { return passthrough }
+        guard let source = CMSampleBufferGetImageBuffer(sampleBuffer),
+              let image = Self.graded(CIImage(cvPixelBuffer: source), source: source, lut: lut) else {
+            lock.withLock { liveLUTMissed += 1 }
+            return passthrough
+        }
+        let pixelFormat = CVPixelBufferGetPixelFormatType(source)
+        guard let destination = makePixelBuffer(
+            width: CVPixelBufferGetWidth(source),
+            height: CVPixelBufferGetHeight(source),
+            pixelFormat: pixelFormat
+        ) else {
+            lock.withLock { liveLUTMissed += 1 }
+            return passthrough
+        }
+        let colorSpace: CGColorSpace? = Self.isBiPlanarYUV(pixelFormat)
+            ? nil
+            : CVImageBufferGetColorSpace(source)?.takeUnretainedValue()
+                ?? CGColorSpace(name: CGColorSpace.sRGB)
+        context.render(image, to: destination, bounds: image.extent, colorSpace: colorSpace)
+        copyPropagatedAttachments(
+            from: source,
+            to: destination,
+            signature: "\(CVPixelBufferGetWidth(source))x\(CVPixelBufferGetHeight(source)):\(pixelFormat)"
+        )
+        guard let output = makeSampleBuffer(destination, matching: sampleBuffer) else {
+            lock.withLock { liveLUTMissed += 1 }
+            return passthrough
+        }
+        lock.withLock { liveLUTGraded += 1 }
+        return HorizonLockFrame(sampleBuffer: output, transform: passthrough.transform)
+    }
+
+    /// LUTLIVE1101: the same full-frame grade the deferred LUT export applies
+    /// (CameraLUTVideoProcessor), evaluated in the source's colour contract.
+    private static func graded(_ image: CIImage, source: CVPixelBuffer, lut: HorizonLiveLUT) -> CIImage? {
+        CameraLUTRenderer.filteredImage(
+            image,
+            item: lut.item,
+            intensity: lut.intensity,
+            colorContract: CameraVideoColorProfile.read(from: source).colorContract,
+            preparedCubeData: lut.prepared
+        )
     }
 
     /// Applies the fixed crop and the per-frame rotation. The source is reduced
@@ -883,9 +996,15 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     /// only the pixels it needs, and a level frame skips the rotation entirely.
     private func transformedImage(
         _ source: CVPixelBuffer,
-        transform: HorizonLockTransform
-    ) -> CIImage {
-        let sourceImage = CIImage(cvPixelBuffer: source)
+        transform: HorizonLockTransform,
+        lut: HorizonLiveLUT? = nil
+    ) -> CIImage? {
+        var sourceImage = CIImage(cvPixelBuffer: source)
+        // LUTLIVE1101: grade the sensor image first; the crop and rotation below only move pixels.
+        if let lut {
+            guard let graded = Self.graded(sourceImage, source: source, lut: lut) else { return nil }
+            sourceImage = graded
+        }
         let dimensions = transform.outputDimensions
         guard dimensions.isValid else { return sourceImage }
         if abs(transform.rotationDegrees) < Self.levelRotationToleranceDegrees,
@@ -1165,4 +1284,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         let seconds = CMTimeGetSeconds(presentationTime)
         return seconds.isFinite ? seconds : nil
     }
+}
+
+/// LUTLIVE1101: a take's full-frame LUT, prepared once when the take starts.
+struct HorizonLiveLUT: @unchecked Sendable {
+    let item: CameraLUTItem
+    let intensity: Double
+    let prepared: CameraPreparedLUTCube?
 }

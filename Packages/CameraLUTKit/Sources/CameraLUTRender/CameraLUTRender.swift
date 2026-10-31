@@ -106,7 +106,10 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         lut: CubeLUT,
         intensity: Double,
         colorContract: CameraImageColorContract = .displayP3SDR,
-        preparedCube: CameraPreparedLUTCube? = nil
+        preparedCube: CameraPreparedLUTCube? = nil,
+        canvas: CGRect? = nil,
+        faces: [CGRect] = [],
+        sensor: CameraLUTSensorContext? = nil
     ) throws -> CIImage {
         try validate(colorContract)
         let amount = LUTIntensity.clamped(intensity)
@@ -131,21 +134,34 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         // `colorContract.working` here applied Rec.709-authored cubes on
         // Display P3 coordinates and darkened/saturated the rendered image.
         filter.setValue(Self.cubeInputColorSpace, forKey: "inputColorSpace")
-        guard var output = filter.outputImage else {
+        guard let cubed = filter.outputImage else {
             throw CameraLUTRenderError.outputUnavailable
         }
-        if amount < 1 {
-            guard let blend = CIFilter(name: "CIBlendWithAlphaMask") else {
-                throw CameraLUTRenderError.filterUnavailable
-            }
-            let mask = CIImage(
-                color: CIColor(red: 1, green: 1, blue: 1, alpha: amount)
-            )
-                .cropped(to: source.extent)
-            blend.setValue(output, forKey: kCIInputImageKey)
-            blend.setValue(source, forKey: kCIInputBackgroundImageKey)
-            blend.setValue(mask, forKey: kCIInputMaskImageKey)
-            output = blend.outputImage ?? output
+        func blended(_ amount: Double) -> CIImage {
+            guard amount < 1 else { return cubed }
+            let mask = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: amount)).cropped(to: source.extent)
+            return cubed.applyingFilter("CIBlendWithAlphaMask", parameters: [
+                kCIInputBackgroundImageKey: source, kCIInputMaskImageKey: mask
+            ])
+        }
+        var output = blended(amount)
+        // LUTFACE1101: faces get the look more lightly (one more cube-free blend, no second cube pass).
+        let frame = canvas ?? source.extent
+        if !faces.isEmpty, !frame.isInfinite,
+           let strength = CameraLUTFaceGuard.strength(forIdentifier: lut.descriptor.identifier),
+           let faceMask = CameraLUTFaceGuard.mask(faces: faces, canvas: frame) {
+            output = blended(amount * (1 - strength)).applyingFilter("CIBlendWithAlphaMask", parameters: [
+                kCIInputBackgroundImageKey: output, kCIInputMaskImageKey: faceMask
+            ])
+        }
+        // SENSLUT1101: corrections from the sensor's gain and white balance for this picture.
+        if let sensor, !frame.isInfinite {
+            output = CameraLUTSensorAdaptation.apply(to: output, cube: prepared, context: sensor,
+                                                     amount: amount, canvas: frame)
+        }
+        // LUTFORM1101: the look's position-dependent part (vignette, bloom, halation, paper).
+        if let finish = CameraLUTFinish.finish(forIdentifier: lut.descriptor.identifier) {
+            output = finish.apply(to: output, canvas: canvas ?? source.extent, amount: amount)
         }
         return output.cropped(to: source.extent)
     }
@@ -170,7 +186,7 @@ public final class CameraLUTRenderer: @unchecked Sendable {
     public func jpegRepresentation(
         of image: CIImage,
         colorContract: CameraImageColorContract = .displayP3SDR,
-        quality: Double = 0.97,
+        quality: Double = 1.0,  // PHOTOQ1101 (user: no compression)
         metadata: CGImageMetadata? = nil,
         properties: [CFString: Any] = [:]
     ) throws -> Data {
@@ -201,7 +217,7 @@ public final class CameraLUTRenderer: @unchecked Sendable {
     public func heifRepresentation(
         of image: CIImage,
         colorContract: CameraImageColorContract = .displayP3SDR,
-        quality: Double = 0.97,
+        quality: Double = 1.0,  // PHOTOQ1101 (user: no compression)
         metadata: CGImageMetadata? = nil,
         properties: [CFString: Any] = [:]
     ) throws -> Data {

@@ -46,6 +46,24 @@ final class DeferredCaptureJournalStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), original)
     }
 
+    /// LUTLIVE1101: a take graded live keeps that fact across a journal round trip; older
+    /// journals without the key read as not graded, so they are still graded once.
+    func testLiveBakedLUTFlagRoundTripsAndDefaultsOff() throws {
+        let directory = fixture.appendingPathComponent("live", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let source = directory.appendingPathComponent("source.mov")
+        try Data("original".utf8).write(to: source)
+        let store = DeferredCaptureJournalStore(rootDirectory: fixture)
+        let baked = DeferredCaptureJob(directory: directory, originalVideoURLs: [source], lutBakedLive: true)
+        try store.writeJournal(baked)
+        XCTAssertTrue(try store.readJob(at: store.journalURL(for: baked)).stored.lutBakedLive)
+        let plain = DeferredCaptureJob(directory: directory, originalVideoURLs: [source])
+        try store.writeJournal(plain)
+        let plainURL = store.journalURL(for: plain)
+        XCTAssertFalse(try String(contentsOf: plainURL, encoding: .utf8).contains("lutBakedLive"))
+        XCTAssertFalse(try store.readJob(at: plainURL).stored.lutBakedLive)
+    }
+
     func testReadRelocationPreservesStoredOldPathAndCurrentCheckpointKeys() throws {
         let suffix = "Library/Application Support/ShotGuide/DualCaptures/take"
         let old = fixture.appendingPathComponent("old").appendingPathComponent(suffix, isDirectory: true)

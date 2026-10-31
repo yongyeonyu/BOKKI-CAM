@@ -1735,7 +1735,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         defaults.set(try JSONEncoder().encode(RegionalLUTPreference()), forKey: key)
         let controller = CameraCaptureController(capability: .init(hasBackCamera: true))
         controller.settings.mode = .cinematic
-        for _ in 0..<200 where controller.availableLUTs.isEmpty {
+        // The bundled library (30 cubes) takes about 2 s to parse on device; allow 5 s.
+        for _ in 0..<500 where controller.availableLUTs.isEmpty {
             try await Task.sleep(for: .milliseconds(10))
         }
         let item = try XCTUnwrap(controller.availableLUTs.first { !$0.isIdentity })
@@ -1797,7 +1798,7 @@ final class CameraFeatureModelsTests: XCTestCase {
             XCTAssertFalse(controller.isBusy, "Cancelled startup must release its busy state")
             controller.start()
             try await waitForReady()
-            for _ in 0..<200 where controller.availableLUTs.isEmpty {
+            for _ in 0..<500 where controller.availableLUTs.isEmpty {
                 try await Task.sleep(for: .milliseconds(10))
             }
             let lut = try XCTUnwrap(controller.availableLUTs.first { !$0.isIdentity })

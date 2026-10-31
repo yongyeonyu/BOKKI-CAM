@@ -1,11 +1,13 @@
 @preconcurrency import AVFoundation
 @preconcurrency import CoreLocation
+import CoreLocation
 import CoreMedia
 import Darwin
 import Foundation
 import ImageIO
 import CameraCore
 import CameraMediaProcessing
+import LUTKit
 import UIKit
 
 /// The app's marketing version and build number.
@@ -116,6 +118,11 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
     let appVersion: String
     let buildNumber: String
     let mediaFields: [String: String]
+
+    /// SENSLUT1101: the sensor state recorded with a take or still, if it was.
+    var sensorContext: CameraLUTSensorContext? {
+        CameraLUTSensorContext(userComment: mediaFields.map { "\($0.key)=\($0.value)" }.joined(separator: ";"))
+    }
 
     static func current(
         capturedAt: Date = Date(),
@@ -233,6 +240,7 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             properties[kCGImagePropertyGPSDictionary] = location.imageGPSDictionary
         }
 
+        properties[kCGImageDestinationLossyCompressionQuality] = 1.0  // PHOTOQ1101 (user: no compression, at least Apple's size)
         CGImageDestinationAddImageFromSource(destination, source, 0, properties)
         for auxiliaryType in Self.auxiliaryTypes {
             guard let auxiliary = CGImageSourceCopyAuxiliaryDataInfoAtIndex(
@@ -498,5 +506,52 @@ final class CameraLocationService: NSObject, @preconcurrency CLLocationManagerDe
 
     private func notifyStatus() {
         statusDidChange?(statusText)
+    }
+}
+
+/// STAMP1101 (user: place line in English, from the map): reverse-geocoded place names for the photo
+/// stamp. `name(near:)` never waits: it returns a name cached within 300 m and, when none is cached,
+/// starts a lookup so the next shot nearby has one. Offline, the place line is simply left out.
+final class PhotoStampPlaceNames: @unchecked Sendable {
+    static let shared = PhotoStampPlaceNames()
+
+    private let lock = NSLock()
+    private var cached: (location: CLLocation, name: String)?
+    private var lookingUp = false
+    private let geocoder = CLGeocoder()
+
+    func name(near location: CLLocation) -> String? {
+        lock.lock()
+        let hit = cached.flatMap { $0.location.distance(from: location) <= 300 ? $0.name : nil }
+        let start = hit == nil && !lookingUp
+        if start { lookingUp = true }
+        lock.unlock()
+        if start { lookUp(location) }
+        return hit
+    }
+
+    /// Warms the cache for the current position (called when the camera gets a location fix).
+    func prefetch(_ location: CLLocation) {
+        _ = name(near: location)
+    }
+
+    private func lookUp(_ location: CLLocation) {
+        geocoder.reverseGeocodeLocation(location, preferredLocale: Locale(identifier: "en_US")) { [weak self] marks, _ in
+            guard let self else { return }
+            let name = marks?.first.flatMap(Self.line(for:))
+            self.lock.withLock {
+                if let name { self.cached = (location, name) }
+                self.lookingUp = false
+            }
+        }
+    }
+
+    /// `Seongsu-dong, Seoul` — the neighbourhood and the city, the way a travel stamp reads.
+    static func line(for mark: CLPlacemark) -> String? {
+        let parts = [mark.subLocality ?? mark.name, mark.locality ?? mark.administrativeArea]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+        var unique: [String] = []
+        for part in parts where !unique.contains(part) { unique.append(part) }
+        return unique.isEmpty ? (mark.country) : unique.joined(separator: ", ")
     }
 }
