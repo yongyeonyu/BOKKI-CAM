@@ -51,7 +51,11 @@ xcrun devicectl device process launch --terminate-existing --device 00008030-001
 ```
 xcrun devicectl device process launch --terminate-existing --device 00008030-001628201AD2802E com.taption.shotguide -- -ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun -ShotGuideUITestPerformanceSoak -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingCycles 1 -ShotGuideUITestRecordingSeconds 600 -ShotGuideUITestMinimumFreeBytes 6000000000
 ```
-결과: (측정 중 — 끝나면 이 절을 채운다) 산출물 `/private/tmp/SG2801-devlogs/S2HW/base-soak10/`.
+- 첫 시도(2026-10-31 23:59)는 무효: 시작 직후 다른 프로젝트 앱과 S3 빌드 설치가 기기를 차지해 BOKKI CAM이 백그라운드로 밀렸다(`base-soak10-INVALID-backgrounded/`).
+- 유효 기준 소크(2026-11-01 01:49, 같은 기준 앱 재설치, 장면은 §1과 다른 밝은 책상 위): 600.38 s, 18,008프레임, 30.000 fps, 3024×4032, 누락 추정 6, PTS 역행 0, 간격 p95 33.4 ms / 최대 133.3 ms, 콜백 p95 3.5 ms, CPU 260.1 s, peak RSS 241.5 MB, 열 nominal → fair(serious 없음), 정지→원본 저장 5,809 ms. 산출물 `/private/tmp/SG2801-devlogs/S2HW/ab-A-soak/run/33CE70B9-A63E-43F2-8BA1-99052842DA60/`. 프로브 `failed`는 저장 자산 확인기의 기존 문제(녹화·저장은 정상).
+
+## 1b. 같은 장면 재측정 (2026-11-01 00:50, 기기 위치가 바뀐 뒤)
+- 기기가 다른 세션 작업 중 옮겨져 장면이 바뀌었으므로 A/B 비교는 S2-HWPATH §2의 같은 장면 연속 측정(기준 앱 재설치)을 쓴다. 그 기준값: 모드 전환 중앙값 668 ms, 첫 사진 2,365 ms(중앙값 1,680), peak RSS 396.7 MB.
 
 ## 3. 이 기준선으로 말할 수 없는 것
 - 배터리 감소: 충전 중이라 측정 불가.
