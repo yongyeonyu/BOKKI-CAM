@@ -236,19 +236,55 @@ enum PortraitDepthBlurRenderer {
 
 extension PortraitLightingRenderer {
     /// ADJ1030: person matte (white = person) from the capture's portrait matte, or from Vision.
-    static func personMatte(for image: CIImage, matte: CIImage?) -> CIImage? {
+    static func personMatte(for image: CIImage, matte: CIImage?, disparity: CIImage? = nil) -> CIImage? {
         if let matte {
             return CameraMaskCompositor.normalizedMask(matte, to: image.extent)
         }
-        guard let background = try? CameraPersonMaskRenderer.backgroundMask(
+        if let background = try? CameraPersonMaskRenderer.backgroundMask(
             for: image,
             quality: CameraPersonMaskQualityPolicy.quality(for: .stillPhoto),
             maximumDimension: 2048,
             requiresPerson: true,
             feathersEdges: false
-        ) else { return nil }
-        return CameraMaskCompositor.normalizedMask(background, to: image.extent)
-            .applyingFilter("CIColorInvert")
+        ) {
+            return CameraMaskCompositor.normalizedMask(background, to: image.extent)
+                .applyingFilter("CIColorInvert")
+        }
+        // LUTMASK1031: no person was found (an object, a pet), so the Subject LUT had nothing to
+        // grade and the photo came out unchanged. The nearer-than-average part of the depth map
+        // stands in for the subject.
+        return disparity.flatMap { depthSubjectMask($0, extent: image.extent) }
+    }
+
+    /// Soft mask of what is closer than the scene average, from a disparity map (larger = nearer).
+    static func depthSubjectMask(_ disparity: CIImage, extent: CGRect) -> CIImage? {
+        guard disparity.extent.width > 0, disparity.extent.height > 0, extent.width > 0 else { return nil }
+        let fitted = disparity
+            .transformed(by: CGAffineTransform(translationX: -disparity.extent.minX, y: -disparity.extent.minY))
+            .transformed(by: CGAffineTransform(scaleX: extent.width / disparity.extent.width,
+                                               y: extent.height / disparity.extent.height))
+            .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+        let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
+        var pixel = [Float](repeating: 0, count: 4)
+        let average = fitted.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: fitted.extent)])
+        context.render(average, toBitmap: &pixel, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                       format: .RGBAf, colorSpace: nil)
+        let mean = max(pixel[0], 0.02)
+        let slope = CGFloat(6 / mean)
+        let threshold = CGFloat(mean * 1.1)
+        return fitted
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: slope, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: slope, y: 0, z: 0, w: 0),
+                "inputBVector": CIVector(x: slope, y: 0, z: 0, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputBiasVector": CIVector(x: -slope * threshold, y: -slope * threshold, z: -slope * threshold, w: 1)
+            ])
+            .applyingFilter("CIColorClamp", parameters: [
+                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
+            ])
+            .cropped(to: extent)
     }
 
     /// Subject and background get their own LUT (or none), alpha-blended through a feathered matte.
@@ -285,7 +321,7 @@ extension PortraitLightingRenderer {
         guard let image = CIImage(data: review.imageData, options: [.applyOrientationProperty: true]),
               let aux = review.auxiliaryImages() else { return nil }
         let disparity = aux.disparity
-        let matte = personMatte(for: image, matte: aux.matte)
+        let matte = personMatte(for: image, matte: aux.matte, disparity: disparity)
         let graded = gradedPortraitImage(image, matte: matte, subject: subject, background: background)
         let output = PortraitDepthBlurRenderer.render(image: graded, disparity: disparity, matte: matte, fNumber: fNumber)
         return encode(output ?? graded, codec: review.codec, sourceData: review.imageData)
@@ -361,7 +397,7 @@ final class PortraitDepthPreviewSource: @unchecked Sendable {
         let small = full.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         image = small
         disparity = aux.disparity
-        matte = PortraitLightingRenderer.personMatte(for: small, matte: aux.matte)
+        matte = PortraitLightingRenderer.personMatte(for: small, matte: aux.matte, disparity: aux.disparity)
     }
 
     func render(fNumber: Double, subject: CameraLUTItem?, background: CameraLUTItem?) -> UIImage? {

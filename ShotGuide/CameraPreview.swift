@@ -9,6 +9,9 @@ import struct CameraCore.CameraOrientationResolution
 import enum CameraCore.MultiPhotoFocusPointMapper
 import struct CameraCore.OverlayVectorDocument
 import enum CameraCore.HorizonLockMode
+import enum CameraCore.HorizonLeveling
+import enum CameraCore.PhotoHorizonPreviewPolicy
+import Combine
 import enum CameraCore.HorizonLockGeometry
 import enum CameraCore.VideoFramingGeometry
 import CameraOverlayKit
@@ -2240,6 +2243,20 @@ final class DualAspectPreviewView: UIView {
 /// service owns all capture graph mutations; this view lays out the two previews.
 struct MultiCamPreview: UIViewRepresentable {
     @EnvironmentObject private var customization: CameraPreviewCustomization
+    /// HZPREV1031: with Horizon on the panes show the whole sensor frame; this rotates each one to level.
+    var horizonLevelMonitor: HorizonPreviewRoll?
+    /// nil = Auto fit (the crop follows the tilt).
+    var horizonLevelFixedCropRadians: Double?
+
+    var horizonLevelCropped = false
+
+    func levelingPreview(monitor: HorizonPreviewRoll, fixedCropRadians: Double?, cropped: Bool) -> MultiCamPreview {
+        var copy = self
+        copy.horizonLevelMonitor = monitor
+        copy.horizonLevelFixedCropRadians = fixedCropRadians
+        copy.horizonLevelCropped = cropped
+        return copy
+    }
     let allowsCustomization: Bool
     let fillsPreviewBounds: Bool
     let automaticallyTilesPanes: Bool
@@ -2361,6 +2378,9 @@ struct MultiCamPreview: UIViewRepresentable {
         view.onPaneFramesChanged = onPaneFramesChanged
         view.onVideoFramesChanged = onVideoFramesChanged
         view.freePiPScreenLayout = freePiPLayout
+        view.horizonLevelFixedCropRadians = horizonLevelFixedCropRadians
+        view.horizonLevelCropped = horizonLevelCropped
+        view.horizonLevelMonitor = horizonLevelMonitor
         view.configure(
             session: session,
             captureSessionCoordinator: captureSessionCoordinator,
@@ -2396,6 +2416,55 @@ struct MultiCamPreview: UIViewRepresentable {
 
 final class MultiCamPreviewView: UIView {
     var customization: CameraPreviewCustomization?
+
+    /// HZPREV1031: the level monitor drives the pane rotation without re-rendering the SwiftUI screen.
+    var horizonLevelMonitor: HorizonPreviewRoll? {
+        didSet {
+            guard horizonLevelMonitor !== oldValue else { return }
+            levelObservation = horizonLevelMonitor?.objectWillChange.sink { [weak self] _ in
+                DispatchQueue.main.async { self?.applyHorizonLevel() }
+            }
+            applyHorizonLevel()
+        }
+    }
+    var horizonLevelFixedCropRadians: Double? {
+        didSet { if horizonLevelFixedCropRadians != oldValue { applyHorizonLevel() } }
+    }
+    /// LEVVIEW1031: magnify each pane to its saved crop instead of showing the whole tilted frame.
+    var horizonLevelCropped = false {
+        didSet { if horizonLevelCropped != oldValue { applyHorizonLevel() } }
+    }
+    private var levelObservation: AnyCancellable?
+
+    private func applyHorizonLevel() {
+        let roll: Double
+        if horizonLockMode.isEnabled, let monitor = horizonLevelMonitor {
+            roll = HorizonLeveling.clampedRoll(
+                PhotoHorizonPreviewPolicy.correctionRadians(residual: monitor.radians ?? 0),
+                fixedCropRadians: horizonLevelFixedCropRadians
+            )
+        } else {
+            roll = 0
+        }
+        let angle = CGFloat(roll.isFinite ? -roll : 0)
+        frontLayerView.levelRotation = angle
+        backLayerView.levelRotation = angle
+        func zoom(for raster: CGSize?, bounds: CGSize) -> CGFloat {
+            guard horizonLockMode.isEnabled, horizonLevelCropped, roll.isFinite,
+                  horizonLevelFixedCropRadians != nil || abs(roll) > 0.5 * .pi / 180 else { return 1 }
+            // The pane's own aspect stands in for the raster before the format is known.
+            let size = raster.flatMap { $0.width > 1 && $0.height > 1 ? $0 : nil }
+                ?? CGSize(width: max(bounds.width, 1) * 4, height: max(bounds.height, 1) * 4)
+            let crop = HorizonLeveling.outputCropRect(
+                width: Int(size.width), height: Int(size.height), rollRadians: roll,
+                fixedCropRadians: horizonLevelFixedCropRadians
+            )
+            guard crop.width > 0, crop.height > 0 else { return 1 }
+            return max(1, min(size.width / crop.width, size.height / crop.height))
+        }
+        frontLayerView.levelZoom = zoom(for: frontOutputSize, bounds: frontLayerView.bounds.size)
+        backLayerView.levelZoom = zoom(for: backOutputSize, bounds: backLayerView.bounds.size)
+    }
 
     private enum PreviewConnectionState: Equatable {
         case cannotAdd
@@ -3122,9 +3191,15 @@ final class MultiCamPreviewView: UIView {
         case .changed where freePiPLayout != nil:
             guard let start = pipPanStartRect, let free = freePiPLayout else { return }
             var updated = configuration
-            updated.pipRect = free.moved(start, by: recognizer.translation(in: self),
-                mask: configuration.pipMask ?? .roundedRectangle,
-                outputAspectRatio: outputAspectRatio(for: pipPane))
+            let mask = configuration.pipMask ?? .roundedRectangle
+            // WGSNAP1031: weak magnet onto the layout grid.
+            let translation = recognizer.translation(in: self)
+            let snapped = FloatingWidgetSnap.snappedTranslation(
+                CGSize(width: translation.x, height: translation.y),
+                frame: free.pipFrame(start, mask: mask, outputAspectRatio: outputAspectRatio(for: pipPane)),
+                in: free.canvas)
+            updated.pipRect = free.moved(start, by: CGPoint(x: snapped.width, y: snapped.height),
+                mask: mask, outputAspectRatio: outputAspectRatio(for: pipPane))
             configuration = updated
             setNeedsLayout()
             onConfigurationChanged?(updated)
@@ -3442,6 +3517,18 @@ final class MultiCamPreviewView: UIView {
         private let overlayLayer = CAShapeLayer()
         private let focusLayer = CAShapeLayer()
         private weak var contentOverlay: UIView?
+        /// Rotation of the displayed sensor frame about the pane centre (radians, clockwise positive).
+        var levelRotation: CGFloat = 0 { didSet { if levelRotation != oldValue { applyLevelTransform() } } }
+        /// Magnification of the rotated frame ("Cropped view").
+        var levelZoom: CGFloat = 1 { didSet { if levelZoom != oldValue { applyLevelTransform() } } }
+
+        private func applyLevelTransform() {
+            guard let contentOverlay else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            contentOverlay.transform = CGAffineTransform(rotationAngle: levelRotation).scaledBy(x: levelZoom, y: levelZoom)
+            CATransaction.commit()
+        }
         var gridPreset = CameraGridPreset.off {
             didSet {
                 gridLayer.isHidden = gridLayers.isEmpty && !gridPreset.isVisible
@@ -3501,7 +3588,11 @@ final class MultiCamPreviewView: UIView {
         override func layoutSubviews() {
             super.layoutSubviews()
             layer.sublayers?.first?.frame = bounds
-            contentOverlay?.frame = bounds
+            if let contentOverlay {
+                contentOverlay.transform = .identity
+                contentOverlay.frame = bounds
+                contentOverlay.transform = CGAffineTransform(rotationAngle: levelRotation).scaledBy(x: levelZoom, y: levelZoom)
+            }
             photoLayer.frame = bounds
             gridLayer.frame = bounds
             gridLayer.path = gridLayers.isEmpty

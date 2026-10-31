@@ -1750,6 +1750,11 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     /// HZFIX1029: the tilt a fixed leveling crop is sized for (photo at an explicit
     /// resolution, and every video). Chosen in the sensor menu while Horizon is on.
     var horizonFixedCropAngle: HorizonFixedCropAngle = .default
+    /// VIDAUTO1031: video-type modes can follow the tilt like Photo's Auto: no fixed crop, the frame is
+    /// magnified only as far as the current tilt needs, and the output keeps the sensor size.
+    var videoHorizonAutoFit: Bool = false
+    /// The tilt the video crop is sized for; 0 means no fixed crop (Auto).
+    var videoFixedCropDegrees: Double { videoHorizonAutoFit ? 0 : Double(horizonFixedCropAngle.rawValue) }
     /// HZFIX1029: Photo "Auto" resolution — the largest leveled crop for the current tilt
     /// (the output size changes with the tilt). Off: `photoResolution` cropped for the
     /// fixed angle, so every photo has the same size up to that tilt.

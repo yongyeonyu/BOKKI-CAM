@@ -162,6 +162,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         shakeCropScale: Double = 1.0
     ) {
         self.mode = mode
+        self.fixedCropMaximumDegrees = fixedCropMaximumDegrees
         // HZSEIS1024: hardware EIS stays off while the gravity roll renderer runs
         // (it would warp roll too). Shake reduction comes from this gyro
         // translation path instead, gated by the user's stabilization intent.
@@ -207,6 +208,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     var isAvailable: Bool { motionSource.isAvailable }
 
     var modeValue: HorizonLockMode { mode }
+    /// HZANGLE1031: the angle the filter was built with; a processor built for another angle is not reusable.
+    private let fixedCropMaximumDegrees: Double?
+    var fixedCropMaximumDegreesValue: Double? { fixedCropMaximumDegrees }
     var rollEnabledValue: Bool { rollEnabled }
     var translationEnabledValue: Bool { translationEnabled }
     // STBAUT1011: supplied by the active sensor, never a guessed lens constant.
@@ -563,6 +567,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // A longer gap still reports failure so a dead sensor is never silent.
         var heldRotationDegrees: Double?
         var heldCropScale: Double?
+        var heldZoom = 1.0
         if measuredRoll != nil {
             lock.withLock { staleMotionStartHostTimestamp = nil }
         } else {
@@ -587,7 +592,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 return Self.passthroughFrame(sampleBuffer)
             }
             let held = lock.withLock { lastTransform }
-            heldRotationDegrees = held?.rotationDegrees ?? 0
+            heldRotationDegrees = held?.heldRotationDegrees(rollEnabled: rollEnabled) ?? 0
+            // HZHELD1031: a held rotation without its zoom exposed the frame corners (clamped edge
+            // pixels, i.e. stretched borders) for as long as the motion sample was missing.
+            heldZoom = held?.zoom ?? 1
             heldCropScale = held?.cropScale ?? HorizonLockGeometry.fixedCropScale(
                 width: width,
                 height: height,
@@ -616,6 +624,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 hostTimestamp: frameHostTimestamp,
                 rotationDegrees: heldRotationDegrees,
                 cropScale: heldCropScale,
+                zoom: heldZoom,
                 sourceWidth: width,
                 sourceHeight: height
             )
@@ -635,14 +644,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // shake strength's crop (5% / 10% / 15%). If roll is also on and needs a
         // larger crop, the larger one wins — one composed crop serves both.
         if translationEnabled, shakeCropScale > rawTransform.cropScale {
-            rawTransform = HorizonLockTransform(
-                presentationTimestamp: rawTransform.presentationTimestamp,
-                hostTimestamp: rawTransform.hostTimestamp,
-                rotationDegrees: rawTransform.rotationDegrees,
-                cropScale: shakeCropScale,
-                sourceWidth: rawTransform.sourceWidth,
-                sourceHeight: rawTransform.sourceHeight
-            )
+            rawTransform = rawTransform.applyingShakeCrop(shakeCropScale)
         }
         // HZSEIS1024: restored from STBOF1015A behind the translation flag.
         let stabOffset: (x: Double, y: Double)
@@ -677,15 +679,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // expressed for a y-down screen. Negating here makes the baked rotation
         // oppose the device roll (verified on device: the horizon now holds
         // level instead of rotating with the phone).
-        let transform = HorizonLockTransform(
+        let transform = rawTransform.forRenderer(
             presentationTimestamp: presentationTimestamp,
-            hostTimestamp: rawTransform.hostTimestamp,
-            rotationDegrees: rollEnabled ? -rawTransform.rotationDegrees : 0,
+            rollEnabled: rollEnabled,
             translationX: stabOffset.x,
-            translationY: stabOffset.y,
-            cropScale: rawTransform.cropScale,
-            sourceWidth: rawTransform.sourceWidth,
-            sourceHeight: rawTransform.sourceHeight
+            translationY: stabOffset.y
         )
         let renderStart = ProcessInfo.processInfo.systemUptime
         guard let rendered = render(source, transform: transform),

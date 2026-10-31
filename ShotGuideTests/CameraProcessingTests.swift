@@ -949,7 +949,7 @@ final class CameraProcessingTests: XCTestCase {
     func testCRTSAV1005SingleCreatorRetainsSelectedEffectsAndLegacyJobPlan() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("CRTSAV1005-plan-\(UUID())")
         let items = try await CameraLUTLibrary().load()
-        let lut = try XCTUnwrap(items.first { $0.id == "shotguide-teal_punch" })
+        let lut = try XCTUnwrap(items.first { $0.id == "shotguide-maldives_vivid" })
         let permitted = SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(mode: .creator, isSingleSensorCreator: true)
         let current = DeferredCaptureJob(directory: directory, originalVideoURLs: [directory.appendingPathComponent("native.mov")],
             lutCube: lut.cube, softwareApertureFNumber: 4.5, completesCompositionInForeground: true, denoise: permitted)
@@ -2507,7 +2507,7 @@ final class CameraProcessingTests: XCTestCase {
         }
         let originalBytes = try sources.map { try Data(contentsOf: $0) }
         let items = try await CameraLUTLibrary().load()
-        let lut = try XCTUnwrap(items.first { $0.id == "shotguide-teal_punch" })
+        let lut = try XCTUnwrap(items.first { $0.id == "shotguide-maldives_vivid" })
         for iteration in 0..<4 {
             let directory = root.appendingPathComponent("take-\(iteration)")
             let job = DeferredCaptureJob(directory: directory, originalVideoURLs: sources, lutCube: lut.cube,
@@ -2577,7 +2577,7 @@ final class CameraProcessingTests: XCTestCase {
         try FileManager.default.copyItem(at: source, to: secondSource)
         let bytes = try Data(contentsOf: source)
         let items = try await CameraLUTLibrary().load()
-        let lut = try XCTUnwrap(items.first { $0.id == "shotguide-teal_punch" })
+        let lut = try XCTUnwrap(items.first { $0.id == "shotguide-maldives_vivid" })
         let job = DeferredCaptureJob(directory: directory, originalVideoURLs: [source, secondSource], lutCube: lut.cube,
                                     completesCompositionInForeground: true)
         try await DeferredCaptureProcessing.shared.enqueue(job)
@@ -3066,7 +3066,7 @@ final class CameraProcessingTests: XCTestCase {
 
     func testLUTSET0908BundledLooksAreCompleteAndDistinct() async throws {
         let items = try await CameraLUTLibrary().load().filter { !$0.isUserImported }
-        XCTAssertEqual(items.map(\.name).dropFirst(), ["Teal Punch", "Golden Years", "Faded Memories", "Night Glow", "Emerald Film"])
+        XCTAssertEqual(items.map(\.name).dropFirst(), ["Seoul", "Maldives", "Rome", "Havana", "Bangkok", "Vienna", "Hanoi", "Tokyo", "Los Angeles", "Paris", "Oslo", "Copenhagen", "Berlin", "Prague", "Singapore", "Quebec", "Helsinki", "Reykjavik", "Istanbul", "Budapest", "Dublin", "Santorini", "Stockholm", "Amsterdam", "Bali", "Dubai", "Marrakech", "Lisbon", "Barcelona"])
         XCTAssertEqual(items.first?.id, "identity")
         let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let swatches = [(0.18, 0.18, 0.18), (0.65, 0.42, 0.30), (0.15, 0.40, 0.65), (0.25, 0.55, 0.20)]
@@ -4538,7 +4538,9 @@ final class CameraProcessingTests: XCTestCase {
         for (index, original) in [back, front].enumerated() {
             let photo = try XCTUnwrap(PHAsset.fetchAssets(withLocalIdentifiers: [identifiers[index]], options: nil).firstObject)
             let resource = try XCTUnwrap(PHAssetResource.assetResources(for: photo).first { $0.type == .video })
-            XCTAssertEqual(resource.originalFilename, CameraCaptureController.photoLibraryOriginalFilename(for: original))
+            // FILENAME1031: originals are saved as `<yyyyMMdd>_<HHmmss>_Original[_n].<ext>`.
+            XCTAssertNotNil(resource.originalFilename.range(of: #"^\d{8}_\d{6}_Original(_\d+)?\.\w+$"#,
+                                                            options: .regularExpression), resource.originalFilename)
             let readback = directory.appendingPathComponent("photos-\(index).mov")
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 PHAssetResourceManager.default().writeData(for: resource, toFile: readback, options: nil) { error in
@@ -5640,7 +5642,7 @@ final class CameraProcessingTests: XCTestCase {
         let bundledItems = try await CameraLUTLibrary().load()
         let item = try XCTUnwrap(
             bundledItems.first {
-                $0.id == "shotguide-teal_punch"
+                $0.id == "shotguide-maldives_vivid"
                     && !$0.isIdentity
                     && !$0.isUserImported
                     && $0.cube.descriptor.dimension == .threeD

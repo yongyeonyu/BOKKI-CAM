@@ -111,7 +111,7 @@ enum CaptureIdleScheduler {
                 task.expirationHandler = {
                     Task { @MainActor in cancelCurrentWork() }
                 }
-                processingTask = Task(priority: .utility) {
+                processingTask = Task(priority: .background) {
                     let complete = await CaptureProcessingQueue.shared.runPending(mode: .background)
                     task.setTaskCompleted(success: complete && !Task.isCancelled)
                     processingTask = nil
@@ -132,7 +132,7 @@ enum CaptureIdleScheduler {
         foregroundWakeState.request()
         guard priorityRecoveryTask == nil else { return }
         let interruptedWork = processingTask
-        priorityRecoveryTask = Task(priority: .utility) {
+        priorityRecoveryTask = Task(priority: .background) {
             defer {
                 priorityRecoveryTask = nil
                 // A new active/enqueue event may arrive while an old pass is cancelling.
@@ -145,7 +145,7 @@ enum CaptureIdleScheduler {
             while !Task.isCancelled,
                   foregroundWakeState.takeRequest(
                     isActive: UIApplication.shared.applicationState == .active,
-                    isRecording: CameraProcessingActivity.shared.isRecording,
+                    isRecording: CameraProcessingActivity.shared.isCaptureActive,
                     isCritical: ProcessInfo.processInfo.thermalState == .critical
                         || CameraDiagnostics.currentMemoryPressure == .critical
                   ) {
@@ -155,7 +155,7 @@ enum CaptureIdleScheduler {
                 _ = await CaptureProcessingQueue.shared.runPending(mode: .background)
             }
             guard !Task.isCancelled, UIApplication.shared.applicationState == .active,
-                  !CameraProcessingActivity.shared.isRecording,
+                  !CameraProcessingActivity.shared.isCaptureActive,
                   ProcessInfo.processInfo.thermalState != .critical,
                   CameraDiagnostics.currentMemoryPressure != .critical else { return }
             startAutoRetry()
@@ -170,7 +170,7 @@ enum CaptureIdleScheduler {
         guard !isControlledRecordingTest else { return }
         guard UIApplication.shared.applicationState == .active else { return }
         guard autoRetryTask == nil else { return }
-        autoRetryTask = Task(priority: .utility) {
+        autoRetryTask = Task(priority: .background) {
             for _ in 0..<DeferredCaptureProcessing.maximumAutoRetryAttempts {
                 guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { break }
                 _ = await CaptureProcessingQueue.shared.runPending(mode: .automaticRetry)

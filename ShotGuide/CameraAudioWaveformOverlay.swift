@@ -17,6 +17,14 @@ struct DockedAudioWidgetWidthPreferenceKey: PreferenceKey {
     }
 }
 
+/// WGSNAP1031: the cards' union at zero group offset, so the set is clamped by its real extent.
+private struct AudioWidgetGroupFramePreferenceKey: PreferenceKey {
+    static let defaultValue: CGRect = .null
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        value = value.union(nextValue())
+    }
+}
+
 private struct AudioWidgetScalePreferenceKey: PreferenceKey {
     static let defaultValue: [String: Double] = [:]
     static func reduce(value: inout [String: Double], nextValue: () -> [String: Double]) {
@@ -85,6 +93,7 @@ struct CameraAudioWaveformOverlay: View {
 
 struct AdjustableAudioWaveformOverlay: View {
     @State private var displayedScales: [String: Double] = [:]
+    @State private var groupFrame: CGRect = .null
     let snapshots: [AudioWaveformSnapshot]
     let readiness: AudioWaveformInputReadiness
     let isGlobalEditing: Bool
@@ -92,6 +101,12 @@ struct AdjustableAudioWaveformOverlay: View {
     let safeTop: CGFloat
     let safeLeading: CGFloat
     let orientation: CameraInterfaceOrientation
+    /// ROTWID1031: device rotation; each card turns in place like the other floating widgets.
+    let rotationDegrees: Double
+    /// MICGRP1031: the cards move only together, as one set.
+    @AppStorage("camera.waveform.group.offsetX") private var groupOffsetX = 0.0
+    @AppStorage("camera.waveform.group.offsetY") private var groupOffsetY = 0.0
+    @GestureState private var groupDrag: CGSize = .zero
 
     init(
         snapshots: [AudioWaveformSnapshot],
@@ -100,7 +115,8 @@ struct AdjustableAudioWaveformOverlay: View {
         minimumTop: CGFloat,
         safeTop: CGFloat = 0,
         safeLeading: CGFloat = 0,
-        orientation: CameraInterfaceOrientation = .portrait
+        orientation: CameraInterfaceOrientation = .portrait,
+        rotationDegrees: Double = 0
     ) {
         self.snapshots = snapshots
         self.readiness = readiness
@@ -109,6 +125,7 @@ struct AdjustableAudioWaveformOverlay: View {
         self.safeTop = safeTop
         self.safeLeading = safeLeading
         self.orientation = orientation
+        self.rotationDegrees = rotationDegrees
     }
 
     var body: some View {
@@ -121,30 +138,86 @@ struct AdjustableAudioWaveformOverlay: View {
                 )
                     .frame(width: min(max(240, proxy.size.width - CameraUIControlMetrics.audioWidgetVisualMargin * 2), 360))
                     .position(x: proxy.size.width / 2, y: proxy.size.height * 0.72)
+                    .allowsHitTesting(false)
             } else {
-                ForEach(Array(visibleSnapshots.enumerated()), id: \.element.id) { index, snapshot in
-                    AdjustableAudioWaveformCard(
-                        snapshot: snapshot,
-                        index: index,
-                        slotCount: visibleSnapshots.count,
-                        containerSize: proxy.size,
-                        isGlobalEditing: isGlobalEditing,
-                        minimumTop: minimumTop,
-                        safeTop: safeTop,
-                        safeLeading: safeLeading,
-                        orientation: orientation,
-                        dockedSlotScale: maximumDisplayedScale
-                    )
+                ZStack {
+                    ForEach(Array(visibleSnapshots.enumerated()), id: \.element.id) { index, snapshot in
+                        AdjustableAudioWaveformCard(
+                            snapshot: snapshot,
+                            index: index,
+                            slotCount: visibleSnapshots.count,
+                            containerSize: proxy.size,
+                            isGlobalEditing: isGlobalEditing,
+                            minimumTop: minimumTop,
+                            safeTop: safeTop,
+                            safeLeading: safeLeading,
+                            orientation: orientation,
+                            dockedSlotScale: maximumDisplayedScale,
+                            rotationDegrees: rotationDegrees
+                        )
+                    }
+                }
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                        .updating($groupDrag) { value, state, _ in state = value.translation }
+                        .onEnded { value in
+                            let offset = groupOffset(translation: value.translation, in: proxy.size)
+                            // DRAGDIAG1031: which clamp held the set at release, for the landscape lock report.
+                            let rawY = groupOffsetY + value.translation.height
+                            CameraDiagnostics.shared.record("audio_group_drag_ended", fields: [
+                                "orientation": orientation.isLandscape ? "landscape" : "portrait",
+                                "translation_x": String(format: "%.1f", value.translation.width),
+                                "translation_y": String(format: "%.1f", value.translation.height),
+                                "raw_offset_y": String(format: "%.1f", rawY),
+                                "result_offset_y": String(format: "%.1f", offset.height),
+                                "clamped_y": String(abs(rawY - offset.height) > 0.5),
+                                "group_frame": NSCoder.string(for: groupFrame),
+                                "canvas": NSCoder.string(for: proxy.size),
+                                "minimum_top": String(format: "%.1f", minimumTop),
+                                "safe_top": String(format: "%.1f", safeTop)
+                            ])
+                            groupOffsetX = offset.width
+                            groupOffsetY = offset.height
+                        }
+                )
+                .offset(groupOffset(translation: groupDrag, in: proxy.size))
+                .onPreferenceChange(AudioWidgetGroupFramePreferenceKey.self) { frame in
+                    if groupFrame != frame { groupFrame = frame }
                 }
             }
         }
         .ignoresSafeArea()
-        .allowsHitTesting(isGlobalEditing)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.audio.waveform")
         .onPreferenceChange(AudioWidgetScalePreferenceKey.self) { values in
             if displayedScales != values { displayedScales = values }
         }
+    }
+
+    /// WGSNAP1031: the set may go anywhere on screen; it is clamped by the cards' real extent while
+    /// dragging (so it never jumps back on release) and snaps weakly to the layout grid.
+    private func groupOffset(translation: CGSize, in size: CGSize) -> CGSize {
+        // GRPROT1031: the stored offset is shared by every orientation, so it can exceed this canvas
+        // (a portrait drop on a landscape screen). Start from the clamped value, or the drag first
+        // has to burn through the excess and the set seems stuck short of the edge.
+        let base = clampedGroupOffset(CGSize(width: groupOffsetX, height: groupOffsetY), in: size)
+        // MERGE1031: snap only while a drag is moving the set; the stored offset was already snapped on
+        // release, and snapping at rest pulled the docked set off its margin onto the screen edge.
+        guard translation != .zero else { return base }
+        let raw = CGSize(width: base.width + translation.width, height: base.height + translation.height)
+        guard !groupFrame.isNull, !groupFrame.isEmpty, size.width > 0, size.height > 0 else { return raw }
+        let canvas = CGRect(origin: .zero, size: size)
+        let snapped = FloatingWidgetSnap.snappedTranslation(raw, frame: groupFrame, in: canvas)
+        return clampedGroupOffset(snapped, in: size)
+    }
+
+    private func clampedGroupOffset(_ offset: CGSize, in size: CGSize) -> CGSize {
+        guard !groupFrame.isNull, !groupFrame.isEmpty, size.width > 0, size.height > 0 else { return offset }
+        let canvas = CGRect(origin: .zero, size: size)
+        return CGSize(
+            width: min(max(offset.width, canvas.minX - groupFrame.minX), max(canvas.minX - groupFrame.minX, canvas.maxX - groupFrame.maxX)),
+            height: min(max(offset.height, canvas.minY - groupFrame.minY), max(canvas.minY - groupFrame.minY, canvas.maxY - groupFrame.maxY)))
     }
 
     private var maximumDisplayedScale: Double {
@@ -188,6 +261,7 @@ private struct AdjustableAudioWaveformCard: View {
     let safeLeading: CGFloat
     let orientation: CameraInterfaceOrientation
     let dockedSlotScale: Double
+    let rotationDegrees: Double
 
     @AppStorage private var storedNormalizedX: Double
     @AppStorage private var storedNormalizedY: Double
@@ -260,7 +334,8 @@ private struct AdjustableAudioWaveformCard: View {
         safeTop: CGFloat,
         safeLeading: CGFloat,
         orientation: CameraInterfaceOrientation,
-        dockedSlotScale: Double
+        dockedSlotScale: Double,
+        rotationDegrees: Double
     ) {
         self.snapshot = snapshot
         self.index = index
@@ -272,6 +347,7 @@ private struct AdjustableAudioWaveformCard: View {
         self.safeLeading = safeLeading
         self.orientation = orientation
         self.dockedSlotScale = dockedSlotScale
+        self.rotationDegrees = rotationDegrees
         let key = Self.storageKey(for: snapshot.routeID)
         _storedNormalizedX = AppStorage(
             wrappedValue: Self.defaultX(index: index, slotCount: slotCount),
@@ -305,8 +381,8 @@ private struct AdjustableAudioWaveformCard: View {
         let dockedY = MicrophoneWidgetSizing.dockedTop(index: index,
             slotHeight: baseHeight * dockedSlotScale, safeTop: safeTop) + height / 2
         let center = MicrophoneWidgetSizing.center(
-            isEditing ? CGPoint(x: normalizedX * containerSize.width, y: normalizedY * containerSize.height)
-                : CGPoint(x: dockedX, y: dockedY),
+            // MICGRP1031: cards keep their docked stack; only the whole set moves (overlay offset).
+            CGPoint(x: dockedX, y: dockedY),
             size: CGSize(width: width, height: height), in: containerSize,
             minimumTop: isEditing ? max(minimumTop, safeTop + CameraUIControlMetrics.secondaryMenuTopPadding
                 + CameraUIControlMetrics.topBarHeight + 30) : 0)
@@ -322,6 +398,8 @@ private struct AdjustableAudioWaveformCard: View {
             .scaleEffect(baseWidth / referenceSize.width)
             .frame(width: baseWidth, height: baseHeight)
             .clipped()
+            .rotationEffect(.degrees(rotationDegrees))
+            .animation(.easeInOut(duration: 0.2), value: rotationDegrees)
             .overlay {
                 if isEditing {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -347,23 +425,6 @@ private struct AdjustableAudioWaveformCard: View {
             }
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .simultaneousGesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { value in
-                        guard isEditing, !resizingHandle, containerSize.width > 0, containerSize.height > 0 else { return }
-                        if dragOrigin == nil {
-                            dragOrigin = CGPoint(x: normalizedX, y: normalizedY)
-                        }
-                        guard let origin = dragOrigin else { return }
-                        normalizedX = min(max(origin.x + value.translation.width / containerSize.width, 0.05), 0.95)
-                        normalizedY = min(max(origin.y + value.translation.height / containerSize.height, 0.05), 0.95)
-                    }
-                    .onEnded { _ in
-                        guard isEditing, dragOrigin != nil else { return }
-                        dragOrigin = nil
-                        recordLayout()
-                    }
-            )
-            .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { value in
                         guard isEditing, !resizingHandle else { return }
@@ -380,7 +441,7 @@ private struct AdjustableAudioWaveformCard: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(routeAccessibilityIdentifier)
             .accessibilityValue("Size \(HUDWidgetSizeSteps.step(for: displayedScale, isMap: false)); Scale \(displayedScale.formatted(.number.precision(.fractionLength(2))))")
-            .accessibilityHint("In edit mode, drag to move. Pinch or drag the yellow handle to resize.")
+            .accessibilityHint("Drag to move the microphone widgets together. In edit mode, pinch or drag the yellow handle to resize.")
             .accessibilityAdjustableAction { direction in
                 guard isEditing else { return }
                 let step = HUDWidgetSizeSteps.step(for: scale, isMap: false)
@@ -391,10 +452,11 @@ private struct AdjustableAudioWaveformCard: View {
                 }
                 recordLayout()
             }
-            .allowsHitTesting(isEditing)
             .scaleEffect(displayedScale)
             .preference(key: AudioWidgetScalePreferenceKey.self, value: [snapshot.routeID: displayedScale])
             .preference(key: DockedAudioWidgetWidthPreferenceKey.self, value: isEditing ? 0 : width)
+            .preference(key: AudioWidgetGroupFramePreferenceKey.self,
+                        value: CGRect(x: center.x - width / 2, y: center.y - height / 2, width: width, height: height))
             .onChange(of: isGlobalEditing) { _, _ in
                 dragOrigin = nil; scaleOrigin = nil; resizingHandle = false
             }

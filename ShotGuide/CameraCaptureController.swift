@@ -532,6 +532,7 @@ final class CameraCaptureController {
     private(set) var thermalWarningMessage: String?
     private(set) var diagnosticsExportStatus: String?
     @ObservationIgnored private var statusToken = 0
+    @ObservationIgnored private var sharedSoftwareApertureEnabled = false
     @ObservationIgnored private var photoIntervalTask: Task<Void, Never>?
     @ObservationIgnored private var photoIntervalBypass = false
     private(set) var isPhotoIntervalRunning = false
@@ -558,8 +559,10 @@ final class CameraCaptureController {
     // PERF1011A1: acceptance LUT changes stay local to this controller and mode.
     private var transientRegionalLUTPreferences: [CameraMode: RegionalLUTPreference] = [:]
 
+    /// LUTPIPE1031 (user: "비디오에 적용된 파이프라인 적용"): Photo uses Video's whole-frame LUT (same selection,
+    /// same preview renderer), so one LUT looks the same in both. Only Cinematic keeps the person/background split.
     var supportsRegionalLUT: Bool {
-        settings.mode == .photo || settings.mode == .portrait || settings.mode == .cinematic
+        settings.mode == .cinematic
     }
 
     var lutEditingTarget: LUTEditingTarget {
@@ -1945,6 +1948,13 @@ final class CameraCaptureController {
             }
         }
         let rasterState = OSAllocatedUnfairLock(initialState: CGSize.zero)
+        // HZSYNC1031: every preview frame levels itself by the roll at its own capture time.
+        let previewRoll = levelMonitor.previewRoll
+        for driver in [sensorDriver, multiCamService.frontSensorDriver] {
+            driver.addLiveFrameHandler { @Sendable _, timestamp in
+                previewRoll.frameCaptured(atHostSeconds: timestamp.seconds)
+            }
+        }
         sensorDriver.addLiveFrameHandler { @Sendable [weak self] buffer, _ in
             let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
             let changed = rasterState.withLock { previous in
@@ -2132,6 +2142,40 @@ final class CameraCaptureController {
         }
         guard selectedLUTIdentifier != "identity", lutIntensity > 0 else { return nil }
         return availableLUTs.first { $0.id == selectedLUTIdentifier }
+    }
+
+    /// LUTICON1031: red, green and blue swatches passed through the LUT the current mode applies (the
+    /// person LUT, else the background LUT, in Cinematic's regional mode), mixed by its intensity, so the
+    /// top-bar icon previews the filter's colour. nil when no LUT is active.
+    var lutIconSwatches: [(red: Double, green: Double, blue: Double)]? {
+        guard let (cube, intensity) = lutIconSource else { return nil }
+        let amount = min(max(intensity.isFinite ? intensity : 1, 0), 1)
+        let sources: [(Double, Double, Double)] = [(0.85, 0.16, 0.14), (0.18, 0.72, 0.22), (0.16, 0.32, 0.86)]
+        return sources.map { source in
+            let graded = cube.sample(red: source.0, green: source.1, blue: source.2)
+            return (source.0 + (graded.red - source.0) * amount,
+                    source.1 + (graded.green - source.1) * amount,
+                    source.2 + (graded.blue - source.2) * amount)
+        }
+    }
+
+    /// LUTFLAG1031: the flag of the city the active built-in LUT is named after; nil for imported LUTs.
+    var lutIconFlag: String? {
+        lutIconSource.flatMap { CameraLUTLibrary.flag(forIdentifier: $0.cube.descriptor.identifier) }
+    }
+
+    /// The LUT the current mode actually applies (Cinematic regional: person, else background).
+    private var lutIconSource: (cube: CubeLUT, intensity: Double)? {
+        if let regional = activeRegionalLUT, regional.personIntensity > 0, let person = regional.person {
+            return (person, regional.personIntensity)
+        }
+        if let regional = activeRegionalLUT, let background = regional.background {
+            return (background, regional.backgroundIntensity)
+        }
+        if let item = activePreviewLUT {
+            return (item.cube, supportsRegionalLUT ? regionalLUTPreference.allIntensity : lutIntensity)
+        }
+        return nil
     }
 
     var activeDualPreviewLUT: CameraLUTItem? {
@@ -2819,6 +2863,38 @@ final class CameraCaptureController {
         }
     }
 
+    /// QUELOG1031: one diagnostics event per processing-queue item (video and photo), with the full
+    /// failure reason, stage, planned operations and source count, so a failed job can be read from
+    /// the exported log alone.
+    nonisolated static func recordProcessingQueueSnapshot() async {
+        let video = await DeferredCaptureProcessing.shared.queueSnapshot()
+        let photo = await DeferredPhotoProcessing.shared.queueSnapshot()
+        CameraDiagnostics.shared.record("processing_queue_snapshot", fields: [
+            "video_items": String(video.count),
+            "photo_items": String(photo.count),
+            "failed_items": String((video + photo).filter { $0.reason != nil && !$0.completed }.count)
+        ])
+        for item in video + photo {
+            CameraDiagnostics.shared.record("processing_queue_item", fields: [
+                "id": item.id,
+                "kind": item.kind,
+                "captured_at": ISO8601DateFormatter().string(from: item.capturedAt),
+                "stage": item.stage,
+                "completed": String(item.completed),
+                "can_retry": String(item.canRetry),
+                "originals_saved": String(item.originalsSaved),
+                "reason": item.reason ?? "none",
+                "detail": item.processingDetail ?? "none",
+                "operations": item.operations.map { $0.kind.rawValue + ($0.value.map { "=" + $0 } ?? "") }
+                    .joined(separator: ","),
+                "sources": String(item.sourceCount),
+                "output_format": item.outputFormat ?? "none",
+                "storage_policy": item.storagePolicy.map { String(describing: $0) } ?? "none",
+                "saves_to_photos": String(item.savesToPhotos)
+            ])
+        }
+    }
+
     func exportDiagnostics() {
         diagnosticsExportStatus = "Preparing diagnostic logs."
         CameraDiagnostics.shared.record("diagnostics_export_requested", fields: [
@@ -2827,6 +2903,9 @@ final class CameraCaptureController {
         ])
         Task { [weak self] in
             guard let self else { return }
+            // QUELOG1031: the queue list shows failures the log never carried. Write every item, with
+            // its full reason and planned steps, into the log before it is packaged.
+            await Self.recordProcessingQueueSnapshot()
             do {
                 let packageURL = try CameraDiagnostics.shared.makePackage()
                 do {
@@ -3030,10 +3109,22 @@ final class CameraCaptureController {
             // UIMIN1017A: the still aspect is global. A profile saved while 4:3 was
             // forced would otherwise undo the user's choice on every mode switch.
             restored.photoAspectRatio = settings.photoAspectRatio
+            carryTopBarSettings(from: settings, into: &restored)
+            // TOPSHR1031: the carried LUT wins over a RAW choice stored with the target mode.
+            if restored.photoCodec == .raw, selectedLUTIdentifier != "identity" {
+                restored.photoCodec = capability.photoQuality.supportsHEIF ? .heif : .jpeg
+            }
             restored.backgroundCompositionEnabled = CameraModeSettingsStore.backgroundCompositionEnabled
             restored.horizonLockCaptureOrientation = nil
             restored.enforceAudioPolicy()
             restored.restoreRideHUDRecordingOutputPreference()
+            // FMT1031: a carried lens/zoom can leave a single-camera video mode without a concrete
+            // format. The sensor menu then read "—" and the LiDAR substitute (which needs an exact
+            // format) never started. Pick the highest format of the lens the mode will run on.
+            if restored.mode.requiresVideoRecording, !restored.usesMultiCamSession,
+               restored.videoResolution.isAutomatic || restored.videoResolution.width <= 0 {
+                applyHighestVideoFormat(&restored)
+            }
             applySettings(restored, restoringModePreferences: true)
             audioWaveformMeter.reset()
             return
@@ -3051,12 +3142,7 @@ final class CameraCaptureController {
             updated.photoCodec = .heif
             updated.livePhotoEnabled = false
         }
-        updated.histogramEnabled = false
-        updated.zebraEnabled = false
-        updated.focusPeakingEnabled = false
-        updated.waveformEnabled = false
-        updated.rgbParadeEnabled = false
-        updated.vectorscopeEnabled = false
+        // MODEGLOBAL1031: the six analysis tools are a top-bar choice, so they stay on across modes.
         #if SHOTGUIDE_RECORDING_ACCEPTANCE
         if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugZebra") { updated.zebraEnabled = true }
         #endif
@@ -3106,6 +3192,63 @@ final class CameraCaptureController {
         audioWaveformMeter.reset()
     }
 
+    /// MODEGLOBAL1031: what the top bar sets is one choice for every mode, not one per mode. The per-mode
+    /// profile keeps everything else (formats, effects), but these values follow the user across modes.
+    /// Values a mode cannot use are ignored by that mode's own pipeline (for example analysis tools in
+    /// the multi-sensor modes, or Action stabilization outside video).
+    private func carryTopBarSettings(from current: ShotGuideCaptureSettings, into target: inout ShotGuideCaptureSettings) {
+        target.histogramEnabled = current.histogramEnabled
+        target.zebraEnabled = current.zebraEnabled
+        target.focusPeakingEnabled = current.focusPeakingEnabled
+        target.waveformEnabled = current.waveformEnabled
+        target.rgbParadeEnabled = current.rgbParadeEnabled
+        target.vectorscopeEnabled = current.vectorscopeEnabled
+        target.timerDuration = current.timerDuration
+        target.levelEnabled = current.levelEnabled
+        target.depthMonitorEnabled = current.depthMonitorEnabled
+        target.microphoneMode = current.microphoneMode
+        target.gridPreset = current.gridPreset
+        target.overlayGridSlot = current.overlayGridSlot
+        target.nByNGridDimension = current.nByNGridDimension
+        target.overlayShowsGrid = current.overlayShowsGrid
+        target.overlayShowsPhoto = current.overlayShowsPhoto
+        // APRCARRY1031: the software depth-of-field blur needs a person mask the multi-sensor modes
+        // do not produce, so their jobs failed ("LUT rendering or its mask was not available").
+        // The choice is remembered across them and is off while a multi-sensor mode is active.
+        if !current.usesMultiCamSession { sharedSoftwareApertureEnabled = current.softwareApertureEnabled }
+        target.softwareApertureEnabled = target.usesMultiCamSession ? false : sharedSoftwareApertureEnabled
+        target.simulatedAperture = current.simulatedAperture
+        target.focusControlMode = current.focusControlMode
+        target.manualFocusPosition = current.manualFocusPosition
+        target.whiteBalanceControlMode = current.whiteBalanceControlMode
+        target.whiteBalanceTemperature = current.whiteBalanceTemperature
+        target.whiteBalanceTint = current.whiteBalanceTint
+        target.videoStabilizationChoice = current.videoStabilizationChoice
+        // TOPSHR1031: every top-bar control is one setting for all modes — exposure, shutter,
+        // flash/torch and Live Photo too (the LUT is carried in `restoreModeProfileExtras`).
+        target.exposureBias = current.exposureBias
+        target.exposureControlMode = current.exposureControlMode
+        target.manualISO = current.manualISO
+        target.manualExposureDurationSeconds = current.manualExposureDurationSeconds
+        target.flashMode = current.flashMode
+        target.torchLevel = current.torchLevel
+        target.livePhotoEnabled = current.livePhotoEnabled && target.mode != .multiPhoto
+            && !(target.mode.isPhotoMode && current.horizonLockMode.isEnabled)
+        // Lens and zoom move together, and only between single-sensor modes.
+        if !current.usesMultiCamSession, !target.usesMultiCamSession {
+            target.position = current.position
+            target.lensID = current.lensID
+            target.zoomFactor = current.zoomFactor
+        }
+        // Horizon is carried only when the target mode allows it with its own video options.
+        var withHorizon = target
+        withHorizon.horizonLockMode = current.horizonLockMode
+        if case .unsupported = VideoCombinationFormatPolicy.actionHorizonLockStatus(for: withHorizon) {
+            return
+        }
+        target.horizonLockMode = current.horizonLockMode
+    }
+
     func applySettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool = false,
                        restoringModePreferences: Bool = false) {
         guard Self.isEnabledProductMode(updated.mode) else { return }
@@ -3127,6 +3270,22 @@ final class CameraCaptureController {
 
         var updated = updated
         pinDefaultLensIfNeeded(&updated)
+        // ACTZEB1031: Action stabilization on the back camera feeds the analysis tools stale frames,
+        // so the zebra and its siblings stood still. Until that path is fixed they are switched off
+        // while Action is on (the front camera is fine and keeps them).
+        if updated.position == .back, !updated.usesMultiCamSession,
+           VideoModeStabilizationPolicy.supportsUserChoice(for: updated.mode),
+           updated.effectiveVideoStabilizationIntent == .action,
+           updated.histogramEnabled || updated.zebraEnabled || updated.focusPeakingEnabled
+            || updated.waveformEnabled || updated.rgbParadeEnabled || updated.vectorscopeEnabled {
+            updated.histogramEnabled = false
+            updated.zebraEnabled = false
+            updated.focusPeakingEnabled = false
+            updated.waveformEnabled = false
+            updated.rgbParadeEnabled = false
+            updated.vectorscopeEnabled = false
+            publishDiagnosticsStatus("Analysis tools are off while Action mode is on")
+        }
         if updated.usesMultiCamSession {
             if updated.horizonLockMode.isEnabled {
                 if settings.mode == updated.mode, settings.horizonLockMode.isEnabled,
@@ -3547,6 +3706,9 @@ final class CameraCaptureController {
             // MICAUTO1019: Auto/All reconfigures the audio input only, never the video format.
             || previous.effectiveMicrophoneMode != updated.effectiveMicrophoneMode
             || previous.horizonLockMode != updated.horizonLockMode
+            // The Horizon processors are built with the crop angle, so a changed angle rebuilds them.
+            || (updated.horizonLockMode.isEnabled && !updated.mode.isPhotoMode
+                && previous.videoFixedCropDegrees != updated.videoFixedCropDegrees)
             // LIDAR1024T: the depth monitor is not an overlay switch — with it on, the session is
             // built on the LiDAR depth camera instead of the plain back camera
             // (`depthMonitorDeviceSubstitute`). Toggling it without rebuilding the graph left the
@@ -4483,6 +4645,8 @@ final class CameraCaptureController {
             rejectCapture(for: settings.mode, reason: "capture_busy")
             return
         }
+        // QPAUSE1031: queued processing pauses around each shutter and resumes on its own.
+        if !settings.mode.requiresVideoRecording { CameraProcessingActivity.shared.noteStillCapture() }
         CameraDiagnostics.shared.refreshRuntimeResourceState()
         refreshResourceHealth()
         if settings.mode == .multiPhoto {
@@ -4827,6 +4991,7 @@ final class CameraCaptureController {
                 updateCaptureReliabilityReadback(for: result)
                 if result.pendingSave == nil {
                     photoLibrarySync.refresh()
+                    if result.savedToPhotos { publishDiagnosticsStatus("Photo saved") }
                 }
                 recordQualitySampleIfEnabled()
                 // PHSAVE1025: `saved` is the decisive field. When it is true the
@@ -5650,7 +5815,7 @@ final class CameraCaptureController {
     private func schedulePriorityPhotoProcessing(takeID: String) {
         let pending = recentResult?.metadata["processingJobID"] == takeID ? recentResult : nil
         let taskID = UUID()
-        priorityProcessingTasks[taskID] = Task { [weak self] in
+        priorityProcessingTasks[taskID] = Task(priority: .utility) { [weak self] in
             defer {
                 self?.priorityProcessingTasks.removeValue(forKey: taskID)
                 CaptureIdleScheduler.schedule()
@@ -5872,7 +6037,7 @@ final class CameraCaptureController {
     private func schedulePriorityVideoProcessing(jobID: UUID) {
         let pending = recentResult
         let taskID = UUID()
-        priorityProcessingTasks[taskID] = Task { [weak self] in
+        priorityProcessingTasks[taskID] = Task(priority: .utility) { [weak self] in
             defer {
                 self?.priorityProcessingTasks.removeValue(forKey: taskID)
                 CaptureIdleScheduler.schedule()
@@ -8040,7 +8205,7 @@ final class CameraCaptureController {
         guard !(isBusy && requiresReconfiguration) else { return }
         if let profile = pendingModeProfile, profile.settings.mode == updated.mode {
             pendingModeProfile = nil
-            restoreModeProfileExtras(profile)
+            restoreModeProfileExtras(profile, keepsLUT: true)
         }
         // MDMUIX1001: store UI selections without preflighting or touching hardware.
         if isCameraUIOnly {
@@ -9093,6 +9258,20 @@ final class CameraCaptureController {
                 guard isLifecycleActive, lifecycleGeneration == generation else {
                     throw CancellationError()
                 }
+                // MODEGLOBAL1031: the timer is a top-bar choice for every mode, so a recording waits
+                // for it too. The shutter pressed during the countdown cancels the start.
+                if captureSettings.timerDuration > 0, requestedSettings == nil {
+                    for remaining in stride(from: Int(captureSettings.timerDuration), through: 1, by: -1) {
+                        try Task.checkCancellation()
+                        countdown = remaining
+                        try await Task.sleep(for: .seconds(1))
+                    }
+                    countdown = nil
+                    try Task.checkCancellation()
+                    guard isLifecycleActive, lifecycleGeneration == generation else {
+                        throw CancellationError()
+                    }
+                }
                 try await captureSessionCoordinator.reserveRecordingStart(
                     generation: sessionGeneration
                 )
@@ -9189,7 +9368,7 @@ final class CameraCaptureController {
                     throw CancellationError()
                 }
                 recordingEpoch &+= 1
-                if captureSettings.mode == .creator { countdown = nil }
+                countdown = nil
                 isRecording = true
                 isRecordingPaused = false
                 isBusy = false
@@ -9229,7 +9408,7 @@ final class CameraCaptureController {
                 )
                 if lifecycleGeneration == generation {
                     isBusy = false
-                    if captureSettings.mode == .creator { countdown = nil }
+                    countdown = nil
                     if requestedSettings != nil { isQuickTake = false }
                 }
                 if recordingStartCoordinator.owns(startIdentity) {
@@ -9251,7 +9430,7 @@ final class CameraCaptureController {
                 )
                 if lifecycleGeneration == generation, isLifecycleActive {
                     isBusy = false
-                    if captureSettings.mode == .creator { countdown = nil }
+                    countdown = nil
                     if requestedSettings != nil { isQuickTake = false }
                     setCaptureReliabilityFailure(for: captureSettings.mode)
                     publishError(error)
@@ -9495,8 +9674,10 @@ final class CameraCaptureController {
                             correctionFailureReason = message
                         }
                         originals = [staged.url]
-                        if native.mode == .cinematic, let derivative = native.pairedVideoURL {
-                            let destination = staged.directory.appendingPathComponent("cinematic-horizon.mov")
+                        if native.mode == .cinematic || native.metadata["horizonOriginalCompanion"] == "true",
+                           let derivative = native.pairedVideoURL {
+                            let destination = staged.directory.appendingPathComponent(
+                                native.mode == .cinematic ? "cinematic-horizon.mov" : "horizon.mov")
                             do {
                                 try FileManager.default.moveItem(at: derivative, to: destination)
                                 correctedVideoURLs = [destination]
@@ -9547,8 +9728,12 @@ final class CameraCaptureController {
                     // microphone automatically. Takes whose audio is replaced later (AirPods or a
                     // mixed audio plan) are left alone so the isolated track is not overwritten.
                     let enhancedMicrophoneRoute = await captureService.usesEnhancedMicrophoneRoute()
+                    // VOICEOPT1031 (user): Voice Clear runs only when a microphone was chosen in the top
+                    // bar (the yellow, non-Auto state). In Auto the enhanced pair may still be the route,
+                    // but the take is saved without the extra voice-isolated copy.
                     let voiceIsolation = recordingMode == .video && !recordingUsesMultiCam
                         && settings.includeAudio && airPodsAudioPlan == nil && audioPlan == nil
+                        && settings.effectiveMicrophoneMode != .auto
                         && enhancedMicrophoneRoute && VoiceIsolationProcessor.isAvailable
                     let job = DeferredCaptureJob(
                         directory: directory, originalVideoURLs: originals,
@@ -9561,10 +9746,14 @@ final class CameraCaptureController {
                         lutCube: colorEffectSnapshot.item?.cube,
                         lutIntensity: colorEffectSnapshot.intensity,
                         softwareApertureFNumber: activeSoftwareApertureFNumber,
-                        storagePolicy: colorEffectSnapshot.originalPublicationIntent(regionalHasEffect: regionalLUTSnapshot?.hasEffect == true) == false
-                            ? .processedOnly : (recordingMode == .cinematic ? .originalAndProcessed : outputStoragePolicySnapshot),
-                        publishOriginalToPhotos: colorEffectSnapshot.originalPublicationIntent(
-                            regionalHasEffect: regionalLUTSnapshot?.hasEffect == true),
+                        // CINSAVE1031 (user: "Cinematic만 원본 저장"): Cinematic keeps and publishes its native
+                        // original next to the processed copy even with a LUT; other modes keep LUTFST1011.
+                        storagePolicy: recordingMode == .cinematic ? .originalAndProcessed
+                            : colorEffectSnapshot.originalPublicationIntent(regionalHasEffect: regionalLUTSnapshot?.hasEffect == true) == false
+                                ? .processedOnly : outputStoragePolicySnapshot,
+                        publishOriginalToPhotos: recordingMode == .cinematic ? true
+                            : colorEffectSnapshot.originalPublicationIntent(
+                                regionalHasEffect: regionalLUTSnapshot?.hasEffect == true),
                         regionalLUT: regionalLUTSnapshot,
                         completesCompositionInForeground: recordingMode == .creator,
                         backgroundCompositionEnabled: compositionSessionSnapshot?.backgroundEnabled ?? settings.backgroundCompositionEnabled,
@@ -11666,6 +11855,8 @@ final class CameraCaptureController {
     ) -> CaptureMetadataSnapshot {
         let commonFields = [
             "mode": settings.mode.rawValue,
+            // FILENAME1031: lets the saved-photo name say the still was levelled.
+            "horizon": settings.horizonLockMode.isEnabled && settings.photoCodec != .raw ? "1" : "0",
             "orientation": cameraOrientationState.interfaceOrientation.rawValue,
             "rotationAngle": String(cameraOrientationState.videoRotationAngle)
         ]
@@ -13542,7 +13733,7 @@ final class CameraCaptureController {
         catch { CameraDiagnostics.shared.record(error: error, event: "mode_settings_json_save_failed") }
     }
 
-    private func restoreModeProfileExtras(_ profile: CameraModeSettingsProfile) {
+    private func restoreModeProfileExtras(_ profile: CameraModeSettingsProfile, keepsLUT: Bool = false) {
         restoringModePreferences = true
         defer { restoringModePreferences = false }
         sensorRotations = Dictionary(uniqueKeysWithValues: profile.sensorRotations.compactMap {
@@ -13583,8 +13774,11 @@ final class CameraCaptureController {
         if profile.settings.mode == .multiPhoto {
             defaults.set(profile.multiPhotoRoleOrder, forKey: "camera.multiPhoto.roleOrder")
         }
-        selectedLUTIdentifier = profile.lutIdentifier
-        lutIntensity = profile.lutIntensity
+        // TOPSHR1031: on a mode switch the LUT (a top-bar choice) stays as it is.
+        if !keepsLUT {
+            selectedLUTIdentifier = profile.lutIdentifier
+            lutIntensity = profile.lutIntensity
+        }
         if let data = try? JSONEncoder().encode(profile.regionalLUT) {
             UserDefaults.standard.set(data, forKey: "camera.lut.regions.\(profile.settings.mode.rawValue)")
         }

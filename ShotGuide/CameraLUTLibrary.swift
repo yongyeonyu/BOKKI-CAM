@@ -90,13 +90,65 @@ actor CameraLUTLibrary {
         return root
     }
 
+    /// LUTFLAG1031: the flag shown on the top-bar LUT icon for each built-in city look.
+    private static let flags: [String: String] = [
+        "maldives_vivid": "🇲🇻", "golden_years_film": "🇮🇹", "faded_memories": "🇨🇺", "night_glow": "🇹🇭",
+        "vienna_duotone": "🇦🇹", "summer_platform": "🇰🇷", "hong_kong_90s": "🇻🇳", "hong_kong_street": "🇯🇵",
+        "hero_cinema": "🇺🇸", "pirate_gold": "🇫🇷", "oslo_fjord": "🇳🇴",
+        "copenhagen_blossom": "🇩🇰", "berlin_gray": "🇩🇪", "prague_dusk": "🇨🇿", "singapore_neon": "🇸🇬", "quebec_autumn": "🇨🇦", "helsinki_blue": "🇫🇮",
+        "reykjavik_mono": "🇮🇸", "istanbul_sepia": "🇹🇷", "budapest_bleach": "🇭🇺", "dublin_green": "🇮🇪", "santorini_airy": "🇬🇷", "stockholm_night": "🇸🇪", "amsterdam_cross": "🇳🇱", "bali_infrared": "🇮🇩", "dubai_cyber": "🇦🇪", "marrakech_desert": "🇲🇦", "lisbon_polaroid": "🇵🇹", "barcelona_kodachrome": "🇪🇸"
+    ]
+
+    static func flag(forIdentifier identifier: String) -> String? {
+        guard identifier.hasPrefix("shotguide-") else { return nil }
+        return flags[String(identifier.dropFirst("shotguide-".count))]
+    }
+
     private static func builtIns() throws -> [CameraLUTItem] {
+        // LUTCITY1031 (user): the app's LUT concept is cities — famous cities and capitals, plus resort
+        // destinations (Maldives, Guam, Cebu…) — every built-in look is named after one.
+        // File names stay as they were, so a saved selection survives the rename.
+        // LUTORDER1031 (user): Seoul first, right after the Apple default.
         let presets = [
-            ("teal_punch", "Teal Punch"),
-            ("golden_years_film", "Golden Years"),
-            ("faded_memories", "Faded Memories"),
-            ("night_glow", "Night Glow"),
-            ("emerald_film", "Emerald Film")
+            ("summer_platform", "Seoul"),
+            ("maldives_vivid", "Maldives"),
+            ("golden_years_film", "Rome"),
+            ("faded_memories", "Havana"),
+            ("night_glow", "Bangkok"),
+            ("vienna_duotone", "Vienna"),
+            // In-house looks (Seoul included): Scripts/generate_summer_platform_lut.py,
+            // generate_hong_kong_90s_lut.py, generate_blockbuster_luts.py, generate_oslo_lut.py, generate_copenhagen_lut.py.
+            // LUTNOCN1031 (user): no Chinese cities — the 90s green-film look is named Hanoi; file name kept so a
+            // saved selection survives.
+            ("hong_kong_90s", "Hanoi"),
+            ("hong_kong_street", "Tokyo"),
+            ("hero_cinema", "Los Angeles"),
+            ("pirate_gold", "Paris"),
+            ("oslo_fjord", "Oslo"),
+            ("copenhagen_blossom", "Copenhagen"),
+            // LUTGRAY1031: only red, yellow, green and blue kept, the rest grey — Scripts/generate_berlin_lut.py.
+            ("berlin_gray", "Berlin"),
+            // LUTPRG1031 / LUTSGP1031: from the user's reference stills — Scripts/generate_prague_lut.py
+            // (low-key romantic teal/coral), generate_singapore_lut.py (night neon, amber + magenta).
+            ("prague_dusk", "Prague"),
+            ("singapore_neon", "Singapore"),
+            // LUTQBC1031: peak autumn foliage from the user's reference stills — Scripts/generate_quebec_lut.py.
+            ("quebec_autumn", "Quebec"),
+            // LUTBLU1031: cold look with the blue family emphasised — Scripts/generate_helsinki_lut.py.
+            ("helsinki_blue", "Helsinki"),
+            // LUTWORLD1031: twelve looks that fill the remaining gaps — Scripts/generate_world_luts.py.
+            ("reykjavik_mono", "Reykjavik"),
+            ("istanbul_sepia", "Istanbul"),
+            ("budapest_bleach", "Budapest"),
+            ("dublin_green", "Dublin"),
+            ("santorini_airy", "Santorini"),
+            ("stockholm_night", "Stockholm"),
+            ("amsterdam_cross", "Amsterdam"),
+            ("bali_infrared", "Bali"),
+            ("dubai_cyber", "Dubai"),
+            ("marrakech_desert", "Marrakech"),
+            ("lisbon_polaroid", "Lisbon"),
+            ("barcelona_kodachrome", "Barcelona")
         ]
         return [CameraLUTItem(cube: LUTCatalog.identity3D(size: 17))] + (try presets.map { file, name in
             guard let url = Bundle.main.url(forResource: file, withExtension: "cube", subdirectory: "LUTs") else {

@@ -28,6 +28,7 @@ let package = Package(
         .library(name: "SensorEngine", targets: ["SensorEngine"]),
         .library(name: "CameraHardwareKit", targets: ["CameraHardwareKit"]),
         .library(name: "DeviceHealthKit", targets: ["DeviceHealthKit"]),
+        .library(name: "CaptureEngine", targets: ["CaptureEngine"]),
         .library(name: "CameraRuntimeKit", targets: ["CameraSessionRuntime", "SingleCameraModeRuntime"]),
         .library(name: "DualCameraEngine", targets: ["DualCameraEngine"]),
         .library(name: "CameraOverlayKit", targets: ["CameraOverlayKit"]),
@@ -214,6 +215,14 @@ let package = Package(
             name: "DeviceHealthKit",
             dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
         ),
+        // ARCHHW1031: the rewritten capture engine, built beside the current services.
+        .target(
+            name: "CaptureEngine",
+            dependencies: [
+                "CameraModesKit",
+                .product(name: "CameraQualityRender", package: "CameraQualityKit")
+            ]
+        ),
         .target(
             name: "CameraSessionRuntime",
             dependencies: [.product(name: "CameraContracts", package: "CameraContracts")]
@@ -351,6 +360,7 @@ let package = Package(
             dependencies: ["CameraHardwareKit"]
         ),
         .testTarget(name: "DeviceHealthKitTests", dependencies: ["DeviceHealthKit"]),
+        .testTarget(name: "CaptureEngineTests", dependencies: ["CaptureEngine", "CameraModesKit"]),
         .testTarget(
             name: "CameraSessionRuntimeTests",
             dependencies: ["CameraSessionRuntime"]

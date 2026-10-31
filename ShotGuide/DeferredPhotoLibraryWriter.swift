@@ -75,8 +75,21 @@ struct DeferredPhotoLibraryWriter {
         return identifier
     }
 
-    func savePhotosBatch(_ items: [PhotoSaveItem]) async throws -> [String: String] {
-        guard !items.isEmpty else { return [:] }
+    func savePhotosBatch(_ requested: [PhotoSaveItem]) async throws -> [String: String] {
+        guard !requested.isEmpty else { return [:] }
+        // SAVEFMT1030: PNG is chosen in the top-right format menu and applied here, where every
+        // processed still passes on its way to Photos. The file name follows, so the readback matches.
+        let items = requested.map { item -> PhotoSaveItem in
+            guard !item.isDeferredProxy, item.pairedVideoData == nil else { return item }
+            let converted = SaveFormatConverter.photoForSaving(item.data)
+            guard converted.starts(with: [0x89, 0x50, 0x4E, 0x47]) else { return item }
+            return PhotoSaveItem(
+                key: item.key, data: converted,
+                filename: (item.filename as NSString).deletingPathExtension + ".png",
+                capturedAt: item.capturedAt, location: item.location,
+                pairedVideoData: nil, pairedVideoFilename: nil, isDeferredProxy: false
+            )
+        }
         let placeholders = try await createAssets(items)
         var identifiers: [String: String] = [:]
         for item in items {
@@ -89,6 +102,7 @@ struct DeferredPhotoLibraryWriter {
             identifiers[item.key] = identifier
         }
         saved(Array(identifiers.values))
+        if !identifiers.isEmpty { CameraUserNotice.post("Photo saved") }
         return identifiers
     }
 
@@ -166,8 +180,10 @@ struct DeferredPhotoLibraryWriter {
             options: nil
         ).firstObject else { return false }
         let resources = PHAssetResource.assetResources(for: asset)
+        // SAVEFMT1030: a still saved as PNG keeps its name with a `.png` extension.
+        let accepted = Set(filenames + filenames.map { ($0 as NSString).deletingPathExtension + ".png" })
         guard resources.contains(where: {
-            filenames.contains($0.originalFilename)
+            accepted.contains($0.originalFilename)
         }) else { return false }
         guard let pairedFilename else { return true }
         return resources.contains { $0.originalFilename == pairedFilename }

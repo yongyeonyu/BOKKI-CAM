@@ -242,7 +242,12 @@ final class CameraRecordingRepeatProbe {
             // setMode would restore cached automatic per-sensor maxima.
             var settings = camera.settings
             settings.mode = mode
-            settings.horizonLockMode = .off
+            settings.timeLapseIntervalSeconds = 0
+            settings.horizonLockMode = arguments.contains("-ShotGuideDebugHorizon") ? .lock360 : .off
+            if arguments.contains("-ShotGuideDebugFront") {
+                settings.position = .front
+                settings.lensID = nil
+            }
             settings.videoResolution = argument("-ShotGuideUITestRecordingResolution")
                 .flatMap(CaptureVideoResolution.init(rawValue:)) ?? .hd1080
             settings.frameRate = isLongRun && mode == .slowMotion ? 120 : 30
@@ -585,7 +590,10 @@ final class CameraRecordingRepeatProbe {
                 let filename = CameraCaptureController.photoLibraryOriginalFilename(for: url)
                 var matches: [String] = []
                 candidates.enumerateObjects { asset, _, _ in
-                    if PHAssetResource.assetResources(for: asset).contains(where: { $0.originalFilename == filename }) {
+                    // FILENAME1031: originals are now saved as `<date>_<time>_Original.<ext>`.
+                    if PHAssetResource.assetResources(for: asset).contains(where: {
+                        $0.originalFilename == filename || $0.originalFilename.hasSuffix("_Original.\(url.pathExtension)")
+                    }) {
                         matches.append(asset.localIdentifier)
                     }
                 }
@@ -618,7 +626,8 @@ final class CameraRecordingRepeatProbe {
         let assets = try await CameraLongRunAssetValidation.validate(identifiers: identifiers,
             expectsAudio: true, thumbnailDirectory: destination)
         guard assets.count == identifiers.count,
-              assets.contains(where: { $0["original_filename"] == originalFilename }),
+              assets.contains(where: { $0["original_filename"] == originalFilename
+                  || ($0["original_filename"] ?? "").contains("_Original.") }),
               assets.allSatisfy({ $0["validation_passed"] == "true"
                   && abs((Double($0["duration"] ?? "") ?? 0) - duration) < 5 }) else {
             throw error("Recovered 30-minute Photos media failed its duration/audio/decode validation")

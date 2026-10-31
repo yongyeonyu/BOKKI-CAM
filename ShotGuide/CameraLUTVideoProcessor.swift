@@ -122,7 +122,7 @@ actor CameraLUTVideoProcessor {
 
     init(usesSoftwareRenderer: Bool = false) {
         self.usesSoftwareRenderer = usesSoftwareRenderer
-        context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer])
+        context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer, .priorityRequestLow: true])
     }
 
     func process(

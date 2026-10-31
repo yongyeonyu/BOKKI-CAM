@@ -72,3 +72,35 @@ extension HorizonLockMediaSink {
     var didApplyFinalAspectCrop: Bool { false }
     var videoTimelineOriginSeconds: Double? { nil }
 }
+
+
+/// HZORIG1031: a single-camera Horizon take also keeps the untouched sensor movie. The leveled writer stays the
+/// primary sink (its URL, crop and timeline drive the take); the companion receives the raw frames (fed by the
+/// video multiplexer) and the same audio, and is finished separately.
+final class HorizonCompanionMediaSink: HorizonLockMediaSink, @unchecked Sendable {
+    let primary: HorizonLockMediaSink
+    let companion: HorizonLockMediaSink
+
+    init(primary: HorizonLockMediaSink, companion: HorizonLockMediaSink) {
+        self.primary = primary
+        self.companion = companion
+    }
+
+    func appendVideo(_ sampleBuffer: CMSampleBuffer) { primary.appendVideo(sampleBuffer) }
+    func appendRawVideo(_ sampleBuffer: CMSampleBuffer) { companion.appendVideo(sampleBuffer) }
+    func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String) {
+        primary.appendAudio(sampleBuffer, routeID: routeID)
+        companion.appendAudio(sampleBuffer, routeID: routeID)
+    }
+    func setPaused(_ paused: Bool) {
+        primary.setPaused(paused)
+        companion.setPaused(paused)
+    }
+    func finish() async throws -> URL { try await primary.finish() }
+    func cancel() {
+        primary.cancel()
+        companion.cancel()
+    }
+    var didApplyFinalAspectCrop: Bool { primary.didApplyFinalAspectCrop }
+    var videoTimelineOriginSeconds: Double? { primary.videoTimelineOriginSeconds }
+}

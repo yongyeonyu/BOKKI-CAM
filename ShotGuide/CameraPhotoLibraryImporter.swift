@@ -300,7 +300,7 @@ actor CameraPhotoLibraryImporter {
             kind: .photo,
             payloadFilename: payloadFilename,
             pairedVideoFilename: pairedFilename,
-            originalFilename: "ShotGuide-Pending-\(id).\(fileExtension)",
+            originalFilename: PendingLibraryName.make(metadataSnapshot, kind: pairedVideoURL == nil ? "Photo" : "LivePhoto", ext: fileExtension),
             isDeferredProxy: isDeferredProxy,
             metadataSnapshot: metadataSnapshot
         )
@@ -341,7 +341,7 @@ actor CameraPhotoLibraryImporter {
             kind: .video,
             payloadFilename: payloadFilename,
             pairedVideoFilename: nil,
-            originalFilename: "ShotGuide-Pending-\(id).\(extensionName)",
+            originalFilename: PendingLibraryName.make(metadataSnapshot, kind: "Video", ext: extensionName),
             isDeferredProxy: false,
             metadataSnapshot: metadataSnapshot
         )
@@ -625,5 +625,24 @@ enum SaveFormatConverter {
         }
         CameraDiagnostics.shared.record("save_format_photo_converted", fields: ["format": "png"])
         return output as Data
+    }
+}
+
+
+/// FILENAME1031: names for media saved through the pending-import path — capture date, time and milliseconds,
+/// then what it is (`Photo`, `LivePhoto`, `Video`, plus `Horizon` when levelled). The name is stored in the
+/// pending job, so a retry reuses it.
+enum PendingLibraryName {
+    private static let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd_HHmmss_SSS"
+        return formatter
+    }()
+
+    static func make(_ snapshot: CaptureMetadataSnapshot?, kind: String, ext: String) -> String {
+        var parts = [formatter.string(from: snapshot?.capturedAt ?? Date()), kind]
+        if snapshot?.mediaFields["horizon"] == "1", kind != "Video" { parts.append("Horizon") }
+        return parts.joined(separator: "_") + ".\(ext)"
     }
 }

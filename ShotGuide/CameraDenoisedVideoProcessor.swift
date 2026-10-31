@@ -14,7 +14,7 @@ actor CameraDenoisedVideoProcessor {
     private let context: CIContext
 
     init(usesSoftwareRenderer: Bool = false) {
-        context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer])
+        context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: usesSoftwareRenderer, .priorityRequestLow: true])
     }
 
     func process(

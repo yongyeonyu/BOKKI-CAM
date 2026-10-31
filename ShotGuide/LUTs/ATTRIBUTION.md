@@ -1,10 +1,24 @@
 # ShotGuide curated LUTs — LUTSET0908
 
-Five unmodified 33-point Rec.709 cube files from OpenShot / FreshLUTs.
+Three unmodified 33-point Rec.709 cube files from OpenShot / FreshLUTs are still bundled (five originally).
 Source revision: e8ba8ee612de185e744855869a4e4355a728e7a7
 Source: https://github.com/OpenShot/openshot-qt/tree/e8ba8ee612de185e744855869a4e4355a728e7a7/src/colors
 License: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
-Only the UI display names differ; cube files are unchanged.
+Only the UI display names differ; cube files are unchanged. LUTCITY1031: the app names them after cities —
+golden_years_film "Rome", faded_memories "Havana", night_glow "Bangkok". LUTFINAL1031: `teal_punch.cube` (was "Maldives")
+and `emerald_film.cube` (was "London") were removed — too close to the untouched picture and to other looks; the
+rows below are kept as the record of the original set.
+
+`summer_platform.cube` ("Seoul", LUTSUM1031) is not from that set: it is generated
+in-house by `Scripts/generate_summer_platform_lut.py` (no third-party LUT data).
+`hong_kong_90s.cube` ("Hanoi"; first named Hong Kong) and `hong_kong_street.cube` ("Tokyo"), LUTHK1031, are likewise
+generated in-house by `Scripts/generate_hong_kong_90s_lut.py`.
+`hero_cinema.cube` ("Los Angeles") and `pirate_gold.cube` ("Paris"), LUTBB1031, are generated
+in-house by `Scripts/generate_blockbuster_luts.py`.
+`oslo_fjord.cube` ("Oslo", LUTNOR1031) is generated in-house by `Scripts/generate_oslo_lut.py`
+(tuned on Norway fjord reference photos; no third-party LUT data).
+`copenhagen_blossom.cube` ("Copenhagen", LUTCPH1031) is generated in-house by
+`Scripts/generate_copenhagen_lut.py` (tuned on Copenhagen cherry-blossom reference photos).
 
 # LUT Authors
 
@@ -80,3 +94,25 @@ perfect look effortless. Below are the original LUT files which are included in 
 ## Integration
 
 Apple Default remains the identity option. These five presets replace the old channel-multiplier Warm/Cool/Contrast looks. Removed built-in identifiers use the existing identity fallback; user-imported cubes remain untouched. The existing LUT intensity, thumbnails, preview and saved-media renderer are reused. LUT selection does not change orientation, crop or sensor configuration. No film-grain or halation simulation is implied by these color transforms.
+
+`berlin_gray.cube` ("Berlin", LUTGRAY1031) is generated in-house by `Scripts/generate_berlin_lut.py`
+(only red, yellow, green and blue kept; everything else neutral grey). No third-party LUT is used, so it carries no licence terms.
+
+`prague_dusk.cube` ("Prague", LUTPRG1031) and `singapore_neon.cube` ("Singapore", LUTSGP1031) are generated
+in-house by `Scripts/generate_prague_lut.py` and `Scripts/generate_singapore_lut.py`, tuned by eye against
+reference stills the user supplied (no pixels or LUTs taken from them). No third-party LUT is used.
+
+`quebec_autumn.cube` ("Quebec", LUTQBC1031) is generated in-house by `Scripts/generate_quebec_lut.py`, tuned by eye
+against autumn reference stills the user supplied (no pixels or LUTs taken from them). No third-party LUT is used.
+
+`helsinki_blue.cube` ("Helsinki", LUTBLU1031) is generated in-house by `Scripts/generate_helsinki_lut.py`
+(cold, icy balance with the blue family emphasised). No third-party LUT is used.
+
+LUTWORLD1031: `reykjavik_mono`, `istanbul_sepia`, `budapest_bleach`, `dublin_green`, `santorini_airy`,
+`stockholm_night`, `amsterdam_cross`, `bali_infrared`, `dubai_cyber`, `marrakech_desert`, `lisbon_polaroid` and
+`barcelona_kodachrome` (.cube) are generated in-house by `Scripts/generate_world_luts.py`. No third-party LUT data.
+LUTFINE1031: the in-house looks were re-tuned so no two looks sit close together; the five OpenShot/FreshLUTs
+CC0 cubes above are still unmodified.
+
+LUTFINAL1031: `maldives_vivid.cube` ("Maldives", vivid Velvia-style landscape) and `vienna_duotone.cube` ("Vienna", navy →
+apricot duotone) replace the two removed cubes; both are generated in-house by `Scripts/generate_world_luts.py`.

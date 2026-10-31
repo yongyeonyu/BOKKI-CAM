@@ -117,9 +117,10 @@ actor DeferredCaptureProcessing {
         }
         let center = NotificationCenter.default
         lifecycleObservers = [
-            center.addObserver(forName: CameraProcessingActivity.recordingDidFinish, object: nil, queue: nil) { _ in
-                // RESOPT1002: resume work that yielded to a newer take without a user action.
-                Task { _ = await CaptureProcessingQueue.shared.runPending(mode: .priorityRecovery) }
+            center.addObserver(forName: CameraProcessingActivity.captureDidBecomeIdle, object: nil, queue: nil) { _ in
+                // RESOPT1002/QPAUSE1031: resume work that yielded to a newer take without a user action,
+                // including idle compositions, through the serialized foreground pass.
+                Task { @MainActor in CaptureIdleScheduler.resumePriorityWhenActive() }
             },
             center.addObserver(
                 forName: UIApplication.willResignActiveNotification,
@@ -280,7 +281,10 @@ actor DeferredCaptureProcessing {
         } catch {
             if !Task.isCancelled {
                 persistFailure(at: journalURL(for: initial), error: error)
-                CameraUserNotice.post("Video processing failed")
+                // QPAUSE1031: yielding to capture is a pause, not a failure.
+                if case ProcessingError.resourceConstrained? = error as? ProcessingError {} else {
+                    CameraUserNotice.post("Video processing failed")
+                }
             }
             CameraDiagnostics.shared.record(error: error, event: "video_composition_interrupted", fields: [
                 "job_id": jobID.uuidString, "cancelled": String(Task.isCancelled), "journal_preserved": "true"
@@ -435,16 +439,16 @@ actor DeferredCaptureProcessing {
     /// for the idle scheduler.
     func processPendingPriority() async {
         await savePendingOriginals()
-        guard !CameraProcessingActivity.shared.isRecording else { return }
+        guard !CameraProcessingActivity.shared.isCaptureActive else { return }
         guard (try? await acquireProcessingSlot(priority: true)) != nil else { return }
         defer { releaseProcessingSlot() }
         // RESOPT1002: A finish notification or slot wait may outlive the previous take.
-        guard !CameraProcessingActivity.shared.isRecording else { return }
+        guard !CameraProcessingActivity.shared.isCaptureActive else { return }
 
         let newURLs = journalURLs(named: "deferred-processing.json")
         let newDirectories = Set(newURLs.map { $0.deletingLastPathComponent().path })
         for url in newURLs {
-            guard !Task.isCancelled, !CameraProcessingActivity.shared.isRecording else { return }
+            guard !Task.isCancelled, !CameraProcessingActivity.shared.isCaptureActive else { return }
             guard let job = try? loadJob(at: url) else { continue }
             guard job.blockedReason == nil, !priorityQueueJobs.contains(job.id), !compositionJobs.contains(job.id), !scheduledCompositionJobs.contains(job.id) else { continue }
             do {
@@ -465,7 +469,7 @@ actor DeferredCaptureProcessing {
         }
 
         for url in journalURLs(named: "photo-library-pending.json") {
-            guard !Task.isCancelled, !CameraProcessingActivity.shared.isRecording else { return }
+            guard !Task.isCancelled, !CameraProcessingActivity.shared.isCaptureActive else { return }
             guard !newDirectories.contains(url.deletingLastPathComponent().path),
                   existingNewJournal(forLegacyURL: url) == nil else {
                 continue
@@ -526,6 +530,7 @@ actor DeferredCaptureProcessing {
         }
         let idle = try await runIdleStage(priority)
         try retireCompletedJob(idle.job, targets: idle.targets)
+        reportCompositionProgress(idle.job.id, 1)
         CameraUserNotice.post("Processed video saved")
     }
 
@@ -1261,7 +1266,8 @@ actor DeferredCaptureProcessing {
             sources,
             kind: .video,
             job: job,
-            originalIdentities: originalIdentities
+            originalIdentities: originalIdentities,
+            naming: .original
         )
         job.photoIdentifiers.merge(updates) { _, new in new }
         try writeJournal(job)
@@ -1324,9 +1330,10 @@ actor DeferredCaptureProcessing {
         job initialJob: DeferredCaptureJob
     ) async throws -> DeferredCaptureJob {
         var job = initialJob
-        for target in targets {
+        for (index, target) in targets.enumerated() {
             try Task.checkCancellation()
-            let updates = try await saveArtifacts([target.url], kind: .video, job: job)
+            let updates = try await saveArtifacts([target.url], kind: .video, job: job,
+                                                  naming: .processed(index: index))
             job.photoIdentifiers.merge(updates) { _, new in new }
             job.completedOutputs["\(target.key).final"] = target.url
             try writeJournal(job)
@@ -1808,21 +1815,23 @@ actor DeferredCaptureProcessing {
             "renderer": useGPU ? "gpu" : "cpu",
             "export_workers": "1"
         ])
-        let output = try await processor.process(
-            frontURL: frontCopy,
-            backURL: backCopy,
-            configuration: configuration,
-            finalMixAudioURL: finalMixURL,
-            metadataSnapshot: job.metadataSnapshot,
-            correctedOffsetsFromCommonStart: correctedOffsets,
-            finalMixAudioOffsetFromCommonStart: finalMixOffset,
-            hudContext: hudContext,
-            configurationTimeline: job.pipLayoutTimeline,
-            requestedBitRate: job.compositionVideoBitRate,
-            onProgress: { [weak self] fraction in
-                Task { await self?.reportCompositionProgress(initialJob.id, 0.20 + 0.75 * fraction) }
-            }
-        )
+        let output = try await Self.yieldingToCapture { [job] in
+            try await processor.process(
+                frontURL: frontCopy,
+                backURL: backCopy,
+                configuration: configuration,
+                finalMixAudioURL: finalMixURL,
+                metadataSnapshot: job.metadataSnapshot,
+                correctedOffsetsFromCommonStart: correctedOffsets,
+                finalMixAudioOffsetFromCommonStart: finalMixOffset,
+                hudContext: hudContext,
+                configurationTimeline: job.pipLayoutTimeline,
+                requestedBitRate: job.compositionVideoBitRate,
+                onProgress: { fraction in
+                    Task { await self.reportCompositionProgress(initialJob.id, 0.20 + 0.75 * fraction) }
+                }
+            )
+        }
         try Task.checkCancellation()
         let saved = try checkpointGeneratedStage(
             output,
@@ -1875,12 +1884,25 @@ actor DeferredCaptureProcessing {
             }
         }
         var resultTargets: [VideoTarget] = []
+        // QPAUSE1031: queue progress counts each enabled stage as it starts, so the bar moves on the queue row.
+        let stagesPerTarget = (applyRetime && job.slowMotion && !job.timeLapse ? 1 : 0)
+            + (applyDenoise && job.denoise ? 1 : 0) + (applyVoiceIsolation && job.voiceIsolation ? 1 : 0)
+            + (applyLUT && lutItem != nil ? 1 : 0) + (applyHUD && job.hud != nil ? 1 : 0)
+        let stageTotal = Double(max(1, targets.count * stagesPerTarget))
+        let progressJobID = job.id
+        var stagesStarted = 0.0
+        compositionProgress[progressJobID] = 0
+        func stageStarted() {
+            stagesStarted += 1
+            reportCompositionProgress(progressJobID, 0.95 * (stagesStarted - 1) / stageTotal)
+        }
 
         for target in targets {
             try Task.checkCancellation()
             var currentURL = target.url
 
             if applyRetime, job.slowMotion, !job.timeLapse {
+                stageStarted()
                 let key = "\(target.key).retime"
                 let expectedURL = stageURL(job: job, key: key, fileExtension: "mov")
                 if let reusable = try await reusableCheckpoint(
@@ -1918,6 +1940,7 @@ actor DeferredCaptureProcessing {
             }
 
             if applyDenoise, job.denoise {
+                stageStarted()
                 let key = "\(target.key).denoise"
                 let expectedURL = stageURL(job: job, key: key, fileExtension: "mov")
                 if let reusable = try await reusableCheckpoint(
@@ -1937,10 +1960,10 @@ actor DeferredCaptureProcessing {
                         to: scratch.appendingPathComponent("source.mov")
                     )
                     do {
-                        let renderedURL = try await denoiseProcessor.process(
-                            sourceURL: sourceCopy,
-                            metadataSnapshot: job.metadataSnapshot
-                        )
+                        let metadataSnapshot = job.metadataSnapshot
+                        let renderedURL = try await Self.yieldingToCapture {
+                            try await denoiseProcessor.process(sourceURL: sourceCopy, metadataSnapshot: metadataSnapshot)
+                        }
                         try Task.checkCancellation()
                         let saved = try checkpointGeneratedStage(
                             renderedURL,
@@ -1968,6 +1991,7 @@ actor DeferredCaptureProcessing {
             // REVTOP1027: Apple voice isolation on the audio track; the video packets are copied.
             // The untouched source audio is kept in app storage ("original preserved").
             if applyVoiceIsolation, job.voiceIsolation {
+                stageStarted()
                 let key = "\(target.key).voice"
                 let expectedURL = stageURL(job: job, key: key, fileExtension: "mov")
                 if let reusable = try await reusableCheckpoint(
@@ -2025,6 +2049,7 @@ actor DeferredCaptureProcessing {
             let shouldApplyLUT = applyLUT
                 && (hasRenderableLUT(in: job, item: lutItem) || wantsSoftwareAperture)
             if shouldApplyLUT, let lutItem {
+                stageStarted()
                 let key = "\(target.key).lut"
                 let expectedURL = stageURL(job: job, key: key, fileExtension: "mov")
                 if let reusable = try await reusableCheckpoint(
@@ -2043,16 +2068,18 @@ actor DeferredCaptureProcessing {
                         currentURL,
                         to: scratch.appendingPathComponent("source.mov")
                     )
-                    let rendered = try await lutProcessor.process(
-                        sourceURL: sourceCopy,
-                        item: lutItem,
-                        intensity: job.lutIntensity,
-                        metadataSnapshot: job.metadataSnapshot,
-                        backgroundOnly: job.lutScope == .background,
-                        regionalLUT: job.regionalLUT,
-                        softwareApertureFNumber: wantsSoftwareAperture
-                            ? job.softwareApertureFNumber : nil
-                    )
+                    let rendered = try await Self.yieldingToCapture { [job] in
+                        try await lutProcessor.process(
+                            sourceURL: sourceCopy,
+                            item: lutItem,
+                            intensity: job.lutIntensity,
+                            metadataSnapshot: job.metadataSnapshot,
+                            backgroundOnly: job.lutScope == .background,
+                            regionalLUT: job.regionalLUT,
+                            softwareApertureFNumber: wantsSoftwareAperture
+                                ? job.softwareApertureFNumber : nil
+                        )
+                    }
                     guard rendered.derivativeURL.standardizedFileURL
                         != sourceCopy.standardizedFileURL else {
                         throw ProcessingError.permanent(
@@ -2072,6 +2099,7 @@ actor DeferredCaptureProcessing {
             }
 
             if applyHUD, let hud = job.hud {
+                stageStarted()
                 let key = "\(target.key).hud"
                 let expectedURL = stageURL(job: job, key: key, fileExtension: "mov")
                 if let reusable = try await reusableCheckpoint(
@@ -2089,20 +2117,20 @@ actor DeferredCaptureProcessing {
                         currentURL,
                         to: scratch.appendingPathComponent("source.mov")
                     )
-                    let rendered = try await hudVideoProcessor.process(
-                        sourceURL: sourceCopy,
-                        style: hud.style,
-                        measurementSystem: hud.measurementSystem,
-                        timeline: hud.timeline,
-                        commonStartSeconds: hudCommonStartSeconds(
-                            for: target.key,
-                            job: job,
-                            hud: hud
-                        ),
-                        layout: hud.layout,
-                        mapSnapshots: mapSnapshots,
-                        metadataSnapshot: job.metadataSnapshot
-                    )
+                    let commonStartSeconds = hudCommonStartSeconds(for: target.key, job: job, hud: hud)
+                    let hudProcessor = hudVideoProcessor
+                    let rendered = try await Self.yieldingToCapture { [job] in
+                        try await hudProcessor.process(
+                            sourceURL: sourceCopy,
+                            style: hud.style,
+                            measurementSystem: hud.measurementSystem,
+                            timeline: hud.timeline,
+                            commonStartSeconds: commonStartSeconds,
+                            layout: hud.layout,
+                            mapSnapshots: mapSnapshots,
+                            metadataSnapshot: job.metadataSnapshot
+                        )
+                    }
                     try Task.checkCancellation()
                     let saved = try checkpointGeneratedStage(
                         rendered.fileURL,
@@ -2159,7 +2187,7 @@ actor DeferredCaptureProcessing {
             hardwareEncoderCount: runtime.1?.codecs.filter(\.hardwareEncode).count ?? 1)
         let plan = MediaProcessingResourcePlan.resolve(snapshot: snapshot,
             inputCount: composition ? 1 : targets.count, estimatedMemoryPerExport: memoryPerExport,
-            isForeground: runtime.0, isRecording: CameraProcessingActivity.shared.isRecording,
+            isForeground: runtime.0, isRecording: CameraProcessingActivity.shared.isCaptureActive,
             hasGPU: MTLCreateSystemDefaultDevice() != nil)
         CameraDiagnostics.shared.record("video_processing_resource_plan", fields: [
             "active_processor_count": String(info.activeProcessorCount), "available_memory_bytes": String(memory),
@@ -2183,6 +2211,7 @@ actor DeferredCaptureProcessing {
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = initialJob
         var results = targets
+        var finishedExports = 0
         var work: [LUTExportWork] = []
         defer { work.forEach { try? fileManager.removeItem(at: $0.scratch) } }
         for (index, target) in targets.enumerated() {
@@ -2232,7 +2261,7 @@ actor DeferredCaptureProcessing {
                                 try await Task.sleep(for: .milliseconds(200))
                                 let info = ProcessInfo.processInfo
                                 let active = await MainActor.run { UIApplication.shared.applicationState == .active }
-                                guard active, !CameraProcessingActivity.shared.isRecording,
+                                guard active, !CameraProcessingActivity.shared.isCaptureActive,
                                       info.thermalState != .critical,
                                       CameraDiagnostics.currentMemoryPressure != .critical else {
                                     throw ProcessingError.resourceConstrained
@@ -2261,6 +2290,8 @@ actor DeferredCaptureProcessing {
                     expectedURL: input.expectedURL, job: job)
                 job = saved.job
                 results[input.index] = VideoTarget(key: input.target.key, url: saved.url)
+                finishedExports += 1
+                reportCompositionProgress(job.id, 0.95 * Double(finishedExports) / Double(max(1, inputs.count)))
                 if next < inputs.count {
                     // Re-evaluate between batches; a new recording or reduced headroom
                     // drains current workers before admitting another export.
@@ -2509,7 +2540,8 @@ actor DeferredCaptureProcessing {
         _ urls: [URL],
         kind: MediaKind,
         job: DeferredCaptureJob,
-        originalIdentities: [String: URL] = [:]
+        originalIdentities: [String: URL] = [:],
+        naming: LibraryNaming = .processed(index: 0)
     ) async throws -> [String: String] {
         var updates: [String: String] = [:]
         var pending: [(url: URL, identity: URL, date: Date, filename: String)] = []
@@ -2526,9 +2558,15 @@ actor DeferredCaptureProcessing {
                 updates[identity.path] = identifier
                 continue
             }
-            let filename = photoLibraryFilename(for: identity)
+            let filename = readableLibraryFilename(
+                for: identity, job: job, naming: naming, position: seenPaths.count - 1
+            )
+            // FILENAME1031: a take saved before the readable names keeps its old (hash) name in Photos.
             if let identifier = existingPhotoIdentifier(
                 filename: filename,
+                date: stableCreationDate(for: identity, job: job)
+            ) ?? existingPhotoIdentifier(
+                filename: photoLibraryFilename(for: identity),
                 date: stableCreationDate(for: identity, job: job)
             ) {
                 updates[identity.path] = identifier
@@ -2653,6 +2691,73 @@ actor DeferredCaptureProcessing {
         CameraCaptureController.photoLibraryOriginalFilename(for: url)
     }
 
+    /// FILENAME1031: what a saved file is, for its readable Photos name.
+    enum LibraryNaming {
+        case original
+        case processed(index: Int)
+    }
+
+    private static let libraryStampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        return formatter
+    }()
+
+    /// FILENAME1031: `20261031_142715_Horizon_LUT_VoiceClear.mov` — capture date and time, then what was
+    /// applied, joined by underscores; an unprocessed copy is `_Original`. The name stays deterministic for
+    /// a take (capture time + job settings) so a retry finds the asset it already saved; a second sensor of
+    /// the same take gets `_2`.
+    private func readableLibraryFilename(
+        for identity: URL,
+        job: DeferredCaptureJob,
+        naming: LibraryNaming,
+        position: Int
+    ) -> String {
+        let stamp = Self.libraryStampFormatter.string(from: stableCreationDate(for: identity, job: job))
+        var tags: [String]
+        let index: Int
+        switch naming {
+        case .original:
+            // A single-camera Horizon take is levelled while it records; its only file is not an untouched
+            // original, so it is named for what it is. "Original" marks a copy kept beside a processed one.
+            let leveledLive = job.correctedVideoURLs == nil && job.metadataSnapshot?.mediaFields["horizon"] == "1"
+            let processedFollows = job.correctedVideoURLs?.isEmpty == false || job.lutCube != nil
+                || job.regionalLUT != nil || job.softwareApertureFNumber != nil || job.denoise
+                || job.voiceIsolation || job.hud != nil || job.slowMotion || job.timeLapse
+                || job.airPodsAudioPlan != nil || job.audioPlan != nil
+                || job.pipConfiguration != nil || job.dualAspectPlan != nil
+                || job.independentDualAspectConfiguration != nil
+            tags = (leveledLive ? ["Horizon"] : []) + (processedFollows ? ["Original"] : [])
+            if tags.isEmpty { tags = ["Video"] }
+            index = position
+        case .processed(let base):
+            tags = []
+            // NAMECLASH1031: a composite must never share an original's name — the save step reuses an asset
+            // with the same name and capture time, so a PiP composite named `_Video` was matched to its
+            // own back-camera original and never reached Photos.
+            if job.pipConfiguration != nil { tags.append("PiP") }
+            if job.dualAspectPlan != nil || job.independentDualAspectConfiguration != nil { tags.append("DualAspect") }
+            if job.correctedVideoURLs?.isEmpty == false
+                || (job.correctedVideoURLs == nil && job.metadataSnapshot?.mediaFields["horizon"] == "1") {
+                tags.append("Horizon")
+            }
+            if job.lutCube != nil || job.regionalLUT != nil { tags.append("LUT") }
+            if job.softwareApertureFNumber != nil { tags.append("Aperture") }
+            if job.denoise { tags.append("Denoise") }
+            if job.voiceIsolation { tags.append("VoiceClear") }
+            if job.hud != nil { tags.append("HUD") }
+            if job.airPodsAudioPlan != nil { tags.append("AirPods") }
+            if job.audioPlan != nil { tags.append("AudioMix") }
+            if job.slowMotion { tags.append("SlowMo") }
+            if job.timeLapse { tags.append("TimeLapse") }
+            if tags.isEmpty { tags = ["Edited"] }
+            index = base + position
+        }
+        let suffix = identity.pathExtension.isEmpty ? "" : ".\(identity.pathExtension)"
+        return ([stamp] + tags).joined(separator: "_") + (index > 0 ? "_\(index + 1)" : "") + suffix
+    }
+
     private func stableCreationDate(for url: URL, job: DeferredCaptureJob) -> Date {
         if let capturedAt = job.metadataSnapshot?.capturedAt {
             return capturedAt
@@ -2676,7 +2781,7 @@ actor DeferredCaptureProcessing {
         // Capture still has scheduling priority; unfinished jobs remain journaled.
         try Task.checkCancellation()
         let thermal = ProcessInfo.processInfo.thermalState
-        guard !CameraProcessingActivity.shared.isRecording,
+        guard !CameraProcessingActivity.shared.isCaptureActive,
               thermal != .critical,
               CameraDiagnostics.currentMemoryPressure != .critical else {
             throw ProcessingError.resourceConstrained
@@ -2685,6 +2790,26 @@ actor DeferredCaptureProcessing {
 
     private func checkIdleResources() throws {
         try checkPriorityResources()
+    }
+
+    /// QPAUSE1031: a long export stops as soon as capture starts; its stage reruns from the last checkpoint.
+    nonisolated private static func yieldingToCapture<T: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T?.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                while true {
+                    try await Task.sleep(for: .milliseconds(200))
+                    if CameraProcessingActivity.shared.isCaptureActive { throw ProcessingError.resourceConstrained }
+                }
+            }
+            defer { group.cancelAll() }
+            while let value = try await group.next() {
+                if let value { return value }
+            }
+            throw CancellationError()
+        }
     }
 
     private func ensurePhotoLibraryAccess() async throws {
@@ -2983,6 +3108,11 @@ actor DeferredCaptureProcessing {
     }
 
     private func persistFailure(at url: URL, error: Error) {
+        // QUELOG1031: keep the failure itself in the log, not only in the queue journal.
+        CameraDiagnostics.shared.record(error: error, event: "deferred_job_failed", fields: [
+            "journal": url.lastPathComponent,
+            "error_description": String(describing: error)
+        ])
         guard var job = try? loadJob(at: url) else { return }
         job.lastError = String(describing: error)
         if let processingError = error as? ProcessingError {

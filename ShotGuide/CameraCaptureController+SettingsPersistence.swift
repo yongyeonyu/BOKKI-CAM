@@ -147,6 +147,7 @@ extension CameraCaptureController {
         settings.overlayShowsPhoto = defaults.object(forKey: "camera.overlay.showsPhoto") as? Bool ?? settings.overlayShowsPhoto
         settings.horizonFixedCropAngle = (defaults.object(forKey: "camera.horizon.fixedCropAngle") as? Int)
             .flatMap(HorizonFixedCropAngle.init(rawValue:)) ?? settings.horizonFixedCropAngle
+        settings.videoHorizonAutoFit = defaults.object(forKey: "camera.horizon.videoAutoFit") as? Bool ?? settings.videoHorizonAutoFit
         if let policy = defaults.string(forKey: "camera.video.performancePolicy")
             .flatMap(VideoPerformancePolicy.init(rawValue:)) {
             settings.videoPerformancePolicy = policy
@@ -184,9 +185,14 @@ extension CameraCaptureController {
             ?? settings.dualBackFrameRate
         settings.dualFrontLensID = defaults.string(forKey: "camera.video.dual.front.lensID")
         settings.dualBackLensID = defaults.string(forKey: "camera.video.dual.back.lensID")
-        // INTERVAL1031: interval capture moved to Photo; a stored Video interval must not keep
-        // turning every video into a time-lapse that can no longer be switched off.
-        settings.timeLapseIntervalSeconds = 0
+        let storedInterval = defaults.double(forKey: "camera.timeLapse.interval")
+        if defaults.object(forKey: "camera.timeLapse.interval") != nil,
+           [0, 0.5, 1, 2, 5, 10, 30].contains(storedInterval) {
+            // 0.5 was the old Time Lapse default, before interval capture was
+            // folded into Video. It was never an explicit Video menu choice.
+            settings.timeLapseIntervalSeconds = storedInterval == 0.5 && settings.mode != .timeLapse
+                ? 0 : storedInterval
+        }
         if let storedPhotoInterval = defaults.object(forKey: "camera.photo.interval") as? Double, storedPhotoInterval > 0 {
             settings.photoIntervalChoice = storedPhotoInterval
         }
@@ -322,6 +328,7 @@ extension CameraCaptureController {
         defaults.set(settings.overlayShowsGrid, forKey: "camera.overlay.showsGrid")
         defaults.set(settings.overlayShowsPhoto, forKey: "camera.overlay.showsPhoto")
         defaults.set(settings.horizonFixedCropAngle.rawValue, forKey: "camera.horizon.fixedCropAngle")
+        defaults.set(settings.videoHorizonAutoFit, forKey: "camera.horizon.videoAutoFit")
         defaults.set(settings.videoPerformancePolicy.rawValue, forKey: "camera.video.performancePolicy")
         defaults.set(settings.videoEncodingQuality.rawValue, forKey: "camera.video.encodingQuality")
         defaults.set(settings.dualEncoderTopology.rawValue, forKey: "camera.video.encoderTopology")
@@ -338,6 +345,7 @@ extension CameraCaptureController {
         } else {
             defaults.removeObject(forKey: "camera.video.dual.back.lensID")
         }
+        defaults.set(settings.timeLapseIntervalSeconds, forKey: "camera.timeLapse.interval")
         defaults.set(settings.photoIntervalSeconds, forKey: "camera.photo.interval")
         defaults.set(settings.videoCaptureFraming.rawValue, forKey: "camera.video.captureFraming")
         defaults.set(

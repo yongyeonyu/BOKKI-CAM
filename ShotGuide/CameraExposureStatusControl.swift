@@ -26,80 +26,82 @@ struct ExposureStatusControl: View {
     let isoBinding: Binding<Double>
     let isoRange: ClosedRange<Double>
     let isoReset: () -> Void
-    let shutterDurations: [Double]
-    let shutterTitle: (Double) -> String
-    let shutterBinding: Binding<Double>
+    var rotationDegrees: Double = 0
     @State private var isPresented = false
 
     var body: some View {
         Button {
             isPresented.toggle()
         } label: {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                .foregroundStyle(mode.wrappedValue == .manual ? .yellow : .white.opacity(0.88))
-                .lineLimit(1)
+            // EXPICN1031: a single icon instead of the "EV +0.0" text; yellow when the
+            // exposure is not plain auto. The value is in the popover.
+            Image(systemName: "plusminus.circle")
+                .foregroundStyle(isAdjusted ? .yellow : .white)
+                .rotationEffect(.degrees(rotationDegrees))
                 .frame(height: 38)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Exposure")
-                        .font(.caption.weight(.semibold))
-                    Spacer()
-                    if supportsManual {
-                        Picker("Exposure mode", selection: mode) {
-                            Text("Auto").tag(CaptureExposureControlMode.automatic)
-                            Text("Manual").tag(CaptureExposureControlMode.manual)
+            // EXPICN1031: same chrome as the other top-bar menus — headline title,
+            // Auto/Manual as choice rows, then the slider for the selected mode.
+            CameraBoundedScrollContent {
+                Text("Exposure")
+                    .font(.headline)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+                if supportsManual {
+                    ForEach([CaptureExposureControlMode.automatic, .manual], id: \.self) { choice in
+                        Button {
+                            mode.wrappedValue = choice
+                        } label: {
+                            CameraTopPopoverChoice(
+                                title: choice == .automatic ? "Auto" : "Manual",
+                                selected: mode.wrappedValue == choice
+                            )
                         }
-                        .pickerStyle(.segmented)
-                        .frame(width: 150)
-                        .accessibilityIdentifier("shotguide.camera.exposure.mode")
+                        .accessibilityIdentifier("shotguide.camera.exposure.mode.\(choice == .automatic ? "auto" : "manual")")
                     }
                 }
-                if mode.wrappedValue == .manual, supportsManual {
-                    HStack {
-                        Text("ISO \(Int(isoBinding.wrappedValue.rounded()))")
-                            .font(.caption.monospacedDigit())
-                        Spacer()
-                        Button("Reset", action: isoReset).font(.caption)
-                    }
-                    Slider(value: isoBinding, in: isoRange, step: 1)
-                        .tint(.yellow)
-                        .accessibilityLabel("Manual ISO")
-                        .accessibilityIdentifier("shotguide.camera.exposure.iso")
-                    HStack {
-                        Text("Shutter").font(.caption)
-                        Spacer()
-                        Picker("Shutter", selection: shutterBinding) {
-                            ForEach(shutterDurations, id: \.self) { duration in
-                                Text(shutterTitle(duration)).tag(duration)
-                            }
+                VStack(alignment: .leading, spacing: 6) {
+                    if mode.wrappedValue == .manual, supportsManual {
+                        HStack {
+                            Text("ISO \(Int(isoBinding.wrappedValue.rounded()))")
+                                .monospacedDigit()
+                            Spacer()
+                            Button("Reset", action: isoReset)
                         }
-                        .pickerStyle(.menu)
-                        .tint(.white)
-                        .accessibilityIdentifier("shotguide.camera.exposure.shutter")
+                        Slider(value: isoBinding, in: isoRange, step: 1)
+                            .tint(.yellow)
+                            .accessibilityLabel("Manual ISO")
+                            .accessibilityIdentifier("shotguide.camera.exposure.iso")
+                    } else {
+                        HStack {
+                            Text(title)
+                                .monospacedDigit()
+                            Spacer()
+                            Button("Reset", action: resetAction)
+                        }
+                        Slider(value: binding, in: -2...2, step: 0.1)
+                            .tint(.yellow)
+                            .accessibilityLabel("Exposure compensation")
                     }
-                } else {
-                    HStack {
-                        Text("Compensation").font(.caption)
-                        Spacer()
-                        Button("Reset", action: resetAction).font(.caption)
-                    }
-                    Slider(value: binding, in: -2...2, step: 0.1)
-                        .tint(.yellow)
-                        .frame(maxWidth: .infinity)
-                        .accessibilityLabel("Exposure compensation")
                 }
+                .font(.system(size: 15))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
-            .frame(width: 300)
-            .padding(16)
             .cameraTopPopoverSurface()
         }
         .accessibilityLabel(accessibilityValue)
+        .accessibilityValue(title)
         .accessibilityIdentifier("shotguide.camera.exposureStatus")
+    }
+
+    private var isAdjusted: Bool {
+        mode.wrappedValue == .manual || abs(binding.wrappedValue) >= 0.05
     }
 }
 struct CameraControlsPreview: View {

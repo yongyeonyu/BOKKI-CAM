@@ -78,6 +78,7 @@ actor CaptureProcessingQueue {
 
     func snapshot() async -> [CaptureProcessingQueueItem] {
         let isForeground = await MainActor.run { UIApplication.shared.applicationState == .active }
+        let captureActive = CameraProcessingActivity.shared.isCaptureActive
         return await orderedInventory().map { item in
             var result = item
             if activeID == item.id || requestedIDs.contains(item.id) {
@@ -86,6 +87,8 @@ actor CaptureProcessingQueue {
                 if !item.isProcessing { result.stage = activeID == item.id ? "Preparing" : "Waiting for Current Job" }
                 if activeID == item.id { result.isProcessing = true }
             }
+            // QPAUSE1031: running or resource-waiting work is held while the camera captures.
+            if captureActive, result.isProcessing || result.stage == "Waiting" { result.stage = "Paused for Capture" }
             return result
         }.filter { item in
             !FinalOnlyQueueVisibilityPolicy.shouldDeferFromRetryInventory(
@@ -155,7 +158,7 @@ actor CaptureProcessingQueue {
         while !Task.isCancelled {
             do { try await acquire() } catch { return false }
             let items = await orderedInventory()
-            guard !Task.isCancelled, !CameraProcessingActivity.shared.isRecording else { release(); return false }
+            guard !Task.isCancelled, !CameraProcessingActivity.shared.isCaptureActive else { release(); return false }
             if mode == .automaticRetry, usesSystemInventory {
                 let active = await MainActor.run { UIApplication.shared.applicationState == .active }
                 guard active, !Task.isCancelled else { release(); return false }

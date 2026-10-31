@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Generates ShotGuide/LUTs/singapore_neon.cube (33-point, Rec.709 in/out).
+
+LUTSGP1031 (user reference: Euljiro alley under neon at night): punchy night neon — deep blacks and
+strong contrast, hot orange-amber highlights, magenta and pink neon pushed, blue-teal shadows;
+yellows lean amber and greens fall back so the warm/magenta pair carries the picture.
+Built from scratch (no third-party LUT), so it carries no licence terms.
+"""
+import colorsys
+import math
+import sys
+
+SIZE = 33
+
+
+def shoulder(c: float, knee: float = 0.9) -> float:
+    # LUTREAL1031: verified on the user's iPhone photos — a bright warm surface (yellow deck at sunset)
+    # pushed one channel flat. Above the knee the curve rolls off instead of clipping.
+    return c if c <= knee else knee + (1 - knee) * math.tanh((c - knee) / (1 - knee))
+
+
+def tone(x: float) -> float:
+    x = min(1.0, max(0.0, x))
+    x = x + 0.34 * x * (1 - x) * (2 * x - 1)  # LUTFINE1031: harder
+    return 0.012 + 0.950 * min(1.0, max(0.0, x)) ** 1.08  # LUTNIGHT1031: white point held below clip
+
+
+def hue_weight(h: float, s: float, center: float, width: float) -> float:
+    d = abs((h - center + 0.5) % 1.0 - 0.5)
+    base = math.cos(min(1.0, d / width) * math.pi / 2) if d < width else 0.0
+    return base * min(1.0, s * 4)
+
+
+def grade(r: float, g: float, b: float):
+    r, g, b = tone(r), tone(g), tone(b)
+    h, s, v = colorsys.rgb_to_hsv(r, g, b)
+    magenta = hue_weight(h, s, 320 / 360, 40 / 360)
+    orange = hue_weight(h, s, 28 / 360, 25 / 360)
+    yellow = hue_weight(h, s, 55 / 360, 35 / 360)  # wide band: a narrow one folds hues into a stripe
+    green = hue_weight(h, s, 120 / 360, 50 / 360)
+    skin = hue_weight(h, s, 22 / 360, 15 / 360) * (1 - min(1.0, max(0.0, (s - 0.45) / 0.2)))
+    h = (h - yellow * 8 / 360 + green * 25 / 360) % 1.0        # yellow → amber, green → teal
+    s *= 1.0 + 0.60 * magenta + 0.38 * orange - 0.45 * green - 0.12 * skin   # LUTFINAL1031
+    s = s / (1 + max(0.0, s - 0.8) * 0.7)
+    v *= 1.0 + 0.08 * magenta + 0.06 * orange
+    r, g, b = colorsys.hsv_to_rgb(h, min(1.0, s), min(1.0, v))
+    y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    shadow = (1 - y) ** 2
+    high = y ** 1.7
+    r += -0.030 * shadow + 0.082 * high  # LUTNIGHT1031: hold highlights
+    g += 0.004 * shadow + 0.006 * high
+    b += 0.050 * shadow - 0.090 * high
+    return tuple(min(1.0, max(0.0, shoulder(c))) for c in (r, g, b))
+
+
+def main(path: str) -> None:
+    lines = ['TITLE "Singapore"', f"LUT_3D_SIZE {SIZE}", ""]
+    step = 1 / (SIZE - 1)
+    for bi in range(SIZE):
+        for gi in range(SIZE):
+            for ri in range(SIZE):
+                lines.append(" ".join(f"{c:.6f}" for c in grade(ri * step, gi * step, bi * step)))
+    with open(path, "w") as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs/singapore_neon.cube")

@@ -482,6 +482,19 @@ struct RideDashboardHUD: View {
                         : Double(value.translation.height / size.height)), limits.y.lowerBound),
                     limits.y.upperBound
                 )
+                if widget != .map, !landscapePresentation {
+                    // WGSNAP1031: weak magnet onto the layout grid.
+                    let scale = CGFloat(updated.displayScale(for: widget))
+                    let width = baseSize.width * scale
+                    let height = baseSize.height * scale
+                    let frame = FloatingWidgetSnap.snapped(
+                        CGRect(x: CGFloat(updated.normalizedX) * size.width - width / 2,
+                               y: CGFloat(updated.normalizedY) * size.height - height / 2,
+                               width: width, height: height),
+                        in: CGRect(origin: .zero, size: size))
+                    updated.normalizedX = min(max(Double(frame.midX / size.width), limits.x.lowerBound), limits.x.upperBound)
+                    updated.normalizedY = min(max(Double(frame.midY / size.height), limits.y.lowerBound), limits.y.upperBound)
+                }
                 if widget == .map { preserveMapDock(&updated, limits: limits.y) }
                 updateWidget(updated, for: widget, in: size)
             }

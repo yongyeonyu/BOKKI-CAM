@@ -49,9 +49,17 @@ struct PhotoLibraryFilmstrip: View {
 
     /// One thumbnail cell: 46 pt side + 2 pt padding on each side + 4 pt spacing.
     private static let cellStride: CGFloat = 54
+    private static let cellWidth: CGFloat = 50
+    /// FILMCTR1031: the strip scrolls under a fixed center. Whatever thumbnail rests at the center is
+    /// the selected photo, and the first and last ones can reach it too (half-width padding).
+    @State private var centeredID: String?
+    /// PLAYSTOP1031: only a scroll the user makes may change the photo. A library refresh right after a save
+    /// re-lays out the strip, and treating that as a scroll briefly selected another item, which stopped the
+    /// video that had just started playing.
+    @State private var userScrolling = false
 
     var body: some View {
-        ScrollViewReader { reader in
+        GeometryReader { geometry in
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 4) {
                     ForEach(assets) { asset in
@@ -72,19 +80,29 @@ struct PhotoLibraryFilmstrip: View {
                         .accessibilityIdentifier("shotguide.photo.library.thumbnail.\(asset.id)")
                     }
                 }
-                .padding(.horizontal, 18)
+                .scrollTargetLayout()
+                .padding(.horizontal, max(0, (geometry.size.width - Self.cellWidth) / 2))
                 .offset(x: dragFraction * Self.cellStride)
             }
             .scrollIndicators(.hidden)
-            .frame(height: 58)
-            .onAppear {
-                if let selectedID { reader.scrollTo(selectedID, anchor: .center) }
-            }
+            .scrollPosition(id: $centeredID, anchor: .center)
+            .scrollTargetBehavior(.viewAligned)
+            .onAppear { centeredID = selectedID }
             .onChange(of: selectedID) { _, id in
-                // No animation: the drag offset already moved the strip to the new cell.
-                if let id { reader.scrollTo(id, anchor: .center) }
+                // A swipe or tap changed the photo: bring its thumbnail to the center, no animation.
+                if centeredID != id { centeredID = id }
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { userScrolling = true }
+                guard phase == .idle, userScrolling else { return }
+                userScrolling = false
+                // The strip itself was scrolled: the thumbnail that came to rest is the new photo.
+                guard let id = centeredID, id != selectedID,
+                      let asset = assets.first(where: { $0.id == id }) else { return }
+                select(asset)
             }
         }
+        .frame(height: 58)
         .accessibilityIdentifier("shotguide.photo.library.filmstrip")
     }
 }

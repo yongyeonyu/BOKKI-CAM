@@ -25,7 +25,10 @@ struct DualPreviewLayoutBar: View {
     let onSetRideHUDMapBackgroundEnabled: (Bool) -> Void
     let creatorPromptPresentation: CreatorPromptPresentation
     let onSelectCreatorPromptPresentation: (CreatorPromptPresentation) -> Void
+    let prompterAvailable: Bool
+    let onTogglePrompter: () -> Void
     @State private var isRideHUDMenuPresented = false
+    @State private var isPrompterMenuPresented = false
 
     var body: some View {
         HStack(spacing: 4) {
@@ -70,24 +73,7 @@ struct DualPreviewLayoutBar: View {
                     : cameraUIString("camera.dual.maskRounded"))
                 .accessibilityIdentifier("shotguide.camera.dual.mask")
             }
-            if isCreator {
-                Button {
-                    onSelectCreatorPromptPresentation(creatorPromptPresentation.toggled)
-                } label: {
-                    Image(systemName: creatorPromptPresentation == .overlay
-                        ? "square.3.layers.3d" : "rectangle.split.1x2")
-                        .foregroundStyle(creatorPromptPresentation == .overlay ? Color.yellow : Color.white)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(isRecording || isCustomLayoutEditing)
-                .accessibilityLabel(cameraUIString("camera.creator.presentation"))
-                .accessibilityValue(creatorPromptPresentation.localizedTitle)
-                .accessibilityHint(creatorPromptPresentation.toggled.localizedTitle)
-                .accessibilityIdentifier("shotguide.creator.prompt.presentation")
-                // PRMMNU1028: prompt edit / file / settings moved to the reader's own controls.
-            } else {
+            if !isCreator {
                 Button {
                     isRideHUDMenuPresented.toggle()
                 } label: {
@@ -111,6 +97,26 @@ struct DualPreviewLayoutBar: View {
                 .accessibilityIdentifier("shotguide.ride.hud.menu")
                 .disabled(isCustomLayoutEditing)
                 .accessibilityHidden(isCustomLayoutEditing)
+            }
+            // CRTMRG1031: the prompter (Creator) is switched on from Multi Camera here, beside the
+            // HUD; its menu also holds the prompt presentation that used to be a separate button.
+            if prompterAvailable {
+                Button {
+                    isPrompterMenuPresented.toggle()
+                } label: {
+                    Image(systemName: isCreator ? "text.bubble.fill" : "text.bubble")
+                        .foregroundStyle(isCreator ? Color.yellow : Color.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $isPrompterMenuPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                    prompterMenu
+                }
+                .disabled(isRideHUDEditing || isCustomLayoutEditing)
+                .accessibilityLabel("Prompter")
+                .accessibilityValue(isCreator ? "On, \(creatorPromptPresentation.localizedTitle)" : "Off")
+                .accessibilityIdentifier("shotguide.creator.prompter.menu")
             }
         }
         .padding(.horizontal, 8)
@@ -193,6 +199,48 @@ struct DualPreviewLayoutBar: View {
             }
         }
         .font(.caption.weight(.semibold))
+        .cameraTopPopoverSurface()
+    }
+
+    private var prompterMenu: some View {
+        CameraBoundedScrollContent {
+            Text("Prompter")
+                .font(.headline)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+            ForEach([true, false], id: \.self) { on in
+                Button {
+                    if on != isCreator { onTogglePrompter() }
+                    isPrompterMenuPresented = false
+                } label: {
+                    CameraTopPopoverChoice(title: on ? "On" : "Off", selected: on == isCreator)
+                }
+                .disabled(isRecording)
+                .accessibilityIdentifier("shotguide.creator.prompter.\(on ? "on" : "off")")
+            }
+            if isCreator {
+                Text("Presentation")
+                    .font(.headline)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+                ForEach(CreatorPromptPresentation.allCases) { presentation in
+                    Button {
+                        onSelectCreatorPromptPresentation(presentation)
+                        isPrompterMenuPresented = false
+                    } label: {
+                        CameraTopPopoverChoice(
+                            title: presentation.localizedTitle,
+                            selected: presentation == creatorPromptPresentation,
+                            symbol: presentation == .overlay ? "square.3.layers.3d" : "rectangle.split.1x2"
+                        )
+                    }
+                    .disabled(isRecording)
+                    .accessibilityIdentifier("shotguide.creator.prompt.presentation.\(presentation.rawValue)")
+                }
+            }
+        }
         .cameraTopPopoverSurface()
     }
 

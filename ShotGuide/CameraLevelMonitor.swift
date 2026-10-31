@@ -56,9 +56,105 @@ import SensorEngine
 import SwiftUI
 import UIKit
 
+/// HZJIT1031 / HZSYNC1031: the roll that rotates a Horizon viewfinder.
+///
+/// A frame shows the world as it was when it was captured, so it is levelled by the roll at that capture
+/// time, not by the live roll: the rotation changes together with the frame instead of running ahead of it
+/// at display rate (which is what looked like jitter). Motion arrives at 100 Hz and is kept as a short
+/// history; `frameCaptured` reads it at the frame's own timestamp, interpolating. While no frames arrive
+/// (hardware-layer preview) a display link samples a fixed latency in the past instead.
+@MainActor
+final class HorizonPreviewRoll: ObservableObject {
+    /// Residual roll against the nearest cardinal in radians, nil while there is no usable motion.
+    @Published private(set) var radians: Double?
+    /// Assumed capture-to-display age of a preview frame; only used when no frame timestamps arrive.
+    static let frameLatency: TimeInterval = 0.07
+    /// A frame callback newer than this keeps the display-link fallback quiet.
+    private static let frameSyncHold: TimeInterval = 0.15
+
+    private struct History {
+        var samples: [(time: TimeInterval, roll: Double)] = []
+        var lastFrameSync: TimeInterval = 0
+    }
+    private nonisolated let state = OSAllocatedUnfairLock(initialState: History())
+    private var link: CADisplayLink?
+
+    func record(_ roll: Double?, at time: TimeInterval) {
+        guard let roll, roll.isFinite else {
+            state.withLock { $0.samples.removeAll(keepingCapacity: true) }
+            return
+        }
+        state.withLock {
+            // A cardinal wrap is a jump of ~90°; the sampler never blends across it.
+            $0.samples.append((time, roll))
+            if $0.samples.count > 64 { $0.samples.removeFirst($0.samples.count - 64) }
+        }
+        startIfNeeded()
+    }
+
+    /// Called on the capture queue for every delivered preview frame with its capture timestamp (seconds on
+    /// the host clock). Levels that frame by the roll at its capture time.
+    nonisolated func frameCaptured(atHostSeconds captured: TimeInterval) {
+        let now = ProcessInfo.processInfo.systemUptime
+        // A timestamp on another clock would read far outside the history; fall back to the fixed latency.
+        let time = abs(captured - now) < 1 ? captured : now - Self.frameLatency
+        let value = state.withLock { history -> Double?? in
+            history.lastFrameSync = now
+            return .some(Self.sample(history.samples, at: time))
+        }
+        guard let value else { return }
+        DispatchQueue.main.async { [weak self] in self?.apply(value) }
+    }
+
+    private func apply(_ value: Double?) {
+        if let value {
+            if radians == nil || abs(radians! - value) > 0.000_02 { radians = value }
+        } else if radians != nil {
+            radians = nil
+        }
+    }
+
+    private func startIfNeeded() {
+        guard link == nil else { return }
+        let link = CADisplayLink(target: HorizonPreviewRollTarget(self), selector: #selector(HorizonPreviewRollTarget.tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    fileprivate func tick() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let synced = state.withLock { now - $0.lastFrameSync < Self.frameSyncHold }
+        guard !synced else { return }
+        let target = state.withLock { Self.sample($0.samples, at: now - Self.frameLatency) }
+        apply(target)
+    }
+
+    private nonisolated static func sample(_ history: [(time: TimeInterval, roll: Double)], at time: TimeInterval) -> Double? {
+        guard let first = history.first, let last = history.last else { return nil }
+        if time <= first.time { return first.roll }
+        if time >= last.time { return last.roll }
+        for index in 1..<history.count where history[index].time >= time {
+            let a = history[index - 1], b = history[index]
+            guard abs(b.roll - a.roll) < .pi / 4, b.time > a.time else { return b.roll }
+            let f = (time - a.time) / (b.time - a.time)
+            return a.roll + (b.roll - a.roll) * f
+        }
+        return last.roll
+    }
+}
+
+private final class HorizonPreviewRollTarget: NSObject {
+    private weak var owner: HorizonPreviewRoll?
+    init(_ owner: HorizonPreviewRoll) { self.owner = owner }
+    @MainActor @objc func tick() { owner?.tick() }
+}
+
 // RFTOP1019A: moved out of CameraCaptureController.swift unchanged.
 @MainActor
 final class CameraLevelMonitor: ObservableObject {
+    /// Display-rate roll for viewfinder rotation (see `HorizonPreviewRoll`).
+    let previewRoll = HorizonPreviewRoll()
     // MODSPD2901: continuous motion values are plain stored properties; the
     // motion handler publishes ONE objectWillChange per sample, and only when a
     // value moved enough to be visible, instead of ~9 publisher fires at 30 Hz.
@@ -87,6 +183,7 @@ final class CameraLevelMonitor: ObservableObject {
     /// (label, status chip, crop box) refresh as the phone tilts without a 60 Hz re-render.
     @Published private(set) var quantizedRollRadians: Double?
     private var motionPublicationGate = MotionHUDPublicationGate()
+    private var motionSampleCounter = 0
 
     /// Three-stage horizon alignment relative to the nearest cardinal
     /// (0 / ±90 / 180), so it works in portrait AND landscape:
@@ -153,7 +250,7 @@ final class CameraLevelMonitor: ObservableObject {
         hasDeviceMotionSample = false
         lastSampleUptime = nil
         gravityRollRadians = nil
-        motionManager.deviceMotionUpdateInterval = 1.0 / 30.0
+        motionManager.deviceMotionUpdateInterval = 1.0 / 100.0
         motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
             guard let self, let motion else { return }
             let gravity = motion.gravity
@@ -206,6 +303,24 @@ final class CameraLevelMonitor: ObservableObject {
             bubbleX = nextBubbleX
             bubbleY = gravity.z
             gravityRollRadians = nextRoll
+            #if SHOTGUIDE_RECORDING_ACCEPTANCE
+            // Debug only: `-ShotGuideDebugRoll <degrees>` stands in for a tilted phone so the viewfinder
+            // rotation can be checked from a screenshot.
+            if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "-ShotGuideDebugRoll"),
+               ProcessInfo.processInfo.arguments.indices.contains(index + 1),
+               let degrees = Double(ProcessInfo.processInfo.arguments[index + 1]) {
+                let forced = degrees * .pi / 180
+                gravityRollRadians = forced
+                previewRoll.record(forced, at: motion.timestamp)
+            } else {
+                previewRoll.record(nextRoll, at: motion.timestamp)
+            }
+            #else
+            previewRoll.record(nextRoll, at: motion.timestamp)
+            #endif
+            motionSampleCounter &+= 1
+            // The HUD, bubble and alignment only need ~33 Hz; the viewfinder roll above takes every sample.
+            guard motionSampleCounter % 3 == 0 else { return }
             let quantized = nextRoll.map { ($0 * 180 / .pi * 2).rounded() / 2 * .pi / 180 }
             if quantized != quantizedRollRadians { quantizedRollRadians = quantized }
             userAccelerationG = nextAcceleration

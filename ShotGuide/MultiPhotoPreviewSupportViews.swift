@@ -175,3 +175,47 @@ func cameraPreviewWidthFitRect(aspectRatio: CGFloat?, in bounds: CGRect) -> CGRe
         height: height
     )
 }
+
+/// MPRECT1031: the photo raster as it sits inside the preview content rect. The preview feed and the
+/// photo raster can differ in aspect (9:16 feed, 3:4 photo); the raster covers the content rect, so the
+/// saved-area box is computed against that rect, not against the feed's.
+func multiPhotoRasterRect(raster: CGSize, content: CGRect, quarterTurn: Bool) -> CGRect {
+    let upright = quarterTurn ? CGSize(width: raster.height, height: raster.width) : raster
+    guard upright.width > 0, upright.height > 0, content.width > 0, content.height > 0 else { return content }
+    let scale = max(content.width / upright.width, content.height / upright.height)
+    let size = CGSize(width: upright.width * scale, height: upright.height * scale)
+    return CGRect(x: content.midX - size.width / 2, y: content.midY - size.height / 2, width: size.width, height: size.height)
+}
+
+/// LEVVIEW1031: the Horizon viewfinder choice shared by every mode.
+enum HorizonLevelView {
+    static let storageKey = "camera.horizon.levelViewCropped"
+}
+
+/// Scales a leveled single-camera preview so the saved crop (Photo's crop maths) fills the view.
+/// The preview frame has the raster's aspect, so the scale needs no geometry reader.
+struct HorizonZoomToRaster: ViewModifier {
+    @ObservedObject var monitor: HorizonPreviewRoll
+    let active: Bool
+    let raster: CGSize?
+    let fixedCropRadians: Double?
+
+    func body(content: Content) -> some View {
+        content.scaleEffect(scale)
+    }
+
+    private var scale: CGFloat {
+        guard active, let raster, raster.width > 1, raster.height > 1 else { return 1 }
+        let roll = HorizonLeveling.clampedRoll(
+            PhotoHorizonPreviewPolicy.correctionRadians(residual: monitor.radians ?? 0),
+            fixedCropRadians: fixedCropRadians
+        )
+        guard roll.isFinite, fixedCropRadians != nil || abs(roll) > 0.5 * .pi / 180 else { return 1 }
+        let crop = HorizonLeveling.outputCropRect(
+            width: Int(raster.width), height: Int(raster.height), rollRadians: roll,
+            fixedCropRadians: fixedCropRadians
+        )
+        guard crop.width > 0, crop.height > 0 else { return 1 }
+        return max(1, min(raster.width / crop.width, raster.height / crop.height))
+    }
+}

@@ -114,6 +114,8 @@ enum SensorPreviewMenuPage {
     case captureFraming
     case sourceFraming
     case leveling
+    case levelView
+    case mirror
 }
 
 struct SensorPreviewMenuView: View {
@@ -157,6 +159,15 @@ struct SensorPreviewMenuView: View {
     var levelingOptions: [SensorPreviewMenuOption] = []
     var selectedLevelingID: String? = nil
     var onLevelingSelected: ((String) -> Void)? = nil
+    // LEVVIEW1031: while Horizon is on, whether the viewfinder shows the whole tilted frame with the saved
+    // crop drawn on it, or the crop magnified to fill the view. One shared choice for every mode.
+    var levelViewOptions: [SensorPreviewMenuOption] = []
+    var selectedLevelViewID: String? = nil
+    var onLevelViewSelected: ((String) -> Void)? = nil
+    // MIRROR1031: front camera only — whether the picture is mirrored (preview and saved file).
+    var mirrorOptions: [SensorPreviewMenuOption] = []
+    var selectedMirrorID: String? = nil
+    var onMirrorSelected: ((String) -> Void)? = nil
 
     @Binding var isPresented: Bool
     @Binding var page: SensorPreviewMenuPage
@@ -254,6 +265,24 @@ struct SensorPreviewMenuView: View {
                         enabled: true
                     )
                 }
+                if !levelViewOptions.isEmpty {
+                    categoryButton(
+                        "Level View",
+                        value: selectedValue(in: levelViewOptions, selectedID: selectedLevelViewID),
+                        identifier: "levelView",
+                        page: .levelView,
+                        enabled: true
+                    )
+                }
+                if !mirrorOptions.isEmpty {
+                    categoryButton(
+                        "Mirror",
+                        value: selectedValue(in: mirrorOptions, selectedID: selectedMirrorID),
+                        identifier: "mirror",
+                        page: .mirror,
+                        enabled: true
+                    )
+                }
                 if let sourceFraming {
                     categoryButton("Source", value: sourceFraming.title, identifier: "source", page: .sourceFraming, enabled: true)
                 }
@@ -333,6 +362,22 @@ struct SensorPreviewMenuView: View {
                 options: levelingOptions,
                 selectedID: selectedLevelingID,
                 action: { onLevelingSelected?($0) }
+            )
+        case .levelView:
+            optionPage(
+                title: "Level View",
+                identifier: "levelView",
+                options: levelViewOptions,
+                selectedID: selectedLevelViewID,
+                action: { onLevelViewSelected?($0) }
+            )
+        case .mirror:
+            optionPage(
+                title: "Mirror",
+                identifier: "mirror",
+                options: mirrorOptions,
+                selectedID: selectedMirrorID,
+                action: { onMirrorSelected?($0) }
             )
         case .captureFraming:
             optionPage(title: "Capture Orientation", identifier: "captureFraming",
@@ -502,8 +547,11 @@ struct SensorPreviewMenuView: View {
         let rowCount = switch page {
         case .root: 2 + (showsFrameRate ? 1 : 0) + (showsRotation ? 1 : 0)
             + (interval == nil ? 0 : 1) + (sourceFraming == nil ? 0 : 1) + (captureFraming == nil ? 0 : 1)
-            + (aspectOptions.isEmpty ? 0 : 1) + (levelingOptions.isEmpty ? 0 : 1)
+            + (aspectOptions.isEmpty ? 0 : 1) + (levelingOptions.isEmpty ? 0 : 1) + (levelViewOptions.isEmpty ? 0 : 1)
+            + (mirrorOptions.isEmpty ? 0 : 1)
         case .leveling: levelingOptions.count + 1
+        case .levelView: levelViewOptions.count + 1
+        case .mirror: mirrorOptions.count + 1
         case .sensor: sensorOptions.count + 1
         case .aspect: aspectOptions.count + 1
         case .resolution:
@@ -690,8 +738,11 @@ struct CameraPreviewPaneEditor: View {
             .gesture(DragGesture().onChanged { value in
                 if dragStart == nil { dragStart = frame }
                 guard let start = dragStart else { return }
+                // WGSNAP1031: weak magnet onto the layout grid.
                 customization.update(pane, key: key,
-                    frame: start.offsetBy(dx: value.translation.width, dy: value.translation.height), bounds: bounds)
+                    frame: FloatingWidgetSnap.snapped(
+                        start.offsetBy(dx: value.translation.width, dy: value.translation.height), in: bounds),
+                    bounds: bounds)
             }.onEnded { _ in dragStart = nil })
             .simultaneousGesture(MagnifyGesture().onChanged { value in
                 if scaleStart == nil { scaleStart = frame }

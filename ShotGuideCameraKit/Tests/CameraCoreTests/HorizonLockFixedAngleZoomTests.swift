@@ -2,7 +2,7 @@ import XCTest
 @testable import CameraCore
 
 /// HZFIX1029: a video horizon lock sized for a user angle keeps one output size; a roll
-/// beyond that angle magnifies the frame instead of changing the raster or showing corners.
+/// beyond that angle stays at the limit (VIDCLAMP1031); Auto fit (angle 0) magnifies instead.
 final class HorizonLockFixedAngleZoomTests: XCTestCase {
     func testOutputSizeIsConstantAndZoomStartsBeyondTheAngle() {
         var filter = HorizonLockAngleFilter(mode: .lock360, fixedCropMaximumDegrees: 15)
@@ -13,7 +13,8 @@ final class HorizonLockFixedAngleZoomTests: XCTestCase {
         XCTAssertEqual(level.outputDimensions, within.outputDimensions)
         XCTAssertEqual(within.outputDimensions, beyond.outputDimensions, "the writer size never changes")
         XCTAssertEqual(level.zoom, 1); XCTAssertEqual(within.zoom, 1)
-        XCTAssertGreaterThan(beyond.zoom, 1)
+        XCTAssertEqual(beyond.zoom, 1, "a fixed angle stops correcting at its limit")
+        XCTAssertEqual(abs(beyond.rotationDegrees), 15, accuracy: 0.001)
         // 16:9 at 15°: bounding scale 1.426 (short edge governs) → 1346 × 756 (even floor);
         // the mode's own 90° default would be 1080 × 606.
         XCTAssertEqual(within.outputDimensions.width, 1346, accuracy: 2)
@@ -23,7 +24,7 @@ final class HorizonLockFixedAngleZoomTests: XCTestCase {
     }
 
     func testZoomedAffineStillCoversTheOutputRaster() {
-        var filter = HorizonLockAngleFilter(mode: .lock360, fixedCropMaximumDegrees: 10)
+        var filter = HorizonLockAngleFilter(mode: .lock360, fixedCropMaximumDegrees: 0)
         let beyond = filter.transform(rollRadians: 25 * Double.pi / 180, timestamp: 0, width: 4032, height: 3024)
         let inverse = beyond.affineTransform.inverted()
         let out = beyond.outputDimensions

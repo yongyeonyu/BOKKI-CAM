@@ -572,8 +572,8 @@ class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unchecked Sendabl
     }
     var supportsHDRSourceFrames: Bool { true }
     var supportsWideColorSourceFrames: Bool { true }
-    private let context = CIContext(options: [.cacheIntermediates: false])
-    private let softwareContext = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: true])
+    private let context = CIContext(options: [.cacheIntermediates: false, .priorityRequestLow: true])
+    private let softwareContext = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: true, .priorityRequestLow: true])
     private let missingFrameLogLock = NSLock()
     private var didLogMissingFrame = false
     private var didLogFirstRender = false

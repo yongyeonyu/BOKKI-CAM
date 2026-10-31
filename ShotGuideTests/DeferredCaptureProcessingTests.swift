@@ -165,6 +165,27 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         XCTAssertFalse(activity.isRecording)
     }
 
+    func testQPAUSE1031StillShutterHoldsProcessingUntilHoldExpires() {
+        final class Clock: @unchecked Sendable { var now: TimeInterval = 100 }
+        let clock = Clock()
+        let activity = CameraProcessingActivity(clock: { clock.now })
+        XCTAssertFalse(activity.isCaptureActive)
+        activity.noteStillCapture(holdSeconds: 2)
+        XCTAssertTrue(activity.isCaptureActive)
+        XCTAssertFalse(activity.isRecording)
+        clock.now = 101.5
+        activity.noteStillCapture(holdSeconds: 2)
+        clock.now = 103
+        XCTAssertTrue(activity.isCaptureActive, "a later shutter extends the hold")
+        clock.now = 103.6
+        XCTAssertFalse(activity.isCaptureActive)
+        let owner = NSObject()
+        activity.setRecording(true, owner: ObjectIdentifier(owner))
+        XCTAssertTrue(activity.isCaptureActive)
+        activity.setRecording(false, owner: ObjectIdentifier(owner))
+        XCTAssertFalse(activity.isCaptureActive)
+    }
+
     func testCRAUTO1002ForegroundIntentSurvivesJournalAndLegacyDefaultsToIdle() throws {
         let directory = URL(fileURLWithPath: "/creator-take")
         let job = DeferredCaptureJob(directory: directory,

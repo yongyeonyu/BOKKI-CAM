@@ -254,6 +254,10 @@ struct CameraControlsView: View {
     /// "identity"). Drives the LUT icon colour: white on the Apple default,
     /// yellow when a colour LUT is active.
     var lutIsActive: Bool = false
+    /// LUTICON1031: red, green and blue swatches as the active LUT renders them; nil keeps plain RGB.
+    var lutIconColors: [Color]? = nil
+    /// LUTFLAG1031: city flag badge at the icon's lower right; nil shows none.
+    var lutIconFlag: String? = nil
     /// ACTIONNATIVE1027: hidden in action mode, where the LUT preview is not delivered.
     /// The selected LUT is kept and applies again when action mode is left.
     var showsLUTButton: Bool = true
@@ -289,10 +293,16 @@ struct CameraControlsView: View {
 
     private var visibleModes: [CameraMode] {
         let modes = availableModes.isEmpty ? [mode] : availableModes
-        return modes.reduce(into: []) { result, candidate in
+        let visible: [CameraMode] = modes.reduce(into: []) { result, candidate in
+            // CINTOP1031 / CRTMRG1031: Cinematic and Creator are toggles in the Video and
+            // Multi Camera sub widgets, not picker items.
+            guard candidate != .cinematic, candidate != .creator else { return }
             let visible: CameraMode = candidate == .dualAspect ? .dualCapture : candidate
             if !result.contains(visible) { result.append(visible) }
         }
+        // MODORD1031: Photo · Video · Multi Photo · Multi Camera first; any other mode keeps its order after them.
+        let leading: [CameraMode] = [.photo, .video, .multiPhoto, .dualCapture]
+        return leading.filter(visible.contains) + visible.filter { !leading.contains($0) }
     }
 
     /// The current mode as it appears in `visibleModes`. `.dualAspect` is shown
@@ -301,7 +311,12 @@ struct CameraControlsView: View {
     /// the shutter, so none tappable). Mapping first keeps the picker indexable
     /// and the buttons hit-testable after any mode switch.
     private var pickerCurrentMode: CameraMode {
-        let mapped: CameraMode = mode == .dualAspect ? .dualCapture : mode
+        let mapped: CameraMode = switch mode {
+        case .dualAspect: .dualCapture
+        case .cinematic: .video
+        case .creator: .dualCapture
+        default: mode
+        }
         return visibleModes.contains(mapped) ? mapped : (visibleModes.first ?? mapped)
     }
 
@@ -359,6 +374,8 @@ struct CameraControlsView: View {
         onDiagnostics: @escaping () -> Void = {},
         onLUT: @escaping () -> Void = {},
         lutIsActive: Bool = false,
+        lutIconColors: [Color]? = nil,
+        lutIconFlag: String? = nil,
         showsLUTButton: Bool = true,
         processingOptions: Binding<CameraProcessingOptions> = .constant(CameraProcessingOptions()),
         onDualRecordingSettings: @escaping () -> Void = {},
@@ -426,6 +443,8 @@ struct CameraControlsView: View {
         self.onDiagnostics = onDiagnostics
         self.onLUT = onLUT
         self.lutIsActive = lutIsActive
+        self.lutIconColors = lutIconColors
+        self.lutIconFlag = lutIconFlag
         self.showsLUTButton = showsLUTButton
         self._processingOptions = processingOptions
         self.onDualRecordingSettings = onDualRecordingSettings
@@ -654,7 +673,6 @@ struct CameraControlsView: View {
     // Status items that stay in the action-menu capsule.
     private var topStatusGroup: some View {
         HStack(alignment: .center, spacing: 4) {
-            exposureStatus
             if isCaptureReady {
                 captureReadyIndicator
             }
@@ -826,7 +844,7 @@ struct CameraControlsView: View {
     private var exposureStatus: some View {
         ExposureStatusControl(
             title: settings.exposureControlMode == .manual
-                ? "ISO \(Int(settings.manualISO.rounded())) · \(shutterTitle(settings.manualExposureDurationSeconds))"
+                ? "ISO \(Int(settings.manualISO.rounded()))"
                 : "\(cameraUIString("camera.status.ev")) \(exposureText)",
             accessibilityValue: "\(cameraUIString("camera.accessibility.exposureValue")) \(exposureText)",
             binding: exposureBinding,
@@ -840,10 +858,7 @@ struct CameraControlsView: View {
                 settings.manualISO = min(max(100, capability.minimumISO), capability.maximumISO)
                 notifySettingsChanged()
             },
-            shutterDurations: availableShutterDurations,
-            shutterTitle: shutterTitle,
-            shutterBinding: Binding(get: { settings.manualExposureDurationSeconds },
-                                    set: { settings.manualExposureDurationSeconds = $0; notifySettingsChanged() })
+            rotationDegrees: contentRotationDegrees
         )
     }
 
@@ -1104,8 +1119,9 @@ struct CameraControlsView: View {
         capability.supportsLivePhoto && mode.isPhotoMode && settings.photoCodec != .raw
     }
 
+    // MODEGLOBAL1031: the timer delays photos and recording starts alike.
     private var timerSupported: Bool {
-        mode.isPhotoMode
+        mode.isPhotoMode || mode.requiresVideoRecording
     }
 
     // PHZLOCK91E: Horizon Lock is now offered in photo modes too. Video
@@ -1139,7 +1155,7 @@ struct CameraControlsView: View {
 
     private var timerStatus: BokkiControlStatus {
         if isRecording { return .disabled("Unavailable while recording") }
-        return .whenSupported(timerSupported, reason: "Timer works in photo modes only")
+        return .whenSupported(timerSupported, reason: "Timer is not available in this mode")
     }
 
     private var horizonLockStatus: BokkiControlStatus {
@@ -1244,6 +1260,109 @@ struct CameraControlsView: View {
         // Keep the same top-bar slots across modes. Cinematic uses the inactive
         // Live Photo slot for aperture, so adding it does not crowd other controls.
         return EvenlySpacedFittingRow {
+            // EXPICN1031: exposure first, with LUT, focus and white balance to its right.
+            exposureStatus
+
+            // EXPSHT1031: shutter speed is its own control. A speed switches exposure to
+            // Manual (the ISO stays in the exposure popover); Auto returns to automatic.
+            if capability.supportsManualExposure {
+                CameraTopSelectionMenu(
+                    title: "Shutter",
+                    selected: settings.exposureControlMode == .manual ? settings.manualExposureDurationSeconds : 0,
+                    options: [0] + availableShutterDurations,
+                    optionTitle: shutterTitle,
+                    onSelect: { duration in
+                        if duration > 0 {
+                            settings.manualExposureDurationSeconds = duration
+                            settings.exposureControlMode = .manual
+                        } else {
+                            settings.exposureControlMode = .automatic
+                        }
+                        notifySettingsChanged()
+                    }
+                ) {
+                    Image(systemName: "camera.shutter.button")
+                        .foregroundStyle(settings.exposureControlMode == .manual ? .yellow : .white)
+                        .rotationEffect(.degrees(contentRotationDegrees))
+                }
+                .accessibilityLabel("Shutter")
+                .accessibilityIdentifier("shotguide.camera.exposure.shutter")
+                .accessibilityValue(settings.exposureControlMode == .manual
+                    ? shutterTitle(settings.manualExposureDurationSeconds) : shutterTitle(0))
+            }
+
+            // 7. LUT / color filter (hidden in action mode)
+            if showsLUTButton {
+                Button(action: onLUT) {
+                    LUTRGBIcon(isActive: lutIsActive, tint: lutIconColors, flag: lutIconFlag,
+                               isRAW: mode.isPhotoMode && settings.photoCodec == .raw)
+                        .rotationEffect(.degrees(contentRotationDegrees))
+                }
+                .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
+                .accessibilityIdentifier("shotguide.camera.lut")
+            }
+
+            // 7b. Focus — CINFOC1031: in Cinematic the menu holds the Cinematic focus behavior
+            // (Auto / Tracking / Fixed), which used to sit in the settings panel.
+            if mode == .cinematic {
+                CameraTopSelectionMenu(
+                    title: "Focus",
+                    selected: settings.cinematicFocusBehavior,
+                    options: CaptureCinematicFocusBehavior.allCases,
+                    optionTitle: cinematicFocusTitle,
+                    onSelect: { behavior in
+                        settings.cinematicFocusBehavior = behavior
+                        notifySettingsChanged()
+                    }
+                ) {
+                    Image(systemName: settings.cinematicFocusBehavior == .tracking ? "scope"
+                        : settings.cinematicFocusBehavior == .fixed ? "camera.metering.spot" : "viewfinder")
+                        .foregroundStyle(settings.cinematicFocusBehavior == .automatic ? .white : .yellow)
+                        .rotationEffect(.degrees(contentRotationDegrees))
+                }
+                .accessibilityLabel("Focus")
+                .accessibilityIdentifier("shotguide.camera.focus")
+                .accessibilityValue(cinematicFocusTitle(settings.cinematicFocusBehavior))
+            } else {
+            CameraTopSelectionMenu(
+                title: "Focus",
+                selected: settings.focusControlMode,
+                options: CaptureFocusControlMode.allCases,
+                optionTitle: { $0 == .automatic ? cameraUIString("camera.value.automatic") : cameraUIString("camera.value.manual") },
+                onSelect: { choice in
+                    settings.focusControlMode = choice
+                    notifySettingsChanged()
+                }
+            ) {
+                Image(systemName: settings.focusControlMode == .manual ? "camera.metering.spot" : "viewfinder")
+                    .foregroundStyle(settings.focusControlMode == .manual ? .yellow : .white)
+                    .rotationEffect(.degrees(contentRotationDegrees))
+            }
+            .accessibilityLabel("Focus")
+            .accessibilityIdentifier("shotguide.camera.focus")
+            .bokkiControlStatus(focusStatus,
+                                value: settings.focusControlMode == .manual ? "manual" : "automatic")
+            }
+
+            // 7c. White balance
+            CameraTopSelectionMenu(
+                title: "White Balance",
+                selected: settings.whiteBalanceControlMode,
+                options: CaptureWhiteBalanceControlMode.allCases,
+                optionTitle: whiteBalanceModeTitle,
+                onSelect: { choice in
+                    settings.whiteBalanceControlMode = choice
+                    notifySettingsChanged()
+                }
+            ) {
+                Image(systemName: "circle.lefthalf.filled")
+                    .foregroundStyle(settings.whiteBalanceControlMode != .automatic ? .yellow : .white)
+                    .rotationEffect(.degrees(contentRotationDegrees))
+            }
+            .accessibilityLabel("White Balance")
+            .accessibilityIdentifier("shotguide.camera.whiteBalance")
+            .bokkiControlStatus(whiteBalanceStatus, value: whiteBalanceModeTitle(settings.whiteBalanceControlMode))
+
             // 1. Flash / torch
             Button(action: cycleLightMode) {
                 Image(systemName: lightEnabled ? "bolt.fill" : "bolt.slash")
@@ -1302,6 +1421,12 @@ struct CameraControlsView: View {
                 // PHHZLV2801: a Live Photo still cannot be levelled (its paired
                 // movie would no longer match), so photo Horizon Lock turns it off.
                 if settings.horizonLockMode.isEnabled, mode.isPhotoMode { settings.livePhotoEnabled = false }
+                // EXCL1031: Action stabilization and Horizon Lock cannot run together; the one just
+                // chosen wins and the other is switched off with a notice.
+                if settings.horizonLockMode.isEnabled, settings.effectiveVideoStabilizationIntent == .action {
+                    settings.videoStabilizationChoice = VideoStabilizationIntent.on.persistedChoice
+                    CameraUserNotice.post("Action mode turned off for Horizon Lock")
+                }
                 notifySettingsChanged()
             } label: {
                 Image(systemName: settings.horizonLockMode.isEnabled ? "level.fill" : "level")
@@ -1318,6 +1443,10 @@ struct CameraControlsView: View {
             Button {
                 settings.videoStabilizationChoice =
                     settings.effectiveVideoStabilizationIntent.next.persistedChoice
+                if settings.effectiveVideoStabilizationIntent == .action, settings.horizonLockMode.isEnabled {
+                    settings.horizonLockMode = .off
+                    CameraUserNotice.post("Horizon Lock turned off for Action mode")
+                }
                 notifySettingsChanged()
             } label: {
                 Image(systemName: stabilizationSymbol)
@@ -1366,55 +1495,6 @@ struct CameraControlsView: View {
             .accessibilityIdentifier("shotguide.camera.microphoneMode")
             .bokkiControlStatus(microphoneStatus, value: settings.effectiveMicrophoneMode.title)
 
-            // 7. LUT / color filter (hidden in action mode)
-            if showsLUTButton {
-                Button(action: onLUT) {
-                    LUTRGBIcon(isActive: lutIsActive)
-                        .rotationEffect(.degrees(contentRotationDegrees))
-                }
-                .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
-                .accessibilityIdentifier("shotguide.camera.lut")
-            }
-
-            // 7b. Focus
-            CameraTopSelectionMenu(
-                title: "Focus",
-                selected: settings.focusControlMode,
-                options: CaptureFocusControlMode.allCases,
-                optionTitle: { $0 == .automatic ? cameraUIString("camera.value.automatic") : cameraUIString("camera.value.manual") },
-                onSelect: { choice in
-                    settings.focusControlMode = choice
-                    notifySettingsChanged()
-                }
-            ) {
-                Image(systemName: settings.focusControlMode == .manual ? "camera.metering.spot" : "viewfinder")
-                    .foregroundStyle(settings.focusControlMode == .manual ? .yellow : .white)
-                    .rotationEffect(.degrees(contentRotationDegrees))
-            }
-            .accessibilityLabel("Focus")
-            .accessibilityIdentifier("shotguide.camera.focus")
-            .bokkiControlStatus(focusStatus,
-                                value: settings.focusControlMode == .manual ? "manual" : "automatic")
-
-            // 7c. White balance
-            CameraTopSelectionMenu(
-                title: "White Balance",
-                selected: settings.whiteBalanceControlMode,
-                options: CaptureWhiteBalanceControlMode.allCases,
-                optionTitle: whiteBalanceModeTitle,
-                onSelect: { choice in
-                    settings.whiteBalanceControlMode = choice
-                    notifySettingsChanged()
-                }
-            ) {
-                Image(systemName: "circle.lefthalf.filled")
-                    .foregroundStyle(settings.whiteBalanceControlMode != .automatic ? .yellow : .white)
-                    .rotationEffect(.degrees(contentRotationDegrees))
-            }
-            .accessibilityLabel("White Balance")
-            .accessibilityIdentifier("shotguide.camera.whiteBalance")
-            .bokkiControlStatus(whiteBalanceStatus, value: whiteBalanceModeTitle(settings.whiteBalanceControlMode))
-
             // 8. Grid overlay (always available)
             gridSelectionPopoverButton
 
@@ -1458,45 +1538,6 @@ struct CameraControlsView: View {
                 panelSection("Multi-Camera", enabled: settings.usesMultiCamSession,
                             reason: "Multi-camera settings need a multi-camera mode") {
                     multiCamOptionControls
-                }
-                panelSection("Dual Aspect", enabled: settings.mode == .dualAspect,
-                            reason: "Dual recording settings apply to Dual Aspect") {
-                    actionButton(
-                        title: "Dual Recording",
-                        symbol: "rectangle.split.2x1",
-                        action: onDualRecordingSettings
-                    )
-                    .accessibilityIdentifier("shotguide.camera.dualRecording.settings")
-                    .disabled(isRecording)
-                }
-                panelSection("Creator", enabled: mode == .creator,
-                            reason: "Creator prompter settings apply to Creator") {
-                    actionButton(
-                        title: "Creator Prompter",
-                        symbol: "text.bubble",
-                        action: onCreatorSettings
-                    )
-                    .accessibilityIdentifier("shotguide.camera.creatorPrompt.settings")
-                    .disabled(isRecording)
-                }
-                panelSection("Multi Photo", enabled: mode == .multiPhoto,
-                            reason: "Composition settings apply to Multi Photo") {
-                    settingMenu(
-                        title: "Composition FOV",
-                        value: multiPhotoCompositionFOVTitle(multiPhotoCompositionFOV)
-                    ) {
-                        ForEach(MultiPhotoCompositionFOV.allCases, id: \.self) { fov in
-                            Button(multiPhotoCompositionFOVTitle(fov)) {
-                                onMultiPhotoCompositionFOVChanged(fov)
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("shotguide.camera.multiPhotoCompositionFOV")
-                    .disabled(isRecording)
-                }
-                panelSection("Cinematic", enabled: mode == .cinematic,
-                            reason: "Cinematic settings apply to Cinematic") {
-                    cinematicControls
                 }
                 panelSection("Analysis", enabled: showsProControls,
                             reason: "Analysis controls are not available for this output") {
@@ -1789,30 +1830,6 @@ struct CameraControlsView: View {
         .accessibilityElement(children: .contain)
     }
 
-    private var cinematicControls: some View {
-        VStack(spacing: 10) {
-            Text(cinematicCapabilityReadbackTitle)
-                .font(.caption2.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.72))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel("Cinematic capability status")
-                .accessibilityValue(capability.cinematicStatus.readbackValue)
-                .accessibilityIdentifier("shotguide.camera.cinematic.capabilityStatus")
-
-            settingMenu(
-                title: cameraUIString("camera.control.focus"),
-                value: cinematicFocusTitle(settings.cinematicFocusBehavior)
-            ) {
-                ForEach(CaptureCinematicFocusBehavior.allCases, id: \.self) { behavior in
-                    Button(cinematicFocusTitle(behavior)) {
-                        settings.cinematicFocusBehavior = behavior
-                        notifySettingsChanged()
-                    }
-                }
-            }
-        }
-    }
-
     private var proControls: some View {
         VStack(spacing: 10) {
             VStack(spacing: 8) {
@@ -1922,7 +1939,7 @@ struct CameraControlsView: View {
                     .accessibilityIdentifier(
                         CameraUIAccessibilityID.modeButton(modeID: candidate.rawValue)
                     )
-                    .accessibilityAddTraits(mode == candidate ? .isSelected : [])
+                    .accessibilityAddTraits(pickerCurrentMode == candidate ? .isSelected : [])
                     .accessibilityHidden(isBehindAlbum)
                 }
             }
@@ -1940,11 +1957,11 @@ struct CameraControlsView: View {
         .contentShape(Rectangle())
         .simultaneousGesture(bottomModeDragGesture, including: .all)
         .onAppear {
-            modePickerCenteredID = mode.rawValue
+            modePickerCenteredID = pickerCurrentMode.rawValue
         }
-        .onChange(of: mode) { _, newMode in
+        .onChange(of: mode) { _, _ in
             if !modePickerDragging {
-                modePickerCenteredID = newMode.rawValue
+                modePickerCenteredID = pickerCurrentMode.rawValue
             }
         }
     }
@@ -2049,7 +2066,7 @@ struct CameraControlsView: View {
     private var modePickerTransitionVisualState: ModePickerTransitionVisualState? {
         ModePickerTransitionVisualState.resolve(
             modes: visibleModes,
-            currentMode: mode,
+            currentMode: pickerCurrentMode,
             horizontalTranslation: Double(modePickerDragging ? displayedModePickerDrag : 0),
             itemStride: Double(CameraUIControlMetrics.modeItemStride)
         )
@@ -2058,7 +2075,7 @@ struct CameraControlsView: View {
     private func modePickerSelectionProgress(_ candidate: CameraMode) -> CGFloat {
         guard let index = visibleModes.firstIndex(of: candidate),
               let visualState = modePickerTransitionVisualState else {
-            return candidate == mode ? 1 : 0
+            return candidate == pickerCurrentMode ? 1 : 0
         }
         return CGFloat(visualState.selectionProgress(at: index))
     }
@@ -2076,7 +2093,7 @@ struct CameraControlsView: View {
     }
 
     private func updateCenteredModeForDrag(_ translation: CGFloat) {
-        guard let currentIndex = visibleModes.firstIndex(of: mode), !visibleModes.isEmpty else {
+        guard let currentIndex = visibleModes.firstIndex(of: pickerCurrentMode), !visibleModes.isEmpty else {
             modePickerCenteredID = nil
             return
         }
@@ -2091,7 +2108,7 @@ struct CameraControlsView: View {
         if let gestureID = modePickerInteraction.gestureID {
             modePickerInteraction.reduce(
                 .updateDrag(gestureID: gestureID, pendingMode: centeredMode),
-                currentMode: mode
+                currentMode: pickerCurrentMode
             )
         }
     }
@@ -2106,7 +2123,7 @@ struct CameraControlsView: View {
         modePickerLastPredictedEndTranslation = value.predictedEndTranslation
         modePickerInteraction.reduce(
             .beginDrag(gestureID: gestureID),
-            currentMode: mode
+            currentMode: pickerCurrentMode
         )
         recordModePickerEvent(
             "mode_gesture_begin",
@@ -2123,7 +2140,7 @@ struct CameraControlsView: View {
         gestureID: UUID
     ) {
         guard !modePickerCommitScheduled else { return }
-        guard let currentIndex = visibleModes.firstIndex(of: mode),
+        guard let currentIndex = visibleModes.firstIndex(of: pickerCurrentMode),
               let targetIndex = ModePickerSwipeResolver.targetIndex(
                   currentIndex: currentIndex,
                   count: visibleModes.count,
@@ -2133,7 +2150,7 @@ struct CameraControlsView: View {
               ) else {
             modePickerInteraction.reduce(
                 .cancelDrag(gestureID: gestureID),
-                currentMode: mode
+                currentMode: pickerCurrentMode
             )
             modePickerDragging = false
             modePickerHorizontalDrag = 0
@@ -2174,7 +2191,7 @@ struct CameraControlsView: View {
         )
         let effect = modePickerInteraction.reduce(
             .snap(gestureID: gestureID, finalMode: finalMode),
-            currentMode: mode
+            currentMode: pickerCurrentMode
         )
         if case .selectMode(let committedMode)? = effect {
             mode = committedMode
@@ -2216,7 +2233,7 @@ struct CameraControlsView: View {
         )
         modePickerInteraction.reduce(
             .cancelDrag(gestureID: gestureID),
-            currentMode: mode
+            currentMode: pickerCurrentMode
         )
         modePickerCommitScheduled = false
         modePickerDragging = false
@@ -2240,7 +2257,7 @@ struct CameraControlsView: View {
     private func commitCenteredMode(_ candidate: CameraMode, gestureID: UUID, source: String) {
         let effect = modePickerInteraction.reduce(
             .tap(candidate),
-            currentMode: mode
+            currentMode: pickerCurrentMode
         )
         if case .selectMode(let committedMode)? = effect {
             withAnimation(.interactiveSpring(response: 0.2, dampingFraction: 0.9)) {
@@ -2885,32 +2902,6 @@ struct CameraControlsView: View {
             : (capability.cinematicDefaultAperture > 0 ? capability.cinematicDefaultAperture : 4.5)
     }
 
-    private var cinematicAppliedAperture: Float {
-        let applied = capability.cinematicStatus.appliedAperture
-        return applied.isFinite && applied > 0 ? applied : settings.simulatedAperture
-    }
-
-    private var cinematicCapabilityReadbackTitle: String {
-        let status = capability.cinematicStatus
-        guard capability.supportsCinematic || status.isSupported else {
-            return "Cinematic unavailable"
-        }
-        let aperture = cinematicAppliedAperture.formatted(.number.precision(.fractionLength(1)))
-        let minimumFPS = status.minimumFrameRate > 0
-            ? status.minimumFrameRate
-            : capability.cinematicMinimumFrameRate
-        let maximumFPS = status.maximumFrameRate > 0
-            ? status.maximumFrameRate
-            : capability.cinematicMaximumFrameRate
-        guard status.isActive else {
-            return "Cinematic ready · f/\(aperture)"
-        }
-        if minimumFPS > 0, maximumFPS >= minimumFPS {
-            return "Cinematic active · f/\(aperture) · \(Int(minimumFPS.rounded()))–\(Int(maximumFPS.rounded())) FPS"
-        }
-        return "Cinematic active · f/\(aperture)"
-    }
-
     private var cinematicApertureBinding: Binding<Double> {
         Binding(
             get: {
@@ -3331,21 +3322,52 @@ struct CameraControlsView: View {
 /// The active state fills them lightly instead of turning the icon yellow.
 private struct LUTRGBIcon: View {
     let isActive: Bool
+    var tint: [Color]? = nil
+    var flag: String? = nil
+    /// RAWICON1031: RAW is the sensor's own colour, so the icon shows the additive RGB diagram —
+    /// filled red, green and blue circles that mix to white in the middle.
+    var isRAW = false
 
     var body: some View {
-        let colors: [Color] = [.red, .green, .blue]
+        let colors: [Color] = tint.flatMap { $0.count == 3 ? $0 : nil } ?? [.red, .green, .blue]
+        if isRAW {
+            ZStack {
+                ForEach(0..<3, id: \.self) { index in
+                    let angle = -Double.pi / 2 + Double(index) * 2 * Double.pi / 3
+                    Circle()
+                        .fill([Color(red: 1, green: 0, blue: 0), Color(red: 0, green: 1, blue: 0),
+                               Color(red: 0, green: 0, blue: 1)][index])
+                        .frame(width: 12, height: 12)
+                        .offset(x: cos(angle) * 4.5, y: sin(angle) * 4.5)
+                        .blendMode(.plusLighter)
+                }
+            }
+            .compositingGroup()
+            .frame(width: 24, height: 24)
+            .accessibilityHidden(true)
+        } else {
         ZStack {
             ForEach(0..<3, id: \.self) { index in
                 // Clockwise from 12 o'clock: top, lower right, lower left.
                 let angle = -Double.pi / 2 + Double(index) * 2 * Double.pi / 3
                 Circle()
                     .fill(colors[index].opacity(isActive ? 0.35 : 0))
-                    .overlay(Circle().stroke(colors[index], lineWidth: 1.6))
+                    // LUTGRAY1031: grey while no LUT is selected, RGB once a filter is chosen.
+                    // LUTICON1031: the RGB circles take the colours the selected LUT turns red, green and blue into.
+                    .overlay(Circle().stroke(isActive ? colors[index] : Color.white.opacity(0.45), lineWidth: 1.6))
                     .frame(width: 12, height: 12)
                     .offset(x: cos(angle) * 4.5, y: sin(angle) * 4.5)
             }
         }
         .frame(width: 24, height: 24)
+        .overlay(alignment: .bottomTrailing) {
+            if isActive, let flag {
+                Text(flag)
+                    .font(.system(size: 10))
+                    .offset(x: 4, y: 4)
+            }
+        }
         .accessibilityHidden(true)
+        }
     }
 }

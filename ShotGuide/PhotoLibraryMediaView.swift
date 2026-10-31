@@ -281,7 +281,7 @@ struct PhotoLibraryView: View {
             Button {
                 showsPhotoInfoOverlay.toggle()
             } label: {
-                Image(systemName: showsPhotoInfoOverlay ? "text.alignleft" : "photo")
+                Image(systemName: showsPhotoInfoOverlay ? "info.circle.fill" : "info.circle")
                     .frame(width: 48, height: 44)
             }
             .accessibilityLabel(showsPhotoInfoOverlay ? "Hide photo info" : "Show photo info")
@@ -300,14 +300,6 @@ struct PhotoLibraryView: View {
             .disabled(store.assets[safe: selection]?.kind != .photo || depthLoading)
             .accessibilityLabel("Adjust depth of field")
             .accessibilityIdentifier("shotguide.photo.library.depth")
-            Button {
-                playbackCoordinator.pauseAll()
-                showsInfo = true
-            } label: {
-                Image(systemName: "info.circle").frame(width: 48, height: 44)
-            }
-            .accessibilityLabel("Info")
-            .accessibilityIdentifier("shotguide.photo.library.info")
             Button {
                 playbackCoordinator.pauseAll()
                 deleteCurrentAsset()
@@ -330,8 +322,11 @@ struct PhotoLibraryView: View {
         }
         .font(.system(size: 10, weight: .regular).monospacedDigit())
         .foregroundStyle(.white.opacity(0.8))
-        .shadow(color: .black.opacity(0.6), radius: 1.5)
-        .padding(.leading, 16)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        // ALBUMINFO1031: 50% black behind the lines so they read on any photo.
+        .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.leading, 12)
         .padding(.bottom, 8)
         .allowsHitTesting(false)
         .accessibilityIdentifier("shotguide.photo.library.infoOverlay")

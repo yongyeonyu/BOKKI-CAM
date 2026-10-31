@@ -313,7 +313,9 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
         switch horizonFrameProcessor(sample, side, horizonGeneration) {
         case let .corrected(corrected):
             horizonFrameSink?(corrected, side, horizonGeneration)
-            previewFrameSink?.captureOutput(output, didOutput: corrected, from: connection)
+            // HZPREV1031: the viewfinder shows the whole sensor frame, levelled and cropped by the view;
+            // only the recording receives the corrected raster.
+            previewFrameSink?.captureOutput(output, didOutput: sample, from: connection)
             horizonFrameStatusHandler?(side, horizonGeneration, true, nil)
         case let .pending(reason), let .failed(reason):
             previewFrameSink?.captureOutput(output, didOutput: sample, from: connection)

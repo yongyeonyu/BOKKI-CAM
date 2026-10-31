@@ -29,6 +29,7 @@ enum MultiPhotoPreviewLayout: String, CaseIterable, Hashable, Sendable {
 /// surface while the AVFoundation graph rolls through three-sensor windows.
 /// JPEG thumbnails remain a final fallback and are never the normal swap path.
 struct MultiPhotoPreview: View {
+    @AppStorage(HorizonLevelView.storageKey) private var horizonLevelViewCropped = false
     @EnvironmentObject private var customization: CameraPreviewCustomization
     @Environment(\.scenePhase) private var scenePhase
 
@@ -466,18 +467,27 @@ struct MultiPhotoPreview: View {
 
             }
             .modifier(PhotoHorizonPreviewLevel(
-                monitor: levelMonitor,
-                active: horizonLockEnabled
+                monitor: levelMonitor.previewRoll,
+                active: horizonLockEnabled,
+                fixedCropRadians: horizonFixedCropRadians
             ))
-            // Only the source is leveled; the saved output crop remains
-            // aligned to the corrected image's canvas.
+            // MPZOOM1031 / LEVVIEW1031: "Cropped view" enlarges the leveled feed so the saved area fills the
+            // tile; "Full frame + crop" keeps the whole frame and outlines the saved area instead.
+            .modifier(HorizonZoomToCrop(
+                monitor: levelMonitor.previewRoll,
+                active: horizonLockEnabled && horizonLevelViewCropped,
+                raster: horizonZoomRaster(for: role),
+                fixedCropRadians: horizonFixedCropRadians
+            ))
             .overlay {
-                horizonCropOverlay(
-                    for: role,
-                    sourceAspectRatio: sourceAspectRatio,
-                    targetAspectRatio: targetAspectRatio,
-                    in: CGRect(origin: .zero, size: mediaProxy.size)
-                )
+                if !horizonLevelViewCropped {
+                    horizonCropOverlay(
+                        for: role,
+                        sourceAspectRatio: sourceAspectRatio,
+                        targetAspectRatio: targetAspectRatio,
+                        in: CGRect(origin: .zero, size: mediaProxy.size)
+                    )
+                }
             }
             .mask {
                 let content = multiPhotoContentRect(
@@ -654,6 +664,13 @@ struct MultiPhotoPreview: View {
         return "Pending · Requested \(requested)"
     }
 
+    private func horizonZoomRaster(for role: MultiCameraRole) -> CGSize? {
+        guard let size = appliedCaptureResolutions[role], size.width > 0, size.height > 0 else { return nil }
+        let requested = photoResolutions[role].map { CGSize(width: $0.width, height: $0.height) }
+        let resized = PhotoRasterGeometry.resizedSize(source: size, requested: requested)
+        return allowsRenderedDownsize || resized == size ? resized : nil
+    }
+
     @ViewBuilder
     private func horizonCropOverlay(
         for role: MultiCameraRole,
@@ -678,13 +695,20 @@ struct MultiPhotoPreview: View {
                     .allowsHitTesting(false)
             } else {
                 PhotoHorizonCropOverlay(
-                    monitor: levelMonitor,
+                    monitor: levelMonitor.previewRoll,
                     source: resized,
                     fixedCropRadians: horizonFixedCropRadians,
-                    preview: multiPhotoContentRect(
-                        sourceAspectRatio: sourceAspectRatio,
-                        targetAspectRatio: targetAspectRatio,
-                        in: bounds
+                    showsOutline: true,
+                    preview: multiPhotoRasterRect(
+                        raster: resized,
+                        content: multiPhotoContentRect(
+                            sourceAspectRatio: sourceAspectRatio,
+                            targetAspectRatio: targetAspectRatio,
+                            in: bounds
+                        ),
+                        quarterTurn: Int((surfaces.orientationResolutions[role].map {
+                            $0.sensor.photoRasterRotationDegrees(forSensorAngle: $0.previewRotationDegrees)
+                        } ?? videoRotationAngle).rounded()) % 180 != 0
                     ),
                     quarterTurn: Int((surfaces.orientationResolutions[role].map {
                         $0.sensor.photoRasterRotationDegrees(forSensorAngle: $0.previewRotationDegrees)
@@ -1737,5 +1761,36 @@ extension MultiPhotoPreviewLayout {
         case .horizontalFilmstrip: cameraUIString("camera.multiPhoto.layout.horizontal")
         case .carousel: cameraUIString("camera.multiPhoto.layout.carousel")
         }
+    }
+}
+
+/// MPZOOM1031: scales the leveled preview so the rotated feed covers its whole frame (no black
+/// wedges), using the same crop math as Photo's saved crop. Evaluated on the frame's own size because
+/// the feed and the photo raster differ in aspect in Multi Photo.
+struct HorizonZoomToCrop: ViewModifier {
+    @ObservedObject var monitor: HorizonPreviewRoll
+    let active: Bool
+    let raster: CGSize?
+    let fixedCropRadians: Double?
+
+    func body(content: Content) -> some View {
+        GeometryReader { proxy in
+            content.scaleEffect(scale(in: proxy.size))
+        }
+    }
+
+    private func scale(in size: CGSize) -> CGFloat {
+        guard active, raster != nil, size.width > 1, size.height > 1 else { return 1 }
+        let roll = HorizonLeveling.clampedRoll(
+            PhotoHorizonPreviewPolicy.correctionRadians(residual: monitor.radians ?? 0),
+            fixedCropRadians: fixedCropRadians
+        )
+        guard roll.isFinite, fixedCropRadians != nil || abs(roll) > 0.5 * .pi / 180 else { return 1 }
+        let crop = HorizonLeveling.outputCropRect(
+            width: Int(size.width * 4), height: Int(size.height * 4), rollRadians: roll,
+            fixedCropRadians: fixedCropRadians
+        )
+        guard crop.width > 0, crop.height > 0 else { return 1 }
+        return max(1, min(size.width * 4 / crop.width, size.height * 4 / crop.height))
     }
 }

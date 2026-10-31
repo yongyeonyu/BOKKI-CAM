@@ -10,8 +10,6 @@ struct CreatorTeleprompterSettingsView: View {
     @Binding var opacity: Double
     @Binding var presentation: CreatorPromptPresentation
     @Binding var dimming: Double
-    @Binding var textColor: String
-    @Binding var backgroundColor: String
     let isRecording: Bool
     let onDone: () -> Void
     @State private var scriptStatistics: TeleprompterScriptStatistics?
@@ -30,16 +28,6 @@ struct CreatorTeleprompterSettingsView: View {
     private var cadenceValue: String {
         String(format: cameraUIString("camera.creator.characterTime.value"),
                String(format: "%.3f", TeleprompterCadence(secondsPerCharacter: secondsPerCharacter).secondsPerCharacter))
-    }
-
-    private func storedColorBinding(
-        for storage: Binding<String>,
-        fallback: Color = .white
-    ) -> Binding<Color> {
-        Binding(
-            get: { Color(storedHex: storage.wrappedValue, fallback: fallback) },
-            set: { storage.wrappedValue = $0.storedHex }
-        )
     }
 
     var body: some View {
@@ -92,14 +80,6 @@ struct CreatorTeleprompterSettingsView: View {
                         .disabled(!presentation.permitsDimming)
                         .accessibilityLabel(cameraUIString("camera.creator.backgroundOpacity"))
                         .accessibilityIdentifier("shotguide.creator.backgroundOpacity")
-                    ColorPicker("Text Color", selection: storedColorBinding(for: $textColor), supportsOpacity: false)
-                        .accessibilityIdentifier("shotguide.creator.textColor")
-                ColorPicker(
-                    "Background Color",
-                    selection: storedColorBinding(for: $backgroundColor, fallback: .blue),
-                    supportsOpacity: false
-                )
-                        .accessibilityIdentifier("shotguide.creator.backgroundColor")
                 }
             }
             .disabled(isRecording)

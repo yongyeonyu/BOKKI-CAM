@@ -4670,7 +4670,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         ) else {
             throw XCTSkip("Run with -ShotGuideUITestNoPreferencePersistence")
         }
-        let modes: [CameraMode] = [.photo, .portrait, .cinematic]
+        // LUTPIPE1031: Photo now uses Video's whole-frame LUT; only Cinematic keeps regional LUTs.
+        let modes: [CameraMode] = [.cinematic]
         let defaults = UserDefaults.standard
         let before = modes.map { defaults.data(forKey: "camera.lut.regions.\($0.rawValue)") }
         let camera = CameraCaptureController()

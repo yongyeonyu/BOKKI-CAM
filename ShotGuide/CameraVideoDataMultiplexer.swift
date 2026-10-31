@@ -134,10 +134,14 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
         sampleDeliveryLag(of: sampleBuffer)
         let deliveredSampleBuffer: CMSampleBuffer
         if let horizonProcessor {
+            // HZORIG1031: the untouched sensor frame for the companion original, before leveling.
+            (horizonSink as? HorizonCompanionMediaSink)?.appendRawVideo(sampleBuffer)
             guard let frame = horizonProcessor.process(sampleBuffer) else { return }
             deliveredSampleBuffer = frame.sampleBuffer
+            // HZPREV1031: like Photo, the viewfinder shows the whole sensor frame (levelled and cropped by the
+            // view); only the recording gets the processed raster.
             deliverPreview(sink, revision: sinkRevision, earliest: earliest, clock: clock,
-                output: output, sample: deliveredSampleBuffer, connection: connection)
+                output: output, sample: sampleBuffer, connection: connection)
             horizonTransformObserver?(frame.transform)
             horizonSink?.appendVideo(deliveredSampleBuffer)
             recorder?.append(deliveredSampleBuffer)

@@ -1,3 +1,463 @@
+## MERGE1031 — Side sessions merged into the main session (2026-10-31)
+All work is in this one checkout (no branches); nothing committed. Entries below are written from each session's handoff for IDs that had no test.md entry.
+- From "Action crash fix + iPhone 18" (local_3ecbdf65): DEV18TEST1027 and ARCHHW1031 already have entries. **QBAR1031** (`CameraResourceStatusPanel.swift`): waiting queue rows (not processing, no retry, no reason) show a yellow 0% bar, id `shotguide.processing.progress.<id>` — compile only, not seen on device.
+- From "디버깅" (local_28efd1a9): **MCPIP1031B** Multi Camera PiP may now move over the whole screen (band removed; `CameraPreview.swift` free-PiP pan). **WGSNAP1031** weak magnet snap for floating widgets (6×12 grid, 12 pt margins, pulls within 10 pt): new `ShotGuideCameraKit/Sources/CameraUI/FloatingWidgetSnap.swift` + tests; wired into sub widgets, depth monitor, dual HUD, scope widgets, HUD widgets (portrait only), preview pane editor, mic group (clamped by the real group frame — fixes the bounce back on release). **LUTNOR1031 / LUTCPH1031** Oslo and Copenhagen looks; night_glow renamed Miami → Bangkok (session's default; not confirmed by the user); OpenSourceNotices updated. Verified: `swift test --filter FloatingWidgetSnapTests` 4/4. Unverified on device: PiP anywhere, snap feel (10 pt / 6×12 are guesses).
+- From "프로세싱 큐" (local_cd8c17f2): **QPAUSE1031** capture comes first — `CameraProcessingActivity.isCaptureActive` (recording, or 2 s after a still shutter), `waitUntilCaptureIdle()` between photo-processing steps, video exports (PiP/denoise/LUT/HUD) stop when capture starts and resume from their checkpoint, "Paused for Capture" stage, queue tasks at utility/background priority, low-priority CIContexts; queue progress percentages for photo and video jobs. **QLUTFIX1031** photo job re-fetches its LUT from the library when the saved cube file is missing. "Capture Again" stage for photo items that need a new capture. **GRPROT1031** mic group drag starts from the offset clamped to the current screen (a portrait-sized offset no longer eats a landscape drag); **DRAGDIAG1031** `audio_group_drag_ended` diagnostics still present (keep/remove undecided). Verified: device-signed build; `testQPAUSE1031StillShutterHoldsProcessingUntilHoldExpires` and `testRESOPT1002…` passed on an iPhone 11 *simulator* (SIMRUL1003: simulator use needs the user's explicit approval — not recorded here); "Capture again" seen on the user's screenshot. Unverified: progress bar while a job runs, real pause/resume during capture, heat.
+- Main-session fix during merge — **MERGE1031** (`CameraAudioWaveformOverlay.swift` `groupOffset`): WGSNAP1031 snapped the mic group even at rest, pulling the docked set from its 3 pt margin onto the screen edge (`testMicrophoneRendersAtSecondaryMenuBaseline` failed: minX 0 vs 3). Snap now applies only while a drag moves the set.
+- Checks: all session marker IDs present in code (no overwritten edits); 29 bundled cube files match the presets exactly; `ShotGuideCameraKit` `swift test` 176 XCTest + Swift Testing suites pass (incl. CaptureEngine and FloatingWidgetSnap); device `xcodebuild test-without-building` on iPhone 18 Pro Max — DeferredCaptureProcessingTests, DeferredPhotoProcessingTests, CameraChromeLayoutTests, HorizonLockTests, LUTSET0908, CRAUTO1002: 109 run, 3 skipped, 1 failure → fixed → CameraChromeLayoutTests 5/5 (`scratchpad/merge_tests.log`, `merge_tests2.log`). Latest build installed on iPhone 18 Pro Max (iPhone 11 Pro still has the 디버깅 session's earlier build).
+
+## LUTFINAL1031 — Final check: overlapping looks replaced (2026-10-31)
+- Nearest-neighbour check on the 11 untouched iPhone photos (`scratchpad/nn.py`, mean ΔE per pair). Found three clusters: near-original (Maldives CC0 7.4, Dubai 7.0), teal-shadow/warm cinema (London CC0 7.4, Prague/Singapore 7.3, LA 7.9), pastel/faded (Marrakech–Copenhagen 7.0, Santorini 7.5, Lisbon 8.0).
+- Changes: Maldives → new in-house vivid Velvia-style landscape (`maldives_vivid`); London removed → **Vienna** 🇦🇹 navy→apricot duotone (`vienna_duotone`); Marrakech redesigned (matte desert: terracotta-rose mids, cream highlights, cobalt sky, greens to sand, cool shadows); Dubai teal/magenta split stronger; Singapore magenta/orange stronger. CC0 `teal_punch.cube` and `emerald_film.cube` removed from the bundle (a saved selection of them falls back to identity, as before); three CC0 cubes remain unmodified.
+- After: every pair ≥ 7.5 except the by-design ones (Berlin–Apple 6.6: Berlin keeps the primaries untouched; Budapest–Reykjavik 7.3: both near-mono; Dublin–Berlin 7.4: both selective). No newly clipped highlights or artifacts on any of the 11 photos for the changed looks.
+- Tests: sample LUT in four `CameraProcessingTests` switched from `shotguide-teal_punch` to `shotguide-maldives_vivid`; name list updated (29 looks + Apple). `testLUTSET0908…`, `testLUTRG913A1…` PASS on iPhone 18 Pro Max (`scratchpad/final_luts4.log`); app installed. Not run: the four camera tests that use the sample LUT.
+
+## LUTTHUMB1031 — LUT menu previews graded like the camera (2026-10-31)
+- Finding: the LUT menu thumbnails are rendered live from the current cube files on `LUTReference` (no stored previews), so they already follow every look change; but they graded in Display P3 while the cubes are authored/verified as Rec.709/sRGB and the SDR camera path grades in the capture space (Rec.709 for video). Saturated colours therefore read stronger in the menu than on camera.
+- Change (`ShotGuide/CameraLUTPickerView.swift`, `CameraLUTReferenceThumbnailRenderer`): grade and encode thumbnails in sRGB.
+- Expected menu (same reference image, sRGB): `scratchpad/real/menu_thumbs.png`.
+- Build SUCCEEDED, installed on iPhone 18 Pro Max. Unverified: the menu opened on device (needs taps).
+
+## LUTWORLD1031 / LUTFINE1031 / LUTREAL1031 — 29 city looks, tuned apart, verified on the user's iPhone photos (2026-10-31)
+- New looks (`Scripts/generate_world_luts.py`): Reykjavik 🇮🇸 B&W, Istanbul 🇹🇷 sepia, Budapest 🇭🇺 bleach bypass, Dublin 🇮🇪 grey + greens, Santorini 🇬🇷 airy high-key, Stockholm 🇸🇪 day-for-night, Amsterdam 🇳🇱 cross-process, Bali 🇮🇩 Aerochrome infrared, Dubai 🇦🇪 cyber teal/magenta, Marrakech 🇲🇦 dusty desert, Lisbon 🇵🇹 instant film, Barcelona 🇪🇸 Kodachrome slide.
+- Renames (user: no Chinese cities): Shanghai → Singapore 🇸🇬 (file renamed), Hong Kong → Hanoi 🇻🇳 (file `hong_kong_90s.cube` kept so a saved selection survives).
+- Berlin (LUTGRAY1031E): only red, yellow, green (reaching real yellow-green grass) and blue keep colour; the rest neutral grey. Helsinki (LUTBLU1031C): cold, icy balance with blues/cyans emphasised, warm and green quieted (separate from Oslo).
+- LUTFINE1031 distinctness (`scratchpad/lutdist.py`, mean ΔE over reference crops + hue chart + grey ramp): closest pair went 4.3 → 6.7 (Reykjavik–Dublin, which differ by design only in greens). Retuned: Prague, Singapore, Marrakech, Barcelona, Dublin, Budapest, Santorini, Lisbon, Oslo (STRENGTH 2.1). The five CC0 OpenShot cubes are unmodified.
+- LUTREAL1031 on 11 untouched iPhone photos (`scratchpad/real/`, `realcheck.py`): fixed newly clipped highlights with a soft shoulder (Seoul 7.9→0, LA 16.9→0, Quebec 12.8→0, Singapore 5.4→0, Bali 14.9→0, Dubai 5.1→0, Amsterdam 4.0→0, Paris 10.9→0 %); Dubai no longer turns red paint magenta or lamp-lit pavement pink; Oslo and Bali no longer recolour yellow wood. Remaining by design: Stockholm/Paris deep blacks; CC0 Rome/Havana/London unchanged (clip/crush on the sunset/dark photos).
+- Test `testLUTRG913A1…` now samples a skin swatch and a blue swatch (several looks protect skin on purpose); `testLUTSET0908…` lists all 29 names. Both PASS on iPhone 18 Pro Max (`scratchpad/final_luts3.log`); app installed. Contact sheets: `scratchpad/real/sheet_r*.png`.
+- Unverified: looks on live preview and saved video on device.
+
+## LUTBLU1031 — Helsinki, Berlin's opposite (2026-10-31)
+- `Scripts/generate_helsinki_lut.py` → `ShotGuide/LUTs/helsinki_blue.cube`, "Helsinki" 🇫🇮: warm sepia-cream grey (brown shadows, cream highlights, lifted blacks) with only blues (215° ±20°, fade ±58°) and cyans (185° ±10°, fade ±42°) kept and deepened; reds, yellows, skin and greens go to the warm grey. Berlin is the reverse (cool teal-grey, warm accents kept).
+- Charts/photos: `scratchpad/helsinki_chart.png`, `helsinki_photo.png` (Berlin vs Helsinki).
+- `testLUTSET0908…`, `testLUTRG913A1…` PASS on iPhone 18 Pro Max (18 looks incl. Apple default; `scratchpad/helsinki.log`); app installed. Unverified on real scenes.
+
+## LUTQBC1031 / LUTGRAY1031C / LUTSGP1031 — Quebec autumn look; Berlin keeps yellow; Shanghai renamed (2026-10-31)
+- LUTSGP1031: the night-neon look is now "Singapore" 🇸🇬 (`singapore_neon.cube`, `Scripts/generate_singapore_lut.py`); the earlier file/name were removed.
+- LUTGRAY1031C (`Scripts/generate_berlin_lut.py`): yellows (52° ±10°, fading by ±24°) kept like the reds; orange between them stays grey. Chart `scratchpad/bq_chart.png` (middle rows).
+- LUTQBC1031 Quebec 🇨🇦 (`Scripts/generate_quebec_lut.py` → `quebec_autumn.cube`), from two autumn reference stills (`scratchpad/ref/autumn1.png`, `autumn2.png`: median saturation 0.7, warm shadows and highlights, hues concentrated 0–60°). Warm all the way down, reds/oranges/yellows richer, greens turned 48° toward olive/amber, blues to slate, skin not pushed. Distinct from Rome (neutral shadows, green-yellow wash). Chart `scratchpad/bq_chart.png` (bottom rows), photo `bq_photo.png`.
+- `testLUTSET0908…` and `testLUTRG913A1…` PASS on iPhone 18 Pro Max (17 looks incl. Apple default; `scratchpad/quebec.log`); app installed. Unverified: real autumn/neon scenes on device.
+
+## LUTGRAY1031 / LUTPRG1031 / LUTSGP1031 — Berlin, Prague, Singapore looks (2026-10-31)
+- LUTGRAY1031(+B) Berlin 🇩🇪 (`Scripts/generate_berlin_lut.py` → `berlin_gray.cube`): teal-grey picture (cool shadows, cream highlights), reds kept and deepened, blues/greens back at a third (user: "add blue and green"; reference still 3, Euljiro).
+- Six user reference stills measured (`scratchpad/refstats.py`, crops in `scratchpad/ref/`) against the existing looks (`lutcmp.py` ramp/hue stats). Kept only the non-overlapping ones:
+  - 1 rooftop (muted teal + red neon) → overlaps Tokyo / Hong Kong — skipped.
+  - 2 rainy airport (bright creamy near-grey, some red) → overlaps Berlin — skipped.
+  - 3 Euljiro (grey-teal + strong red) → folded into Berlin.
+  - 4 wedding (low-key, deep teal shadows, coral skin) → **Prague 🇨🇿** `prague_dusk.cube` (`generate_prague_lut.py`).
+  - 5 Busan (vivid cyan sky, green-cyan mids) → overlaps Maldives / Seoul — skipped.
+  - 6 neon alley (amber highlights, magenta neon, deep blacks) → **Singapore 🇸🇬** (first named Shanghai; renamed at the user's request) `singapore_neon.cube` (`generate_singapore_lut.py`; yellow hue turn kept small/wide to avoid a stripe).
+- Registered in `CameraLUTLibrary.swift` (names, flags), `LUTs/ATTRIBUTION.md`, LUT name test list. Previews: `scratchpad/berlin_both.png`, `new_chart.png`, `new_luts_preview.png`.
+- `xcodebuild test-without-building … -only-testing:…/testLUTSET0908… -only-testing:…/testLUTRG913A1…` → both PASS (16 looks, all distinct, all change pixels) (`scratchpad/newluts.log`). App installed on iPhone 18 Pro Max. Unverified: the looks on real camera scenes.
+
+## LUTNOR1031B / RAWICON1031 — Stronger Oslo; RAW LUT icon (2026-10-31)
+- LUTNOR1031B (`Scripts/generate_oslo_lut.py` → `ShotGuide/LUTs/oslo_fjord.cube`): every grading term scaled by `STRENGTH = 1.8` (contrast, green/aqua saturation, value shifts, teal shadow split); hue turn only ×1.15 because a full 1.8× yellow→green turn showed a band between yellow and green. Comparison chart (original / previous Oslo / new Oslo): `scratchpad/oslo_cmp.png`, made with `scratchpad/lutcmp.py`. Skin patches unchanged.
+- RAWICON1031 (`ShotGuide/CameraControlsView.swift` `LUTRGBIcon`): in photo modes with RAW selected the top LUT icon is the additive RGB diagram — filled red, green, blue circles with `.plusLighter`, white where all three overlap.
+- Build SUCCEEDED, installed on iPhone 18 Pro Max. Unverified on device: Oslo on real scenes, the RAW icon on screen.
+
+## UNITCMP1031 / NAMECLASH1031 — Baseline (2bfd346) vs current on iPhone 18 Pro Max; PiP composite name clash fixed (2026-10-31)
+- Baseline: temporary worktree of `2bfd346`, `build-for-testing` to its own DerivedData, then the 40 tests that failed in UNITFULL1031 (LOG11O1005 left out — it crashes the test host) run on both builds back to back (`scratchpad/cmp.sh`, `cmp-base.log`, `cmp-cur.log`, `cmp.txt`). Worktree and its DerivedData removed afterwards.
+- Fail in both (existing on this device, not from this work): BubbleLevelHaptics, PRVCRS1003, ACTPER1005 ×3, APPREF0908, ASPECT1020, HFR1020 ×3, MICRES1020, PORMAT1003 ×2, PhotoDepthNormalizer, RECICL1005, RESTART1020, MCROTA1009 (Actual capture).
+- Passed in both on this run (flaky in the full run): all Map/HUD tests, SENCAT1020, PIPBG1003A, HUDSAV1005, MCROTA/ROTAUT ×3, LUTRG913A1.
+- Base pass → current fail, now resolved:
+  - NAMECLASH1031 (product bug, `ShotGuide/DeferredCaptureProcessing.swift` `readableLibraryFilename`): with FILENAME1031 a Multi Camera PiP take saved its originals and its composite both as `<date>_<time>_Video.mov`; the save step reuses an existing asset with the same name and time, so the composite was matched to the back-camera original and never reached Photos (`testCRAUTO1002…`: "Front PiP must be visible", red 0). Composites now carry `PiP` / `DualAspect`, originals of such takes are `_Original`, and an untagged processed file is `_Edited`, never `_Video`. CRAUTO1002 PASS.
+  - LUTFST1011 ×2: the test's Photos-readback stub required exactly one filename; the app now checks the readable name plus the on-disk/legacy names. Stub relaxed; PASS.
+  - A18MIC1005 (audio track names): only the current run converted the saved original to MP4 (`save_format_video_converted` ×2) because the device's stored save container is MP4 at that moment; MP4 passthrough drops the QuickTime track names. Environment-dependent, not code — but it means choosing MP4 loses the iPhone/AirPods track labels.
+- Test updates: LUT count assertion no longer fixed (looks are still being added — now 12); Photos name regex for originals.
+- `xcodebuild test-without-building … -only-testing:ShotGuideTests/DeferredPhotoProcessingTests -only-testing:…/testLUTSET0908… -only-testing:…/testCRAUTO1002…` → 26 run, 3 skipped, 0 failed (`scratchpad/fix3.log`); `DeferredCaptureProcessingTests` 30/30 (`fix1.log`).
+- Noticed, not changed: `CameraCaptureController+SettingsPersistence.swift` now restores the stored `camera.timeLapse.interval` instead of forcing 0 (INTERVAL1031 at `2bfd346` forced 0 so a stored Video interval could not keep turning videos into time-lapse). Made by another session; confirm it is intended.
+
+## UNITFULL1031 — Full ShotGuideTests on iPhone 18 Pro Max (2026-10-31)
+- Command: `xcodebuild test-without-building -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" -destination 'platform=iOS,id=00008160-000E195A1140000A' -derivedDataPath /private/tmp/edge1030-dd -parallel-testing-enabled NO -only-testing:ShotGuideTests` — log `scratchpad/unitfull.log`, failed list `scratchpad/failed.txt`.
+- Result: 841 executed, 40 skipped, 41 test cases failed (88 assertion failures), 550 s.
+  - Map/HUD (12): RideHUDLayoutTests ×4, RideHUDMapExtentDiagnosticsTests ×2, RideHUDMapSnapshotProviderTests ×5, RealtimePiPRecordingTests ×1 — live MapLibre/snapshot rendering.
+  - Camera did not open / MultiCam did not start ("camera never became available", `cameraUnavailable`, "MultiCam session did not start… system pressure 0.44", `InvalidTransition`): HFR1020 ×3, ASPECT1020, MICRES1020, RESTART1020, SENCAT1020, RECICL1005, ACTPER1005 ×3, MultiCamRotationTests ×4, PRVCRS1003.
+  - Photos readback / haptics: LUTFST1011 ×2 (`photoLibraryReadbackFailed`), BubbleLevelHaptics (CoreHaptics -4805).
+  - Expectation drift from this branch, test updated: `testA18MIC1005…` Photos name (now `yyyyMMdd_HHmmss_Original[_n].ext`, FILENAME1031), `testLUTRG913A1…` bundled count 5 → 10 (LUTNAME1031).
+  - Still to judge: `testA18MIC1005…` audio track names (iPhone/AirPods) missing in the saved copy; PORMAT1003 ×2 path `depth_blur_ci` vs expected `portrait_effects_matte`; LOG11O1005 crashes the test host on iPhone 18 (`setMaxPhotoDimensions` not in the format's list); CRAUTO1002 front PiP not visible in the Photos copy; APPREF0908; PIPBG1003A timeout; PORMAT/PhotoDepthNormalizer.
+- Retry of the 41 alone (`scratchpad/unitretry.log`): PRVCRS1003, A18MIC1005 (track names), ACTPER1005 ×3, APPREF0908, ASPECT1020 (`notConfigured`), CRAUTO1002 failed again; the run stopped after the LOG11O1005 host crash and restart, so the rest did not re-run.
+- Not known: which failures already existed at `2bfd346` — no baseline run on this device yet.
+
+## ARCHHW1031 — 캡처 엔진 재작성 전 기준 측정 (iPhone 11 Pro, 2026-10-31)
+- 목적: 엔진 재작성(B, `docs/review-2026-10-31/ARCHHW1031-structure-and-hw-resources.md`)의 전후 비교 기준. 현재 엔진(`-CaptureEngineV2` 없음) 기준.
+- 기기: iPhone 11 Pro `00008030-001628201AD2802E`, USB 유선, 화면 잠금 해제 상태에서 측정. 빌드: `build-for-testing`이 아닌 `build` 성공(`build/validation/ARCHHW1031/build-ip11.log`, `** BUILD SUCCEEDED **`), 같은 빌드를 `devicectl device install app`으로 설치.
+- 소스: HEAD `2bfd346` + 미커밋 변경(`build/validation/ARCHHW1031/source-head.txt`에 파일 수 기록). 같은 소스에서 엔진 신규 파일(`CaptureEngine` 패키지, `CameraGPUResources`)은 아직 앱에 연결되지 않았다.
+- 비교 조건 주의: 다른 세션의 미커밋 변경이 같은 트리에 있어 빌드 결과가 바뀔 수 있다. 전후 비교는 같은 커밋 기준으로 다시 해야 한다.
+
+### 1. 콜드 스타트 (`-ShotGuideUI…` 인자 없이 `devicectl process launch --terminate-existing`, 5회)
+| 실행 | `camera_start_requested` → `camera_start_ready` (`log_host_seconds`) |
+|---|---|
+| 1 | 836.8 ms (설치 직후) |
+| 2 | 534.7 ms |
+| 3 | 531.5 ms |
+| 4 | 620.1 ms |
+| 5 | 524.8 ms |
+- 중앙값 **534.7 ms**, 최대 836.8 ms. 근거: `build/validation/ARCHHW1031/ip11-baseline-cold.jsonl`, `ip11-baseline-cold-summary.json`.
+- 참고: 같은 시각에 다른 세션(12:56) 기록이 섞여 있어 측정에서 제외했다.
+
+### 2. 5분 녹화 (`PERF1011A1` soak 인자, `-ShotGuideUITestRecordingResolution hd1080` 지정)
+- 결과 파일: `build/validation/ARCHHW1031/perf1011a1/0F4C3201-3615-42A6-A371-A7D8F4B72227/measurements.json`(+ `diagnostics.jsonl`, `diagnostics-manifest.json`).
+- **probe 상태: `failed`** — `Missing or reused Photos assets`. 녹화 자체는 끝났고 원본은 사진 보관함에 저장됐다(`originalSavedToPhotos=true`, `savedToPhotos=true`). 이 실패는 저장 자산 확인기의 문제로 보인다(IP11ALL1025 기록에도 같은 실패가 있었다). 확인기 원인은 아직 확정하지 않았다.
+- **요청과 달랐다**: 1080p를 요청했지만 실제 기록은 **4032×3024(세로 3024×4032), 30 fps**였다(`encodedWidth=3024 encodedHeight=4032`, `nominalFPS=30.0`, `measuredFPS=30.000`). 해상도 인자가 적용되지 않은 원인은 확인하지 않았다. 따라서 이 수치는 1080p 기준선이 아니라 기기 기본 촬영 포맷 기준선이다.
+
+| 항목 | 값 |
+|---|---|
+| 기록 길이 | 300.34 s (`durationSeconds=300.341667`) |
+| 녹화 시작 (`record_start`) | 680.1 ms |
+| 정지 → idle (`record_stop_to_idle`) | 4,151 ms |
+| 정지 → 원본 저장 (`record_stop_to_originals_saved`) | 4,987 ms |
+| 전달된 프레임 | 9,147 (기대 약 9,000) |
+| 프레임 간격 p95 / 최대 | 33.4 ms / 133.3 ms |
+| 콜백 처리 p95 / 최대 | 3.4 ms / 33.3 ms |
+| PTS 역행 | 0 |
+| 추정 누락 프레임 (PTS 기준) | 6 |
+| 열 상태 (진단 로그) | 기록 중 `nominal` → `fair` → **`serious`** 까지 올라감 |
+| 배터리 | 100%(`battery_level 1`, 충전 상태 3) |
+| 저장 공간 | 여유 약 134 GB |
+
+- 열 참고: 기록 시작 시 열 상태가 `nominal`이었고 5분 동안 `serious`까지 올랐다. 이 측정의 열 상승 값을 엔진 개선의 기준으로 쓴다.
+- 근거: `build/validation/ARCHHW1031/ip11-rec-progress.jsonl`, `ip11-rec-final.jsonl`, `ip11-rec-screen.png`.
+
+### 3. 이번 기준선으로 말할 수 없는 것
+- 1080p30 기준선은 아직 없다. 해상도 인자가 적용되도록 고친 뒤 다시 측정해야 한다.
+- 모드 전환 시간, 첫 사진 시간, 멀티캠 PiP 측정은 아직 하지 않았다.
+- 같은 빌드의 엔진 A/B(`-CaptureEngineV2`)는 아직 없다. 엔진은 아직 앱에 연결되지 않았다.
+- probe의 `failed` 상태와 자산 확인기 원인은 확정되지 않았다. 녹화와 저장은 기록에 근거가 있지만, 자산 확인 통과로 보고하지 않는다.
+
+## UNIT1031 — Targeted app unit tests on iPhone 18 Pro Max (2026-10-31)
+- First run failed to compile: `ShotGuideTests/CameraChromeLayoutTests.swift` built `DualPreviewLayoutBar` without the new `prompterAvailable` / `onTogglePrompter` (CRTMRG1031B). Fixed in the test.
+- `xcodebuild test -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" -destination 'platform=iOS,id=00008160-000E195A1140000A' -derivedDataPath /private/tmp/edge1030-dd -parallel-testing-enabled NO -only-testing:...` (logs `scratchpad/unit2.log`, `unit3.log`):
+  - PASS `CameraProcessingTests/testLUTSET0908BundledLooksAreCompleteAndDistinct` (10 bundled looks Seoul … Paris, distinct).
+  - SKIP `CameraFeatureModelsTests/testPERF1011A1RegionalLUTAcceptancePreservesPreferencesAcrossModes` — needs launch argument `-ShotGuideUITestNoPreferencePersistence`, which `xcodebuild test` does not pass; not run.
+  - `CameraChromeLayoutTests` 5/5 PASS after a fix: `testMicrophoneRendersAtSecondaryMenuBaseline` failed because the stored mic-set drag offset (MICGRP1031, `camera.waveform.group.offsetX/Y`) moved the card; the test now clears and restores those keys.
+- Not run: the full `ShotGuideTests` suite (~819 tests; an earlier full run on iPhone 11 Pro left the camera stack broken until reboot).
+
+## CINFOC1031 — Cinematic focus behavior moved to the top Focus menu (2026-10-31)
+- `ShotGuide/CameraControlsView.swift`: in Cinematic the top-bar Focus menu lists Auto / Tracking / Fixed (`cinematicFocusBehavior`; icon viewfinder / scope / spot, yellow when not Auto). Other modes keep Auto / Manual. The settings panel's Cinematic section (focus menu and the "Cinematic ready · f/…" readback) was removed with its now-unused helpers.
+- Build SUCCEEDED, installed on iPhone 18 Pro Max. Unverified on device: the Focus menu in Cinematic and tracking behavior while recording.
+
+## MICGRP1031 / MIRROR1031 / PANELDEL1031 — Mic widgets as one set, front mirror menu, settings sections removed (2026-10-31)
+- SUBDRG1031 extended: Multi Photo's sub widget (Preview Layout + Custom) drags with the shared offset and turns with the device (`ShotGuideCameraView.swift` `multiPhotoLayoutMenu`).
+- MICGRP1031 (`CameraAudioWaveformOverlay.swift`): the microphone cards keep their docked stack and move only together (one drag on any card moves the set; offset `camera.waveform.group.offsetX/Y`); individual card dragging removed; resize in edit mode unchanged. Each card turns with `cameraContentRotationDegrees`. Cards now take touches outside edit mode (needed for the drag); the empty placeholder stays non-interactive.
+- MIRROR1031 (`SensorPreviewMenuView.swift`, `ShotGuideCameraView.swift`): single-camera sensor menu shows "Mirror On/Off" while the front camera is in use (photo and video); it sets the existing `mirrorFrontCamera` (persisted `camera.mirrorFront`, reconfigures the connection). Not shown for multi-camera panes.
+- PANELDEL1031 (`CameraControlsView.swift`): Dual Aspect ("Dual Recording"), Creator ("Creator Prompter") and Multi Photo ("Composition FOV") sections removed from the settings panel (Composition FOV keeps its stored value); the prompter's settings stay on the reader's own gear button.
+- Build SUCCEEDED, installed on iPhone 18 Pro Max (`scratchpad/cr/s8.png` shows the panel before this change). Unverified on device: mirror menu and saved mirror result, mic set drag, landscape rotation of mic cards and Multi Photo widget.
+
+## ROTWID1031 / SUBDRG1031 — Floating widgets turn in landscape; sub widget draggable; timer trace (2026-10-31)
+- ROTWID1031: analysis scope widgets (`CameraAnalysisPreview.swift`, `rotationDegrees`, frame swapped on a quarter turn) and the depth monitor turn with `cameraContentRotationDegrees`. The Multi Camera layout bar now uses `CameraLandscapeOverlayModifier` with the device rotation in every case (was only in landscape multicam presentation); Video's Cinematic capsule already rotated.
+- SUBDRG1031 (`ShotGuideCameraView.swift`): the sub widget (Multi Camera layout bar, Video's Cinematic) drags with a 12 pt threshold (taps still go to its buttons); one shared offset in `camera.subWidget.offsetX/Y`.
+- Timer trace (`-ShotGuideDebugCarryTest -ShotGuideDebugTimerTrace`, `Documents/CARRYTEST.txt`): timer 3 stayed 3 in Video, Multi Photo, Multi Camera, Photo, Creator — the earlier 0 did not reproduce. Seen instead: `setMode(.multiPhoto)` showed multiPhoto at 1.5 s then video again at 2.0 s, and EV 0.7 set right after launch ended as 0.0 — changes made while the camera is still starting can be lost (not fixed).
+- Dual Aspect panel section is enabled only when the Multi Camera layout is Portrait on Top or Landscape on Top (`MultiCameraLayout.engineMode == .dualAspect`).
+- Build SUCCEEDED, installed on iPhone 18 Pro Max; portrait screenshot `scratchpad/cr/s7.png` unchanged layout. Unverified: landscape rotation of each widget, dragging the sub widget, debug-run timer left at 3 s on the device.
+
+## TOPSHR1031 / PRMCLR1031 — Top-bar settings shared across modes; prompter colors fixed (2026-10-31)
+- TOPSHR1031 (`ShotGuide/CameraCaptureController.swift`): `carryTopBarSettings` now also carries exposure bias, exposure mode, manual ISO, shutter, flash, torch and Live Photo (off in Multi Photo and in photo modes with Horizon Lock). On a mode switch `restoreModeProfileExtras(keepsLUT: true)` keeps the current LUT and intensity instead of the target mode's stored one; a stored RAW codec yields to a carried LUT. (Already shared before: timer, grid/overlay, scopes, level, depth, microphone, aperture, focus, white balance, stabilization, horizon.)
+- Device check: `devicectl ... process launch ... -- -ShotGuideDebugCarryTest` (debug probe extended with EV/flash/LUT), result `Documents/CARRYTEST.txt`:
+  - ev=0.7, flash=on, lut=shotguide-teal_punch kept through photo → multiPhoto → dualCapture → creator → photo. hist/zebra kept.
+  - Problem found: timer 3 → 0 on entering Multi Photo and stays 0 afterwards. Cause not found (partial log copy). Also two `setMode` calls in the probe (video, photo) did not take effect within 6 s (busy/deferred).
+- PRMCLR1031 (`CameraCreatorPromptSettingsView.swift`, `ShotGuideCameraView.swift`): Text Color and Background Color pickers removed; the reader is always white on black (matching the recording). `shotguide.creator.textColor/backgroundColor` AppStorage no longer read.
+- Build SUCCEEDED, installed on iPhone 18 Pro Max. Unverified on screen: prompter settings sheet, reader colors.
+
+## MCPIP1031 / MODORD1031 — Multi Camera free PiP, picker order (2026-10-31)
+- MCPIP1031 (`ShotGuide/ShotGuideCameraView.swift`): Multi Camera (PiP layout, no custom layout) now passes a `MultiCamFreePiPLayout` like Creator: main = the main pane's upright image aspect-fit in the full screen, canvas = band between the top bar and the bottom controls. The PiP can be dragged/pinched anywhere in that band, outside the main image; it is stored relative to the main image and the recorder clamps it (`DualCapturePiPVideoProcessor` `pipRect.clamped`), so outside positions are recorded at the nearest edge.
+- MODORD1031 (`ShotGuide/CameraControlsView.swift` `visibleModes`): picker order Photo · Video · Multi Photo · Multi Camera, other modes after them.
+- Build SUCCEEDED, installed on iPhone 18 Pro Max. Screenshot `scratchpad/cr/s6.png`: picker shows Photo · Video · Multi Photo; Video sub widget shows "Cinematic" under the top bar.
+- Unverified: PiP drag outside the main image on device, recorded PiP at the edge, preview of a landscape main image.
+
+## CINTOP1031B — Cinematic moved to a Video sub widget (2026-10-31)
+- Rule: shared controls in the top bar, mode-specific ones in the sub widget below it.
+- Change: Cinematic toggle removed from the top bar (`CameraControlsView.swift`); Video/Cinematic now show a centered "Cinematic" capsule under the top bar (`ShotGuideCameraView.swift`, same position as Multi Camera's layout widget), yellow `film.fill` when on, disabled while recording/countdown.
+- Build SUCCEEDED, installed on iPhone 18 Pro Max. Screenshot `scratchpad/cr/s5.png` (app reopened in Multi Camera): top bar has no film/prompter icons; Multi Camera widget shows Picture in Picture · mask · HUD map · Prompter bubble.
+- Unverified: Video sub widget on screen and its tap switching Video ⇄ Cinematic; Prompter menu taps.
+
+## CRTMRG1031B — Prompter menu beside the HUD icon (2026-10-31)
+- Rule from user: shared controls live in the top bar; mode-specific controls live in the sub widget below it.
+- Change: Multi Camera center widget (`ShotGuide/CameraDualPreviewLayoutBar.swift`) gets a Prompter icon (`text.bubble`, yellow when on) beside the GPS HUD icon. Its menu holds On/Off (Multi Camera ⇄ Creator via `camera.setMode`) and, when on, Presentation (Overlay / Independent). The separate presentation button in Creator moved into this menu; the top-bar prompter toggle added earlier was removed (no duplicate). HUD icon stays hidden in Creator as before.
+- Exposure popover: value row now spans the width (Reset right-aligned).
+- Build SUCCEEDED, installed on iPhone 18 Pro Max. Screenshot `scratchpad/cr/s4.png` (user was in Video) shows the new exposure popover style (Auto/Manual rows, ISO slider).
+- Unverified: Prompter icon/menu on device, Creator ⇄ Multi Camera switching from it, taps in Creator with independent prompt.
+
+## LUTORDER1031 (2026-10-31) — Dublin→London, Seoul을 목록 맨 위로
+- 요청: "London으로"(Emerald Film, 국기 🇬🇧), "서울을 가장 위에". `CameraLUTLibrary` 내장 목록에서 Seoul을 Apple 기본 다음 첫 번째로 이동, 목록 테스트 순서 갱신. 빌드 BUILD SUCCEEDED, 설치. 미검증: 기기 목록 순서 표시.
+
+## LUTFLAG1031 (2026-10-31) — 상단 LUT 아이콘 오른쪽 아래에 도시 국기
+- 요청: "상단의 LUT 아이콘 하단에 국기로 알기 쉽게, RGB 오른쪽 아래에".
+- 구현: `CameraLUTLibrary.flags`(내장 파일명→국기 이모지: Maldives 🇲🇻, Rome 🇮🇹, Havana 🇨🇺, Miami 🇺🇸, Dublin 🇮🇪, Seoul 🇰🇷, Hong Kong 🇭🇰, Tokyo 🇯🇵, Los Angeles 🇺🇸, Paris 🇫🇷), `CameraCaptureController.lutIconFlag`(현재 모드가 실제 적용 중인 LUT 기준, 가져온 사용자 LUT는 없음), `LUTRGBIcon(flag:)`가 아이콘 오른쪽 아래(10pt, +4/+4)에 표시. LUT가 꺼지면 숨김.
+- 검증: 빌드 BUILD SUCCEEDED, 설치 후 `devicectl device process launch` + `capture screenshot`(scratchpad `flag.png`): Multi Camera 가로 상태에서 Dublin 🇮🇪 국기가 RGB 아이콘 모서리에 표시(가로라 아이콘과 함께 회전되어 화면상 왼쪽 아래).
+- 추가 요청 "LUT 미리보기 오른쪽 하단에 국기": `CameraLUTPickerView` 각 미리보기 썸네일 오른쪽 아래에 국기(18pt, 그림자) 표시, 원본(Apple)·가져온 LUT는 없음. 빌드 BUILD SUCCEEDED, 설치.
+- 사용자 지시: 중국 본토 도시는 이름 후보에서 제외(Hong Kong은 사용자 지정이라 유지).
+- 미검증: 세로 화면, 다른 LUT 전환 시 국기 변경, LUT 선택 창의 국기 표시(창을 여는 UI 조작 필요).
+
+## LUTCITY1031 (2026-10-31) — 내장 LUT 전체를 도시 이름으로
+- 사용자 결정: "도시로 하자 전부다. 한국은 서울로", "우리 앱의 LUT 컨셉은 도시다".
+- 이름(색감 비교 근거, scratchpad `old_sample.png`/`old_chart.png`): Teal Punch→Reykjavik(차가운 청록)→Maldives(사용자: "유명한 도시·수도 위주, 휴양지도(괌·사이판·몰디브·세부·파타야)"), Golden Years→Rome(금빛 호박), Faded Memories→Havana(바랜 빈티지), Night Glow→Miami(선명한 시안·마젠타, 깊은 검정), Emerald Film→Dublin(어둡고 차분한 고대비)→London(사용자 결정), Korea→Seoul, Hong Kong 유지, Japan→Tokyo, USA→Los Angeles, France→Paris.
+- 변경: `CameraLUTLibrary.swift` 표시 이름, 생성 스크립트 TITLE·주석, `ATTRIBUTION.md`·`OpenSourceNotices.txt`(원 제작자 표기에 새 이름 병기), 내장 목록 테스트. 파일·식별자는 그대로라 저장된 선택 유지. 색감 변화 없음.
+- 검증: 빌드 BUILD SUCCEEDED, iPhone 18 Pro Max 설치. 미검증: 기기 목록 표시, 앱 단위 테스트 실행.
+
+## LUTNAME1031 (2026-10-31) — 필터 이름 변경
+- 요청: "홍콩1을 홍콩, 홍콩2를 일본으로", "서머플랫폼은 한국으로".
+- 추가 요청: "캐리비안 해적 → 프랑스". Pirate Gold→"France"(파일 `pirate_gold` 유지), 빌드·설치 완료. 이어서 "히어로는 미국" → Hero Cinema→"USA"(앱 UI 영어 규칙, 파일 `hero_cinema` 유지).
+- 변경: 표시 이름만 Hong Kong 1→"Hong Kong", Hong Kong 2→"Japan", Summer Platform→"Korea"(`CameraLUTLibrary.swift`, 생성 스크립트 TITLE·주석, `ATTRIBUTION.md`, 내장 목록 테스트). 파일·식별자(`hong_kong_90s`, `hong_kong_street`, `summer_platform`)는 유지 → 저장된 선택 유지. 색감 변화 없음.
+- 검증: 빌드 BUILD SUCCEEDED, iPhone 18 Pro Max 설치. 미검증: 기기 LUT 목록 표시.
+
+## LUTHK1031e (2026-10-31) — Hong Kong 2: 100%에서 입술·안경 반사까지 진한 빨강
+- 사용자 보고(Photo 스크린샷): 100%에서 입술과 안경 렌즈 반사(분홍빛 코팅)가 짙은 빨강으로 변함.
+- 원인: 빨강 범위 채도 +0.90 배수와 명도 −16%가 채도와 무관하게 적용되고, 마젠타→빨강 색상 이동(300→320, 330→350)이 분홍을 빨강으로 끌어옴.
+- 수정(`Scripts/generate_hong_kong_90s_lut.py` `street`): 빨강 강조를 이미 채도 높은 빨강(s 0.40→0.70 사이에서 점진)에만 적용(0.30 + 0.45×strong), 명도 감소도 같은 조건. 마젠타 이동 완화(300→305, 330→338).
+- 확인(맥, 큐브 직접 샘플): 입술 (0.62,0.38,0.38)→(0.64,0.38,0.36), 분홍 반사 (0.70,0.50,0.62)→(0.77,0.65,0.68), 피부 (0.78,0.58,0.48)→(0.86,0.67,0.53), 트램 빨강 (0.80,0.12,0.12)→(0.78,0.01,0.00), 청록 벽 (0.35,0.70,0.70)→(0.10,0.82,0.75). 빌드 BUILD SUCCEEDED, 번들 큐브 동일, iPhone 18 Pro Max 설치.
+- 사용자 확인: "좋아졌음"(기기에서 재확인).
+
+## LUTICON1031 (2026-10-31) — 상단 LUT 아이콘 색을 선택한 LUT에 맞춤
+- 요청: "LUT에 따라서 상단 LUT 아이콘 RGB 색상도 거기에 맞춰서 변경".
+- 구현: `CameraCaptureController.lutIconSwatches` — 빨강(0.85,0.16,0.14)·초록(0.18,0.72,0.22)·파랑(0.16,0.32,0.86) 견본을 현재 모드가 실제로 쓰는 LUT(전체 화면 LUT, Cinematic 영역 LUT면 인물→배경 순)로 `CubeLUT.sample` 후 강도만큼 섞음. `ShotGuideCameraView`가 Color로 바꿔 `CameraControlsView(lutIconColors:)` → `LUTRGBIcon(tint:)` 세 원의 테두리·채움에 사용. LUT 없으면 기존 회색, 견본 없으면 기본 RGB.
+- 검증: 빌드 BUILD SUCCEEDED, iPhone 18 Pro Max 설치. 맥에서 같은 계산으로 LUT별 아이콘 미리보기(scratchpad `lut_icons.svg`): 예) Golden Years 갈색·회색·올리브, Faded Memories 흐린 3색, Pirate Gold 금빛 계열.
+- 미검증: 기기 화면에서 LUT 바꿀 때 아이콘 색 변화(UI 조작 필요, 사용자 기기 사용 중), 강도 슬라이더 연동.
+
+## LUTHK1031d (2026-10-31) — Hong Kong 2 특색 강화
+- 요청: "홍콩2 특색이 좀 부족".
+- 튜닝(`Scripts/generate_hong_kong_90s_lut.py` `street`): 대비 S 0.70→0.95, 검정 0.03. 기본 채도 0.68→0.50(나머지 색 거의 무채), 빨강 +0.90(354°±18°로 좁혀 피부 침범 줄임)·명도 −16%(진한 트램 빨강), 청록 +0.95·명도 +4%(밝은 아쿠아), 피부(24°±16°) +0.35로 창백해지지 않게. 그림자 따뜻한 갈색↑, 하이라이트 따뜻함↑(r +0.035, b −0.040).
+- 검증: 맥 차트·샘플 비교(scratchpad `hk12_chart.png`, `hk12_sample.png`: 원본/1/2). 빌드 BUILD SUCCEEDED, 번들 큐브 동일, iPhone 18 Pro Max 설치.
+- 미검증: 실제 거리 장면 앱 미리보기·저장본. 차트 빨강 경계에 33점 격자 보간으로 약간 계단이 보임(강한 채도 변화 구간).
+
+## LUTHK1031c (2026-10-31) — 홍콩 LUT를 1/2로 분리
+- 요청: "기존 홍콩 lut도 괜찮았는데 1/2로 나누자".
+- 구현: `Scripts/generate_hong_kong_90s_lut.py`가 두 개를 생성. "Hong Kong 1" = 이전 초록 필름 버전(LUTDIST1031 값 그대로 복원, 파일 `hong_kong_90s.cube` 유지 → 기존 선택 식별자 `shotguide-hong_kong_90s` 그대로), "Hong Kong 2" = 빨강-청록 거리 버전(LUTHK1031b, 새 파일 `hong_kong_street.cube`). 내장 목록·`ATTRIBUTION.md`·목록 테스트 갱신.
+- 검증: 맥 차트 비교(scratchpad `hk12_chart.png`: 원본 / 1 / 2). 빌드 BUILD SUCCEEDED, 번들에 두 큐브 포함, iPhone 18 Pro Max 설치.
+- 미검증: 앱 안 미리보기·저장본, 앱 단위 테스트 실행.
+
+## LUTHK1031b (2026-10-31) — "Hong Kong 90s"를 실제 홍콩 거리 사진 레퍼런스로 재튜닝
+- 요청: Threads 게시물(@idler.bin, 홍콩 웨딩 스냅) "진짜 홍콩 사진" 느낌으로 홍콩 LUT만 다듬기.
+- 레퍼런스 관찰: 빨강(트램·택시·네온)과 아쿠아-청록(트램·칠한 벽·관중석)의 두 색 위주, 그 외 색은 채도 낮음, 그림자는 어두운 따뜻한 갈색, 약간 매트한 검정, 피부는 중립. 이전 버전의 화면 전체 초록 기운은 레퍼런스와 다름.
+- 구현(`Scripts/generate_hong_kong_90s_lut.py`): 초록 기운 제거. 단조 증가 색상 맵(제어점 표)으로 녹색·파랑을 하나의 아쿠아-청록으로 모으고 노랑→주황, 마젠타→빨강(색상 순서가 뒤집히지 않아 그라데이션 줄무늬 없음, 회색 근처는 채도에 비례해 약하게). 채도: 기본 0.68, 빨강 +0.70, 청록 +0.60. 대비 S 0.70, 검정 0.028, 그림자 따뜻한 갈색·하이라이트 약간 따뜻함.
+- 과정: 가중치 기반 큰 색상 이동은 색 순서가 뒤집혀 차트에 줄무늬 → 제어점 보간 방식으로 교체.
+- 검증: 맥 CIColorCube 차트·샘플 비교(scratchpad `hk_chart.png`, `grid_sample.png`). 빌드 BUILD SUCCEEDED, 번들 큐브 동일(`cmp`), iPhone 18 Pro Max 설치.
+- 미검증: 실제 야외·야간 거리 장면에서 앱 미리보기·저장본.
+
+## CRTHIT1031 / CRTMRG1031 — Creator taps blocked; Creator merged into Multi Camera (2026-10-31)
+- Report: in Creator, top-bar and mode-picker taps did nothing. Log `ShotGuideLogs-20261031-200437.jsonl`: picker taps logged normally in Creator until 11:04:19 `creator_prompt_presentation_changed presentation=independent`; after that no `mode_gesture_*` at all (only the gear panel opened).
+- Cause: with an independent prompt and PiP layout (`creatorFreePiP`), the multicam preview is raised to zIndex 6.5 above the controls (zIndex 0) and kept a full-canvas `contentShape`, so SwiftUI routed every touch to the preview. The UIKit `point(inside:)` pass-through never ran for SwiftUI controls.
+- Fix (`ShotGuide/ShotGuideCameraView.swift`): the preview's content shape is the free-PiP band (`creatorFreePiP.canvas`) when that layout is active; otherwise unchanged.
+- Merge (`ShotGuide/CameraControlsView.swift`): Creator removed from the bottom picker (shown as Multi Camera); top-bar Prompter toggle (`text.bubble`, yellow when on) switches Multi Camera ⇄ Creator, hidden while recording-disabled. Creator's center-top layout widget unchanged.
+- Build SUCCEEDED (`-derivedDataPath /private/tmp/edge1030-dd`), installed on iPhone 18 Pro Max; screenshot `scratchpad/cr/s3.png` shows picker Video · Multi Camera · Multi Photo and the Prompter icon in the top bar.
+- Unverified: tap test in Creator with independent prompt (top bar, picker) — devicectl cannot tap; Prompter toggle switching; turning the prompter off from Dual Aspect returns to Multi Camera (not Dual Aspect).
+
+## CINTOP1031 / EXPICN1031 / EXPSHT1031 — Cinematic top toggle, exposure icon, separate shutter (2026-10-31)
+- Change: Cinematic removed from the bottom mode picker; top-bar `film` toggle (Video ⇄ Cinematic, shown when the device offers Cinematic). Picker treats Cinematic as Video (`pickerCurrentMode`).
+- Exposure: "EV +x.x" text → `plusminus.circle` icon (yellow when compensation ≠ 0 or Manual), first slot of the top bar; LUT, Focus, White Balance moved to its right. Popover restyled to the shared top-menu chrome (headline, Auto/Manual choice rows, slider).
+- Shutter: separate top-bar menu (`camera.shutter.button`) with Auto + supported speeds; a speed sets Manual exposure, Auto returns to automatic. Shutter picker removed from the exposure popover (no duplicate).
+- Build: `xcodebuild build -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" -destination 'generic/platform=iOS' -derivedDataPath /private/tmp/edge1030-dd ...` BUILD SUCCEEDED; installed on iPhone 18 Pro Max (00008160-000E195A1140000A); launched `devicectl ... -- -ShotGuideDebugMode video`.
+- Evidence: screenshot `scratchpad/top3.png` — top row: ready dot, ±, shutter, LUT, focus, WB, flash, film, aperture, live, timer, level, stabilization, depth, mic, grid; bottom picker shows Video/Creator with no Cinematic.
+- Unverified: popovers (exposure/shutter) opened on device, Cinematic toggle tap actually switching session, iPhone 11 Pro top-row fit.
+
+## LUTDIST1031 (2026-10-31) — 추가한 4개 LUT를 축별로 차별화, Hero 대비↑, Pirate를 HK와 분리
+- 요청: "히어로 시네마 더 영화처럼 어두운 건 더 어둡게 밝은 건 더 밝게", "캐리비안 해적이 홍콩90년대와 차이 적음", "추가한 LUT가 각각 다른 부분(색상·암도·채도)을 맡아 100%에서 완전히 다른 느낌".
+- 추가 레퍼런스(웹): Endgame 원본은 갈색·회색 위주로 탁하다는 평과 Encore 재보정 보도. Pirates는 Sonnenfeld 보정, 시리즈 색을 진홍·햇빛에 바랜 녹색·폭풍 회색으로 묘사한 글(출처 품질 낮음). 구체 수치 자료는 못 찾음.
+- 축 배정·튜닝:
+  - Summer Platform = 밝기: 감마 0.78로 중간톤 올림, 부드러운 대비, 검정 0.07, 채도 1.15 + 하늘 시안 강조.
+  - Hong Kong 90s = 색조: 그림자·중간톤 전체 초록 기운(g +0.045/+0.060), 빨강 채도↑, 파랑 채도↓, 대비 중간, 우윳빛 검정.
+  - Hero Cinema = 대비: 검정 0.008·흰색 1.0, S-커브 0.85, 색은 중립에 가까운 약한 틸·오렌지.
+  - Pirate Gold = 채도: 기본 채도 0.42 + 같은 밝기의 금빛 세피아로 35% 혼합, 녹색은 카키로, 진홍만 일부 유지, 그림자는 초록 없이 강철색 청색, 깊은 검정.
+- 수정: 회색 근처는 색상(hue)이 불안정해 색상별 조정이 격자점마다 달라져 Pirate 회색 단계에 줄무늬가 생김 → 세 생성 스크립트의 `hue_weight`를 채도에 비례해 약해지게 변경(줄무늬 사라짐 확인).
+- 검증: 맥 CIColorCube로 원본+4개 나란히 비교(scratchpad `grid_chart.png`, `grid_sample.png`). 빌드 BUILD SUCCEEDED, 번들 큐브가 저장소와 동일(`cmp`), iPhone 18 Pro Max 설치.
+- 미검증: 앱 안 실제 장면(야외·야간)에서 각 필터 100%·중간 강도 느낌, 저장본.
+
+## LUTBB1031 (2026-10-31) — 새 필터 "Hero Cinema"(마블 스타일), "Pirate Gold"(캐리비안의 해적 스타일)
+- 요청: 마블 스타일 / 캐리비안의 해적 필터. 상표명이라 앱 이름은 일반 명칭 사용.
+- 레퍼런스(웹 검색, 영화 스틸 파일은 내려받지 않음): MCU — 평평하고 우윳빛, 순수한 검정 없음, 약한 틸·오렌지(Patrick Willems 영상 비평 관련 기사). Pirates — 촬영 Dariusz Wolski, 색보정 Stefan Sonnenfeld(Company 3), 따뜻한 호박색·깊은 그림자·청록 바다(1편은 비교적 차갑고 채도 낮음).
+- 구현: `Scripts/generate_blockbuster_luts.py` → `hero_cinema.cube`(완만한 S-커브, 들뜬 검정 0.045, 그림자 청록·중간톤 따뜻함, 피부 채도↑·녹색↓), `pirate_gold.cube`(강한 대비, 중간·하이라이트 금빛 호박, 그림자 올리브-청록, 바다→청록·채도↓, 숲→올리브). 내장 목록 끝에 추가, `ATTRIBUTION.md`·목록 테스트 갱신.
+- 검증: 맥 CIColorCube로 차트·샘플 전후 비교(scratchpad `hero_cinema_chart.png`, `pirate_gold_chart.png`, `*_2.png`). 빌드 BUILD SUCCEEDED, 번들 포함, iPhone 18 Pro Max 설치.
+- 미검증: 앱 안 미리보기·저장 결과, 앱 단위 테스트 실행.
+
+## LUTPIPE1031 / LUTGRAY1031b (2026-10-31) — Photo LUT를 Video 파이프라인으로, 상단 LUT 아이콘 상태
+- 사용자 보고: "사진 모드에 LUT 적용되었는데 아이콘은 왜 회색?", "비디오랑 사진이랑 같은 LUT인데 미리보기 색감이 다름 → 비디오에 적용된 파이프라인 적용".
+- 원인: Photo·Portrait·Cinematic은 영역 LUT 경로(`supportsRegionalLUT`) 사용. 저장된 설정이 없으면 `usesRegions=true`, 편집 대상 `.background` → LUT가 배경에만 적용되고 인물은 원본색, 미리보기는 사람 분할 렌더러. Video는 전체 화면 단일 LUT(`selectedLUTIdentifier`). 상단 아이콘은 `selectedLUTIdentifier`만 봐서 Photo 영역 LUT를 반영 못 함.
+- 수정: `supportsRegionalLUT`를 Cinematic만으로 축소 → Photo는 Video와 같은 LUT 선택·강도·미리보기 렌더러·저장 경로 사용(`CameraCaptureController`). 그 결과 Photo의 LUT 창에서 Person/Background 탭이 사라짐(Cinematic은 유지). 아이콘은 `activePreviewLUT != nil || activeRegionalLUT?.hasEffect`(현재 모드에서 실제 적용 중인 LUT)로 판단(`ShotGuideCameraView`). 영역 LUT 보존 테스트(`testPERF1011A1…`, 인자 필요 시에만 실행)는 Cinematic만 대상으로 조정.
+- 검증: 빌드 BUILD SUCCEEDED, iPhone 18 Pro Max 설치.
+- 미검증: 실기기 Photo/Video 같은 LUT 미리보기 색 비교, Photo 저장본 색, 아이콘 상태(사용자 기기 사용 중이라 화면 조작 안 함). 기존에 Photo에서 저장해 둔 영역 LUT 설정은 더 이상 쓰이지 않음(Video의 LUT 선택을 따름).
+
+## LUTHK1031 (2026-10-31) — 새 필터 "Hong Kong 90s"
+- 요청: "90년대 홍콩영화 느낌" LUT, 웹에서 레퍼런스 찾아 제작.
+- 레퍼런스(웹 검색): Wong Kar-wai/Christopher Doyle 작품(Chungking Express, Fallen Angels) — 초록빛 색조, 네온, 채도 높은 붉은색·호박색, 강한 대비(colorculture.org 분석, M+ Fallen Angels 소개, Reverse Shot Doyle 인터뷰).
+- 구현: 자체 생성 33점 `.cube`(`Scripts/generate_hong_kong_90s_lut.py` → `ShotGuide/LUTs/hong_kong_90s.cube`). 강한 S-커브 + 초록 기운 도는 들뜬 검정, 그림자·중간톤 초록-시안(형광등), 하이라이트 호박색(텅스텐), 빨강·호박 채도↑, 파랑→청록·채도↓, 마젠타→빨강. 내장 목록 끝에 추가(`CameraLUTLibrary.swift`), `ATTRIBUTION.md` 자체 제작 명시, 목록 테스트 기대값 갱신.
+- 검증: 맥 CIColorCube로 색상 차트·샘플 전후 비교(scratchpad `hkchart.png`, `hk2.png`). 빌드 BUILD SUCCEEDED, 번들 `LUTs/hong_kong_90s.cube` 포함, iPhone 18 Pro Max 설치.
+- 미검증: 앱 안 미리보기·저장 결과(특히 야간 네온 장면), 앱 단위 테스트 실행.
+
+## CINSAVE1031 (2026-10-31) — Cinematic 녹화 1회에 사진 앱 저장 1개(조사, 코드 변경 없음)
+- 인계: 부모 세션(local_8b38aa20) — "시네마 모드로 두 번 찍었는데 두 번째 게 저장이 안 된다". 로그상 녹화는 06:37:06–06:37:18Z 1회뿐.
+- 원인(로그·코드): 이 테이크는 `single_video_save_plan lut_effect=true regional_lut_effect=true`(job DC7CED13). `CameraCaptureController`가 `CaptureLUTPublicationPolicy.originalPublicationIntent`(LUTFST1011: 전체 또는 영역 LUT 효과가 있으면 false)에 따라 `storagePolicy=.processedOnly`, `publishOriginalToPhotos=false`로 job을 만듦 → 원본(네이티브 시네마틱 91 MB)은 사진 앱에 게시하지 않고 처리본(수평+LUT, `DeferredOutputs/video-0-lut.mov`)만 게시. Photos 2939→2940(+1)은 이 처리본. 의도된 정책 동작이며 누락 아님. LUT가 없을 때 Cinematic은 `.originalAndProcessed`.
+- 앨범 열기(06:37:27 `camera_controller_stop` → `cancelPriorityProcessing`): 06:37:28에 자산 +1이 반영되고 job은 정상 완료(`retireCompletedJob`, 대기열 0). 처리 중단으로 게시가 빠진 흔적 없음.
+- 사용자 결정: "Cinematic만 원본 저장".
+- 수정: Cinematic 영상 job은 LUT·영역 효과와 무관하게 `storagePolicy=.originalAndProcessed`, `publishOriginalToPhotos=true`(`CameraCaptureController` job 생성부, CINSAVE1031 주석). 다른 모드는 LUTFST1011 그대로(LUT 켜면 처리본만). 사진 앱 이름: 원본 `..._Original.mov`, 처리본 `..._Horizon_LUT.mov` 등.
+- 검증: 빌드(`xcodebuild build … -derivedDataPath /private/tmp/edge1030-dd`) BUILD SUCCEEDED, iPhone 18 Pro Max 설치.
+- 미검증: 실기기 Cinematic+LUT 녹화 후 사진 앱 2개 게시(사용자 기기 사용 중이라 devicectl 프로브 미실행).
+
+## LUTSUM1031 (2026-10-31) — 새 필터 "Summer Platform"
+- 요청: Threads 게시물(kankokuma_1228, 아이폰 SE 역·자전거 사진) 감성의 필터 추가.
+- 참고 색감(화면에서 관찰): 그림자 청록, 햇빛 하이라이트 주황, 진한 시안 계열 하늘·그늘, 채도 낮은 올리브 녹색, 중간톤 대비 강함, 검정은 살짝 들뜸.
+- 구현: 33점 `.cube`를 자체 생성(`Scripts/generate_summer_platform_lut.py` → `ShotGuide/LUTs/summer_platform.cube`, 외부 LUT 사용 없음). S-커브 대비 + 검정 들뜸, 파랑 채도↑·시안 쪽 이동, 녹색 채도↓·올리브 쪽 이동, 피부/난색 채도 약간↑, 밝기 기반 청록(그림자)/주황(하이라이트) 분할. 내장 목록 끝에 "Summer Platform" 추가(`CameraLUTLibrary.swift`), `ATTRIBUTION.md`에 자체 제작 명시, 목록 테스트(`CameraProcessingTests.testLUTSET0908…`) 기대값 갱신.
+- 검증: 맥에서 CIColorCubeWithColorSpace로 색상 차트·샘플 이미지 전후 비교(scratchpad `cmpchart.png`, `cmp2.png`). 빌드 BUILD SUCCEEDED, 앱 번들 `LUTs/summer_platform.cube` 포함 확인, iPhone 18 Pro Max 설치.
+- 미검증: 앱 안에서 실제 미리보기·저장 결과(사용자 기기 사용 중), 앱 단위 테스트 실행, 실제 야외 장면에서의 강도 적절성.
+
+## HZANGLE1031 (2026-10-31) — 수평 각도 30°로 바꿔도 Auto fit처럼 확대·축소되던 문제
+- 사용자 보고: "30도로 설정하면 해상도 고정돼야 하는데 autofit처럼 늘었다 줄었다".
+- 원인: 각도를 바꾸면 세션은 재구성되지만(`CameraCaptureController` 설정 비교에 `videoFixedCropDegrees` 포함), `configureHorizonLockProcessor`가 모드·롤·흔들림만 비교해 기존 처리기를 재사용. 처리기의 각도 필터는 생성 시 각도를 고정하므로 Auto fit(0°)에서 만든 필터가 그대로 남아 기울기에 따라 확대(zoom = 필요 배율). 앱 재시작·백그라운드 복귀 등으로 처리기가 새로 만들어질 때까지 지속.
+- 수정: 처리기에 생성 각도(`fixedCropMaximumDegreesValue`)를 보관하고 재사용 조건에 각도 일치 추가(`HorizonLockFrameProcessor.swift`, `CameraCaptureService.swift`). Multi Camera는 매번 새로 생성해 해당 없음.
+- 검증: 빌드(`xcodebuild build … -derivedDataPath /private/tmp/edge1030-dd`) BUILD SUCCEEDED, iPhone 18 Pro Max 설치. 기기 로그(08:46, 재생성된 처리기)는 30°에서 `crop_scale=1.5327`, `output=1972x2630` 일정. Auto→30° 전환 후 실제 화면·저장본 확인은 미실행(사용자가 기기 사용 중).
+
+## HZORIG1031 (2026-10-31) — 단일 카메라 수평 고정 영상: 기울어진 원본도 함께 저장
+- 사용자 결정: "원본 함께 저장".
+- 구현: Video(단일 카메라) 수평 고정 녹화 시 두 번째 기록기가 보정 전 센서 프레임과 같은 오디오를 같은 설정(코덱·비트레이트·회전·화면비 크롭)으로 기록(`HorizonCompanionMediaSink`, `HorizonLock.swift`; 원본 프레임은 `CameraVideoDataMultiplexer`가 수평 처리 전에 전달). 정지 시 원본 파일을 촬영 파일로, 수평 보정본을 그 파생본으로 넘김 — Cinematic이 이미 쓰는 구조(`correctedVideoURLs`)라 지연 처리·저장 경로는 그대로(`CameraCaptureService.stopRecording`, `CameraCaptureController` `horizonOriginalCompanion`). 사진 앱 이름: `..._Original.mov` + `..._Horizon.mov`(LUT 등 추가 처리 시 태그 추가). LUT 효과가 있으면 기존 정책대로 원본은 사진 앱에 공개하지 않음. AirPods 녹음 중에는 오디오 정렬 기준이 하나뿐이라 원본 동시 기록을 하지 않음(보정본 1개).
+- 검증: 빌드·설치. 기기 프로브 2회(`DEVSOAK1030-horig`, `-horig2`)는 녹화 시작 전 `capture_rejected reason=mode_transitioning`(앱 시작 직후 카메라 재구성 중 요청, 프로브가 재시도하지 않음)으로 녹화 자체가 안 됨 — 이번 변경 이전(05:47, 06:00)에도 같은 거부 기록 있음. 이후 사용자가 기기 사용 중이라 추가 실행 안 함.
+- 미검증: 실제 2개 파일 저장(원본 기울어짐/보정본 수평), 두 개를 동시에 인코딩할 때 프레임 드롭·발열(특히 4K, iPhone 11 Pro), 앞면 카메라, 화면비 크롭 설정.
+
+## HZNAME1031 / PLAYSTOP1031 (2026-10-31) — 수평 고정 단일 영상 이름, 앨범 재생 1초 멈춤
+- 확인(사용자 화면 + 로그): 후면 Video 수평 고정 촬영은 저장 파일 1개(`video_originals_saved asset_count=1`). 단일 카메라 수평 고정은 녹화하면서 바로 수평을 맞추므로 기울어진 원본은 원래 만들어지지 않음 — 그런데 이름이 `_Original`이라 오해를 줌. 앞서 앞면에서 2개씩 저장된 것은 Voice Clear 사본(VOICEOPT1031에서 마이크 Auto면 안 만들도록 변경).
+- 수정(이름): 단일 수평 고정 녹화(메타데이터 `horizon=1`, 별도 보정본 없음)는 `_Horizon`. `_Original`은 처리본이 따로 저장될 때만 붙음. 처리 내용이 없으면 `_Video`.
+- 재생 1초 후 멈춤: 로그에 같은 영상의 `photo_library_video_requested`가 약 2초 간격으로 두 번(06:09:57, 06:09:59) → 재생 중 플레이어가 멈추고 다시 만들어짐. 추정 원인: 저장 직후 사진 라이브러리 갱신으로 하단 필름스트립이 다시 배치되면서, 그 위치 변화를 스크롤로 보고 다른 항목을 잠깐 선택(FILMCTR1031의 양방향 동기화) → 현재 영상 페이지가 비활성→활성으로 바뀌며 `loader.stop()`. 수정: 필름스트립은 사용자가 직접 스크롤했다가 멈췄을 때만 선택을 바꿈(`onScrollPhaseChange`).
+- 검증: 빌드·설치만.
+- 미검증: 저장 직후 재생이 끝까지 되는지(원인은 추정), 필름스트립을 손으로 넘겨 선택이 바뀌는지, 새 이름.
+
+## FILENAME1031b / VOICEOPT1031 (2026-10-31) — 사진 이름 규칙, Voice Clear 조건, 태그 보강
+- 사진 이름(사용자 요청): `yyyyMMdd_HHmmss_SSS_<태그>.ext`(밀리초로 연사 구분). 사진 처리 경로(`DeferredPhotoProcessing.libraryFilename`): 처리본과 함께 저장되는 원본은 `_Original`, 나머지는 `MultiPhoto`·`Horizon`(촬영 메타데이터 `horizon=1`)·`LUT`·`Aperture`·`Portrait`, 없으면 `Photo`, 한 촬영에 출력이 여럿이면 출력 키(예: 합성 화각) 추가. 대기 저장 경로(`PendingLibraryName`): `Photo`/`LivePhoto`/`Video`(+`Horizon`). 이미 저장된 예전 이름도 계속 인식(검사에 새 이름+디스크 이름+legacy 이름 함께 사용), PNG로 저장된 사진도 같은 이름의 `.png`로 인식.
+- 영상 태그 보강: `AirPods`(AirPods 오디오 합성), `AudioMix`(다중 오디오 합성) 추가 → 원본과 내용이 다른 이유가 이름에 드러남. 아무것도 바뀌지 않은 처리본은 따로 저장되지 않고 원본 항목을 그대로 씀(기존 동작).
+- Voice Clear(사용자): 상단 마이크가 Auto(흰색)일 때는 음성 분리 사본을 만들지 않음. 마이크를 직접 고른(노란색) 상태 + 향상된 내장 마이크 경로일 때만 적용(`CameraCaptureController` 녹화 종료 시 `voiceIsolation`).
+- 참고: 수평 고정 영상이 2개 저장되는 것은 Voice Clear가 아니라 원본 공개 정책(LUT 효과가 없으면 원본도 사진 앱에 저장, `CaptureLUTPublicationPolicy.originalPublicationIntent`) 때문.
+- 검증: 빌드·설치만.
+- 미검증: 실제 사진/영상 저장 이름, Multi Photo 일부 저장 경로(`multiPhotoResourceFilename`, 예전 `ShotGuide-<id>` 유지), Voice Clear 조건 동작.
+
+## FILENAME1031 (2026-10-31) — 사진 앱 저장 파일 이름: 날짜_시간_적용내용
+- 이전: `ShotGuide-<경로 해시 20자>-<내부 파일명>.mov`(예: `ShotGuide-85327e6b9f2849385194-back-horizon.mp4`).
+- 변경(영상, `DeferredCaptureProcessing.readableLibraryFilename`): `yyyyMMdd_HHmmss_<태그...>.ext`. 원본은 `_Original`, 처리본은 적용된 것만 순서대로 `Horizon`(수평 보정본 있음)·`LUT`·`Aperture`·`Denoise`·`VoiceClear`·`HUD`·`SlowMo`·`TimeLapse`, 없으면 `Video`. 같은 촬영의 두 번째 센서/출력은 `_2`. MP4 변환 시 확장자만 `.mp4`. 이름은 촬영 시각+작업 설정으로 정해져 재시도 때 같은 이름 → 중복 저장 방지 유지, 예전 이름으로 이미 저장된 항목도 계속 찾음. 30분 복구 프로브(`CameraRecordingRepeatProbe`)의 원본 이름 확인도 새 이름 허용.
+- 검증: 빌드·설치. 확인용 8초 녹화 프로브(`Scripts/devicectl_soak.sh … fname-hz`)는 녹화 중 `CancellationError`로 실패(사용자가 같은 시각에 기기를 사용 중이었던 것으로 보임) → 실제 저장 이름 미확인.
+- 미검증: 실제 저장된 이름, 사진(HEIC/PNG/Multi Photo)은 아직 예전 규칙(`ShotGuide-Pending-…`, `ShotGuide-<assetID>`) — 이번 변경은 영상만.
+
+## FRONTHZ1031B (iPhone 18 Pro Max, 2026-10-31) — 전면 영상 저장본 수평 방향, 두 개 저장
+- **두 개 저장**: 원본(가로 보정 영상, 오디오 AAC 192k 설정 → 약 185 kbps)과 자동 음성 분리 사본(REVTOP1027, 향상 마이크 사용 시 `voice_isolation=true`, 배경음 제거로 약 22 kbps)이 각각 저장됨(`single_video_save_plan` 로그). 사용자 결정: 일단 그대로 둠(변경했다가 되돌림).
+- **전면 회전**: 기기 로그(`horizon_lock_frame_metrics`)에서 같은 중력 방향에 대해 전면은 후면과 반대 부호로 보정. 05:29Z 녹화는 미러 켬 + 이전 규칙(`front && mirror` → 부호 반전)으로, 이미 좌우 반전된 버퍼를 한 번 더 반전 → 저장본이 반대로 돌아감(사용자 보고와 일치). 단일 카메라는 Multi Camera 세션이 `horizonFrameIsHandednessFlipped = front && !mirrorFrontCamera`로 수정(연결 미러링=설정값임을 `CameraCaptureService` 7354행에서 확인). 이번에 Multi Camera(`horizonMirroredBySide`)도 실제 연결 `isVideoMirrored` 기준(`front && !연결미러`)으로 수정.
+- 물리 근거: 미러 안 된 전면 영상은 같은 기울기에서 후면과 반대로 회전 → 반전 필요, 미러된 전면은 후면과 같음 → 반전 불필요.
+- 검증: 빌드·설치. 정정: 05:47Z 녹화의 mirrored=true는 "미러 끔"이 아니라, 녹화 시작·방향 변경 때 처리기 방향을 다시 설정하는 두 곳(`CameraCaptureService` 2962·4380행 부근)이 아직 이전 규칙이라 덮어쓴 결과였음(Multi Camera 세션이 발견·수정). 마지막 설치 빌드에 포함. 내 프로브(`DEVSOAK1030-front-hz-one`)는 사용자가 동시에 기기를 조작해 실패(UI 녹화 시작/정지와 충돌).
+- 미검증: 새 빌드의 전면 저장본이 실제 수평인지(미러 켬/끔 각각), Multi Camera 전면.
+
+## HZFRONT1031 (iPhone 18 Pro Max, 2026-10-31) — 전면 Video: 미리보기는 수평, 저장본은 안 됨
+- 증거: 기기 로그 `horizon_lock_frame_metrics`(14:29~14:30 KST 사용자 테스트). 전면(1440×1920, 미러 켬) 세션은 적용 회전이 `-motion_roll`, 후면은 `+motion_roll` — 같은 기울기에 반대 방향으로 보정. 사용자 확인: 새 미리보기(화면 기준 회전, 후면과 같은 부호)는 전면에서 수평 유지, 저장본(보정본·원본 2개)은 수평 안 됨.
+- 원인: Video 데이터 연결이 "Mirror Front Camera"일 때 버퍼를 이미 좌우 반전해서 넘기는데, 처리기에도 `mirrored: front && mirrorFrontCamera`를 넘겨 회전 부호(와 흔들림 x 오프셋)를 한 번 더 뒤집음. 반전된 전면 버퍼는 후면과 같은 방향 규칙이므로 뒤집으면 안 되고, 반전 안 된 전면 버퍼만 뒤집어야 함.
+- 수정: `CameraCaptureService.horizonFrameIsHandednessFlipped` = `front && !mirrorFrontCamera`, 처리기 생성·재설정 3곳에 적용.
+- 검증: 빌드·설치만.
+- 미검증: 전면 Video 저장본이 실제 수평인지(기울여 녹화 필요), 미러 끈 전면, 흔들림 보정 켠 전면의 x 방향, Multi Camera 전면 화면(`horizonMirroredBySide`는 아직 기존 규칙 — 같은 문제일 수 있음).
+- **추가 수정(사용자: "여전히 전면 저장 수평고정 안됨")**: 로그 `horizon_lock_orientation_change`에서 전면 녹화 중 `mirrored=true`가 계속 기록됨 → 처리기 방향을 다시 설정하는 곳이 2곳 더 있었음(녹화 시작 시 `processor.setOrientation(... requested ...)`, 방향 변경 시 `horizonLockProcessor?.setOrientation(... currentSettings ...)`). 둘 다 `horizonFrameIsHandednessFlipped`로 교체, 빌드·설치. 미검증: 기울여 찍은 전면 저장본.
+- 참고: 파일 2개는 원본 + 수평 보정본을 함께 저장하는 기존 동작.
+
+## LUTGRAY1031 (iPhone 18 Pro Max, 2026-10-31) — 상단 LUT 아이콘: 미선택 회색, 선택 시 RGB
+- 변경: `LUTRGBIcon`(`CameraControlsView.swift`)의 원 테두리를 `lutIsActive`가 false(선택된 LUT 없음, `selectedLUTIdentifier == "identity"`)면 흰색 45% 회색, true면 R/G/B 색으로 표시(채움은 기존대로 활성일 때만).
+- 검증: 빌드·설치, 기본 상태 스크린샷 `/tmp/zeb/lutgray.png`에서 아이콘 회색 확인.
+- 미검증: LUT를 선택했을 때 RGB로 바뀌는 모습(기기에서 LUT 선택 필요).
+
+## HZSYNC1031 (iPhone 18 Pro Max, 2026-10-31) — 미리보기 수평 회전을 프레임 시각에 동기화
+- 사용자 보고: 미리보기에서 각도·화면 회전 떨림이 남음, 120Hz보다 빠르게 보정 요청.
+- 원인 판단: (1) 모션이 30Hz(메인 큐, 도착 시각을 갱신 시각으로 기록), (2) 회전이 화면 주사율로 갱신되는데 프레임은 30/60fps라 프레임 내용(과거 시점)과 회전(현재)이 어긋남 — 프레임은 캡처 당시의 기울기로 보정해야 맞음.
+- 수정: `CameraLevelMonitor` 모션 100Hz, 샘플 시각은 `motion.timestamp` 사용, HUD·버블·정렬 계산은 3샘플에 1회로 줄임. `HorizonPreviewRoll`을 프레임 동기화로 변경: 미리보기 프레임이 올 때마다(단일·Multi Camera 앞 센서 드라이버 live frame handler) 그 프레임의 캡처 시각으로 모션 이력을 보간해 회전 갱신(스무딩 제거). 프레임이 오지 않는 경로는 120Hz 디스플레이 링크(0.07초 전 샘플)로 대체, 타임스탬프가 다른 시계로 보이면(1초 이상 차이) 같은 대체값 사용. `Info.plist`에는 `CADisableMinimumFrameDurationOnPhone`이 이미 있음.
+- 검증: 빌드 성공, 설치, Video 모드 실행·화면 정상(`/tmp/zeb/vp2.png`, 평평한 상태).
+- 미검증: **기울이며 움직일 때 떨림이 줄었는지(핵심)**, 100Hz 모션의 메인 스레드 부하, 호스트 시계 가정(캡처 타임스탬프=systemUptime)이 실제로 맞는지(어긋나면 대체 경로로 동작), Multi Camera 뒤 센서·Multi Photo는 대체 경로.
+
+## HZJIT1031 (iPhone 18 Pro Max, 2026-10-31) — Horizon 미리보기 떨림(저장본은 정상)
+- 원인(코드·사용자 녹화 `ScreenRecording_10-31-2026_14-18-56_1.mov` 분석): 미리보기 회전이 `gravityRollRadians`를 읽는데, 이 값을 알리는 `MotionHUDPublicationGate`가 0.1초에 1회·0.02° 이상 변화 때만 SwiftUI를 갱신 → 카메라는 30fps인데 회전은 최대 10Hz 계단. 또 미리보기 프레임은 수 프레임 늦게 도착하는데 회전은 현재 중력값이라 손떨림 때 내용과 어긋남. 저장본은 프레임 시각에 맞춘 모션 보간 + τ0.06 저역통과라 부드러움. 녹화의 프레임 간 변화량도 불규칙(큰 변화 3~4프레임 연속 후 2~3프레임 정지).
+- 수정: `HorizonPreviewRoll`(`CameraLevelMonitor.swift`, 신규): 모션 샘플 이력을 두고 CADisplayLink(화면 주사율)로 `now − 0.07s` 시점 값을 보간해 τ0.03s로 평활. `CameraLevelMonitor.previewRoll`로 노출. Photo/Video 미리보기 회전(`PhotoHorizonPreviewLevel`), 크롭 상자(`PhotoHorizonCropOverlay`), 확대(`HorizonZoomToRaster`·`HorizonZoomToCrop`), Multi Photo, Multi Camera(`MultiCamPreviewView`)가 모두 이 값을 사용. 수평계 HUD와 저장 경로는 기존 값 그대로.
+- 검증: 빌드 성공, 설치, 평평한 상태에서 Video 화면 정상 표시.
+- 미검증: 실제로 떨림이 사라졌는지(기울이며 녹화/관찰 필요), 지연 0.07s·τ0.03s는 가정값(프레임 지연 실측 안 함 — 회전이 내용보다 앞서거나 뒤처져 보이면 `frameLatency` 조정), 60Hz 갱신에 따른 발열·CPU.
+
+## HZLIB1031 (2026-10-31) — 수평 파이프라인 이음새를 CameraCore로 (1단계)
+- 사용자 승인("권장 사항으로 진행")에 따라 라이브러리화 1단계만 수행(동작 유지 + 이음새 테스트). `HorizonLockGeometry.correction`(고정 한계 clamp / Auto fit 확대), `HorizonLockTransform.applyingShakeCrop` / `forRenderer` / `heldRotationDegrees`를 `CameraCore`(`HorizonLockAlgorithm.swift`)로 이동·신설, `HorizonLockFrameProcessor`와 `HorizonLockAngleFilter`가 이를 호출. 렌더러(Metal/Core Image)·뷰는 앱에 유지.
+- **동작 변경 1건(버그 수정)**: 모션 샘플이 비어 직전 보정을 유지하는 프레임이, 직전 *렌더러용*(부호 반전된) 회전을 다시 반전해 반대 방향으로 돌던 문제 → `heldRotationDegrees`로 부호 복원.
+- 테스트: `HorizonLockPipelineSeamTests`(필터→흔들림 크롭→렌더러 변환→held, 4개 해상도×한계 0/10/15/30×흔들림 1/1.05/1.15×±120° 전수에서 출력 모서리가 원본 안, zoom·crop 보존, 고정 한계 clamp, Auto fit 확대, held 부호). `swift test` 176개 통과, 앱 빌드·iPhone 18 Pro Max 설치.
+- 미검증: held 방향 수정의 기기 효과(모션 샘플 공백 상황 재현 필요), 기울인 상태 녹화 결과. 이후 단계(사진 저장·미리보기·메뉴 크기의 크롭 계산을 같은 함수로 통일)는 아직 안 함.
+
+## LEVVIEW1031 (iPhone 18 Pro Max, 2026-10-31) — Horizon 미리보기 방식 선택 "Level View"(전 모드 공통)
+- 사용자 요청으로 추가한 메뉴: 센서 메뉴 루트에 "Level View"(Horizon 켬일 때만) → "Full frame + crop"(기울어진 전체 화면 + 저장 영역 표시, 기본) / "Cropped view"(저장 영역을 확대해 화면 가득). 저장 위치는 모든 모드가 읽는 하나의 값(`camera.horizon.levelViewCropped`, `HorizonLevelView.storageKey`).
+- 적용: Photo/Portrait·Video/Cinematic은 `HorizonZoomToRaster`(래스터 기준 크롭 배율, 사진과 같은 수식)로 확대하고 크롭 오버레이를 숨김. Multi Photo는 Cropped면 기존 확대(`HorizonZoomToCrop`), Full이면 사각형 외곽선 오버레이 복원(이 때 Multi Photo의 회전도 고정 각도에서 clamp되도록 `fixedCropRadians` 전달, 확대/회전이 같은 보정 정책을 쓰도록 `PhotoHorizonPreviewPolicy` 적용). Multi Camera는 `MultiCamPreviewView.levelZoom`으로 두 화면 확대, Cropped면 화면별 크롭 상자 숨김.
+- 검증: 빌드 성공. 실행 인자 `-camera.horizon.levelViewCropped YES`로 Video(`/tmp/zeb/lv_video.png`)·Multi Photo(`/tmp/zeb/lv_multiPhoto.png`) 스크린샷: 크롭 표시 없이 화면 가득 표시(폰이 평평해 배율 1).
+- 미검증: 메뉴 화면에서 실제로 Level View 항목이 보이고 선택이 반영되는지(메뉴 조작은 devicectl로 못 함), 기울였을 때 확대 크기와 회전이 저장본과 일치하는지(Photo·Video·Multi Photo·Multi Camera), Multi Camera 확대 시 PiP 모서리·마스크, Creator.
+
+## HZPREVMC1031 (iPhone 18 Pro Max, 2026-10-31) — Multi Camera 미리보기를 센서 원본 + 수평 회전 + 저장 영역 표시로
+- 구현: `MultiCameraSampleBufferDelegate`의 `.corrected` 분기가 미리보기에 원본 프레임 전달(녹화 싱크는 보정 프레임 그대로). `MultiCamPreviewView`가 `CameraLevelMonitor`(objectWillChange)를 구독해 두 화면의 콘텐츠(LUT 미리보기 뷰)를 `-clampedRoll`만큼 회전(`PreviewLayerContainer.levelRotation`, 화면 경계로 클립). `ShotGuideCameraView`는 화면별 기존 빈 사각형 대신 `PhotoHorizonCropOverlay`(source=센서 래스터, 고정 각도/Auto fit은 Video와 동일 값)로 저장 영역 표시.
+- 검증: 빌드 성공, 설치, `-ShotGuideDebugMode dualCapture -ShotGuideDebugFront` 실행 스크린샷 `/tmp/zeb/mc2.png`: 두 화면(PiP) 모두 원본 프레임이 정상 표시. 오버레이 로그(`Documents/MPRECT.txt`): 앞/뒤 화면 모두 source 3840×2160, quarterTurn=true, Auto fit(fixed=nil)에서 수평일 때 box=전체 화면으로 계산됨.
+- 미검증: 기울였을 때 화면 회전 방향·크롭 상자가 저장본과 일치하는지(폰이 평평한 상태에서만 확인), 고정 각도에서의 박스 크기, 분할/Creator 레이아웃, 녹화 중 미리보기, 회전 시 PiP 모서리·마스크.
+
+## HZPREV1031 (iPhone 18 Pro Max, 2026-10-31) — 영상(Video·Cinematic) Horizon 미리보기를 Photo와 동일하게
+- 사용자 요청: 영상도 사진처럼 센서 전체 화면 + 저장 크롭 표시, Leveling 기능 동일.
+- 구현: `CameraVideoDataMultiplexer`가 Horizon 처리기가 있어도 미리보기 싱크에는 원본 프레임을 전달(녹화/기록 싱크는 처리된 프레임 그대로). `ShotGuideCameraView`: Video·Cinematic + Horizon 켬이면 `PhotoHorizonPreviewLevel`(고정 각도는 `videoFixedCropDegrees`, Auto fit은 nil)로 미리보기를 수평 보정 회전하고 `PhotoHorizonCropOverlay`로 저장 영역(밖은 어둡게) 표시. 크롭 수식은 사진과 같은 `HorizonLeveling.outputCropRect`.
+- 검증: 빌드 성공, 설치, `-ShotGuideDebugMode video -ShotGuideDebugFront`로 실행해 스크린샷 `/tmp/zeb/vp1.png`: 센서 전체 화면이 보이고 1080×1440 저장 영역이 밝게, 바깥은 어둡게 표시됨(기기가 평평한 상태).
+- 미검증: 기울였을 때 미리보기 회전 방향·크롭 박스가 실제 저장본과 일치하는지(특히 가로 방향·후면·Cinematic), Auto fit 박스 변화, 녹화 중 미리보기, Multi Camera/Creator는 이번 범위 밖(미변경).
+
+## VIDCLAMP1031 (2026-10-31) — 영상 Leveling: 고정 각도는 한계까지만, Auto fit은 확대 효과
+- 사용자 결정: 영상 Leveling 메뉴 유지(삭제했다가 복원). 고정 각도(±10/15/20/30)는 사진처럼 그 각도까지만 보정하고 넘으면 한계에 머묾(확대 없음). Auto fit은 각도 제한 없이 수평을 유지하며 기울기에 필요한 만큼만 확대(줌인/줌아웃처럼 보임).
+- 구현: `HorizonLockAngleFilter.transform`(고정 각도>0이면 회전을 ±각도로 clamp, zoom=1; 0이면 기존 zoom 계산). 이전 HZZOOM1031(최종 변환에 zoom 전달 누락 수정)은 유지 — Auto fit이 이 경로를 씀. `HorizonLockFixedAngleZoomTests` 기대값을 clamp로 갱신.
+- 검증: `swift test` 172개 통과, 앱 빌드·iPhone 18 Pro Max 설치.
+- 미검증: 기울인 상태 기기 확인(고정 각도에서 한계 후 정지, Auto fit 확대 부드러움, 흔들림 보정 병행).
+
+## HZZOOM1031 (2026-10-31) — 영상 수평 보정 가장자리 늘어남의 진짜 원인
+- **원인**: `HorizonLockFrameProcessor`가 필터가 계산한 `zoom`(고정 각도를 넘는 기울기에서 모서리를 가리는 확대, HZFIX1029)을 최종 `HorizonLockTransform` 생성 때 넘기지 않아 항상 1이었음(그 외 모션 샘플 공백 시 held 변환, 흔들림 크롭 재생성도 동일). 기울기가 고정 각도(기본 ±15°, 선택 ±30°)를 넘으면 원본 밖을 샘플링 → 가장자리 픽셀이 늘어나 보임. 해상도(크롭 크기)와는 무관. 각도를 바꿔도 소용없고 Auto fit(각도 0)이 더 심해지던 이유도 같음. `ZoomCoverageProbeTests`가 필터 계산은 맞다고 확인했으므로 누락은 전달 단계.
+- **수정**: 최종 변환·held 변환(`heldZoom`)·흔들림 크롭 재생성(`zoom × cropScale / shakeCropScale`)에 zoom 전달.
+- 검증: 앱 빌드 성공, iPhone 18 Pro Max 설치. 기기는 평평해서 이 경로(기울기>각도)를 실제로 타지 못함.
+- 미검증: 기울인 Multi Camera/Video에서 가장자리 늘어남이 사라지는지, Auto fit에서 확대가 부드럽게 변하는지(필터 zoom은 프레임마다 즉시 변화 → 확대 떨림 가능), 흔들림 보정 켠 상태.
+
+## VIDRECFG1031 (2026-10-31) — 영상 Leveling 각도/Auto fit이 처리기에 반영되지 않던 원인
+- 코드 점검: Metal 셰이더(`HorizonLockShaders.metal`)의 회전·확대 역변환은 `affineTransform`과 일치. 문제는 수평 처리기가 세션 구성 시점의 크롭 각도로만 만들어지고, 각도·Auto fit을 바꿔도 `applyValidatedSettings`가 재구성하지 않아 이전 크롭이 계속 쓰이던 것(Horizon을 껐다 켜야 반영). 사용자가 본 "각도를 바꿔도 변화 없음", "Auto로 해도 늘어남"과 일치.
+- 수정: 영상 모드에서 Horizon 켬 + `videoFixedCropDegrees` 변경 시 재구성 대상에 포함(`CameraCaptureController.swift` `manualControlsChanged`).
+- 검증: 앱 빌드 성공, iPhone 18 Pro Max 설치. 
+- 미검증: 기기에서 각도/Auto fit 변경 직후 미리보기·메뉴 크기·저장본이 바뀌는지, 재구성 중 깜빡임 정도.
+
+## AUTOFIT1031 (2026-10-31) — Photo의 Auto를 Leveling "Auto fit"으로 이동, 영상에도 동일 적용
+- 사진 해상도 목록에서 "Auto · size follows tilt" 행 제거. Leveling 페이지에 "Auto fit"(사진·영상)과 각도 ±10/15/20/30 표시(Horizon 켬 시). 사진은 Auto fit=`photoResolutionAutomatic`, 영상은 `videoHorizonAutoFit`. 각도를 고르면 해당 Auto 해제. Multi Photo는 Auto fit 없음(각도만).
+- **계산 점검(사용자: "계산을 다시 해야 되는 거 아니야")**: `ZoomCoverageProbeTests`(신규, 3840×2160/2160×3840/1920×1080 × 롤 −90…90° × 최대각 0/15/30°)에서 `HorizonLockAngleFilter`의 변환(`affineTransform`)이 모든 경우 출력 네 모서리를 원본 안으로 역매핑 → 기하 계산 자체는 맞음. 따라서 남은 늘어남은 계산식이 아니라 렌더 경로(Metal 셰이더 부호/중심, 또는 Multi Camera 미리보기·합성 경로가 이 변환을 안 쓰는 부분)에서 나올 가능성이 큼.
+- 검증: `swift test` 172개 통과, 앱 빌드·iPhone 18 Pro Max 설치.
+- 미검증: 기기에서 Auto fit 메뉴 동작, 늘어남 현상 해소 여부(렌더 경로 조사 필요).
+
+## VIDAUTO1031 (2026-10-31) — 영상 Leveling "Auto · follows tilt", ±45° 제거
+- 사용자 결정: ±45°는 16:9에서 ±30°와 크기가 같아(최대 크롭이 29.4°에서 결정) 의미 없음 → 제거(`HorizonFixedCropAngle`·테스트 원복). 대신 영상 모드 Leveling 페이지에 사진의 Auto와 같은 "Auto · follows tilt" 추가.
+- 동작: `videoHorizonAutoFit`(저장·복원) 이 켜지면 영상 크롭 각도 0 → 고정 크롭 없이 출력은 센서 크기, 기울기에 필요한 만큼만 확대(`HorizonLockAngleFilter`의 zoom). 메뉴 행 크기·"corrected output" 표시도 같은 값 사용. 각도를 고르면 Auto 해제.
+- 검증: `swift test` 171개 통과, 앱 빌드·iPhone 18 Pro Max 설치.
+- 미검증: 영상 센서 메뉴에서 Auto 선택 후 실제 녹화 결과(가장자리 늘어남 해소, 확대가 부드럽게 변하는지), 설정 변경 시 진행 중 프로세서에 즉시 반영되는지.
+
+## LEVELVID1031 (2026-10-31) — 영상 모드에도 Leveling 각도 메뉴
+- 사용자 요청: ±45°를 영상에서도 고를 수 있어야 함. 센서 메뉴의 Leveling 페이지(±10/15/20/30/45)를 Photo(명시 해상도)·Multi Photo에 더해 Video·Creator·Cinematic·Multi Camera 등 비사진 모드에도 표시(`ShotGuideCameraView.swift` `angleRows`). 같은 `horizonFixedCropAngle` 값을 공유.
+- 검증: 앱 빌드 성공, iPhone 18 Pro Max 설치. 
+- 미검증: 영상 모드 센서 메뉴에서 페이지가 실제로 보이는지·선택 시 출력 크기 갱신(기기 육안).
+
+## HZ45DEG1031 (2026-10-31) — 수평 고정 크롭 각도 ±45° 추가
+- 사용자 요청: ±30°에서는 큰 기울기에서 모서리(검은 부분·늘어난 가장자리)가 나오므로 ±45° 선택지 추가. `HorizonFixedCropAngle.degrees45`(`HorizonLeveling.swift`), 테스트 기대값 `[10, 15, 20, 30, 45]`로 갱신.
+- 검증: `swift test`(ShotGuideCameraKit) 171개 통과, 앱 빌드·iPhone 18 Pro Max 설치 성공.
+- 미검증: 4K Multi Camera에서 ±45° 선택 시 가장자리 늘어남이 사라지는지(기기 육안), 출력 크기 감소(약 0.5배)로 인한 화질 영향.
+
+## MPZOOM1031 (iPhone 18 Pro Max, 2026-10-31) — 멀티포토 미리보기를 확대해 저장 영역에 맞춤
+- 사용자 결정: 사각형 대신 미리보기를 확대해 저장 프레임과 같게 보이게 함. `HorizonZoomToCrop`(`MultiPhotoPreview.swift`)가 레벨링 회전 뒤에 Photo와 같은 `HorizonLeveling.outputCropRect` 수식으로 배율을 곱함(Auto는 기울기를 따라 변함, 고정 크기는 상수). 타일 사각형 오버레이는 제거.
+- 검증: `-ShotGuideDebugMultiRes max|min` 후 `devicectl device capture screenshot`(`/tmp/zeb/mpz2_max.png`, `mpz2_min.png`): 세 타일 모두 검은 쐐기 없이 꽉 참. (MPRECT1031의 사각형 방식은 대체됨.)
+- 미검증: 기기를 실제로 기울인 상태의 육안 확인(스크린샷은 평평한 상태), 미리보기 화각과 저장본 화각의 일치(미리보기는 9:16 피드, 저장은 3:4 래스터라 가장자리 구성이 다를 수 있음). `multiPhotoRasterRect`와 `showsOutline`은 미사용으로 남음.
+
+## MPRECT1031 (iPhone 18 Pro Max, 2026-10-31) — 멀티포토 저장 영역 사각형
+- **원인**: 사각형 계산이 "미리보기 피드 전체 = 사진 래스터 전체"라고 가정. 로그(`Documents/MPRECT.txt`): source 4032×3024(세로로 회전 시 3:4), 미리보기 content 130.8×232.5(9:16) → 비율이 달라 박스가 타일 밖으로 밀려 세로선만 보임.
+- **수정**: `multiPhotoRasterRect`(`MultiPhotoPreviewSupportViews.swift`)로 래스터를 content rect에 cover로 놓은 사각형을 기준으로 박스 계산. 디버그 로그는 `SHOTGUIDE_RECORDING_ACCEPTANCE` 한정.
+- **검증**: `-ShotGuideDebugMultiRes max|min` 실행 후 `devicectl device capture screenshot` (`/tmp/zeb/mpo2_max.png`, `mpo2_min.png`): 최대·최소 해상도 모두 세 타일(4x/1x/0.5x)에 닫힌 노란 사각형 표시.
+- **미검증**: 사각형이 실제 저장 결과 영역과 픽셀 단위로 일치하는지(저장본 대조), 타일 가장자리에서 사각형이 이미지 밖으로 나가는 경우의 보기 좋음.
+
+## QUEUEFAIL1031 / FRONTHZ1031 (iPhone 18 Pro Max, 2026-10-31) — 멀티카메라 대기열 실패 원인, 큐 오류 로그
+- **대기열 항목 실패의 원인(사용자 큐 화면)**: 모두 `captureFailed("The video could not be saved because LUT rendering or its mask was not available.")`, 계획에 "Apply background depth-of-field blur · f/2.8". 내가 넣은 "모드 공통 설정"(MODEGLOBAL1031)이 소프트웨어 조리개를 멀티센서 모드(멀티카메라·크리에이터·듀얼어스펙트)까지 가져가서, 인물 마스크가 없는 그 모드의 작업이 실패함. **수정**: 멀티센서 모드에서는 조리개 강제 끔, 단일 모드로 돌아오면 기억해 둔 선택 복원(`sharedSoftwareApertureEnabled`).
+- **재검증**: `-ShotGuideDebugHorizon`로 멀티카메라 12초 녹화(`build/validation/DEVSOAK1030-dual-hz`): `processingState=completed`, 보정 영상 포함 보관함 자산 5개, 큐 실패 없음. 이전에 쌓인 실패 항목은 같은 조리개 단계가 남아 있어 재시도해도 실패하므로 삭제 필요.
+- **로그**: 로그 내보내기 때마다 대기열 전체를 기록(`processing_queue_snapshot`, 항목별 `processing_queue_item`: 실패 사유 전문·단계·계획 작업·소스 수·형식), 작업이 실패하는 순간에도 `deferred_job_failed`에 오류 전문 기록.
+- **전면 비디오 수평계(12번)**: 같은 프로브로 전면·후면 각각 12초 수평 보정 녹화: 둘 다 보정본 포함 자산 2개 저장, 같은 오디오 길이 검증(0.13초 차이) 항목만 공통 경고. 코드 경로상 전면만 틀린 곳을 못 찾음. 단, 저장돼 있는 비디오 인터벌 값이 0보다 크면 일반 녹화가 타임랩스 경로를 타서 수평 보정본이 안 만들어짐(프로브 첫 실행에서 재현).
+- **미검증**: 전면 영상에서 실제로 기울였을 때 보정 방향(미러 부호) 육안 확인, 멀티포토 사각형(9번).
+
+## FEEDBACK1031 (사용자 30개 피드백 처리, iPhone 18 Pro Max 설치, 2026-10-31) — 미커밋
+- **수정**: ① 위젯 겹침 순서(터치 이력 배열, 마지막이 맨 위) · 위젯을 키우면 측정 격자도 커짐(detail 1~3). ② 액션 모드(후면)에서 분석 6종 자동 끔 + 알림. ⑥/⑳ 필름스트립이 고정 중앙: 스크롤하면 가운데 사진이 선택, 첫·마지막 사진도 중앙에 옴(`scrollPosition`). ⑩㉒ 앨범 정보에 50% 검정 배경. ㉑ 왼쪽 하단 버튼 아이콘을 "i"로, 기존 정보 시트 버튼 삭제. ⑯ PNG: 처리된 사진 저장 경로(`DeferredPhotoLibraryWriter.savePhotosBatch`)에서도 변환(파일명 .png). ⑰ 상단 RAW/Live Photo 알약 삭제, RAW+수평계는 알림("RAW is saved unleveled…"). ⑱ "Photo saved" 알림을 처리 경로(지연 저장)·즉시 저장에도 추가. ⑳ 사람이 없을 때 Subject LUT 마스크를 깊이(평균보다 가까운 쪽)로 대체. ㉖ 인터벌: 비디오(타임랩스)는 복원, 사진은 별도 간격, 사진 인터벌 중 셔터 항상 활성(정지 가능). ㉘ 모드 이동 후 해상도 "—" 방지(구체 포맷 선택 + 메뉴 선택값 대체). ㉙ 타이머 버튼을 녹화 모드에서도 활성. ㉚ 액션 모드와 수평 보정은 동시에 켜지지 않음(나중에 켠 쪽이 우선, 알림).
+- **실기기 확인**: 앨범 화면(`/tmp/zeb/album2.png`)에서 필름스트립 첫 썸네일 중앙, 정보 배경, "i" 아이콘 확인. 나머지는 빌드만(터치 확인 필요).
+- **미해결**: ⑨ 멀티포토 자르기 사각형이 해상도에 따라 안 보임/벗어남(최대·최소 해상도 모두 사각형 안 보임을 재현, 원인 미확정: 소스 래스터 방향과 미리보기 내용 사각형 방향 불일치 의심), ⑫ 전면 비디오·시네마틱 수평계 미동작, ⑮ 멀티카메라 전·후 수평계 저장 원본/대기열 전부 실패, ⑱ 연사 활성화·지연, ④ RAW는 수평 미적용(알림만).
+- 알림이 뜨는 경우: 기기 열 serious·식음, AirPods 연결·끊김, 사진·영상 저장/저장 실패, 백그라운드 처리 시작·완료·실패, LiDAR 1배 전용, 수평 해상도(Auto/Fixed) 안내, RAW+수평계, 액션↔수평 전환, 액션 중 분석 도구 끔, 인터벌 시작·정지.
+
+## MODEGLOBAL1031 (iPhone 18 Pro Max, devicectl, 2026-10-31) — 상단 메뉴 값을 모든 모드에 공통 적용
+- **원인**: 모드를 바꿀 때 모드별 저장 프로필(`CameraModeSettingsStore`)이 설정 전체를 그 모드의 옛 값으로 되돌리고, 프로필이 없으면 분석 도구 6종을 모두 꺼서, 모드마다 다른 값이 됨(그리드가 사진에서만 되던 것도 같은 이유).
+- **수정**: `setMode`가 프로필을 복원한 뒤 상단 메뉴 값을 현재 값으로 덮어씀(`carryTopBarSettings`): 분석 6종(히스토그램·제브라·피킹·파형·퍼레이드·벡터스코프), 타이머, 수평계 표시, 수평 보정(허용 조합일 때만), 라이다 보기, 마이크 모드, 그리드 전체, 소프트웨어 조리개, 포커스, 화이트밸런스, 액션 안정화 선택, 렌즈·줌(단일 센서 모드끼리). 프로필 없는 첫 진입에서도 분석 도구를 끄지 않음. 타이머는 사진·멀티포토에만 적용되던 것을 모든 녹화 시작에도 적용(시작 카운트다운, 셔터 재입력으로 취소).
+- **실기기**: `-ShotGuideDebugCarryTest`로 포토에서 히스토그램·제브라·타이머 3초를 켜고 Video→Cinematic→Photo→Creator→Photo 이동: 모든 모드에서 hist=true zebra=true timer=3 유지(`/tmp/zeb/carry/CARRYTEST.txt`). Creator는 줌 0.5(멀티센서라 줌 별도). 시네마틱 화면에서 히스토그램 위젯 표시 확인(`/tmp/zeb/carry_video.png`).
+- **미검증**: 타이머로 녹화가 실제 지연 시작되는지, 모드 이동 후 조리개/포커스/화이트밸런스/LUT/그리드가 화면에 반영되는지, 줌 연동, 수평 보정 이월 시 거부되는 조합, 멀티카메라·멀티포토·듀얼어스펙트에서의 분석 위젯(센서가 여러 개라 현재 표시 안 함).
+
 ## INTERVAL1031 / MODEORDER1031 (iPhone 18 Pro Max 설치, 2026-10-31)
 - **인터벌 촬영 → 포토 모드**: 포토 센서 메뉴에 Interval 행(끄기/1~60초). 간격을 정하면 셔터가 N초마다 사진 한 장씩 계속 찍고(`photo_interval_started`), 셔터를 다시 누르거나 모드 변경·백그라운드·설정 해제 시 멈춤(알림 "Interval photos stopped · N shots"). 새 설정 `photoIntervalChoice`(옵셔널, 구형 설정 호환), 저장 키 `camera.photo.interval`. 각 사진은 기존 포토 저장 경로(수평·해상도 설정 그대로).
 - **비디오에서 삭제**: 비디오 센서 메뉴의 Interval 행 제거. 저장돼 있던 `camera.timeLapse.interval`이 보이지 않게 모든 영상을 타임랩스로 만들지 않도록 로드 시 항상 0으로 초기화.

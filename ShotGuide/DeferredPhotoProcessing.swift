@@ -21,13 +21,15 @@ actor DeferredPhotoProcessing {
     static let shared: DeferredPhotoProcessing = {
         let context = CIContext(options: [
             .cacheIntermediates: false,
-            .useSoftwareRenderer: false
+            .useSoftwareRenderer: false,
+            .priorityRequestLow: true
         ])
         let lutRenderer = CameraLUTRender.CameraLUTRenderer(context: context)
         let qualityRenderer = CameraQualityRenderer(lutRenderer: lutRenderer)
         let backgroundContext = CIContext(options: [
             .cacheIntermediates: false,
-            .useSoftwareRenderer: true
+            .useSoftwareRenderer: true,
+            .priorityRequestLow: true
         ])
         let backgroundLUTRenderer = CameraLUTRender.CameraLUTRenderer(context: backgroundContext)
         let backgroundQualityRenderer = CameraQualityRenderer(lutRenderer: backgroundLUTRenderer)
@@ -56,6 +58,8 @@ actor DeferredPhotoProcessing {
     private let backgroundLUTVideoProcessor: CameraLUTVideoProcessor
     private var activeTakeIDs: Set<String> = []
     private var activeTakeStartedAt: [String: Date] = [:]
+    /// QPAUSE1031: monotonic step fraction for the queue progress bar while a take is locked.
+    private var takeProgress: [String: Double] = [:]
     private var autoRetryAttempts = CaptureProcessingRetryState<String>()
     private var waitingTakeIDs: [String: [CheckedContinuation<Void, Never>]] = [:]
 
@@ -573,6 +577,8 @@ actor DeferredPhotoProcessing {
                 _ = try await saveOriginals(&job, at: directory)
                 try Task.checkCancellation()
             }
+            reportProgress(job.takeID, 0.1)
+            try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
             let usesSoftwareRenderer = await Self.usesSoftwareRendererForPriority()
             try Task.checkCancellation()
             try await process(
@@ -583,6 +589,7 @@ actor DeferredPhotoProcessing {
             )
             try Task.checkCancellation()
             try Self.persist(job, at: directory)
+            reportProgress(job.takeID, 1)
         } catch {
             if !(error is CancellationError), job.stage != .completed {
                 if job.stage == .processing {
@@ -623,6 +630,13 @@ actor DeferredPhotoProcessing {
             job.failures["publication"] = "Final-only capture has no expected processed Photos output."
             try Self.persist(job, at: directory)
             return
+        }
+        // QLUTFIX1031: a persisted LUT copy that disappeared is re-resolved from the library, like a missing LUT.
+        if let lutFile = job.lutFile, !Self.fileExists(lutFile, in: directory),
+           job.missingLUTIdentifier == nil,
+           let identifier = job.lutIdentifier ?? job.lutConfiguration?.identifier, identifier != "identity" {
+            job.lutFile = nil
+            job.missingLUTIdentifier = identifier
         }
         if job.lutFile == nil, job.missingLUTIdentifier != nil {
             guard await resolveMissingLUT(&job, at: directory) else { return }
@@ -700,14 +714,23 @@ actor DeferredPhotoProcessing {
         let originalData = try Self.loadFiles(job.originalFiles, from: directory)
         let requiresDerivatives = job.storagePolicy == .processedOnly || wantsLUT
 
+        let renderSteps = Double((requiresDerivatives ? take.assets.count : 0)
+            + (includeComposition && job.compositionRequest != nil ? 1 : 0) + 1)
+        var completedSteps = 0.0
+        func advance() {
+            completedSteps += 1
+            reportProgress(job.takeID, 0.1 + 0.8 * completedSteps / renderSteps)
+        }
         if requiresDerivatives {
             let library = cube.map { LUTLibrary([$0]) }
             for asset in take.assets.sorted(by: { $0.id < $1.id }) {
                 try Task.checkCancellation()
                 if let existing = job.derivativeFiles[asset.id],
                    Self.fileExists(existing, in: directory) {
+                    advance()
                     continue
                 }
+                try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
                 guard let original = originalData[asset.id] else {
                     throw DeferredPhotoProcessingError.missingOriginalData
                 }
@@ -755,6 +778,7 @@ actor DeferredPhotoProcessing {
                 job.stage = .processing
                 try Self.persist(job, at: directory)
                 try Task.checkCancellation()
+                advance()
             }
         }
 
@@ -767,6 +791,7 @@ actor DeferredPhotoProcessing {
             let compositionKey = request.targetFOV.rawValue
             if job.compositionFiles[compositionKey] == nil
                 || !Self.fileExists(job.compositionFiles[compositionKey] ?? "", in: directory) {
+                try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
                 job.stage = .processing
                 try Self.persist(job, at: directory)
                 let compositionDataByAssetID = try Self.compositionDataByAssetID(
@@ -813,6 +838,7 @@ actor DeferredPhotoProcessing {
                 try Self.persist(job, at: directory)
                 try Task.checkCancellation()
             }
+            advance()
         }
 
         try await saveOutputs(&job, at: directory)
@@ -888,6 +914,8 @@ actor DeferredPhotoProcessing {
             }
             job.stage = .processing
             try Self.persist(job, at: directory)
+            try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
+            reportProgress(job.takeID, 0.2)
             let depthPixelFormat = job.nativeMetadata["depthDataPixelFormat"].flatMap(UInt32.init)
             let disparityFormats: Set<OSType> = [
                 kCVPixelFormatType_DisparityFloat16,
@@ -911,6 +939,8 @@ actor DeferredPhotoProcessing {
                 )
             }
             try Task.checkCancellation()
+            reportProgress(job.takeID, 0.45)
+            try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
             // APRALL2801: apply the software depth-of-field blur after LUT so the
             // saved still matches the preview. No-op when the aperture is off.
             var blurMaskSource: String?
@@ -955,6 +985,7 @@ actor DeferredPhotoProcessing {
                 blurMaskSource = blurred.maskSource
             }
             try Task.checkCancellation()
+            reportProgress(job.takeID, 0.65)
             var derivativeMetadata = [
                 "outputRole": "processed",
                 "lutIdentifier": job.regionalLUT?.metadataIdentifier
@@ -987,6 +1018,7 @@ actor DeferredPhotoProcessing {
                 fields: derivativeMetadata
             )
             if pairedVideoURL != nil {
+                try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
                 let pairPath = "derivatives/ShotGuide-\(safeFilename(job.takeID))-processed-paired.mov"
                 let pairContract = try await processPairedVideo(
                     sourceURL: pairedVideoURL!,
@@ -1015,6 +1047,7 @@ actor DeferredPhotoProcessing {
             try Self.persist(job, at: directory)
             try Task.checkCancellation()
         }
+        reportProgress(job.takeID, 0.9)
         try await saveOutputs(&job, at: directory)
     }
 
@@ -1120,9 +1153,10 @@ actor DeferredPhotoProcessing {
             guard let identifier = identifiers[key],
                   let relativePath = job.originalFiles[key],
                   let safePath = try? Self.validatedRelativePath(relativePath) else { return true }
+            let diskName = URL(fileURLWithPath: safePath).lastPathComponent
             return !validPhotoIdentifier(
                 identifier,
-                filename: URL(fileURLWithPath: safePath).lastPathComponent,
+                filenames: [Self.libraryFilename(diskName: diskName, job: job, key: key, original: true), diskName],
                 pairedFilename: Self.pairedVideoFilename(for: job)
             )
         }
@@ -1151,7 +1185,8 @@ actor DeferredPhotoProcessing {
             guard !data.isEmpty else {
                 throw DeferredPhotoProcessingError.missingOriginalData
             }
-            let filename = URL(fileURLWithPath: safePath).lastPathComponent
+            let diskName = URL(fileURLWithPath: safePath).lastPathComponent
+            let filename = Self.libraryFilename(diskName: diskName, job: job, key: key, original: true)
             let pairedVideoData: Data?
             let pairedVideoFilename: String?
             if key == "original", let pairedPath = job.auxiliaryFiles["pairedVideo"] {
@@ -1174,9 +1209,13 @@ actor DeferredPhotoProcessing {
                 filename: filename,
                 capturedAt: job.createdAt,
                 pairedFilename: pairedVideoFilename
+            ) ?? existingPhotoIdentifier(
+                filename: diskName,
+                capturedAt: job.createdAt,
+                pairedFilename: pairedVideoFilename
             ), validPhotoIdentifier(
                 existing,
-                filename: filename,
+                filenames: [filename, diskName],
                 pairedFilename: pairedVideoFilename
             ) {
                 identifiers[key] = existing
@@ -1282,6 +1321,8 @@ actor DeferredPhotoProcessing {
                 try Task.checkCancellation()
             }
             try Self.persist(job, at: directory)
+            reportProgress(job.takeID, 0.1)
+            try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
             try await process(
                 job: &job,
                 at: directory,
@@ -1290,6 +1331,7 @@ actor DeferredPhotoProcessing {
             )
             try Task.checkCancellation()
             try Self.persist(job, at: directory)
+            reportProgress(job.takeID, 1)
         } catch is CancellationError {
             try? Self.persist(job, at: directory)
             return false
@@ -1316,11 +1358,13 @@ actor DeferredPhotoProcessing {
             : job.failures.values.sorted().first
         let savingOriginals = !saved && job.saveToPhotos && job.storagePolicy == .originalAndProcessed
         let stage = job.stage == .completed ? "Completed" : active ? (savingOriginals ? "Saving Original" : "Processing Photo")
+            : needsNewCapture ? "Capture Again"
             : job.stage == .blocked || reason != nil
                 ? CaptureProcessingRetryState<String>.failureStage(after: autoRetryAttempts.count(for: job.takeID)) : "Queued"
         return CaptureProcessingQueueItem(id: "photo:" + job.takeID, kind: "Photo", capturedAt: job.createdAt,
             originalsSaved: saved, stage: stage, reason: reason,
             canRetry: !active && !needsNewCapture && job.stage != .completed && (job.stage == .blocked || reason != nil), completed: job.stage == .completed,
+            progressFraction: active ? takeProgress[job.takeID] : nil,
             isProcessing: active, canStart: !active && !needsNewCapture && job.stage != .completed, canDelete: !active,
             sourceCount: job.originalKeys.count,
             outputFormat: (job.photoCodec?.rawValue ?? job.outputFormat?.rawValue)?.uppercased(),
@@ -1533,6 +1577,7 @@ actor DeferredPhotoProcessing {
         guard var waiters = waitingTakeIDs[takeID], !waiters.isEmpty else {
             activeTakeIDs.remove(takeID)
             activeTakeStartedAt.removeValue(forKey: takeID)
+            takeProgress.removeValue(forKey: takeID)
             return
         }
         let next = waiters.removeFirst()
@@ -1542,7 +1587,13 @@ actor DeferredPhotoProcessing {
             waitingTakeIDs[takeID] = waiters
         }
         activeTakeStartedAt[takeID] = Date()
+        takeProgress.removeValue(forKey: takeID)
         next.resume()
+    }
+
+    private func reportProgress(_ takeID: String, _ fraction: Double) {
+        guard fraction.isFinite else { return }
+        takeProgress[takeID] = max(takeProgress[takeID] ?? 0, min(1, max(0, fraction)))
     }
 
     private func saveOutputs(
@@ -1561,6 +1612,7 @@ actor DeferredPhotoProcessing {
             try Self.persist(job, at: directory)
             return
         }
+        try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
         var firstError: Error?
         let expectedDerivativeKeys = Set(job.publishedDerivativeKeys)
         let expectedCompositionKeys = Set(job.expectedCompositionKeys)
@@ -1583,13 +1635,14 @@ actor DeferredPhotoProcessing {
             try Task.checkCancellation()
             do {
                 let safePath = try Self.validatedRelativePath(item.relativePath)
-                let filename = URL(fileURLWithPath: safePath).lastPathComponent
+                let diskName = URL(fileURLWithPath: safePath).lastPathComponent
+                let filename = Self.libraryFilename(diskName: diskName, job: job, key: item.key, original: false)
                 let pairedPath = try item.pairedVideoRelativePath.map(Self.validatedRelativePath)
                 let pairedFilename = pairedPath.map { URL(fileURLWithPath: $0).lastPathComponent }
                 if let identifier = item.identifier,
                    validPhotoIdentifier(
                        identifier,
-                       filenames: [filename] + Self.legacyOutputFilenames(for: item, job: job),
+                       filenames: [filename, diskName] + Self.legacyOutputFilenames(for: item, job: job),
                        pairedFilename: pairedFilename
                    ) {
                     continue
@@ -1697,9 +1750,11 @@ actor DeferredPhotoProcessing {
             let pairedFilename = job.derivativePairedVideoFiles[key].flatMap {
                 try? Self.validatedRelativePath($0)
             }.map { URL(fileURLWithPath: $0).lastPathComponent }
+            let diskName = URL(fileURLWithPath: safePath).lastPathComponent
             return validPhotoIdentifier(
                 identifier,
-                filename: URL(fileURLWithPath: safePath).lastPathComponent,
+                filenames: [Self.libraryFilename(diskName: diskName, job: job, key: "derivative:\(key)", original: false),
+                            diskName],
                 pairedFilename: pairedFilename
             )
         }
@@ -1727,9 +1782,11 @@ actor DeferredPhotoProcessing {
             let pairedFilename = job.derivativePairedVideoFiles[key].flatMap {
                 try? Self.validatedRelativePath($0)
             }.map { URL(fileURLWithPath: $0).lastPathComponent }
+            let diskName = URL(fileURLWithPath: safePath).lastPathComponent
             return validPhotoIdentifier(
                 identifier,
-                filename: URL(fileURLWithPath: safePath).lastPathComponent,
+                filenames: [Self.libraryFilename(diskName: diskName, job: job, key: "derivative:\(key)", original: false),
+                            diskName],
                 pairedFilename: pairedFilename
             )
         }
@@ -1743,9 +1800,10 @@ actor DeferredPhotoProcessing {
                 identifier: identifier,
                 pairedVideoRelativePath: nil
             )
+            let diskName = URL(fileURLWithPath: safePath).lastPathComponent
             return validPhotoIdentifier(
                 identifier,
-                filenames: [URL(fileURLWithPath: safePath).lastPathComponent]
+                filenames: [Self.libraryFilename(diskName: diskName, job: job, key: item.key, original: false), diskName]
                     + Self.legacyOutputFilenames(for: item, job: job)
             )
         }
@@ -1761,9 +1819,10 @@ actor DeferredPhotoProcessing {
                   let path = job.originalFiles[key],
                   let safePath = try? Self.validatedRelativePath(path) else { return false }
             let pairedFilename = key == "original" ? Self.pairedVideoFilename(for: job) : nil
+            let diskName = URL(fileURLWithPath: safePath).lastPathComponent
             return validPhotoIdentifier(
                 identifier,
-                filename: URL(fileURLWithPath: safePath).lastPathComponent,
+                filenames: [Self.libraryFilename(diskName: diskName, job: job, key: key, original: true), diskName],
                 pairedFilename: pairedFilename
             )
         }
@@ -2383,6 +2442,44 @@ actor DeferredPhotoProcessing {
         pairedFilename: String? = nil
     ) -> Bool {
         photoLibraryWriter.validPhotoIdentifier(identifier, filenames: filenames, pairedFilename: pairedFilename)
+    }
+
+    private static let libraryStampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd_HHmmss_SSS"
+        return formatter
+    }()
+
+    /// FILENAME1031: the Photos name — capture date, time and milliseconds (bursts stay distinct), then what the
+    /// file is: `_Original` for the untouched copy saved beside a processed one, otherwise the applied
+    /// processing (`Horizon`, `LUT`, `Aperture`, `Portrait`, or `Photo`/`MultiPhoto`), and the output's own key
+    /// when a take has several. Deterministic per job and key, so a retry finds what it saved.
+    private static func libraryFilename(
+        diskName: String,
+        job: DeferredPhotoJob,
+        key: String,
+        original: Bool
+    ) -> String {
+        let ext = (diskName as NSString).pathExtension
+        var parts = [libraryStampFormatter.string(from: job.createdAt)]
+        if original && !job.publishedDerivativeKeys.isEmpty {
+            parts.append("Original")
+        } else {
+            var tags: [String] = []
+            if job.kind == .multiPhoto { tags.append("MultiPhoto") }
+            if job.metadataSnapshot?.mediaFields["horizon"] == "1" { tags.append("Horizon") }
+            if let lut = job.lutIdentifier, lut != "identity" { tags.append("LUT") }
+            if job.regionalLUT != nil, !tags.contains("LUT") { tags.append("LUT") }
+            if job.softwareApertureFNumber != nil { tags.append("Aperture") }
+            if job.portraitEffects != nil || job.portraitLightingEffect != nil { tags.append("Portrait") }
+            parts += tags.isEmpty ? ["Photo"] : tags
+        }
+        let name = key.split(separator: ":").last.map(String.init) ?? key
+        if name != "original", name != "standard", !name.isEmpty {
+            parts.append(name.filter { $0.isLetter || $0.isNumber || $0 == "-" })
+        }
+        return parts.joined(separator: "_") + (ext.isEmpty ? "" : ".\(ext)")
     }
 
     private static func legacyOutputFilenames(

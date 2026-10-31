@@ -400,15 +400,21 @@ final class DeferredPhotoProcessingTests: XCTestCase {
 
     @MainActor
     func testLUTRG913A1BundledLUTChangesEncodedPriorityPhotoPixels() async throws {
+        // LUTREAL1031: a skin-like swatch and a blue swatch. Several looks now protect skin on purpose, so a
+        // look passes when it visibly changes either colour of the encoded photo.
         let source = CIImage(color: CIColor(red: 0.55, green: 0.40, blue: 0.30))
             .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+            .composited(over: CIImage(color: CIColor(red: 0.25, green: 0.45, blue: 0.75))
+                .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 32)))
         let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let imageData = try XCTUnwrap(CIContext().jpegRepresentation(
             of: source, colorSpace: colorSpace, options: [:]
         ))
-        let originalPixel = try rgbaPixel(from: imageData, at: CGPoint(x: 16, y: 16))
+        let samplePoints = [CGPoint(x: 16, y: 16), CGPoint(x: 48, y: 16)]
+        let originalPixels = try samplePoints.map { try rgbaPixel(from: imageData, at: $0) }
         let items = try await CameraLUTLibrary().load().filter { !$0.isIdentity && !$0.isUserImported }
-        XCTAssertEqual(items.count, 5)
+        // LUTNAME1031: the bundled city looks keep growing; every one of them must change the pixels.
+        XCTAssertFalse(items.isEmpty)
         for item in items {
             let processing = DeferredPhotoProcessing()
             let takeID = try await processing.enqueueSinglePhoto(
@@ -422,8 +428,10 @@ final class DeferredPhotoProcessingTests: XCTestCase {
             let files = try XCTUnwrap(manifest["derivativeFiles"] as? [String: String])
             let path = try XCTUnwrap(files["processed"])
             let data = try Data(contentsOf: jobDirectory(takeID).appendingPathComponent(path))
-            let pixel = try rgbaPixel(from: data, at: CGPoint(x: 16, y: 16))
-            let delta = (0..<3).map { abs(Int(pixel[$0]) - Int(originalPixel[$0])) }.max() ?? 0
+            let delta = try zip(samplePoints, originalPixels).map { point, original in
+                let pixel = try rgbaPixel(from: data, at: point)
+                return (0..<3).map { abs(Int(pixel[$0]) - Int(original[$0])) }.max() ?? 0
+            }.max() ?? 0
             XCTAssertGreaterThan(delta, 5, "LUT missing from encoded photo: \(item.name)")
             XCTAssertEqual(manifest["stage"] as? String, "completed")
         }
@@ -482,7 +490,7 @@ final class DeferredPhotoProcessingTests: XCTestCase {
                 })
             },
             readback: { identifier, filenames, _ in
-                identifier == "final-asset-1" && filenames.count == 1
+                identifier == "final-asset-1" && !filenames.isEmpty  // FILENAME1031: readable, on-disk and legacy names
             },
             lookup: { _, _, _ in nil },
             saved: { calls.saved.append($0) }
@@ -557,7 +565,7 @@ final class DeferredPhotoProcessingTests: XCTestCase {
                 return Dictionary(uniqueKeysWithValues: items.map { ($0.key, "render-retry-final") })
             },
             readback: { identifier, filenames, _ in
-                identifier == "render-retry-final" && filenames.count == 1
+                identifier == "render-retry-final" && !filenames.isEmpty  // FILENAME1031: readable, on-disk and legacy names
             },
             lookup: { _, _, _ in nil },
             saved: { calls.saved.append($0) }

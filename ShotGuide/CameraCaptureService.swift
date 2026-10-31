@@ -2959,7 +2959,7 @@ actor CameraCaptureService {
             try prepareHorizonLockVideoDataOutput()
             processor.setOrientation(
                 baseRotationDegrees: horizonFrameBaseRotationDegrees,
-                mirrored: requested.position == .front && requested.mirrorFrontCamera,
+                mirrored: Self.horizonFrameIsHandednessFlipped(requested),
                 effectiveHostTimestamp: CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
             )
             CameraDiagnostics.shared.record("horizon_lock_recording_orientation", fields: [
@@ -3022,8 +3022,31 @@ actor CameraCaptureService {
                 // camera delivery on the encoder's first submission.
                 let buffered = try BufferedMovieMediaSink(recorder: direct,
                     frameRate: horizonSupport.frameRate)
-                recorder = buffered
-                horizonLockRecorder = buffered
+                // HZORIG1031 (user: keep the original too): a second writer records the untouched sensor
+                // frames beside the leveled take. AirPods takes stay single, because their audio alignment
+                // has one corrected-movie clock only.
+                if !AirPodsTrackRecorder.shared.isActive {
+                    let originalURL = url.deletingPathExtension().appendingPathExtension("original.mov")
+                    let rawWriter = try HorizonLockRecorder(
+                        outputURL: originalURL,
+                        videoSettings: videoSettings,
+                        metadata: metadataSnapshot.quickTimeMetadataItems,
+                        includeAudio: requested.includeAudio,
+                        trackTransform: CGAffineTransform(
+                            rotationAngle: effectiveCaptureRotationAngle() * .pi / 180
+                        ),
+                        finalDisplayAspectRatio: finalAspectCrop,
+                        forceLandscape: forceLandscapeAspect
+                    )
+                    let rawBuffered = try BufferedMovieMediaSink(recorder: rawWriter,
+                        frameRate: horizonSupport.frameRate)
+                    let companion = HorizonCompanionMediaSink(primary: buffered, companion: rawBuffered)
+                    recorder = companion
+                    horizonLockRecorder = companion
+                } else {
+                    recorder = buffered
+                    horizonLockRecorder = buffered
+                }
             } else {
                 recorder = direct
                 horizonLockRecorder = direct
@@ -3286,12 +3309,33 @@ actor CameraCaptureService {
                 metadata["horizonLockMode"] = settings.horizonLockMode.rawValue
                 metadata["horizonLockPerFrame"] = String(settings.horizonLockMode.isEnabled)
                 if !settings.horizonLockMode.isEnabled { metadata["videoCaptureTransport"] = "shared_video_data" }
-                if let buffered = recorder as? BufferedMovieMediaSink {
+                let primarySink = (recorder as? HorizonCompanionMediaSink)?.primary ?? recorder
+                if let buffered = primarySink as? BufferedMovieMediaSink {
                     metadata.merge(buffered.completedPacingMetadata) { _, value in value }
                 }
+                // HZORIG1031: the untouched original becomes the take's file and the leveled movie its
+                // Horizon derivative, the same shape Cinematic already hands to deferred processing.
+                var originalCompanion: URL?
+                if let pair = recorder as? HorizonCompanionMediaSink {
+                    do {
+                        let rawOriginal = try await pair.companion.finish()
+                        originalCompanion = pair.companion.didApplyFinalAspectCrop
+                            ? rawOriginal
+                            : await Self.videoAspectCropKeepingOriginal(
+                                at: rawOriginal,
+                                aspect: settings.aspectRatio,
+                                forceLandscape: settings.singleCameraMode == .video && settings.forcesLandscapeVideoOutput
+                            )
+                    } catch {
+                        CameraDiagnostics.shared.record(error: error, event: "horizon_original_companion_failed")
+                    }
+                    guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
+                }
+                if originalCompanion != nil { metadata["horizonOriginalCompanion"] = "true" }
                 var result = CaptureResult(
                     kind: .video,
-                    fileURL: url,
+                    fileURL: deferPostProcessing ? (originalCompanion ?? url) : url,
+                    pairedVideoURL: deferPostProcessing && originalCompanion != nil ? url : nil,
                     mode: settings.horizonLockMode.isEnabled ? .video : settings.mode,
                     capturedAt: snapshot?.capturedAt ?? Date(),
                     metadata: metadata
@@ -4377,7 +4421,7 @@ actor CameraCaptureService {
         )
         horizonLockProcessor?.setOrientation(
             baseRotationDegrees: horizonFrameBaseRotationDegrees,
-            mirrored: currentSettings.position == .front && currentSettings.mirrorFrontCamera,
+            mirrored: Self.horizonFrameIsHandednessFlipped(currentSettings),
             effectiveHostTimestamp: CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
         )
         for (outputIndex, output) in session.outputs.enumerated() {
@@ -7553,6 +7597,16 @@ actor CameraCaptureService {
         return portraitCanvasRotationDegrees - applied
     }
 
+    /// HZFRONT1031: the processor flips the roll (and the gyro offset) when the buffer it receives is
+    /// left-right reversed against the back camera's view. The video data connection already mirrors
+    /// front buffers when "Mirror Front Camera" is on, so a mirrored selfie buffer behaves like the back
+    /// camera and needs no flip; only an unmirrored front buffer does. Passing "front && mirrored" (the
+    /// old rule) corrected mirrored front video the wrong way: device logs showed the applied rotation
+    /// opposite in sign to the back camera's for the same tilt, and the saved video stayed tilted.
+    static func horizonFrameIsHandednessFlipped(_ settings: ShotGuideCaptureSettings) -> Bool {
+        settings.position == .front && !settings.mirrorFrontCamera
+    }
+
     private func configureHorizonLockProcessor(
         for settings: ShotGuideCaptureSettings
     ) throws {
@@ -7578,14 +7632,17 @@ actor CameraCaptureService {
             return
         }
         let processor: HorizonLockFrameProcessor
+        // HZANGLE1031: the filter keeps the angle it was built with, so a changed angle must rebuild it; reusing
+        // it left an Auto-fit filter running after 30° was chosen (the frame kept zooming with the tilt).
         if let existing = horizonLockProcessor, existing.modeValue == mode,
+           existing.fixedCropMaximumDegreesValue == settings.videoFixedCropDegrees,
            existing.rollEnabledValue == rollOn, existing.translationEnabledValue == shakeOn,
            abs(existing.shakeCropScaleValue - shakeCropScale) < 0.0001 {
             processor = existing
             if !existing.isRunning {
                 existing.setOrientation(
                     baseRotationDegrees: horizonFrameBaseRotationDegrees,
-                    mirrored: settings.position == .front && settings.mirrorFrontCamera
+                    mirrored: Self.horizonFrameIsHandednessFlipped(settings)
                 )
                 try existing.start()
             }
@@ -7593,7 +7650,7 @@ actor CameraCaptureService {
             horizonLockProcessor?.stop()
             let created = HorizonLockFrameProcessor(
                 mode: mode,
-                fixedCropMaximumDegrees: Double(settings.horizonFixedCropAngle.rawValue),
+                fixedCropMaximumDegrees: settings.videoFixedCropDegrees,
                 captureClock: session.synchronizationClock,
                 responsiveness: settings.horizonLockResponsiveness,
                 translationEnabled: shakeOn,
@@ -7602,7 +7659,7 @@ actor CameraCaptureService {
             )
             created.setOrientation(
                 baseRotationDegrees: horizonFrameBaseRotationDegrees,
-                mirrored: settings.position == .front && settings.mirrorFrontCamera
+                mirrored: Self.horizonFrameIsHandednessFlipped(settings)
             )
             try created.start()
             horizonLockProcessor = created
@@ -7625,7 +7682,7 @@ actor CameraCaptureService {
         }
         processor.setOrientation(
             baseRotationDegrees: horizonFrameBaseRotationDegrees,
-            mirrored: settings.position == .front && settings.mirrorFrontCamera
+            mirrored: Self.horizonFrameIsHandednessFlipped(settings)
         )
         videoDataMultiplexer.setHorizonLock(
             processor: processor,

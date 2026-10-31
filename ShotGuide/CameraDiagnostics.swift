@@ -190,20 +190,59 @@ enum CameraPrivacySanitizer {
 }
 
 // RESOPT1002: Synchronous capture activity readback for off-main export workers.
+/// QPAUSE1031: queued processing yields to recording and to a short hold after each still shutter.
 final class CameraProcessingActivity: @unchecked Sendable {
     static let shared = CameraProcessingActivity()
-    static let recordingDidFinish = Notification.Name("com.taption.shotguide.processing.recording-finished")
+    static let captureDidBecomeIdle = Notification.Name("com.taption.shotguide.processing.capture-idle")
+    static let stillCaptureHoldSeconds: TimeInterval = 2
     private let lock = NSLock()
     private var recordingOwners = Set<ObjectIdentifier>()
+    private var stillHoldUntil: TimeInterval = 0
+    private var stillHoldGeneration = 0
+    private let clock: @Sendable () -> TimeInterval
+
+    init(clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.clock = clock
+    }
+
     var isRecording: Bool { lock.withLock { !recordingOwners.isEmpty } }
+    /// Recording, or a still capture within the last `stillCaptureHoldSeconds`.
+    var isCaptureActive: Bool { lock.withLock { captureActiveLocked() } }
+
     func setRecording(_ active: Bool, owner: ObjectIdentifier) {
         let becameIdle = lock.withLock {
-            let wasRecording = !recordingOwners.isEmpty
+            let wasActive = captureActiveLocked()
             if active { recordingOwners.insert(owner) }
             else { recordingOwners.remove(owner) }
-            return wasRecording && recordingOwners.isEmpty
+            return wasActive && !captureActiveLocked()
         }
-        if becameIdle { NotificationCenter.default.post(name: Self.recordingDidFinish, object: nil) }
+        if becameIdle { NotificationCenter.default.post(name: Self.captureDidBecomeIdle, object: nil) }
+    }
+
+    /// Each shutter extends the hold; the idle notification fires once after the last one.
+    func noteStillCapture(holdSeconds: TimeInterval = stillCaptureHoldSeconds) {
+        let generation = lock.withLock {
+            stillHoldUntil = max(stillHoldUntil, clock() + holdSeconds)
+            stillHoldGeneration += 1
+            return stillHoldGeneration
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + holdSeconds + 0.05) { [weak self] in
+            guard let self else { return }
+            let idle = lock.withLock { self.stillHoldGeneration == generation && !self.captureActiveLocked() }
+            if idle { NotificationCenter.default.post(name: Self.captureDidBecomeIdle, object: nil) }
+        }
+    }
+
+    /// Suspends in place (keeping the in-memory step) until capture is idle.
+    func waitUntilCaptureIdle() async throws {
+        while isCaptureActive {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try Task.checkCancellation()
+    }
+
+    private func captureActiveLocked() -> Bool {
+        !recordingOwners.isEmpty || clock() < stillHoldUntil
     }
 }
 

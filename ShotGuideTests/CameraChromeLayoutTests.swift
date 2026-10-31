@@ -15,7 +15,8 @@ final class CameraChromeLayoutTests: XCTestCase {
             isRideHUDEditing: false, isCustomLayoutEditing: false,
             onToggleRideHUD: {}, onSelectRideHUDStyle: { _ in }, onToggleRideHUDDerivedOutput: {},
             onSetRideHUDOpacity: { _ in }, onSetRideHUDMapBackgroundEnabled: { _ in },
-            creatorPromptPresentation: .overlay, onSelectCreatorPromptPresentation: { _ in })
+            creatorPromptPresentation: .overlay, onSelectCreatorPromptPresentation: { _ in },
+            prompterAvailable: true, onTogglePrompter: {})
         try await withMountedView(bar.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding)
             .padding(.leading, CameraUIControlMetrics.secondaryMenuAudioLeadingInset)
@@ -64,6 +65,12 @@ final class CameraChromeLayoutTests: XCTestCase {
         let snapshot = AudioWaveformSnapshot(routeID: "back.CRLAYT1006", label: "Back",
             samples: [], rmsDecibels: -47, peakDecibels: -38, peakHoldDecibels: -35,
             isClipping: false, isShared: false, presentationTime: 0, updateSequence: 1)
+        // MICGRP1031: the set's drag offset is a stored preference; measure the docked position.
+        let defaults = UserDefaults.standard
+        let offsetKeys = ["camera.waveform.group.offsetX", "camera.waveform.group.offsetY"]
+        let savedOffsets = offsetKeys.map { defaults.object(forKey: $0) }
+        offsetKeys.forEach { defaults.removeObject(forKey: $0) }
+        defer { zip(offsetKeys, savedOffsets).forEach { defaults.set($1, forKey: $0) } }
         try await withMountedView(AdjustableAudioWaveformOverlay(snapshots: [snapshot], readiness: .live,
             isGlobalEditing: false, minimumTop: 0, safeTop: 46, safeLeading: 0, orientation: .portrait)) { host in
             let image = renderedSnapshot(host.view)

@@ -288,15 +288,19 @@ public struct HorizonLockAngleFilter: Sendable {
             )
             cropFormat = (width, height)
         }
-        // HZFIX1029: beyond the fixed angle the frame is magnified so no corner shows.
-        let needed = HorizonLeveling.boundingScale(width: Double(width), height: Double(height),
-                                                   radians: target * .pi / 180)
+        // VIDCLAMP1031: a fixed angle corrects the tilt only up to that angle, as in Photo; beyond it the
+        // frame stays at the limit instead of being magnified. Auto fit (angle 0) has no limit: it keeps the
+        // horizon level at any tilt and magnifies by exactly what the tilt needs.
+        let (rotation, zoom) = HorizonLockGeometry.correction(
+            targetDegrees: target, width: width, height: height,
+            cropScale: cropScale, fixedLimitDegrees: fixedCropMaximumDegrees
+        )
         return HorizonLockTransform(
             presentationTimestamp: timestamp,
             hostTimestamp: timestamp,
-            rotationDegrees: target,
+            rotationDegrees: rotation,
             cropScale: cropScale,
-            zoom: max(1, needed / cropScale),
+            zoom: zoom,
             sourceWidth: width,
             sourceHeight: height
         )
@@ -307,5 +311,72 @@ public struct HorizonLockAngleFilter: Sendable {
         if value > .pi { value -= 2 * .pi }
         if value < -.pi { value += 2 * .pi }
         return value
+    }
+}
+
+// HZLIB1031: the pieces of the Horizon pipeline that used to live inline in the frame processor, so the
+// rotation / zoom / crop chain is one tested unit shared by every renderer and preview.
+extension HorizonLockGeometry {
+    /// The rotation and zoom for a requested correction. A fixed limit (> 0) stops correcting at the limit
+    /// and never magnifies; no limit (Auto fit) corrects at any tilt and magnifies by what the tilt needs.
+    public static func correction(
+        targetDegrees: Double,
+        width: Int,
+        height: Int,
+        cropScale: Double,
+        fixedLimitDegrees: Double?
+    ) -> (rotationDegrees: Double, zoom: Double) {
+        if let limit = fixedLimitDegrees, limit > 0 {
+            return (min(limit, max(-limit, targetDegrees)), 1)
+        }
+        let needed = HorizonLeveling.boundingScale(
+            width: Double(width), height: Double(height), radians: targetDegrees * .pi / 180
+        )
+        return (targetDegrees, max(1, needed / cropScale))
+    }
+}
+
+extension HorizonLockTransform {
+    /// A shake-stabilization crop larger than the roll crop wins; the zoom keeps the coverage the roll needs
+    /// when the output raster shrinks to that crop.
+    public func applyingShakeCrop(_ shakeCropScale: Double) -> HorizonLockTransform {
+        guard shakeCropScale > cropScale else { return self }
+        return HorizonLockTransform(
+            presentationTimestamp: presentationTimestamp,
+            hostTimestamp: hostTimestamp,
+            rotationDegrees: rotationDegrees,
+            cropScale: shakeCropScale,
+            zoom: max(1, zoom * cropScale / shakeCropScale),
+            sourceWidth: sourceWidth,
+            sourceHeight: sourceHeight
+        )
+    }
+
+    /// The transform handed to the renderer. The renderers rotate the opposite way from the filter's
+    /// target, so the rotation is negated here; zoom and crop are carried through unchanged.
+    public func forRenderer(
+        presentationTimestamp: Double,
+        rollEnabled: Bool,
+        translationX: Double,
+        translationY: Double
+    ) -> HorizonLockTransform {
+        HorizonLockTransform(
+            presentationTimestamp: presentationTimestamp,
+            hostTimestamp: hostTimestamp,
+            rotationDegrees: rollEnabled ? -rotationDegrees : 0,
+            translationX: translationX,
+            translationY: translationY,
+            cropScale: cropScale,
+            zoom: zoom,
+            sourceWidth: sourceWidth,
+            sourceHeight: sourceHeight
+        )
+    }
+
+    /// The filter-side rotation to hold when a motion sample is missing, taken from the last renderer-side
+    /// transform. `forRenderer` negates the rotation, so holding must negate it back or a held frame turns
+    /// the opposite way for as long as the sample is missing.
+    public func heldRotationDegrees(rollEnabled: Bool) -> Double {
+        rollEnabled ? -rotationDegrees : 0
     }
 }

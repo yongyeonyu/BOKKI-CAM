@@ -144,9 +144,14 @@ actor MultiCamCaptureService {
         horizonGeneration &+= 1
         stopHorizonProcessors()
         horizonMode = settings.horizonLockMode
+        // FRONTHZ1031: a front-camera frame turns the opposite way to a back-camera frame for the same roll,
+        // unless the connection already mirrored it (a mirrored selfie frame behaves like the back camera).
+        // The flag means "flip the correction", so it follows the actual buffer, not the mirror setting.
         horizonMirroredBySide = [
-            .front: frontInput?.device.position == .front && settings.mirrorFrontCamera,
-            .back: backInput?.device.position == .front && settings.mirrorFrontCamera
+            .front: frontInput?.device.position == .front
+                && !(frontOutput.connection(with: .video)?.isVideoMirrored ?? false),
+            .back: backInput?.device.position == .front
+                && !(backOutput.connection(with: .video)?.isVideoMirrored ?? false)
         ]
         horizonCaptureRotationDegrees = settings.horizonLockCaptureOrientation.map {
             Double($0.videoRotationAngle)
@@ -165,7 +170,7 @@ actor MultiCamCaptureService {
             ?? CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
         let front = HorizonLockFrameProcessor(
             mode: settings.horizonLockMode,
-            fixedCropMaximumDegrees: Double(settings.horizonFixedCropAngle.rawValue),
+            fixedCropMaximumDegrees: settings.videoFixedCropDegrees,
             responsiveness: settings.horizonLockResponsiveness,
             // HZSEIS1024: hardware EIS stays off for Horizon; gyro translation
             // provides the shake reduction instead.
@@ -174,7 +179,7 @@ actor MultiCamCaptureService {
         )
         let back = HorizonLockFrameProcessor(
             mode: settings.horizonLockMode,
-            fixedCropMaximumDegrees: Double(settings.horizonFixedCropAngle.rawValue),
+            fixedCropMaximumDegrees: settings.videoFixedCropDegrees,
             responsiveness: settings.horizonLockResponsiveness,
             translationEnabled: settings.effectiveVideoStabilizationIntent.isEnabled,
             rollEnabled: true

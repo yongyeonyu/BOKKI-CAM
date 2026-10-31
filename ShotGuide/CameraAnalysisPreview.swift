@@ -272,7 +272,7 @@ final class CameraAnalysisOverlayView: UIView, MTKViewDelegate {
             if shouldScheduleDisplay { displayRequestPending = true }
         }
         stateLock.unlock()
-        let analysis = shouldMeasureAnalysis ? AnalysisScopeMeasurer.measure(pixelBuffer) : nil
+        let analysis = shouldMeasureAnalysis ? AnalysisScopeMeasurer.measure(pixelBuffer, detail: AnalysisScopeStore.shared.detail) : nil
         guard analysis != nil || shouldScheduleDisplay else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -509,16 +509,30 @@ struct AnalysisScopeSnapshot {
 final class AnalysisScopeStore: @unchecked Sendable {
     static let shared = AnalysisScopeStore()
     var snapshot: AnalysisScopeSnapshot?
+    /// SCOPES1030: how finely the scopes are measured, 1...3. A widget the user enlarged asks for
+    /// more samples, so a bigger widget shows more detail instead of the same pixels stretched.
+    @ObservationIgnored nonisolated(unsafe) private(set) var detail = 1
+    @ObservationIgnored private var scales: [AnalysisScopeKind: Double] = [:]
+    func widgetScale(_ kind: AnalysisScopeKind, is scale: Double) {
+        scales[kind] = scale
+        let largest = scales.values.max() ?? 1
+        detail = largest > 1.7 ? 3 : (largest > 1.15 ? 2 : 1)
+    }
+    func widgetRemoved(_ kind: AnalysisScopeKind) {
+        scales[kind] = nil
+        let largest = scales.values.max() ?? 1
+        detail = largest > 1.7 ? 3 : (largest > 1.15 ? 2 : 1)
+    }
 }
 
 enum AnalysisScopeMeasurer {
-    static let bins = 64
-    static let columns = 128
-    static let sampleRows = 96
-    static let levels = 64
-    static let vectorSize = 64
-
-    static func measure(_ pixelBuffer: CVPixelBuffer) -> AnalysisScopeSnapshot? {
+    static func measure(_ pixelBuffer: CVPixelBuffer, detail: Int = 1) -> AnalysisScopeSnapshot? {
+        let detail = min(max(detail, 1), 3)
+        let bins = 64 * min(detail, 2)
+        let columns = 128 * detail
+        let sampleRows = 96 * detail
+        let levels = 64 * detail
+        let vectorSize = 64 * detail
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         let isBiPlanar = CVPixelBufferIsPlanar(pixelBuffer) && CVPixelBufferGetPlaneCount(pixelBuffer) >= 2
@@ -689,14 +703,26 @@ enum AnalysisScopeKind: String, CaseIterable, Hashable {
 /// overlap the others, and the one touched last is drawn on top.
 struct AnalysisScopeWidgets: View {
     let kinds: [AnalysisScopeKind]
-    @State private var front: AnalysisScopeKind?
+    /// ROTWID1031: turns each widget with the device like the top-bar icons.
+    var rotationDegrees: Double = 0
+    /// Touch history, oldest first. The last entry is drawn on top; a single "front" value let the
+    /// widget below it fall back to its list position and swap with the others.
+    @State private var touchOrder: [AnalysisScopeKind] = []
+
+    private func layer(for kind: AnalysisScopeKind) -> Double {
+        Double(touchOrder.firstIndex(of: kind) ?? -1)
+    }
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
                 ForEach(kinds, id: \.self) { kind in
-                    AnalysisScopeWidget(kind: kind, canvas: proxy.size, front: $front)
-                        .zIndex(front == kind ? 1 : 0)
+                    AnalysisScopeWidget(kind: kind, canvas: proxy.size, rotationDegrees: rotationDegrees) {
+                        guard touchOrder.last != kind else { return }
+                        touchOrder.removeAll { $0 == kind }
+                        touchOrder.append(kind)
+                    }
+                    .zIndex(layer(for: kind))
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -707,7 +733,8 @@ struct AnalysisScopeWidgets: View {
 private struct AnalysisScopeWidget: View {
     let kind: AnalysisScopeKind
     let canvas: CGSize
-    @Binding var front: AnalysisScopeKind?
+    let rotationDegrees: Double
+    let onTouch: () -> Void
     @AppStorage private var normalizedX: Double
     @AppStorage private var normalizedY: Double
     @AppStorage private var scale: Double
@@ -716,10 +743,11 @@ private struct AnalysisScopeWidget: View {
     @GestureState private var dragTranslation: CGSize = .zero
     @GestureState private var pinch: CGFloat = 1
 
-    init(kind: AnalysisScopeKind, canvas: CGSize, front: Binding<AnalysisScopeKind?>) {
+    init(kind: AnalysisScopeKind, canvas: CGSize, rotationDegrees: Double, onTouch: @escaping () -> Void) {
         self.kind = kind
         self.canvas = canvas
-        _front = front
+        self.rotationDegrees = rotationDegrees
+        self.onTouch = onTouch
         _normalizedX = AppStorage(wrappedValue: Double(kind.defaultPosition.x), "camera.scope.\(kind.rawValue).x")
         _normalizedY = AppStorage(wrappedValue: Double(kind.defaultPosition.y), "camera.scope.\(kind.rawValue).y")
         _scale = AppStorage(wrappedValue: 1, "camera.scope.\(kind.rawValue).scale")
@@ -727,35 +755,59 @@ private struct AnalysisScopeWidget: View {
 
     private var liveScale: Double { min(max(scale * Double(pinch), 0.6), 2.5) }
 
+    /// WGSNAP1031: the dragged centre, pulled weakly onto the layout grid.
+    private func snappedCenter(translation: CGSize, footprint: CGSize) -> CGPoint {
+        let center = CGPoint(x: normalizedX * canvas.width + translation.width,
+                             y: normalizedY * canvas.height + translation.height)
+        guard translation != .zero else { return center }
+        let frame = FloatingWidgetSnap.snapped(
+            CGRect(x: center.x - footprint.width / 2, y: center.y - footprint.height / 2,
+                   width: footprint.width, height: footprint.height),
+            in: CGRect(origin: .zero, size: canvas))
+        return CGPoint(x: frame.midX, y: frame.midY)
+    }
+
     var body: some View {
         let size = kind.baseSize
+        let quarterTurn = Int(abs(rotationDegrees).rounded()) % 180 == 90
+        let footprint = CGSize(width: (quarterTurn ? size.height : size.width) * liveScale,
+                               height: (quarterTurn ? size.width : size.height) * liveScale)
+        let center = snappedCenter(translation: dragTranslation, footprint: footprint)
         ScopeWidgetChrome(kind: kind)
             .frame(width: size.width, height: size.height)
             // Rasterised once per data update, so a drag only moves a finished layer.
             .drawingGroup()
             .scaleEffect(liveScale)
             .frame(width: size.width * liveScale, height: size.height * liveScale)
+            .rotationEffect(.degrees(rotationDegrees))
+            .frame(width: (quarterTurn ? size.height : size.width) * liveScale,
+                   height: (quarterTurn ? size.width : size.height) * liveScale)
+            .animation(.easeInOut(duration: 0.2), value: rotationDegrees)
             .contentShape(Rectangle())
             .gesture(
                 // Global space: the view moves under the finger, so a local translation would
                 // shrink as it follows and make the widget shudder.
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .updating($dragTranslation) { value, state, _ in state = value.translation }
-                    .onChanged { _ in if front != kind { front = kind } }
+                    .onChanged { _ in onTouch() }
                     .onEnded { value in
                         guard canvas.width > 0, canvas.height > 0 else { return }
-                        normalizedX = min(max(normalizedX + value.translation.width / canvas.width, 0.05), 0.95)
-                        normalizedY = min(max(normalizedY + value.translation.height / canvas.height, 0.05), 0.95)
+                        let point = snappedCenter(translation: value.translation, footprint: footprint)
+                        normalizedX = min(max(point.x / canvas.width, 0.05), 0.95)
+                        normalizedY = min(max(point.y / canvas.height, 0.05), 0.95)
                     }
             )
             .simultaneousGesture(
                 MagnificationGesture()
                     .updating($pinch) { value, state, _ in state = value }
-                    .onChanged { _ in if front != kind { front = kind } }
+                    .onChanged { _ in onTouch() }
                     .onEnded { value in scale = min(max(scale * Double(value), 0.6), 2.5) }
             )
-            .position(x: normalizedX * canvas.width + dragTranslation.width,
-                      y: normalizedY * canvas.height + dragTranslation.height)
+            .onChange(of: liveScale, initial: true) { _, value in
+                AnalysisScopeStore.shared.widgetScale(kind, is: value)
+            }
+            .onDisappear { AnalysisScopeStore.shared.widgetRemoved(kind) }
+            .position(center)
             .accessibilityHint(Text("Drag to move. Pinch to resize."))
             .accessibilityIdentifier("shotguide.camera.scope.\(kind.rawValue)")
     }

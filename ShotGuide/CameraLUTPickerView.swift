@@ -94,6 +94,16 @@ struct CameraLUTPickerView: View {
                                                     .stroke(.yellow, lineWidth: 3)
                                             }
                                         }
+                                        // LUTFLAG1031: the city's flag in the preview's lower-right corner.
+                                        .overlay(alignment: .bottomTrailing) {
+                                            if let flag = CameraLUTLibrary.flag(forIdentifier: item.id) {
+                                                Text(flag)
+                                                    .font(.system(size: 18))
+                                                    .padding(5)
+                                                    .shadow(color: .black.opacity(0.4), radius: 2)
+                                                    .accessibilityHidden(true)
+                                            }
+                                        }
                                     Text(displayName(for: item))
                                         .font(.body.weight(.semibold))
                                         .foregroundStyle(.primary)
@@ -215,7 +225,10 @@ private actor CameraLUTReferenceThumbnailRenderer {
     }
 
     private let context = CIContext(options: [.cacheIntermediates: false])
-    private let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
+    // LUTTHUMB1031: the bundled cubes are authored and verified as Rec.709/sRGB in → out, the same
+    // primaries the SDR camera path grades in. Applying them in Display P3 made the menu previews read
+    // more saturated than the camera, so the thumbnails grade (and encode) in sRGB.
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
         ?? CGColorSpaceCreateDeviceRGB()
     private var sourceImage: CIImage?
     private var cache: [CacheKey: Data] = [:]

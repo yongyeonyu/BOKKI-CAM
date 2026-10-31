@@ -66,6 +66,20 @@ struct CameraResourceStatusPanel: View {
                                 ProgressView()
                                     .tint(.yellow)
                                     .accessibilityLabel(processingQueueString("camera.processing.progress"))
+                            } else if !item.canRetry, item.reason == nil {
+                                // QBAR1031: a waiting item shows an empty bar until its turn; a failed item
+                                // (retry button or a reason) has no progress to show.
+                                HStack(spacing: 8) {
+                                    ProgressView(value: 0)
+                                        .tint(.yellow)
+                                    Text("0%")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .accessibilityLabel(processingQueueString("camera.processing.progress"))
+                                        .accessibilityValue("0%")
+                                }
+                                .accessibilityElement(children: .contain)
+                                .accessibilityIdentifier("shotguide.processing.progress." + item.id)
                             }
                             if let detail = item.processingDetail {
                                 Text(localizedProcessingDetail(detail))
@@ -255,6 +269,7 @@ struct CameraResourceStatusPanel: View {
         case "Queued": key = "camera.processing.stage.queued"
         case "Waiting": key = "camera.processing.stage.waiting"
         case "Waiting for Current Job": key = "camera.processing.stage.waitingForJob"
+        case "Paused for Capture": key = "camera.processing.stage.pausedForCapture"
         case "Waiting for Background Processing": key = "camera.processing.stage.waitingForBackground"
         case "Failed": key = "camera.processing.stage.failed"
         case "Saving Original": key = "camera.processing.stage.savingOriginal"
@@ -267,6 +282,7 @@ struct CameraResourceStatusPanel: View {
         case "Retiming": key = "camera.processing.stage.retiming"
         case "Processing Photo": key = "camera.processing.stage.processingPhoto"
         case "Unsupported Version": key = "camera.processing.stage.unsupportedVersion"
+        case "Capture Again": key = "camera.processing.stage.captureAgain"
         default:
             if stage.hasPrefix("Retrying") {
                 let suffix = stage.dropFirst("Retrying".count)
