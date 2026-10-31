@@ -138,43 +138,27 @@ public struct EngineFormatCandidate: Equatable, Sendable {
 
 public struct EngineFormatChoice: Equatable, Sendable {
     public let candidate: EngineFormatCandidate
-    /// Photo mode: the photo size to set as `maxPhotoDimensions`.
+    /// The largest photo size the chosen video format carries (stills while recording).
     public let photoDimensions: EngineDimensions?
-    /// True when the requested photo size does not exist on this lens and the lens's
-    /// largest size was used (hardware limit, recorded as requested vs applied).
-    public let photoSizeLimitedByDevice: Bool
 }
 
+/// Video format choice. Photo formats use the current service's own policy
+/// (`StillModeFormatSelectionPolicy`) inside the actor.
 public enum EngineFormatSelector {
-    /// Photo: the format whose photo sizes include the requested one (the lens's largest
-    /// when it has no such size), preferring full range, unbinned, then the smallest video
-    /// size (lightest preview).
-    /// Video: exactly the requested size, at least the requested rate, preferring full range
-    /// and unbinned. Nil means unsupported — never a smaller size or a lower rate.
+    /// Exactly the requested size, at least the requested rate, preferring full range and
+    /// unbinned. Nil means unsupported — never a smaller size or a lower rate (CRITFL1005).
     public static func select(_ request: CaptureEngineRequest, from candidates: [EngineFormatCandidate]) -> EngineFormatChoice? {
-        let rateOK = { (c: EngineFormatCandidate) in c.maxFrameRate >= Double(request.frameRate) - 0.01 }
-        switch request.mode {
-        case .photo:
-            let usable = candidates.filter(rateOK)
-            let largest = usable.flatMap(\.maxPhotoDimensions).max { $0.width * $0.height < $1.width * $1.height }
-            let available = request.photoDimensions.map { wanted in usable.contains { $0.maxPhotoDimensions.contains(wanted) } } ?? false
-            guard let target = available ? request.photoDimensions : largest else { return nil }
-            guard let best = usable.filter({ $0.maxPhotoDimensions.contains(target) })
+        guard request.mode == .video, let size = request.videoDimensions,
+              let best = candidates
+                .filter({ $0.dimensions == size && $0.maxFrameRate >= Double(request.frameRate) - 0.01 })
                 .min(by: { rank($0).lexicographicallyPrecedes(rank($1)) }) else { return nil }
-            return EngineFormatChoice(candidate: best, photoDimensions: target,
-                                      photoSizeLimitedByDevice: request.photoDimensions != nil && !available)
-        case .video:
-            guard let size = request.videoDimensions,
-                  let best = candidates.filter({ $0.dimensions == size && rateOK($0) })
-                    .min(by: { rank($0).lexicographicallyPrecedes(rank($1)) }) else { return nil }
-            return EngineFormatChoice(candidate: best, photoDimensions: best.maxPhotoDimensions.max { $0.width * $0.height < $1.width * $1.height }, photoSizeLimitedByDevice: false)
-        }
+        return EngineFormatChoice(
+            candidate: best,
+            photoDimensions: best.maxPhotoDimensions.max { $0.width * $0.height < $1.width * $1.height }
+        )
     }
 
     private static func rank(_ candidate: EngineFormatCandidate) -> [Int] {
-        [candidate.isFullRange ? 0 : 1,
-         candidate.isVideoBinned ? 1 : 0,
-         candidate.dimensions.width * candidate.dimensions.height,
-         candidate.index]
+        [candidate.isFullRange ? 0 : 1, candidate.isVideoBinned ? 1 : 0, candidate.index]
     }
 }

@@ -29,22 +29,6 @@ final class CaptureEngineRequestTests: XCTestCase {
         XCTAssertEqual(SingleCameraGraphPlanner.change(from: video, to: video), .unchanged)
     }
 
-    func testENGV2ACT01PhotoPicksTheLightestFormatThatCarriesTheRequestedPhotoSize() throws {
-        let request = CaptureEngineRequest(mode: .photo, position: .back, deviceID: nil, photoDimensions: .init(width: 4032, height: 3024))
-        let choice = try XCTUnwrap(EngineFormatSelector.select(request, from: [photo4k, photoLight, video4k]))
-        XCTAssertEqual(choice.candidate.index, 1)
-        XCTAssertEqual(choice.photoDimensions, .init(width: 4032, height: 3024))
-        XCTAssertFalse(choice.photoSizeLimitedByDevice)
-    }
-
-    /// 48 MP requested on a 12 MP lens (iPhone 11 Pro): the lens's own largest, flagged.
-    func testENGV2ACT01PhotoLargerThanTheLensUsesTheLensMaximumAndSaysSo() throws {
-        let request = CaptureEngineRequest(mode: .photo, position: .back, deviceID: nil, photoDimensions: .init(width: 8064, height: 6048))
-        let choice = try XCTUnwrap(EngineFormatSelector.select(request, from: [photo4k, photoLight]))
-        XCTAssertEqual(choice.photoDimensions, .init(width: 4032, height: 3024))
-        XCTAssertTrue(choice.photoSizeLimitedByDevice)
-    }
-
     /// CRITFL1005: an unavailable video size or rate is unsupported, never a smaller one.
     func testENGV2ACT01VideoNeverFallsToASmallerSizeOrLowerRate() throws {
         let fourK60 = CaptureEngineRequest(mode: .video, position: .back, deviceID: nil,
@@ -54,6 +38,7 @@ final class CaptureEngineRequestTests: XCTestCase {
                                         videoDimensions: .init(width: 1920, height: 1080), frameRate: 60)
         let choice = try XCTUnwrap(EngineFormatSelector.select(hd60, from: [video1080v, video1080f, video4k]))
         XCTAssertEqual(choice.candidate.index, 3, "full range preferred")
+        XCTAssertNil(EngineFormatSelector.select(CaptureEngineRequest(mode: .photo, position: .back, deviceID: nil), from: [photo4k]))
         XCTAssertEqual(choice.photoDimensions, .init(width: 3840, height: 2160))
     }
 

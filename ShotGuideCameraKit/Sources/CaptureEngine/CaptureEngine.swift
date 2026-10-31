@@ -2,6 +2,7 @@
 @preconcurrency import AVFoundation
 import CameraModesKit
 import Foundation
+import StillModes
 
 /// ARCHHW1031 P2 / ENGV2ACT01: the single owner of one single-camera `AVCaptureSession`.
 ///
@@ -160,9 +161,15 @@ public actor CaptureEngine {
         }
         try device.lockForConfiguration()
         if device.activeFormat != choice.format { device.activeFormat = choice.format }
-        let frameDuration = CMTime(value: 1, timescale: CMTimeScale(request.frameRate))
-        device.activeVideoMinFrameDuration = frameDuration
-        device.activeVideoMaxFrameDuration = frameDuration
+        if request.mode == .video {
+            let frameDuration = CMTime(value: 1, timescale: CMTimeScale(request.frameRate))
+            device.activeVideoMinFrameDuration = frameDuration
+            device.activeVideoMaxFrameDuration = frameDuration
+        } else {
+            // Photo keeps the format's own rate, as the current service does.
+            device.activeVideoMinFrameDuration = .invalid
+            device.activeVideoMaxFrameDuration = .invalid
+        }
         device.unlockForConfiguration()
 
         try setOutput(photoOutput, enabled: request.outputs.contains(.photo), name: "photo")
@@ -278,22 +285,63 @@ public actor CaptureEngine {
 
     private func chooseFormat(_ request: CaptureEngineRequest, device: AVCaptureDevice) throws -> (format: AVCaptureDevice.Format, photoDimensions: EngineDimensions?, limited: Bool) {
         let formats = device.formats
-        let candidates = formats.enumerated().map { index, format in
-            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
-            return EngineFormatCandidate(
-                index: index,
-                dimensions: EngineDimensions(width: Int(dimensions.width), height: Int(dimensions.height)),
-                maxPhotoDimensions: format.supportedMaxPhotoDimensions.map { EngineDimensions(width: Int($0.width), height: Int($0.height)) },
-                maxFrameRate: format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0,
-                isFullRange: subtype == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-                isVideoBinned: format.isVideoBinned
-            )
+        switch request.mode {
+        case .photo:
+            // ENGV2ACT01: the same policy the current service uses (`preferredPhotoFormat`),
+            // so both engines show the same preview format and save the same photo size.
+            let facts = formats.enumerated().map { index, format in
+                let preview = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                return StillPhotoFormatFacts(
+                    deviceOrder: index,
+                    previewWidth: Int(preview.width), previewHeight: Int(preview.height),
+                    frameRateRanges: format.videoSupportedFrameRateRanges.map {
+                        StillModeFrameRateRange(minimum: $0.minFrameRate, maximum: $0.maxFrameRate)
+                    },
+                    supportedPhotoDimensions: format.supportedMaxPhotoDimensions.map {
+                        StillPhotoDimensions(width: Int($0.width), height: Int($0.height))
+                    },
+                    supportsDepth: !format.supportedDepthDataFormats.isEmpty,
+                    isHighPhotoQualitySupported: format.isHighPhotoQualitySupported,
+                    isHighestPhotoQualitySupported: format.isHighestPhotoQualitySupported,
+                    supportsVariableAperture: Self.hasVariableAperture(format)
+                )
+            }
+            let wanted = request.photoDimensions ?? EngineDimensions(width: Int.max / 4, height: 1)
+            let target = StillPhotoDimensions(width: wanted.width, height: wanted.height)
+            guard let index = StillModeFormatSelectionPolicy.selectPhotoFormatDeviceOrder(
+                from: facts, requestedDimensions: target, requiresDepth: false
+            ), formats.indices.contains(index),
+                let photo = StillModeFormatSelectionPolicy.selectPhotoOutputDimensions(
+                    from: facts[index].supportedPhotoDimensions, requestedDimensions: target
+                ) else {
+                throw CaptureEngineError.unsupportedFormat(request.formatKey())
+            }
+            let applied = EngineDimensions(width: photo.width, height: photo.height)
+            return (formats[index], applied, request.photoDimensions.map { $0 != applied } ?? false)
+        case .video:
+            let candidates = formats.enumerated().map { index, format in
+                let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+                return EngineFormatCandidate(
+                    index: index,
+                    dimensions: EngineDimensions(width: Int(dimensions.width), height: Int(dimensions.height)),
+                    maxPhotoDimensions: format.supportedMaxPhotoDimensions.map { EngineDimensions(width: Int($0.width), height: Int($0.height)) },
+                    maxFrameRate: format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0,
+                    isFullRange: subtype == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                    isVideoBinned: format.isVideoBinned
+                )
+            }
+            guard let choice = EngineFormatSelector.select(request, from: candidates) else {
+                throw CaptureEngineError.unsupportedFormat(request.formatKey())
+            }
+            return (formats[choice.candidate.index], choice.photoDimensions, false)
         }
-        guard let choice = EngineFormatSelector.select(request, from: candidates) else {
-            throw CaptureEngineError.unsupportedFormat(request.formatKey())
-        }
-        return (formats[choice.candidate.index], choice.photoDimensions, choice.photoSizeLimitedByDevice)
+    }
+
+    private static func hasVariableAperture(_ format: AVCaptureDevice.Format) -> Bool {
+        guard #available(iOS 27, *) else { return false }
+        return format.minLensAperture.isFinite && format.maxLensAperture.isFinite
+            && format.minLensAperture > 0 && format.maxLensAperture > format.minLensAperture + 0.01
     }
 
     // MARK: Preview

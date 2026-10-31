@@ -137,7 +137,10 @@ struct CaptureEngineV2Diagnostics: EngineDiagnostics {
 
 extension CameraCaptureController {
     /// ENGV2HOOK01 (startCapture): true when the engine takes this start.
-    func captureEngineV2ClaimsStart() -> Bool {
+    /// `publishCapability` stores the lens/format inventory (the controller's `capability`,
+    /// which mode availability and the format menus read); the current service builds it in
+    /// `start`, so the engine path asks the same discovery for it.
+    func captureEngineV2ClaimsStart(publishCapability: @escaping @MainActor (CaptureCapability) -> Void) -> Bool {
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
         CaptureEngineV2Probe.startIfRequested(camera: self)
         #endif
@@ -147,6 +150,11 @@ extension CameraCaptureController {
             CameraDiagnostics.shared.record("engine_v2_ineligible", fields: ["reason": reason, "phase": "start"])
             host.handBack(reason: reason)
             return false
+        }
+        if capability == .unavailable {
+            Task { @MainActor [captureService] in
+                publishCapability(await captureService.discoverCapabilities())
+            }
         }
         runCaptureEngineV2(settings, phase: "start")
         return true
