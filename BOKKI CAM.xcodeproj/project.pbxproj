@@ -649,11 +649,6 @@
 			package = D60000000000000000000001 /* XCLocalSwiftPackageReference "ShotGuideCameraKit" */;
 			productName = StillModes;
 		};
-		D60000000000000000000035 /* CameraEngineKit */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = D60000000000000000000001 /* XCLocalSwiftPackageReference "ShotGuideCameraKit" */;
-			productName = CameraEngineKit;
-		};
 		D60000000000000000000026 /* MultiPhotoModeKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = D60000000000000000000001 /* XCLocalSwiftPackageReference "ShotGuideCameraKit" */;

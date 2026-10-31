@@ -9,11 +9,7 @@ let package = Package(
     ],
     products: [
         .library(name: "CameraCore", targets: ["CameraCore"]),
-        .library(name: "CameraEngineKit", targets: ["CameraEngineKit"]),
         .library(name: "CameraPreviewKit", targets: ["CameraPreviewKit"]),
-        .library(name: "CameraQualityKit", targets: ["CameraQualityKit"]),
-        .library(name: "CameraLUTKit", targets: ["CameraLUTKit"]),
-        .library(name: "CameraImageKit", targets: ["CameraImageKit"]),
         .library(name: "CameraModesKit", targets: ["CameraModesKit"]),
         .library(name: "VideoModes", targets: ["VideoModes", "VideoModeRuntime"]),
         .library(name: "StillModes", targets: ["StillModes"]),
@@ -67,37 +63,8 @@ let package = Package(
             resources: [.copy("ThirdPartyNotices.txt")]
         ),
         .target(
-            name: "CameraEngineKit",
-            dependencies: [.product(name: "CameraEngineCore", package: "CameraEngineKit")]
-        ),
-        .target(
             name: "CameraPreviewKit",
             dependencies: [.product(name: "CameraPreviewCore", package: "CameraPreviewKit")]
-        ),
-        .target(
-            name: "CameraQualityKit",
-            dependencies: [
-                .product(name: "CameraQualityCore", package: "CameraQualityKit"),
-                .product(name: "CameraQualityRender", package: "CameraQualityKit"),
-                .product(name: "CameraMediaProcessing", package: "CameraQualityKit")
-            ]
-        ),
-        .target(
-            name: "CameraLUTKit",
-            dependencies: [
-                .product(name: "CameraLUTCore", package: "CameraLUTKit"),
-                .product(name: "CameraLUTRender", package: "CameraLUTKit")
-            ]
-        ),
-        .target(
-            name: "CameraImageKit",
-            dependencies: [
-                .product(name: "CameraLUTCore", package: "CameraLUTKit"),
-                .product(name: "CameraLUTRender", package: "CameraLUTKit"),
-                .product(name: "CameraQualityCore", package: "CameraQualityKit"),
-                .product(name: "CameraQualityRender", package: "CameraQualityKit"),
-                .product(name: "CameraMediaProcessing", package: "CameraQualityKit")
-            ]
         ),
         .target(
             name: "CameraModesKit",
