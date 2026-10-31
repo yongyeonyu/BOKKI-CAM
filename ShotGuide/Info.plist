@@ -24,6 +24,13 @@
 	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>BOKKI CAM connects to BOKKI Checker nearby to calibrate the camera's colour.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_bokki-calib._tcp</string>
+		<string>_bokki-calib._udp</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>BOKKI CAM uses the camera to capture photos and videos with framing guides.</string>
 	<key>NSMicrophoneUsageDescription</key>

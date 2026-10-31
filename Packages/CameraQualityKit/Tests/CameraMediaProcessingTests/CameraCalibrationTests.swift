@@ -1,0 +1,87 @@
+import CoreImage
+import XCTest
+import simd
+@testable import CameraMediaProcessing
+
+/// CALIB1101: protocol round trip, geometry, ΔE2000 reference values and an end-to-end synthetic
+/// calibration (Checker screen drawn, tinted and seen in perspective, then measured and corrected).
+final class CameraCalibrationTests: XCTestCase {
+    func testMessagesRoundTripThroughJSON() throws {
+        let display = CalibrationDisplayInfo(brightnessLocked: true, trueTone: false, widthPx: 2048, heightPx: 2732)
+        let layout = CalibrationLayout(rows: 4, columns: 6, marginFraction: 0.12, gapFraction: 0.1, orientation: "landscape")
+        let messages: [CalibrationMessage] = [
+            .hello(device: "iPhone19,7"),
+            .ready(device: "iPad14,6", display: display, charts: ["cc24_after2014"]),
+            .show(seq: 3, target: .flat(p3: [1, 1, 1])),
+            .shown(seq: 4, target: .chart(id: "cc24_after2014"), layout: layout,
+                   patches: [CalibrationPatch(index: 0, name: "dark skin", row: 0, column: 0, p3: [0.45, 0.32, 0.27],
+                                              lab: [37.5, 14.4, 14.9])]),
+            .end, .error(seq: 5, message: "unknown chart"),
+        ]
+        for message in messages {
+            XCTAssertEqual(try CalibrationMessage.decode(try message.encoded()), message)
+        }
+        let wire = String(data: try CalibrationMessage.show(seq: 1, target: .chart(id: "cc24_after2014")).encoded(), encoding: .utf8)!
+        XCTAssertTrue(wire.contains("\"type\":\"show\"") && wire.contains("\"kind\":\"chart\""))
+    }
+
+    func testDeltaE2000MatchesSharmaReferencePairs() {
+        // Sharma, Wu & Dalal (2005) test data, pairs 1 and 17.
+        XCTAssertEqual(CameraCalibrationAnalysis.deltaE2000(SIMD3(50, 2.6772, -79.7751), SIMD3(50, 0, -82.7485)), 2.0425, accuracy: 0.0005)
+        XCTAssertEqual(CameraCalibrationAnalysis.deltaE2000(SIMD3(50, 2.5, 0), SIMD3(73, 25, -18)), 27.1492, accuracy: 0.0005)
+    }
+
+    func testSyntheticScreenIsFoundMeasuredAndCorrected() throws {
+        let width = 1000.0, height = 1400.0
+        let layout = CalibrationLayout(rows: 6, columns: 4, marginFraction: 0.14, gapFraction: 0.12, orientation: "portrait")
+        let display = CalibrationDisplayInfo(brightnessLocked: true, widthPx: Int(width), heightPx: Int(height))
+        var patches: [CalibrationPatch] = []
+        for r in 0..<6 { for c in 0..<4 {
+            let i = r * 4 + c
+            let p3 = [0.15 + 0.7 * Double((i * 37) % 24) / 23, 0.15 + 0.7 * Double((i * 11) % 24) / 23,
+                      0.15 + 0.7 * Double((i * 5) % 24) / 23]
+            patches.append(CalibrationPatch(index: i, name: "p\(i)", row: r, column: c, p3: p3))
+        } }
+        let p3Space = CGColorSpace(name: CGColorSpace.displayP3)!
+        func box(_ rect: CGRect, _ rgb: [Double]) -> CIImage {
+            CIImage(color: CIColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1, colorSpace: p3Space)!)
+                .cropped(to: CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height))
+        }
+        var screen = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+        let short = min(width, height), size = 0.06 * short, inset = 0.02 * short
+        for corner in [CGRect(x: inset, y: inset, width: size, height: size),
+                       CGRect(x: width - inset - size, y: inset, width: size, height: size),
+                       CGRect(x: width - inset - size, y: height - inset - size, width: size, height: size),
+                       CGRect(x: inset, y: height - inset - size, width: size, height: size)] {
+            screen = box(corner, [1, 1, 1]).composited(over: screen)
+        }
+        for p in patches {
+            screen = box(CameraCalibrationAnalysis.patchRect(row: p.row, column: p.column, layout: layout,
+                                                             width: width, height: height), p.p3).composited(over: screen)
+        }
+        // The "camera": a warm cast with lowered blue (linear gains), seen slightly in perspective,
+        // on a dark room.
+        let tinted = screen.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 1.08, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0.02, y: 0.97, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0.03, z: 0.82, w: 0)])
+        let photo = tinted.applyingFilter("CIPerspectiveTransform", parameters: [
+            "inputTopLeft": CIVector(x: 140, y: 1500), "inputTopRight": CIVector(x: 1090, y: 1530),
+            "inputBottomRight": CIVector(x: 1060, y: 110), "inputBottomLeft": CIVector(x: 120, y: 90)])
+            .composited(over: CIImage(color: CIColor(red: 0.05, green: 0.05, blue: 0.05)).cropped(to: CGRect(x: 0, y: 0, width: 1200, height: 1600)))
+            .cropped(to: CGRect(x: 0, y: 0, width: 1200, height: 1600))
+
+        let bitmap = try XCTUnwrap(CameraCalibrationAnalysis.Bitmap(image: photo))
+        let found = try CameraCalibrationAnalysis.findFiducials(in: bitmap)
+        let canvas = CameraCalibrationAnalysis.canvasSize(display: display, layout: layout)
+        let h = try XCTUnwrap(CameraCalibrationAnalysis.homography(
+            from: CameraCalibrationAnalysis.fiducialCentres(width: canvas.x, height: canvas.y), to: found))
+        let measured = CameraCalibrationAnalysis.samplePatches(in: bitmap, homography: h, layout: layout,
+                                                               patches: patches, canvas: canvas)
+        let profile = try XCTUnwrap(CameraCalibrationProfile.fit(
+            measured: measured, patches: patches, deviceModel: "test", cameraID: "wide", chartID: "synthetic",
+            checkerDevice: "test", display: display, sensorFields: [:]))
+        XCTAssertGreaterThan(profile.averageDeltaEBefore, 3, "the tint must be visible before correction")
+        XCTAssertLessThan(profile.averageDeltaEAfter, 1.5, "correction must bring patches back to target")
+        XCTAssertLessThan(profile.averageDeltaEAfter, profile.averageDeltaEBefore / 3)
+    }
+}
