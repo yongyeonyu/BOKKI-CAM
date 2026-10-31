@@ -68,7 +68,8 @@
 - 기준선에서 Horizon on 4K30은 드롭 0, 콜백 p95 9.75 ms(33 ms 예산의 30%)다.
 - 비동기화(완료 핸들러 + 최대 2프레임 in-flight)는 호출부 `CameraVideoDataMultiplexer.swift`(S3 소유)와 writer append 스레드까지 바꿔야 효과가 난다. S2 파일만 바꾸면 쓰이지 않는 코드가 된다.
 - 초안 패치는 보관: `scratchpad/H5-async-draft.patch`. 4K60 Horizon에서 드롭이 확인되면 S3와 함께 적용하는 것을 제안한다.
-- frameQueue QoS(`.userInitiated`)는 S3에 정확한 줄과 함께 요청했다(S3 브랜치에서 적용).
+- frameQueue QoS(`.userInitiated`)는 메인 세션의 소유권 예외 허가로 S2 브랜치 `59936a0`에 넣었다. S3도 같은 줄을 `4ea528c`에 넣었다(글자 그대로 같아 병합 시 동일 변경). 2쌍 B2에 포함되어 측정됨.
+- `-ShotGuideUITestPiPGestures`는 `#if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE`로 막았다(S3 요청). `-ShotGuideDebugPeaking`(`CameraAnalysisPreview.swift`)과 두 플래그의 `LaunchArguments.has(...)` 교체는 S3 브랜치의 `LaunchArguments.swift`가 필요해 병합 후 메인 세션 몫.
 
 ### H10 — 멀티캠 세그먼트 교체
 - 세그먼트 교체는 저장 압력 상태가 바뀔 때만 일어나고, CRITFL1005에 따라 비트레이트 축소는 fresh thermal/memory **critical**에서만 일어난다. 즉 이 경로는 기기가 가장 뜨거울 때만 탄다.
