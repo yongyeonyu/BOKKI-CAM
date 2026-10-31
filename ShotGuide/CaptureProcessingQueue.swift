@@ -149,8 +149,8 @@ actor CaptureProcessingQueue {
         #if targetEnvironment(simulator)
         // Simulator queue fixtures retain real journals until the test presses Start.
         let arguments = ProcessInfo.processInfo.arguments
-        if usesSystemInventory, mode != .manual, arguments.contains("-ShotGuideUITestManualProcessingQueue"),
-           arguments.contains("-ShotGuideUITestNoPreferencePersistence") { return true }
+        if usesSystemInventory, mode != .manual, LaunchArguments.contains(arguments, .uiTestManualProcessingQueue),
+           LaunchArguments.contains(arguments, .uiTestNoPreferencePersistence) { return true }
         #endif
         let prepared = await prepareInventory(force: true)
         var attempted = Set<String>()

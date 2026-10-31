@@ -237,7 +237,7 @@ actor CameraPhotoLibraryImporter {
     /// new journals and assets, without starting a camera or draining old jobs.
     func photoPairRecoveryAcceptance(original: Data) async throws -> [String: String] {
         #if SHOTGUIDE_RECORDING_ACCEPTANCE
-        guard ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestNoPreferencePersistence"),
+        guard LaunchArguments.has(.uiTestNoPreferencePersistence),
               ProcessInfo.processInfo.environment["SHOTGUIDE_TEST_PHOTO_BATCH_RECOVERY"] == "1",
               [.authorized, .limited].contains(PHPhotoLibrary.authorizationStatus(for: .readWrite)) else {
             throw CaptureError.unsupported("Explicit photo-pair recovery acceptance is required")

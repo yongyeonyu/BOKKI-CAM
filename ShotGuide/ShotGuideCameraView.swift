@@ -140,7 +140,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     init() {
         let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("-ShotGuideUITestResetRideHUDLayout"),
+        if LaunchArguments.contains(arguments, .uiTestResetRideHUDLayout),
            CameraCaptureController.shouldPersistCapturePreferences(arguments: arguments) {
             let defaults = UserDefaults.standard
             defaults.removeObject(forKey: RideHUDLayoutSnapshot.persistenceKey)
@@ -157,7 +157,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         var overlayGridLoadError: String?
         var overlayGridPhotoLoadError: String?
         do {
-            if arguments.contains("-ShotGuideUITestResetOverlayGrid") {
+            if LaunchArguments.contains(arguments, .uiTestResetOverlayGrid) {
                 try overlayGridStore.reset()
             }
             overlayGridLibrary = try overlayGridStore.load()
@@ -165,7 +165,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             overlayGridLoadError = error.localizedDescription
         }
         do {
-            if arguments.contains("-ShotGuideUITestResetOverlayGrid") {
+            if LaunchArguments.contains(arguments, .uiTestResetOverlayGrid) {
                 try overlayGridPhotoStore.reset()
             }
             overlayGridPhotoLibrary = try overlayGridPhotoStore.load()
@@ -187,7 +187,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         _overlayGridPhotoLibrary = State(initialValue: overlayGridPhotoLibrary)
         _activeOverlayPhoto = State(initialValue: nil)
         _overlayGridPhotoImportTask = State(initialValue: nil)
-        let testOverlayGridSlot = arguments.firstIndex(of: "-ShotGuideUITestOpenOverlayGridSlot").flatMap {
+        let testOverlayGridSlot = LaunchArguments.index(in: arguments, .uiTestOpenOverlayGridSlot).flatMap {
             arguments.indices.contains($0 + 1) ? Int(arguments[$0 + 1]) : nil
         }.flatMap(CameraOverlayGridSlot.init(rawValue:))
         _editingOverlayGridSlot = State(initialValue: testOverlayGridSlot)
@@ -197,23 +197,23 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         _overlayGridLoadError = State(initialValue: overlayGridLoadError)
         _overlayGridPhotoLoadError = State(initialValue: overlayGridPhotoLoadError)
         // MAPNEO1002: preview fixtures reset only their in-memory layout.
-        let hudFixture = arguments.firstIndex(of: "-ShotGuideUITestRideHUDLayoutJSON").flatMap { index in
+        let hudFixture = LaunchArguments.index(in: arguments, .uiTestRideHUDLayoutJSON).flatMap { index in
             arguments.indices.contains(index + 1)
                 ? try? JSONDecoder().decode(RideHUDLayoutSnapshot.self, from: Data(arguments[index + 1].utf8)) : nil
         }
-        _rideHUDLayout = State(initialValue: hudFixture ?? (arguments.contains("-ShotGuideUITestResetRideHUDLayout")
+        _rideHUDLayout = State(initialValue: hudFixture ?? (LaunchArguments.contains(arguments, .uiTestResetRideHUDLayout)
             ? .dashboardDefault : RideHUDLayoutSnapshot.load()))
         _controlsExpanded = State(
-            initialValue: arguments.contains("-ShotGuideControlsExpanded")
+            initialValue: LaunchArguments.contains(arguments, .controlsExpanded)
         )
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
         // UIPOL1016A: lets a device screenshot verify the status panel without UI automation.
         _showingResourceStatus = State(
-            initialValue: arguments.contains("-ShotGuideUITestShowResourceStatus")
+            initialValue: LaunchArguments.contains(arguments, .uiTestShowResourceStatus)
         )
         // CREPRM1017A: open the overlay prompt frame editor for a screenshot without a long press.
         _creatorPromptFrameEditing = State(
-            initialValue: arguments.contains("-ShotGuideUITestCreatorPromptFrameEditing")
+            initialValue: LaunchArguments.contains(arguments, .uiTestCreatorPromptFrameEditing)
         )
         #endif
     }
@@ -1329,7 +1329,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         )
                 }
 
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestModeTransitionDelay") {
+                if LaunchArguments.has(.uiTestModeTransitionDelay) {
                     Text(verbatim: "preview presentation")
                         .font(.system(size: 1))
                         .foregroundStyle(.clear)
@@ -1339,7 +1339,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .accessibilityValue("mode=\(camera.settings.mode.rawValue);surface=\(previewSurface.rawValue);hardware=\(camera.activeCaptureGraph.rawValue);transitioning=\(camera.isModeTransitioning)" as String)
                 }
 
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSoak") {
+                if LaunchArguments.has(.uiTestSoak) {
                     VStack(spacing: 0) {
                         Text("soak profile")
                             .accessibilityIdentifier("shotguide.soak.appliedProfile")
@@ -1358,7 +1358,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
 
                 if CameraPerformanceProbe.enabled {
-                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceManualStart") {
+                    if LaunchArguments.has(.uiTestPerformanceManualStart) {
                         Button("Start capture probe") { camera.startPerformanceProbeIfRequested() }
                             .accessibilityIdentifier("shotguide.performance.start")
                             .padding(12)
@@ -1371,7 +1371,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .frame(width: 1, height: 1).allowsHitTesting(false)
                 }
 
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSessionChurn") {
+                if LaunchArguments.has(.uiTestSessionChurn) {
                     VStack(spacing: 0) {
                         Text("session churn readback")
                             .accessibilityIdentifier("shotguide.sessionChurn.readback")
@@ -1383,7 +1383,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .allowsHitTesting(false)
                 }
 
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestMultiPhotoReliability") {
+                if LaunchArguments.has(.uiTestMultiPhotoReliability) {
                     VStack(spacing: 0) {
                         Text("multi-photo capability readback")
                             .accessibilityIdentifier("shotguide.multi-photo.capabilityReadback")
@@ -1406,7 +1406,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
                 #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
                 // ALLPD1015A: UI runner permissions do not represent the app's TCC state.
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestAppPermissionReadback") {
+                if LaunchArguments.has(.uiTestAppPermissionReadback) {
                     Text("app permission readback")
                         .accessibilityIdentifier("shotguide.camera.permissionReadback")
                         .accessibilityValue("cameraAuthorized=\(AVCaptureDevice.authorizationStatus(for: .video) == .authorized);microphoneGranted=\(AVAudioApplication.shared.recordPermission == .granted)" as String)
@@ -1417,7 +1417,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
                 #endif
 
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestCaptureReliability") {
+                if LaunchArguments.has(.uiTestCaptureReliability) {
                     Text("capture reliability readback")
                         .accessibilityIdentifier("shotguide.capture.reliabilityReadback")
                         .accessibilityValue(camera.captureReliabilityAccessibilityValue)
@@ -1427,7 +1427,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .allowsHitTesting(false)
                 }
 
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestCameraCapabilityProbe") {
+                if LaunchArguments.has(.uiTestCameraCapabilityProbe) {
                     Text("camera capability readback")
                         .accessibilityIdentifier("shotguide.camera.capabilityReadback")
                         .accessibilityValue(camera.cameraCapabilityReadbackValue)
@@ -1437,7 +1437,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .allowsHitTesting(false)
                 }
 
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestResourceCapability") {
+                if LaunchArguments.has(.uiTestResourceCapability) {
                     Text("resource capability readback")
                         .accessibilityIdentifier("shotguide.resource.capabilityReadback")
                         // FLTCRN1001: include the capability order; offscreen rail
@@ -1450,7 +1450,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .allowsHitTesting(false)
                 }
 
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestSensorBootstrap") {
+                if LaunchArguments.has(.uiTestSensorBootstrap) {
                     VStack(spacing: 0) {
                         Text("sensor registry readback")
                             .accessibilityIdentifier("shotguide.sensor.registryReadback")
@@ -1465,7 +1465,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     .allowsHitTesting(false)
                 }
 
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestOrientation") {
+                if LaunchArguments.has(.uiTestOrientation) {
                     Text("camera orientation readback")
                         .accessibilityIdentifier("shotguide.camera.orientationReadback")
                         .accessibilityValue(orientationReadbackValue)
@@ -1745,7 +1745,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .allowsHitTesting(false)
                         .accessibilityElement(children: .ignore)
                         .accessibilityIdentifier("shotguide.camera.single.viewport")
-                        .accessibilityValue(ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestOrientation")
+                        .accessibilityValue(LaunchArguments.has(.uiTestOrientation)
                             ? "displayRotation=\(Int(displayRotation))" : "")
                         .accessibilityLabel("Camera preview")
                     if let focusPoint {
@@ -2797,7 +2797,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     private func runDebugLaunchActions() async {
         // ZEBFIT1030: analysis overlays reset on every mode change, so a devicectl check
         // turns the zebra on once the camera has settled.
-        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugPNGSelfTest") {
+        if LaunchArguments.has(.debugPNGSelfTest) {
             // SAVEFMT1030: HEIC in, PNG out, through the same converter the Photos save uses.
             let image = CIImage(color: CIColor(red: 0.2, green: 0.5, blue: 0.8))
                 .cropped(to: CGRect(x: 0, y: 0, width: 640, height: 480))
@@ -2818,10 +2818,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 .appendingPathComponent("PNGTEST.txt")
             try? report.write(to: url, atomically: true, encoding: .utf8)
         }
-        let wantsZebra = ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugZebra")
-        let wantsPeaking = ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugPeaking")
-        let wantsScopes = ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugScopes")
-        if let resIndex = ProcessInfo.processInfo.arguments.firstIndex(of: "-ShotGuideDebugMultiRes"),
+        let wantsZebra = LaunchArguments.has(.debugZebra)
+        let wantsPeaking = LaunchArguments.has(.debugPeaking)
+        let wantsScopes = LaunchArguments.has(.debugScopes)
+        if let resIndex = LaunchArguments.index(in: ProcessInfo.processInfo.arguments, .debugMultiRes),
            ProcessInfo.processInfo.arguments.indices.contains(resIndex + 1) {
             // Multi Photo crop rectangle vs resolution: select the largest or smallest size per sensor.
             let wantsMax = ProcessInfo.processInfo.arguments[resIndex + 1] == "max"
@@ -2841,12 +2841,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugAlbum") {
+        if LaunchArguments.has(.debugAlbum) {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             showingRecentCapture = true
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugCarryTest") {
+        if LaunchArguments.has(.debugCarryTest) {
             // MODEGLOBAL1031: turn the shared tools on in Photo, hop through other modes, report each.
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             var updated = camera.settings
@@ -2858,7 +2858,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             camera.applySettings(updated)
             if let lut = camera.availableLUTs.first(where: { $0.id != "identity" }) { camera.selectLUT(lut.id) }
             var report = "lut=\(camera.selectedLUTIdentifier)\n"
-            if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugTimerTrace") {
+            if LaunchArguments.has(.debugTimerTrace) {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 report += "before mode=\(camera.settings.mode.rawValue) timer=\(Int(camera.settings.timerDuration))\n"
                 camera.setMode(.multiPhoto)
@@ -2879,7 +2879,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             try? report.write(to: url, atomically: true, encoding: .utf8)
             return
         }
-        if let modeIndex = ProcessInfo.processInfo.arguments.firstIndex(of: "-ShotGuideDebugMode"),
+        if let modeIndex = LaunchArguments.index(in: ProcessInfo.processInfo.arguments, .debugMode),
            ProcessInfo.processInfo.arguments.indices.contains(modeIndex + 1),
            let debugMode = CameraMode(rawValue: ProcessInfo.processInfo.arguments[modeIndex + 1]) {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
@@ -2888,18 +2888,18 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             var updated = camera.settings
             updated.horizonLockMode = .lock360
             camera.applySettings(updated)
-            if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugFront") {
+            if LaunchArguments.has(.debugFront) {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 camera.flipCamera()
             }
             return
         }
-        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugPortraitEffects") {
+        if LaunchArguments.has(.debugPortraitEffects) {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             camera.setPortraitEffects(true)
             return
         }
-        let debugZoom = ProcessInfo.processInfo.arguments.firstIndex(of: "-ShotGuideDebugZoom")
+        let debugZoom = LaunchArguments.index(in: ProcessInfo.processInfo.arguments, .debugZoom)
             .flatMap { index -> Double? in
                 let arguments = ProcessInfo.processInfo.arguments
                 return arguments.indices.contains(index + 1) ? Double(arguments[index + 1]) : nil
@@ -3072,7 +3072,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         camera.updateRideHUDMapOrientation(rideHUDLayout.mapOrientation)
         camera.start()
         camera.startSessionChurnStressIfRequested()
-        if !ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceManualStart") {
+        if !LaunchArguments.has(.uiTestPerformanceManualStart) {
             camera.startPerformanceProbeIfRequested()
         }
     }
@@ -3302,13 +3302,13 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     private static var visualAuditStep: String {
         let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-ShotGuideUITestVisualAuditStep"),
+        guard let index = LaunchArguments.index(in: arguments, .uiTestVisualAuditStep),
               arguments.indices.contains(index + 1) else { return "manual" }
         return arguments[index + 1]
     }
 
     private static func overlayPhotoFixtureSlot(arguments: [String]) -> CameraOverlayGridSlot? {
-        guard let index = arguments.firstIndex(of: "-ShotGuideUITestOverlayGridPhotoFixture"),
+        guard let index = LaunchArguments.index(in: arguments, .uiTestOverlayGridPhotoFixture),
               arguments.indices.contains(index + 1),
               let rawValue = Int(arguments[index + 1]) else { return nil }
         return CameraOverlayGridSlot(rawValue: rawValue)

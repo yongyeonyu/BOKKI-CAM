@@ -1460,7 +1460,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
 /// `Diagnostics/portrait-dump/`, so a misplaced preview blur can be inspected off the phone
 /// (stills come out right, so only the preview's own inputs explain the fault).
 enum PortraitPreviewDump {
-    static let enabled = ProcessInfo.processInfo.arguments.contains("-ShotGuidePortraitPreviewDump")
+    static let enabled = LaunchArguments.contains(ProcessInfo.processInfo.arguments, .portraitPreviewDump)
     private static let queue = DispatchQueue(label: "shotguide.portrait.preview.dump", qos: .utility)
     private static let context = CIContext(options: [.cacheIntermediates: false])
     private static let lock = NSLock()
@@ -1514,7 +1514,7 @@ enum PortraitBench {
     static let variant: Variant? = {
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
         let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-ShotGuidePortraitBench"),
+        guard let index = LaunchArguments.index(in: arguments, .portraitBench),
               arguments.indices.contains(index + 1) else { return nil }
         switch arguments[index + 1].lowercased() {
         case "v0": return Variant(name: "v0", resolutionScale: 1, alternateBlur: false, fpsCap: nil, effectsOff: false)
@@ -1535,7 +1535,7 @@ enum PortraitBench {
     static var effectsOff: Bool { variant?.effectsOff ?? false }
     static var minutes: Double {
         let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-ShotGuidePortraitBenchMinutes"),
+        guard let index = LaunchArguments.index(in: arguments, .portraitBenchMinutes),
               arguments.indices.contains(index + 1), let value = Double(arguments[index + 1]) else { return 10 }
         return max(0.5, value)
     }

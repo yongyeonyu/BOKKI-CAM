@@ -30,18 +30,18 @@ final class CameraRecordingRepeatProbe {
     private var recoveredJobs: [[String: String]] = []
     // SOAK301005: explicit long-run opt-in; ordinary repeat acceptance keeps
     // its short recording and full-export regression checks.
-    private var isLongRun: Bool { arguments.contains("-ShotGuideUITestRecordingLongRun") }
-    private var isPerformanceSoak: Bool { arguments.contains("-ShotGuideUITestPerformanceSoak") }
+    private var isLongRun: Bool { LaunchArguments.contains(arguments, .uiTestRecordingLongRun) }
+    private var isPerformanceSoak: Bool { LaunchArguments.contains(arguments, .uiTestPerformanceSoak) }
     private var isSingleVideoSaveBenchmark: Bool {
-        arguments.contains("-ShotGuideUITestSingleVideoSave")
+        LaunchArguments.contains(arguments, .uiTestSingleVideoSave)
     }
     private var requestID: String {
         if isPerformanceSoak { return "PERF1011A1" }
-        if arguments.contains("-ShotGuideUITestRecordingRealtimePiP") { return "RTPIPH1006" }
-        if arguments.contains("-ShotGuideUITestRecordingPreviewCadence") { return "MCPREV1006" }
+        if LaunchArguments.contains(arguments, .uiTestRecordingRealtimePiP) { return "RTPIPH1006" }
+        if LaunchArguments.contains(arguments, .uiTestRecordingPreviewCadence) { return "MCPREV1006" }
         if isSingleVideoSaveBenchmark { return "CRTSAV1005" }
-        if arguments.contains("-ShotGuideUITestHUDRecordingSave") { return "HUDSAV1005" }
-        if arguments.contains("-ShotGuideUITestRecordingStartRecovery") { return "RECICL1005" }
+        if LaunchArguments.contains(arguments, .uiTestHUDRecordingSave) { return "HUDSAV1005" }
+        if LaunchArguments.contains(arguments, .uiTestRecordingStartRecovery) { return "RECICL1005" }
         return isLongRun ? "SOAK301005" : "REC11T1004"
     }
     private var directory: URL {
@@ -56,8 +56,8 @@ final class CameraRecordingRepeatProbe {
         self.publish = publish
     }
 
-    private func argument(_ name: String) -> String? {
-        guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
+    private func argument(_ name: LaunchFlag) -> String? {
+        guard let index = LaunchArguments.index(in: arguments, name), arguments.indices.contains(index + 1) else { return nil }
         return arguments[index + 1]
     }
 
@@ -111,7 +111,7 @@ final class CameraRecordingRepeatProbe {
             "full_photo_contract_completions": rows.filter { $0["metric"] == "photo_cycle_completed"
                 && $0["requested_contract_completed"] != "false" }.count,
             "ride_hud_enabled": camera.settings.rideHUDEnabled,
-            "preferences_persistence_disabled": arguments.contains("-ShotGuideUITestNoPreferencePersistence"),
+            "preferences_persistence_disabled": LaunchArguments.contains(arguments, .uiTestNoPreferencePersistence),
             "front_rotation_selection": camera.dualPaneRotation(for: .front).rawValue,
             "back_rotation_selection": camera.dualPaneRotation(for: .back).rawValue,
             "front_sensor_rotation": camera.dualFrontSensorDriver.previewOrientationTargetSnapshot?.captureRotationDegrees ?? -1,
@@ -200,23 +200,23 @@ final class CameraRecordingRepeatProbe {
         defer { UIDevice.current.isBatteryMonitoringEnabled = monitored }
         let idleDisabled = UIApplication.shared.isIdleTimerDisabled
         let preventsAutomaticSleep = isLongRun || isSingleVideoSaveBenchmark
-            || arguments.contains("-ShotGuideUITestRecordingPreviewCadence")
+            || LaunchArguments.contains(arguments, .uiTestRecordingPreviewCadence)
         if preventsAutomaticSleep { UIApplication.shared.isIdleTimerDisabled = true }
         defer { if preventsAutomaticSleep { UIApplication.shared.isIdleTimerDisabled = idleDisabled } }
         do {
-            guard arguments.contains("-ShotGuideUITestNoPreferencePersistence") else {
+            guard LaunchArguments.contains(arguments, .uiTestNoPreferencePersistence) else {
                 throw error("Recording acceptance requires disabled preference persistence.")
             }
-            guard let raw = argument("-ShotGuideUITestRecordingMode"),
+            guard let raw = argument(.uiTestRecordingMode),
                   let requestedMode = CameraMode(rawValue: raw),
                   requestedMode.requiresVideoRecording || isLongRun else {
                 throw error("An explicit recording mode is required.")
             }
             mode = requestedMode
-            cycles = min(10, max(1, argument("-ShotGuideUITestRecordingCycles").flatMap(Int.init) ?? 5))
+            cycles = min(10, max(1, argument(.uiTestRecordingCycles).flatMap(Int.init) ?? 5))
             duration = min(isLongRun ? (isPerformanceSoak ? 4_500 : 1_800) : 10,
-                max(1, argument("-ShotGuideUITestRecordingSeconds").flatMap(Double.init) ?? 3))
-            creatorSingle = arguments.contains("-ShotGuideUITestRecordingCreatorSingle")
+                max(1, argument(.uiTestRecordingSeconds).flatMap(Double.init) ?? 3))
+            creatorSingle = LaunchArguments.contains(arguments, .uiTestRecordingCreatorSingle)
             await save("running")
             try await wait("initial_camera_ready", timeout: 60) { self.ready && !self.camera.availableModes.isEmpty }
             availableModes = camera.availableModes.map(\.rawValue)
@@ -229,12 +229,12 @@ final class CameraRecordingRepeatProbe {
             guard access == .authorized || access == .limited else {
                 throw error("Photos read/write access is required for saved-resource acceptance: \(access.rawValue)")
             }
-            if isLongRun, arguments.contains("-ShotGuideUITestLongRunInspectOnly") {
+            if isLongRun, LaunchArguments.contains(arguments, .uiTestLongRunInspectOnly) {
                 phase = "preflight_completed"
                 await save("completed")
                 return
             }
-            if isLongRun, let path = argument("-ShotGuideUITestLongRunCleanupManifest") {
+            if isLongRun, let path = argument(.uiTestLongRunCleanupManifest) {
                 try await cleanup(path)
                 return
             }
@@ -243,12 +243,12 @@ final class CameraRecordingRepeatProbe {
             var settings = camera.settings
             settings.mode = mode
             settings.timeLapseIntervalSeconds = 0
-            settings.horizonLockMode = arguments.contains("-ShotGuideDebugHorizon") ? .lock360 : .off
-            if arguments.contains("-ShotGuideDebugFront") {
+            settings.horizonLockMode = LaunchArguments.contains(arguments, .debugHorizon) ? .lock360 : .off
+            if LaunchArguments.contains(arguments, .debugFront) {
                 settings.position = .front
                 settings.lensID = nil
             }
-            settings.videoResolution = argument("-ShotGuideUITestRecordingResolution")
+            settings.videoResolution = argument(.uiTestRecordingResolution)
                 .flatMap(CaptureVideoResolution.init(rawValue:)) ?? .hd1080
             settings.frameRate = isLongRun && mode == .slowMotion ? 120 : 30
             if isSingleVideoSaveBenchmark {
@@ -258,21 +258,21 @@ final class CameraRecordingRepeatProbe {
                 // CRTSAV1005: compare the same explicit capture/effect plan;
                 // the user's persisted modes remain untouched.
                 settings.creatorSingleSensor = mode == .creator
-                settings.aspectRatio = argument("-ShotGuideUITestRecordingAspect")
+                settings.aspectRatio = argument(.uiTestRecordingAspect)
                     .flatMap(CameraAspectRatio.init(rawValue:)) ?? .fourByThree
                 settings.softwareApertureEnabled = false
                 settings.timeLapseIntervalSeconds = 0
-                settings.frameRate = argument("-ShotGuideUITestRecordingFPS").flatMap(Double.init) ?? 30
+                settings.frameRate = argument(.uiTestRecordingFPS).flatMap(Double.init) ?? 30
             }
             // MCRES1029C: per-side overrides so a 4K + FHD mix can be probed.
-            settings.dualFrontVideoResolution = argument("-ShotGuideUITestRecordingFrontResolution")
+            settings.dualFrontVideoResolution = argument(.uiTestRecordingFrontResolution)
                 .flatMap(CaptureVideoResolution.init(rawValue:)) ?? settings.videoResolution
-            settings.dualBackVideoResolution = argument("-ShotGuideUITestRecordingBackResolution")
+            settings.dualBackVideoResolution = argument(.uiTestRecordingBackResolution)
                 .flatMap(CaptureVideoResolution.init(rawValue:)) ?? settings.videoResolution
             settings.dualFrontFrameRate = 30
             settings.dualBackFrameRate = 30
-            if arguments.contains("-ShotGuideUITestRecordingPreviewCadence") {
-                let fps = argument("-ShotGuideUITestRecordingFPS").flatMap(Double.init) ?? 30
+            if LaunchArguments.contains(arguments, .uiTestRecordingPreviewCadence) {
+                let fps = argument(.uiTestRecordingFPS).flatMap(Double.init) ?? 30
                 settings.frameRate = fps
                 settings.dualFrontFrameRate = fps
                 settings.dualBackFrameRate = fps
@@ -280,8 +280,8 @@ final class CameraRecordingRepeatProbe {
             settings.videoCodec = .hevc
             settings.hdrEnabled = false
             settings.multiCamProcessingMode = .hardwareOnly
-            if arguments.contains("-ShotGuideUITestRecordingPreviewCadence"),
-               arguments.contains("-ShotGuideUITestRecordingSoftwarePreview") {
+            if LaunchArguments.contains(arguments, .uiTestRecordingPreviewCadence),
+               LaunchArguments.contains(arguments, .uiTestRecordingSoftwarePreview) {
                 settings.multiCamProcessingMode = .softwareAndHardware
             }
             settings.includeAudio = mode.resolvedAudioInclusion(requested: true)
@@ -291,11 +291,11 @@ final class CameraRecordingRepeatProbe {
             settings.backgroundCompositionEnabled = true
             // WAVFIX1004: allow an explicit audio/PIP acceptance plan when a
             // device has no GPS fix, without inventing HUD location samples.
-            settings.setRideHUDEnabledForRecording(!arguments.contains("-ShotGuideUITestRecordingWithoutHUD"))
+            settings.setRideHUDEnabledForRecording(!LaunchArguments.contains(arguments, .uiTestRecordingWithoutHUD))
             settings.rideHUDStyle = .dashboard
             camera.applySettings(settings, restoringModePreferences: true)
             try await wait("mode_ready") { self.ready && self.camera.settings.mode == self.mode }
-            if isLongRun, let path = argument("-ShotGuideUITestLongRunRecoverManifest") {
+            if isLongRun, let path = argument(.uiTestLongRunRecoverManifest) {
                 try await recoverLongVideo(path)
                 phase = "completed"
                 try await Task.detached(priority: .utility) { [probe, directory] in
@@ -332,7 +332,7 @@ final class CameraRecordingRepeatProbe {
                 }
                 // ROTAUT1005: explicit pane selection for physical recording
                 // acceptance; NoPreferencePersistence preserves user choices.
-                if let raw = argument("-ShotGuideUITestRecordingRotation"),
+                if let raw = argument(.uiTestRecordingRotation),
                    let rotation = CameraSensorRotation(rawValue: raw), !creatorSingle {
                     let revision = camera.orientationApplicationRevision
                     camera.setDualPaneRotation(rotation, pane: .front)
@@ -346,7 +346,7 @@ final class CameraRecordingRepeatProbe {
             }
             if isSingleVideoSaveBenchmark || isPerformanceSoak {
                 camera.setLUTEditingTarget(.all)
-                if arguments.contains("-ShotGuideUITestRecordingColorEffect") {
+                if LaunchArguments.contains(arguments, .uiTestRecordingColorEffect) {
                     guard let lut = camera.availableLUTs.first(where: {
                         !$0.isIdentity && $0.cube.descriptor.dimension == .threeD
                     }) else { throw error("Color-effect acceptance requires an installed 3D LUT") }
@@ -357,10 +357,10 @@ final class CameraRecordingRepeatProbe {
                 }
             }
             settings = camera.settings
-            if arguments.contains("-ShotGuideUITestRecordingStartRecovery") {
+            if LaunchArguments.contains(arguments, .uiTestRecordingStartRecovery) {
                 try await verifyRecordingStartRecovery(restoring: settings)
             }
-            if let rawRecoveryID = argument("-ShotGuideUITestRecordingRecoverJob") {
+            if let rawRecoveryID = argument(.uiTestRecordingRecoverJob) {
                 guard let recoveryID = UUID(uuidString: rawRecoveryID) else {
                     throw error("Invalid recovery job ID")
                 }
@@ -659,7 +659,7 @@ final class CameraRecordingRepeatProbe {
             // The operator derives this budget from the same-quality pilot's
             // original/derivative sizes, with temporary copies and free margin.
             // Missing space never triggers quality reduction or user cleanup.
-            guard let required = argument("-ShotGuideUITestMinimumFreeBytes").flatMap(Int64.init), required > 0 else {
+            guard let required = argument(.uiTestMinimumFreeBytes).flatMap(Int64.init), required > 0 else {
                 throw error("Performance capture requires an explicit storage budget from its pilot plan")
             }
             let free = await Task.detached(priority: .utility) {
@@ -716,7 +716,7 @@ final class CameraRecordingRepeatProbe {
         guard camera.isRecording, recordingEpoch() == epoch, camera.settings.mode == mode else {
             throw error("Recording ended or changed its mode/epoch before stop, cycle \(cycle)")
         }
-        if arguments.contains("-ShotGuideUITestRecordingPreviewCadence"), expectsPIP {
+        if LaunchArguments.contains(arguments, .uiTestRecordingPreviewCadence), expectsPIP {
             await add("recording_preview_cadence", cycle: cycle, start: start,
                       fields: await camera.dualPreviewService.recordingPreviewCadenceReadback())
         }
@@ -739,7 +739,7 @@ final class CameraRecordingRepeatProbe {
             throw error("Missing/duplicate processing job ID, cycle \(cycle)")
         }
         let metadata = camera.recentResult?.metadata ?? [:]
-        if arguments.contains("-ShotGuideUITestRecordingRealtimePiP"), expectsPIP {
+        if LaunchArguments.contains(arguments, .uiTestRecordingRealtimePiP), expectsPIP {
             await add("realtime_pip_result", cycle: cycle, start: stop,
                 fields: ["composition": metadata["realtimeComposition"] ?? "missing",
                          "fallback_reason": metadata["realtimeCompositionFallbackReason"] ?? "",
@@ -783,14 +783,14 @@ final class CameraRecordingRepeatProbe {
         }
         try await finishDerivatives(uuid, expectsPIP: expectsPIP, cycle: cycle)
         let identifiers = probe.videoIdentifiers(for: id)
-        let requiresDistinctDerivative = !arguments.contains("-ShotGuideUITestRecordingNativeOutputOnly")
+        let requiresDistinctDerivative = !LaunchArguments.contains(arguments, .uiTestRecordingNativeOutputOnly)
         guard !identifiers.isEmpty, Set(originals).isSubset(of: Set(identifiers)),
               (!requiresDistinctDerivative || !Set(identifiers).subtracting(originals).isEmpty),
               assetsBeforeCycle.isDisjoint(with: identifiers) else {
             throw error("Missing or reused Photos assets for \(id)")
         }
         if isSingleVideoSaveBenchmark,
-           arguments.contains("-ShotGuideUITestRecordingNativeOutputOnly"),
+           LaunchArguments.contains(arguments, .uiTestRecordingNativeOutputOnly),
            (identifiers.count != 1 || Set(identifiers) != Set(originals)) {
             throw error("Plain Creator must preserve one native movie without a duplicate encode")
         }
@@ -929,7 +929,7 @@ final class CameraRecordingRepeatProbe {
     }
 
     private func photos() async throws {
-        requestedPhotoCaptures = min(100, max(1, argument("-ShotGuideUITestLongRunPhotoCount").flatMap(Int.init) ?? 100))
+        requestedPhotoCaptures = min(100, max(1, argument(.uiTestLongRunPhotoCount).flatMap(Int.init) ?? 100))
         var settings = camera.settings
         settings.saveToPhotos = true
         settings.outputStoragePolicy = .originalAndProcessed
@@ -940,7 +940,7 @@ final class CameraRecordingRepeatProbe {
         camera.applySettings(settings)
         try await wait("photo_settings_ready") { self.ready && self.camera.settings.mode == self.mode }
         let firstIndex: Int
-        if let path = argument("-ShotGuideUITestLongRunResumePhotoReport") {
+        if let path = argument(.uiTestLongRunResumePhotoReport) {
             try await recoverInterruptedMultiPhoto(path)
             firstIndex = 1
         } else { firstIndex = 0 }
@@ -959,7 +959,7 @@ final class CameraRecordingRepeatProbe {
             guard let captured = camera.recentResult else { throw error("New shutter has no capture result") }
             // NGT1016A: shutter-latency-only run. Records shutter-to-originals and shutter-to-ready,
             // then skips the post-processing/composition wait (that is measured elsewhere).
-            if arguments.contains("-ShotGuideUITestShutterOnly") {
+            if LaunchArguments.contains(arguments, .uiTestShutterOnly) {
                 await add("photo_shutter_to_result", cycle: index, start: start,
                     fields: ["capture_timestamp": ISO8601DateFormatter().string(from: captured.capturedAt)])
                 try await wait("photo_\(index)_shutter_only_ready", timeout: 60) { self.ready }

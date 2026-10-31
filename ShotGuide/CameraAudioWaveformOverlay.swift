@@ -279,7 +279,7 @@ private struct AdjustableAudioWaveformCard: View {
     @State private var testNormalizedY: Double?
     @State private var testScale: Double?
     private var isolatesWidgetPreferences: Bool {
-        ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestNoPreferencePersistence")
+        LaunchArguments.contains(ProcessInfo.processInfo.arguments, .uiTestNoPreferencePersistence)
     }
     #endif
 

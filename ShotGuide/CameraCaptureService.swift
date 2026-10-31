@@ -189,7 +189,7 @@ actor CameraCaptureService {
     private var metadataOutput = AVCaptureMetadataOutput()
     private let cinematicMetadataMonitor: CinematicMetadataMonitor
     private let focusStackMerger = FocusStackMerger()
-    private let frameQueue = DispatchQueue(label: "com.taption.shotguide.camera.frames")
+    private let frameQueue = DispatchQueue(label: "com.taption.shotguide.camera.frames", qos: .userInitiated) // HWPATH-H5: capture callbacks (Horizon render, writer appends) run ahead of utility work.
     private let depthFrameQueue = DispatchQueue(label: "com.taption.shotguide.camera.depth")
     private let audioWaveformQueue = DispatchQueue(label: "com.taption.shotguide.camera.audio.waveform")
     private let videoDataMultiplexer = CameraVideoDataMultiplexer()
@@ -3794,31 +3794,15 @@ actor CameraCaptureService {
         expectsAudio: Bool
     ) async throws -> [String: String] {
         do {
-            let readback = try await MediaTrackReadback.validateMovie(
+            let result = try await RecordingReadbackVerifier.verify(
                 at: url,
+                label: "Recording",
                 expectsAudio: expectsAudio,
-                label: "Recording"
+                maximumVideoForwardPTSGapSeconds: RecordingReadbackVerifier.singleCameraForwardGapLimitSeconds
             )
-            let asset = AVURLAsset(url: url)
-            guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-                throw CaptureError.captureFailed("The recording has no video track.")
-            }
-            async let naturalSize = track.load(.naturalSize)
-            async let nominalFrameRate = track.load(.nominalFrameRate)
-            async let preferredTransform = track.load(.preferredTransform)
-            let trackValues = try await (naturalSize, nominalFrameRate, preferredTransform)
-            let geometry = try MediaTrackGeometryValidator.validate(
-                naturalSize: trackValues.0,
-                preferredTransform: trackValues.2
-            )
-            let measuredDuration = max(
-                readback.video.maximumEndSeconds - readback.video.minimumPresentationSeconds,
-                0
-            )
-            let measuredFrameRate = measuredDuration > 0
-                ? Double(readback.video.sampleCount) / measuredDuration
-                : 0
-            try await validateVideoFrameDecode(at: url)
+            let readback = result.timeline
+            let geometry = result.geometry
+            let measuredFrameRate = result.measuredFrameRate
             let videoStart = readback.video.minimumPresentationSeconds
             let audioStart = readback.firstAudioPresentationSeconds
             let metadata: [String: String] = [
@@ -3830,7 +3814,7 @@ actor CameraCaptureService {
                 "recordingPresentationWidth": String(geometry.presentationWidth),
                 "recordingPresentationHeight": String(geometry.presentationHeight),
                 "recordingTrackRotationDegrees": String(format: "%.3f", geometry.rotationDegrees),
-                "recordingNominalFrameRate": String(Double(trackValues.1)),
+                "recordingNominalFrameRate": String(Double(result.nominalFrameRate)),
                 "recordingMeasuredFrameRate": String(format: "%.3f", measuredFrameRate),
                 "recordingDurationSeconds": String(format: "%.6f", readback.durationSeconds),
                 "recordingVideoSampleCount": String(readback.video.sampleCount),
@@ -3860,7 +3844,7 @@ actor CameraCaptureService {
                 "recording_track_readback",
                 fields: readback.timelineDiagnosticFields.merging([
                     "file_extension": url.pathExtension.lowercased(),
-                    "nominal_frame_rate": String(Double(trackValues.1)),
+                    "nominal_frame_rate": String(Double(result.nominalFrameRate)),
                     "measured_frame_rate": String(format: "%.3f", measuredFrameRate),
                     "encoded_width": String(geometry.encodedWidth),
                     "encoded_height": String(geometry.encodedHeight),
@@ -3880,32 +3864,6 @@ actor CameraCaptureService {
             )
             throw CameraMediaReadbackAdapter.captureError(error)
         }
-    }
-
-    private static func validateVideoFrameDecode(at url: URL) async throws {
-        let asset = AVURLAsset(url: url)
-        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-            throw CaptureError.captureFailed("The recording video track could not be decoded.")
-        }
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(
-            track: track,
-            outputSettings: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-            ]
-        )
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else {
-            throw CaptureError.captureFailed("The recording video decoder could not be configured.")
-        }
-        reader.add(output)
-        guard reader.startReading(),
-              let sample = output.copyNextSampleBuffer(),
-              CMSampleBufferGetNumSamples(sample) > 0,
-              CMSampleBufferGetImageBuffer(sample) != nil else {
-            throw reader.error ?? CaptureError.captureFailed("Decoding the first frame of the recording failed.")
-        }
-        reader.cancelReading()
     }
 
     private func retimedVideoResult(_ result: CaptureResult) async throws -> CaptureResult {
@@ -4838,7 +4796,7 @@ actor CameraCaptureService {
             videoFormatInventory: videoFormatInventory,
             preflightedVideoFormatSelection: horizonSupportResolution.videoFormatSelection
         )
-        if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestInjectSingleGraphFailure"),
+        if LaunchArguments.has(.uiTestInjectSingleGraphFailure),
            lastConfiguredSettings != nil, !didInjectConfigurationFailure {
             didInjectConfigurationFailure = true
             CameraDiagnostics.shared.record("single_graph_failure_injected", fields: ["mode": settings.mode.rawValue])
@@ -7212,7 +7170,7 @@ actor CameraCaptureService {
     // STAB270001: settled connection readback for explicit real-device validation only.
     func stabilizationProbeReadback() -> [String: String] {
         guard CameraPerformanceProbe.enabled,
-              ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceStabilization") else { return [:] }
+              LaunchArguments.has(.uiTestPerformanceStabilization) else { return [:] }
         var fields: [String: String] = [
             "service_strength": currentSettings.shakeStabilizationStrength.rawValue,
             "service_fallback": currentSettings.stabilization.rawValue,
@@ -7293,8 +7251,8 @@ actor CameraCaptureService {
     func setPreviewStabilizationForLatencyProbe(captureMatched: Bool) {
         let arguments = ProcessInfo.processInfo.arguments
         guard CameraPerformanceProbe.enabled,
-              arguments.contains("-ShotGuideUITestPerformanceStabilization"),
-              arguments.contains("-ShotGuideUITestNoPreferencePersistence") else { return }
+              LaunchArguments.contains(arguments, .uiTestPerformanceStabilization),
+              LaunchArguments.contains(arguments, .uiTestNoPreferencePersistence) else { return }
         if captureMatched {
             let output = videoDataOutput
             guard let connection = output.connection(with: .video) else { return }

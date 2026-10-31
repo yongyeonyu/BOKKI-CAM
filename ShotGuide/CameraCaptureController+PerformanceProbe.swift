@@ -74,7 +74,7 @@ extension CameraCaptureController {
     /// per-launch token and rejects any readback that does not carry it back.
     fileprivate static var uitestRunToken: String? {
         let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-ShotGuideUITestRunToken") else { return nil }
+        guard let index = LaunchArguments.index(in: arguments, .uiTestRunToken) else { return nil }
         let valueIndex = arguments.index(after: index)
         guard valueIndex < arguments.endIndex else { return nil }
         return arguments[valueIndex]
@@ -88,7 +88,7 @@ extension CameraCaptureController {
 
     func startPerformanceProbeIfRequested() {
         guard CameraPerformanceProbe.enabled, performanceTask == nil else { return }
-        if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestRecordingRepeat") {
+        if LaunchArguments.has(.uiTestRecordingRepeat) {
             #if SHOTGUIDE_RECORDING_ACCEPTANCE
             performanceTask = Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -109,15 +109,13 @@ extension CameraCaptureController {
             let wasBatteryMonitoringEnabled = UIDevice.current.isBatteryMonitoringEnabled
             UIDevice.current.isBatteryMonitoringEnabled = true
             defer { UIDevice.current.isBatteryMonitoringEnabled = wasBatteryMonitoringEnabled }
-            let horizonOnly = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceHorizonOnly")
-            let recordingOnly = horizonOnly || ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceVideoOnly")
-            let launchOnly = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceLaunchOnly")
+            let horizonOnly = LaunchArguments.has(.uiTestPerformanceHorizonOnly)
+            let recordingOnly = horizonOnly || LaunchArguments.has(.uiTestPerformanceVideoOnly)
+            let launchOnly = LaunchArguments.has(.uiTestPerformanceLaunchOnly)
             // MODBEN1002: opt-in timing only; production mode selection is unchanged.
-            let modesOnly = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestModeBenchmark")
+            let modesOnly = LaunchArguments.has(.uiTestModeBenchmark)
             var plannedModeTransitions = 20
-            let multiCamHorizonReadback = ProcessInfo.processInfo.arguments.contains(
-                "-ShotGuideUITestPerformanceMultiCamHorizon"
-            )
+            let multiCamHorizonReadback = LaunchArguments.has(.uiTestPerformanceMultiCamHorizon)
             let probe = CameraPerformanceProbe.shared
             let runID = UUID().uuidString
             let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -206,7 +204,7 @@ extension CameraCaptureController {
                 if let error { report["error"] = error }
                 if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
                     try? data.write(to: directory.appendingPathComponent("measurements.json"), options: .atomic)
-                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestStabilizationPairStrength") {
+                    if LaunchArguments.has(.uiTestStabilizationPairStrength) {
                         try? data.write(to: directory.deletingLastPathComponent().appendingPathComponent("pair-latest.json"), options: .atomic)
                     }
                     self.performanceReadbackValue = "state=\(status);run=\(runID)\(runTokenField);report=" + String(data: data, encoding: .utf8)!
@@ -459,11 +457,11 @@ extension CameraCaptureController {
                 ])
                 try await wait("built_in_luts", timeout: 60) { self.availableLUTs.count >= 6 }
                 add("launch_to_lut_ready", began)
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceLaunchOnly") {
+                if LaunchArguments.has(.uiTestPerformanceLaunchOnly) {
                     save("completed")
                     return
                 }
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestActionHighMatchedArm") {
+                if LaunchArguments.has(.uiTestActionHighMatchedArm) {
                     await runActionHighMotionComparisonProbe()
                     return
                 }
@@ -681,25 +679,25 @@ extension CameraCaptureController {
                             && self.settings.videoResolution == requested.videoResolution
                     }
                 }
-                if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceStabilization") {
+                if LaunchArguments.has(.uiTestPerformanceStabilization) {
                     let arguments = ProcessInfo.processInfo.arguments
-                    let physicalShake = arguments.contains("-ShotGuideUITestPerformanceStabilizationPhysical")
+                    let physicalShake = LaunchArguments.contains(arguments, .uiTestPerformanceStabilizationPhysical)
                     let selectedChoice: VideoStabilizationChoice?
-                    if let index = arguments.firstIndex(of: "-ShotGuideUITestStabilizationChoice") {
+                    if let index = LaunchArguments.index(in: arguments, .uiTestStabilizationChoice) {
                         guard arguments.indices.contains(index + 1),
                               let choice = VideoStabilizationChoice(rawValue: arguments[index + 1]) else {
                             throw NSError(domain: "ACTION2701.invalidChoice", code: 1)
                         }
                         selectedChoice = choice
                     } else { selectedChoice = nil }
-                    let pairStrengthIndex = arguments.firstIndex(of: "-ShotGuideUITestStabilizationPairStrength")
+                    let pairStrengthIndex = LaunchArguments.index(in: arguments, .uiTestStabilizationPairStrength)
                     var pairStrength: ShakeStabilizationStrength?
                     var pairStart: TimeInterval?
                     if let index = pairStrengthIndex {
                         guard physicalShake, index + 1 < arguments.count,
                               let strength = ShakeStabilizationStrength(rawValue: arguments[index + 1]),
                               strength == .off || strength == .high,
-                              let startIndex = arguments.firstIndex(of: "-ShotGuideUITestStabilizationPairStart"),
+                              let startIndex = LaunchArguments.index(in: arguments, .uiTestStabilizationPairStart),
                               startIndex + 1 < arguments.count,
                               let start = Double(arguments[startIndex + 1]), start.isFinite else {
                             throw NSError(domain: "STABPAIR01.invalidArguments", code: 1)
@@ -1061,7 +1059,7 @@ extension CameraCaptureController {
                     updated.horizonLockMode = horizonOnly || !index.isMultiple(of: 2) ? .lock360 : .off
                     applySettings(updated)
                     try await wait("recording_ready") { ready() && self.settings.horizonLockMode == updated.horizonLockMode }
-                    let physicalRotation = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformancePhysicalRotation")
+                    let physicalRotation = LaunchArguments.has(.uiTestPerformancePhysicalRotation)
                     if physicalRotation {
                         publishDiagnosticsStatus("Rotation test: hold upright. Recording starts in 10 seconds.")
                         try await Task.sleep(for: .seconds(10))
@@ -1072,7 +1070,7 @@ extension CameraCaptureController {
                     try await wait("recording_started") { self.isRecording }
                     let measuredRecordingEpoch = recordingEpoch
                     add("record_start", start, fields: ["iteration": String(index)])
-                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceRuntimeReset") {
+                    if LaunchArguments.has(.uiTestPerformanceRuntimeReset) {
                         try await Task.sleep(for: .seconds(2))
                         let interruptedSession = previewSession
                         let interruptedSettings = settings
@@ -1124,7 +1122,7 @@ extension CameraCaptureController {
                         "original_asset_ids": originalIdentifiers.joined(separator: ","),
                         "readback": captureReliabilityReadbackValue
                     ])
-                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPerformanceWaitForProcessing"),
+                    if LaunchArguments.has(.uiTestPerformanceWaitForProcessing),
                        let jobID = self.recentResult?.metadata["processingJobID"] {
                         try await wait("video_processed", timeout: 180) { probe.hasCompletedVideoJob(jobID) }
                         add("record_stop_to_priority_processed_library", stop, fields: [
@@ -1214,7 +1212,7 @@ extension CameraCaptureController {
     @MainActor
     func runActionHighMotionComparisonProbe() async {
         let arguments = ProcessInfo.processInfo.arguments
-        guard let armIndex = arguments.firstIndex(of: "-ShotGuideUITestActionHighMatchedArm"),
+        guard let armIndex = LaunchArguments.index(in: arguments, .uiTestActionHighMatchedArm),
               arguments.indices.contains(armIndex + 1) else { return }
         let arm = arguments[armIndex + 1]
         guard ["high1", "action1", "action2", "high2"].contains(arm) else {
