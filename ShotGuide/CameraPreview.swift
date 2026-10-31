@@ -2956,6 +2956,8 @@ final class MultiCamPreviewView: UIView {
         // PIPTST1004: XCTest's bounding-corner pinch can hit the overlaid
         // sensor menu. Expose the actual pane interior only in this UI test;
         // touches still go through the native pinch recognizer.
+        // HWPATH-REL: test-only flag; not compiled into Release.
+        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
         if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestPiPGestures") {
             for pane in MultiCamPreviewPane.allCases {
                 let frame = frames[pane] ?? .zero
@@ -2968,6 +2970,7 @@ final class MultiCamPreviewView: UIView {
             }
             accessibilityElements = [frontLayerView, backLayerView, frontGestureTarget, backGestureTarget]
         }
+        #endif
         if let customization, customization.enabled.contains("multi") {
             let frontFirst = customization.zIndex("front", key: "multi") > customization.zIndex("back", key: "multi")
             bringSubviewToFront(container(for: frontFirst ? .front : .back))
