@@ -101,7 +101,9 @@ struct AdjustableAudioWaveformOverlay: View {
     let safeTop: CGFloat
     let safeLeading: CGFloat
     let orientation: CameraInterfaceOrientation
-    /// ROTWID1031: device rotation; each card turns in place like the other floating widgets.
+    /// MICLAND1101: device rotation. The caller turns the whole overlay into an upright landscape canvas
+    /// (`CameraLandscapeOverlayModifier`), so the cards keep their stack and the set reaches every edge;
+    /// here it only maps a screen-space drag into that canvas.
     let rotationDegrees: Double
     /// MICGRP1031: the cards move only together, as one set.
     @AppStorage("camera.waveform.group.offsetX") private var groupOffsetX = 0.0
@@ -152,17 +154,16 @@ struct AdjustableAudioWaveformOverlay: View {
                             safeTop: safeTop,
                             safeLeading: safeLeading,
                             orientation: orientation,
-                            dockedSlotScale: maximumDisplayedScale,
-                            rotationDegrees: rotationDegrees
+                            dockedSlotScale: maximumDisplayedScale
                         )
                     }
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                        .updating($groupDrag) { value, state, _ in state = value.translation }
+                        .updating($groupDrag) { value, state, _ in state = canvasTranslation(value.translation) }
                         .onEnded { value in
-                            let offset = groupOffset(translation: value.translation, in: proxy.size)
+                            let offset = groupOffset(translation: canvasTranslation(value.translation), in: proxy.size)
                             // DRAGDIAG1031: which clamp held the set at release, for the landscape lock report.
                             let rawY = groupOffsetY + value.translation.height
                             CameraDiagnostics.shared.record("audio_group_drag_ended", fields: [
@@ -193,6 +194,14 @@ struct AdjustableAudioWaveformOverlay: View {
         .onPreferenceChange(AudioWidgetScalePreferenceKey.self) { values in
             if displayedScales != values { displayedScales = values }
         }
+    }
+
+    /// MICLAND1101: the overlay is drawn turned by `rotationDegrees`; a finger's screen movement is turned
+    /// back so the set follows the finger.
+    private func canvasTranslation(_ t: CGSize) -> CGSize {
+        guard HUDLandscapeLayout.isQuarterTurn(rotationDegrees) else { return t }
+        let r = -rotationDegrees * .pi / 180
+        return CGSize(width: t.width * cos(r) - t.height * sin(r), height: t.width * sin(r) + t.height * cos(r))
     }
 
     /// WGSNAP1031: the set may go anywhere on screen; it is clamped by the cards' real extent while
@@ -261,7 +270,6 @@ private struct AdjustableAudioWaveformCard: View {
     let safeLeading: CGFloat
     let orientation: CameraInterfaceOrientation
     let dockedSlotScale: Double
-    let rotationDegrees: Double
 
     @AppStorage private var storedNormalizedX: Double
     @AppStorage private var storedNormalizedY: Double
@@ -334,8 +342,7 @@ private struct AdjustableAudioWaveformCard: View {
         safeTop: CGFloat,
         safeLeading: CGFloat,
         orientation: CameraInterfaceOrientation,
-        dockedSlotScale: Double,
-        rotationDegrees: Double
+        dockedSlotScale: Double
     ) {
         self.snapshot = snapshot
         self.index = index
@@ -347,7 +354,6 @@ private struct AdjustableAudioWaveformCard: View {
         self.safeLeading = safeLeading
         self.orientation = orientation
         self.dockedSlotScale = dockedSlotScale
-        self.rotationDegrees = rotationDegrees
         let key = Self.storageKey(for: snapshot.routeID)
         _storedNormalizedX = AppStorage(
             wrappedValue: Self.defaultX(index: index, slotCount: slotCount),
@@ -398,8 +404,6 @@ private struct AdjustableAudioWaveformCard: View {
             .scaleEffect(baseWidth / referenceSize.width)
             .frame(width: baseWidth, height: baseHeight)
             .clipped()
-            .rotationEffect(.degrees(rotationDegrees))
-            .animation(.easeInOut(duration: 0.2), value: rotationDegrees)
             .overlay {
                 if isEditing {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)

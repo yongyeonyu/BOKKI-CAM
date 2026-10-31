@@ -506,7 +506,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 let raster = camera.dualPaneOutputSize(for: mainPane)
                 guard raster.width > 0, raster.height > 0 else { return nil }
                 let quarterTurn = Int(camera.dualPaneRotationAngle(for: mainPane).rounded()) % 180 == 90
-                let upright = quarterTurn ? CGSize(width: raster.height, height: raster.width) : raster
+                var upright = quarterTurn ? CGSize(width: raster.height, height: raster.width) : raster
+                // MCPIPLAND1101: held sideways, the portrait UI shows the picture turned a quarter, so the
+                // main image box on screen has the turned aspect; without this it shrank to a small box.
+                if Int(abs(cameraContentRotationDegrees).rounded()) % 180 == 90 {
+                    upright = CGSize(width: upright.height, height: upright.width)
+                }
                 let global = proxy.frame(in: .global)
                 let screen = CGRect(x: global.minX - proxy.safeAreaInsets.leading, y: global.minY - safeTop,
                                     width: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing,
@@ -3004,6 +3009,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             orientation: orientation,
             rotationDegrees: cameraContentRotationDegrees
         )
+        // MICLAND1101: held sideways, the mic set lives in an upright landscape canvas like the HUD.
+        .modifier(CameraLandscapeOverlayModifier(bounds: { CGRect(origin: .zero, size: $0) },
+                                                 rotationDegrees: cameraContentRotationDegrees))
     }
 
     private func recordCameraViewport(_ proxy: GeometryProxy, reason: String) {

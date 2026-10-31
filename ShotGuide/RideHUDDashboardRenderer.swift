@@ -6,9 +6,10 @@ import UIKit
 
 /// Geometry shared by the live Dashboard HUD and its video derivative.
 enum RideHUDDashboardLayoutMetrics {
-    static func baseSize(for widget: RideHUDWidgetID, in canvasSize: CGSize, landscapePresentation: Bool = false) -> CGSize {
+    static func baseSize(for widget: RideHUDWidgetID, in canvasSize: CGSize, landscapePresentation: Bool = false,
+                         mapDock: HUDLandscapeMapDock = .right) -> CGSize {
         if landscapePresentation {
-            if widget == .map { return HUDLandscapeLayout.mapRegion(in: canvasSize).size }
+            if widget == .map { return HUDLandscapeLayout.mapRegion(in: canvasSize, dock: mapDock).size }
             let height = canvasSize.height * (widget == .date ? 0.069 : 0.083)
             return CGSize(width: HUDLandscapeLayout.sidebar(in: canvasSize).width / 1.6, height: height)
         }
@@ -94,13 +95,14 @@ enum RideHUDDashboardLayoutMetrics {
     static func placedFrame(for widget: RideHUDWidgetID, layout: RideHUDExportLayout,
                             in canvasSize: CGSize) -> CGRect {
         let value = layout.widgets.first { $0.id == widget.rawValue }
-        let baseSize = baseSize(for: widget, in: canvasSize, landscapePresentation: layout.landscapePresentation)
+        let baseSize = baseSize(for: widget, in: canvasSize, landscapePresentation: layout.landscapePresentation,
+                                mapDock: layout.landscapeMapDock)
         let scale = CGFloat(HUDWidgetSizeSteps.displayScale(value?.scale ?? 1, isMap: widget == .map))
         let size = CGSize(width: baseSize.width * scale, height: baseSize.height * scale)
         if layout.landscapePresentation {
             if widget == .map {
                 return HUDLandscapeLayout.mapFrame(in: canvasSize, normalizedX: value?.normalizedX ?? 0.5,
-                    normalizedY: value?.normalizedY ?? 1, scale: Double(scale))
+                    normalizedY: value?.normalizedY ?? 1, scale: Double(scale), dock: layout.landscapeMapDock)
             }
             let sidebar = HUDLandscapeLayout.sidebar(in: canvasSize)
             return CGRect(x: sidebar.minX + CGFloat(value?.normalizedX ?? 0.5) * sidebar.width - size.width / 2,

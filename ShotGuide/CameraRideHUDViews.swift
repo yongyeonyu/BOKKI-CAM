@@ -498,8 +498,19 @@ struct RideDashboardHUD: View {
                 if widget == .map { preserveMapDock(&updated, limits: limits.y) }
                 updateWidget(updated, for: widget, in: size)
             }
-            .onEnded { _ in
+            .onEnded { value in
                 guard dragOrigins.removeValue(forKey: widget) != nil else { return }
+                // HUDMAPDOCK1101: in landscape, dropping the map in the right column or along the bottom docks
+                // it there; the saved video uses the same dock.
+                if widget == .map, landscapePresentation,
+                   let dock = HUDLandscapeLayout.dock(forDropAt: value.location, in: size),
+                   dock != layout.landscapeMapDock {
+                    layout.landscapeMapDock = dock
+                    var placed = layout.layout(for: .map)
+                    placed.normalizedX = 0.5
+                    placed.normalizedY = dock == .right ? 1 : 0.5
+                    layout.set(placed, for: .map)
+                }
                 recordCommittedInteraction(for: widget, action: "drag")
                 onLayoutChanged()
             }
@@ -626,12 +637,13 @@ struct RideDashboardHUD: View {
 
     private func dragWidth(for widget: RideHUDWidgetID, in size: CGSize) -> CGFloat {
         guard landscapePresentation else { return size.width }
-        return widget == .map ? HUDLandscapeLayout.mapRegion(in: size).width : HUDLandscapeLayout.sidebar(in: size).width
+        return widget == .map ? HUDLandscapeLayout.mapRegion(in: size, dock: layout.landscapeMapDock).width
+            : HUDLandscapeLayout.sidebar(in: size).width
     }
 
     private func mapBaseSize(in size: CGSize) -> CGSize {
         // HUDVPT1009: only the map changes canvas; telemetry preferences stay intact.
-        landscapePresentation ? HUDLandscapeLayout.mapRegion(in: size).size
+        landscapePresentation ? HUDLandscapeLayout.mapRegion(in: size, dock: layout.landscapeMapDock).size
             : CGSize(width: videoBounds.width, height: videoBounds.height * 0.18)
     }
 

@@ -38,10 +38,30 @@ def colour_gate(s: float, v: float) -> float:
     return min(1.0, max(0.0, (s - 0.12) / 0.22)) * min(1.0, v / 0.18)
 
 
-def grade_with(keep, grey_tint):
+def skin_weight(h: float, s: float, v: float) -> float:
+    # LUTSKIN1101 (user): faces turned half skin, half grey because skin sits on the red band's fade.
+    # Only the narrow skin range keeps colour — orange-red hue 10–34°, saturation 0.18–0.52, lit (v > 0.35).
+    # LUTSKIN1101B (user: "Berlin became a plain picture"): the first, wider range kept wood, walls and warm
+    # light in colour too, so it was narrowed to this window.
+    sat = min(1.0, max(0.0, (s - 0.18) / 0.08)) * min(1.0, max(0.0, (0.52 - s) / 0.08))
+    return band(h, 22, 6, 12) * sat * min(1.0, max(0.0, (v - 0.35) / 0.15))
+
+
+def grade_with(keep, grey_tint, keep_skin=False):
     def grade(r: float, g: float, b: float):
         h, s, v = colorsys.rgb_to_hsv(r, g, b)
         w = keep(h) * colour_gate(s, v)
+        if keep_skin:
+            k = skin_weight(h, s, v)
+            if k > 0:
+                # Skin is not boosted like the primaries: natural saturation, same tone curve.
+                sr, sg, sb = colorsys.hsv_to_rgb(h, s * 0.85, min(1.0, tone(v) * 0.96))
+                base = grade_plain(r, g, b, h, s, v, w)
+                return tuple(min(1.0, max(0.0, c0 * (1 - k) + c1 * k))
+                             for c0, c1 in zip(base, (sr, sg, sb)))
+        return grade_plain(r, g, b, h, s, v, w)
+
+    def grade_plain(r, g, b, h, s, v, w):
         y = tone(0.2126 * r + 0.7152 * g + 0.0722 * b)
         sh, hi = (1 - y) ** 1.6, y ** 2
         grey = [y + grey_tint[0] * sh + grey_tint[3] * hi, y + grey_tint[1] * sh + grey_tint[4] * hi,
@@ -64,4 +84,5 @@ def write(path: str, title: str, grade) -> None:
 
 if __name__ == "__main__":
     write(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs/berlin_gray.cube", "Berlin",
-          grade_with(primary_weight, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)))   # LUTGRAY1031E: neutral grey
+          grade_with(primary_weight, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),   # LUTGRAY1031E: neutral grey
+                     keep_skin=True))

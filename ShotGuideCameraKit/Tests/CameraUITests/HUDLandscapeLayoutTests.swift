@@ -43,4 +43,22 @@ struct HUDLandscapeLayoutTests {
         #expect(HUDLandscapeLayout.uprightRect(leftDisplay, displaySize: display, rotationDegrees: 90) == upright)
         #expect(HUDLandscapeLayout.uprightRect(rightDisplay, displaySize: display, rotationDegrees: -90) == upright)
     }
+
+    // HUDMAPDOCK1101
+    @Test func bottomDockSitsBelowAndRightOfTheSidebarInsideTheCanvas() {
+        let size = CGSize(width: 782, height: 440)
+        let region = HUDLandscapeLayout.mapRegion(in: size, dock: .bottom)
+        #expect(region.maxY == size.height)
+        #expect(region.maxX == size.width)
+        #expect(region.minX > HUDLandscapeLayout.sidebar(in: size).maxX)
+        let frame = HUDLandscapeLayout.mapFrame(in: size, normalizedX: 0.5, normalizedY: 0.5, scale: 1, dock: .bottom)
+        #expect(region.insetBy(dx: -0.5, dy: -0.5).contains(frame))
+    }
+
+    @Test func dropPointChoosesTheDock() {
+        let size = CGSize(width: 782, height: 440)
+        #expect(HUDLandscapeLayout.dock(forDropAt: CGPoint(x: 760, y: 100), in: size) == .right)
+        #expect(HUDLandscapeLayout.dock(forDropAt: CGPoint(x: 400, y: 420), in: size) == .bottom)
+        #expect(HUDLandscapeLayout.dock(forDropAt: CGPoint(x: 400, y: 100), in: size) == nil)
+    }
 }

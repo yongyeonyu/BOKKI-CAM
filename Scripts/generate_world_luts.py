@@ -112,8 +112,9 @@ def santorini(r, g, b):
 def stockholm(r, g, b):
     y = luma(r, g, b)
     r, g, b = (y + (c - y) * 0.35 for c in (r, g, b))
-    r, g, b = (clamp(c) ** 1.35 * 0.62 for c in (r, g, b))     # under-exposed, highlights held down
-    return (clamp(r * 0.78), clamp(g * 0.92 + 0.008), clamp(b * 1.18 + 0.03))
+    # LUTBRIGHT1101 (user: "too dark"): still a moonlit night, but mid-tones sit near 0.40 instead of 0.25.
+    r, g, b = (clamp(c) ** 1.12 * 0.84 for c in (r, g, b))     # under-exposed, highlights held down
+    return (clamp(r * 0.82 + 0.01), clamp(g * 0.94 + 0.018), clamp(shoulder(b * 1.14 + 0.04)))
 
 
 def amsterdam(r, g, b):

@@ -69,20 +69,25 @@ struct RideHUDExportLayout: Codable, Equatable, Sendable {
     let mapOrientation: RideHUDMapOrientation
     let mapBackgroundEnabled: Bool
     let landscapePresentation: Bool
+    /// HUDMAPDOCK1101: right column or bottom strip in landscape; old journals decode as right.
+    let landscapeMapDock: HUDLandscapeMapDock
 
     // MAPDIR1005: old capture journals retain north-up without resetting layout.
     init(style: RideHUDStyle, opacity: Double, widgets: [RideHUDExportWidget],
          mapOrientation: RideHUDMapOrientation = .northUp, mapBackgroundEnabled: Bool = true,
-         landscapePresentation: Bool = false) {
+         landscapePresentation: Bool = false, landscapeMapDock: HUDLandscapeMapDock = .right) {
         self.style = style
         self.opacity = opacity
         self.widgets = widgets
         self.mapOrientation = mapOrientation
         self.mapBackgroundEnabled = mapBackgroundEnabled
         self.landscapePresentation = landscapePresentation
+        self.landscapeMapDock = landscapeMapDock
     }
 
-    private enum CodingKeys: String, CodingKey { case style, opacity, widgets, mapOrientation, mapBackgroundEnabled, landscapePresentation }
+    private enum CodingKeys: String, CodingKey {
+        case style, opacity, widgets, mapOrientation, mapBackgroundEnabled, landscapePresentation, landscapeMapDock
+    }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -93,6 +98,8 @@ struct RideHUDExportLayout: Codable, Equatable, Sendable {
             .flatMap(RideHUDMapOrientation.init(rawValue:)) ?? .northUp
         mapBackgroundEnabled = try values.decodeIfPresent(Bool.self, forKey: .mapBackgroundEnabled) ?? true
         landscapePresentation = try values.decodeIfPresent(Bool.self, forKey: .landscapePresentation) ?? false
+        landscapeMapDock = (try values.decodeIfPresent(String.self, forKey: .landscapeMapDock))
+            .flatMap(HUDLandscapeMapDock.init(rawValue:)) ?? .right
     }
 
     // Snapshot size includes widget scale; undo it to recover the HUD canvas.
@@ -121,6 +128,8 @@ struct RideHUDLayoutSnapshot: Codable, Equatable, Sendable {
     private(set) var widgets: [RideHUDWidgetID: RideHUDWidgetLayout]
     var mapOrientation: RideHUDMapOrientation
     var mapBackgroundEnabled: Bool
+    /// HUDMAPDOCK1101
+    var landscapeMapDock: HUDLandscapeMapDock = .right
 
     static let dashboardDefault = RideHUDLayoutSnapshot(widgets: [
         .date: .init(normalizedX: 0.16, normalizedY: 0.27),
@@ -140,7 +149,7 @@ struct RideHUDLayoutSnapshot: Codable, Equatable, Sendable {
         self.mapBackgroundEnabled = mapBackgroundEnabled
     }
 
-    private enum CodingKeys: String, CodingKey { case widgets, mapOrientation, mapBackgroundEnabled }
+    private enum CodingKeys: String, CodingKey { case widgets, mapOrientation, mapBackgroundEnabled, landscapeMapDock }
 
     // HKDEL1002A: ignore retired widget IDs without resetting the remaining saved layout.
     init(from decoder: Decoder) throws {
@@ -158,6 +167,8 @@ struct RideHUDLayoutSnapshot: Codable, Equatable, Sendable {
         mapOrientation = (try container.decodeIfPresent(String.self, forKey: .mapOrientation))
             .flatMap(RideHUDMapOrientation.init(rawValue:)) ?? .northUp
         mapBackgroundEnabled = try container.decodeIfPresent(Bool.self, forKey: .mapBackgroundEnabled) ?? true
+        landscapeMapDock = (try container.decodeIfPresent(String.self, forKey: .landscapeMapDock))
+            .flatMap(HUDLandscapeMapDock.init(rawValue:)) ?? .right
     }
 
     func layout(for widget: RideHUDWidgetID) -> RideHUDWidgetLayout {
@@ -196,7 +207,8 @@ struct RideHUDLayoutSnapshot: Codable, Equatable, Sendable {
             },
             mapOrientation: mapOrientation,
             mapBackgroundEnabled: mapBackgroundEnabled,
-            landscapePresentation: landscapePresentation
+            landscapePresentation: landscapePresentation,
+            landscapeMapDock: landscapeMapDock
         )
     }
 
@@ -204,7 +216,7 @@ struct RideHUDLayoutSnapshot: Codable, Equatable, Sendable {
         RideHUDWidgetID.allCases.map { widget in
             let value = layout(for: widget)
             return "\(widget.rawValue)=\(value.normalizedX.formatted(.number.precision(.fractionLength(3)))),\(value.normalizedY.formatted(.number.precision(.fractionLength(3)))),\(value.scale.formatted(.number.precision(.fractionLength(2))))"
-        }.joined(separator: ";") + ";mapOrientation=\(mapOrientation.rawValue);mapBackgroundEnabled=\(mapBackgroundEnabled)"
+        }.joined(separator: ";") + ";mapOrientation=\(mapOrientation.rawValue);mapBackgroundEnabled=\(mapBackgroundEnabled);landscapeMapDock=\(landscapeMapDock.rawValue)"
     }
 
     static func load(defaults: UserDefaults = .standard) -> RideHUDLayoutSnapshot {
