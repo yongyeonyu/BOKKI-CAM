@@ -47,3 +47,16 @@
 - 디스크 여유 부족(전체 4 GB 안팎)이 빌드·실기기 검증을 막는다. 다른 세션의 DerivedData 정리 필요.
 - 단일 카메라 readback 강화(공백 1초 한도)를 기기에서 확인한 뒤 유지할지.
 - EDGE1101의 H 항목 중 저장공간 점검 정책값, 녹화 중 크래시 복구(S2의 writer `movieFragmentInterval` 선행)는 별도 요청.
+
+## 7. 기기 비교 (iPhone 18 Pro Max, 서명 빌드) — 추가 검증
+서명 빌드: `xcodebuild … -destination 'id=00008160-000E195A1140000A' -configuration Debug -allowProvisioningUpdates … build`(서명 덮어쓰기 없음). 프로브: `-ShotGuideUITest -ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode {video|dualCapture} -ShotGuideUITestRecordingCycles 2 -ShotGuideUITestRecordingSeconds 4 -ShotGuideUITestMinimumFreeBytes 1500000000`(`/private/tmp/s3-dev/probe18.sh`). 산출물 `/private/tmp/s3-dev/{base18,tip18,tip18b}/`.
+
+| 빌드 | video | dualCapture |
+|---|---|---|
+| 분리 전 `4e5b584` (base18) | failed @ `cycle_0_derived_saved` "Missing or reused Photos assets" | failed @ `cycle_0_photos_resource_validation` "Missing front/back originals or PIP Photos role" |
+| 분리 후 tip `4ea528c` (tip18b) | 동일 (같은 단계, 같은 메시지) | 동일 |
+| 분리 후 tip (tip18, 첫 실행) | `cycle_0_thermal_cooldown` 타임아웃(기기 열 상태 2) — 환경 요인, tip18b에서 재실행 | 동일 |
+
+- 결론: 두 프로브는 **분리 전에도 같은 단계에서 같은 이유로 실패**한다. 분리가 만든 회귀는 이 프로브로는 관찰되지 않았다. 단 프로브가 Photos 자원 검증 앞에서 막혀 있어 "저장본이 분리 전과 같다"를 끝까지 확인한 것은 아니다. 이 프로브 실패의 원인(기기의 Photos 상태/권한 등)은 이 작업 범위 밖이며 미조사.
+- `recording_track_readback_failed`("audio 1 sample PTS does not match the track range")는 18 Pro Max의 분리 전·후 어느 쪽에서도 나타나지 않았다(tip18b 진단 확인, base18은 녹화 단계 진단 기준). 앞서 iPhone 11 Pro에서 본 한 번은 분리 전 비교를 못 했으므로 원인 미확정으로 남긴다.
+- 단위 테스트 기기 실행: `xcodebuild test … -destination 'id=00008160-…' -only-testing:ShotGuideTests/RecordingStageTests` → 3건 0 실패(`/private/tmp/…/dtest2.log`). 첫 실행에서 `testLaunchArgumentsAreReadOnlyInGatedBuilds`가 실패했는데, 테스트 타깃에는 `SHOTGUIDE_RECORDING_ACCEPTANCE`가 없어 `#if`가 다른 가지로 갔기 때문이었다. 앱의 `LaunchArguments.isEnabled`를 기준으로 하도록 테스트를 고쳤다.

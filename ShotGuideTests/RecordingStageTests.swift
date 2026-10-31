@@ -17,12 +17,9 @@ final class RecordingStageTests: XCTestCase {
         XCTAssertNil(RecordingReadbackVerifier.singleCameraForwardGapLimitSeconds)
     }
 
-    func testLaunchArgumentsAreReadOnlyInGatedBuilds() {
-        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
-        XCTAssertTrue(LaunchArguments.contains(["-ShotGuideCameraDemo"], .cameraDemo))
-        XCTAssertEqual(LaunchArguments.index(in: ["a", "-ShotGuideCameraDemo"], .cameraDemo), 1)
-        #else
-        XCTAssertFalse(LaunchArguments.contains(["-ShotGuideCameraDemo"], .cameraDemo))
-        #endif
+    func testLaunchArgumentsFollowTheBuildGate() {
+        // The gate is decided by the app target's compilation conditions, not this test target's.
+        XCTAssertEqual(LaunchArguments.contains(["-ShotGuideCameraDemo"], .cameraDemo), LaunchArguments.isEnabled)
+        XCTAssertEqual(LaunchArguments.index(in: ["a", "-ShotGuideCameraDemo"], .cameraDemo), LaunchArguments.isEnabled ? 1 : nil)
     }
 }
