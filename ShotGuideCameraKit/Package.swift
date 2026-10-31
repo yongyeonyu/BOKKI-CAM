@@ -187,6 +187,7 @@ let package = Package(
             name: "CaptureEngine",
             dependencies: [
                 "CameraModesKit",
+                "StillModes",  // ENGV2 (S1): direct use, not only through CameraModesKit
                 .product(name: "CameraQualityRender", package: "CameraQualityKit")
             ]
         ),

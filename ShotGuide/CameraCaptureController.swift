@@ -393,7 +393,8 @@ final class CameraCaptureController {
     func updateSinglePreviewBinding(
         _ reference: CameraNativePreviewLayerReference
     ) async -> SingleCameraNativePreviewBinding.Outcome {
-        await captureService.updatePreviewBinding(reference)
+        if let outcome = await captureEngineV2BindPreview(reference) { return outcome }  // ENGV2HOOK01
+        return await captureService.updatePreviewBinding(reference)
     }
     var dualPreviewSession: AVCaptureMultiCamSession { multiCamService.session }
     var dualPreviewService: MultiCamCaptureService { multiCamService }
@@ -2694,6 +2695,7 @@ final class CameraCaptureController {
     }
 
     func suspendForBackground() {
+        captureEngineV2Stop()  // ENGV2HOOK01
         stopPhotoInterval(reason: "background")
         // OMNMX1015A: iCloud itself owns the transfer; optional progress polling
         // must not keep running after the camera leaves the foreground.
@@ -2793,6 +2795,7 @@ final class CameraCaptureController {
     #endif
 
     func stop() {
+        captureEngineV2Stop()  // ENGV2HOOK01
         persistModeProfile()
         performanceTask?.cancel()
         let shutdownBackgroundGeneration = UIApplication.shared.applicationState == .active
@@ -6654,6 +6657,7 @@ final class CameraCaptureController {
         }
         let generation = lifecycleGeneration
         let captureGeneration = CaptureGeneration(rawValue: UInt64(max(0, generation)))
+        if captureEngineV2ClaimsStart(publishCapability: { [weak self] in self?.capability = $0 }) { return }  // ENGV2HOOK01
         CameraLaunchJournal.markActive()
         if !isModeTransitioning { activeCaptureGraph = .none }
         // UXSTA1024K: only the first request of a failure window starts the clock. Retries reuse
@@ -8230,6 +8234,7 @@ final class CameraCaptureController {
             ])
             return
         }
+        if captureEngineV2ClaimsSettings(updated, requiresReconfiguration: requiresReconfiguration) { settings = updated; return }  // ENGV2HOOK01
         if requiresReconfiguration { clearLUTPreviewFailure() }
         let previousSettings = settings
         let modeFormatChanged = previousSettings.mode != updated.mode
@@ -11626,6 +11631,7 @@ final class CameraCaptureController {
             if session === multiPhotoCaptureService.session { return "multi_photo" }
             if session === dualPreviewSession { return "multicam" }
             if session === previewSession { return "single" }
+            if CaptureEngineV2Host.shared.engine.owns(session) { return "engine_v2" }  // ENGV2HOOK01
         }
         return "unknown"
     }

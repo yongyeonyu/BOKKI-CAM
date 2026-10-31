@@ -10,6 +10,15 @@ public enum CaptureEngineSelection {
 }
 
 /// ARCHHW1031: the engine reports through this instead of importing the app's diagnostics.
-public protocol CaptureEngineDiagnostics: Sendable {
+/// ENGV2DIAG01: events are state changes only; per-frame facts are summarised at most once
+/// a second (engineering rules §4).
+public protocol EngineDiagnostics: Sendable {
     func record(_ event: String, fields: [String: String])
+}
+
+public typealias CaptureEngineDiagnostics = EngineDiagnostics
+
+public struct SilentEngineDiagnostics: EngineDiagnostics {
+    public init() {}
+    public func record(_ event: String, fields: [String: String]) {}
 }
