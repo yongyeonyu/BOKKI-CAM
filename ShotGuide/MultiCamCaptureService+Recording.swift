@@ -260,7 +260,7 @@ extension MultiCamCaptureService {
                     : (backAudioRouteID ?? frontAudioRouteID)
                 do {
                     #if SHOTGUIDE_RECORDING_ACCEPTANCE
-                    if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestForceScreenPiP") {
+                    if LaunchArguments.has("-ShotGuideUITestForceScreenPiP") {
                         throw CaptureError.unsupported("explicit_screen_capture_fallback_test")
                     }
                     #endif
@@ -303,8 +303,7 @@ extension MultiCamCaptureService {
                     // retain the selected PIP/HUD plan for the existing deferred path.
                     var explicitScreenFallbackTest = false
                     #if SHOTGUIDE_RECORDING_ACCEPTANCE
-                    explicitScreenFallbackTest = ProcessInfo.processInfo.arguments
-                        .contains("-ShotGuideUITestForceScreenPiP")
+                    explicitScreenFallbackTest = LaunchArguments.has("-ShotGuideUITestForceScreenPiP")
                     #endif
                     if explicitScreenFallbackTest, let region = realtimePiPRequest.screenCaptureRegion {
                         #if !targetEnvironment(simulator)

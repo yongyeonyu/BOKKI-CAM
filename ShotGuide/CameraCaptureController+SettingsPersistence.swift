@@ -133,7 +133,7 @@ extension CameraCaptureController {
         ].forEach { defaults.removeObject(forKey: $0) }
         #if SHOTGUIDE_RECORDING_ACCEPTANCE
         // DEVCTL1030: analysis overlays are not persisted, so a devicectl check turns them on by argument.
-        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugZebra") { settings.zebraEnabled = true }
+        if LaunchArguments.has("-ShotGuideDebugZebra") { settings.zebraEnabled = true }
         #endif
         settings.frontScreenLightEnabled = defaults.object(forKey: "camera.frontScreenLight") as? Bool
             ?? settings.frontScreenLightEnabled
@@ -234,9 +234,9 @@ extension CameraCaptureController {
         settings.photoPNGChoice = defaults.object(forKey: "camera.save.photoPNG") as? Bool
         #if SHOTGUIDE_RECORDING_ACCEPTANCE
         // SAVEFMT1030: devicectl checks pick the save format by argument.
-        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugSaveMP4") { settings.videoContainerChoice = .mp4 }
-        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugSavePNG") { settings.photoPNGChoice = true }
-        if ProcessInfo.processInfo.arguments.contains("-ShotGuideDebugSaveReset") {
+        if LaunchArguments.has("-ShotGuideDebugSaveMP4") { settings.videoContainerChoice = .mp4 }
+        if LaunchArguments.has("-ShotGuideDebugSavePNG") { settings.photoPNGChoice = true }
+        if LaunchArguments.has("-ShotGuideDebugSaveReset") {
             settings.videoContainerChoice = .mov
             settings.photoPNGChoice = false
             Self.saveSettings(settings)

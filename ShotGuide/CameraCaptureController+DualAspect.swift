@@ -512,7 +512,7 @@ extension CameraCaptureController {
         let generation = dualSensorSelectionGeneration
         Task { [weak self] in
             guard let self else { return }
-            if !ProcessInfo.processInfo.arguments.contains("-ShotGuideCameraDemo") {
+            if !LaunchArguments.has("-ShotGuideCameraDemo") {
                 let report = await multiCamService.capabilityReport(
                     frontDeviceID: updated.dualFrontLensID, backDeviceID: updated.dualBackLensID
                 )

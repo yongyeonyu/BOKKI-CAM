@@ -167,9 +167,7 @@ extension CameraCaptureController {
             realtimeCompositionHostStartSeconds = take.realtimePiPHostStartSeconds
             captureFields["realtimeComposition"] = realtimeCompositionURL == nil ? "deferred" : "completed"
             captureFields["realtimeCompositionFallbackReason"] = take.realtimePiPFailure ?? ""
-            if ProcessInfo.processInfo.arguments.contains(
-                "-ShotGuideUITestPerformanceMultiCamHorizon"
-            ) {
+            if LaunchArguments.has("-ShotGuideUITestPerformanceMultiCamHorizon") {
                 captureFields["multicamSyncManifestPath"] = directory
                     .appendingPathComponent("sync.json").path
                 captureFields["backHorizonVideoURL"] = take.backHorizonVideoURL?.path ?? ""

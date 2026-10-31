@@ -228,8 +228,8 @@ actor DeferredCaptureProcessing {
     // recovery probe therefore uses the durable identifiers, not launch time.
     func recordingAcceptanceCompletedPhotoIdentifiers(for jobID: UUID) -> [String]? {
         let arguments = ProcessInfo.processInfo.arguments
-        guard arguments.contains("-ShotGuideUITestRecordingRepeat"),
-              arguments.contains("-ShotGuideUITestNoPreferencePersistence") else { return nil }
+        guard LaunchArguments.contains(arguments, "-ShotGuideUITestRecordingRepeat"),
+              LaunchArguments.contains(arguments, "-ShotGuideUITestNoPreferencePersistence") else { return nil }
         if let completed = validCompletedReadback(for: jobID),
            let originals = try? verifiedOriginalIdentifiers(in: completed) {
             return Array(Set(completed.photoIdentifiers + originals)).sorted()
