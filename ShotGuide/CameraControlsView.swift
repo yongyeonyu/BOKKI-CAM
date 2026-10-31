@@ -3033,10 +3033,6 @@ struct CameraControlsView: View {
 
 
 
-    private var photoCodecTitle: String {
-        settings.photoCodec.rawValue.uppercased()
-    }
-
     private var photoResolutionTitle: String {
         if mode == .multiPhoto { return "Per Sensor" }
         if mode == .photo || mode == .portrait {
@@ -3139,14 +3135,6 @@ struct CameraControlsView: View {
         switch mode {
         case .hardwareOnly: cameraUIString("camera.multiCamProcessing.hardwareOnly")
         case .softwareAndHardware: cameraUIString("camera.multiCamProcessing.softwareAndHardware")
-        }
-    }
-
-    private func multiPhotoCompositionFOVTitle(_ fov: MultiPhotoCompositionFOV) -> String {
-        switch fov {
-        case .ultraWide: "0.5x Ultra Wide"
-        case .wide: "1x Standard"
-        case .telephoto: "3x Telephoto"
         }
     }
 
