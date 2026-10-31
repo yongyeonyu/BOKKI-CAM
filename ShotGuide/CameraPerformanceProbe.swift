@@ -127,6 +127,8 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         lock.withLock { assetIDs.formUnion(currentRunIDs) }
     }
     var savedCount: Int { lock.withLock { assetIDs.count } }
+    /// LUTSHOT1101: the saved asset identifiers so far, to export one shot's files at a time.
+    var savedIdentifiers: Set<String> { lock.withLock { assetIDs } }
     func videoJobCompleted(_ jobID: UUID, identifiers: [String]) {
         guard Self.enabled else { return }
         saved(identifiers)

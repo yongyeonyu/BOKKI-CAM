@@ -4966,7 +4966,9 @@ final class CameraCaptureController {
                             intensity: colorEffectSnapshot.intensity,
                             codec: request.photoCodec,
                             backgroundOnly: regionalLUTSnapshot != nil,
-                            metadataSnapshot: metadataSnapshot,
+                            // SENSLUT1101: keep the shutter's sensor fields in the final file's metadata too.
+                            metadataSnapshot: metadataSnapshot.addingMediaFields(
+                                nativeResult.metadata.filter { $0.key.hasPrefix("sensor") }),
                             regionalLUT: regionalLUTSnapshot,
                             storagePolicy: originalPublicationIntent == false ? .processedOnly : request.outputStoragePolicy,
                             publishOriginalToPhotos: originalPublicationIntent,

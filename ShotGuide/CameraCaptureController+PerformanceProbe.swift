@@ -88,6 +88,10 @@ extension CameraCaptureController {
 
     func startPerformanceProbeIfRequested() {
         guard CameraPerformanceProbe.enabled, performanceTask == nil else { return }
+        if LaunchArguments.has(.uiTestLUTShots) {
+            performanceTask = Task { @MainActor [weak self] in await self?.runLUTShotProbe() }
+            return
+        }
         if LaunchArguments.has(.uiTestRecordingRepeat) {
             #if SHOTGUIDE_RECORDING_ACCEPTANCE
             performanceTask = Task { @MainActor [weak self] in
@@ -1523,6 +1527,76 @@ extension CameraCaptureController {
             if isRecording { capture() }
             publish("failed", error: String(describing: error), phase: "matched_failure")
             try? probe.exportProcessDiagnostics(to: directory)
+        }
+    }
+
+    /// LUTSHOT1101 (device check, colour-checker tuning): Photo mode, back wide camera; for each look
+    /// in `-ShotGuideUITestLUTShots <id,id,…|all>` select it, shoot one still, wait until Photos has
+    /// the saved result, then copy every saved file to `Documents/LUTSHOT1101/<run>/` with a
+    /// `shots.json` index (look, file, size). Stamp/face/sensor follow the current settings.
+    func runLUTShotProbe() async {
+        let probe = CameraPerformanceProbe.shared
+        let runID = UUID().uuidString
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("LUTSHOT1101/\(runID)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var rows: [[String: String]] = []
+        func save(_ status: String, error: String? = nil) {
+            let body: [String: Any] = ["status": status, "error": error ?? "none", "rows": rows,
+                                       "environment": CameraPerformanceProbe.environment()]
+            if let data = try? JSONSerialization.data(withJSONObject: body, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: directory.appendingPathComponent("shots.json"), options: .atomic)
+            }
+            performanceReadbackValue = "state=\(status);request=LUTSHOT1101;run=\(runID);shots=\(rows.count)"
+        }
+        func ready() -> Bool { accessState == .ready && !isBusy && !isModeTransitioning && hasActiveCaptureSession }
+        func wait(_ label: String, timeout: Double = 60, until predicate: () -> Bool) async throws {
+            let deadline = ProcessInfo.processInfo.systemUptime + timeout
+            while !predicate() {
+                guard ProcessInfo.processInfo.systemUptime < deadline else {
+                    throw NSError(domain: "LUTSHOT1101.timeout", code: 1, userInfo: [NSLocalizedDescriptionKey: label])
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        do {
+            save("running")
+            try await wait("library", timeout: 30) { !availableLUTs.isEmpty }
+            setMode(.photo)
+            try await wait("photo") { ready() && settings.mode == .photo }
+            if let wide = availableLenses.first(where: { $0.position == .back && $0.kind == .wide && !$0.isVirtualDevice }) {
+                var pinned = settings
+                pinned.lensID = wide.id
+                pinned.zoomFactor = wide.minimumZoomFactor
+                applySettings(pinned)
+                try await wait("lens") { ready() && settings.lensID == wide.id }
+            }
+            let requested = LaunchArguments.value(after: .uiTestLUTShots) ?? "all"
+            let looks = requested == "all"
+                ? availableLUTs.map(\.id)
+                : requested.split(separator: ",").map { $0.hasPrefix("shotguide-") || $0 == "identity" ? String($0) : "shotguide-" + $0 }
+            for look in looks where availableLUTs.contains(where: { $0.id == look }) {
+                selectEditingLUT(look)
+                try await Task.sleep(for: .milliseconds(600))
+                try await wait("ready_\(look)") { ready() }
+                let before = probe.savedIdentifiers
+                let start = ProcessInfo.processInfo.systemUptime
+                capturePhoto()
+                try await wait("saved_\(look)", timeout: 180) { ready() && probe.savedCount > before.count }
+                // A look's still is processed after the shutter; give Photos a moment for the final file.
+                try await Task.sleep(for: .seconds(2))
+                let shotDirectory = directory.appendingPathComponent(look, isDirectory: true)
+                try FileManager.default.createDirectory(at: shotDirectory, withIntermediateDirectories: true)
+                let fresh = Array(probe.savedIdentifiers.subtracting(before))
+                let assets = try await probe.exportSavedAssets(to: shotDirectory, expectsAudio: false, identifiers: fresh)
+                rows.append(["look": look, "files": assets.compactMap { $0["file"] }.joined(separator: ","),
+                             "original_filenames": assets.compactMap { $0["original_filename"] }.joined(separator: ","),
+                             "shutter_to_library_ms": String(Int((ProcessInfo.processInfo.systemUptime - start) * 1000))])
+                save("running")
+            }
+            save("completed")
+        } catch {
+            save("failed", error: String(describing: error))
         }
     }
 }

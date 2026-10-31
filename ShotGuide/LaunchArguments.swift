@@ -38,6 +38,7 @@ enum LaunchFlag {
     case uiTestCameraRestricted
     case uiTestCameraStartFailureSeconds
     case uiTestCaptureReliability
+    case uiTestLUTShots
     case uiTestCreatorPromptFrameEditing
     case uiTestDegradedMultiPhotoPreview
     case uiTestFakeAirPodsStereo
@@ -154,6 +155,7 @@ enum LaunchFlag {
         case .uiTestCameraRestricted: "-ShotGuideUITestCameraRestricted"
         case .uiTestCameraStartFailureSeconds: "-ShotGuideUITestCameraStartFailureSeconds"
         case .uiTestCaptureReliability: "-ShotGuideUITestCaptureReliability"
+        case .uiTestLUTShots: "-ShotGuideUITestLUTShots"
         case .uiTestCreatorPromptFrameEditing: "-ShotGuideUITestCreatorPromptFrameEditing"
         case .uiTestDegradedMultiPhotoPreview: "-ShotGuideUITestDegradedMultiPhotoPreview"
         case .uiTestFakeAirPodsStereo: "-ShotGuideUITestFakeAirPodsStereo"
