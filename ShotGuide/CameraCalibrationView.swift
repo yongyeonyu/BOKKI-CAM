@@ -77,6 +77,22 @@ final class CameraCalibrationRunner: ObservableObject {
             }
             let average = sums.map { $0 / Double(Self.shots) }
 
+            // CALIB1101 (user): then each chart colour alone, full screen, as CAM asks for it — the
+            // whole sensor sees one colour, free of neighbouring patches, glare edges and geometry.
+            var flats: [SIMD3<Double>] = []
+            for (i, patch) in chart.patches.enumerated() {
+                step("Colour \(i + 1) of \(chart.patches.count)…")
+                _ = try await link.show(.flat(p3: patch.p3))
+                try await Task.sleep(for: .seconds(0.35))
+                let photo = try await camera.captureCalibrationPhoto()
+                flats.append(try await Self.measureFlat(photo))
+            }
+            let flatPatches = chart.patches.map { patch -> CalibrationPatch in
+                var flat = patch
+                flat.name = "flat: " + patch.name
+                return flat
+            }
+
             step("Calculating…")
             link.end()
             self.link = nil
@@ -84,7 +100,8 @@ final class CameraCalibrationRunner: ObservableObject {
             locked = false
             guard let cameraID = await camera.calibrationCameraID(),
                   let profile = CameraMediaProcessing.CameraCalibrationProfile.fit(
-                    measured: average, patches: chart.patches, deviceModel: CameraCalibrationStore.deviceModel,
+                    measured: average + flats, patches: chart.patches + flatPatches,
+                    deviceModel: CameraCalibrationStore.deviceModel,
                     cameraID: cameraID, chartID: CalibrationProtocol.defaultChartID, checkerDevice: checker.device,
                     display: checker.display, sensorFields: sensorFields) else {
                 throw CameraCalibrationAnalysis.Failure.notEnoughPatches
@@ -115,6 +132,12 @@ final class CameraCalibrationRunner: ObservableObject {
             let scale = min(1, 2000 / max(photo.extent.width, photo.extent.height))
             let small = photo.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             return try CameraCalibrationAnalysis.measure(photo: small, display: display, layout: layout, patches: patches)
+        }.value
+    }
+
+    private nonisolated static func measureFlat(_ photo: CIImage) async throws -> SIMD3<Double> {
+        try await Task.detached(priority: .userInitiated) {
+            try CameraCalibrationAnalysis.measureFlat(photo: photo)
         }.value
     }
 }

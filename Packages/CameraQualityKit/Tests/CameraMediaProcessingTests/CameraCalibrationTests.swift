@@ -31,6 +31,19 @@ final class CameraCalibrationTests: XCTestCase {
         XCTAssertEqual(CameraCalibrationAnalysis.deltaE2000(SIMD3(50, 2.5, 0), SIMD3(73, 25, -18)), 27.1492, accuracy: 0.0005)
     }
 
+    func testFullScreenColourIsReadFromTheFrameCentre() throws {
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+        let screen = CIImage(color: CIColor(red: 0.62, green: 0.31, blue: 0.18, alpha: 1, colorSpace: p3)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 1200, height: 1600))
+        // A dark room shows at the edges; only the centre counts.
+        let photo = screen.cropped(to: CGRect(x: 0, y: 200, width: 1200, height: 1200))
+            .composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 1200, height: 1600)))
+        let value = try CameraCalibrationAnalysis.measureFlat(photo: photo)
+        XCTAssertEqual(value.x, 0.62, accuracy: 0.01)
+        XCTAssertEqual(value.y, 0.31, accuracy: 0.01)
+        XCTAssertEqual(value.z, 0.18, accuracy: 0.01)
+    }
+
     func testSyntheticScreenIsFoundMeasuredAndCorrected() throws {
         let width = 1000.0, height = 1400.0
         let layout = CalibrationLayout(rows: 6, columns: 4, marginFraction: 0.14, gapFraction: 0.12, orientation: "portrait")

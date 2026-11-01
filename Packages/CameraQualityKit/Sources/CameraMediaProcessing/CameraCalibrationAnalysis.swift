@@ -208,6 +208,26 @@ public enum CameraCalibrationAnalysis {
         return best.values
     }
 
+    /// One photo of a full-screen colour (`flat` target) → its measured P3: the average of the
+    /// centre `fraction` of the frame, which lies on the screen whenever the screen fills the frame.
+    /// Every pixel there shows the same colour, so no corner markers or geometry are needed.
+    public static func measureFlat(photo: CIImage, fraction: Double = 0.3,
+                                   context: CIContext = CIContext()) throws -> SIMD3<Double> {
+        let e = photo.extent
+        let centre = CGRect(x: e.midX - e.width * fraction / 2, y: e.midY - e.height * fraction / 2,
+                            width: e.width * fraction, height: e.height * fraction)
+        guard let bitmap = Bitmap(image: photo.cropped(to: centre), context: context) else {
+            throw Failure.chartNotFound("unreadable photo")
+        }
+        let step = max(1, max(bitmap.width, bitmap.height) / 200)
+        var sum = SIMD3<Double>(0, 0, 0), count = 0.0
+        for y in stride(from: 0, to: bitmap.height, by: step) {
+            for x in stride(from: 0, to: bitmap.width, by: step) { sum += bitmap.rgb(x, y); count += 1 }
+        }
+        guard count > 0 else { throw Failure.notEnoughPatches }
+        return sum / count
+    }
+
     // MARK: Colour
 
     static func decode(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }

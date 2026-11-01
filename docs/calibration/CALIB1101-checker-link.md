@@ -47,8 +47,12 @@ one-line reminder to switch them off. The CAM refuses to calibrate while `bright
 
 - `{"kind": "chart", "id": "<chart id>"}` — a patch chart from the Checker catalog, **full-screen
   fill layout** (not physical ratio). v1 uses `cc24_after2014` (24 patches, 4×6) as the default.
-- `{"kind": "flat", "p3": [r, g, b]}` — the whole screen one colour (white `[1,1,1]` for exposure and
-  white balance, mid grey `[0.5,0.5,0.5]`, black `[0,0,0]`).
+- `{"kind": "flat", "p3": [r, g, b]}` — the whole screen one colour, **any colour the CAM asks for**
+  (user requirement, 2026-11-01): white `[1,1,1]` for exposure and white balance, each chart patch's
+  `p3` in turn, grey, black, or any other value. Edge to edge, no fiducials, no text, no UI chrome;
+  the value is drawn exactly as sent (Display P3, no tone mapping or user tuning). The Checker must
+  accept every `p3` in 0…1 — it is not limited to its catalog. `shown` for a flat has no `layout`
+  and an empty `patches` list.
 
 ### Layout (in `shown`)
 
@@ -75,8 +79,14 @@ in row-major order. `p3` is exactly what was drawn (after any user tuning of the
    screen (so the chart is not shot with auto exposure chasing patch content).
 3. CAM `show chart cc24_after2014` → `shown` → CAM shoots 3 stills (no look, no stamp, no face/sensor
    correction), finds fiducials, samples the inner 50 % of each patch, averages the 3 shots.
-4. Optional extra targets (grey, black, other charts) the same way.
-5. CAM `end`.
+4. Per-colour pass: for each patch of the chart, CAM `show flat <patch p3>` → `shown` → CAM shoots
+   one still and reads the centre 30 % of the frame. 24 requests in a row, about 1 s each; the
+   Checker switches colour on each `show`. Exposure and white balance stay locked from step 2.
+5. Optional extra targets (grey, black, other charts) the same way.
+6. CAM `end`.
+
+The fit uses both sets (chart patches and full-screen colours); the report lists the full-screen
+ones as `flat: <patch name>`.
 
 Timeouts: `ready` 5 s, `shown` 3 s; the CAM retries `show` once with the same `seq`, then stops with
 a message. The Checker re-sends `shown` if it receives a duplicate `seq`.
