@@ -102,7 +102,7 @@ public final class CameraLUTRenderer: @unchecked Sendable {
     }
 
     public func filteredImage(
-        _ source: CIImage,
+        _ input: CIImage,
         lut: CubeLUT,
         intensity: Double,
         colorContract: CameraImageColorContract = .displayP3SDR,
@@ -113,7 +113,9 @@ public final class CameraLUTRenderer: @unchecked Sendable {
     ) throws -> CIImage {
         try validate(colorContract)
         let amount = LUTIntensity.clamped(intensity)
-        guard amount > 0, lut.descriptor.identifier != "identity" else { return source }
+        guard amount > 0, lut.descriptor.identifier != "identity" else { return input }
+        // CALIB1101: the device's measured colour correction comes before the look.
+        let source = CameraLUTInputCorrection.corrected(input)
         // Trust a caller-supplied preparedCube without re-fingerprinting the
         // full 64^3 cube: hashing ~786k floats on every call is a per-frame
         // hotspot in the video LUT bake. Only recompute the fingerprint when no

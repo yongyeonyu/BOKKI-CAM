@@ -186,6 +186,28 @@ public enum CameraCalibrationAnalysis {
         }
     }
 
+    /// One photo of the chart → measured P3 per patch. The Checker may be held in any of four
+    /// rotations relative to the camera, so each corner order is tried and the one whose patches
+    /// sit closest to their targets wins (a wrong order lands on other patches, far off target).
+    public static func measure(photo: CIImage, display: CalibrationDisplayInfo, layout: CalibrationLayout,
+                               patches: [CalibrationPatch], context: CIContext = CIContext()) throws -> [SIMD3<Double>] {
+        guard let bitmap = Bitmap(image: photo, context: context) else { throw Failure.chartNotFound("unreadable photo") }
+        let found = try findFiducials(in: bitmap)
+        let canvas = canvasSize(display: display, layout: layout)
+        let screen = fiducialCentres(width: canvas.x, height: canvas.y)
+        let targets = patches.map { lab(p3: SIMD3($0.p3[0], $0.p3[1], $0.p3[2])) }
+        var best: (score: Double, values: [SIMD3<Double>])?
+        for turn in 0..<4 {
+            let rotated = (0..<4).map { found[($0 + turn) % 4] }
+            guard let h = homography(from: screen, to: rotated) else { continue }
+            let values = samplePatches(in: bitmap, homography: h, layout: layout, patches: patches, canvas: canvas)
+            let score = zip(values, targets).map { deltaE2000(lab(p3: $0), $1) }.reduce(0, +)
+            if best == nil || score < best!.score { best = (score, values) }
+        }
+        guard let best else { throw Failure.chartNotFound("screen corners do not form a rectangle") }
+        return best.values
+    }
+
     // MARK: Colour
 
     static func decode(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }

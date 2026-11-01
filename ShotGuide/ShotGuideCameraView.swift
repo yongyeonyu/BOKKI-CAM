@@ -81,6 +81,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @StateObject private var previewCustomization = CameraPreviewCustomization()
     @State private var showingCreatorSettings = false
     @State private var showingLUTPicker = false
+    // CALIB1101: the BOKKI Checker calibration card over the live preview.
+    @State private var showingCalibration = false
+    @StateObject private var calibrationRunner = CameraCalibrationRunner()
     @State private var showingResourceStatus = false
     @State private var isRideHUDEditing = false
     @State private var rideHUDSelectedWidget: RideHUDWidgetID?
@@ -360,6 +363,14 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
             }
             .overlay { settingsPanelOverlay }
+            .overlay(alignment: .bottom) {
+                if showingCalibration {
+                    CameraCalibrationPanel(camera: camera, runner: calibrationRunner) {
+                        showingCalibration = false
+                    }
+                    .padding(.bottom, 24)
+                }
+            }
             .alert("BOKKI CAM", isPresented: errorPresented) {
                 Button(cameraUIString("camera.alert.saveDiagnostics")) { camera.exportDiagnostics() }
                 Button(cameraUIString("camera.alert.ok"), role: .cancel) { camera.lastError = nil }
@@ -3135,6 +3146,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onBurst: { camera.captureBurst() },
             onQuickTake: camera.startQuickTake,
             onDiagnostics: camera.exportDiagnostics,
+            onCalibrate: {
+                controlsExpanded = false
+                closeSettingsPanels()
+                showingCalibration = true
+            },
             onLUT: { showingLUTPicker = true },
             // LUTGRAY1031b: Cinematic applies the LUT per region (person / background) and Photo/Video
             // whole-frame, so the icon follows whichever LUT the current mode actually uses.

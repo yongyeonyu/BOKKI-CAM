@@ -83,5 +83,16 @@ final class CameraCalibrationTests: XCTestCase {
         XCTAssertGreaterThan(profile.averageDeltaEBefore, 3, "the tint must be visible before correction")
         XCTAssertLessThan(profile.averageDeltaEAfter, 1.5, "correction must bring patches back to target")
         XCTAssertLessThan(profile.averageDeltaEAfter, profile.averageDeltaEBefore / 3)
+
+        // The one-call path finds the same patches, also with the Checker turned 90° and 180°.
+        for degrees in [0.0, 90, 180] {
+            let turned = photo.transformed(by: CGAffineTransform(rotationAngle: degrees * .pi / 180))
+            let placed = turned.transformed(by: CGAffineTransform(translationX: -turned.extent.minX, y: -turned.extent.minY))
+            let values = try CameraCalibrationAnalysis.measure(photo: placed, display: display, layout: layout, patches: patches)
+            for (a, b) in zip(values, measured) {
+                XCTAssertEqual(a.x, b.x, accuracy: 0.03, "rotation \(degrees)")
+                XCTAssertEqual(a.y, b.y, accuracy: 0.03, "rotation \(degrees)")
+            }
+        }
     }
 }

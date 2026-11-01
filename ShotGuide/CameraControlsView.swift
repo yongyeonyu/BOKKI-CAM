@@ -206,6 +206,7 @@ struct CameraControlsView: View {
     @State private var isGridSelectionPopoverPresented = false
     @State private var isVideoFormatPopoverPresented = false
     @State private var showLowPhotoResolutions = false
+    @AppStorage("camera.calibration.enabled") private var calibrationEnabled = true
     @Binding var mode: CameraMode
     @Binding var settings: ShotGuideCaptureSettings
     @Binding var isRecording: Bool
@@ -249,6 +250,8 @@ struct CameraControlsView: View {
     let onBurst: () -> Void
     let onQuickTake: () -> Void
     let onDiagnostics: () -> Void
+    /// CALIB1101: opens the BOKKI Checker calibration card.
+    let onCalibrate: () -> Void
     let onLUT: () -> Void
     /// True when a non-default LUT is selected (selectedLUTIdentifier is not
     /// "identity"). Drives the LUT icon colour: white on the Apple default,
@@ -372,6 +375,7 @@ struct CameraControlsView: View {
         onBurst: @escaping () -> Void = {},
         onQuickTake: @escaping () -> Void = {},
         onDiagnostics: @escaping () -> Void = {},
+        onCalibrate: @escaping () -> Void = {},
         onLUT: @escaping () -> Void = {},
         lutIsActive: Bool = false,
         lutIconColors: [Color]? = nil,
@@ -441,6 +445,7 @@ struct CameraControlsView: View {
         self.onBurst = onBurst
         self.onQuickTake = onQuickTake
         self.onDiagnostics = onDiagnostics
+        self.onCalibrate = onCalibrate
         self.onLUT = onLUT
         self.lutIsActive = lutIsActive
         self.lutIconColors = lutIconColors
@@ -1563,6 +1568,18 @@ struct CameraControlsView: View {
                             .accessibilityIdentifier("shotguide.camera.stamp.place")
                     }
                     .disabled(isRecording)
+                }
+                // CALIB1101 (user): measure this camera against BOKKI Checker; the result is applied
+                // before every look while "Use Calibration" is on.
+                panelSection("Calibration", enabled: true, reason: "") {
+                    actionButton(title: "Calibrate with BOKKI Checker", symbol: "checkerboard.rectangle",
+                                 action: onCalibrate)
+                        .disabled(isRecording)
+                        .accessibilityIdentifier("shotguide.camera.calibration.start")
+                    compactToggle(title: "Use Calibration", symbol: "eyedropper.halffull", isOn: Binding(
+                        get: { calibrationEnabled },
+                        set: { calibrationEnabled = $0; CameraCalibrationStore.shared.isEnabled = $0 }))
+                        .accessibilityIdentifier("shotguide.camera.calibration.enabled")
                 }
                 panelSection("Video", enabled: mode.requiresVideoRecording,
                             reason: "Video settings apply to video modes only") {

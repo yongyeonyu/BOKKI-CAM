@@ -229,6 +229,39 @@ actor CameraCaptureService {
                                       colorTemperature: cct.flatMap { $0.isFinite && $0 > 1000 ? $0 : nil })
     }
 
+    /// CALIB1101: the active camera, as a calibration profile key (lens type + side).
+    func calibrationCameraID() -> String? {
+        guard let device = currentVideoInput?.device else { return nil }
+        return device.deviceType.rawValue.replacingOccurrences(of: "AVCaptureDeviceTypeBuiltIn", with: "")
+            + (device.position == .front ? "-front" : "-back")
+    }
+
+    /// CALIB1101: holds exposure and white balance where they are (metered on the Checker's white
+    /// screen) so the chart is shot with fixed settings; `false` returns both to continuous auto.
+    func setCalibrationLocks(_ locked: Bool) throws {
+        guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        if locked {
+            guard device.isExposureModeSupported(.locked), device.isWhiteBalanceModeSupported(.locked) else {
+                throw CaptureError.unsupported("Exposure and white balance lock")
+            }
+            device.exposureMode = .locked
+            device.whiteBalanceMode = .locked
+        } else {
+            if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+            if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+                device.whiteBalanceMode = .continuousAutoWhiteBalance
+            }
+        }
+    }
+
+    /// CALIB1101: loads the saved calibration for the camera now in use.
+    private func activateCalibrationProfile() {
+        guard let cameraID = calibrationCameraID() else { return }
+        CameraCalibrationStore.shared.activate(deviceModel: CameraCalibrationStore.deviceModel, cameraID: cameraID)
+    }
+
     /// SENSLUT1101: keeps `CameraLUTSensorState` current for the live preview (twice a second).
     private var sensorStateTask: Task<Void, Never>?
 
@@ -4858,6 +4891,7 @@ actor CameraCaptureService {
             session.addInput(input)
             currentVideoInput = input
             startSensorStateUpdates()   // SENSLUT1101
+            activateCalibrationProfile()
         }
 
         try configureOutput(photoOutput, enabled: graph.photoOutput, name: "Photo output")

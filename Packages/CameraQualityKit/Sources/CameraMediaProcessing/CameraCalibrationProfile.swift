@@ -1,3 +1,4 @@
+import CameraLUTRender
 import CoreImage
 import Foundation
 import simd
@@ -80,6 +81,20 @@ public final class CameraCalibrationStore: @unchecked Sendable {
     private let lock = NSLock()
     private var enabled = UserDefaults.standard.object(forKey: "camera.calibration.enabled") as? Bool ?? true
     private var active: CameraCalibrationProfile?
+
+    /// The hardware model id, e.g. "iPhone19,7".
+    public static let deviceModel: String = {
+        var info = utsname()
+        uname(&info)
+        return withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    }()
+
+    init() {
+        // Every look starts from the corrected picture while a profile is active.
+        CameraLUTInputCorrection.install { image in
+            CameraCalibrationStore.shared.current?.apply(to: image) ?? image
+        }
+    }
 
     private var directory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
