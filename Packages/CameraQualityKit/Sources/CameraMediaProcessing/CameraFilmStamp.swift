@@ -20,13 +20,13 @@ public struct CameraFilmStamp: Equatable, Sendable {
 
     public var isEmpty: Bool { date == nil && (cameraLine ?? "").isEmpty && (placeLine ?? "").isEmpty }
 
-    /// `November 1, 2026` (STAMPDATE1101, user), always in English.
+    /// `November 1, 2026  14:32` (STAMPDATE1101, user), always in English, 24-hour time.
     public static func dateText(_ date: Date, calendar: Calendar = .current) -> String {
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "MMMM d, yyyy"
+        formatter.dateFormat = "MMMM d, yyyy  HH:mm"
         return formatter.string(from: date)
     }
 }
