@@ -1549,7 +1549,32 @@ extension CameraCaptureController {
         )
         if result.metadata["compositionRequested"] == "true", let rawID = result.metadata["processingJobID"],
            let jobID = UUID(uuidString: rawID) {
+            // MCSAVE1101 (user: multi-camera saving was slow): the original movies go to Photos now;
+            // the HUD + PiP composite follows later. The composition worker used to save them first,
+            // so they waited for map preparation and for iOS to start the background task.
+            // `saveOriginals` is coalesced and idempotent, so the worker's own call reuses this save.
+            saveMultiCameraOriginalsNow(jobID: jobID)
             BackgroundCompositionCoordinator.start(jobID: jobID, enabled: result.metadata["backgroundCompositionEnabled"] != "false")
+        }
+    }
+
+    /// MCSAVE1101: publishes a composition job's original movies right after the take.
+    private func saveMultiCameraOriginalsNow(jobID: UUID) {
+        Task(priority: .userInitiated) { [weak self] in
+            let started = ProcessInfo.processInfo.systemUptime
+            do {
+                try await Self.requestPhotoLibrarySaveAuthorization()
+                let identifiers = try await DeferredCaptureProcessing.shared.saveOriginals(jobID: jobID)
+                CameraDiagnostics.shared.record("multicam_originals_saved_early", fields: [
+                    "job": jobID.uuidString, "count": String(identifiers.count),
+                    "milliseconds": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1_000))])
+                guard let self else { return }
+                if isLifecycleActive { photoLibrarySync.refresh() }
+            } catch {
+                // The composition worker saves them again before it renders, so nothing is lost.
+                CameraDiagnostics.shared.record(error: error, event: "multicam_originals_early_save_failed",
+                                                fields: ["job": jobID.uuidString])
+            }
         }
     }
 

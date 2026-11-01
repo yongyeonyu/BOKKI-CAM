@@ -1,4 +1,6 @@
 import AVFoundation
+import CameraMediaProcessing
+import CameraQualityRender
 import Foundation
 import ImageIO
 import Photos
@@ -63,6 +65,25 @@ actor CameraPhotoLibraryImporter {
             directory: pending.directory,
             isDeferredProxy: isDeferredProxy
         )
+    }
+
+    /// STAMPBG1101: draws the shutter-time stamp into the staged payload, after the shutter is free
+    /// and before `commitPhotoSave`. The file is replaced atomically; if this fails or the app ends
+    /// first, the photo is still saved, without the stamp.
+    func stampStagedPhoto(_ handle: PhotoSaveHandle, fields: [String: String]) {
+        guard !handle.isDeferredProxy, let job = PendingPhotoLibraryMediaStore.load(handle.directory) else { return }
+        let url = handle.directory.appendingPathComponent(job.payloadFilename)
+        let started = ProcessInfo.processInfo.systemUptime
+        guard let data = try? Data(contentsOf: url),
+              let stamped = CameraFilmStampEncoder.stamped(data, fields: fields,
+                                                           context: CameraGPUResources.context(.background)),
+              (try? stamped.write(to: url, options: .atomic)) != nil else {
+            CameraDiagnostics.shared.record("photo_stamp_skipped", fields: ["id": job.id])
+            return
+        }
+        CameraDiagnostics.shared.record("photo_stamp_drawn", fields: [
+            "where": "before_commit", "id": job.id,
+            "milliseconds": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1_000))])
     }
 
     /// Commit a handle produced by `stagePhotoToLibrary`.

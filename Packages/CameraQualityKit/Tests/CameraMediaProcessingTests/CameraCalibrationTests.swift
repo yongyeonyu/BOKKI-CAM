@@ -17,12 +17,47 @@ final class CameraCalibrationTests: XCTestCase {
                    patches: [CalibrationPatch(index: 0, name: "dark skin", row: 0, column: 0, p3: [0.45, 0.32, 0.27],
                                               lab: [37.5, 14.4, 14.9])]),
             .end, .error(seq: 5, message: "unknown chart"),
+            .ready(device: "iPad14,6", display: display, charts: [], features: ["handshake"]),
+            .show(seq: 6, target: .flat(p3: [0, 0, 0]), step: CalibrationStep(index: 2, total: 29, label: "Black")),
+            .captured(seq: 6, ok: true, step: CalibrationStep(index: 2, total: 29, label: "Black")),
+            .ack(seq: 6),
         ]
         for message in messages {
             XCTAssertEqual(try CalibrationMessage.decode(try message.encoded()), message)
         }
         let wire = String(data: try CalibrationMessage.show(seq: 1, target: .chart(id: "cc24_after2014")).encoded(), encoding: .utf8)!
         XCTAssertTrue(wire.contains("\"type\":\"show\"") && wire.contains("\"kind\":\"chart\""))
+    }
+
+    func testCheckerQRCodeCarriesTheToken() {
+        let payload = CalibrationQRCode.payload(token: "A1B2")
+        XCTAssertEqual(CalibrationQRCode.token(in: payload), "A1B2")
+        XCTAssertNil(CalibrationQRCode.token(in: "https://example.com"))
+        XCTAssertNil(CalibrationQRCode.token(in: "bokkicalib://connect?pv=9&token=A1B2"))
+    }
+
+    /// Screen found from a white and a black shot, even with a lamp brighter than the screen in
+    /// the corner of the room (what broke the corner-marker search on a real photo).
+    func testScreenIsFoundFromWhiteAndBlackShotsDespiteALamp() throws {
+        let room = CGRect(x: 0, y: 0, width: 1200, height: 1600)
+        let lamp = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: CGRect(x: 20, y: 1450, width: 160, height: 130))
+        func photo(_ level: Double) -> CIImage {
+            let screen = CIImage(color: CIColor(red: level, green: level, blue: level)).cropped(to: CGRect(x: 0, y: 0, width: 1000, height: 1400))
+                .applyingFilter("CIPerspectiveTransform", parameters: [
+                    "inputTopLeft": CIVector(x: 140, y: 1400), "inputTopRight": CIVector(x: 1060, y: 1430),
+                    "inputBottomRight": CIVector(x: 1040, y: 160), "inputBottomLeft": CIVector(x: 120, y: 140)])
+            return lamp.composited(over: screen.composited(over: CIImage(color: CIColor(red: 0.12, green: 0.1, blue: 0.08)).cropped(to: room)))
+                .cropped(to: room)
+        }
+        let white = try XCTUnwrap(CameraCalibrationAnalysis.Bitmap(image: photo(0.85)))
+        let black = try XCTUnwrap(CameraCalibrationAnalysis.Bitmap(image: photo(0.02)))
+        let corners = try CameraCalibrationAnalysis.screenCorners(white: white, black: black)
+        // Bitmap rows run top-down: CI y 1400 → row 200.
+        let expected: [SIMD2<Double>] = [SIMD2(140, 200), SIMD2(1060, 170), SIMD2(1040, 1440), SIMD2(120, 1460)]
+        for (c, e) in zip(corners, expected) {
+            XCTAssertEqual(c.x, e.x, accuracy: 12)
+            XCTAssertEqual(c.y, e.y, accuracy: 12)
+        }
     }
 
     func testDeltaE2000MatchesSharmaReferencePairs() {

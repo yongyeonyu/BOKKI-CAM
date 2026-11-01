@@ -16,6 +16,9 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     private let lensPosition: Float?
     private let focusStackPlan: FocusStackPlan
     private let completion: (Result<CaptureResult, Error>) -> Void
+    /// SHUTFREE1101: called once the sensor exposure is done (processing still runs), so the
+    /// shutter can be released for the next photo.
+    private let onCaptured: (() -> Void)?
     private var photoData: Data?
     private var metadata: [String: String] = [:]
     private var depthData: Data?
@@ -32,6 +35,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         capturedAt: Date,
         lensPosition: Float?,
         focusStackPlan: FocusStackPlan,
+        onCaptured: (() -> Void)? = nil,
         completion: @escaping (Result<CaptureResult, Error>) -> Void
     ) {
         self.settings = settings
@@ -40,7 +44,12 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         self.focusStackPlan = focusStackPlan
         self.livePhotoURL = livePhotoURL
         self.completion = completion
+        self.onCaptured = onCaptured
         super.init()
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        onCaptured?()
     }
 
     func photoOutput(

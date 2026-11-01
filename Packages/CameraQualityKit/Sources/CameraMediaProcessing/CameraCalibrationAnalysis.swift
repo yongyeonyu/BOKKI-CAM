@@ -208,6 +208,81 @@ public enum CameraCalibrationAnalysis {
         return best.values
     }
 
+    /// The Checker screen's four corners (TL, TR, BR, BL as seen in the photo), found from two
+    /// photos at locked exposure: the screen all white and all black. Only the screen changes
+    /// between them, so lamps, windows and reflections in the room drop out.
+    public static func screenCorners(white: Bitmap, black: Bitmap) throws -> [SIMD2<Double>] {
+        guard white.width == black.width, white.height == black.height else {
+            throw Failure.chartNotFound("photos differ in size")
+        }
+        let step = max(1, max(white.width, white.height) / 600)
+        let w = white.width / step, h = white.height / step
+        var diff = [Double](repeating: 0, count: w * h)
+        for y in 0..<h { for x in 0..<w {
+            diff[y * w + x] = white.luma(x * step, y * step) - black.luma(x * step, y * step)
+        } }
+        let peak = diff.sorted()[Int(Double(diff.count - 1) * 0.995)]
+        guard peak > 0.15 else { throw Failure.chartNotFound("the screen did not change between white and black") }
+        let lit = diff.map { $0 >= peak * 0.5 }
+        // The screen is the largest lit region; stray reflections are small.
+        var label = [Int](repeating: -1, count: w * h)
+        var best: [Int] = []
+        for start in 0..<(w * h) where lit[start] && label[start] < 0 {
+            var region: [Int] = [], stack = [start]
+            label[start] = start
+            while let i = stack.popLast() {
+                region.append(i)
+                let x = i % w
+                for n in [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]
+                where n >= 0 && n < w * h && lit[n] && label[n] < 0 {
+                    label[n] = start
+                    stack.append(n)
+                }
+            }
+            if region.count > best.count { best = region }
+        }
+        guard Double(best.count) > Double(w * h) * 0.08 else {
+            throw Failure.chartNotFound("the screen is too small in the frame")
+        }
+        let directions: [SIMD2<Double>] = [SIMD2(-1, -1), SIMD2(1, -1), SIMD2(1, 1), SIMD2(-1, 1)]
+        return directions.map { d in
+            let i = best.max { d.x * Double($0 % w) + d.y * Double($0 / w) < d.x * Double($1 % w) + d.y * Double($1 / w) }!
+            return SIMD2(Double(i % w) + 0.5, Double(i / w) + 0.5) * Double(step)
+        }
+    }
+
+    /// Chart photo → measured P3 per patch, using screen corners from `screenCorners`. As with
+    /// `measure(photo:…)`, each of the four rotations is tried and the closest match wins.
+    public static func measure(chart bitmap: Bitmap, corners: [SIMD2<Double>], display: CalibrationDisplayInfo,
+                               layout: CalibrationLayout, patches: [CalibrationPatch]) throws -> [SIMD3<Double>] {
+        let canvas = canvasSize(display: display, layout: layout)
+        let screen = [SIMD2(0, 0), SIMD2(canvas.x, 0), SIMD2(canvas.x, canvas.y), SIMD2(0, canvas.y)]
+        let targets = patches.map { lab(p3: SIMD3($0.p3[0], $0.p3[1], $0.p3[2])) }
+        var best: (score: Double, values: [SIMD3<Double>])?
+        for turn in 0..<4 {
+            let rotated = (0..<4).map { corners[($0 + turn) % 4] }
+            guard let h = homography(from: screen, to: rotated) else { continue }
+            let values = samplePatches(in: bitmap, homography: h, layout: layout, patches: patches, canvas: canvas)
+            let score = zip(values, targets).map { deltaE2000(lab(p3: $0), $1) }.reduce(0, +)
+            if best == nil || score < best!.score { best = (score, values) }
+        }
+        guard let best else { throw Failure.chartNotFound("screen corners do not form a rectangle") }
+        return best.values
+    }
+
+    /// Full-screen colour photo → its P3, averaged over the middle half of the screen quad.
+    public static func measureFlat(_ bitmap: Bitmap, corners: [SIMD2<Double>]) -> SIMD3<Double> {
+        var sum = SIMD3<Double>(0, 0, 0)
+        for j in 0..<15 { for i in 0..<15 {
+            let u = 0.25 + 0.5 * (Double(i) + 0.5) / 15, v = 0.25 + 0.5 * (Double(j) + 0.5) / 15
+            let top = corners[0] + (corners[1] - corners[0]) * u
+            let bottom = corners[3] + (corners[2] - corners[3]) * u
+            let p = top + (bottom - top) * v
+            sum += bitmap.rgb(Int(p.x), Int(p.y))
+        } }
+        return sum / 225
+    }
+
     /// One photo of a full-screen colour (`flat` target) → its measured P3: the average of the
     /// centre `fraction` of the frame, which lies on the screen whenever the screen fills the frame.
     /// Every pixel there shows the same colour, so no corner markers or geometry are needed.

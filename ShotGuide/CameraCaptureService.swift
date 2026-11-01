@@ -330,9 +330,15 @@ actor CameraCaptureService {
     private var previewDepthOutputUpdateRequestedCount: UInt64 = 0
     private var previewDepthOutputUpdateAppliedCount: UInt64 = 0
     private var previewDepthOutputUpdateNoOpCount: UInt64 = 0
-    private var photoDelegate: PhotoCaptureDelegate?
-    private var photoContinuation: CheckedContinuation<CaptureResult, Error>?
-    private var photoCaptureTimeoutTask: Task<Void, Never>?
+    /// SHUTFREE1101: photos in flight, keyed by request id. The shutter is released when the
+    /// exposure is done, so the next photo can start while earlier ones are still processing.
+    private struct PhotoRequest {
+        let delegate: PhotoCaptureDelegate
+        let continuation: CheckedContinuation<CaptureResult, Error>
+        let timeout: Task<Void, Never>
+    }
+    private var photoRequests: [Int64: PhotoRequest] = [:]
+    var photosInFlight: Int { photoRequests.count }
     private var focusContinuation: CheckedContinuation<Void, Error>?
     private var focusTimeoutTask: Task<Void, Never>?
     private var movieDelegate: MovieRecordingDelegate?
@@ -451,11 +457,13 @@ actor CameraCaptureService {
         if let photoLibraryActivationObserver {
             NotificationCenter.default.removeObserver(photoLibraryActivationObserver)
         }
-        photoCaptureTimeoutTask?.cancel()
         // Nil each continuation right after resuming: a CheckedContinuation
         // resumed twice traps, and reset() already clears them this way.
-        photoContinuation?.resume(throwing: CaptureError.cancelled)
-        photoContinuation = nil
+        for request in photoRequests.values {
+            request.timeout.cancel()
+            request.continuation.resume(throwing: CaptureError.cancelled)
+        }
+        photoRequests.removeAll()
         focusTimeoutTask?.cancel()
         focusContinuation?.resume(throwing: CaptureError.cancelled)
         focusContinuation = nil
@@ -472,7 +480,6 @@ actor CameraCaptureService {
         audioWaveformDelegate = nil
         horizonLockAudioDelegate = nil
         movieDelegate = nil
-        photoDelegate = nil
         horizonLockTransformObserver = nil
         horizonLockFailureObserver = nil
         videoDataMultiplexer.setHorizonLock(processor: nil, sink: nil, transformObserver: nil)
@@ -823,6 +830,9 @@ actor CameraCaptureService {
     ) async throws -> CaptureCapability {
         let settings = settings.enforcingAudioPolicy()
         try await checkpoint()
+        // SHUTFREE1101: the shutter is released before a photo finishes processing, so a mode or
+        // format change can arrive meanwhile; let those photos finish before the graph is rebuilt.
+        await waitForPhotosInFlight()
         lifecycle = .configuring
         // BOOTSPD001: sensor startup must not wait for Photos permission or
         // pending-media writes. Saving requests authorization when needed.
@@ -1107,9 +1117,10 @@ actor CameraCaptureService {
             CameraDiagnostics.shared.record("recording_stop_cancelled_for_graph_reset")
             completeMovieRecording(.failure(CaptureError.cancelled))
         }
-        if photoContinuation != nil {
-            CameraDiagnostics.shared.record("photo_capture_cancelled_for_graph_reset")
-            completePhotoCapture(.failure(CaptureError.cancelled))
+        if !photoRequests.isEmpty {
+            CameraDiagnostics.shared.record("photo_capture_cancelled_for_graph_reset",
+                                            fields: ["in_flight": String(photoRequests.count)])
+            for id in Array(photoRequests.keys) { completePhotoCapture(.failure(CaptureError.cancelled), id: id) }
         }
         if focusContinuation != nil {
             CameraDiagnostics.shared.record("focus_lock_cancelled_for_graph_reset")
@@ -1160,10 +1171,6 @@ actor CameraCaptureService {
         preparedAudioInput = nil
         audioWaveformDelegate = nil
         audioWaveformRouteID = nil
-        photoDelegate = nil
-        photoContinuation = nil
-        photoCaptureTimeoutTask?.cancel()
-        photoCaptureTimeoutTask = nil
         focusContinuation = nil
         focusTimeoutTask?.cancel()
         focusTimeoutTask = nil
@@ -1919,7 +1926,9 @@ actor CameraCaptureService {
         // aspect or level the horizon. Deferred photo delivery would hand those
         // pixels back to the system, so the decision has to arrive before the
         // session transaction.
-        bakesEffects: Bool = false
+        bakesEffects: Bool = false,
+        // SHUTFREE1101: called when the exposure is done; processing and saving continue after it.
+        onShutterReleased: (@Sendable () -> Void)? = nil
     ) async throws -> CaptureResult {
         let photoPipelineStarted = ProcessInfo.processInfo.systemUptime
         pendingHorizonPhotoRoll = horizonRollRadians
@@ -1960,6 +1969,8 @@ actor CameraCaptureService {
             // session transaction, so a change in what we bake has to reconfigure.
             || configuredBakesPhotoEffects != bakesPhotoEffects
         if needsConfiguration {
+            // SHUTFREE1101: earlier photos may still be processing; a rebuilt graph would cut them off.
+            await waitForPhotosInFlight()
             // TFIX1026A: `configuredBakesPhotoEffects` is latched by
             // `configureSession`, so it always reflects the committed graph.
             try configureSession(for: requested)
@@ -1985,7 +1996,8 @@ actor CameraCaptureService {
         let result: CaptureResult
         do {
             result = embedPhotoMetadata(
-                in: try await performPhotoCapture(requested, defersPortraitEffects: defersPortraitEffects),
+                in: try await performPhotoCapture(requested, defersPortraitEffects: defersPortraitEffects,
+                                                  onShutterReleased: onShutterReleased),
                 snapshot: metadataSnapshot,
                 codec: requested.photoCodec
             )
@@ -2013,7 +2025,7 @@ actor CameraCaptureService {
             let nativeEmbeddingMilliseconds = (ProcessInfo.processInfo.systemUptime - nativeEmbeddingStarted) * 1_000
             let saves = try await savePhotoPairToLibrary(
                 original: nativeEmbedded,
-                processed: data,
+                processed: applyingRecordedStamp(data, metadata: result.metadata),
                 pairedVideoURL: result.pairedVideoURL,
                 metadataSnapshot: metadataSnapshot
             )
@@ -2041,7 +2053,7 @@ actor CameraCaptureService {
             photoSave = (saved: false, identifier: nil)
         } else {
             photoSave = try await savePhotoToLibraryWithIdentifier(
-                data,
+                applyingRecordedStamp(data, metadata: result.metadata),
                 pairedVideoURL: result.pairedVideoURL,
                 isDeferredProxy: result.metadata["resourceType"] == "photoProxy",
                 metadataSnapshot: metadataSnapshot
@@ -2209,8 +2221,10 @@ actor CameraCaptureService {
         _ settings: ShotGuideCaptureSettings,
         prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality,
         allowsFocusStack: Bool = true,
-        defersPortraitEffects: Bool = false
+        defersPortraitEffects: Bool = false,
+        onShutterReleased: (@Sendable () -> Void)? = nil
     ) async throws -> CaptureResult {
+        let horizonRoll = pendingHorizonPhotoRoll
         guard session.isRunning else { throw CaptureError.notConfigured }
         let focusPlan = makeFocusStackPlan(settings: settings)
         if allowsFocusStack,
@@ -2232,25 +2246,27 @@ actor CameraCaptureService {
                }
            ) {
             let stacked = try await performFocusStackCapture(settings, plan: focusPlan)
-            return finalizedPhotoResult(stacked, settings: settings, defersPortraitEffects: defersPortraitEffects)
+            onShutterReleased?()
+            return finalizedPhotoResult(stacked, settings: settings, defersPortraitEffects: defersPortraitEffects,
+                                        horizonRoll: horizonRoll)
         }
         let native = try await performNativePhotoCapture(
             settings,
             prioritization: prioritization,
-            focusStackPlan: focusPlan
+            focusStackPlan: focusPlan,
+            onShutterReleased: onShutterReleased
         )
-        return finalizedPhotoResult(native, settings: settings, defersPortraitEffects: defersPortraitEffects)
+        return finalizedPhotoResult(native, settings: settings, defersPortraitEffects: defersPortraitEffects,
+                                    horizonRoll: horizonRoll)
     }
 
     private func performNativePhotoCapture(
         _ settings: ShotGuideCaptureSettings,
         prioritization: AVCapturePhotoOutput.QualityPrioritization,
-        focusStackPlan: FocusStackPlan
+        focusStackPlan: FocusStackPlan,
+        onShutterReleased: (@Sendable () -> Void)? = nil
     ) async throws -> CaptureResult {
         let nativeCaptureStarted = ProcessInfo.processInfo.systemUptime
-        guard photoDelegate == nil else {
-            throw CaptureError.captureFailed("A photo capture is already in progress.")
-        }
         let livePhotoURL = settings.livePhotoEnabled && photoOutput.isLivePhotoCaptureEnabled
             ? FileManager.default.temporaryDirectory.appendingPathComponent("ShotGuide-Live-\(UUID().uuidString).mov")
             : nil
@@ -2275,29 +2291,29 @@ actor CameraCaptureService {
             "photoNativeQualityPrioritization": String(photoSettings.photoQualityPrioritization.rawValue)
         ]
         let capturedAt = Date()
+        let requestID = photoSettings.uniqueID
         let result: CaptureResult = try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { continuation in
-                photoContinuation = continuation
                 let delegate = PhotoCaptureDelegate(
                     settings: settings,
                     livePhotoURL: livePhotoURL,
                     capturedAt: capturedAt,
                     lensPosition: currentVideoInput?.device.lensPosition,
-                    focusStackPlan: focusStackPlan
+                    focusStackPlan: focusStackPlan,
+                    onCaptured: onShutterReleased
                 ) { [weak self] result in
-                    Task { await self?.completePhotoCapture(result) }
+                    Task { await self?.completePhotoCapture(result, id: requestID) }
                 }
-                photoDelegate = delegate
-                photoCaptureTimeoutTask?.cancel()
-                photoCaptureTimeoutTask = Task.detached(priority: .userInitiated) { [weak self] in
+                let timeout = Task.detached(priority: .userInitiated) { [weak self] in
                     do {
                         try await Task.sleep(nanoseconds: Self.photoCaptureTimeoutNanoseconds)
                     } catch {
                         return
                     }
                     guard !Task.isCancelled else { return }
-                    await self?.photoCaptureTimedOut()
+                    await self?.photoCaptureTimedOut(id: requestID)
                 }
+                photoRequests[requestID] = PhotoRequest(delegate: delegate, continuation: continuation, timeout: timeout)
                 // PHAPQ01010: count native shutter submissions independently of Photos outputs.
                 CameraDiagnostics.shared.record("photo_native_request_begin", fields: [
                     "request_id": String(photoSettings.uniqueID),
@@ -2307,7 +2323,7 @@ actor CameraCaptureService {
                 photoOutput.capturePhoto(with: photoSettings, delegate: delegate)
             }
         }, onCancel: { [weak self] in
-            Task { await self?.cancelPhotoCapture() }
+            Task { await self?.cancelPhotoCapture(id: requestID) }
         })
         var timedMetadata = result.metadata.merging(shutterReadback) { _, value in value }
         timedMetadata["photoNativeCaptureMilliseconds"] = String(
@@ -2342,9 +2358,11 @@ actor CameraCaptureService {
     private func finalizedPhotoResult(
         _ result: CaptureResult,
         settings: ShotGuideCaptureSettings,
-        defersPortraitEffects: Bool = false
+        defersPortraitEffects: Bool = false,
+        horizonRoll: Double?
     ) -> CaptureResult {
-        var transformed = horizonLevelledPhotoResult(result, settings: settings)
+        // SHUTFREE1101: the roll comes with this shot; a later shot may already have set its own.
+        var transformed = horizonLevelledPhotoResult(result, settings: settings, roll: horizonRoll)
         transformed = transformedPhotoResult(transformed, settings: settings)
         if !defersPortraitEffects {
             transformed = portraitLightingProcessedResult(transformed, settings: settings)
@@ -2652,57 +2670,38 @@ actor CameraCaptureService {
 
     /// STAMP1101 (user): burns the film data-back stamp into the lower-left corner. Skips RAW, proxies
     /// and Live Photos (the paired movie would not carry it). Re-encodes at full quality (PHOTOQ1101).
+    /// STAMPBG1101 (user: saving was slow): records what to stamp at shutter time; the stamp is drawn
+    /// later, off the shutter path (`CameraFilmStampEncoder`), before the Photos commit or the
+    /// deferred look.
     private func stampedPhotoResult(
         _ result: CaptureResult,
         settings: ShotGuideCaptureSettings
     ) -> CaptureResult {
-        guard settings.photoStampDate || settings.photoStampCamera || settings.photoStampPlace,
-              settings.photoCodec != .raw,
+        guard settings.photoCodec != .raw,
               result.metadata["resourceType"] != "photoProxy",
-              result.pairedVideoURL == nil,
-              let data = result.data,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return result }
-        var properties = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
-        let stamp = CameraFilmStamp(
+              result.pairedVideoURL == nil else { return result }
+        let fields = CameraFilmStampEncoder.fields(
             date: settings.photoStampDate ? result.capturedAt : nil,
-            cameraLine: settings.photoStampCamera ? Self.photoStampCameraLine(properties) : nil,
-            placeLine: settings.photoStampPlace ? photoStampPlaceName : nil
-        )
-        guard !stamp.isEmpty else { return result }
-        let stamped = CameraFilmStampRenderer.apply(stamp, to: image)
-        let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
-        guard let rendered = CameraGPUResources.context(.realtime).createCGImage(
-                stamped, from: stamped.extent, format: .RGBA8, colorSpace: colorSpace) else { return result }
-        let output = NSMutableData()
-        let type = settings.photoCodec == .jpeg ? UTType.jpeg.identifier : UTType.heic.identifier
-        guard let destination = CGImageDestinationCreateWithData(output, type as CFString, 1, nil) else { return result }
-        properties[kCGImagePropertyOrientation] = 1
-        properties[kCGImageDestinationLossyCompressionQuality] = 1.0
-        CGImageDestinationAddImage(destination, rendered, properties as CFDictionary)
-        CameraAuxiliaryImageData.copy(from: source, to: destination)   // HDRKEEP1101: same pixel grid
-        guard CGImageDestinationFinalize(destination) else { return result }
-        var metadata = result.metadata
-        metadata["shotguidePhotoStamp"] = [stamp.date != nil ? "date" : nil, stamp.cameraLine != nil ? "camera" : nil,
-                                           stamp.placeLine != nil ? "place" : nil].compactMap { $0 }.joined(separator: ",")
-        return result.replacing(data: .some(output as Data), metadata: metadata)
+            camera: settings.photoStampCamera,
+            place: settings.photoStampPlace ? photoStampPlaceName : nil)
+        guard !fields.isEmpty else { return result }
+        return result.replacing(metadata: result.metadata.merging(fields) { _, new in new })
     }
 
-    /// `iPhone 18 Pro Max  24mm  f1.8  ISO 64  1/120` from the photo's own EXIF.
-    static func photoStampCameraLine(_ properties: [CFString: Any]) -> String? {
-        let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
-        let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
-        var parts: [String] = []
-        if let model = tiff[kCGImagePropertyTIFFModel] as? String { parts.append(model) }
-        if let focal = exif[kCGImagePropertyExifFocalLenIn35mmFilm] as? Double, focal > 0 {
-            parts.append("\(Int(focal.rounded()))mm")
-        }
-        if let f = exif[kCGImagePropertyExifFNumber] as? Double, f > 0 { parts.append(String(format: "f%.1f", f)) }
-        if let iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [Double])?.first { parts.append("ISO \(Int(iso))") }
-        if let t = exif[kCGImagePropertyExifExposureTime] as? Double, t > 0 {
-            parts.append(t >= 1 ? String(format: "%.1fs", t) : "1/\(Int((1 / t).rounded()))")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: "  ")
+    /// STAMPBG1101: draws the recorded stamp now, for the save paths that commit inside the shutter.
+    private func applyingRecordedStamp(_ data: Data, metadata: [String: String]) -> Data {
+        guard CameraFilmStampEncoder.hasStamp(metadata) else { return data }
+        let started = ProcessInfo.processInfo.systemUptime
+        let stamped = CameraFilmStampEncoder.stamped(data, fields: metadata,
+                                                     context: CameraGPUResources.context(.realtime)) ?? data
+        CameraDiagnostics.shared.record("photo_stamp_drawn", fields: [
+            "where": "shutter", "milliseconds": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1_000))])
+        return stamped
+    }
+
+    /// STAMPBG1101: draws the recorded stamp into a staged photo just before it is committed.
+    func stampStagedPhoto(_ handle: PhotoSaveHandle, fields: [String: String]) async {
+        await photoLibraryImporter.stampStagedPhoto(handle, fields: fields)
     }
 
     private func transformedPhotoResult(
@@ -2758,7 +2757,8 @@ actor CameraCaptureService {
     /// was captured.
     private func horizonLevelledPhotoResult(
         _ result: CaptureResult,
-        settings: ShotGuideCaptureSettings
+        settings: ShotGuideCaptureSettings,
+        roll pendingHorizonPhotoRoll: Double?
     ) -> CaptureResult {
         CameraDiagnostics.shared.record("photo_horizon_level_attempt", fields: [
             "horizon_on": String(settings.horizonLockMode.isEnabled),
@@ -8761,29 +8761,34 @@ actor CameraCaptureService {
         continuation.resume(with: result)
     }
 
-    private func photoCaptureTimedOut() {
-        guard photoContinuation != nil else { return }
+    private func photoCaptureTimedOut(id: Int64) {
+        guard photoRequests[id] != nil else { return }
         CameraDiagnostics.shared.record("photo_capture_timed_out", fields: [
-            "timeout_seconds": "30"
+            "timeout_seconds": "30", "request_id": String(id)
         ])
         completePhotoCapture(
-            .failure(CaptureError.captureFailed("Photo capture processing timed out."))
+            .failure(CaptureError.captureFailed("Photo capture processing timed out.")), id: id
         )
     }
 
-    private func cancelPhotoCapture() {
-        guard photoContinuation != nil else { return }
-        CameraDiagnostics.shared.record("photo_capture_cancelled")
-        completePhotoCapture(.failure(CaptureError.cancelled))
+    private func cancelPhotoCapture(id: Int64) {
+        guard photoRequests[id] != nil else { return }
+        CameraDiagnostics.shared.record("photo_capture_cancelled", fields: ["request_id": String(id)])
+        completePhotoCapture(.failure(CaptureError.cancelled), id: id)
     }
 
-    private func completePhotoCapture(_ result: Result<CaptureResult, Error>) {
-        guard let continuation = photoContinuation else { return }
-        photoContinuation = nil
-        photoCaptureTimeoutTask?.cancel()
-        photoCaptureTimeoutTask = nil
-        photoDelegate = nil
-        continuation.resume(with: result)
+    private func completePhotoCapture(_ result: Result<CaptureResult, Error>, id: Int64) {
+        guard let request = photoRequests.removeValue(forKey: id) else { return }
+        request.timeout.cancel()
+        request.continuation.resume(with: result)
+    }
+
+    /// SHUTFREE1101: a session change must not cut off photos still being processed.
+    private func waitForPhotosInFlight(timeout: Double = 30) async {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while !photoRequests.isEmpty, ProcessInfo.processInfo.systemUptime < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     private func completeMovieRecording(_ result: Result<CaptureResult, Error>) {

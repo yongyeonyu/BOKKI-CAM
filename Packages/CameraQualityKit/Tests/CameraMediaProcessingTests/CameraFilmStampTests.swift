@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreImage
+import ImageIO
 import XCTest
 @testable import CameraMediaProcessing
 import CameraLUTCore
@@ -27,6 +28,34 @@ final class CameraFilmStampTests: XCTestCase {
         XCTAssertGreaterThan(corner, 0.6, "orange digits must appear bottom-left")
         XCTAssertEqual(elsewhere, 0.3, accuracy: 0.02)
         XCTAssertEqual(CameraFilmStampRenderer.apply(CameraFilmStamp(), to: grey).extent, canvas)
+    }
+
+    /// STAMPBG1101 / STAMPGRID1101: a stored-sideways photo (orientation tag 6) keeps its tag and
+    /// pixel grid; the stamp lands in the lower-left corner of the upright picture.
+    func testEncodedStampKeepsOrientationAndLandsLowerLeftUpright() throws {
+        let stored = CIImage(color: CIColor(red: 0.3, green: 0.3, blue: 0.3)).cropped(to: CGRect(x: 0, y: 0, width: 1600, height: 1200))
+        let space = CGColorSpace(name: CGColorSpace.displayP3)!
+        let cg = try XCTUnwrap(CIContext().createCGImage(stored, from: stored.extent, format: .RGBA8, colorSpace: space))
+        let encoded = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(encoded, "public.heic" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, cg, [kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+
+        let fields = CameraFilmStampEncoder.fields(date: Date(), camera: false, place: "Seoul")
+        let stamped = try XCTUnwrap(CameraFilmStampEncoder.stamped(encoded as Data, fields: fields))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(stamped as CFData, nil))
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        XCTAssertEqual(properties[kCGImagePropertyOrientation] as? Int, 6)
+        XCTAssertEqual(properties[kCGImagePropertyPixelWidth] as? Int, 1600)
+
+        let upright = try XCTUnwrap(CIImage(data: stamped, options: [.applyOrientationProperty: true]))
+        XCTAssertEqual(upright.extent.width, 1200)
+        let e = upright.extent
+        let lowerLeft = try maximumRed(upright, in: CGRect(x: e.minX, y: e.minY, width: 500, height: 150))
+        let upperRight = try maximumRed(upright, in: CGRect(x: e.maxX - 500, y: e.maxY - 150, width: 500, height: 150))
+        XCTAssertGreaterThan(lowerLeft, 0.6)
+        XCTAssertLessThan(upperRight, 0.4)
+        XCTAssertNil(CameraFilmStampEncoder.stamped(encoded as Data, fields: [:]))
     }
 
     /// Writes stamped + graded samples when STAMP_RENDER_DIR (and optionally STAMP_PHOTO, STAMP_LUT) is set.

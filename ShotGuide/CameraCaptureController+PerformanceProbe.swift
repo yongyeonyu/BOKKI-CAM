@@ -1571,6 +1571,35 @@ extension CameraCaptureController {
                 applySettings(pinned)
                 try await wait("lens") { ready() && settings.lensID == wide.id }
             }
+            // SHUTFREE1101: N photos in a row, each as soon as the shutter is free, then wait for all saves.
+            if let burst = LaunchArguments.value(after: .uiTestShutterBurst).flatMap(Int.init), burst > 0 {
+                selectEditingLUT("identity")
+                try await Task.sleep(for: .milliseconds(600))
+                try await wait("ready_burst") { ready() }
+                let before = probe.savedIdentifiers
+                let start = ProcessInfo.processInfo.systemUptime
+                var frees: [String] = []
+                for _ in 0..<burst {
+                    try await wait("burst_free") { ready() }
+                    let shot = ProcessInfo.processInfo.systemUptime
+                    capturePhoto()
+                    try await wait("burst_shutter") { !isBusy }
+                    frees.append(String(Int((ProcessInfo.processInfo.systemUptime - shot) * 1000)))
+                }
+                let pressed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                try await wait("burst_saved", timeout: 240) { probe.savedCount >= before.count + burst }
+                try await Task.sleep(for: .seconds(2))
+                let burstDirectory = directory.appendingPathComponent("burst", isDirectory: true)
+                try FileManager.default.createDirectory(at: burstDirectory, withIntermediateDirectories: true)
+                _ = try await probe.exportSavedAssets(to: burstDirectory, expectsAudio: false,
+                                                      identifiers: Array(probe.savedIdentifiers.subtracting(before)))
+                rows.append(["look": "burst", "shots": String(burst), "shutter_free_ms": frees.joined(separator: ","),
+                             "all_pressed_ms": String(pressed),
+                             "all_saved_ms": String(Int((ProcessInfo.processInfo.systemUptime - start) * 1000)),
+                             "saved": String(probe.savedCount - before.count)])
+                save("completed")
+                return
+            }
             let requested = LaunchArguments.value(after: .uiTestLUTShots) ?? "all"
             let looks = requested == "all"
                 ? availableLUTs.map(\.id)
@@ -1582,6 +1611,9 @@ extension CameraCaptureController {
                 let before = probe.savedIdentifiers
                 let start = ProcessInfo.processInfo.systemUptime
                 capturePhoto()
+                // STAMPBG1101: how long the shutter is held (the stamp must not add to this).
+                try await wait("shutter_\(look)") { !isBusy }
+                let shutterFree = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
                 try await wait("saved_\(look)", timeout: 180) { ready() && probe.savedCount > before.count }
                 // A look's still is processed after the shutter; give Photos a moment for the final file.
                 try await Task.sleep(for: .seconds(2))
@@ -1591,6 +1623,7 @@ extension CameraCaptureController {
                 let assets = try await probe.exportSavedAssets(to: shotDirectory, expectsAudio: false, identifiers: fresh)
                 rows.append(["look": look, "files": assets.compactMap { $0["file"] }.joined(separator: ","),
                              "original_filenames": assets.compactMap { $0["original_filename"] }.joined(separator: ","),
+                             "shutter_free_ms": String(shutterFree),
                              "shutter_to_library_ms": String(Int((ProcessInfo.processInfo.systemUptime - start) * 1000))])
                 save("running")
             }

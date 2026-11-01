@@ -837,6 +837,9 @@ final class CameraCaptureController {
     let cinematicSubjectStore = CinematicSubjectStore()
     /// QRLIVE1018A: QR codes currently visible in the photo-mode preview.
     private(set) var liveQRCodes: [PhotoQRCodePayload] = []
+    /// CALIB1101 (user): the token from a BOKKI Checker QR code seen in the preview; the camera
+    /// screen opens calibration and connects to that Checker, then clears it.
+    var calibrationQRToken: String?
     @ObservationIgnored private var liveQRCodeTask: Task<Void, Never>?
     var multiPhotoPreviewLayout: MultiPhotoPreviewLayout = .rearThree {
         didSet {
@@ -2017,7 +2020,14 @@ final class CameraCaptureController {
                 #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
                 if LaunchArguments.has(.uiTestFakeLiveQR) { continue }
                 #endif
-                let next = settings.mode.isPhotoMode ? PhotoQRCodePayload.unique(codes) : []
+                // CALIB1101: a Checker QR starts calibration instead of showing the link chip.
+                if settings.mode.isPhotoMode, calibrationQRToken == nil,
+                   let token = codes.lazy.compactMap(CalibrationQRCode.token(in:)).first {
+                    calibrationQRToken = token
+                    CameraDiagnostics.shared.record("calibration_qr_detected")
+                }
+                let ordinary = codes.filter { CalibrationQRCode.token(in: $0) == nil }
+                let next = settings.mode.isPhotoMode ? PhotoQRCodePayload.unique(ordinary) : []
                 if liveQRCodes != next {
                     liveQRCodes = next
                     if !next.isEmpty {
@@ -4867,18 +4877,23 @@ final class CameraCaptureController {
             "epoch": String(orientationState.epoch)
         ])
         let captureGeneration = captureTaskCoordinator.generation
+        // SHUTFREE1101 (user): the shutter is free once the exposure is done. From then on this shot
+        // finishes on its own — a following shot neither cancels it nor skips its save.
+        let shutter = ShutterRelease()
         captureTaskCoordinator.install(Task { [weak self] in
             guard let self else { return }
             await Task.yield()
             guard captureTaskCoordinator.generation == captureGeneration else { return }
             defer {
-                if captureTaskCoordinator.finish(if: captureGeneration) {
+                if !shutter.released, captureTaskCoordinator.finish(if: captureGeneration) {
                     captureOrientationState = nil
                     isBusy = false
                     countdown = nil
                     updateVideoRotation()
                 }
             }
+            /// This shot is still current, or its shutter was already released (so it owns its result).
+            @MainActor func ownsResult() -> Bool { shutter.released || captureTaskCoordinator.generation == captureGeneration }
             do {
                 await applyVideoRotation(
                     for: orientationState,
@@ -4932,7 +4947,20 @@ final class CameraCaptureController {
                     // only. The Photos transaction is committed below, after
                     // `isBusy` clears, so the next shot is not blocked by it.
                     deferPhotoSave: true,
-                    bakesEffects: bakesEffects
+                    bakesEffects: bakesEffects,
+                    onShutterReleased: { [weak self] in
+                        Task { @MainActor in
+                            guard let self, !shutter.released,
+                                  self.captureTaskCoordinator.finish(if: captureGeneration) else { return }
+                            shutter.released = true
+                            self.captureOrientationState = nil
+                            self.isBusy = false
+                            self.countdown = nil
+                            self.updateVideoRotation()
+                            CameraDiagnostics.shared.record("photo_shutter_released_at_exposure", fields: [
+                                "milliseconds": String(Int((ProcessInfo.processInfo.systemUptime - shutterStartedAt) * 1_000))])
+                        }
+                    }
                 )
                 var result = nativeResult
                 // TFIX1026A: a proxy can never carry app-baked pixels — Photos
@@ -4967,8 +4995,9 @@ final class CameraCaptureController {
                             codec: request.photoCodec,
                             backgroundOnly: regionalLUTSnapshot != nil,
                             // SENSLUT1101: keep the shutter's sensor fields in the final file's metadata too.
+                            // STAMPBG1101: the stamp goes with the job and is drawn before the look.
                             metadataSnapshot: metadataSnapshot.addingMediaFields(
-                                nativeResult.metadata.filter { $0.key.hasPrefix("sensor") }),
+                                nativeResult.metadata.filter { $0.key.hasPrefix("sensor") || $0.key.hasPrefix("stamp") }),
                             regionalLUT: regionalLUTSnapshot,
                             storagePolicy: originalPublicationIntent == false ? .processedOnly : request.outputStoragePolicy,
                             publishOriginalToPhotos: originalPublicationIntent,
@@ -5010,9 +5039,11 @@ final class CameraCaptureController {
                                 codec: request.photoCodec, regionalLUT: regionalLUTSnapshot
                             )
                         }
+                        // STAMPBG1101: this inline path has no later step, so the stamp is drawn here.
+                        let source = CameraFilmStampEncoder.stamped(data, fields: nativeResult.metadata) ?? data
                         return (
                             data: try CameraLUTRenderer.apply(
-                                item, intensity: intensity, to: data, codec: request.photoCodec
+                                item, intensity: intensity, to: source, codec: request.photoCodec
                             ),
                             maskSource: "full_frame"
                         )
@@ -5032,9 +5063,11 @@ final class CameraCaptureController {
                         metadataSnapshot: metadataSnapshot
                     )
                 }
-                guard captureTaskCoordinator.generation == captureGeneration else { return }
-                captureOrientationState = nil
-                updateVideoRotation()
+                guard ownsResult() else { return }
+                if !shutter.released {
+                    captureOrientationState = nil
+                    updateVideoRotation()
+                }
                 recentResult = result
                 if let takeID = result.metadata["processingJobID"] {
                     schedulePriorityPhotoProcessing(takeID: takeID)
@@ -5054,7 +5087,7 @@ final class CameraCaptureController {
                 // PHSAVE1025: start the commit before publishing the readback so
                 // `pendingPhotoSaves` already reflects this capture.
                 if let handle = result.pendingSave {
-                    commitPhotoSaveInBackground(handle)
+                    commitPhotoSaveInBackground(handle, stampFields: nativeResult.metadata.filter { $0.key.hasPrefix("stamp") })
                 }
                 updateCaptureReliabilityReadback(for: result)
                 if result.pendingSave == nil {
@@ -5067,6 +5100,9 @@ final class CameraCaptureController {
                 // false the asset was staged only and committed later.
                 CameraDiagnostics.shared.record("photo_shutter_to_shutter_free", fields: [
                     "milliseconds": String((ProcessInfo.processInfo.systemUptime - shutterStartedAt) * 1_000),
+                    // SHUTFREE1101: when true the shutter was free at the exposure and this is the
+                    // time to the finished, staged photo instead.
+                    "released_at_exposure": String(shutter.released),
                     "mode": request.mode.rawValue,
                     "codec": request.photoCodec.rawValue,
                     "deferred_effects": String(defersPhotoEffects),
@@ -5076,7 +5112,7 @@ final class CameraCaptureController {
             } catch is CancellationError {
                 return
             } catch {
-                guard captureTaskCoordinator.generation == captureGeneration else { return }
+                guard ownsResult() else { return }
                 setCaptureReliabilityFailure(for: settings.mode)
                 publishError(error)
             }
@@ -5107,11 +5143,15 @@ final class CameraCaptureController {
     /// these in flight without touching the capture session. Failure is a
     /// delayed save, not a lost photo: the payload and its journal are on disk
     /// and `resumeAuthorizedPhotoLibraryRecovery` picks them up on activation.
-    private func commitPhotoSaveInBackground(_ handle: PhotoSaveHandle) {
+    private func commitPhotoSaveInBackground(_ handle: PhotoSaveHandle, stampFields: [String: String] = [:]) {
         pendingPhotoSaveCount += 1
         Task { [weak self] in
             guard let self else { return }
             defer { pendingPhotoSaveCount = max(0, pendingPhotoSaveCount - 1) }
+            // STAMPBG1101: the shutter is already free; draw the stamp, then commit.
+            if CameraFilmStampEncoder.hasStamp(stampFields) {
+                await captureService.stampStagedPhoto(handle, fields: stampFields)
+            }
             do {
                 let identifier = try await captureService.commitPhotoSave(handle)
                 guard !Task.isCancelled else { return }
@@ -6199,7 +6239,7 @@ final class CameraCaptureController {
         for task in priorityProcessingTasks.values { task.cancel() }
     }
 
-    private static func requestPhotoLibrarySaveAuthorization() async throws {
+    static func requestPhotoLibrarySaveAuthorization() async throws {
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard status == .authorized || status == .limited else {
             throw CaptureError.saveFailed("Photos permission is required. The captured originals are kept safely in the app.")
@@ -9762,47 +9802,6 @@ final class CameraCaptureController {
         )
     }
 
-    private func recordDualAspectRotationSample(
-        for physicalOrientation: CameraPhysicalOrientation,
-        sourceTimestamp: CMTime?
-    ) {
-        guard isRecording,
-              settings.mode == .dualAspect,
-              recordingDualAspectConfiguration?.lensConfiguration.sourcePolicy == .sharedSensorCrop,
-              let sourceTimestamp,
-              sourceTimestamp.isNumeric else {
-            return
-        }
-        if recordingDualAspectSourceStartPTS == nil {
-            recordingDualAspectSourceStartPTS = sourceTimestamp
-        }
-        guard let startPTS = recordingDualAspectSourceStartPTS,
-              startPTS.isNumeric else { return }
-        let timeSeconds = CMTimeGetSeconds(CMTimeSubtract(sourceTimestamp, startPTS))
-        guard timeSeconds.isFinite, timeSeconds >= 0 else { return }
-        if let lastSample = recordingDualAspectRotationSamples.last {
-            guard timeSeconds >= lastSample.timeSeconds else { return }
-            if timeSeconds == lastSample.timeSeconds {
-                guard lastSample.physicalOrientation != physicalOrientation else { return }
-                recordingDualAspectRotationSamples[recordingDualAspectRotationSamples.count - 1] =
-                    DualAspectRecordingOrientationSample(
-                        timeSeconds: timeSeconds,
-                        physicalOrientation: physicalOrientation
-                    )
-                return
-            }
-        }
-        recordingDualAspectRotationSamples.append(DualAspectRecordingOrientationSample(
-            timeSeconds: timeSeconds,
-            physicalOrientation: physicalOrientation
-        ))
-        CameraDiagnostics.shared.record("dual_aspect_recording_orientation_sample", fields: [
-            "physical_orientation": physicalOrientation.rawValue,
-            "source_pts_seconds": String(format: "%.6f", CMTimeGetSeconds(sourceTimestamp)),
-            "relative_time_seconds": String(format: "%.6f", timeSeconds)
-        ])
-    }
-
     private func startRecordingTimer() {
         recordingTimer?.invalidate()
         recordingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -11774,10 +11773,8 @@ final class CameraCaptureController {
                 "physical_orientation": physicalOrientation.rawValue,
                 "mode_text_rotation": String(physicalOrientation.modeTextRotationAngle)
             ])
-            recordDualAspectRotationSample(
-                for: physicalOrientation,
-                sourceTimestamp: dualAspectPreviewSensorDriver.currentPresentationTimestamp()
-            )
+            // MCORIENT1101 (user): a multi-camera take keeps the angle it started with; turning the
+            // phone while recording no longer adds rotation samples to the Dual Aspect output.
         }
         updateVideoRotation(preferredOrientation: captureOrientation)
         if changed,
@@ -12578,4 +12575,10 @@ final class MultiPhotoBackgroundTaskBox: @unchecked Sendable {
         identifier = .invalid
         Task { @MainActor in UIApplication.shared.endBackgroundTask(ending) }
     }
+}
+
+/// SHUTFREE1101: whether a photo's shutter was released at its exposure (main actor only).
+@MainActor
+final class ShutterRelease {
+    var released = false
 }

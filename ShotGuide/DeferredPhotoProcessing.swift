@@ -925,14 +925,23 @@ actor DeferredPhotoProcessing {
             // PORTRA1003: both mask-based LUT and Portrait effects need maps
             // matching the transformed image, otherwise segment that image again.
             let auxiliaryGeometryMatches = job.nativeMetadata["shotguideHorizonLevelledDegrees"] == nil
+            // STAMPBG1101: the date-back stamp recorded at the shutter is drawn here, off the shutter
+            // path and before the look, so the look tints it. It keeps the pixel grid, so the depth
+            // and matte below still line up.
+            let stampFields = job.metadataSnapshot?.mediaFields ?? [:]
+            func withStamp(_ data: Data) -> Data {
+                guard CameraFilmStampEncoder.hasStamp(stampFields) else { return data }
+                return CameraFilmStampEncoder.stamped(data, fields: stampFields,
+                                                      context: CameraGPUResources.context(.background)) ?? data
+            }
             let output: Data
             if !wantsLUT {
                 // PORTRA1003: keep horizon leveling and other native transforms
                 // while leaving the journal's original bytes/checkpoint intact.
-                output = job.hasPortraitEffectsConfiguration ? processingInput : original
+                output = withStamp(job.hasPortraitEffectsConfiguration ? processingInput : original)
             } else {
                 output = try await renderer.processSinglePhoto(
-                    original: processingInput, cube: cube, intensity: intensity, codec: codec,
+                    original: withStamp(processingInput), cube: cube, intensity: intensity, codec: codec,
                     backgroundOnly: job.backgroundOnly, regionalLUT: job.regionalLUT,
                     depthData: auxiliaryGeometryMatches ? depthData : nil, depthIsDisparity: depthIsDisparity,
                     matteData: auxiliaryGeometryMatches ? matteData : nil, usesSoftwareRenderer: usesSoftwareRenderer

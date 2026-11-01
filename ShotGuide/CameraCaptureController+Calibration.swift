@@ -19,8 +19,8 @@ extension CameraCaptureController {
     }
 
     /// A plain still for measuring: no look, stamp, crop, levelling or Live Photo, not saved to
-    /// Photos. Returned upright, as the user framed it.
-    func captureCalibrationPhoto() async throws -> CIImage {
+    /// Photos. Returned upright, as the user framed it, with the encoded file.
+    func captureCalibrationPhoto() async throws -> (image: CIImage, data: Data) {
         guard canCalibrate, !isBusy else { throw CameraCalibrationRunError.cameraBusy }
         isBusy = true
         defer { isBusy = false }
@@ -39,7 +39,7 @@ extension CameraCaptureController {
               let image = CIImage(data: data, options: [.applyOrientationProperty: true]) else {
             throw CameraCalibrationRunError.noPhoto
         }
-        return image
+        return (image, data)
     }
 }
 

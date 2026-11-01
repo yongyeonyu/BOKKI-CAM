@@ -15,7 +15,14 @@ bumps `protocolVersion` and is made in both repositories.
 - **Checker = advertiser** (`MCNearbyServiceAdvertiser`), display name = device name. It shows the
   targets. It accepts one camera at a time.
 - **CAM = browser** (`MCNearbyServiceBrowser`) and controller. It asks for targets and shoots them.
-- Discovery info (advertiser): `["app": "BOKKI Checker", "pv": "1"]`. CAM ignores peers with another `pv`.
+- Discovery info (advertiser): `["app": "BOKKI Checker", "pv": "1", "token": "<token>"]`. CAM ignores
+  peers with another `pv`. CAM invites each Checker **once**; a second invitation while the first is
+  still connecting would be declined and drop both.
+- **QR connect** (user, 2026-11-01): the Checker's waiting screen shows a QR code with
+  `bokkicalib://connect?pv=1&token=<token>`, where `<token>` is a fresh random string per waiting
+  screen (8+ letters/digits) that it also puts in the discovery info. BOKKI CAM reads QR codes in the
+  Photo preview; on this one it opens the calibration card and connects to the Checker advertising
+  that token only. Without a QR, CAM's Start connects to the first Checker it finds.
 - Messages: one JSON object per `MCSession.send(_:toPeers:with: .reliable)`, UTF-8, top-level key
   `"type"`. Unknown keys are ignored; unknown types are answered with `error`.
 
@@ -29,15 +36,17 @@ puts on its screen) plus the published **Lab D50** reference when the chart has 
 | type | fields | meaning |
 |---|---|---|
 | `hello` | `pv` (1), `app` ("BOKKI CAM"), `device` (model id, e.g. "iPhone19,7") | start; Checker answers `ready` |
-| `show` | `seq` (Int, increasing), `target` (see Targets) | put this target full screen |
+| `show` | `seq` (Int, increasing), `target` (see Targets), `step`? {`index`, `total`, `label`} | put this target full screen; `step` is for showing progress |
+| `captured` | `seq`, `ok` (Bool), `step`? | handshake: CAM has taken the shot for `seq`; Checker answers `ack` |
 | `end` | — | calibration finished; Checker returns to its normal UI |
 
 ### Checker → CAM
 
 | type | fields | meaning |
 |---|---|---|
-| `ready` | `pv`, `app` ("BOKKI Checker"), `device`, `display` {`gamut`: "P3", `brightnessLocked`: Bool, `trueTone`: Bool?, `nightShift`: Bool?, `widthPx`, `heightPx`}, `charts`: [chart ids it can show] | link up |
+| `ready` | `pv`, `app` ("BOKKI Checker"), `device`, `display` {`gamut`: "P3", `brightnessLocked`: Bool, `trueTone`: Bool?, `nightShift`: Bool?, `widthPx`, `heightPx`}, `charts`: [chart ids it can show], `features`?: ["handshake"] | link up |
 | `shown` | `seq`, `target`, `layout` (see Layout), `patches` (see Patch list) | target is on screen; sent **after** the frame containing it has been presented (next display link tick), never before |
+| `ack` | `seq` | handshake: Checker saw `captured` for `seq`; CAM may send the next `show` |
 | `error` | `seq`?, `message` | request refused (unknown chart, wrong pv, …) |
 
 `trueTone`/`nightShift` are reported if the Checker can know them; when it cannot, it shows a
@@ -74,22 +83,29 @@ in row-major order. `p3` is exactly what was drawn (after any user tuning of the
 
 ## Sequence (v1)
 
+Every shot is one handshake round (user: "talk to each other step by step, not too fast"):
+CAM `show` (+`step`) → Checker draws it, `shown` → CAM waits 1 s for the picture to settle and shoots
+→ CAM `captured` → Checker `ack` → next round. While a round is open the Checker keeps the target on
+screen and shows the step label and `index / total` small enough not to touch the measured area
+(or nothing at all on flats). A Checker without `"handshake"` in `features` gets a 0.3 s pause
+instead of `captured`.
+
 1. CAM `hello` → Checker `ready`.
-2. CAM `show flat white` → `shown` → CAM meters: locks exposure and white balance on the white
-   screen (so the chart is not shot with auto exposure chasing patch content).
-3. CAM `show chart cc24_after2014` → `shown` → CAM shoots 3 stills (no look, no stamp, no face/sensor
-   correction), finds fiducials, samples the inner 50 % of each patch, averages the 3 shots.
-4. Per-colour pass: for each patch of the chart, CAM `show flat <patch p3>` → `shown` → CAM shoots
-   one still and reads the centre 30 % of the frame. 24 requests in a row, about 1 s each; the
-   Checker switches colour on each `show`. Exposure and white balance stay locked from step 2.
-5. Optional extra targets (grey, black, other charts) the same way.
-6. CAM `end`.
+2. CAM `show flat white` → `shown` → CAM meters 2 s, then locks exposure and white balance.
+3. Round "White": flat `[1,1,1]`. Round "Black": flat `[0,0,0]`. The CAM finds the screen as the
+   area that changed between these two shots (room lights and reflections drop out), so flats must be
+   edge to edge with nothing else drawn.
+4. Rounds "Chart 1…3 of 3": chart `cc24_after2014`; CAM samples the inner half of each patch.
+5. One round per chart patch: flat `<patch p3>`, labelled with the patch name; CAM reads the middle
+   half of the screen.
+6. CAM `end`. Total 29 rounds for a 24-patch chart.
+
+Timeouts: `ready` 5 s, `shown` 3 s, `ack` 5 s; the CAM retries `show` once with the same `seq`, then
+stops with a message. The Checker re-sends `shown` if it receives a duplicate `seq`.
 
 The fit uses both sets (chart patches and full-screen colours); the report lists the full-screen
-ones as `flat: <patch name>`.
-
-Timeouts: `ready` 5 s, `shown` 3 s; the CAM retries `show` once with the same `seq`, then stops with
-a message. The Checker re-sends `shown` if it receives a duplicate `seq`.
+ones as `flat: <patch name>`. The CAM keeps the latest run's photos in its app container
+(`Documents/CALIB1101/latest/NN-label.heic`) for checking a failed run.
 
 ## What the CAM computes
 

@@ -4,8 +4,9 @@ import SwiftUI
 import UIKit
 
 /// CALIB1101 (user): calibrate this camera against the BOKKI Checker screen over Bluetooth /
-/// peer-to-peer Wi-Fi. Follows docs/calibration/CALIB1101-checker-link.md: white flat → lock
-/// exposure and white balance → chart × 3 shots → fit → save. The profile is then applied before
+/// peer-to-peer Wi-Fi. Follows docs/calibration/CALIB1101-checker-link.md. Every shot is one
+/// handshake round: CAM `show` → Checker `shown` → CAM waits for the picture to settle, shoots,
+/// keeps the photo → CAM `captured` → Checker `ack` → next. The profile is then applied before
 /// every look.
 @MainActor
 final class CameraCalibrationRunner: ObservableObject {
@@ -16,13 +17,16 @@ final class CameraCalibrationRunner: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     private var task: Task<Void, Never>?
     private var link: CameraCalibrationLink?
-    static let shots = 3
+    static let chartShots = 3
+    /// Time for the screen change to reach the sensor before each shot.
+    static let settle: Duration = .seconds(1)
 
     var isRunning: Bool { if case .running = phase { true } else { false } }
 
-    func start(camera: CameraCaptureController) {
+    /// `token` comes from the Checker's QR code: connect to that Checker only.
+    func start(camera: CameraCaptureController, token: String? = nil) {
         guard !isRunning else { return }
-        task = Task { await run(camera: camera) }
+        task = Task { await run(camera: camera, token: token) }
     }
 
     func cancel(camera: CameraCaptureController) {
@@ -34,73 +38,94 @@ final class CameraCalibrationRunner: ObservableObject {
         phase = .idle
     }
 
-    private func step(_ text: String) {
+    private func status(_ text: String) {
         phase = .running(text)
         CameraDiagnostics.shared.record("calibration_step", fields: ["step": text])
     }
 
-    private func run(camera: CameraCaptureController) async {
+    private func run(camera: CameraCaptureController, token: String?) async {
         guard camera.canCalibrate else {
             phase = .failed(CameraCalibrationRunError.notPhotoMode.localizedDescription)
             return
         }
         let link = CameraCalibrationLink(displayName: UIDevice.current.name)
         self.link = link
+        let shots = CameraCalibrationShotFolder()
         var locked = false
         do {
-            step("Looking for BOKKI Checker…")
-            let checker = try await link.connect(device: CameraCalibrationStore.deviceModel)
+            status(token == nil ? "Looking for BOKKI Checker…" : "Connecting to the BOKKI Checker from the QR code…")
+            let checker = try await link.connect(device: CameraCalibrationStore.deviceModel, token: token)
             guard checker.charts.contains(CalibrationProtocol.defaultChartID) else {
                 throw CameraCalibrationLink.LinkError.refused("chart \(CalibrationProtocol.defaultChartID) unavailable")
             }
 
-            step("Metering on the white screen…")
+            status("Metering on the white screen…")
             _ = try await link.show(.flat(p3: [1, 1, 1]))
-            try await Task.sleep(for: .seconds(1.5))      // let exposure and white balance settle
+            try await Task.sleep(for: .seconds(2))      // let exposure and white balance settle
             try await camera.setCalibrationLocks(true)
             locked = true
-
-            step("Showing the chart…")
-            let chart = try await link.show(.chart(id: CalibrationProtocol.defaultChartID))
-            guard let layout = chart.layout, !chart.patches.isEmpty else {
-                throw CameraCalibrationAnalysis.Failure.notEnoughPatches
-            }
-            try await Task.sleep(for: .seconds(0.6))
             let sensorFields = await camera.calibrationSensorFields()
-            var sums = [SIMD3<Double>](repeating: .zero, count: chart.patches.count)
-            for shot in 1...Self.shots {
-                step("Shooting \(shot) of \(Self.shots)…")
+
+            // White, black, 3 × chart, then each chart colour full screen.
+            var index = 0
+            var total = 2 + Self.chartShots + 24
+            func shoot(_ target: CalibrationTarget, _ label: String)
+                async throws -> (shown: (seq: Int, layout: CalibrationLayout?, patches: [CalibrationPatch]), bitmap: CameraCalibrationAnalysis.Bitmap) {
+                index += 1
+                let step = CalibrationStep(index: index, total: total, label: label)
+                status("Step \(index) of \(total) · \(label)")
+                let shown = try await link.show(target, step: step)
+                try await Task.sleep(for: Self.settle)
                 let photo = try await camera.captureCalibrationPhoto()
-                let measured = try await Self.measure(photo, display: checker.display, layout: layout,
-                                                      patches: chart.patches)
+                shots.keep(photo.data, index: index, label: label)
+                let bitmap = try await Self.bitmap(photo.image)
+                try await link.captured(seq: shown.seq, ok: true, step: step)
+                return (shown, bitmap)
+            }
+
+            let white = try await shoot(.flat(p3: [1, 1, 1]), "White")
+            let black = try await shoot(.flat(p3: [0, 0, 0]), "Black")
+            let corners = try CameraCalibrationAnalysis.screenCorners(white: white.bitmap, black: black.bitmap)
+
+            var chartPatches: [CalibrationPatch] = []
+            var sums: [SIMD3<Double>] = []
+            for n in 1...Self.chartShots {
+                let chart = try await shoot(.chart(id: CalibrationProtocol.defaultChartID), "Chart \(n) of \(Self.chartShots)")
+                guard let layout = chart.shown.layout, !chart.shown.patches.isEmpty else {
+                    throw CameraCalibrationAnalysis.Failure.notEnoughPatches
+                }
+                if chartPatches.isEmpty {
+                    chartPatches = chart.shown.patches
+                    sums = Array(repeating: .zero, count: chartPatches.count)
+                    total = 2 + Self.chartShots + chartPatches.count
+                }
+                let measured = try CameraCalibrationAnalysis.measure(
+                    chart: chart.bitmap, corners: corners, display: checker.display, layout: layout, patches: chartPatches)
                 for i in sums.indices { sums[i] += measured[i] }
             }
-            let average = sums.map { $0 / Double(Self.shots) }
+            let average = sums.map { $0 / Double(Self.chartShots) }
 
-            // CALIB1101 (user): then each chart colour alone, full screen, as CAM asks for it — the
-            // whole sensor sees one colour, free of neighbouring patches, glare edges and geometry.
+            // CALIB1101 (user): each chart colour alone, full screen, as CAM asks for it — the whole
+            // screen is one colour, free of neighbouring patches and glare at patch edges.
             var flats: [SIMD3<Double>] = []
-            for (i, patch) in chart.patches.enumerated() {
-                step("Colour \(i + 1) of \(chart.patches.count)…")
-                _ = try await link.show(.flat(p3: patch.p3))
-                try await Task.sleep(for: .seconds(0.35))
-                let photo = try await camera.captureCalibrationPhoto()
-                flats.append(try await Self.measureFlat(photo))
+            for patch in chartPatches {
+                let flat = try await shoot(.flat(p3: patch.p3), patch.name)
+                flats.append(CameraCalibrationAnalysis.measureFlat(flat.bitmap, corners: corners))
             }
-            let flatPatches = chart.patches.map { patch -> CalibrationPatch in
+            let flatPatches = chartPatches.map { patch -> CalibrationPatch in
                 var flat = patch
                 flat.name = "flat: " + patch.name
                 return flat
             }
 
-            step("Calculating…")
+            status("Calculating…")
             link.end()
             self.link = nil
             try await camera.setCalibrationLocks(false)
             locked = false
             guard let cameraID = await camera.calibrationCameraID(),
                   let profile = CameraMediaProcessing.CameraCalibrationProfile.fit(
-                    measured: average + flats, patches: chart.patches + flatPatches,
+                    measured: average + flats, patches: chartPatches + flatPatches,
                     deviceModel: CameraCalibrationStore.deviceModel,
                     cameraID: cameraID, chartID: CalibrationProtocol.defaultChartID, checkerDevice: checker.device,
                     display: checker.display, sensorFields: sensorFields) else {
@@ -108,7 +133,7 @@ final class CameraCalibrationRunner: ObservableObject {
             }
             try CameraCalibrationStore.shared.save(profile)
             CameraDiagnostics.shared.record("calibration_saved", fields: [
-                "camera": cameraID, "checker": checker.device,
+                "camera": cameraID, "checker": checker.device, "handshake": String(link.handshake),
                 "delta_e_before": String(format: "%.2f", profile.averageDeltaEBefore),
                 "delta_e_after": String(format: "%.2f", profile.averageDeltaEAfter),
                 "delta_e_after_max": String(format: "%.2f", profile.maxDeltaEAfter)
@@ -119,26 +144,42 @@ final class CameraCalibrationRunner: ObservableObject {
         } catch {
             link.end()
             self.link = nil
-            CameraDiagnostics.shared.record("calibration_failed", fields: ["error": error.localizedDescription])
+            CameraDiagnostics.shared.record("calibration_failed", fields: [
+                "error": error.localizedDescription, "shots_folder": shots.url.path
+            ])
             phase = .failed(error.localizedDescription)
         }
         if locked { try? await camera.setCalibrationLocks(false) }
     }
 
-    private nonisolated static func measure(_ photo: CIImage, display: CalibrationDisplayInfo,
-                                            layout: CalibrationLayout, patches: [CalibrationPatch]) async throws -> [SIMD3<Double>] {
+    /// The photo as a bitmap for measuring; a ≤ 2000 px copy is plenty for screen-sized areas.
+    private nonisolated static func bitmap(_ photo: CIImage) async throws -> CameraCalibrationAnalysis.Bitmap {
         try await Task.detached(priority: .userInitiated) {
-            // Measuring needs only the patch areas; a ≤ 2000 px copy keeps the bitmap small.
             let scale = min(1, 2000 / max(photo.extent.width, photo.extent.height))
             let small = photo.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-            return try CameraCalibrationAnalysis.measure(photo: small, display: display, layout: layout, patches: patches)
+            guard let bitmap = CameraCalibrationAnalysis.Bitmap(image: small) else {
+                throw CameraCalibrationRunError.noPhoto
+            }
+            return bitmap
         }.value
     }
+}
 
-    private nonisolated static func measureFlat(_ photo: CIImage) async throws -> SIMD3<Double> {
-        try await Task.detached(priority: .userInitiated) {
-            try CameraCalibrationAnalysis.measureFlat(photo: photo)
-        }.value
+/// CALIB1101: the latest run's photos, kept in the app (Documents/CALIB1101/latest) for checking a
+/// failed or odd calibration; never saved to Photos. Each run replaces the previous one.
+struct CameraCalibrationShotFolder {
+    let url: URL
+
+    init() {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        url = documents.appendingPathComponent("CALIB1101/latest", isDirectory: true)
+        try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+
+    func keep(_ data: Data, index: Int, label: String) {
+        let safe = String(label.map { $0.isLetter || $0.isNumber ? $0 : "-" })
+        try? data.write(to: url.appendingPathComponent(String(format: "%02d-", index) + safe + ".heic"))
     }
 }
 
@@ -174,7 +215,7 @@ struct CameraCalibrationPanel: View {
     private var content: some View {
         switch runner.phase {
         case .idle:
-            Text("Open BOKKI Checker on the iPad nearby. Turn off True Tone and Night Shift, dim the room, then fill the frame with the whole iPad screen and hold still.")
+            Text("Open BOKKI Checker on the iPad nearby and point the camera at its QR code, or tap Start. Turn off True Tone and Night Shift, dim the room, then fill most of the frame with the iPad screen and hold still.")
                 .font(.subheadline).foregroundStyle(.white.opacity(0.8))
             if !camera.canCalibrate {
                 Text(CameraCalibrationRunError.notPhotoMode.localizedDescription)

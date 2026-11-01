@@ -554,17 +554,19 @@ struct CameraControlsView: View {
             .padding(.horizontal, CameraUIControlMetrics.topBarContentHorizontalPadding)
             .background(.black.opacity(0.42), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
-
-            // Format + frame chip + device status: pinned top-trailing, lifted
-            // into the Dynamic Island band, to the RIGHT of the Island. Shows
-            // codec (HEIF/JPEG/ProRAW or video codec), frame rate, and the
-            // device-status icon on its right edge.
-            // CRLAYT1006: equal slots, equal gaps and symmetric capsule insets.
             // FMTLEFT1101 (user): on notched iPhones the right band was too narrow and clipped the
             // format, so the save format is its own capsule on the left of the notch/Island.
-            topFormatLeadingCapsule
-                .offset(y: -46)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            // FMTTAP1101 (user: "PNG / MOV·MP4 only switch the first time"): placed 46 pt up by layout
+            // (overlay + alignment guide), not by `.offset`. A Menu takes touches through a UIKit view
+            // at its layout frame, so an offset left that frame under the action row and taps on the
+            // drawn capsule went missing.
+            .overlay(alignment: .topLeading) {
+                topFormatLeadingCapsule
+                    .alignmentGuide(.top) { $0[.top] + 46 }
+            }
+
+            // Device status + settings: pinned top-trailing, lifted into the Dynamic Island band.
+            // CRLAYT1006: equal slots, equal gaps and symmetric capsule insets.
 
             // FMTLEFT1101 (user): smaller and against the right edge, clear of the iPhone 11 notch.
             HStack(alignment: .center, spacing: 2) {

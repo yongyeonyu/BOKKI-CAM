@@ -363,13 +363,25 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
             }
             .overlay { settingsPanelOverlay }
-            .overlay(alignment: .bottom) {
+            // CALIB1101: the card sits under the top bar so the shutter and modes stay free and
+            // the middle of the preview stays visible for aiming at the Checker.
+            .overlay(alignment: .top) {
                 if showingCalibration {
                     CameraCalibrationPanel(camera: camera, runner: calibrationRunner) {
                         showingCalibration = false
                     }
-                    .padding(.bottom, 24)
+                    .padding(.top, 120)
                 }
+            }
+            .onChange(of: camera.calibrationQRToken) { _, token in
+                guard let token else { return }
+                camera.calibrationQRToken = nil
+                // A QR still in view after a run must not start another one by itself.
+                guard !showingCalibration || calibrationRunner.phase == .idle else { return }
+                controlsExpanded = false
+                closeSettingsPanels()
+                showingCalibration = true
+                calibrationRunner.start(camera: camera, token: token)
             }
             .alert("BOKKI CAM", isPresented: errorPresented) {
                 Button(cameraUIString("camera.alert.saveDiagnostics")) { camera.exportDiagnostics() }

@@ -27,6 +27,11 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
     private var connected: CheckedContinuation<Void, Error>?
     private var waiting: [String: CheckedContinuation<CalibrationMessage, Error>] = [:]
     private var nextSeq = 1
+    /// The Checker answers `captured` with `ack` (it listed the `handshake` feature).
+    public private(set) var handshake = false
+    private var invited: Set<String> = []
+    /// From the Checker's QR code: only the Checker advertising this token is invited.
+    private var token: String?
 
     public init(displayName: String) {
         peer = MCPeerID(displayName: displayName)
@@ -38,33 +43,52 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
     }
 
     /// Finds a Checker and completes the `hello`/`ready` handshake.
-    public func connect(device: String, timeout: Double = 15) async throws -> (device: String, display: CalibrationDisplayInfo, charts: [String]) {
+    public func connect(device: String, token: String? = nil, timeout: Double = 15) async throws
+        -> (device: String, display: CalibrationDisplayInfo, charts: [String], features: [String]) {
         try await withTimeout(timeout, .noChecker) {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-                self.lock.withLock { self.connected = c }
+                self.lock.withLock {
+                    self.connected = c
+                    self.token = token
+                }
                 self.browser.startBrowsingForPeers()
             }
         }
         browser.stopBrowsingForPeers()
         let reply = try await request(.hello(device: device), expecting: "ready", timeout: 5)
-        guard case .ready(let checkerDevice, let display, let charts) = reply else { throw LinkError.refused("no ready") }
+        guard case .ready(let checkerDevice, let display, let charts, let features) = reply else {
+            throw LinkError.refused("no ready")
+        }
         guard display.brightnessLocked else { throw LinkError.notLocked }
-        return (checkerDevice, display, charts)
+        handshake = features.contains(CalibrationProtocol.handshakeFeature)
+        return (checkerDevice, display, charts, features)
     }
 
     /// Asks for a target and returns once the Checker says it is on screen. Retries once.
-    public func show(_ target: CalibrationTarget) async throws -> (layout: CalibrationLayout?, patches: [CalibrationPatch]) {
+    public func show(_ target: CalibrationTarget, step: CalibrationStep? = nil) async throws
+        -> (seq: Int, layout: CalibrationLayout?, patches: [CalibrationPatch]) {
         let seq = lock.withLock { () -> Int in defer { nextSeq += 1 }; return nextSeq }
         for attempt in 0..<2 {
             do {
-                let reply = try await request(.show(seq: seq, target: target), expecting: "shown", timeout: 3)
-                if case .shown(_, _, let layout, let patches) = reply { return (layout, patches) }
+                let reply = try await request(.show(seq: seq, target: target, step: step), expecting: "shown", timeout: 3)
+                if case .shown(_, _, let layout, let patches) = reply { return (seq, layout, patches) }
             } catch LinkError.timeout(let what) where attempt == 0 {
                 _ = what
                 continue
             }
         }
         throw LinkError.timeout("shown")
+    }
+
+    /// Handshake: tells the Checker the shot of `seq` is done and waits for its `ack` before the
+    /// run moves on. Without the handshake feature it only pauses briefly.
+    public func captured(seq: Int, ok: Bool, step: CalibrationStep? = nil) async throws {
+        guard handshake else {
+            try await Task.sleep(for: .milliseconds(300))
+            return
+        }
+        let reply = try await request(.captured(seq: seq, ok: ok, step: step), expecting: "ack", timeout: 5)
+        guard case .ack(let acked) = reply, acked == seq else { throw LinkError.refused("ack for another step") }
     }
 
     public func end() {
@@ -110,7 +134,15 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
 
 extension CameraCalibrationLink: MCNearbyServiceBrowserDelegate {
     public func browser(_ browser: MCNearbyServiceBrowser, foundPeer peerID: MCPeerID, withDiscoveryInfo info: [String: String]?) {
-        guard info?["pv"] == String(CalibrationProtocol.version), lock.withLock({ checker == nil }) else { return }
+        // Invite each Checker once: a second invitation while the first is still connecting is
+        // declined by the Checker (one camera at a time), and that drops the first one too.
+        let first = lock.withLock { () -> Bool in
+            guard checker == nil, !invited.contains(peerID.displayName),
+                  token == nil || info?["token"] == token else { return false }
+            invited.insert(peerID.displayName)
+            return true
+        }
+        guard info?["pv"] == String(CalibrationProtocol.version), first else { return }
         browser.invitePeer(peerID, to: session, withContext: nil, timeout: 10)
     }
 
@@ -145,6 +177,7 @@ extension CameraCalibrationLink: MCSessionDelegate {
         switch message {
         case .ready: type = "ready"
         case .shown: type = "shown"
+        case .ack: type = "ack"
         case .error(_, let why):
             let all = lock.withLock { () -> [CheckedContinuation<CalibrationMessage, Error>] in
                 defer { waiting.removeAll() }

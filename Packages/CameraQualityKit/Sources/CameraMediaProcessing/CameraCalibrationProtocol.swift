@@ -6,6 +6,8 @@ public enum CalibrationProtocol {
     public static let version = 1
     public static let serviceType = "bokki-calib"
     public static let defaultChartID = "cc24_after2014"
+    /// Optional feature: after each shot the CAM sends `captured` and waits for the Checker's `ack`.
+    public static let handshakeFeature = "handshake"
 }
 
 public enum CalibrationTarget: Equatable, Sendable, Codable {
@@ -93,12 +95,29 @@ public struct CalibrationPatch: Equatable, Sendable, Codable {
     }
 }
 
+/// Where a `show` sits in the run, so the Checker can show the same progress as the CAM.
+public struct CalibrationStep: Equatable, Sendable, Codable {
+    public var index: Int
+    public var total: Int
+    public var label: String
+
+    public init(index: Int, total: Int, label: String) {
+        self.index = index
+        self.total = total
+        self.label = label
+    }
+}
+
 /// One message on the link. Unknown keys are ignored when decoding.
 public enum CalibrationMessage: Equatable, Sendable {
     case hello(device: String)
-    case ready(device: String, display: CalibrationDisplayInfo, charts: [String])
-    case show(seq: Int, target: CalibrationTarget)
+    /// `features` lists optional parts of the protocol the Checker speaks, e.g. `handshake`.
+    case ready(device: String, display: CalibrationDisplayInfo, charts: [String], features: [String] = [])
+    case show(seq: Int, target: CalibrationTarget, step: CalibrationStep? = nil)
     case shown(seq: Int, target: CalibrationTarget, layout: CalibrationLayout?, patches: [CalibrationPatch])
+    /// CALIB1101 handshake (user): the CAM has shot `seq`; the Checker answers `ack` before the next `show`.
+    case captured(seq: Int, ok: Bool, step: CalibrationStep? = nil)
+    case ack(seq: Int)
     case end
     case error(seq: Int?, message: String)
 
@@ -114,6 +133,9 @@ public enum CalibrationMessage: Equatable, Sendable {
         var layout: CalibrationLayout?
         var patches: [CalibrationPatch]?
         var message: String?
+        var features: [String]?
+        var step: CalibrationStep?
+        var ok: Bool?
     }
 
     public func encoded() throws -> Data {
@@ -121,11 +143,15 @@ public enum CalibrationMessage: Equatable, Sendable {
         switch self {
         case .hello(let device):
             e.type = "hello"; e.pv = CalibrationProtocol.version; e.app = "BOKKI CAM"; e.device = device
-        case .ready(let device, let display, let charts):
+        case .ready(let device, let display, let charts, let features):
             e.type = "ready"; e.pv = CalibrationProtocol.version; e.app = "BOKKI Checker"; e.device = device
-            e.display = display; e.charts = charts
-        case .show(let seq, let target):
-            e.type = "show"; e.seq = seq; e.target = target
+            e.display = display; e.charts = charts; e.features = features.isEmpty ? nil : features
+        case .show(let seq, let target, let step):
+            e.type = "show"; e.seq = seq; e.target = target; e.step = step
+        case .captured(let seq, let ok, let step):
+            e.type = "captured"; e.seq = seq; e.ok = ok; e.step = step
+        case .ack(let seq):
+            e.type = "ack"; e.seq = seq
         case .shown(let seq, let target, let layout, let patches):
             e.type = "shown"; e.seq = seq; e.target = target; e.layout = layout; e.patches = patches
         case .end:
@@ -147,8 +173,11 @@ public enum CalibrationMessage: Equatable, Sendable {
         switch e.type {
         case "hello": return .hello(device: e.device ?? "")
         case "ready":
-            return .ready(device: e.device ?? "", display: try need(e.display, "display"), charts: e.charts ?? [])
-        case "show": return .show(seq: try need(e.seq, "seq"), target: try need(e.target, "target"))
+            return .ready(device: e.device ?? "", display: try need(e.display, "display"), charts: e.charts ?? [],
+                          features: e.features ?? [])
+        case "show": return .show(seq: try need(e.seq, "seq"), target: try need(e.target, "target"), step: e.step)
+        case "captured": return .captured(seq: try need(e.seq, "seq"), ok: e.ok ?? true, step: e.step)
+        case "ack": return .ack(seq: try need(e.seq, "seq"))
         case "shown":
             return .shown(seq: try need(e.seq, "seq"), target: try need(e.target, "target"), layout: e.layout,
                           patches: e.patches ?? [])
@@ -156,5 +185,26 @@ public enum CalibrationMessage: Equatable, Sendable {
         case "error": return .error(seq: e.seq, message: e.message ?? "")
         default: throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "unknown type \(e.type)"))
         }
+    }
+}
+
+/// CALIB1101 (user): the Checker shows a QR code; BOKKI CAM reads it in the preview and connects to
+/// that Checker straight away. Payload: `bokkicalib://connect?pv=1&token=<token>`; the Checker
+/// advertises the same `token` in its discovery info.
+public enum CalibrationQRCode {
+    public static let scheme = "bokkicalib"
+
+    public static func payload(token: String) -> String {
+        "\(scheme)://connect?pv=\(CalibrationProtocol.version)&token=\(token)"
+    }
+
+    /// The token, when `text` is a Checker QR code for this protocol version.
+    public static func token(in text: String) -> String? {
+        guard let components = URLComponents(string: text), components.scheme == scheme,
+              components.host == "connect" else { return nil }
+        let items = components.queryItems ?? []
+        guard items.first(where: { $0.name == "pv" })?.value == String(CalibrationProtocol.version),
+              let token = items.first(where: { $0.name == "token" })?.value, !token.isEmpty else { return nil }
+        return token
     }
 }
