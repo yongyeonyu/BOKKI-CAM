@@ -32,6 +32,11 @@ struct PhotoLibraryView: View {
     @State private var depthLoading = false
     @State private var depthUnavailable = false
     @State private var showsChrome = true
+    // ALBZOOM1101 (user): pinch / double-tap zoom on the current photo; drags pan while zoomed.
+    @State private var zoomScale: CGFloat = 1
+    @State private var zoomScaleBase: CGFloat = 1
+    @State private var zoomOffset: CGSize = .zero
+    @State private var zoomOffsetBase: CGSize = .zero
     @State private var systemPickerItem: PhotosPickerItem?
     @StateObject private var systemPickerSelection = PhotoLibraryPickerSelection()
 
@@ -173,6 +178,7 @@ struct PhotoLibraryView: View {
                         )
                     }
                     .onChange(of: selection) { _, newSelection in
+                        resetZoom()
                         selectedAssetID = store.assets[safe: newSelection]?.id
                         PhotoLibraryImageLoader.updatePrefetch(
                             assets: store.assets,
@@ -210,6 +216,10 @@ struct PhotoLibraryView: View {
                 .offset(y: dismissTranslation)
                 .opacity(max(0.2, 1 - dismissTranslation / max(proxy.size.height, 1) * 0.45))
                 .gesture(albumGesture(width: proxy.size.width, height: proxy.size.height))
+                .simultaneousGesture(zoomGesture(viewport: viewport))
+                .onTapGesture(count: 2) { location in
+                    toggleZoom(at: location, viewport: viewport)
+                }
                 .onTapGesture {
                     guard store.assets[safe: selection]?.kind == .photo else { return }
                     withAnimation(.easeInOut(duration: 0.18)) { showsChrome.toggle() }
@@ -372,6 +382,7 @@ struct PhotoLibraryView: View {
         playbackCoordinator.pauseAll()
         horizontalDrag = 0
         dismissTranslation = 0
+        resetZoom()
         selection = index
         selectedAssetID = asset.id
         showsChrome = true
@@ -382,11 +393,14 @@ struct PhotoLibraryView: View {
         viewport: CGSize,
         targetSize: CGSize
     ) -> some View {
-        PhotoLibraryAssetPage(
+        let isCurrent = asset.id == store.assets[safe: selection]?.id
+        return PhotoLibraryAssetPage(
             asset: asset,
-            isActive: asset.id == store.assets[safe: selection]?.id && !showsGrid && !showsInfo,
+            isActive: isCurrent && !showsGrid && !showsInfo,
             isPrefetchTarget: true,
             targetSize: targetSize,
+            zoomScale: isCurrent ? zoomScale : 1,
+            zoomOffset: isCurrent ? zoomOffset : .zero,
             playbackCoordinator: playbackCoordinator
         )
         .frame(width: viewport.width, height: viewport.height)
@@ -397,6 +411,13 @@ struct PhotoLibraryView: View {
         DragGesture(minimumDistance: 8, coordinateSpace: .local)
             .onChanged { value in
                 guard !isDismissing else { return }
+                if zoomScale > 1 {
+                    zoomOffset = clampedZoomOffset(
+                        CGSize(width: zoomOffsetBase.width + value.translation.width,
+                               height: zoomOffsetBase.height + value.translation.height),
+                        scale: zoomScale, viewport: CGSize(width: width, height: height))
+                    return
+                }
                 if gestureAxis == nil {
                     let dx = abs(value.translation.width)
                     let dy = abs(value.translation.height)
@@ -422,6 +443,10 @@ struct PhotoLibraryView: View {
             }
             .onEnded { value in
                 defer { gestureAxis = nil }
+                if zoomScale > 1 {
+                    zoomOffsetBase = zoomOffset
+                    return
+                }
 
                 switch gestureAxis {
                 case .horizontal:
@@ -465,6 +490,60 @@ struct PhotoLibraryView: View {
                     }
                 }
             }
+    }
+
+    private var currentAssetIsPhoto: Bool { store.assets[safe: selection]?.kind == .photo }
+
+    private func zoomGesture(viewport: CGSize) -> some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                guard currentAssetIsPhoto, !isDismissing else { return }
+                horizontalDrag = 0
+                dismissTranslation = 0
+                zoomScale = min(max(zoomScaleBase * value.magnification, 1), 6)
+                zoomOffset = clampedZoomOffset(zoomOffset, scale: zoomScale, viewport: viewport)
+            }
+            .onEnded { _ in
+                guard currentAssetIsPhoto else { return }
+                if zoomScale < 1.05 {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { resetZoom() }
+                } else {
+                    zoomScaleBase = zoomScale
+                    zoomOffsetBase = zoomOffset
+                }
+            }
+    }
+
+    /// Double tap: zoom 2.5× keeping the tapped point under the finger, or back to fit.
+    private func toggleZoom(at location: CGPoint, viewport: CGSize) {
+        guard currentAssetIsPhoto else { return }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+            if zoomScale > 1 {
+                resetZoom()
+            } else {
+                let scale: CGFloat = 2.5
+                let fromCentre = CGSize(width: location.x - viewport.width / 2, height: location.y - viewport.height / 2)
+                zoomScale = scale
+                zoomScaleBase = scale
+                zoomOffset = clampedZoomOffset(
+                    CGSize(width: -fromCentre.width * (scale - 1), height: -fromCentre.height * (scale - 1)),
+                    scale: scale, viewport: viewport)
+                zoomOffsetBase = zoomOffset
+            }
+        }
+    }
+
+    private func clampedZoomOffset(_ offset: CGSize, scale: CGFloat, viewport: CGSize) -> CGSize {
+        let maxX = viewport.width * (scale - 1) / 2
+        let maxY = viewport.height * (scale - 1) / 2
+        return CGSize(width: min(max(offset.width, -maxX), maxX), height: min(max(offset.height, -maxY), maxY))
+    }
+
+    private func resetZoom() {
+        zoomScale = 1
+        zoomScaleBase = 1
+        zoomOffset = .zero
+        zoomOffsetBase = .zero
     }
 
     private func close() {
@@ -557,6 +636,8 @@ private struct PhotoLibraryAssetPage: View {
     let isActive: Bool
     let isPrefetchTarget: Bool
     let targetSize: CGSize
+    var zoomScale: CGFloat = 1
+    var zoomOffset: CGSize = .zero
     let playbackCoordinator: PhotoLibraryPlaybackCoordinator
 
     var body: some View {
@@ -566,7 +647,9 @@ private struct PhotoLibraryAssetPage: View {
                 asset: asset.asset,
                 isActive: isActive,
                 shouldLoad: isPrefetchTarget,
-                targetSize: targetSize
+                targetSize: targetSize,
+                zoomScale: zoomScale,
+                zoomOffset: zoomOffset
             )
         case .video:
             PhotoLibraryVideoPage(
@@ -583,14 +666,28 @@ private struct PhotoLibraryImagePage: View {
     let isActive: Bool
     let shouldLoad: Bool
     let targetSize: CGSize
+    var zoomScale: CGFloat = 1
+    var zoomOffset: CGSize = .zero
     @StateObject private var loader = PhotoLibraryImageLoader()
+    /// ALBZOOM1101: a sharper copy requested once the photo is zoomed, shown over the screen-size one.
+    @StateObject private var detailLoader = PhotoLibraryImageLoader()
+
+    private var wantsDetail: Bool { isActive && zoomScale > 1.2 }
+
+    private var detailSize: CGSize {
+        let pixels = CGSize(width: asset.pixelWidth, height: asset.pixelHeight)
+        let factor = min(3, max(1, min(pixels.width / max(targetSize.width, 1), pixels.height / max(targetSize.height, 1))))
+        return CGSize(width: (targetSize.width * factor).rounded(), height: (targetSize.height * factor).rounded())
+    }
 
     var body: some View {
         ZStack {
-            if let image = loader.image {
+            if let image = (wantsDetail && detailLoader.state == .loaded ? detailLoader.image : nil) ?? loader.image {
                 // QRLIVE1018A: QR codes are read in the camera preview, not in the album.
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .scaleEffect(zoomScale)
+                    .offset(zoomOffset)
             }
             if case .requiresDownload = loader.state {
                 PhotoLibraryRetryView(message: "Download this photo from iCloud to view it.", isCloudOnly: true) {
@@ -614,7 +711,17 @@ private struct PhotoLibraryImagePage: View {
                 loader.cancel()
             }
         }
-        .onDisappear { loader.cancel() }
+        .task(id: "\(asset.localIdentifier)-\(wantsDetail)") {
+            if wantsDetail {
+                detailLoader.load(asset, targetSize: detailSize)
+            } else {
+                detailLoader.cancel()
+            }
+        }
+        .onDisappear {
+            loader.cancel()
+            detailLoader.cancel()
+        }
         .accessibilityLabel("Photo")
     }
 }
