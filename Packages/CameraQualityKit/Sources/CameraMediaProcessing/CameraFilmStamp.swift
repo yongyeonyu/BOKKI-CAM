@@ -4,7 +4,7 @@ import CoreText
 import Foundation
 
 /// STAMP1101 (user): a film-camera data-back stamp burned into the photo's lower-left corner —
-/// date/time in seven-segment digits, then camera/lens and place lines, in the orange of a
+/// the date, then camera/lens and place lines, in the orange of a
 /// date-back LED. Composited before the colour look, the way the LED exposed the film before it
 /// was developed, so each look tints the stamp in its own colours. Each line is optional.
 public struct CameraFilmStamp: Equatable, Sendable {
@@ -20,11 +20,14 @@ public struct CameraFilmStamp: Equatable, Sendable {
 
     public var isEmpty: Bool { date == nil && (cameraLine ?? "").isEmpty && (placeLine ?? "").isEmpty }
 
-    /// `'26 11 01  14:32` — the two-digit year with an apostrophe, as film data backs printed it.
+    /// `November 1, 2026` (STAMPDATE1101, user), always in English.
     public static func dateText(_ date: Date, calendar: Calendar = .current) -> String {
-        let c = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
-        return String(format: "'%02d %02d %02d  %02d:%02d", (c.year ?? 0) % 100, c.month ?? 0, c.day ?? 0,
-                      c.hour ?? 0, c.minute ?? 0)
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "MMMM d, yyyy"
+        return formatter.string(from: date)
     }
 }
 
@@ -61,7 +64,7 @@ public enum CameraFilmStampRenderer {
     static func overlay(_ stamp: CameraFilmStamp, canvas: CGRect) -> CIImage? {
         let short = min(canvas.width, canvas.height)
         let margin = short * 0.045
-        let digitHeight = short * 0.034
+        let dateSize = short * 0.034
         let textSize = short * 0.023
         let lineGap = short * 0.012
         var lines: [(kind: Int, text: String)] = []      // drawn bottom-up: place, camera, date
@@ -70,7 +73,7 @@ public enum CameraFilmStampRenderer {
         if let date = stamp.date { lines.append((0, CameraFilmStamp.dateText(date))) }
         guard !lines.isEmpty else { return nil }
         let width = Int(min(canvas.width - margin, short * 1.1).rounded(.up))
-        let height = Int((lines.reduce(0) { $0 + ($1.kind == 0 ? digitHeight * 1.25 : textSize * 1.3) + lineGap }
+        let height = Int((lines.reduce(0) { $0 + ($1.kind == 0 ? dateSize : textSize) * 1.3 + lineGap }
             + margin * 0.2).rounded(.up))
         guard width > 0, height > 0,
               let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -82,13 +85,9 @@ public enum CameraFilmStampRenderer {
         context.setFillColor(color)
         var y: CGFloat = 0
         for line in lines {
-            if line.kind == 0 {
-                SevenSegment.draw(line.text, in: context, origin: CGPoint(x: 0, y: y), height: digitHeight)
-                y += digitHeight * 1.25 + lineGap
-            } else {
-                drawText(line.text, in: context, origin: CGPoint(x: 0, y: y + textSize * 0.2), size: textSize, color: color)
-                y += textSize * 1.3 + lineGap
-            }
+            let size = line.kind == 0 ? dateSize : textSize
+            drawText(line.text, in: context, origin: CGPoint(x: 0, y: y + size * 0.2), size: size, color: color)
+            y += size * 1.3 + lineGap
         }
         guard let cg = context.makeImage() else { return nil }
         return CIImage(cgImage: cg)
@@ -107,74 +106,5 @@ public enum CameraFilmStampRenderer {
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
         context.textPosition = origin
         CTLineDraw(line, context)
-    }
-}
-
-/// Seven-segment digits drawn as paths, slanted like an LCD date back. Supports 0–9, ', :, space.
-enum SevenSegment {
-    //  a
-    // f b
-    //  g
-    // e c
-    //  d
-    static let segments: [Character: String] = [
-        "0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd", "4": "fgbc", "5": "afgcd",
-        "6": "afgedc", "7": "abc", "8": "abcdefg", "9": "abcdfg",
-    ]
-
-    static func draw(_ text: String, in context: CGContext, origin: CGPoint, height h: CGFloat) {
-        let w = h * 0.52
-        let t = h * 0.11             // segment thickness — regular, not bold
-        let gap = t * 0.18
-        let advance = w + h * 0.22
-        let slant = tan(8 * Double.pi / 180)
-        var x = origin.x + h * slant
-        for ch in text {
-            switch ch {
-            case " ":
-                x += advance * 0.55
-            case "'":
-                context.fill(skewed(CGRect(x: x + t * 0.2, y: origin.y + h * 0.72, width: t, height: h * 0.28), slant: slant, base: origin.y))
-                x += t * 2.2
-            case ":":
-                for cy in [h * 0.28, h * 0.66] {
-                    context.fill(skewed(CGRect(x: x + t * 0.2, y: origin.y + cy, width: t, height: t), slant: slant, base: origin.y))
-                }
-                x += t * 2.4
-            default:
-                guard let on = segments[ch] else { x += advance; continue }
-                let mid = h / 2
-                let rects: [Character: CGRect] = [
-                    "a": CGRect(x: x + t * 0.6, y: origin.y + h - t, width: w - t * 1.2, height: t),
-                    "g": CGRect(x: x + t * 0.6, y: origin.y + mid - t / 2, width: w - t * 1.2, height: t),
-                    "d": CGRect(x: x + t * 0.6, y: origin.y, width: w - t * 1.2, height: t),
-                    "f": CGRect(x: x, y: origin.y + mid + gap, width: t, height: mid - t * 0.6 - gap),
-                    "b": CGRect(x: x + w - t, y: origin.y + mid + gap, width: t, height: mid - t * 0.6 - gap),
-                    "e": CGRect(x: x, y: origin.y + t * 0.6, width: t, height: mid - t * 0.6 - gap),
-                    "c": CGRect(x: x + w - t, y: origin.y + t * 0.6, width: t, height: mid - t * 0.6 - gap),
-                ]
-                for segment in on { if let r = rects[segment] { context.fill(skewed(r, slant: slant, base: origin.y)) } }
-                x += advance
-            }
-        }
-    }
-
-    /// The rect as an italic parallelogram (top shifted right), used as a filled path.
-    private static func skewed(_ r: CGRect, slant: Double, base: CGFloat) -> CGPath {
-        let path = CGMutablePath()
-        let dxTop = (r.maxY - base) * slant, dxBottom = (r.minY - base) * slant
-        path.move(to: CGPoint(x: r.minX + dxBottom, y: r.minY))
-        path.addLine(to: CGPoint(x: r.maxX + dxBottom, y: r.minY))
-        path.addLine(to: CGPoint(x: r.maxX + dxTop, y: r.maxY))
-        path.addLine(to: CGPoint(x: r.minX + dxTop, y: r.maxY))
-        path.closeSubpath()
-        return path
-    }
-}
-
-private extension CGContext {
-    func fill(_ path: CGPath) {
-        addPath(path)
-        fillPath()
     }
 }

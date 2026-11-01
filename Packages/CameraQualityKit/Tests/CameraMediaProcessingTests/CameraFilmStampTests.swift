@@ -8,11 +8,12 @@ import CameraLUTRender
 /// STAMP1101: the stamp sits in the lower-left corner, scales with the picture, and leaves the rest
 /// of the photo untouched.
 final class CameraFilmStampTests: XCTestCase {
-    func testDateTextUsesTwoDigitYearAndTime() {
+    func testDateTextIsEnglishMonthDayYear() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
+        calendar.locale = Locale(identifier: "ko_KR")
         let date = calendar.date(from: DateComponents(year: 2026, month: 11, day: 1, hour: 9, minute: 5))!
-        XCTAssertEqual(CameraFilmStamp.dateText(date, calendar: calendar), "'26 11 01  09:05")
+        XCTAssertEqual(CameraFilmStamp.dateText(date, calendar: calendar), "November 1, 2026")
     }
 
     func testStampLightsOnlyTheLowerLeftCorner() throws {
