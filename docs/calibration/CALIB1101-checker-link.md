@@ -1,4 +1,6 @@
-# CALIB1101 — BOKKI CAM ↔ BOKKI Checker calibration link (protocol v1)
+# CALIB1101 — BOKKI CAM ↔ BOKKI Chart calibration link (protocol v1)
+
+CHARTNAME1101: BOKKI Checker was renamed BOKKI Chart. Builds already installed still send `app`: "BOKKI Checker"; the CAM reads neither `app` value (discovery uses `pv` and `token`, `ready` is decoded without it), so both connect. "Checker" below means the same app; the bundle ID, service type `bokki-calib` and `pv` are unchanged. Stored profiles keep their `checkerDevice` key.
 
 User request (2026-11-01): connect BOKKI Checker (iPad/iPhone colour-chart display app, repo
 `~/Documents/BOKKI Color`) and BOKKI CAM so the camera calibrates itself against the on-screen chart.
@@ -15,7 +17,7 @@ bumps `protocolVersion` and is made in both repositories.
 - **Checker = advertiser** (`MCNearbyServiceAdvertiser`), display name = device name. It shows the
   targets. It accepts one camera at a time.
 - **CAM = browser** (`MCNearbyServiceBrowser`) and controller. It asks for targets and shoots them.
-- Discovery info (advertiser): `["app": "BOKKI Checker", "pv": "1", "token": "<token>"]`. CAM ignores
+- Discovery info (advertiser): `["app": "BOKKI Chart", "pv": "1", "token": "<token>"]`. CAM ignores
   peers with another `pv`. CAM invites each Checker **once**; a second invitation while the first is
   still connecting would be declined and drop both.
 - **QR connect** (user, 2026-11-01): the Checker's waiting screen shows a QR code with
@@ -44,7 +46,7 @@ puts on its screen) plus the published **Lab D50** reference when the chart has 
 
 | type | fields | meaning |
 |---|---|---|
-| `ready` | `pv`, `app` ("BOKKI Checker"), `device`, `display` {`gamut`: "P3", `brightnessLocked`: Bool, `trueTone`: Bool?, `nightShift`: Bool?, `widthPx`, `heightPx`}, `charts`: [chart ids it can show], `features`?: ["handshake"] | link up |
+| `ready` | `pv`, `app` ("BOKKI Chart"), `device`, `display` {`gamut`: "P3", `brightnessLocked`: Bool, `trueTone`: Bool?, `nightShift`: Bool?, `widthPx`, `heightPx`}, `charts`: [chart ids it can show], `features`?: ["handshake"] | link up |
 | `shown` | `seq`, `target`, `layout` (see Layout), `patches` (see Patch list) | target is on screen; sent **after** the frame containing it has been presented (next display link tick), never before |
 | `ack` | `seq` | handshake: Checker saw `captured` for `seq`; CAM may send the next `show` |
 | `error` | `seq`?, `message` | request refused (unknown chart, wrong pv, …) |
@@ -106,6 +108,52 @@ stops with a message. The Checker re-sends `shown` if it receives a duplicate `s
 The fit uses both sets (chart patches and full-screen colours); the report lists the full-screen
 ones as `flat: <patch name>`. The CAM keeps the latest run's photos in its app container
 (`Documents/CALIB1101/latest/NN-label.heic`) for checking a failed run.
+
+## Sequence v2 (CALIBV2-1101, user: skin-tone calibration, closer Checker rounds)
+
+The v1 run measured Apple-processed HEIC photos: Smart HDR / local tone mapping pulled every grey
+flat to the same brightness (0.19…0.95 all read ≈ 0.8) and the chart patches were sampled in the
+wrong places, so ΔE only went 24 → 22. v2 changes the measurement, not the transport:
+
+- **Linear RAW.** Every shot is a Bayer RAW (DNG) at the locked exposure, developed with
+  `CIRAWFilter` with boost, local tone mapping and EDR off, read as linear Display P3. Values are
+  scaled so the white flat has luminance 1. A lens without Bayer RAW (virtual multi-camera devices)
+  cannot be calibrated; the card says to pick a single lens.
+- **Full-screen colours only.** The fit uses flats; the chart target is no longer shot.
+- **One look per profile, two focuses.** The card picks *Balanced* (all colours weighted equally) or
+  *Skin* (the Checker's two skin patches plus the 10 Monk Skin Tone scale tones weighted ×6,
+  neutrals ×2, the rest ×0.5). Monk Skin Tone scale © Google, CC BY 4.0; the CAM converts its sRGB
+  values to Display P3 and sends them as ordinary flats.
+- **Profile:** weighted least-squares 3×3 matrix on linear P3, pulled gently toward identity
+  (ridge), applied before that look only. Re-running a look replaces its profile; the look menu's
+  trash button removes it (the look returns to its uncalibrated default).
+
+Rounds (each one `show` → `shown` → shot → `captured` → `ack`, `step.phase` in brackets):
+
+1. `[setup]` White (meter 2 s, lock exposure and white balance), then "White" and "Black" shots —
+   the screen is found from their difference.
+2. `[exposure]` "Grey 50 %" and "Grey 20 %" flats. The CAM checks the RAW values follow the screen
+   (linear ratios within ±35 %) and that ISO / shutter in every shot match the lock; otherwise it
+   relocks and repeats, then stops with "Exposure did not stay locked".
+3. `[measure]` One flat per chart patch (24).
+4. `[skin]` Skin focus only: 10 Monk Skin Tone flats ("Skin tone 1…10").
+5. `[verify]` 6 flats shot again (2 skin patches, neutral 5, red, green, blue) and corrected with
+   the new profile; their ΔE is reported separately.
+6. CAM `result` (when the Checker lists `"results"`) → Checker shows the result screen → `ack`.
+7. CAM `end`.
+
+Retakes: a flat whose screen area is not even (std/mean of the sampled luminance > 8 %, i.e. the
+phone moved and the samples hit the bezel or the room) or whose exposure readback differs from the
+lock is answered with `captured ok:false`; the CAM then repeats the same target with a new `seq`
+and `step.retake: true` (at most twice, then it stops with "Hold the phone still").
+
+`result` message:
+
+```json
+{"type":"result","seq":41,"result":{"focus":"skin","look":"Istanbul Sepia",
+ "averageBefore":6.2,"averageAfter":2.1,"skinAverageAfter":1.3,"verifyAverageAfter":2.4,
+ "patches":[{"name":"dark skin","p3":[0.43,0.32,0.26],"before":5.1,"after":1.2,"skin":true}]}}
+```
 
 ## What the CAM computes
 

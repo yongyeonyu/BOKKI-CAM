@@ -1,4 +1,5 @@
 import CoreGraphics
+import CameraQualityRender
 import CoreImage
 import Foundation
 import simd
@@ -12,7 +13,7 @@ public enum CameraCalibrationAnalysis {
 
         public var errorDescription: String? {
             switch self {
-            case .chartNotFound(let why): "The Checker screen was not found in the photo (\(why)). Fill the frame with the whole screen."
+            case .chartNotFound(let why): "The BOKKI Chart screen was not found in the photo (\(why)). Fill the frame with the whole screen."
             case .notEnoughPatches: "Too few patches could be read."
             }
         }
@@ -49,13 +50,20 @@ public enum CameraCalibrationAnalysis {
 
     // MARK: Photo
 
+    /// A photo raster the screen finder and flat reader can sample, origin top-left.
+    public protocol Raster {
+        var width: Int { get }
+        var height: Int { get }
+        func rgb(_ x: Int, _ y: Int) -> SIMD3<Double>
+    }
+
     /// An RGBA8 bitmap of the photo in Display P3 (gamma-encoded), origin top-left.
-    public struct Bitmap {
+    public struct Bitmap: Raster, @unchecked Sendable {
         public let width: Int
         public let height: Int
         public let pixels: [UInt8]
 
-        public init?(image: CIImage, context: CIContext = CIContext()) {
+        public init?(image: CIImage, context: CIContext = CameraGPUResources.context(.background)) {
             let extent = image.extent.integral
             guard extent.width > 0, extent.height > 0, !extent.isInfinite,
                   let space = CGColorSpace(name: CGColorSpace.displayP3) else { return nil }
@@ -69,15 +77,64 @@ public enum CameraCalibrationAnalysis {
             pixels = buffer
         }
 
-        func rgb(_ x: Int, _ y: Int) -> SIMD3<Double> {
+        public func rgb(_ x: Int, _ y: Int) -> SIMD3<Double> {
             let i = (min(max(y, 0), height - 1) * width + min(max(x, 0), width - 1)) * 4
             return SIMD3(Double(pixels[i]), Double(pixels[i + 1]), Double(pixels[i + 2])) / 255
         }
+    }
 
-        func luma(_ x: Int, _ y: Int) -> Double {
-            let c = rgb(x, y)
-            return 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
+    /// CALIBV2-1101: a RAW photo developed without tone mapping, as linear Display P3 floats.
+    public struct LinearBitmap: Raster, Sendable {
+        public let width: Int
+        public let height: Int
+        public let pixels: [Float]
+
+        /// Renders `image` (Core Image working space) scaled to at most `maxDimension` pixels.
+        /// CALIBHEAT1101 (user: the phone got hot): the shared Metal context, not a new one per shot.
+        public init?(image: CIImage, maxDimension: Double = 1200,
+                     context: CIContext = CameraGPUResources.context(.background)) {
+            let scale = min(1, maxDimension / max(image.extent.width, image.extent.height))
+            let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let extent = scaled.extent.integral
+            guard extent.width > 0, extent.height > 0, !extent.isInfinite,
+                  let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { return nil }
+            width = Int(extent.width)
+            height = Int(extent.height)
+            var buffer = [Float](repeating: 0, count: width * height * 4)
+            let placed = scaled.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+            context.render(placed, toBitmap: &buffer, rowBytes: width * 16,
+                           bounds: CGRect(x: 0, y: 0, width: width, height: height), format: .RGBAf, colorSpace: space)
+            pixels = buffer
         }
+
+        public init(width: Int, height: Int, pixels: [Float]) {
+            self.width = width
+            self.height = height
+            self.pixels = pixels
+        }
+
+        public func rgb(_ x: Int, _ y: Int) -> SIMD3<Double> {
+            let i = (min(max(y, 0), height - 1) * width + min(max(x, 0), width - 1)) * 4
+            return SIMD3(Double(pixels[i]), Double(pixels[i + 1]), Double(pixels[i + 2]))
+        }
+    }
+
+    /// CALIBV2-1101: a DNG developed for measuring — no boost, local tone mapping or EDR, so screen
+    /// brightness reaches the numbers in proportion (the HEIC pipeline pulled every grey to ~0.8).
+    public static func developRAW(_ data: Data, maxDimension: Double = 1200) -> CIImage? {
+        guard let filter = CIRAWFilter(imageData: data, identifierHint: nil) else { return nil }
+        // CALIBHEAT1101: demosaic straight at the measuring size (the GPU's reduced-size path)
+        // instead of developing all 12–48 MP and throwing most of it away.
+        let native = max(filter.nativeSize.width, filter.nativeSize.height)
+        if native > 0 { filter.scaleFactor = Float(min(1, maxDimension / native)) }
+        filter.boostAmount = 0
+        filter.boostShadowAmount = 0
+        filter.localToneMapAmount = 0
+        filter.extendedDynamicRangeAmount = 0
+        filter.exposure = 0
+        filter.baselineExposure = 0
+        filter.isGamutMappingEnabled = false
+        return filter.outputImage
     }
 
     /// The four fiducial centroids in the photo (TL, TR, BR, BL), found as the bright blobs at the
@@ -211,7 +268,7 @@ public enum CameraCalibrationAnalysis {
     /// The Checker screen's four corners (TL, TR, BR, BL as seen in the photo), found from two
     /// photos at locked exposure: the screen all white and all black. Only the screen changes
     /// between them, so lamps, windows and reflections in the room drop out.
-    public static func screenCorners(white: Bitmap, black: Bitmap) throws -> [SIMD2<Double>] {
+    public static func screenCorners<R: Raster>(white: R, black: R) throws -> [SIMD2<Double>] {
         guard white.width == black.width, white.height == black.height else {
             throw Failure.chartNotFound("photos differ in size")
         }
@@ -222,7 +279,8 @@ public enum CameraCalibrationAnalysis {
             diff[y * w + x] = white.luma(x * step, y * step) - black.luma(x * step, y * step)
         } }
         let peak = diff.sorted()[Int(Double(diff.count - 1) * 0.995)]
-        guard peak > 0.15 else { throw Failure.chartNotFound("the screen did not change between white and black") }
+        // Linear RAW metered on the white screen sits near mid-grey, so the floor is low.
+        guard peak > 0.02 else { throw Failure.chartNotFound("the screen did not change between white and black") }
         let lit = diff.map { $0 >= peak * 0.5 }
         // The screen is the largest lit region; stray reflections are small.
         var label = [Int](repeating: -1, count: w * h)
@@ -271,16 +329,100 @@ public enum CameraCalibrationAnalysis {
     }
 
     /// Full-screen colour photo → its P3, averaged over the middle half of the screen quad.
-    public static func measureFlat(_ bitmap: Bitmap, corners: [SIMD2<Double>]) -> SIMD3<Double> {
-        var sum = SIMD3<Double>(0, 0, 0)
+    public static func measureFlat<R: Raster>(_ bitmap: R, corners: [SIMD2<Double>]) -> SIMD3<Double> {
+        flatStats(bitmap, corners: corners).mean
+    }
+
+    /// CALIBV2-1101: the flat's mean and how uneven it is (std / mean of luminance over the samples).
+    /// A still phone sees one colour there; a moved phone puts bezel or room into the samples.
+    public static func flatStats<R: Raster>(_ bitmap: R, corners: [SIMD2<Double>])
+        -> (mean: SIMD3<Double>, unevenness: Double) {
+        var values: [SIMD3<Double>] = []
+        values.reserveCapacity(225)
         for j in 0..<15 { for i in 0..<15 {
             let u = 0.25 + 0.5 * (Double(i) + 0.5) / 15, v = 0.25 + 0.5 * (Double(j) + 0.5) / 15
             let top = corners[0] + (corners[1] - corners[0]) * u
             let bottom = corners[3] + (corners[2] - corners[3]) * u
             let p = top + (bottom - top) * v
-            sum += bitmap.rgb(Int(p.x), Int(p.y))
+            values.append(bitmap.rgb(Int(p.x), Int(p.y)))
         } }
-        return sum / 225
+        let mean = values.reduce(SIMD3<Double>(0, 0, 0), +) / Double(values.count)
+        let lumas = values.map(luminance)
+        let m = luminance(mean)
+        let variance = lumas.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(lumas.count)
+        return (mean, m > 1e-6 ? sqrt(variance) / m : 0)
+    }
+
+    static func luminance(_ c: SIMD3<Double>) -> Double { (p3ToXYZ * c).y }
+
+    /// CALIBFF1101: the white and black shots sampled at the flat positions. Dividing each flat by
+    /// them (per position) removes lens vignetting and screen fall-off, which made a still phone
+    /// read 9–12 % uneven and look like it had moved.
+    public struct FlatField: Sendable {
+        public let white: [SIMD3<Double>]
+        public let black: [SIMD3<Double>]
+        let corners: [SIMD2<Double>]
+    }
+
+    /// The 15 × 15 positions over the middle half of the screen quad, each a 5 × 5 pixel average.
+    static func flatSamples<R: Raster>(_ bitmap: R, corners: [SIMD2<Double>]) -> [SIMD3<Double>] {
+        var values: [SIMD3<Double>] = []
+        values.reserveCapacity(225)
+        for j in 0..<15 { for i in 0..<15 {
+            let u = 0.25 + 0.5 * (Double(i) + 0.5) / 15, v = 0.25 + 0.5 * (Double(j) + 0.5) / 15
+            let top = corners[0] + (corners[1] - corners[0]) * u
+            let bottom = corners[3] + (corners[2] - corners[3]) * u
+            let p = top + (bottom - top) * v
+            var sum = SIMD3<Double>(0, 0, 0)
+            for dy in -2...2 { for dx in -2...2 { sum += bitmap.rgb(Int(p.x) + dx, Int(p.y) + dy) } }
+            values.append(sum / 25)
+        } }
+        return values
+    }
+
+    public static func flatField<R: Raster>(white: R, black: R, corners: [SIMD2<Double>]) -> FlatField {
+        FlatField(white: flatSamples(white, corners: corners), black: flatSamples(black, corners: corners), corners: corners)
+    }
+
+    /// The flat as linear P3 with the white screen at luminance 1 and the black screen at 0, taken
+    /// position by position, and how uneven that ratio is (std / mean) — near 0 for a still phone.
+    public static func flatStats<R: Raster>(_ bitmap: R, field: FlatField) -> (mean: SIMD3<Double>, unevenness: Double) {
+        let samples = flatSamples(bitmap, corners: field.corners)
+        var normalised: [SIMD3<Double>] = []
+        for (k, v) in samples.enumerated() {
+            let span = luminance(field.white[k] - field.black[k])
+            guard span > 1e-5 else { continue }
+            normalised.append((v - field.black[k]) / span)
+        }
+        guard !normalised.isEmpty else { return (SIMD3(0, 0, 0), 1) }
+        let mean = normalised.reduce(SIMD3<Double>(0, 0, 0), +) / Double(normalised.count)
+        let m = luminance(mean)
+        let lumas = normalised.map(luminance)
+        let variance = lumas.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(lumas.count)
+        // Near-black flats have almost no signal; judge them against a floor instead of their own mean.
+        return (mean, sqrt(variance) / max(m, 0.05))
+    }
+
+    /// Luminance (Y) of a linear Display P3 colour.
+    public static func luminanceOf(_ c: SIMD3<Double>) -> Double { luminance(c) }
+
+    /// CALIBV2-1101: weighted least squares M·measured ≈ target on linear values, pulled toward the
+    /// identity by `ridge` (relative to the weighted signal) so a few noisy patches cannot swing it.
+    public static func fitLinearMatrix(measured: [SIMD3<Double>], target: [SIMD3<Double>], weights: [Double],
+                                       ridge: Double = 0.02) -> simd_double3x3? {
+        guard measured.count >= 6, measured.count == target.count, weights.count == measured.count else { return nil }
+        var mmT = simd_double3x3(0), tmT = simd_double3x3(0)
+        var energy = 0.0
+        for ((m, t), w) in zip(zip(measured, target), weights) {
+            mmT += w * simd_double3x3(columns: (m * m.x, m * m.y, m * m.z))
+            tmT += w * simd_double3x3(columns: (t * m.x, t * m.y, t * m.z))
+            energy += w * simd_length_squared(m)
+        }
+        let lambda = ridge * energy / 3
+        mmT += lambda * matrix_identity_double3x3
+        tmT += lambda * matrix_identity_double3x3
+        guard abs(mmT.determinant) > 1e-12 else { return nil }
+        return tmT * mmT.inverse
     }
 
     /// One photo of a full-screen colour (`flat` target) → its measured P3: the average of the
@@ -374,5 +516,12 @@ public enum CameraCalibrationAnalysis {
         }
         guard abs(mmT.determinant) > 1e-12 else { return nil }
         return tmT * mmT.inverse
+    }
+}
+
+extension CameraCalibrationAnalysis.Raster {
+    func luma(_ x: Int, _ y: Int) -> Double {
+        let c = rgb(x, y)
+        return 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
     }
 }

@@ -49,7 +49,14 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        Self.trace("exposed", resolvedSettings.uniqueID)
         onCaptured?()
+    }
+
+    /// IP11NIGHT1101: which callback a shot reached, so a shot that never finishes can be placed.
+    private static func trace(_ stage: String, _ id: Int64, _ extra: String = "") {
+        guard CameraPerformanceProbe.enabled else { return }
+        CameraDiagnostics.shared.record("photo_delegate_event", fields: ["stage": stage, "request_id": String(id), "extra": extra])
     }
 
     func photoOutput(
@@ -57,6 +64,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         didFinishProcessingPhoto photo: AVCapturePhoto,
         error: Error?
     ) {
+        Self.trace("processed", photo.resolvedSettings.uniqueID, error.map { String(describing: $0) } ?? "")
         if let error {
             processingError = error
             return
@@ -163,6 +171,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         didFinishCapturingDeferredPhotoProxy deferredPhotoProxy: AVCaptureDeferredPhotoProxy?,
         error: Error?
     ) {
+        Self.trace("proxy", deferredPhotoProxy?.resolvedSettings.uniqueID ?? -1, error.map { String(describing: $0) } ?? "")
         if let error {
             processingError = error
             return
@@ -180,6 +189,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
         error: Error?
     ) {
+        Self.trace("finished", resolvedSettings.uniqueID, error.map { String(describing: $0) } ?? "")
         guard !didComplete else { return }
         didComplete = true
         if let error = error ?? processingError {

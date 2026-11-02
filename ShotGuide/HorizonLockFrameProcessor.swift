@@ -82,6 +82,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     /// LUT is applied to the sensor image inside this render, ahead of the leveling crop/rotation,
     /// so the deferred job does not re-encode the take only to grade it. nil outside a take.
     private var liveLUT: HorizonLiveLUT?
+    /// SAVEHW1101: the GPU grade; Core Image remains for a frame it cannot serve.
+    private var liveGrader: LiveLUTMetalGrader?
     private var liveLUTGraded = 0
     private var liveLUTMissed = 0
     // VIDBLK926C: on a low-end device (A13) the Metal leveling render feeds the
@@ -277,25 +279,26 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         lock.withLock { forcePassthrough = enabled }
     }
 
-    /// LUTLIVE1101: whether takes grade live inside the Horizon render. Off on every device: in the
+    /// LUTLIVE1101: whether Multi Camera sides grade live inside their Horizon render. Off: in the
     /// Core Image form it cost frames — iPhone 11 Pro 4K30: 28.5 ms p95 per frame, a 0.27 s stall and
     /// 10–13 frames lost even after warm-up; iPhone 18 Pro Max: a 1 s stall, 40 frames lost and the
     /// take stopped at ~30 s, while the same take without the live LUT ran 60 s with none lost.
-    /// Takes keep the deferred grade (CRITFL1005) until a Metal cube lookup is measured clean.
+    /// Multi Camera keeps the deferred grade (CRITFL1005); single-camera takes use `LiveLUTMetalGrader`.
     static let liveLUTSupported = false
 
     /// LUTLIVE1101: set before the take's sink is attached and cleared after it is detached, so
     /// every recorded frame is graded exactly once. Resets the frame counters.
-    func setLiveLUT(_ item: CameraLUTItem?, intensity: Double) {
+    func setLiveLUT(_ item: CameraLUTItem?, intensity: Double, metalGrader: LiveLUTMetalGrader? = nil) {
         let lut = item.map {
             HorizonLiveLUT(item: $0, intensity: min(max(intensity, 0), 1),
                            prepared: CameraLUTRenderer.prepareCubeData(for: $0))
         }
         // First use of a cube compiles its Core Image kernel; on iPhone 11 Pro that stalled the first
         // graded 4K frame by ~0.27 s (13 frames lost). Compile it here, before the take's sink exists.
-        if let lut { warmUp(lut) }
+        if let lut, metalGrader == nil { warmUp(lut) }
         lock.withLock {
             liveLUT = lut
+            liveGrader = metalGrader
             liveLUTGraded = 0
             liveLUTMissed = 0
         }
@@ -880,7 +883,31 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         let allocationSeconds = ProcessInfo.processInfo.systemUptime - allocationStart
         // LUTLIVE1101: the Metal leveling shader has no colour cube, so a graded take renders in
         // Core Image, where the cube and the leveling fuse into one pass.
-        let lut = lock.withLock { liveLUT }
+        let (lut, liveGrader) = lock.withLock { (liveLUT, self.liveGrader) }
+        if lut != nil, let liveGrader {
+            let metalStart = ProcessInfo.processInfo.systemUptime
+            let placement = LiveLUTMetalGrader.Placement(
+                rotationDegrees: transform.rotationDegrees, zoom: transform.zoom,
+                translationX: transform.translationX, translationY: transform.translationY)
+            if liveGrader.render(source: source, destination: destination, placement: placement,
+                                 faces: liveGrader.liveFaces(in: source), faceColors: liveGrader.liveFaceColors) {
+                let metalSeconds = ProcessInfo.processInfo.systemUptime - metalStart
+                copyPropagatedAttachments(
+                    from: source,
+                    to: destination,
+                    signature: "\(CVPixelBufferGetWidth(source))x\(CVPixelBufferGetHeight(source)):\(pixelFormat)"
+                )
+                lock.withLock {
+                    pipeline.allocationSeconds += allocationSeconds
+                    pipeline.metalRenderSeconds += metalSeconds
+                    pipeline.metalFrames += 1
+                    lastOutputPixelFormat = pixelFormat
+                    liveLUTGraded += 1
+                }
+                return destination
+            }
+            lock.withLock { pipeline.metalFallbacks += 1 }
+        }
         if lut == nil, let metalRenderer {
             let metalStart = ProcessInfo.processInfo.systemUptime
             if metalRenderer.render(

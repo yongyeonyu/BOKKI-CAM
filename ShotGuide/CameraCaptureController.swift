@@ -559,10 +559,10 @@ final class CameraCaptureController {
     private var transientRegionalLUTPreferences: [CameraMode: RegionalLUTPreference] = [:]
 
     /// LUTPIPE1031 (user: "비디오에 적용된 파이프라인 적용"): Photo uses Video's whole-frame LUT (same selection,
-    /// same preview renderer), so one LUT looks the same in both. Only Cinematic keeps the person/background split.
-    var supportsRegionalLUT: Bool {
-        settings.mode == .cinematic
-    }
+    /// same preview renderer), so one LUT looks the same in both.
+    /// LUTNOREG1101 (user): Cinematic's person/background split is gone too; every mode uses the whole-frame LUT.
+    /// The regional paths stay only so jobs saved before this change can still finish.
+    var supportsRegionalLUT: Bool { false }
 
     var lutEditingTarget: LUTEditingTarget {
         guard supportsRegionalLUT, regionalLUTPreference.usesRegions else { return .all }
@@ -657,8 +657,43 @@ final class CameraCaptureController {
         publishDiagnosticsStatus("Action mode turned off — it can't run with a LUT.")
     }
 
+    /// SAVEHW1101: only a plain full-frame LUT qualifies for the live grade; regional/background LUT,
+    /// aperture blur and denoise still need the ungraded frames, so those takes keep the deferred grade.
+    func liveLUTGradingEligible(_ settings: ShotGuideCaptureSettings) -> Bool {
+        guard LiveLUTPolicy.allows(frameRate: settings.frameRate), settings.mode == .video, settings.timeLapseIntervalSeconds <= 0,
+              settings.videoCodec != .proRes422,
+              // A partial look over HLG highlights did not match the export (mean ΔE 1.3); the full look does.
+              !settings.hdrEnabled || currentLUTSelectionSnapshot().intensity >= 1,
+              activeRegionalLUT == nil, activeSoftwareApertureFNumber == nil,
+              !SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
+                  mode: settings.mode, isSingleSensorCreator: settings.isSingleSensorCreator),
+              let item = availableLUTs.first(where: { $0.id == selectedLUTIdentifier }),
+              !item.isIdentity, item.cube.descriptor.dimension == .threeD else { return false }
+        return true
+    }
+
+    /// SAVEHW1101: whether the session should be built for the live grade. A stabilization mode with
+    /// lookahead keeps MovieFileOutput: on the data output it would close the viewfinder's LUT tap.
+    private func liveLUTRecordingWanted(_ settings: ShotGuideCaptureSettings) -> Bool {
+        // OUTDEF1102: a live-graded plain take writes one file, with no original before the LUT.
+        liveLUTGradingEligible(settings) && !settings.horizonLockMode.isEnabled
+            && settings.outputStoragePolicy == .processedOnly
+            && !VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
+                sharesHighRateMovieData: true, intent: settings.effectiveVideoStabilizationIntent)
+    }
+
+    private func syncLiveLUTRecording() {
+        if settings.mode == .video, selectedLUTIdentifier != "identity" {
+            let item = availableLUTs.first { $0.id == selectedLUTIdentifier }
+            Task.detached(priority: .utility) { LiveLUTMetalGrader.warmUp(for: item) }
+        }
+        guard !isRecording, settings.liveLUTRecording != liveLUTRecordingWanted(settings) else { return }
+        applySettings(settings)
+    }
+
     func selectEditingLUT(_ identifier: String) {
         guard !isRecording else { return }
+        defer { syncLiveLUTRecording() }
         turnOffActionForLUT(identifier)
         guard supportsRegionalLUT else { selectLUT(identifier); return }
         guard availableLUTs.contains(where: { $0.id == identifier }) else { return }
@@ -837,7 +872,7 @@ final class CameraCaptureController {
     let cinematicSubjectStore = CinematicSubjectStore()
     /// QRLIVE1018A: QR codes currently visible in the photo-mode preview.
     private(set) var liveQRCodes: [PhotoQRCodePayload] = []
-    /// CALIB1101 (user): the token from a BOKKI Checker QR code seen in the preview; the camera
+    /// CALIB1101 (user): the token from a BOKKI Chart QR code seen in the preview; the camera
     /// screen opens calibration and connects to that Checker, then clears it.
     var calibrationQRToken: String?
     @ObservationIgnored private var liveQRCodeTask: Task<Void, Never>?
@@ -1325,10 +1360,10 @@ final class CameraCaptureController {
 
         var usesCreativeEffect: Bool { item?.isIdentity == false && intensity.isFinite && intensity > 0 }
 
-        func originalPublicationIntent(regionalHasEffect: Bool) -> Bool? {
+        func originalPublicationIntent(regionalHasEffect: Bool, storagePolicy: CaptureOutputStoragePolicy) -> Bool? {
             CaptureLUTPublicationPolicy.originalPublicationIntent(
                 hasNonIdentityLUT: item?.isIdentity == false,
-                intensity: intensity, regionalHasEffect: regionalHasEffect)
+                intensity: intensity, regionalHasEffect: regionalHasEffect, storagePolicy: storagePolicy)
         }
     }
 
@@ -3756,6 +3791,7 @@ final class CameraCaptureController {
             || previous.videoResolution != updated.videoResolution
             || previous.frameRate != updated.frameRate
             || previous.timeLapseIntervalSeconds != updated.timeLapseIntervalSeconds
+            || previous.liveLUTRecording != updated.liveLUTRecording
             || previous.dualFrontVideoResolution != updated.dualFrontVideoResolution
             || previous.dualFrontFrameRate != updated.dualFrontFrameRate
             || previous.dualBackVideoResolution != updated.dualBackVideoResolution
@@ -4904,9 +4940,9 @@ final class CameraCaptureController {
                 let selectedPhotoLUT = colorEffectSnapshot.item
                 let shouldSaveFinalPhoto = request.saveToPhotos
                 let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(
-                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true)
+                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true, storagePolicy: request.outputStoragePolicy)
                 let defersPhotoEffects = shouldSaveFinalPhoto && request.photoCodec != .raw
-                    && (originalPublicationIntent == false || softwareApertureFNumber != nil || portraitRenderingRequired)
+                    && (originalPublicationIntent != nil || softwareApertureFNumber != nil || portraitRenderingRequired)
                 // TFIX1026A: Apple's deferred delivery returns a proxy that Photos
                 // later swaps for the system's own render, so a capture that bakes
                 // a LUT, a regional LUT, a software aperture, portrait lighting, an
@@ -5327,7 +5363,8 @@ final class CameraCaptureController {
                         ? colorEffectSnapshot.intensity
                         : 0
                 )
-                let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(regionalHasEffect: false)
+                let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(
+                    regionalHasEffect: false, storagePolicy: settings.outputStoragePolicy)
                 let outputFormat: MultiPhotoOutputFormat = settings.photoCodec == .jpeg ? .jpeg : .heif
                 await applyMultiPhotoResolutionOverrides()
                 // Horizon Lock in multi-photo: level every sensor's image by the
@@ -5925,7 +5962,7 @@ final class CameraCaptureController {
     private func schedulePriorityPhotoProcessing(takeID: String) {
         let pending = recentResult?.metadata["processingJobID"] == takeID ? recentResult : nil
         let taskID = UUID()
-        priorityProcessingTasks[taskID] = Task(priority: .utility) { [weak self] in
+        priorityProcessingTasks[taskID] = Task(priority: .userInitiated) { [weak self] in
             defer {
                 self?.priorityProcessingTasks.removeValue(forKey: taskID)
                 CaptureIdleScheduler.schedule()
@@ -6145,7 +6182,7 @@ final class CameraCaptureController {
     func schedulePriorityVideoProcessing(jobID: UUID) {
         let pending = recentResult
         let taskID = UUID()
-        priorityProcessingTasks[taskID] = Task(priority: .utility) { [weak self] in
+        priorityProcessingTasks[taskID] = Task(priority: .userInitiated) { [weak self] in
             defer {
                 self?.priorityProcessingTasks.removeValue(forKey: taskID)
                 CaptureIdleScheduler.schedule()
@@ -6293,7 +6330,8 @@ final class CameraCaptureController {
         let mode = settings.mode
         let codec = settings.photoCodec
         let saveToPhotos = settings.saveToPhotos
-        let originalPublicationIntent = colorEffect.originalPublicationIntent(regionalHasEffect: regionalLUT?.hasEffect == true)
+        let originalPublicationIntent = colorEffect.originalPublicationIntent(
+            regionalHasEffect: regionalLUT?.hasEffect == true, storagePolicy: settings.outputStoragePolicy)
         let storagePolicy: CaptureOutputStoragePolicy = originalPublicationIntent == false ? .processedOnly : settings.outputStoragePolicy
         Task { [weak self] in
             guard let self else { return }
@@ -6436,7 +6474,8 @@ final class CameraCaptureController {
                     intensity: Double(captureSettings.portraitLightingIntensity)
                 ) == true
                 let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(
-                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true
+                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true,
+                    storagePolicy: captureSettings.outputStoragePolicy
                 )
                 let gradesBurstFrames = captureSettings.photoCodec != .raw
                     && (colorEffectSnapshot.item != nil
@@ -8322,6 +8361,7 @@ final class CameraCaptureController {
         }
         invalidateHorizonLockPreflight()
         var updated = updated.enforcingAudioPolicy()
+        updated.liveLUTRecording = liveLUTRecordingWanted(updated)
         guard !(isBusy && requiresReconfiguration) else { return }
         if let profile = pendingModeProfile, profile.settings.mode == updated.mode {
             pendingModeProfile = nil
@@ -9278,7 +9318,8 @@ final class CameraCaptureController {
         recordingRegionalLUTSnapshot = activeRegionalLUT
         recordingLUTSnapshot = colorEffectSnapshot
         recordingOutputStoragePolicySnapshot = colorEffectSnapshot.originalPublicationIntent(
-            regionalHasEffect: recordingRegionalLUTSnapshot?.hasEffect == true) == false
+            regionalHasEffect: recordingRegionalLUTSnapshot?.hasEffect == true,
+            storagePolicy: captureSettings.outputStoragePolicy) == false
             ? .processedOnly : captureSettings.outputStoragePolicy
         // TFIX1026A: the take configures the still pipeline too, because a photo
         // can be taken while it runs. Deciding this before the session transaction
@@ -9477,22 +9518,13 @@ final class CameraCaptureController {
                         previewFramesRequired ? sensorDriver : nil,
                         generation: CaptureGeneration(rawValue: UInt64(max(0, generation)))
                     )
-                    // LUTLIVE1101 (user: LUT first, right after the sensor): a leveled Video take grades
-                    // its frames inside the Horizon render instead of re-encoding afterwards. Only a
-                    // plain full-frame LUT qualifies; regional/background LUT, aperture blur and
-                    // denoise still need the ungraded frames, so those takes keep the deferred grade.
+                    // LUTLIVE1101 (user: LUT first, right after the sensor) / SAVEHW1101: a Video take grades
+                    // its frames on the GPU instead of re-encoding afterwards.
                     let liveLUT = colorEffectSnapshot.item.flatMap { item -> CameraLUTItem? in
-                        guard captureSettings.mode == .video, captureSettings.horizonLockMode.isEnabled,
-                              captureSettings.timeLapseIntervalSeconds <= 0,
-                              recordingRegionalLUTSnapshot == nil, activeSoftwareApertureFNumber == nil,
-                              !SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
-                                  mode: captureSettings.mode,
-                                  isSingleSensorCreator: captureSettings.isSingleSensorCreator),
-                              colorEffectSnapshot.intensity > 0, !item.isIdentity,
-                              // LUTFORM1101: blur-based finishes stay in the deferred pass (A13 budget).
-                              !item.hasRuntimeFinish, HorizonLockFrameProcessor.liveLUTSupported,
-                              item.cube.descriptor.dimension == .threeD else { return nil }
-                        return item
+                        // OUTDEF1102: a plain take graded live has no original before the LUT; Horizon keeps a companion.
+                        liveLUTGradingEligible(captureSettings) && colorEffectSnapshot.intensity > 0
+                            && (captureSettings.horizonLockMode.isEnabled || captureSettings.outputStoragePolicy == .processedOnly)
+                            ? item : nil
                     }
                     await captureService.setHorizonLiveLUT(liveLUT, intensity: colorEffectSnapshot.intensity)
                     try await captureService.startRecording(
@@ -11303,6 +11335,15 @@ final class CameraCaptureController {
                           !isDemoMode,
                           self.isLifecycleActive,
                           isCurrent else { return }
+                    // IP11NIGHT1101: leaving Multi Camera, its session can report -11800 (-16401) as it comes
+                    // down. Treated as a failure of the current camera, that dropped the user into Photo with
+                    // an error alert (iPhone 11 Pro, 58th of a run of mode changes), though the switch they
+                    // asked for was already under way.
+                    if self.isModeTransitioning, self.activeCaptureGraph == .multiCam,
+                       !self.settings.usesMultiCamSession, !self.isRecording {
+                        CameraDiagnostics.shared.record("capture_session_runtime_error_while_leaving", fields: fields)
+                        return
+                    }
                     let runtimeError = notification.userInfo?[AVCaptureSessionErrorKey] as? NSError
                     if self.isRecording || self.recordingFinalizeTask != nil {
                         self.recordingRuntimeRecoveryError = runtimeError

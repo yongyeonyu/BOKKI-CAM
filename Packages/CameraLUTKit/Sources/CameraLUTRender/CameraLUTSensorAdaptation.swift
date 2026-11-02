@@ -68,9 +68,12 @@ public enum CameraLUTSensorAdaptation {
         guard n > 1 else { return 0 }
         let i = n / 2
         let index = (i * n * n + i * n + i) * 4                 // red fastest, blue slowest
-        let floats = cube.rgbaFloatData.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-        guard index + 2 < floats.count else { return 0 }
-        return Double(floats[index] - floats[index + 2])
+        // LUTFACE1103: runs on every preview frame; reads the two values without copying the cube.
+        return cube.rgbaFloatData.withUnsafeBytes { raw -> Double in
+            let floats = raw.bindMemory(to: Float.self)
+            guard index + 2 < floats.count else { return 0 }
+            return Double(floats[index] - floats[index + 2])
+        }
     }
 
     /// How much of the look's warmth to take back, signed like the warmth it cancels.

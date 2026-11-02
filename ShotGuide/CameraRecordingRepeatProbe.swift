@@ -287,7 +287,9 @@ final class CameraRecordingRepeatProbe {
             settings.includeAudio = mode.resolvedAudioInclusion(requested: true)
             settings.timerDuration = 0
             settings.saveToPhotos = true
-            settings.outputStoragePolicy = .originalAndProcessed
+            // OUTDEF1102: a run can state the setting it tests.
+            settings.outputStoragePolicy = UserDefaults.standard.string(forKey: "camera.output.storagePolicy")
+                .flatMap(CaptureOutputStoragePolicy.init(rawValue:)) ?? .originalAndProcessed
             settings.backgroundCompositionEnabled = true
             // WAVFIX1004: allow an explicit audio/PIP acceptance plan when a
             // device has no GPS fix, without inventing HUD location samples.
@@ -311,6 +313,12 @@ final class CameraRecordingRepeatProbe {
                 return
             }
             if mode == .dualAspect {
+                // IP11NIGHT1101: enter as a user does, by changing mode; the settings applied above do not
+                // select lenses, and recording then refused with "Both ... lenses must be selected".
+                camera.setMode(.photo)
+                try await wait("dual_aspect_leave") { self.ready && self.camera.settings.mode == .photo }
+                camera.setMode(.dualAspect)
+                try await wait("dual_aspect_enter") { self.ready && self.camera.settings.mode == .dualAspect }
                 // REC11T1004: normalize both role requests for a repeatable
                 // FHD/30 benchmark instead of the user's automatic 4K choice.
                 var configuration = camera.dualAspectPreviewConfiguration
@@ -351,8 +359,10 @@ final class CameraRecordingRepeatProbe {
                     try await wait("lut_library_ready") {
                         self.camera.availableLUTs.contains { !$0.isIdentity && $0.cube.descriptor.dimension == .threeD }
                     }
+                    // LUTRECIPE1102: `-ShotGuideUITestRecordingLook <id>` picks the look to time.
+                    let asked = argument(.uiTestRecordingLook)
                     guard let lut = camera.availableLUTs.first(where: {
-                        !$0.isIdentity && $0.cube.descriptor.dimension == .threeD
+                        !$0.isIdentity && $0.cube.descriptor.dimension == .threeD && (asked == nil || $0.id == asked)
                     }) else { throw error("Color-effect acceptance requires an installed 3D LUT") }
                     camera.selectEditingLUT(lut.id)
                     camera.setEditingLUTIntensity(1)
@@ -684,6 +694,14 @@ final class CameraRecordingRepeatProbe {
         let wallStart = Date()
         let start = ProcessInfo.processInfo.systemUptime
         if isPerformanceSoak { probe.beginFrames(expectedFPS: camera.capability.activeVideoFrameRate) }
+        // IP11NIGHT1101: turning Horizon on reconfigures after `ready` first holds; a press then is
+        // rejected as mode_transitioning, as a real tap would be, and the wait below never ends.
+        if camera.settings.horizonLockMode.isEnabled {
+            try await Task.sleep(for: .seconds(2))
+            try await wait("cycle_\(cycle)_settled_before_record", timeout: 30) {
+                self.ready && !self.camera.isBusy && !self.camera.isModeTransitioning
+            }
+        }
         camera.capture()
         try await wait("cycle_\(cycle)_recording_started", timeout: 45) {
             self.camera.isRecording && self.camera.settings.mode == self.mode
@@ -753,11 +771,16 @@ final class CameraRecordingRepeatProbe {
             throw error("Requested PIP was absent from recording job \(id)")
         }
         try await wait("cycle_\(cycle)_originals_saved", timeout: isLongRun ? 1_800 : 180) {
-            self.probe.hasCompletedOriginalVideoJob(id)
+            // IP11NIGHT1101: a graded take publishes only its graded file, so it has no originals step.
+            self.probe.hasCompletedOriginalVideoJob(id) || self.probe.hasCompletedVideoJob(id)
         }
         let originals = probe.originalVideoIdentifiers(for: id)
-        guard !originals.isEmpty else { throw error("No original Photos ID for \(id)") }
-        guard !expectsPIP || originals.count >= 2 else { throw error("Missing PIP sensor original for \(id)") }
+        guard !originals.isEmpty || probe.hasCompletedVideoJob(id) else {
+            throw error("No original Photos ID for \(id)")
+        }
+        guard !expectsPIP || originals.count >= 2 || camera.settings.outputStoragePolicy == .processedOnly else {
+            throw error("Missing PIP sensor original for \(id)")
+        }
         await add("record_stop_to_originals_saved", cycle: cycle, start: stop,
                   fields: ["processing_job_id": id, "original_asset_ids": originals.joined(separator: ";")],
                   completedAt: probe.originalSavedUptime(for: id))
@@ -816,20 +839,22 @@ final class CameraRecordingRepeatProbe {
                 expectsAudio: mode.resolvedAudioInclusion(requested: true), thumbnailDirectory: destination)
             : try await probe.exportSavedAssets(to: destination, expectsAudio: true, identifiers: identifiers)
         let names = assets.compactMap { $0["original_filename"] }
+        await add("saved_asset_names", cycle: cycle, start: stop, fields: ["names": names.joined(separator: ",")])
         if mode == .dualAspect {
-            guard names.contains(where: { $0.contains("-dual-shared-vertical.") || $0.contains("-dual-independent-vertical.") }),
-                  names.contains(where: { $0.contains("-dual-shared-horizontal.") || $0.contains("-dual-independent-horizontal.") }) else {
-                throw error("Missing distinct vertical/horizontal Dual Aspect Photos roles for \(id)")
+            // IP11NIGHT1101: saved names are now `<date>_DualAspect.mov` and `<date>_DualAspect_2.mov`.
+            guard names.filter({ $0.contains("_DualAspect") }).count >= 2 else {
+                throw error("Missing distinct vertical/horizontal Dual Aspect Photos roles for \(id): \(names)")
             }
         }
         if expectsPIP {
-            guard names.contains(where: { $0.contains("-front.") }),
-                  names.contains(where: { $0.contains("-back.") }),
-                  names.contains(where: { $0.contains("-pip.") || $0.contains("-pip-hud.") || $0.contains("-pip-realtime-") }) else {
-                throw error("Missing front/back originals or PIP Photos role for \(id)")
+            // IP11NIGHT1101: saved names are now `<date>_Original.mov`, `<date>_Original_2.mov` and `<date>_PiP….mov`.
+            let expectsOriginals = camera.settings.outputStoragePolicy == .originalAndProcessed
+            guard !expectsOriginals || names.filter({ $0.contains("_Original") }).count >= 2,
+                  names.contains(where: { $0.contains("_PiP") }) else {
+                throw error("Missing front/back originals or PIP Photos role for \(id): \(names)")
             }
             if mode == .dualCapture && camera.settings.rideHUDEnabled {
-                guard names.contains(where: { $0.contains("-pip-hud.") || $0.contains("-pip-realtime-") }) else {
+                guard names.contains(where: { $0.contains("_PiP") && $0.contains("HUD") }) else {
                     throw error("Missing synchronized HUD/PIP Photos role for \(id)")
                 }
             }

@@ -250,7 +250,7 @@ struct CameraControlsView: View {
     let onBurst: () -> Void
     let onQuickTake: () -> Void
     let onDiagnostics: () -> Void
-    /// CALIB1101: opens the BOKKI Checker calibration card.
+    /// CALIB1101: opens the BOKKI Chart calibration card.
     let onCalibrate: () -> Void
     let onLUT: () -> Void
     /// True when a non-default LUT is selected (selectedLUTIdentifier is not
@@ -1571,10 +1571,10 @@ struct CameraControlsView: View {
                     }
                     .disabled(isRecording)
                 }
-                // CALIB1101 (user): measure this camera against BOKKI Checker; the result is applied
+                // CALIB1101 (user): measure this camera against BOKKI Chart; the result is applied
                 // before every look while "Use Calibration" is on.
                 panelSection("Calibration", enabled: true, reason: "") {
-                    actionButton(title: "Calibrate with BOKKI Checker", symbol: "checkerboard.rectangle",
+                    actionButton(title: "Calibrate with BOKKI Chart", symbol: "checkerboard.rectangle",
                                  action: onCalibrate)
                         .disabled(isRecording)
                         .accessibilityIdentifier("shotguide.camera.calibration.start")

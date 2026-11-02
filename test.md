@@ -1,3 +1,13 @@
+## IP11NIGHT1101 (2026-11-02, iPhone 11 Pro) — overnight reliability
+- Stamped/LUT burst lost the third photo; FHD 4:3 10 min took 89 s after Stop (now 1.7 s); located photos re-encoded; 5.3 GB abandoned scratch. Fixed; no commit.
+- Commands, numbers and open items: `docs/verification/IP11NIGHT1101.md`. Artifacts: `build/validation/IP11NIGHT1101/`.
+
+## SAVEHW1101 — Metal live LUT video (2026-11-01)
+- LUT video grades on the GPU while recording (`LiveLUTMetalGrader`), no re-encode after Stop. iPhone 18, 4K 10 s: stop to saved 4.40 s → 0.71–1.07 s, 0 frames lost, also 4K60 and Horizon. 10 minutes on iPhone 18: 18003 frames, 0 lost, 1.17 s, thermal serious from about 7 minutes. iPhone 11 Pro lost frames (10 min 4K30: 6158 of about 18000), off by policy.
+- Lookahead stabilization on the shared route lost the take at Stop (LUT or not): fixed and confirmed on iPhone 18.
+- After-Stop LUT grade now keeps the source's rate, raster and bit depth (21.9 → 21.0 Mbps; was 7.3 on another scene), iPhone 18. Not run on iPhone 11 Pro. HUD, Dual Aspect and aspect crop use the same writer: Mac test only, not run on a device.
+- Waiting: heat comparison without the grade, cool iPhone 11 run, real HLG. Details and commands: `docs/verification/SAVEHW1101.md`; artifacts `build/validation/SAVEHW1101/`.
+
 ## LUTSHOT1101 — real shots on iPhone 11 Pro (2026-11-01)
 - New probe `-ShotGuideUITestPerformance -ShotGuideUITestLUTShots <id,id,…|all>` (Photo mode, back wide): selects each look, shoots, waits for the saved Photos asset, exports it to `Documents/LUTSHOT1101/<run>/<look>/` with `shots.json`. Stamp/face/sensor follow settings (passed as `-camera.photo.stamp.date YES -camera.photo.stamp.camera YES`).
 - iPhone 11 Pro run (scratchpad `shot11/`, sheet `shot11/sheet.jpg`): Apple Default / Berlin / Rome / Sydney all saved; stamp `'26 11 01 05:08` + `IPHONE 11 PRO 26MM F1.8 ISO 64 1/120` lower-left, tinted by each look. Unprocessed still carries `sensorISO=58;sensorExposure=0.008323;sensorCCT=3311`; the LUT finals lost them on the deferred metadata rewrite — fixed (job snapshot now includes the shutter's sensor fields), not yet re-shot. No gain map in any file: iPhone 11 Pro does not produce one (none in the Apple-default shot either) — gain-map check needs iPhone 18. File sizes at quality 1.0: 12.0 / 10.5 / 18.5 / 16.4 MB (12 MP HEIC).
@@ -3714,3 +3724,9 @@ UINEXT1007/MACROF1007 Creator 실제 겹침: r3 Creator FPS screenshot25A74F43-1
   - VoiceOver 실제 낭독은 듣지 않았다.
 - 산출물: `/tmp/lidar_fix2.jsonl`(수정 전), `/tmp/lidar_ok2.jsonl`(수정 후), `/tmp/lidar_11pro.jsonl`,
   `/tmp/lidar_test2.log`, `/tmp/lidar_11pro2.log`, `/tmp/lidar_regress.log`, `/tmp/lidar_build2.log`.
+
+## LUTRECIPE1102 / OUTDEF1102 (2026-11-02)
+- 레시피 엔진: `cd Packages/CameraLUTKit && swift test --filter CameraLUTRecipe` 11건 통과 (시트 렌더 1건 포함).
+- iPhone 11 측정: `-ShotGuideUITestRecipeBench` → `build/validation/LUTRECIPE1102/bench.json`. 비교 이미지 `build/validation/LUTRECIPE1102/compare.png`.
+- 저장 규칙: `python3 -I Scripts/devicectl_night_ip11.py m-outdef2|m-outdef3|m-outdef4` → `build/validation/IP11NIGHT1101/`. 표는 `docs/verification/IP11NIGHT1101.md`.
+- Chart 측정: iPad 없는 실패 경로만 확인(`chart-noipad.json`). 실제 측정, Custom 화면 조작, 실제 얼굴 색은 미확인.

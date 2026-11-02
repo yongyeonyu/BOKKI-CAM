@@ -58,8 +58,70 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         case albumFetch, albumChangeDetails
         case omniVideoLockWait, omniAudioLockWait, omniVideoWork, omniAudioWork
         case omniPCMAssembly, omniDSP
+        // COREHW1101: GPU time of a capture-path render, and how long the capture queue sat waiting for it.
+        case captureRenderGPU, captureRenderWait
+    }
+
+    /// COREHW1101: one line a second on a probe run, the hardware picture the frame timings lack: how many
+    /// cores' worth of CPU the app uses, and the temperature and pressure it runs under. Per-thread and
+    /// Neural Engine time are not visible from inside an app; `xctrace` covers those.
+    func startRuntimeSampling() {
+        guard Self.enabled, runtimeSampler == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "com.taption.shotguide.probe.runtime", qos: .utility))
+        var last: (cpu: Double, uptime: Double)?
+        let pressureDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler {
+            let uptime = ProcessInfo.processInfo.systemUptime
+            guard let cpu = Self.processCPUSeconds() else { return }
+            defer { last = (cpu, uptime) }
+            guard let last, uptime > last.uptime else { return }
+            CameraDiagnostics.shared.record("video_runtime_sample", fields: [
+                "cores_used": String(format: "%.2f", (cpu - last.cpu) / (uptime - last.uptime)),
+                "active_cores": String(ProcessInfo.processInfo.activeProcessorCount),
+                "thermal": ProcessInfo.processInfo.thermalState.shotGuideName,
+                "system_pressure": pressureDevice?.systemPressureState.level.rawValue ?? "unknown"
+            ])
+        }
+        timer.resume()
+        runtimeSampler = timer
+    }
+
+    private static func processCPUSeconds() -> Double? {
+        var info = task_thread_times_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_thread_times_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let live = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_THREAD_TIMES_INFO), $0, &count)
+            }
+        }
+        var basic = mach_task_basic_info_data_t()
+        var basicCount = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let finished = withUnsafeMutablePointer(to: &basic) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(basicCount)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &basicCount)
+            }
+        }
+        guard live == KERN_SUCCESS, finished == KERN_SUCCESS else { return nil }
+        func seconds(_ value: time_value_t) -> Double { Double(value.seconds) + Double(value.microseconds) / 1_000_000 }
+        // Threads still alive, plus the time of those that have exited.
+        return seconds(info.user_time) + seconds(info.system_time)
+            + seconds(basic.user_time) + seconds(basic.system_time)
+    }
+
+    /// COREHW1101: call after `waitUntilCompleted`, with the moment the wait began.
+    func recordCaptureRender(_ commandBuffer: MTLCommandBuffer, waitStartedAt: Double) {
+        guard Self.enabled else { return }
+        recordLatency(.captureRenderWait, milliseconds: (ProcessInfo.processInfo.systemUptime - waitStartedAt) * 1_000)
+        if commandBuffer.gpuEndTime > commandBuffer.gpuStartTime {
+            recordLatency(.captureRenderGPU, milliseconds: (commandBuffer.gpuEndTime - commandBuffer.gpuStartTime) * 1_000)
+        }
     }
     private var latencies: [LatencyStage: CameraLatencyDistribution] = [:]
+    private var runtimeSampler: DispatchSourceTimer?
+    private var firstFrameSeconds: Double?
+    private var lastFrameSeconds: Double?
+    private var largeGapOffsets: [String] = []
     private var collecting = false
     private var previewing = false
     private var previewingByRoute: [String: Bool] = [:]
@@ -139,6 +201,11 @@ final class CameraPerformanceProbe: @unchecked Sendable {
             }
         }
     }
+    /// OUTDEF1102: a Processed Dual Aspect take saves only its crops, after this stage.
+    func videoJobCompletedWithoutFiles(_ jobID: UUID) {
+        guard Self.enabled else { return }
+        _ = lock.withLock { completedVideoJobs.insert(jobID.uuidString) }
+    }
     func hasCompletedVideoJob(_ jobID: String) -> Bool {
         lock.withLock { completedVideoJobs.contains(jobID) }
     }
@@ -187,7 +254,16 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         guard Self.enabled else { return }
         let seconds = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
         guard seconds.isFinite else { return }
-        lock.withLock { if collecting { frameStatistics.record(presentationSeconds: seconds) } }
+        lock.withLock {
+            guard collecting else { return }
+            frameStatistics.record(presentationSeconds: seconds)
+            // IP11NIGHT1101: where in the take a frame gap falls, seconds from its first frame.
+            if firstFrameSeconds == nil { firstFrameSeconds = seconds }
+            if let lastFrameSeconds, seconds - lastFrameSeconds > 0.06, largeGapOffsets.count < 24 {
+                largeGapOffsets.append(String(format: "%.2f", seconds - (firstFrameSeconds ?? seconds)))
+            }
+            lastFrameSeconds = seconds
+        }
         // PERF1011A1: never subtract an unknown capture clock from host uptime.
         if let captureClock {
             let hostPTS = CMSyncConvertTime(CMSampleBufferGetPresentationTimeStamp(buffer),
@@ -245,6 +321,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                 "estimated_missing_frames_from_pts": frameStatistics.expectedFPS == nil ? "unavailable"
                     : String(frameStatistics.estimatedMissingFrames),
                 "sampling_path": "single_video_data_output",
+                "large_gap_offsets_s": largeGapOffsets.joined(separator: ","),
                 "percentile_resolution_ms": String(CameraLatencyDistribution.resolutionMilliseconds),
                 "native_preview_presentation": "not_measured_by_video_data_callback"
             ]

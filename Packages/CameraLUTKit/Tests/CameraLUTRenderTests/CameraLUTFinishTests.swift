@@ -89,12 +89,23 @@ final class CameraLUTFinishTests: XCTestCase {
             let r = Double(i % 17) / 16, g = Double((i / 17) % 17) / 16, b = Double(i / 289) / 16
             return "\(min(1, r * 1.3)) \(g * 0.7) \(b * 0.5)"            // strong orange push
         }.joined(separator: "\n")
-        let lut = try CubeLUTParser().parse("LUT_3D_SIZE 17\n" + text, identifier: "shotguide-dubai_cyber",
+        let lut = try CubeLUTParser().parse("LUT_3D_SIZE 17\n" + text, identifier: "shotguide-amsterdam_cross",
                                             name: "t", source: .builtIn)
         let renderer = CameraLUTRenderer()
         let face = CGRect(x: 0.35, y: 0.35, width: 0.3, height: 0.3)
         let plain = try renderer.filteredImage(skin, lut: lut, intensity: 1, colorContract: contract)
         let guarded = try renderer.filteredImage(skin, lut: lut, intensity: 1, colorContract: contract, faces: [face])
+        // LUTFACE1102: a face that sits with its background keeps the look; one that stands out is corrected.
+        let cube = try renderer.prepare(lut)
+        let skinColor = SIMD3<Double>(0.80, 0.60, 0.48)
+        let same = CameraLUTFaceColors(face: skinColor, background: skinColor)
+        let apart = CameraLUTFaceColors(face: skinColor, background: SIMD3(0.20, 0.45, 0.85))
+        XCTAssertEqual(CameraLUTFaceGuard.weight(colors: same, cube: cube, amount: 1), 0, accuracy: 0.001)
+        XCTAssertEqual(CameraLUTFaceGuard.weight(colors: apart, cube: cube, amount: 1), 1, accuracy: 0.001)
+        let unweighted = try renderer.filteredImage(skin, lut: lut, intensity: 1, colorContract: contract,
+                                                    faces: [face], faceColors: same)
+        XCTAssertEqual(try pixel(unweighted, at: CGPoint(x: 200, y: 200)), try pixel(plain, at: CGPoint(x: 200, y: 200)),
+                       accuracy: 0.002)
         let original = try pixel(skin, at: CGPoint(x: 200, y: 200))
         XCTAssertLessThan(abs(try pixel(guarded, at: CGPoint(x: 200, y: 200)) - original),
                           abs(try pixel(plain, at: CGPoint(x: 200, y: 200)) - original))

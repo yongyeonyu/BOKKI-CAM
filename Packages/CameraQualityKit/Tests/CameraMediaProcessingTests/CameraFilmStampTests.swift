@@ -25,7 +25,7 @@ final class CameraFilmStampTests: XCTestCase {
             to: grey)
         let corner = try maximumRed(stamped, in: CGRect(x: 0, y: 0, width: 600, height: 200))
         let elsewhere = try maximumRed(stamped, in: CGRect(x: 700, y: 400, width: 400, height: 400))
-        XCTAssertGreaterThan(corner, 0.6, "orange digits must appear bottom-left")
+        XCTAssertGreaterThan(corner, 0.6, "letters must appear bottom-left")
         XCTAssertEqual(elsewhere, 0.3, accuracy: 0.02)
         XCTAssertEqual(CameraFilmStampRenderer.apply(CameraFilmStamp(), to: grey).extent, canvas)
     }
@@ -82,6 +82,69 @@ final class CameraFilmStampTests: XCTestCase {
             try context.writePNGRepresentation(of: image, to: URL(fileURLWithPath: "\(out)/stamp_\(name).png"),
                                                format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
         }
+    }
+
+    /// LUTSHEET1101: every look on one reference photo, no stamp, when LUT_SHEET_DIR, LUT_SHEET_PHOTO
+    /// and LUT_SHEET_LUTS (comma-separated .cube paths) are set. Same renderer as the app.
+    func testRenderLookSheetWhenRequested() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let out = env["LUT_SHEET_DIR"], let photo = env["LUT_SHEET_PHOTO"], let luts = env["LUT_SHEET_LUTS"],
+              let source = CIImage(contentsOf: URL(fileURLWithPath: photo), options: [.applyOrientationProperty: true]) else {
+            throw XCTSkip("set LUT_SHEET_DIR, LUT_SHEET_PHOTO and LUT_SHEET_LUTS")
+        }
+        let scale = 900 / max(source.extent.width, source.extent.height)
+        let small = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let context = CIContext()
+        let space = CGColorSpace(name: CGColorSpace.displayP3)!
+        try context.writeJPEGRepresentation(of: small, to: URL(fileURLWithPath: "\(out)/original.jpg"), colorSpace: space)
+        for path in luts.split(separator: ",") {
+            let stem = URL(fileURLWithPath: String(path)).deletingPathExtension().lastPathComponent
+            let lut = try CubeLUTParser().parse(String(contentsOfFile: String(path), encoding: .utf8),
+                                                identifier: "shotguide-" + stem, name: stem, source: .builtIn)
+            let graded = try CameraLUTRenderer().filteredImage(small, lut: lut, intensity: 1)
+            try context.writeJPEGRepresentation(of: graded, to: URL(fileURLWithPath: "\(out)/\(stem).jpg"), colorSpace: space)
+        }
+    }
+
+    /// SAVEHW1101: a located photo keeps its encoded pixels when metadata is written.
+    func testLocatedHEICMetadataCopyDoesNotFallBack() throws {
+        let image = CIImage(color: CIColor(red: 0.3, green: 0.5, blue: 0.7)).cropped(to: CGRect(x: 0, y: 0, width: 640, height: 480))
+        let cg = try XCTUnwrap(CIContext().createCGImage(image, from: image.extent))
+        let encoded = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(encoded, "public.heic" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, cg, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        for (latitude, longitude) in [(37.5446187, 127.0557321), (35.1795543, 129.0756416), (33.4506789, 126.5706721)] {
+            let gps: [CFString: Any] = [
+                kCGImagePropertyGPSLatitude: latitude, kCGImagePropertyGPSLatitudeRef: "N",
+                kCGImagePropertyGPSLongitude: longitude, kCGImagePropertyGPSLongitudeRef: "E"
+            ]
+            var reason: String?
+            let copied = EncodedPhotoMetadataWriter.copying(encoded as Data, updating: [kCGImagePropertyGPSDictionary: gps]) { reason = $0 }
+            XCTAssertNotNil(copied, reason ?? "")
+        }
+    }
+
+    /// STAMPWHITE1101: a dark look does not dim the letters, and the picture around them still takes the look.
+    func testStampStaysNearWhiteOverADarkLook() throws {
+        let canvas = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        let source = CIImage(color: CIColor(red: 0.45, green: 0.45, blue: 0.45)).cropped(to: canvas)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        let jpeg = try XCTUnwrap(CIContext().jpegRepresentation(of: source, colorSpace: space, options: [
+            kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 1.0
+        ]))
+        let values = (0..<(17 * 17 * 17)).map { i -> String in
+            let v = Double(i % 17) / 16 * 0.3
+            return "\(v) \(v) \(v)"
+        }.joined(separator: "\n")
+        let lut = try CubeLUTParser().parse("LUT_3D_SIZE 17\n" + values, identifier: "dark-look",
+                                            name: "t", source: .builtIn)
+        let output = try CameraEncodedImageProcessor().process(
+            originalData: jpeg, lut: lut, intensity: 1, outputFormat: .jpeg,
+            stampFields: [CameraFilmStampEncoder.dateKey: "1793000000"]).data
+        let image = try XCTUnwrap(CIImage(data: output))
+        XCTAssertGreaterThan(try maximumRed(image, in: CGRect(x: 0, y: 0, width: 600, height: 160)), 0.85)
+        XCTAssertLessThan(try maximumRed(image, in: CGRect(x: 700, y: 400, width: 400, height: 400)), 0.3)
     }
 
     private func maximumRed(_ image: CIImage, in area: CGRect) throws -> Double {

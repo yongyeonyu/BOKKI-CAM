@@ -75,11 +75,27 @@ final class HorizonPreviewRoll: ObservableObject {
     private struct History {
         var samples: [(time: TimeInterval, roll: Double)] = []
         var lastFrameSync: TimeInterval = 0
+        var active = false
     }
     private nonisolated let state = OSAllocatedUnfairLock(initialState: History())
     private var link: CADisplayLink?
 
+    /// BGMIN1101 (user: minimise background work): nothing reads this roll unless Horizon levels a
+    /// viewfinder. Left running, its display link woke the main thread at up to 120 Hz in every mode
+    /// and held the screen at its top refresh rate.
+    func setActive(_ active: Bool) {
+        state.withLock {
+            $0.active = active
+            if !active { $0.samples.removeAll(keepingCapacity: true) }
+        }
+        guard !active else { return }
+        link?.invalidate()
+        link = nil
+        apply(nil)
+    }
+
     func record(_ roll: Double?, at time: TimeInterval) {
+        guard state.withLock({ $0.active }) else { return }
         guard let roll, roll.isFinite else {
             state.withLock { $0.samples.removeAll(keepingCapacity: true) }
             return
@@ -99,6 +115,7 @@ final class HorizonPreviewRoll: ObservableObject {
         // A timestamp on another clock would read far outside the history; fall back to the fixed latency.
         let time = abs(captured - now) < 1 ? captured : now - Self.frameLatency
         let value = state.withLock { history -> Double?? in
+            guard history.active else { return nil }
             history.lastFrameSync = now
             return .some(Self.sample(history.samples, at: time))
         }
@@ -234,6 +251,19 @@ final class CameraLevelMonitor: ObservableObject {
         if alignment != next { alignment = next }
     }
 
+    /// BGMIN1101: 100 Hz on the main thread only while Horizon levels a viewfinder; the HUD, bubble and
+    /// alignment need about 33 Hz, which every other moment now runs at.
+    private var viewfinderLeveling = false
+    private var sampleInterval: TimeInterval { viewfinderLeveling ? 1.0 / 100.0 : 1.0 / 33.0 }
+
+    func setViewfinderLeveling(_ requested: Bool) {
+        let enabled = requested || CameraProcessingActivity.comparesWithBeforeNoBackground
+        guard enabled != viewfinderLeveling else { return }
+        viewfinderLeveling = enabled
+        previewRoll.setActive(enabled)
+        motionManager.deviceMotionUpdateInterval = sampleInterval
+    }
+
     func start() {
         guard motionManager.isDeviceMotionAvailable else {
             isAvailable = false
@@ -250,7 +280,7 @@ final class CameraLevelMonitor: ObservableObject {
         hasDeviceMotionSample = false
         lastSampleUptime = nil
         gravityRollRadians = nil
-        motionManager.deviceMotionUpdateInterval = 1.0 / 100.0
+        motionManager.deviceMotionUpdateInterval = sampleInterval
         motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
             guard let self, let motion else { return }
             let gravity = motion.gravity
@@ -320,7 +350,7 @@ final class CameraLevelMonitor: ObservableObject {
             #endif
             motionSampleCounter &+= 1
             // The HUD, bubble and alignment only need ~33 Hz; the viewfinder roll above takes every sample.
-            guard motionSampleCounter % 3 == 0 else { return }
+            guard !viewfinderLeveling || motionSampleCounter % 3 == 0 else { return }
             let quantized = nextRoll.map { ($0 * 180 / .pi * 2).rounded() / 2 * .pi / 180 }
             if quantized != quantizedRollRadians { quantizedRollRadians = quantized }
             userAccelerationG = nextAcceleration

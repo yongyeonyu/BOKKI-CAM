@@ -74,8 +74,8 @@ public enum EncodedPhotoMetadataWriter {
             onFailure?(mismatch)
             return nil
         }
-        guard containsUpdates(updates, in: properties) else {
-            onFailure?("updated_metadata_mismatch")
+        if let missing = missingUpdate(updates, in: properties) {
+            onFailure?("updated_metadata_mismatch:\(missing)")
             return nil
         }
         guard preservesAuxiliaryPixels(source, copied: copied) else {
@@ -112,21 +112,32 @@ public enum EncodedPhotoMetadataWriter {
         return nil
     }
 
-    private static func containsUpdates(
+    /// SAVEHW1101: coordinates round-trip through XMP's degrees-and-minutes form and come back a few
+    /// millionths of a degree off (under a metre). Treating that as lost data sent every located
+    /// photo to a full re-encode (6 → 14 MB, ~170 ms) on the capture actor.
+    /// IP11NIGHT1101: altitude and positioning error come back as whole metres (wrote 31.34, read 31).
+    /// That is not worth a full re-encode of every located photo (300-800 ms, 2.7 to 7.5 MB on iPhone 11).
+    private static func gpsCoordinateTolerance(group: CFString, key: CFString) -> Double? {
+        guard group == kCGImagePropertyGPSDictionary else { return nil }
+        return key == kCGImagePropertyGPSLatitude || key == kCGImagePropertyGPSLongitude ? 1e-5 : 1
+    }
+
+    /// The first update that did not reach the copy, as `group/key`, or nil when all did.
+    private static func missingUpdate(
         _ updates: [CFString: [CFString: Any]], in properties: [CFString: Any]
-    ) -> Bool {
+    ) -> String? {
         for (group, values) in updates {
-            guard let actual = properties[group] as? [CFString: Any] else { return false }
+            guard let actual = properties[group] as? [CFString: Any] else { return "\(group)" }
             for (key, value) in values {
                 if group == kCGImagePropertyGPSDictionary, key == kCGImagePropertyGPSTimeStamp,
                    let clock = value as? String, let copiedClock = actual[key] as? String {
-                    guard clock.split(separator: ".").first == copiedClock.split(separator: ".").first else { return false }
-                } else if !equal(value, actual[key]) {
-                    return false
+                    guard clock.split(separator: ".").first == copiedClock.split(separator: ".").first else { return "\(group)/\(key)" }
+                } else if !equal(value, actual[key], absoluteTolerance: gpsCoordinateTolerance(group: group, key: key)) {
+                    return "\(group)/\(key) wrote=\(value) read=\(actual[key] ?? "none")"
                 }
             }
         }
-        return true
+        return nil
     }
 
     private static func equal(_ lhs: Any, _ rhs: Any?, absoluteTolerance: Double? = nil) -> Bool {

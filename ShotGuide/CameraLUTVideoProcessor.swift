@@ -257,6 +257,7 @@ actor CameraLUTVideoProcessor {
                 let output = applyingSoftwareAperture(blended, backgroundMask: normalizedBackground)
                 return AVCIImageFilteringResult(resultImage: output, ciContext: renderContext)
             }
+            let faces = faceTracker?.faces(in: request.sourceImage, at: request.compositionTime.seconds) ?? []
             guard let filtered = CameraLUTRenderer.filteredImage(
                 source,
                 item: item,
@@ -264,7 +265,8 @@ actor CameraLUTVideoProcessor {
                 colorContract: colorProfile.colorContract,
                 preparedCubeData: preparedFullCube,
                 canvas: request.sourceImage.extent,   // LUTFORM1101: the source is clamped
-                faces: faceTracker?.faces(in: request.sourceImage, at: request.compositionTime.seconds) ?? [],
+                faces: faces,
+                faceColors: faces.isEmpty ? nil : faceTracker?.latestColors,   // LUTFACE1102
                 sensor: sensorContext   // SENSLUT1101: the take's recorded sensor state
             ) else {
                 maskReadback.record("unavailable")
@@ -352,12 +354,7 @@ actor CameraLUTVideoProcessor {
         let outputURL = directory.appendingPathComponent(
             ["LUT", outputIdentifier, UUID().uuidString].joined(separator: "-") + ".mov"
         )
-        guard let exporter = AVAssetExportSession(
-            asset: asset,
-            presetName: AVAssetExportPresetHEVCHighestQuality
-        ) else { throw CaptureError.captureFailed("The LUT video encoder could not be created.") }
-        exporter.videoComposition = videoComposition
-        exporter.metadata = metadataSnapshot?.addingMediaFields([
+        let outputMetadata = metadataSnapshot?.addingMediaFields([
             "lutIdentifier": regionalLUT?.metadataIdentifier ?? item.id,
             "lutIntensity": String(regionalLUT?.maximumIntensity ?? amount),
             "lutScope": regionalLUT != nil
@@ -369,6 +366,33 @@ actor CameraLUTVideoProcessor {
             "backgroundLUTIntensity": String(regionalLUT?.backgroundIntensity ?? 0),
             "softwareAperture": blurFNumber.map { String(format: "f/%.1f", $0) } ?? "off"
         ]).quickTimeMetadataItems ?? []
+        // SAVEHW1101 (CRITFL1005): a plain full-frame take keeps the source's rate, raster and bit depth.
+        var wroteAtSourceRate = false
+        if !usesSoftwareRenderer, regionalLUT == nil, !backgroundOnly, blurFNumber == nil,
+           !hasRegionalEffect, disparityProvider == nil {
+            wroteAtSourceRate = try await CompositedVideoWriter.exportKeepingSourceQuality(
+                asset: asset, videoComposition: videoComposition, outputURL: outputURL, metadata: outputMetadata,
+                diagnostics: { CameraDiagnostics.shared.record("lut_\($0)", fields: $1) })
+        }
+        guard !wroteAtSourceRate else {
+            if maskReadback.hasUnavailable {
+                try? FileManager.default.removeItem(at: outputURL)
+                throw CaptureError.captureFailed("The video could not be saved because LUT rendering or its mask was not available.")
+            }
+            return CameraLUTVideoResult(
+                sourceURL: sourceURL,
+                derivativeURL: outputURL,
+                lutIdentifier: item.id,
+                intensity: amount,
+                backgroundMaskSource: "full_frame"
+            )
+        }
+        guard let exporter = AVAssetExportSession(
+            asset: asset,
+            presetName: AVAssetExportPresetHEVCHighestQuality
+        ) else { throw CaptureError.captureFailed("The LUT video encoder could not be created.") }
+        exporter.videoComposition = videoComposition
+        exporter.metadata = outputMetadata
         do {
             try Task.checkCancellation()
             try await withTaskCancellationHandler {

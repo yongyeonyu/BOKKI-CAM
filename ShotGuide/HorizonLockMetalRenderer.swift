@@ -183,7 +183,9 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         // The destination is handed to the preview and the writer as soon as
         // this returns, so the GPU work has to be complete. This is the same
         // synchronisation Core Image's render already imposed.
+        let waitStart = ProcessInfo.processInfo.systemUptime
         commandBuffer.waitUntilCompleted()
+        CameraPerformanceProbe.shared.recordCaptureRender(commandBuffer, waitStartedAt: waitStart)
         // The command buffer retains no references, so keep the CVMetalTextures alive
         // through the GPU wait above.
         withExtendedLifetime((sourceTextures.holders, destinationTextures.holders)) {}

@@ -108,6 +108,10 @@ struct AdjustableAudioWaveformOverlay: View {
     /// MICGRP1031: the cards move only together, as one set.
     @AppStorage("camera.waveform.group.offsetX") private var groupOffsetX = 0.0
     @AppStorage("camera.waveform.group.offsetY") private var groupOffsetY = 0.0
+    /// WGPOS1101 (user): landscape keeps its own last position; the keys above stay portrait's. Both
+    /// landscape directions share it, because the overlay is an upright canvas in either one.
+    @AppStorage("camera.waveform.group.landscape.offsetX") private var landscapeGroupOffsetX = 0.0
+    @AppStorage("camera.waveform.group.landscape.offsetY") private var landscapeGroupOffsetY = 0.0
     @GestureState private var groupDrag: CGSize = .zero
 
     init(
@@ -165,7 +169,7 @@ struct AdjustableAudioWaveformOverlay: View {
                         .onEnded { value in
                             let offset = groupOffset(translation: canvasTranslation(value.translation), in: proxy.size)
                             // DRAGDIAG1031: which clamp held the set at release, for the landscape lock report.
-                            let rawY = groupOffsetY + value.translation.height
+                            let rawY = storedGroupOffset.height + value.translation.height
                             CameraDiagnostics.shared.record("audio_group_drag_ended", fields: [
                                 "orientation": orientation.isLandscape ? "landscape" : "portrait",
                                 "translation_x": String(format: "%.1f", value.translation.width),
@@ -178,8 +182,7 @@ struct AdjustableAudioWaveformOverlay: View {
                                 "minimum_top": String(format: "%.1f", minimumTop),
                                 "safe_top": String(format: "%.1f", safeTop)
                             ])
-                            groupOffsetX = offset.width
-                            groupOffsetY = offset.height
+                            storedGroupOffset = offset
                         }
                 )
                 .offset(groupOffset(translation: groupDrag, in: proxy.size))
@@ -196,6 +199,23 @@ struct AdjustableAudioWaveformOverlay: View {
         }
     }
 
+    private var storedGroupOffset: CGSize {
+        get {
+            HUDLandscapeLayout.isQuarterTurn(rotationDegrees)
+                ? CGSize(width: landscapeGroupOffsetX, height: landscapeGroupOffsetY)
+                : CGSize(width: groupOffsetX, height: groupOffsetY)
+        }
+        nonmutating set {
+            if HUDLandscapeLayout.isQuarterTurn(rotationDegrees) {
+                landscapeGroupOffsetX = newValue.width
+                landscapeGroupOffsetY = newValue.height
+            } else {
+                groupOffsetX = newValue.width
+                groupOffsetY = newValue.height
+            }
+        }
+    }
+
     /// MICLAND1101: the overlay is drawn turned by `rotationDegrees`; a finger's screen movement is turned
     /// back so the set follows the finger.
     private func canvasTranslation(_ t: CGSize) -> CGSize {
@@ -207,10 +227,10 @@ struct AdjustableAudioWaveformOverlay: View {
     /// WGSNAP1031: the set may go anywhere on screen; it is clamped by the cards' real extent while
     /// dragging (so it never jumps back on release) and snaps weakly to the layout grid.
     private func groupOffset(translation: CGSize, in size: CGSize) -> CGSize {
-        // GRPROT1031: the stored offset is shared by every orientation, so it can exceed this canvas
-        // (a portrait drop on a landscape screen). Start from the clamped value, or the drag first
-        // has to burn through the excess and the set seems stuck short of the edge.
-        let base = clampedGroupOffset(CGSize(width: groupOffsetX, height: groupOffsetY), in: size)
+        // GRPROT1031: the stored offset can exceed this canvas (the set grew, or the canvas changed).
+        // Start from the clamped value, or the drag first has to burn through the excess and the set
+        // seems stuck short of the edge.
+        let base = clampedGroupOffset(storedGroupOffset, in: size)
         // MERGE1031: snap only while a drag is moving the set; the stored offset was already snapped on
         // release, and snapping at rest pulled the docked set off its margin onto the screen edge.
         guard translation != .zero else { return base }

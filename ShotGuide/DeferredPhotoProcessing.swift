@@ -141,11 +141,15 @@ actor DeferredPhotoProcessing {
         func processSinglePhoto(original: Data, cube: CubeLUT, intensity: Double, codec: PhotoCodec,
                                 backgroundOnly: Bool, regionalLUT: RegionLUTSnapshot?,
                                 depthData: Data?, depthIsDisparity: Bool, matteData: Data?,
+                                stampFields: [String: String],
                                 usesSoftwareRenderer: Bool) throws -> Data {
             try Task.checkCancellation()
             if backgroundOnly || regionalLUT?.hasEffect == true {
+                // Jobs from before the regional look was removed still finish, with their own stamp pass.
+                let stamped = CameraFilmStampEncoder.stamped(original, fields: stampFields,
+                                                             context: CameraGPUResources.context(.background)) ?? original
                 return try CinematicBackgroundLUTRenderer.apply(
-                    CameraLUTItem(cube: cube), intensity: intensity, to: original,
+                    CameraLUTItem(cube: cube), intensity: intensity, to: stamped,
                     depthData: depthData, depthIsDisparity: depthIsDisparity,
                     portraitEffectsMatte: matteData,
                     codec: DeferredPhotoProcessing.captureCodec(for: codec),
@@ -154,7 +158,8 @@ actor DeferredPhotoProcessing {
             }
             let processor = usesSoftwareRenderer ? backgroundImageProcessor : imageProcessor
             return try processor.process(originalData: original, lut: cube, intensity: intensity,
-                outputFormat: DeferredPhotoProcessing.imageOutputFormat(for: codec)).data
+                outputFormat: DeferredPhotoProcessing.imageOutputFormat(for: codec),
+                stampFields: stampFields).data
         }
 
         /// APRALL2801: apply the software depth-of-field blur to processed still
@@ -926,8 +931,8 @@ actor DeferredPhotoProcessing {
             // matching the transformed image, otherwise segment that image again.
             let auxiliaryGeometryMatches = job.nativeMetadata["shotguideHorizonLevelledDegrees"] == nil
             // STAMPBG1101: the date-back stamp recorded at the shutter is drawn here, off the shutter
-            // path and before the look, so the look tints it. It keeps the pixel grid, so the depth
-            // and matte below still line up.
+            // path, over the look (STAMPWHITE1101). It keeps the pixel grid, so the depth and matte
+            // below still line up.
             let stampFields = job.metadataSnapshot?.mediaFields ?? [:]
             func withStamp(_ data: Data) -> Data {
                 guard CameraFilmStampEncoder.hasStamp(stampFields) else { return data }
@@ -941,10 +946,11 @@ actor DeferredPhotoProcessing {
                 output = withStamp(job.hasPortraitEffectsConfiguration ? processingInput : original)
             } else {
                 output = try await renderer.processSinglePhoto(
-                    original: withStamp(processingInput), cube: cube, intensity: intensity, codec: codec,
+                    original: processingInput, cube: cube, intensity: intensity, codec: codec,
                     backgroundOnly: job.backgroundOnly, regionalLUT: job.regionalLUT,
                     depthData: auxiliaryGeometryMatches ? depthData : nil, depthIsDisparity: depthIsDisparity,
-                    matteData: auxiliaryGeometryMatches ? matteData : nil, usesSoftwareRenderer: usesSoftwareRenderer
+                    matteData: auxiliaryGeometryMatches ? matteData : nil, stampFields: stampFields,
+                    usesSoftwareRenderer: usesSoftwareRenderer
                 )
             }
             try Task.checkCancellation()

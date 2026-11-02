@@ -67,6 +67,7 @@ actor DeferredCaptureProcessing {
     private let fileManager = FileManager.default
     private let journalStore = DeferredCaptureJournalStore()
     private let dualAspectProcessor = DualAspectVideoProcessor(usesSoftwareRenderer: true)
+    private let foregroundDualAspectProcessor = DualAspectVideoProcessor(usesSoftwareRenderer: false)
     private let pipProcessor = DualCapturePiPVideoProcessor(usesSoftwareRenderer: true)
     private let foregroundPiPProcessor = DualCapturePiPVideoProcessor(usesSoftwareRenderer: false)
     private let denoisedProcessor = CameraDenoisedVideoProcessor(usesSoftwareRenderer: false)
@@ -77,6 +78,7 @@ actor DeferredCaptureProcessing {
     private let lutVideoProcessor = CameraLUTVideoProcessor(usesSoftwareRenderer: false)
     private let backgroundLUTVideoProcessor = CameraLUTVideoProcessor(usesSoftwareRenderer: true)
     private let hudVideoProcessor = RideHUDVideoProcessor(usesSoftwareRenderer: true)
+    private let foregroundHUDVideoProcessor = RideHUDVideoProcessor(usesSoftwareRenderer: false)
     private let audioProcessor = AudioCompanionMovieProcessor()
     // RESOPT1002: A recovery pass can finish between enqueue and the foreground request.
     // Retain only small completion readbacks so that request does not render/save twice.
@@ -96,6 +98,10 @@ actor DeferredCaptureProcessing {
     private var compositionProgress: [UUID: Double] = [:]
     private var compositionProgressCallbacks: [UUID: @Sendable (Double) -> Void] = [:]
     private var compositionGPUJobs = Set<UUID>()
+    /// SAVEHW1101: composition jobs that started rendering on the GPU because the app was on screen.
+    /// iOS takes the GPU away when the app leaves, so such a job restarts on the CPU renderer.
+    private var foregroundGPUCompositionJobs = Set<UUID>()
+    private var interruptedForegroundGPUJobs = Set<UUID>()
     private var compositionJobs = Set<UUID>()
     private var scheduledCompositionJobs = Set<UUID>()
     private var priorityWaiterCount = 0
@@ -159,14 +165,32 @@ actor DeferredCaptureProcessing {
         job.directory.appendingPathComponent("RideHUDMapSnapshots", isDirectory: true)
     }
 
+    private var removedAbandonedScratch = false
+
+    /// IP11NIGHT1101: an export's scratch copies are removed when it ends, so a process killed mid-export
+    /// leaves them behind for good: 5.3 GB across old takes on iPhone 11 Pro. Nothing resumes from them,
+    /// and before the first job of a launch nothing can be using them.
+    private func removeAbandonedScratchOnce() {
+        guard !removedAbandonedScratch else { return }
+        removedAbandonedScratch = true
+        guard let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("ShotGuide/DualCaptures", isDirectory: true),
+              let takes = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+        for take in takes {
+            try? fileManager.removeItem(at: take.appendingPathComponent(".scratch", isDirectory: true))
+        }
+    }
+
     private func acquireProcessingSlot(priority: Bool) async throws {
+        removeAbandonedScratchOnce()
         if priority { priorityWaiterCount += 1 }
         defer {
             if priority { priorityWaiterCount -= 1 }
         }
 
+        // BGMIN1101: a slot frees after a whole export, so waking 40 times a second bought nothing.
         while isBusy || (!priority && priorityWaiterCount > 0) {
-            try await Task.sleep(nanoseconds: 25_000_000)
+            try await Task.sleep(nanoseconds: 200_000_000)
         }
         isBusy = true
     }
@@ -244,6 +268,13 @@ actor DeferredCaptureProcessing {
     /// One worker owns the journal through every stage. OS expiration cancels
     /// rendering, but cannot discard raw movies or the recorded layout/HUD data.
     func processComposition(jobID: UUID, allowsGPU: Bool = false, progress: @escaping @Sendable (Double) -> Void) async -> Bool {
+        let finished = await runComposition(jobID: jobID, allowsGPU: allowsGPU, progress: progress)
+        guard !finished, interruptedForegroundGPUJobs.remove(jobID) != nil, !Task.isCancelled else { return finished }
+        CameraDiagnostics.shared.record("deferred_gpu_interrupted_restarting_on_cpu", fields: ["job_id": jobID.uuidString])
+        return await runComposition(jobID: jobID, allowsGPU: allowsGPU, progress: progress)
+    }
+
+    private func runComposition(jobID: UUID, allowsGPU: Bool, progress: @escaping @Sendable (Double) -> Void) async -> Bool {
         if validCompletedReadback(for: jobID) != nil { progress(1); return true }
         guard compositionJobs.insert(jobID).inserted else { return false }
         scheduledCompositionJobs.remove(jobID)
@@ -253,6 +284,7 @@ actor DeferredCaptureProcessing {
         defer {
             compositionJobs.remove(jobID)
             compositionGPUJobs.remove(jobID)
+            foregroundGPUCompositionJobs.remove(jobID)
             compositionProgressCallbacks[jobID] = nil
         }
         guard let initial = loadNewJob(withID: jobID) else { return false }
@@ -279,6 +311,11 @@ actor DeferredCaptureProcessing {
             CameraUserNotice.post("Processed video saved")
             return true
         } catch {
+            // SAVEHW1101: lost the GPU by leaving the app; not a failure of the job.
+            if !Task.isCancelled, foregroundGPUCompositionJobs.contains(jobID), await usesSoftwareRendererForPriority() {
+                interruptedForegroundGPUJobs.insert(jobID)
+                return false
+            }
             if !Task.isCancelled {
                 persistFailure(at: journalURL(for: initial), error: error)
                 // QPAUSE1031: yielding to capture is a pause, not a failure.
@@ -291,6 +328,14 @@ actor DeferredCaptureProcessing {
             ])
             return false
         }
+    }
+
+    /// SAVEHW1101: the GPU renderer unless the app is off screen.
+    private func dualAspectRenderer(for job: DeferredCaptureJob) async -> DualAspectVideoProcessor {
+        if compositionGPUJobs.contains(job.id) { return foregroundDualAspectProcessor }
+        if await usesSoftwareRendererForPriority() { return dualAspectProcessor }
+        if compositionJobs.contains(job.id) { foregroundGPUCompositionJobs.insert(job.id) }
+        return foregroundDualAspectProcessor
     }
 
     private func reportCompositionProgress(_ jobID: UUID, _ fraction: Double) {
@@ -547,7 +592,8 @@ actor DeferredCaptureProcessing {
             activeQueueJob = nil
             activeQueueStartedAt = nil
         }
-        if !job.publishesOriginalsToPhotos {
+        // OUTDEF1102: a Horizon or Dual Aspect take with no look also leaves out its original.
+        if !job.publishesOriginalsToPhotos, job.lutCube != nil || job.regionalLUT != nil {
             let item = try await resolveLUT(for: job)
             guard hasRenderableLUT(in: job, item: item) else {
                 throw ProcessingError.permanent(
@@ -626,10 +672,13 @@ actor DeferredCaptureProcessing {
         job = microphoneOutputs.job
         priorityTargets = microphoneOutputs.targets
         activeQueueStage = "Saving Processed Video"
-        if !job.publishesOriginalsToPhotos && needsIdleCompletion(job) {
-            job = try checkpointFinalTargets(priorityTargets, job: job)
+        // OUTDEF1102 (user): the graded sensor files are saved first, then the composite, in every setting.
+        if job.dualAspectPlan != nil, !job.publishesOriginalsToPhotos {
+            // Processed keeps the two crops; the whole frame they come from is not one of the outputs.
+            for target in priorityTargets { job.completedOutputs["\(target.key).final"] = target.url }
+            CameraPerformanceProbe.shared.videoJobCompletedWithoutFiles(job.id)
         } else {
-            job = try await saveFinalTargets(priorityTargets, job: job)
+            job = try await saveFinalTargets(priorityTargets, job: job, gradedSides: needsIdleCompletion(job))
         }
 
         job.priorityCompleted = true
@@ -1327,13 +1376,14 @@ actor DeferredCaptureProcessing {
 
     private func saveFinalTargets(
         _ targets: [VideoTarget],
-        job initialJob: DeferredCaptureJob
+        job initialJob: DeferredCaptureJob,
+        gradedSides: Bool = false
     ) async throws -> DeferredCaptureJob {
         var job = initialJob
         for (index, target) in targets.enumerated() {
             try Task.checkCancellation()
             let updates = try await saveArtifacts([target.url], kind: .video, job: job,
-                                                  naming: .processed(index: index))
+                                                  naming: gradedSides ? .gradedSide(index: index) : .processed(index: index))
             job.photoIdentifiers.merge(updates) { _, new in new }
             job.completedOutputs["\(target.key).final"] = target.url
             try writeJournal(job)
@@ -1384,21 +1434,6 @@ actor DeferredCaptureProcessing {
         } catch {
             CameraDiagnostics.shared.record(error: error, event: "airpods_wav_failed")
         }
-    }
-
-    /// Keep graded sensor checkpoints local until a requested composition is
-    /// ready; the intermediate roles are not Photos deliverables.
-    private func checkpointFinalTargets(
-        _ targets: [VideoTarget],
-        job initialJob: DeferredCaptureJob
-    ) throws -> DeferredCaptureJob {
-        var job = initialJob
-        for target in targets {
-            try Task.checkCancellation()
-            job.completedOutputs["\(target.key).final"] = target.url
-            try writeJournal(job)
-        }
-        return job
     }
 
     private func saveLegacyDerivedAssets(_ initialJob: DeferredCaptureJob) async throws -> DeferredCaptureJob {
@@ -1608,7 +1643,7 @@ actor DeferredCaptureProcessing {
                 to: scratch.appendingPathComponent("shared-source.mov")
             )
             let configuration = plan.configuration
-            let set = try await dualAspectProcessor.process(
+            let set = try await (await dualAspectRenderer(for: job)).process(
                 sourceURL: sourceCopy,
                 verticalResolution: plan.appliedConfiguration?.appliedVerticalResolution
                     ?? configuration.verticalResolution,
@@ -1703,7 +1738,7 @@ actor DeferredCaptureProcessing {
                 sourceTargets[0].url,
                 to: scratch.appendingPathComponent("back.mov")
             )
-            let derivatives = try await dualAspectProcessor.process(
+            let derivatives = try await (await dualAspectRenderer(for: job)).process(
                 verticalSourceURL: frontCopy,
                 horizontalSourceURL: backCopy,
                 verticalResolution: configuration.verticalResolution,
@@ -1807,7 +1842,9 @@ actor DeferredCaptureProcessing {
             job.correctedPiPCommonStartOffsetSeconds = window.commonStartSeconds
         }
         let resourcePlan = await videoResourcePlan(targets: sourceTargets, composition: true)
-        let useGPU = compositionGPUJobs.contains(job.id) || (resourcePlan.usesGPU && !job.backgroundCompositionEnabled)
+        // SAVEHW1101 (user: use the hardware): on screen the GPU renders, background composition or not.
+        let useGPU = compositionGPUJobs.contains(job.id) || resourcePlan.usesGPU
+        if useGPU, !compositionGPUJobs.contains(job.id) { foregroundGPUCompositionJobs.insert(job.id) }
         let processor = useGPU
             ? foregroundPiPProcessor : pipProcessor
         CameraDiagnostics.shared.record("video_processing_resources_selected", fields: [
@@ -1865,7 +1902,11 @@ actor DeferredCaptureProcessing {
         let lutItem = resolvedLUTItem
             ?? ((applyLUT && wantsSoftwareAperture) ? CameraLUTItem(cube: LUTCatalog.identity3D()) : nil)
         let isBackgroundRenderer = await usesSoftwareRendererForPriority()
-        let useSoftwarePriorityRenderer = !compositionGPUJobs.contains(job.id) && (isBackgroundRenderer || (compositionJobs.contains(job.id) && job.backgroundCompositionEnabled))
+        // SAVEHW1101 (user: use the hardware): only an app off screen renders on the CPU.
+        let useSoftwarePriorityRenderer = !compositionGPUJobs.contains(job.id) && isBackgroundRenderer
+        if !useSoftwarePriorityRenderer, compositionJobs.contains(job.id), !compositionGPUJobs.contains(job.id) {
+            foregroundGPUCompositionJobs.insert(job.id)
+        }
         let denoiseProcessor = useSoftwarePriorityRenderer
             ? backgroundDenoisedProcessor
             : denoisedProcessor
@@ -2120,7 +2161,7 @@ actor DeferredCaptureProcessing {
                         to: scratch.appendingPathComponent("source.mov")
                     )
                     let commonStartSeconds = hudCommonStartSeconds(for: target.key, job: job, hud: hud)
-                    let hudProcessor = hudVideoProcessor
+                    let hudProcessor = useSoftwarePriorityRenderer ? hudVideoProcessor : foregroundHUDVideoProcessor
                     let rendered = try await Self.yieldingToCapture { [job] in
                         try await hudProcessor.process(
                             sourceURL: sourceCopy,
@@ -2697,6 +2738,8 @@ actor DeferredCaptureProcessing {
     enum LibraryNaming {
         case original
         case processed(index: Int)
+        /// OUTDEF1102: one camera's graded file in a take that also makes a composite.
+        case gradedSide(index: Int)
     }
 
     private static let libraryStampFormatter: DateFormatter = {
@@ -2724,15 +2767,22 @@ actor DeferredCaptureProcessing {
             // A single-camera Horizon take is levelled while it records; its only file is not an untouched
             // original, so it is named for what it is. "Original" marks a copy kept beside a processed one.
             let leveledLive = job.correctedVideoURLs == nil && job.metadataSnapshot?.mediaFields["horizon"] == "1"
-            let processedFollows = job.correctedVideoURLs?.isEmpty == false || job.lutCube != nil
+            // SAVEHW1101: the same for a take graded while it recorded.
+            let gradedLive = job.correctedVideoURLs == nil && job.lutBakedLive
+            let processedFollows = job.correctedVideoURLs?.isEmpty == false || (job.lutCube != nil && !job.lutBakedLive)
                 || job.regionalLUT != nil || job.softwareApertureFNumber != nil || job.denoise
                 || job.voiceIsolation || job.hud != nil || job.slowMotion || job.timeLapse
                 || job.airPodsAudioPlan != nil || job.audioPlan != nil
                 || job.pipConfiguration != nil || job.dualAspectPlan != nil
                 || job.independentDualAspectConfiguration != nil
-            tags = (leveledLive ? ["Horizon"] : []) + (processedFollows ? ["Original"] : [])
+            tags = (leveledLive ? ["Horizon"] : []) + (gradedLive ? ["LUT"] : []) + (processedFollows ? ["Original"] : [])
             if tags.isEmpty { tags = ["Video"] }
             index = position
+        case .gradedSide(let base):
+            // A composite must not share this name either (NAMECLASH1031): tagged like one, the side kept
+            // the composite out of Photos. Only the steps applied to this one file are named.
+            tags = job.lutCube != nil || job.regionalLUT != nil ? ["LUT"] : ["Edited"]
+            index = base + position
         case .processed(let base):
             tags = []
             // NAMECLASH1031: a composite must never share an original's name — the save step reuses an asset

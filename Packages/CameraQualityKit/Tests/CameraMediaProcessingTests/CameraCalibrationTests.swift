@@ -36,6 +36,18 @@ final class CameraCalibrationTests: XCTestCase {
         XCTAssertNil(CalibrationQRCode.token(in: "bokkicalib://connect?pv=9&token=A1B2"))
     }
 
+    /// CHARTNAME1101: the renamed app and the builds already installed both connect.
+    func testReadyDecodesWithEitherAppName() throws {
+        for app in ["BOKKI Chart", "BOKKI Checker"] {
+            let json = #"{"type":"ready","pv":1,"app":"\#(app)","device":"iPad","charts":["c"],"display":{"gamut":"P3","brightnessLocked":true,"widthPx":2048,"heightPx":2732}}"#
+            guard case .ready(let device, _, let charts, _) = try CalibrationMessage.decode(Data(json.utf8)) else {
+                return XCTFail("not ready")
+            }
+            XCTAssertEqual(device, "iPad")
+            XCTAssertEqual(charts, ["c"])
+        }
+    }
+
     /// Screen found from a white and a black shot, even with a lamp brighter than the screen in
     /// the corner of the room (what broke the corner-marker search on a real photo).
     func testScreenIsFoundFromWhiteAndBlackShotsDespiteALamp() throws {
@@ -143,4 +155,107 @@ final class CameraCalibrationTests: XCTestCase {
             }
         }
     }
+
+    // MARK: CALIBV2-1101
+
+    func testResultAndStepPhaseRoundTrip() throws {
+        let result = CalibrationResult(focus: "skin", look: "Istanbul Sepia", averageBefore: 6.2, averageAfter: 2.1,
+                                       skinAverageAfter: 1.3, verifyAverageAfter: 2.4,
+                                       patches: [.init(name: "dark skin", p3: [0.43, 0.32, 0.26], before: 5.1, after: 1.2, skin: true)])
+        let messages: [CalibrationMessage] = [
+            .result(seq: 41, result: result),
+            .show(seq: 7, target: .flat(p3: [0.5, 0.5, 0.5]),
+                  step: CalibrationStep(index: 3, total: 34, label: "Grey 50 %", phase: .exposure, retake: true))
+        ]
+        for message in messages {
+            XCTAssertEqual(try CalibrationMessage.decode(message.encoded()), message)
+        }
+        // A v1 step (no phase / retake keys) still decodes.
+        let v1 = #"{"type":"show","seq":1,"target":{"kind":"flat","p3":[1,1,1]},"step":{"index":1,"total":29,"label":"White"}}"#
+        XCTAssertEqual(try CalibrationMessage.decode(Data(v1.utf8)),
+                       .show(seq: 1, target: .flat(p3: [1, 1, 1]), step: CalibrationStep(index: 1, total: 29, label: "White")))
+    }
+
+    func testMonkSkinTonesConvertToDisplayP3() {
+        let tones = CalibrationSkinTones.tones
+        XCTAssertEqual(tones.count, 10)
+        XCTAssertEqual(tones[0].name, "Skin tone 1")
+        XCTAssertEqual(tones[0].p3[0], 0.9586, accuracy: 0.001)
+        XCTAssertEqual(tones[9].p3[2], 0.1274, accuracy: 0.001)
+    }
+
+    /// A camera with a known colour error is corrected; the skin focus fits skin tighter than balanced.
+    func testWeightedFitRecoversTheCameraAndFavoursSkin() throws {
+        let error = simd_double3x3(rows: [SIMD3(0.92, 0.10, -0.02), SIMD3(0.03, 0.95, 0.02), SIMD3(0.01, -0.06, 1.05)])
+        var colours: [(String, [Double], Bool)] = CalibrationSkinTones.tones.map { ($0.name, $0.p3, true) }
+        for (i, p3) in [[0.8, 0.2, 0.2], [0.2, 0.7, 0.2], [0.2, 0.3, 0.8], [0.9, 0.8, 0.2], [0.6, 0.2, 0.7],
+                        [0.1, 0.6, 0.7], [0.5, 0.5, 0.5], [0.9, 0.9, 0.9]].enumerated() {
+            colours.append(("c\(i)", p3, false))
+        }
+        func samples(_ focus: CalibrationFocus, bend: Bool) -> [CameraCalibrationProfile.Sample] {
+            colours.map { name, p3, skin in
+                var m = error * CameraCalibrationAnalysis.linear(SIMD3(p3[0], p3[1], p3[2]))
+                // A non-linear twist on saturated colours that one matrix cannot fully undo.
+                if bend && !skin { m.z *= 1.15 }
+                return .init(name: name, p3: p3, measured: m, weight: focus.weight(skin: skin, neutral: false), skin: skin)
+            }
+        }
+        let display = CalibrationDisplayInfo(brightnessLocked: true, widthPx: 2048, heightPx: 2732)
+        func fit(_ focus: CalibrationFocus, bend: Bool) throws -> CameraCalibrationProfile {
+            let list = samples(focus, bend: bend)
+            return try XCTUnwrap(CameraCalibrationProfile.fit(
+                samples: list, verify: Array(list.prefix(3)), focus: focus, lutID: "shotguide-test", deviceModel: "test",
+                cameraID: "wide", checkerDevice: "iPad", display: display, sensorFields: [:]))
+        }
+        let clean = try fit(.balanced, bend: false)
+        XCTAssertLessThan(clean.averageDeltaEAfter, 0.6)
+        XCTAssertGreaterThan(clean.averageDeltaEBefore, 1)
+        XCTAssertEqual(clean.lutID, "shotguide-test")
+        XCTAssertEqual(clean.verify?.count, 3)
+
+        func skinError(_ p: CameraCalibrationProfile) -> Double {
+            let skin = p.patches.filter { $0.name.hasPrefix("Skin tone") }
+            return skin.map(\.deltaEAfter).reduce(0, +) / Double(skin.count)
+        }
+        let balanced = try fit(.balanced, bend: true), skin = try fit(.skin, bend: true)
+        XCTAssertLessThan(skinError(skin), skinError(balanced))
+        XCTAssertEqual(skin.focus, "skin")
+    }
+
+    func testFlatStatsFlagsAMovedPhone() {
+        let size = 100
+        func raster(_ edge: Bool) -> CameraCalibrationAnalysis.LinearBitmap {
+            var pixels = [Float](repeating: 0, count: size * size * 4)
+            for y in 0..<size { for x in 0..<size {
+                let v: Float = edge && x > 60 ? 0.02 : 0.4
+                pixels[(y * size + x) * 4] = v; pixels[(y * size + x) * 4 + 1] = v; pixels[(y * size + x) * 4 + 2] = v
+            } }
+            return .init(width: size, height: size, pixels: pixels)
+        }
+        let corners: [SIMD2<Double>] = [SIMD2(0, 0), SIMD2(100, 0), SIMD2(100, 100), SIMD2(0, 100)]
+        XCTAssertLessThan(CameraCalibrationAnalysis.flatStats(raster(false), corners: corners).unevenness, 0.01)
+        XCTAssertGreaterThan(CameraCalibrationAnalysis.flatStats(raster(true), corners: corners).unevenness, 0.08)
+    }
+
+    /// CALIBFF1101: prints the flat-field reading of a device run's DNGs when CALIB_DNG_DIR is set
+    /// (01-White.dng, 02-Black.dng, then any flats).
+    func testDeviceRunFlatFieldWhenRequested() throws {
+        guard let dir = ProcessInfo.processInfo.environment["CALIB_DNG_DIR"] else { throw XCTSkip("set CALIB_DNG_DIR") }
+        func load(_ name: String) throws -> CameraCalibrationAnalysis.LinearBitmap {
+            let data = try Data(contentsOf: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            return try XCTUnwrap(CameraCalibrationAnalysis.developRAW(data).flatMap { CameraCalibrationAnalysis.LinearBitmap(image: $0) })
+        }
+        let white = try load("01-White.dng"), black = try load("02-Black.dng")
+        let corners = try CameraCalibrationAnalysis.screenCorners(white: white, black: black)
+        let field = CameraCalibrationAnalysis.flatField(white: white, black: black, corners: corners)
+        let names = try FileManager.default.contentsOfDirectory(atPath: dir).filter { $0.hasSuffix(".dng") }.sorted().dropFirst(2)
+        for name in names {
+            let flat = try load(name)
+            let old = CameraCalibrationAnalysis.flatStats(flat, corners: corners).unevenness
+            let new = CameraCalibrationAnalysis.flatStats(flat, field: field)
+            print(String(format: "CALIBFF %@ old %.3f new %.3f mean %.3f %.3f %.3f", name, old, new.unevenness,
+                         new.mean.x, new.mean.y, new.mean.z))
+        }
+    }
 }
+

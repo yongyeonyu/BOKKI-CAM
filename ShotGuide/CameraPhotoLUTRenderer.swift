@@ -133,6 +133,7 @@ enum CameraLUTRenderer {
         qualityContext: CameraProcessingQualityContext? = nil,
         canvas: CGRect? = nil,
         faces: [CGRect] = [],
+        faceColors: CameraLUTFaceColors? = nil,
         sensor: CameraLUTSensorContext? = nil
     ) -> CIImage? {
         if let qualityContext,
@@ -155,6 +156,7 @@ enum CameraLUTRenderer {
                 ghostConfidence: resolvedQuality.ghostConfidence,
                 occlusionConfidence: resolvedQuality.occlusionConfidence,
                 faces: faces,
+                faceColors: faceColors,
                 sensor: sensor
             ) else { return nil }
             return rendered.image
@@ -167,6 +169,7 @@ enum CameraLUTRenderer {
             preparedCube: preparedCubeData,
             canvas: canvas,
             faces: faces,   // LUTFACE1101
+            faceColors: faceColors,
             sensor: sensor  // SENSLUT1101
         )
     }

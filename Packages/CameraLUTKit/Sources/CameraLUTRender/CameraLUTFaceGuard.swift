@@ -2,35 +2,107 @@ import CoreGraphics
 import CoreImage
 import Foundation
 
+/// The picture's colours a face correction is judged by: the largest face and the whole frame,
+/// sRGB-encoded (the cube's domain), before the look.
+public struct CameraLUTFaceColors: Equatable, Sendable {
+    public var face: SIMD3<Double>
+    public var background: SIMD3<Double>
+
+    public init(face: SIMD3<Double>, background: SIMD3<Double>) {
+        self.face = face
+        self.background = background
+    }
+}
+
 /// LUTFACE1101 (user: "use face recognition to tidy the face colours a look distorts"): inside each
 /// detected face the look is applied more lightly, so skin keeps the look's mood without its hue
 /// shift. A colour cube cannot tell skin from wood or sand of the same colour; the face position can.
 /// Callers detect faces (photo once, preview and video throttled) and pass them normalized to the
 /// picture (Vision's lower-left origin, 0…1). Blended through a feathered ellipse per face.
+///
+/// LUTFACE1102 (user: the correction is for when face and background colours differ strongly; fewer
+/// looks, each working better): `weight` scales it by that difference in the graded picture.
 public enum CameraLUTFaceGuard {
-    /// How much of the look a face loses, 0…1, by bundled cube identifier. Looks whose whole point is
-    /// the face sharing the treatment (monochrome, sepia, bleach, duotone, print) are absent.
+    /// How much of the look a face loses, 0…1, by bundled cube identifier, at full weight. Only looks
+    /// that move skin colour by at least 9 a*b* units across the ten Monk tones (the rest barely touch
+    /// a face), without the looks whose whole point is the face sharing the treatment (monochrome,
+    /// sepia, bleach, duotone). The strongest shifts get the most back.
     static let strength: [String: Double] = [
-        // Clean and bright
-        "shotguide-summer_platform": 0.45, "shotguide-santorini_airy": 0.40,
-        "shotguide-copenhagen_blossom": 0.45, "shotguide-maldives_vivid": 0.60, "shotguide-night_glow": 0.55,
-        // Warm, golden and film
-        "shotguide-golden_years_film": 0.55, "shotguide-pirate_gold": 0.50, "shotguide-faded_memories": 0.45,
-        "shotguide-lisbon_polaroid": 0.45, "shotguide-quebec_autumn": 0.55, "shotguide-marrakech_desert": 0.55,
-        "shotguide-barcelona_kodachrome": 0.60,
-        // Cinematic and night
-        "shotguide-hero_cinema": 0.55, "shotguide-prague_dusk": 0.55, "shotguide-singapore_neon": 0.60,
-        "shotguide-hong_kong_street": 0.60, "shotguide-hong_kong_90s": 0.65, "shotguide-amsterdam_cross": 0.65,
-        "shotguide-dubai_cyber": 0.65,
-        // Cool and blue
-        "shotguide-oslo_fjord": 0.55, "shotguide-helsinki_blue": 0.50, "shotguide-stockholm_night": 0.50,
+        "shotguide-stockholm_night": 0.70,      // Stockholm (24.3)
+        "shotguide-amsterdam_cross": 0.65,      // Amsterdam (18.4)
+        "shotguide-golden_years_film": 0.60,    // Rome (15.8)
+        "shotguide-helsinki_blue": 0.55,        // Helsinki (13.0)
+        "shotguide-sydney_print": 0.50,         // Sydney (12.8, user)
+        "shotguide-faded_memories": 0.50,       // Havana (12.3)
+        "shotguide-santorini_airy": 0.45,       // Santorini (11.1)
+        "shotguide-hong_kong_90s": 0.60,        // Hanoi (10.9)
+        "shotguide-pirate_gold": 0.50,          // Paris (9.4)
+        "shotguide-quebec_autumn": 0.50,        // Quebec (9.2)
         // Selective colour: the face keeps some colour against the grey (user, Berlin)
-        "shotguide-berlin_gray": 0.45, "shotguide-dublin_green": 0.45,
-        // Art
-        "shotguide-bali_infrared": 0.65,
+        "shotguide-dublin_green": 0.45,         // Dublin (12.2)
+        "shotguide-berlin_gray": 0.45,          // Berlin (10.0)
     ]
 
     public static func strength(forIdentifier identifier: String) -> Double? { strength[identifier] }
+
+    /// 0…1: how far apart the face and the background are after the look, in a*b* units, so a face
+    /// that already sits with its scene keeps the look and one that stands out is corrected.
+    public static func weight(colors: CameraLUTFaceColors, cube: CameraPreparedLUTCube, amount: Double) -> Double {
+        func graded(_ color: SIMD3<Double>) -> SIMD3<Double> {
+            color + (sample(cube, color) - color) * amount
+        }
+        let face = chromaPlane(graded(colors.face))
+        let background = chromaPlane(graded(colors.background))
+        return CameraLUTSensorAdaptation.smooth(hypot(face.x - background.x, face.y - background.y), 10, 30)
+    }
+
+    /// Trilinear lookup, red fastest and blue slowest, as `CIColorCube` reads the data.
+    private static func sample(_ cube: CameraPreparedLUTCube, _ color: SIMD3<Double>) -> SIMD3<Double> {
+        let n = cube.dimension
+        guard n > 1, cube.rgbaFloatData.count >= n * n * n * 16 else { return color }
+        return cube.rgbaFloatData.withUnsafeBytes { raw -> SIMD3<Double> in
+            let floats = raw.bindMemory(to: Float.self)
+            let position = color.clamped(lowerBound: .zero, upperBound: .one) * Double(n - 1)
+            let low = SIMD3<Int>(min(Int(position.x), n - 2), min(Int(position.y), n - 2), min(Int(position.z), n - 2))
+            let t = position - SIMD3<Double>(Double(low.x), Double(low.y), Double(low.z))
+            var out = SIMD3<Double>.zero
+            for b in 0...1 {
+                for g in 0...1 {
+                    for r in 0...1 {
+                        let w = (r == 1 ? t.x : 1 - t.x) * (g == 1 ? t.y : 1 - t.y) * (b == 1 ? t.z : 1 - t.z)
+                        let i = ((low.x + r) + (low.y + g) * n + (low.z + b) * n * n) * 4
+                        out += SIMD3<Double>(Double(floats[i]), Double(floats[i + 1]), Double(floats[i + 2])) * w
+                    }
+                }
+            }
+            return out
+        }
+    }
+
+    /// CIE a*, b* (D65) of an sRGB-encoded colour.
+    private static func chromaPlane(_ color: SIMD3<Double>) -> SIMD2<Double> {
+        func linear(_ v: Double) -> Double {
+            let v = min(max(v, 0), 1)
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        func f(_ t: Double) -> Double { t > 0.008856 ? cbrt(t) : 7.787 * t + 16.0 / 116 }
+        let r = linear(color.x), g = linear(color.y), b = linear(color.z)
+        let x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047)
+        let y = f(0.2126 * r + 0.7152 * g + 0.0722 * b)
+        let z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883)
+        return SIMD2(500 * (x - y), 200 * (y - z))
+    }
+
+    /// LUTFACE1103: the part of `canvas` the mask can touch, so the lighter look renders only there.
+    public static func region(faces: [CGRect], canvas: CGRect) -> CGRect {
+        faces.reduce(CGRect.null) { union, face in
+            guard face.width > 0, face.height > 0 else { return union }
+            let centre = CGPoint(x: canvas.minX + face.midX * canvas.width, y: canvas.minY + face.midY * canvas.height)
+            let rx = face.width * canvas.width * 0.68
+            let ry = face.height * canvas.height * 0.85
+            return union.union(CGRect(x: centre.x - rx, y: centre.y - ry, width: rx * 2, height: ry * 2))
+        }.integral.intersection(canvas)
+    }
 
     /// Alpha mask (1 inside the faces, feathered to 0) on `canvas`. `faces` are normalized rects.
     public static func mask(faces: [CGRect], canvas: CGRect) -> CIImage? {

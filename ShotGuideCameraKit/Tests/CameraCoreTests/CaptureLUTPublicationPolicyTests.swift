@@ -1,28 +1,26 @@
+import CameraContracts
 import XCTest
 @testable import CameraCore
 
 final class CaptureLUTPublicationPolicyTests: XCTestCase {
-    func testCompositionInputsStayLocalOnlyForFinalOnlyCaptures() {
-        for publishesOriginals in [false, true] {
-            for composition in [false, true] {
-                XCTAssertEqual(CaptureLUTPublicationPolicy.publishesDerivativesAsFinalOutputs(
-                    publishesOriginalsToPhotos: publishesOriginals, hasComposition: composition),
-                    publishesOriginals || !composition)
-            }
-        }
+    func testProcessedOnlyPublishesOnlyTheProcessedFiles() {
+        XCTAssertEqual(intent(true, 0.1, policy: .processedOnly), false)
+        XCTAssertEqual(intent(false, 0, regional: true, policy: .processedOnly), false)
     }
-    func testEffectfulCapturePublishesOnlyFinal() {
-        XCTAssertEqual(intent(true, 0.1), false)
-        XCTAssertEqual(intent(false, 0, regional: true), false)
+    /// OUTDEF1102 (user): Original + Processed means both, in every mode.
+    func testOriginalAndProcessedPublishesBoth() {
+        XCTAssertEqual(intent(true, 0.1, policy: .originalAndProcessed), true)
+        XCTAssertEqual(intent(false, 0, regional: true, policy: .originalAndProcessed), true)
     }
     func testIdentityAndDisabledEffectsKeepLegacyIntent() {
-        XCTAssertNil(intent(false, 1))
+        XCTAssertNil(intent(false, 1, policy: .originalAndProcessed))
         for intensity in [0.0, -1, Double.nan, Double.infinity, -Double.infinity] {
-            XCTAssertNil(intent(true, intensity))
+            XCTAssertNil(intent(true, intensity, policy: .processedOnly))
         }
     }
-    private func intent(_ nonIdentity: Bool, _ intensity: Double, regional: Bool = false) -> Bool? {
+    private func intent(_ nonIdentity: Bool, _ intensity: Double, regional: Bool = false,
+                        policy: CaptureOutputStoragePolicy) -> Bool? {
         CaptureLUTPublicationPolicy.originalPublicationIntent(
-            hasNonIdentityLUT: nonIdentity, intensity: intensity, regionalHasEffect: regional)
+            hasNonIdentityLUT: nonIdentity, intensity: intensity, regionalHasEffect: regional, storagePolicy: policy)
     }
 }

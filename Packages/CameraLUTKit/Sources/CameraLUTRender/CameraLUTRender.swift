@@ -109,13 +109,19 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         preparedCube: CameraPreparedLUTCube? = nil,
         canvas: CGRect? = nil,
         faces: [CGRect] = [],
-        sensor: CameraLUTSensorContext? = nil
+        faceColors: CameraLUTFaceColors? = nil,   // LUTFACE1102: nil corrects at full weight
+        sensor: CameraLUTSensorContext? = nil,
+        includesFinish: Bool = true   // SAVEHW1101: the live grade bakes the colour part alone
     ) throws -> CIImage {
         try validate(colorContract)
         let amount = LUTIntensity.clamped(intensity)
         guard amount > 0, lut.descriptor.identifier != "identity" else { return input }
-        // CALIB1101: the device's measured colour correction comes before the look.
-        let source = CameraLUTInputCorrection.corrected(input)
+        // CALIB1101 / CALIBLUT1101: this look's measured colour correction comes before it.
+        let corrected = CameraLUTInputCorrection.corrected(input, lutID: lut.descriptor.identifier)
+        // LUTRECIPE1102: the look's colour formula works on the camera's colours, before its cube.
+        let recipe = CameraLUTRecipe.recipe(forIdentifier: lut.descriptor.identifier)
+        let source = recipe?.apply(to: corrected, amount: amount) ?? corrected
+        let replacesCube = recipe?.replacesCube == true
         // Trust a caller-supplied preparedCube without re-fingerprinting the
         // full 64^3 cube: hashing ~786k floats on every call is a per-frame
         // hotspot in the video LUT bake. Only recompute the fingerprint when no
@@ -126,20 +132,31 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         } else {
             prepared = try prepare(lut)
         }
-        guard let filter = CIFilter(name: "CIColorCubeWithColorSpace") else {
-            throw CameraLUTRenderError.filterUnavailable
+        let cubed: CIImage
+        if replacesCube {
+            cubed = source
+        } else {
+            guard let filter = CIFilter(name: "CIColorCubeWithColorSpace") else {
+                throw CameraLUTRenderError.filterUnavailable
+            }
+            filter.setValue(source, forKey: kCIInputImageKey)
+            filter.setValue(prepared.dimension, forKey: "inputCubeDimension")
+            filter.setValue(prepared.rgbaFloatData, forKey: "inputCubeData")
+            // The cube domain is a property of the look, not of the pipeline. Using
+            // `colorContract.working` here applied Rec.709-authored cubes on
+            // Display P3 coordinates and darkened/saturated the rendered image.
+            filter.setValue(Self.cubeInputColorSpace, forKey: "inputColorSpace")
+            guard let output = filter.outputImage else {
+                throw CameraLUTRenderError.outputUnavailable
+            }
+            cubed = output
         }
-        filter.setValue(source, forKey: kCIInputImageKey)
-        filter.setValue(prepared.dimension, forKey: "inputCubeDimension")
-        filter.setValue(prepared.rgbaFloatData, forKey: "inputCubeData")
-        // The cube domain is a property of the look, not of the pipeline. Using
-        // `colorContract.working` here applied Rec.709-authored cubes on
-        // Display P3 coordinates and darkened/saturated the rendered image.
-        filter.setValue(Self.cubeInputColorSpace, forKey: "inputColorSpace")
-        guard let cubed = filter.outputImage else {
-            throw CameraLUTRenderError.outputUnavailable
-        }
-        func blended(_ amount: Double) -> CIImage {
+        func blended(_ lighter: Double) -> CIImage {
+            // A formula-only look scales the formula itself; the frame's own pass is `source`.
+            if replacesCube, let recipe {
+                return lighter == amount ? source : recipe.apply(to: corrected, amount: lighter)
+            }
+            let amount = lighter
             guard amount < 1 else { return cubed }
             let mask = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: amount)).cropped(to: source.extent)
             return cubed.applyingFilter("CIBlendWithAlphaMask", parameters: [
@@ -152,9 +169,19 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         if !faces.isEmpty, !frame.isInfinite,
            let strength = CameraLUTFaceGuard.strength(forIdentifier: lut.descriptor.identifier),
            let faceMask = CameraLUTFaceGuard.mask(faces: faces, canvas: frame) {
-            output = blended(amount * (1 - strength)).applyingFilter("CIBlendWithAlphaMask", parameters: [
-                kCIInputBackgroundImageKey: output, kCIInputMaskImageKey: faceMask
-            ])
+            let weight = faceColors.map { CameraLUTFaceGuard.weight(colors: $0, cube: prepared, amount: amount) } ?? 1
+            let region = CameraLUTFaceGuard.region(faces: faces, canvas: frame)
+            if weight > 0.01, !region.isEmpty {
+                // LUTFACE1103 (user: slow on iPhone 11): the second blend renders only around the faces,
+                // not over the whole frame.
+                output = blended(amount * (1 - strength * weight)).cropped(to: region)
+                    .applyingFilter("CIBlendWithAlphaMask", parameters: [
+                        kCIInputBackgroundImageKey: output.cropped(to: region),
+                        kCIInputMaskImageKey: faceMask.cropped(to: region)
+                    ])
+                    .cropped(to: region)
+                    .composited(over: output)
+            }
         }
         // SENSLUT1101: corrections from the sensor's gain and white balance for this picture.
         if let sensor, !frame.isInfinite {
@@ -162,7 +189,7 @@ public final class CameraLUTRenderer: @unchecked Sendable {
                                                      amount: amount, canvas: frame)
         }
         // LUTFORM1101: the look's position-dependent part (vignette, bloom, halation, paper).
-        if let finish = CameraLUTFinish.finish(forIdentifier: lut.descriptor.identifier) {
+        if includesFinish, let finish = CameraLUTFinish.finish(forIdentifier: lut.descriptor.identifier) {
             output = finish.apply(to: output, canvas: canvas ?? source.extent, amount: amount)
         }
         return output.cropped(to: source.extent)

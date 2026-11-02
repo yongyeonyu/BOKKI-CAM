@@ -92,7 +92,8 @@ public struct CameraEncodedImageProcessor: Sendable {
         ghostConfidence: Double? = nil,
         occlusionConfidence: Double? = nil,
         faces: [CGRect]? = nil,
-        sensor: CameraLUTSensorContext? = nil
+        sensor: CameraLUTSensorContext? = nil,
+        stampFields: [String: String] = [:]
     ) throws -> CameraEncodedImageProcessingResult {
         guard colorContract.output.bitDepth == .eight else {
             throw CameraEncodedImageProcessingError.unsupportedTenBitDataEncoding
@@ -104,6 +105,9 @@ public struct CameraEncodedImageProcessor: Sendable {
               ) else {
             throw CameraEncodedImageProcessingError.invalidImageData
         }
+        // LUTFACE1101: a still is detected once here unless the caller already knows the faces.
+        let knownFaces = faces ?? (CameraLUTFaceGuard.strength(forIdentifier: lut.descriptor.identifier) == nil
+            ? [] : CameraFaceRegionDetector.detect(in: input))
         let rendered = try qualityRenderer.process(
             input,
             options: qualityOptions,
@@ -117,14 +121,18 @@ public struct CameraEncodedImageProcessor: Sendable {
             frameWindow: frameWindow,
             ghostConfidence: ghostConfidence,
             occlusionConfidence: occlusionConfidence,
-            // LUTFACE1101: a still is detected once here unless the caller already knows the faces.
-            faces: faces ?? (CameraLUTFaceGuard.strength(forIdentifier: lut.descriptor.identifier) == nil
-                ? [] : CameraFaceRegionDetector.detect(in: input)),
+            faces: knownFaces,
+            faceColors: CameraFaceRegionDetector.colors(in: input, faces: knownFaces),
             // SENSLUT1101: the still's own sensor state, from its EXIF user comment.
             sensor: sensor ?? Self.sensorContext(of: source)
         )
+        // SINGLE1101: the stamp joins the look's render, so a stamped LUT photo decodes and encodes once.
+        // STAMPWHITE1101: drawn over the finished look, so the letters keep their colour.
+        let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
+        let finished = CameraFilmStampEncoder.stamp(fields: stampFields, properties: sourceProperties)
+            .map { CameraFilmStampRenderer.apply($0, to: rendered.image) } ?? rendered.image
         let cgImage = try lutRenderer.createCGImage(
-            rendered.image,
+            finished,
             colorContract: colorContract
         )
         let output = NSMutableData()

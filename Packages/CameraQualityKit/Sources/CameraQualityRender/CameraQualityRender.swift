@@ -94,6 +94,7 @@ public final class CameraQualityRenderer: @unchecked Sendable {
         ghostConfidence: Double? = nil,
         occlusionConfidence: Double? = nil,
         faces: [CGRect] = [],
+        faceColors: CameraLUTFaceColors? = nil,
         sensor: CameraLUTSensorContext? = nil
     ) throws -> CameraQualityRenderResult {
         var image = source
@@ -289,6 +290,7 @@ public final class CameraQualityRenderer: @unchecked Sendable {
                 colorContract: colorContract,
                 preparedCube: preparedCube,
                 faces: faces,   // LUTFACE1101
+                faceColors: faceColors,
                 sensor: sensor  // SENSLUT1101
             )
             appliedFeatures.append("shotguide_lut_\(lut.descriptor.identifier)")

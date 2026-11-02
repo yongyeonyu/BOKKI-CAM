@@ -279,10 +279,7 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
     }
 
     var publishedDerivativeKeys: [String] {
-        CaptureLUTPublicationPolicy.publishesDerivativesAsFinalOutputs(
-            publishesOriginalsToPhotos: publishesOriginalsToPhotos,
-            hasComposition: !expectedCompositionKeys.isEmpty
-        ) ? expectedDerivativeKeys : []
+        expectedDerivativeKeys   // OUTDEF1102: saved alongside any composition, in every setting
     }
 
     var hasPortraitEffectsConfiguration: Bool {

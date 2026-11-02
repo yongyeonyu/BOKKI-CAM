@@ -391,13 +391,20 @@ actor DualAspectVideoProcessor {
             videoComposition = AVVideoComposition(configuration: configuration)
         }
 
-        guard let exporter = AVAssetExportSession(
-            asset: composition,
-            presetName: AVAssetExportPresetHEVCHighestQuality
-        ) else { throw CaptureError.captureFailed("The simultaneous-ratio video encoder could not be created.") }
-        exporter.videoComposition = videoComposition
-        exporter.metadata = metadataSnapshot?.quickTimeMetadataItems ?? []
-        try await exporter.export(to: outputURL, as: .mov)
+        // SAVEHW1101 (CRITFL1005): keeps the source's rate per pixel and bit depth when it can.
+        let wroteAtSourceQuality = usesSoftwareRenderer ? false : try await CompositedVideoWriter.exportKeepingSourceQuality(
+            asset: composition, videoComposition: videoComposition, outputURL: outputURL,
+            metadata: metadataSnapshot?.quickTimeMetadataItems ?? [],
+            diagnostics: { CameraDiagnostics.shared.record("dual_aspect_\($0)", fields: $1) })
+        if !wroteAtSourceQuality {
+            guard let exporter = AVAssetExportSession(
+                asset: composition,
+                presetName: AVAssetExportPresetHEVCHighestQuality
+            ) else { throw CaptureError.captureFailed("The simultaneous-ratio video encoder could not be created.") }
+            exporter.videoComposition = videoComposition
+            exporter.metadata = metadataSnapshot?.quickTimeMetadataItems ?? []
+            try await exporter.export(to: outputURL, as: .mov)
+        }
         try await Self.validateOutput(
             at: outputURL,
             expectsPortrait: expectsPortrait,

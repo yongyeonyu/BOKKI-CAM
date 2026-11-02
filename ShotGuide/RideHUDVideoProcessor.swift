@@ -2,6 +2,7 @@
 import CameraUI
 import CoreImage
 import CoreText
+import CameraMediaProcessing
 import Foundation
 import CameraQualityRender
 @preconcurrency import UIKit
@@ -138,8 +139,11 @@ actor RideHUDVideoProcessor {
         return RideHUDDashboardLayoutMetrics.frame(for: .map, layout: dashboard, in: canvasSize).size
     }
 
+    private let usesSoftwareRenderer: Bool
+
     init(usesSoftwareRenderer: Bool = false) {
         // HWPATH-H3: shared low-priority (or CPU) context instead of one per export.
+        self.usesSoftwareRenderer = usesSoftwareRenderer
         context = CameraGPUResources.context(usesSoftwareRenderer ? .software : .background)
     }
 
@@ -211,14 +215,7 @@ actor RideHUDVideoProcessor {
         let outputURL = try outputDirectory().appendingPathComponent(
             "RideHUD-\(style.rawValue)-\(UUID().uuidString).mov"
         )
-        guard let exporter = AVAssetExportSession(
-            asset: asset,
-            presetName: AVAssetExportPresetHEVCHighestQuality
-        ) else {
-            throw CaptureError.captureFailed("The HUD composite video encoder could not be created.")
-        }
-        exporter.videoComposition = videoComposition
-        exporter.metadata = metadataSnapshot?.addingMediaFields([
+        let outputMetadata = metadataSnapshot?.addingMediaFields([
             "rideHUDStyle": style.rawValue,
             "rideHUDTelemetrySampleCount": String(timeline.samples.count),
             "rideHUDCommonStartSeconds": String(commonStartSeconds),
@@ -226,12 +223,26 @@ actor RideHUDVideoProcessor {
             "guideComposited": "false"
         ]).quickTimeMetadataItems ?? []
         do {
-            try await withTaskCancellationHandler {
-                try Task.checkCancellation()
-                try await exporter.export(to: outputURL, as: .mov)
-                try Task.checkCancellation()
-            } onCancel: {
-                exporter.cancelExport()
+            // SAVEHW1101 (CRITFL1005): keeps the source's rate, raster and bit depth when it can.
+            let wroteAtSourceQuality = usesSoftwareRenderer ? false : try await CompositedVideoWriter.exportKeepingSourceQuality(
+                asset: asset, videoComposition: videoComposition, outputURL: outputURL, metadata: outputMetadata,
+                diagnostics: { CameraDiagnostics.shared.record("hud_\($0)", fields: $1) })
+            if !wroteAtSourceQuality {
+                guard let exporter = AVAssetExportSession(
+                    asset: asset,
+                    presetName: AVAssetExportPresetHEVCHighestQuality
+                ) else {
+                    throw CaptureError.captureFailed("The HUD composite video encoder could not be created.")
+                }
+                exporter.videoComposition = videoComposition
+                exporter.metadata = outputMetadata
+                try await withTaskCancellationHandler {
+                    try Task.checkCancellation()
+                    try await exporter.export(to: outputURL, as: .mov)
+                    try Task.checkCancellation()
+                } onCancel: {
+                    exporter.cancelExport()
+                }
             }
             if mapSnapshots?.hasReadbackFailure == true {
                 throw CaptureError.captureFailed(mapSnapshots?.readbackFailure?.localizedDescription ?? "Ride HUD map cache readback failed")

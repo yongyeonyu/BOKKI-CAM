@@ -11,9 +11,14 @@ import UniformTypeIdentifiers
 
 struct PhotoLibraryView: View {
     let recentCapture: CaptureResult?
+    /// ALBSTALL1101: a video is about to play, so the camera must give up the audio session.
+    let onVideoShown: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var awaitingLandscape = AppOrientationGate.opensInLandscape
+    @State private var closingFromLandscape = false
     @StateObject private var store = PhotoLibraryMediaStore()
     @StateObject private var playbackCoordinator = PhotoLibraryPlaybackCoordinator()
     @State private var selection = 0
@@ -40,9 +45,12 @@ struct PhotoLibraryView: View {
     @State private var systemPickerItem: PhotosPickerItem?
     @StateObject private var systemPickerSelection = PhotoLibraryPickerSelection()
 
-    init(recentCapture: CaptureResult? = nil) {
+    init(recentCapture: CaptureResult? = nil, onVideoShown: (() -> Void)? = nil) {
         self.recentCapture = recentCapture
+        self.onVideoShown = onVideoShown
     }
+
+    private var isLandscape: Bool { verticalSizeClass == .compact }
 
     private var preferredAssetID: String? {
         guard let recentCapture, recentCapture.mode == .cinematic else { return nil }
@@ -55,9 +63,28 @@ struct PhotoLibraryView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            content
+            content.opacity(awaitingLandscape || closingFromLandscape ? 0 : 1)
         }
         .task { await store.start() }
+        .onChange(of: store.assets[safe: selection]?.kind == .video
+                  || systemPickerSelection.player != nil, initial: true) { _, isVideo in
+            if isVideo { onVideoShown?() }
+        }
+        // ALBLAND1101: only the album rotates; the camera stays portrait.
+        .onAppear { AppOrientationGate.set(.allButUpsideDown, animated: !awaitingLandscape) }
+        // ALBLAND1101 (user): opened sideways, nothing shows until the scene has turned. The time
+        // limit covers a device whose size class does not change with rotation (iPad).
+        .onChange(of: verticalSizeClass) { _, _ in
+            awaitingLandscape = false
+            guard closingFromLandscape else { return }
+            // One beat for the camera underneath to lay itself out upright.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { finishLandscapeClose() }
+        }
+        .task {
+            guard awaitingLandscape else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            awaitingLandscape = false
+        }
         .onChange(of: store.revision) { _, _ in
             reconcileSelection(reason: "library_refresh")
         }
@@ -77,6 +104,7 @@ struct PhotoLibraryView: View {
         }
         .onDisappear {
             systemPickerSelection.clear()
+            AppOrientationGate.set(.portrait)
         }
         .preferredColorScheme(.dark)
     }
@@ -144,8 +172,15 @@ struct PhotoLibraryView: View {
 
     // ALBUI1014A: keep media aspect-fit and controls in distinct safe-area rows.
     private var viewer: some View {
-        VStack(spacing: 0) {
-            albumHeader.opacity(showsChrome ? 1 : 0).allowsHitTesting(showsChrome).accessibilityHidden(!showsChrome)
+        // ALBLAND1101 (user): on a landscape phone the controls move to side rails, so the picture
+        // keeps the full height and a video's own transport stays uncovered. One layout value keeps
+        // the page's identity through a rotation, so a playing video is not restarted.
+        let layout = isLandscape ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        return layout {
+            Group {
+                if isLandscape { leadingRail } else { albumHeader }
+            }
+            .opacity(showsChrome ? 1 : 0).allowsHitTesting(showsChrome).accessibilityHidden(!showsChrome)
             GeometryReader { proxy in
                 let viewport = proxy.size
                 let targetSize = PhotoLibraryPaging.targetSize(viewport: viewport, scale: displayScale)
@@ -205,6 +240,7 @@ struct PhotoLibraryView: View {
                 )
                 .clipped()
                 .onChange(of: proxy.size.width, initial: true) { _, width in viewportWidth = width }
+                .onChange(of: viewport) { _, _ in resetZoom() }
                 .task(id: "\(showsPhotoInfoOverlay)-\(store.assets[safe: selection]?.id ?? "")") { await loadInfoDetails() }
                 .overlay(alignment: .bottomLeading) {
                     if showsPhotoInfoOverlay, let asset = store.assets[safe: selection] {
@@ -226,12 +262,20 @@ struct PhotoLibraryView: View {
                 }
             }
 
-            PhotoLibraryFilmstrip(assets: store.assets,
-                                 selectedID: store.assets[safe: selection]?.id,
-                                 dragFraction: horizontalDrag / max(viewportWidth, 1),
-                                 select: selectAsset)
-                .opacity(showsChrome ? 1 : 0).allowsHitTesting(showsChrome).accessibilityHidden(!showsChrome)
-            albumToolbar.opacity(showsChrome ? 1 : 0).allowsHitTesting(showsChrome).accessibilityHidden(!showsChrome)
+            Group {
+                if isLandscape {
+                    trailingRail
+                } else {
+                    VStack(spacing: 0) {
+                        PhotoLibraryFilmstrip(assets: store.assets,
+                                             selectedID: store.assets[safe: selection]?.id,
+                                             dragFraction: horizontalDrag / max(viewportWidth, 1),
+                                             select: selectAsset)
+                        albumToolbar
+                    }
+                }
+            }
+            .opacity(showsChrome ? 1 : 0).allowsHitTesting(showsChrome).accessibilityHidden(!showsChrome)
         }
         .sheet(isPresented: $showsGrid) {
             PhotoLibraryGrid(assets: store.assets, selectedID: selectedAssetID, select: selectAsset)
@@ -249,16 +293,95 @@ struct PhotoLibraryView: View {
         }
     }
 
+    private var leadingRail: some View {
+        VStack(spacing: 8) {
+            closeButton
+            Spacer(minLength: 0)
+            positionText
+            infoButton
+        }
+        .foregroundStyle(.white)
+        .frame(width: 60).padding(.vertical, 8)
+    }
+
+    private var trailingRail: some View {
+        VStack(spacing: 8) {
+            pickerButton
+            Spacer(minLength: 0)
+            depthButton
+            deleteButton
+        }
+        .foregroundStyle(.white)
+        .frame(width: 60).padding(.vertical, 8)
+    }
+
+    private var closeButton: some View {
+        Button { close() } label: {
+            Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .accessibilityLabel("Done")
+        .accessibilityHint("Closes the Photos library")
+        .accessibilityIdentifier("shotguide.photo.library.close")
+    }
+
+    private var pickerButton: some View {
+        PhotosPicker(selection: $systemPickerItem,
+                     matching: .any(of: [.images, .videos]), photoLibrary: .shared()) {
+            Image(systemName: "photo.on.rectangle")
+                .frame(width: 44, height: 44)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .accessibilityLabel("Choose from Photos")
+    }
+
+    private var infoButton: some View {
+        // ALBUMVIEW1030: view mode switch. The thumbnail strip already covers browsing.
+        Button {
+            showsPhotoInfoOverlay.toggle()
+        } label: {
+            Image(systemName: showsPhotoInfoOverlay ? "info.circle.fill" : "info.circle")
+                .frame(width: 48, height: 44)
+        }
+        .accessibilityLabel(showsPhotoInfoOverlay ? "Hide photo info" : "Show photo info")
+        .accessibilityIdentifier("shotguide.photo.library.viewMode")
+    }
+
+    private var positionText: some View {
+        Text("\(selection + 1) / \(store.assets.count)")
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            .lineLimit(1).minimumScaleFactor(0.6)
+            .accessibilityIdentifier("shotguide.photo.library.position")
+    }
+
+    private var depthButton: some View {
+        Button {
+            playbackCoordinator.pauseAll()
+            openDepthAdjustment()
+        } label: {
+            Image(systemName: "camera.aperture").frame(width: 48, height: 44)
+        }
+        .disabled(store.assets[safe: selection]?.kind != .photo || depthLoading)
+        .accessibilityLabel("Adjust depth of field")
+        .accessibilityIdentifier("shotguide.photo.library.depth")
+    }
+
+    private var deleteButton: some View {
+        Button {
+            playbackCoordinator.pauseAll()
+            deleteCurrentAsset()
+        } label: {
+            Image(systemName: "trash").frame(width: 48, height: 44)
+        }
+        .disabled(store.assets[safe: selection] == nil)
+        .accessibilityLabel("Delete")
+        .accessibilityIdentifier("shotguide.photo.library.delete")
+    }
+
     private var albumHeader: some View {
         HStack(spacing: 16) {
-            Button { close() } label: {
-                Image(systemName: "chevron.left").font(.body.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .accessibilityLabel("Done")
-            .accessibilityHint("Closes the Photos library")
-            .accessibilityIdentifier("shotguide.photo.library.close")
+            closeButton
             Spacer(minLength: 0)
             VStack(spacing: 2) {
                 if systemPickerSelection.image == nil, systemPickerSelection.player == nil,
@@ -273,13 +396,7 @@ struct PhotoLibraryView: View {
             }
             .lineLimit(1).minimumScaleFactor(0.8)
             Spacer(minLength: 0)
-            PhotosPicker(selection: $systemPickerItem,
-                         matching: .any(of: [.images, .videos]), photoLibrary: .shared()) {
-                Image(systemName: "photo.on.rectangle")
-                    .frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .accessibilityLabel("Choose from Photos")
+            pickerButton
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16).padding(.vertical, 6)
@@ -287,38 +404,12 @@ struct PhotoLibraryView: View {
 
     private var albumToolbar: some View {
         HStack {
-            // ALBUMVIEW1030: view mode switch. The thumbnail strip already covers browsing.
-            Button {
-                showsPhotoInfoOverlay.toggle()
-            } label: {
-                Image(systemName: showsPhotoInfoOverlay ? "info.circle.fill" : "info.circle")
-                    .frame(width: 48, height: 44)
-            }
-            .accessibilityLabel(showsPhotoInfoOverlay ? "Hide photo info" : "Show photo info")
-            .accessibilityIdentifier("shotguide.photo.library.viewMode")
+            infoButton
             Spacer()
-            Text("\(selection + 1) / \(store.assets.count)")
-                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                .accessibilityIdentifier("shotguide.photo.library.position")
+            positionText
             Spacer()
-            Button {
-                playbackCoordinator.pauseAll()
-                openDepthAdjustment()
-            } label: {
-                Image(systemName: "camera.aperture").frame(width: 48, height: 44)
-            }
-            .disabled(store.assets[safe: selection]?.kind != .photo || depthLoading)
-            .accessibilityLabel("Adjust depth of field")
-            .accessibilityIdentifier("shotguide.photo.library.depth")
-            Button {
-                playbackCoordinator.pauseAll()
-                deleteCurrentAsset()
-            } label: {
-                Image(systemName: "trash").frame(width: 48, height: 44)
-            }
-            .disabled(store.assets[safe: selection] == nil)
-            .accessibilityLabel("Delete")
-            .accessibilityIdentifier("shotguide.photo.library.delete")
+            depthButton
+            deleteButton
         }
         .foregroundStyle(.white).padding(.horizontal, 12)
     }
@@ -477,7 +568,7 @@ struct PhotoLibraryView: View {
                             dismissTranslation = height
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                            dismiss()
+                            close()
                         }
                     } else {
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
@@ -548,7 +639,28 @@ struct PhotoLibraryView: View {
 
     private func close() {
         playbackCoordinator.pauseAll()
-        dismiss()
+        guard isLandscape else {
+            AppOrientationGate.set(.portrait)
+            dismiss()
+            return
+        }
+        // ALBLAND1101 (user): the camera has no landscape layout, so it must not be seen turning.
+        // The scene goes back to portrait behind a black album, and only then does the album leave.
+        guard !closingFromLandscape else { return }
+        closingFromLandscape = true
+        AppOrientationGate.set(.portrait, animated: false)
+        Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            finishLandscapeClose()   // a rotation that never arrived must not trap the user here
+        }
+    }
+
+    private func finishLandscapeClose() {
+        guard closingFromLandscape else { return }
+        closingFromLandscape = false
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { dismiss() }
     }
 
     private func systemPickedViewer(image: UIImage) -> some View {
@@ -595,7 +707,7 @@ struct PhotoLibraryView: View {
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.72))
                 .multilineTextAlignment(.center)
-            Button("Close") { dismiss() }
+            Button("Close") { close() }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("shotguide.photo.library.close")
             if showsSettingsButton {

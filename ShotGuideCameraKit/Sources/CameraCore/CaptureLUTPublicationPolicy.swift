@@ -1,19 +1,15 @@
+import CameraContracts
 import Foundation
 
 /// LUTFST1011: additive new-capture intent; nil keeps legacy publication semantics.
 public enum CaptureLUTPublicationPolicy {
-    // RVWAP1015A: graded sensor images are local composition inputs when the
-    // capture explicitly requests only the final composition in Photos.
-    public static func publishesDerivativesAsFinalOutputs(
-        publishesOriginalsToPhotos: Bool, hasComposition: Bool
-    ) -> Bool {
-        publishesOriginalsToPhotos || !hasComposition
-    }
-
     public static func originalPublicationIntent(
-        hasNonIdentityLUT: Bool, intensity: Double, regionalHasEffect: Bool
+        hasNonIdentityLUT: Bool, intensity: Double, regionalHasEffect: Bool, storagePolicy: CaptureOutputStoragePolicy
     ) -> Bool? {
         let appliesFullFrameEffect = hasNonIdentityLUT && intensity.isFinite && intensity > 0
-        return appliesFullFrameEffect || regionalHasEffect ? false : nil
+        guard appliesFullFrameEffect || regionalHasEffect else { return nil }
+        // OUTDEF1102 (user, every mode): the original has no LUT and no leveling (hardware stabilization
+        // such as Action is part of it). Original + Processed saves both; Processed saves the processed files.
+        return storagePolicy == .originalAndProcessed
     }
 }

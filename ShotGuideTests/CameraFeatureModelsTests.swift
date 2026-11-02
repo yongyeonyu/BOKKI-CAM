@@ -4671,38 +4671,18 @@ final class CameraFeatureModelsTests: XCTestCase {
         ) else {
             throw XCTSkip("Run with -ShotGuideUITestNoPreferencePersistence")
         }
-        // LUTPIPE1031: Photo now uses Video's whole-frame LUT; only Cinematic keeps regional LUTs.
-        let modes: [CameraMode] = [.cinematic]
+        // LUTNOREG1101: Cinematic has no person/background split any more; it edits the whole-frame LUT.
         let defaults = UserDefaults.standard
-        let before = modes.map { defaults.data(forKey: "camera.lut.regions.\($0.rawValue)") }
+        let before = defaults.data(forKey: "camera.lut.regions.\(CameraMode.cinematic.rawValue)")
         let camera = CameraCaptureController()
-
-        for (index, mode) in modes.enumerated() {
-            camera.settings.mode = mode
-            camera.setLUTEditingTarget(.all)
-            camera.setEditingLUTIntensity(Double(index + 1) / 10)
-            XCTAssertEqual(camera.lutEditingTarget, .all)
-            XCTAssertEqual(camera.editingLUTIntensity, Double(index + 1) / 10)
-        }
-        for (index, mode) in modes.enumerated() {
-            camera.settings.mode = mode
-            XCTAssertEqual(camera.editingLUTIntensity, Double(index + 1) / 10)
-            camera.setLUTEditingTarget(.person)
-            camera.setEditingLUTIntensity(0.75)
-            XCTAssertEqual(camera.lutEditingTarget, .person)
-            XCTAssertEqual(camera.editingLUTIntensity, 0.75)
-            camera.setLUTEditingTarget(.all)
-            XCTAssertEqual(camera.editingLUTIntensity, Double(index + 1) / 10)
-            XCTAssertEqual(defaults.data(forKey: "camera.lut.regions.\(mode.rawValue)"), before[index])
-        }
-        let nextController = CameraCaptureController()
-        for (index, mode) in modes.enumerated() {
-            nextController.settings.mode = mode
-            let saved = before[index].flatMap { try? JSONDecoder().decode(RegionalLUTPreference.self, from: $0) }
-            nextController.setLUTEditingTarget(.all)
-            XCTAssertEqual(nextController.editingLUTIntensity, saved?.allIntensity ?? 1)
-            XCTAssertEqual(defaults.data(forKey: "camera.lut.regions.\(mode.rawValue)"), before[index])
-        }
+        camera.settings.mode = .cinematic
+        XCTAssertFalse(camera.supportsRegionalLUT)
+        camera.setLUTEditingTarget(.person)
+        camera.setEditingLUTIntensity(0.75)
+        XCTAssertEqual(camera.lutEditingTarget, .all)
+        XCTAssertEqual(camera.editingLUTIntensity, 0.75)
+        XCTAssertEqual(camera.lutIntensity, 0.75)
+        XCTAssertEqual(defaults.data(forKey: "camera.lut.regions.\(CameraMode.cinematic.rawValue)"), before)
     }
 
     // MICAUTO1019: Enhanced Microphone is removed, so a stored "on" never comes back.

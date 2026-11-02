@@ -3,8 +3,44 @@ import BackgroundTasks
 import AVFoundation
 import CameraCore
 
+/// ALBLAND1101 (user): the app is portrait; the album asks for landscape while it is on screen.
+@MainActor
+enum AppOrientationGate {
+    fileprivate(set) static var mask: UIInterfaceOrientationMask = .portrait
+
+    /// True when the phone is already held sideways, so the album should not open upright first.
+    static var opensInLandscape: Bool { UIDevice.current.orientation.isLandscape }
+
+    /// `animated: false` turns the scene at once; UIKit animates the turn after this call returns,
+    /// so animations stay off for about the length of that transition.
+    static func set(_ newMask: UIInterfaceOrientationMask, animated: Bool = true) {
+        guard mask != newMask else { return }
+        mask = newMask
+        if !animated {
+            UIView.setAnimationsEnabled(false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { UIView.setAnimationsEnabled(true) }
+        }
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            var controller = scene.keyWindow?.rootViewController
+            while let current = controller {
+                current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                controller = current.presentedViewController
+            }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: newMask))
+        }
+    }
+}
+
+final class ShotGuideAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        AppOrientationGate.mask
+    }
+}
+
 @main
 struct ShotGuideApp: App {
+    @UIApplicationDelegateAdaptor(ShotGuideAppDelegate.self) private var appDelegate
     private let lockedCaptureImporter = LockedCaptureImporter()
     @Environment(\.scenePhase) private var scenePhase
     @State private var presentsCamera = false
@@ -17,6 +53,7 @@ struct ShotGuideApp: App {
     init() {
         if CameraPerformanceProbe.enabled {
             CameraPerformanceProbe.shared.markAppStart()
+            CameraPerformanceProbe.shared.startRuntimeSampling()
             // PSTART1025V #1: `markAppStart` only kept a timestamp in memory, so the log had no
             // row saying "this is app start" and the ~700 ms before `camera_start_requested`
             // could not be attributed. `record` stamps `log_host_seconds` on the serial writer,
@@ -132,7 +169,7 @@ enum CaptureIdleScheduler {
         foregroundWakeState.request()
         guard priorityRecoveryTask == nil else { return }
         let interruptedWork = processingTask
-        priorityRecoveryTask = Task(priority: .background) {
+        priorityRecoveryTask = Task(priority: .userInitiated) {   // NOBG1101: only runs while on screen
             defer {
                 priorityRecoveryTask = nil
                 // A new active/enqueue event may arrive while an old pass is cancelling.

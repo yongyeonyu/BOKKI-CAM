@@ -340,6 +340,13 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         }
     }
 
+    /// SAVEHW1101: the raster this writer keeps of a frame, for a grade whose finish follows the canvas.
+    func finalCanvas(for frame: CGSize) -> CGSize {
+        guard let finalDisplayAspectRatio,
+              let crop = finalCropDimensions(source: frame, displayAspectRatio: finalDisplayAspectRatio) else { return frame }
+        return crop
+    }
+
     var didApplyFinalAspectCrop: Bool {
         lock.withLock { writerAppliedFinalAspectCrop }
     }

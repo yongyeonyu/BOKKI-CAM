@@ -299,14 +299,15 @@ extension CameraCaptureController {
             lutIntensity: colorEffectSnapshot.intensity,
             lutBakedLive: lutBakedLive,
             softwareApertureFNumber: activeSoftwareApertureFNumber,
-            // CINSAVE1031 (user: "Cinematic만 원본 저장"): Cinematic keeps and publishes its native
-            // original next to the processed copy even with a LUT; other modes keep LUTFST1011.
-            storagePolicy: recordingMode == .cinematic ? .originalAndProcessed
-                : colorEffectSnapshot.originalPublicationIntent(regionalHasEffect: regionalLUTSnapshot?.hasEffect == true) == false
-                    ? .processedOnly : outputStoragePolicySnapshot,
-            publishOriginalToPhotos: recordingMode == .cinematic ? true
+            // OUTDEF1102: one rule in every mode, including Cinematic (replaces CINSAVE1031). A Horizon copy
+            // counts as processing, so its untouched original follows the setting too.
+            // SAVEHW1101: a plain take graded live has one file, and it is the final one.
+            storagePolicy: lutBakedLive && correctedVideoURLs == nil ? .originalAndProcessed : outputStoragePolicySnapshot,
+            publishOriginalToPhotos: lutBakedLive && correctedVideoURLs == nil ? true
                 : colorEffectSnapshot.originalPublicationIntent(
-                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true),
+                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true || correctedVideoURLs != nil
+                        || sharedPlan != nil || usesIndependentDualAspect,
+                    storagePolicy: outputStoragePolicySnapshot),
             regionalLUT: regionalLUTSnapshot,
             completesCompositionInForeground: recordingMode == .creator,
             backgroundCompositionEnabled: compositionSessionSnapshot?.backgroundEnabled ?? settings.backgroundCompositionEnabled,

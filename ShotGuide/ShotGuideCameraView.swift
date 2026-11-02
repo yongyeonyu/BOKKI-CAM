@@ -73,6 +73,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var overlayGridLoadError: String?
     @State private var overlayGridPhotoLoadError: String?
     @State private var showingRecentCapture = false
+    @State private var albumCameraRelease: Task<Void, Never>?
     @State private var showingAdvancedSettings = false
     @State private var showingDualRecordingSettings = false
     @State private var controlsExpanded = false
@@ -81,7 +82,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @StateObject private var previewCustomization = CameraPreviewCustomization()
     @State private var showingCreatorSettings = false
     @State private var showingLUTPicker = false
-    // CALIB1101: the BOKKI Checker calibration card over the live preview.
+    // CALIB1101: the BOKKI Chart calibration card over the live preview.
     @State private var showingCalibration = false
     @StateObject private var calibrationRunner = CameraCalibrationRunner()
     @State private var showingResourceStatus = false
@@ -130,7 +131,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var creatorPromptFrameEditing = false
     @AppStorage("camera.subWidget.offsetX") private var subWidgetOffsetX = 0.0
     @AppStorage("camera.subWidget.offsetY") private var subWidgetOffsetY = 0.0
+    /// WGPOS1101 (user): landscape keeps its own last position; the keys above stay portrait's. The
+    /// offset is in screen space and the widget docks to the phone's top edge, which is on opposite
+    /// sides in the two landscape directions, so each direction has its own pair.
+    @AppStorage("camera.subWidget.landscapeLeft.offsetX") private var subWidgetLandscapeLeftOffsetX = 0.0
+    @AppStorage("camera.subWidget.landscapeLeft.offsetY") private var subWidgetLandscapeLeftOffsetY = 0.0
+    @AppStorage("camera.subWidget.landscapeRight.offsetX") private var subWidgetLandscapeRightOffsetX = 0.0
+    @AppStorage("camera.subWidget.landscapeRight.offsetY") private var subWidgetLandscapeRightOffsetY = 0.0
     @GestureState private var subWidgetDrag: CGSize = .zero
+    @State private var subWidgetMoved = false
     @State private var subWidgetBaseFrame: CGRect = .zero
     @AppStorage("camera.rideHUD.normalizedX") private var rideHUDNormalizedX = 0.70
     @AppStorage("camera.rideHUD.normalizedY") private var rideHUDNormalizedY = 0.40
@@ -319,8 +328,15 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .onChange(of: camera.isRecording) { _, recording in
                 if recording { endWaveformEditing(reason: "recording_started") }
             }
-            .fullScreenCover(isPresented: $showingRecentCapture, onDismiss: camera.resumePreview) {
-                PhotoLibraryView(recentCapture: camera.recentResult)
+            .onChange(of: camera.settings.horizonLockMode.isEnabled, initial: true) { _, enabled in
+                camera.levelMonitor.setViewfinderLeveling(enabled)   // BGMIN1101
+            }
+            .fullScreenCover(isPresented: $showingRecentCapture, onDismiss: {
+                albumCameraRelease?.cancel()
+                albumCameraRelease = nil
+                camera.resumePreview()
+            }) {
+                PhotoLibraryView(recentCapture: camera.recentResult, onVideoShown: releaseCameraForAlbum)
             }
             .fullScreenCover(isPresented: Binding(
                 get: { camera.presentsScreenRecordingRecovery },
@@ -546,6 +562,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 Color.black.ignoresSafeArea()
 
                 SceneOrientationReader { orientation in
+                    // ALBLAND1101 (user): only the album turns the scene. Taking that turn in here
+                    // zeroed the widgets' rotation, and they visibly turned back after the album closed.
+                    guard !showingRecentCapture else { return }
                     camera.updateInterfaceOrientation(orientation)
                     updateSceneInterfaceOrientation(orientation)
                 }
@@ -756,7 +775,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             ? Edge.Set() : .all
                     )
                     .onCameraCaptureEvent(
-                        isEnabled: camera.accessState == .ready && !camera.isBusy,
+                        isEnabled: camera.accessState == .ready && !camera.isBusy && !showingRecentCapture,
                         defaultSoundDisabled: false
                     ) { event in
                         await cameraCaptureEvent(event)
@@ -924,6 +943,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                    camera.availableModes.contains(.cinematic), !isCreatorPromptEditing {
                     let cinematicOn = camera.settings.mode == .cinematic
                     Button {
+                        // SUBDRG1101 (user): releasing a drag only moves the button; it takes a tap to toggle.
+                        guard !subWidgetMoved else {
+                            subWidgetMoved = false
+                            return
+                        }
                         camera.setMode(cinematicOn ? .video : .cinematic)
                     } label: {
                         Label("Cinematic", systemImage: cinematicOn ? "film.fill" : "film")
@@ -1853,6 +1877,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
               singleCameraPreviewRouteDecision.route == .processedFrames else {
             return 0
         }
+        // HZLAND1101 (user: turning Horizon on in landscape spun the preview): since HZPREV1031 the
+        // viewfinder gets the sensor frames, already on the portrait canvas like Photo's. The turn
+        // below was for the old upright processed raster and rotated them a second time.
+        if UIDevice.current.userInterfaceIdiom == .phone, camera.orientationLock == .automatic {
+            return 0
+        }
         if let locked = camera.horizonLockActivationOrientation {
             switch locked {
             case .portrait: return 0
@@ -2664,25 +2694,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         )
                     } else if showingLUTPicker {
                         VStack(spacing: 0) {
-                            if camera.supportsRegionalLUT {
-                                Picker(
-                                    "LUT Target",
-                                    selection: Binding(
-                                        get: { camera.lutEditingTarget },
-                                        set: { camera.setLUTEditingTarget($0) }
-                                    )
-                                ) {
-                                    ForEach(LUTEditingTarget.allCases) { target in
-                                        Text(target.title).tag(target)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                                .padding(.horizontal, 20)
-                                .padding(.top, 16)
-                                .padding(.bottom, 8)
-                                .disabled(camera.isRecording)
-                                .accessibilityIdentifier("shotguide.lut.target")
-                            }
                             CameraLUTPickerView(
                                 items: camera.availableLUTs,
                                 selectedIdentifier: Binding(
@@ -3161,6 +3172,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onCalibrate: {
                 controlsExpanded = false
                 closeSettingsPanels()
+                // CALIBMODE1101 (user: iPhone 11 in Video never read the Checker QR): the QR is only
+                // read in Photo mode, so the card brings the camera there.
+                if camera.settings.mode != .photo, !camera.isRecording { camera.setMode(.photo) }
                 showingCalibration = true
             },
             onLUT: { showingLUTPicker = true },
@@ -3217,18 +3231,43 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     private var subWidgetDragGesture: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .updating($subWidgetDrag) { value, state, _ in state = value.translation }
+            .onChanged { _ in subWidgetMoved = true }
             .onEnded { value in
-                let offset = subWidgetOffset(translation: value.translation)
-                subWidgetOffsetX = offset.width
-                subWidgetOffsetY = offset.height
+                storedSubWidgetOffset = subWidgetOffset(translation: value.translation)
+                // The button's touch-up may come before or after this, so clear the mark a beat later.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { subWidgetMoved = false }
             }
+    }
+
+    private var storedSubWidgetOffset: CGSize {
+        get {
+            guard HUDLandscapeLayout.isQuarterTurn(cameraContentRotationDegrees) else {
+                return CGSize(width: subWidgetOffsetX, height: subWidgetOffsetY)
+            }
+            return cameraContentRotationDegrees > 0
+                ? CGSize(width: subWidgetLandscapeRightOffsetX, height: subWidgetLandscapeRightOffsetY)
+                : CGSize(width: subWidgetLandscapeLeftOffsetX, height: subWidgetLandscapeLeftOffsetY)
+        }
+        nonmutating set {
+            if !HUDLandscapeLayout.isQuarterTurn(cameraContentRotationDegrees) {
+                subWidgetOffsetX = newValue.width
+                subWidgetOffsetY = newValue.height
+            } else if cameraContentRotationDegrees > 0 {
+                subWidgetLandscapeRightOffsetX = newValue.width
+                subWidgetLandscapeRightOffsetY = newValue.height
+            } else {
+                subWidgetLandscapeLeftOffsetX = newValue.width
+                subWidgetLandscapeLeftOffsetY = newValue.height
+            }
+        }
     }
 
     /// WGSNAP1031: the stored offset plus the live drag, clamped as before and pulled weakly onto
     /// the layout grid by the widget's own frame.
     private func subWidgetOffset(translation: CGSize) -> CGSize {
         let bounds = UIScreen.main.bounds.size
-        var offset = CGSize(width: subWidgetOffsetX + translation.width, height: subWidgetOffsetY + translation.height)
+        let stored = storedSubWidgetOffset
+        var offset = CGSize(width: stored.width + translation.width, height: stored.height + translation.height)
         if translation != .zero, !subWidgetBaseFrame.isEmpty {
             offset = FloatingWidgetSnap.snappedTranslation(offset, frame: subWidgetBaseFrame,
                                                            in: CGRect(origin: .zero, size: bounds))
@@ -3667,7 +3706,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         // The preview stays in the portrait phone canvas; Horizon Lock can
         // rotate that canvas to retain its activation-time orientation.
         let previewIsPortrait = Int(abs(singlePreviewDisplayRotation.rounded())) % 180 != 90
-        let sourceIsPortrait = camera.settings.usesUprightHorizonVideoRaster || videoCaptureIsPortrait
+        // HZLAND1101: the saved crop follows the pose Horizon started in, while the unturned viewfinder
+        // stays on the portrait canvas.
+        let unturnedHorizonPreview = camera.settings.usesUprightHorizonVideoRaster && previewIsPortrait
+        let sourceIsPortrait = unturnedHorizonPreview
+            ? videoCaptureIsPortrait : camera.settings.usesUprightHorizonVideoRaster || videoCaptureIsPortrait
         return sourceIsPortrait != previewIsPortrait
     }
 
@@ -4224,12 +4267,37 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             }
     }
 
+    /// ALBSTALL1101 (user: the preview stalls after the album): a quick look at the album keeps the
+    /// session running, because restarting it is what stalls the preview on return. A longer visit
+    /// or a video (its sound must not share the capture audio session) gives the camera up.
+    private static let albumCameraGraceSeconds = 15
+
+    private func releaseCameraForAlbum() {
+        guard showingRecentCapture, albumCameraRelease != nil else { return }
+        albumCameraRelease?.cancel()
+        albumCameraRelease = nil
+        camera.stop()
+    }
+
     private func openPhotoLibrary() {
         camera.lastError = nil
-        camera.stop()
+        albumCameraRelease?.cancel()
+        albumCameraRelease = nil
+        if camera.isRecording {
+            camera.stop()
+        } else {
+            albumCameraRelease = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(Self.albumCameraGraceSeconds))
+                guard !Task.isCancelled else { return }
+                releaseCameraForAlbum()
+            }
+        }
         Task { @MainActor in
             await Task.yield()
-            showingRecentCapture = true
+            // ALBLAND1101: held sideways, the album appears without the upright slide-up.
+            var transaction = Transaction()
+            transaction.disablesAnimations = AppOrientationGate.opensInLandscape
+            withTransaction(transaction) { showingRecentCapture = true }
         }
     }
 

@@ -193,7 +193,8 @@ actor CameraCaptureService {
     private let focusStackMerger = FocusStackMerger()
     private let frameQueue = DispatchQueue(label: "com.taption.shotguide.camera.frames", qos: .userInitiated) // HWPATH-H5: capture callbacks (Horizon render, writer appends) run ahead of utility work.
     private let depthFrameQueue = DispatchQueue(label: "com.taption.shotguide.camera.depth")
-    private let audioWaveformQueue = DispatchQueue(label: "com.taption.shotguide.camera.audio.waveform")
+    // COREHW1101: this queue also feeds the writers' audio, so it runs at the video queue's priority.
+    private let audioWaveformQueue = DispatchQueue(label: "com.taption.shotguide.camera.audio.waveform", qos: .userInitiated)
     private let videoDataMultiplexer = CameraVideoDataMultiplexer()
     /// Sampled in `configureOutput` so the multiplexer can report how stale the
     /// frames it forwards are; see `CameraVideoDataMultiplexer.setVideoClock`.
@@ -256,6 +257,113 @@ actor CameraCaptureService {
         }
     }
 
+    /// CALIBV2-1101: whether the current lens can give a Bayer RAW for calibration (virtual
+    /// multi-camera devices and Apple ProRAW mode cannot).
+    func calibrationRAWAvailable() -> Bool {
+        photoOutput.availableRawPhotoPixelFormatTypes.contains { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }
+    }
+
+    /// The photo-output features switched off for a calibration run, to put back afterwards.
+    private var calibrationSavedPhotoFeatures: (live: Bool, depth: Bool, matte: Bool, zsl: Bool, responsive: Bool,
+                                                deferred: Bool, preset: AVCaptureSession.Preset,
+                                                format: AVCaptureDevice.Format?)?
+
+    /// CALIBRAW1101 (user: iPhone 11 said "This lens cannot take the RAW photos" on 1x): Live
+    /// Photo, depth and matte delivery can hide Bayer RAW, so a run turns them off and back on.
+    /// Returns what the output looked like, for the run's log.
+    func prepareCalibrationRAW(_ on: Bool) -> String {
+        func state() -> String {
+            let raw = photoOutput.availableRawPhotoPixelFormatTypes
+            return "session \(type(of: session)) outputs \(session.outputs.map { String(describing: type(of: $0)) }) "
+                + "device \(currentVideoInput?.device.deviceType.rawValue ?? "none") "
+                + "live \(photoOutput.isLivePhotoCaptureEnabled) depth \(photoOutput.isDepthDataDeliveryEnabled) "
+                + "matte \(photoOutput.isPortraitEffectsMatteDeliveryEnabled) proraw \(photoOutput.isAppleProRAWEnabled) "
+                + "zsl \(photoOutput.isZeroShutterLagEnabled) responsive \(photoOutput.isResponsiveCaptureEnabled) "
+                + "deferred \(photoOutput.isAutoDeferredPhotoDeliveryEnabled) preset \(session.sessionPreset.rawValue) "
+                + "format \(currentVideoInput.map { CMVideoFormatDescriptionGetDimensions($0.device.activeFormat.formatDescription) }.map { "\($0.width)x\($0.height)" } ?? "-") "
+                + "raw \(raw.count) bayer \(raw.filter { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }.count)"
+        }
+        let before = state()
+        if on {
+            guard calibrationSavedPhotoFeatures == nil else { return before }
+            calibrationSavedPhotoFeatures = (photoOutput.isLivePhotoCaptureEnabled, photoOutput.isDepthDataDeliveryEnabled,
+                                             photoOutput.isPortraitEffectsMatteDeliveryEnabled,
+                                             photoOutput.isZeroShutterLagEnabled, photoOutput.isResponsiveCaptureEnabled,
+                                             photoOutput.isAutoDeferredPhotoDeliveryEnabled, session.sessionPreset,
+                                             currentVideoInput?.device.activeFormat)
+            session.beginConfiguration()
+            photoOutput.isLivePhotoCaptureEnabled = false
+            photoOutput.isPortraitEffectsMatteDeliveryEnabled = false
+            photoOutput.isDepthDataDeliveryEnabled = false
+            if photoOutput.isAutoDeferredPhotoDeliverySupported { photoOutput.isAutoDeferredPhotoDeliveryEnabled = false }
+            if photoOutput.isResponsiveCaptureSupported { photoOutput.isResponsiveCaptureEnabled = false }
+            if photoOutput.isZeroShutterLagSupported { photoOutput.isZeroShutterLagEnabled = false }
+            session.commitConfiguration()
+            // A hand-picked video format can lack RAW; Apple's photo preset picks one that has it.
+            if !calibrationRAWAvailable(), session.sessionPreset != .photo, session.canSetSessionPreset(.photo) {
+                session.beginConfiguration()
+                session.sessionPreset = .photo
+                session.commitConfiguration()
+            }
+        } else if let saved = calibrationSavedPhotoFeatures {
+            calibrationSavedPhotoFeatures = nil
+            session.beginConfiguration()
+            if session.sessionPreset != saved.preset, session.canSetSessionPreset(saved.preset) {
+                session.sessionPreset = saved.preset
+            }
+            if let format = saved.format, let device = currentVideoInput?.device, device.activeFormat != format,
+               (try? device.lockForConfiguration()) != nil {
+                device.activeFormat = format
+                device.unlockForConfiguration()
+            }
+            if saved.zsl, photoOutput.isZeroShutterLagSupported { photoOutput.isZeroShutterLagEnabled = true }
+            if saved.responsive, photoOutput.isResponsiveCaptureSupported { photoOutput.isResponsiveCaptureEnabled = true }
+            if saved.deferred, photoOutput.isAutoDeferredPhotoDeliverySupported {
+                photoOutput.isAutoDeferredPhotoDeliveryEnabled = true
+            }
+            if saved.live, photoOutput.isLivePhotoCaptureSupported { photoOutput.isLivePhotoCaptureEnabled = true }
+            if saved.depth, photoOutput.isDepthDataDeliverySupported { photoOutput.isDepthDataDeliveryEnabled = true }
+            if saved.matte, photoOutput.isPortraitEffectsMatteDeliverySupported {
+                photoOutput.isPortraitEffectsMatteDeliveryEnabled = true
+            }
+            session.commitConfiguration()
+        }
+        let after = state()
+        CameraDiagnostics.shared.record("calibration_raw_prepare", fields: ["on": String(on), "before": before, "after": after])
+        return "before: \(before) | after: \(after)"
+    }
+
+    /// CALIBV2-1101: one Bayer RAW (DNG) at the locked exposure, with the ISO and shutter it really
+    /// used, for measuring the Checker screen without Apple's tone mapping.
+    func captureCalibrationRAW() async throws -> (data: Data, iso: Double, duration: Double) {
+        guard let format = photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
+            AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
+        }) else { throw CaptureError.unsupported("RAW on this lens") }
+        let settings = AVCapturePhotoSettings(rawPixelFormatType: format)
+        settings.flashMode = .off
+        return try await withCheckedThrowingContinuation { continuation in
+            let delegate = CalibrationRAWDelegate { continuation.resume(with: $0) }
+            photoOutput.capturePhoto(with: settings, delegate: delegate)
+            // CALIBEND1101: a RAW that never arrives must not leave the Checker waiting forever.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
+                delegate.fail(CaptureError.unsupported("RAW photo did not arrive in 10 s"))
+            }
+        }
+    }
+
+    /// LUTRECIPE1102: the same screen through Apple's processing, which is what a look receives.
+    func captureCalibrationProcessed() async throws -> (data: Data, iso: Double, duration: Double) {
+        let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+        settings.flashMode = .off
+        return try await withCheckedThrowingContinuation { continuation in
+            let delegate = CalibrationRAWDelegate(wantsRAW: false) { continuation.resume(with: $0) }
+            photoOutput.capturePhoto(with: settings, delegate: delegate)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
+                delegate.fail(CaptureError.unsupported("Photo did not arrive in 10 s"))
+            }
+        }
+    }
+
     /// CALIB1101: loads the saved calibration for the camera now in use.
     private func activateCalibrationProfile() {
         guard let cameraID = calibrationCameraID() else { return }
@@ -279,11 +387,19 @@ actor CameraCaptureService {
     /// records through the leveled writer with an untouched companion original. Set per take.
     private var horizonLiveLUT: (item: CameraLUTItem, intensity: Double)?
     private var horizonLiveLUTActive = false
+    private var liveLUTFrameGrader: LiveLUTFrameGrader?
 
     /// LUTLIVE1101: the controller passes the take's LUT only when nothing else in the take needs
     /// the ungraded leveled frames (no regional/background LUT, aperture blur or denoise).
     func setHorizonLiveLUT(_ item: CameraLUTItem?, intensity: Double) {
         horizonLiveLUT = item.map { ($0, intensity) }
+    }
+    /// SAVEHW1101: bakes the look for the format the camera is delivering, before the take's first frame.
+    private func makeLiveLUTGrader(_ live: (item: CameraLUTItem, intensity: Double)) -> LiveLUTMetalGrader? {
+        guard let grader = LiveLUTMetalGrader(item: live.item, intensity: live.intensity,
+                                              sensor: CameraLUTSensorState.shared.current) else { return nil }
+        if let format = videoDataMultiplexer.latestVideoFormat { grader.prepare(format: format.description) }
+        return grader
     }
     private var horizonLockAudioDelegate: HorizonLockAudioSampleBufferDelegate?
     private var horizonLockTransformObserver: (@Sendable (HorizonLockTransform) -> Void)?
@@ -375,6 +491,8 @@ actor CameraCaptureService {
     private var zoomOperationGeneration: UInt64 = 0
     private static let photoCaptureTimeoutNanoseconds: UInt64 = 30_000_000_000
     private static let focusTimeoutNanoseconds: UInt64 = 3_000_000_000
+    private static let serializesFullyProcessedShots =
+        CameraGPUResources.shared?.device.supportsFamily(.apple7) == false
     private static let movieStartTimeoutNanoseconds: UInt64 = 10_000_000_000
     private static let movieStopTimeoutNanoseconds: UInt64 = 30_000_000_000
 
@@ -1145,6 +1263,7 @@ actor CameraCaptureService {
         horizonLockRecorder?.cancel()
         horizonLockRecorder = nil
         horizonLockProcessor?.setLiveLUT(nil, intensity: 0)   // LUTLIVE1101
+        liveLUTFrameGrader = nil
         horizonLiveLUTActive = false
         horizonLiveLUT = nil
         cancelHorizonLockReadinessWatch()
@@ -1967,7 +2086,8 @@ actor CameraCaptureService {
             || previousSettings.hdrEnabled != requested.hdrEnabled
             // TFIX1026A: the deferred-delivery switch can only change with the
             // session transaction, so a change in what we bake has to reconfigure.
-            || configuredBakesPhotoEffects != bakesPhotoEffects
+            // SAVEHW1101: without deferred delivery there is no switch to change, so no rebuild.
+            || (configuredBakesPhotoEffects != bakesPhotoEffects && photoOutput.isAutoDeferredPhotoDeliverySupported)
         if needsConfiguration {
             // SHUTFREE1101: earlier photos may still be processing; a rebuilt graph would cut them off.
             await waitForPhotosInFlight()
@@ -2290,6 +2410,21 @@ actor CameraCaptureService {
             "photoNativeRequestedHeight": String(photoSettings.maxPhotoDimensions.height),
             "photoNativeQualityPrioritization": String(photoSettings.photoQualityPrioritization.rawValue)
         ]
+        // IP11NIGHT1101: on iPhone 11 Pro a shot started while another was still being fully processed
+        // (a stamped or LUT shot, which cannot use Apple's deferred delivery) was exposed and then never
+        // delivered: no photo, no error, no late arrival. Measured on A13 only; iPhone 18 Pro Max overlaps
+        // such shots without loss. `captureReadiness` stays ready throughout, so the wait is on our own count.
+        if Self.serializesFullyProcessedShots, !photoOutput.isAutoDeferredPhotoDeliveryEnabled, !photoRequests.isEmpty {
+            let waitStarted = ProcessInfo.processInfo.systemUptime
+            while !photoRequests.isEmpty,
+                  ProcessInfo.processInfo.systemUptime - waitStarted < Double(Self.photoCaptureTimeoutNanoseconds) / 1e9 {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            CameraDiagnostics.shared.record("photo_waited_for_previous_shot", fields: [
+                "milliseconds": String(Int((ProcessInfo.processInfo.systemUptime - waitStarted) * 1_000)),
+                "in_flight": String(photoRequests.count)
+            ])
+        }
         let capturedAt = Date()
         let requestID = photoSettings.uniqueID
         let result: CaptureResult = try await withTaskCancellationHandler(operation: {
@@ -2318,7 +2453,8 @@ actor CameraCaptureService {
                 CameraDiagnostics.shared.record("photo_native_request_begin", fields: [
                     "request_id": String(photoSettings.uniqueID),
                     "mode": settings.mode.rawValue,
-                    "focus_stack_frames": String(focusStackPlan.frameCount)
+                    "focus_stack_frames": String(focusStackPlan.frameCount),
+                    "in_flight": String(photoRequests.count)
                 ])
                 photoOutput.capturePhoto(with: photoSettings, delegate: delegate)
             }
@@ -2957,7 +3093,7 @@ actor CameraCaptureService {
             && activeGraph == requestedGraph
             // TFIX1026A: a reused session keeps the photo pipeline it was built
             // with, so the deferred-delivery switch has to match too.
-            && configuredBakesPhotoEffects == bakesPhotoEffects
+            && (configuredBakesPhotoEffects == bakesPhotoEffects || !photoOutput.isAutoDeferredPhotoDeliverySupported)
             && currentSettings == requestedSessionSettings
             && currentVideoInput?.device.position == expectedPosition
             && (requested.lensID == nil || currentVideoInput?.device.uniqueID == requested.lensID)
@@ -3005,6 +3141,8 @@ actor CameraCaptureService {
             ) ?? [AVVideoCodecKey: requested.videoCodec.avCodec.rawValue,
                   AVVideoWidthKey: Int(nativeDimensions?.width ?? 0),
                   AVVideoHeightKey: Int(nativeDimensions?.height ?? 0)]
+            // SAVEHW1101: baked before the writer's timeline starts, so the bake is not a hole at its head.
+            let liveGrader = requested.videoCodec == .proRes422 ? nil : horizonLiveLUT.flatMap { makeLiveLUTGrader($0) }
             // OISAU1014A: this helper already removes the data connection's
             // applied rotation. Subtracting again rotates portrait samples twice.
             let remainingAngle = effectiveCaptureRotationAngle()
@@ -3058,6 +3196,8 @@ actor CameraCaptureService {
                 throw CaptureError.cameraUnavailable
             }
             let bufferedSink: BufferedMovieMediaSink
+            liveGrader?.prepareFinish(frame: CGSize(width: format.width, height: format.height),
+                                      canvasForFrame: { [recorder] in recorder.finalCanvas(for: $0) })
             do {
                 try recorder.prepareVideo(format: format.description, width: format.width, height: format.height)
                 bufferedSink = try BufferedMovieMediaSink(recorder: recorder, format: format.description,
@@ -3068,6 +3208,13 @@ actor CameraCaptureService {
                 throw error
             }
             horizonLockRecorder = bufferedSink
+            // SAVEHW1101: the take grades on the GPU on its way to the writer instead of after Stop.
+            if let liveGrader {
+                let frameGrader = LiveLUTFrameGrader(grader: liveGrader)
+                liveLUTFrameGrader = frameGrader
+                videoDataMultiplexer.setLiveGrader(frameGrader)
+                horizonLiveLUTActive = true
+            }
             videoDataMultiplexer.setHorizonLock(processor: nil, sink: bufferedSink, transformObserver: nil)
             configureAudioWaveformDelegate()
             recordingLifecycleGeneration &+= 1
@@ -3190,7 +3337,11 @@ actor CameraCaptureService {
                     // LUTLIVE1101: only with the companion, so the take keeps an ungraded original.
                     // Set before the sink is attached below, so every recorded frame is graded.
                     if let live = horizonLiveLUT {
-                        processor.setLiveLUT(live.item, intensity: live.intensity)
+                        let grader = makeLiveLUTGrader(live)
+                        grader?.prepareFinish(frame: videoDataMultiplexer.latestVideoFormat.map {
+                            CGSize(width: $0.width, height: $0.height) } ?? .zero,
+                                              canvasForFrame: { [direct] in direct.finalCanvas(for: $0) })
+                        processor.setLiveLUT(live.item, intensity: live.intensity, metalGrader: grader)
                         horizonLiveLUTActive = true
                     }
                 } else {
@@ -3391,9 +3542,13 @@ actor CameraCaptureService {
             lifecycle = .processing
             if !settings.horizonLockMode.isEnabled {
                 // IP11V1013A: standard EIS has a delayed source. Keep its writer
-                // attached until frames through stop reach the tap, bounded at 1s.
+                // attached until frames through stop reach the tap, bounded at 2.5s.
+                // SAVEHW1101: lookahead stabilization held frames 1.4 s on iPhone 18; a 1 s bound cut the
+                // take's end, the readback then refused the take as audio-longer and it was lost.
+                // Audio arrives on time, so it ends here: left attached it ran on through the wait.
+                horizonLockAudioDelegate?.setSink(nil)
                 let stopHost = CMClockGetTime(CMClockGetHostTimeClock()).seconds
-                let drainDeadline = ContinuousClock.now.advanced(by: .seconds(1))
+                let drainDeadline = ContinuousClock.now.advanced(by: .milliseconds(2500))
                 while ContinuousClock.now < drainDeadline,
                       (videoDataMultiplexer.latestVideoHostPTSSeconds ?? -Double.infinity) < stopHost {
                     try Task.checkCancellation()
@@ -3408,6 +3563,7 @@ actor CameraCaptureService {
                 sink: nil,
                 transformObserver: nil
             )
+            videoDataMultiplexer.setLiveGrader(nil)
             horizonLockAudioDelegate?.setSink(nil)
             // A callback can hold a snapshot of the old processor/sink even
             // after the multiplexer has been detached. Drain both serial
@@ -3417,8 +3573,10 @@ actor CameraCaptureService {
             await drainCaptureCallbackQueue(videoCallbackQueue)
             await drainCaptureCallbackQueue(audioWaveformQueue)
             // LUTLIVE1101: the sink is detached and drained; read the take's live-grade counts, then clear.
-            let liveLUTCounts = horizonLiveLUTActive ? processor?.liveLUTCounts : nil
+            let liveLUTCounts = horizonLiveLUTActive ? (liveLUTFrameGrader?.counts ?? processor?.liveLUTCounts) : nil
             processor?.setLiveLUT(nil, intensity: 0)
+            videoDataMultiplexer.setLiveGrader(nil)
+            liveLUTFrameGrader = nil
             horizonLiveLUTActive = false
             horizonLiveLUT = nil
             guard recordingLifecycleGeneration == recorderGeneration,
@@ -3913,7 +4071,11 @@ actor CameraCaptureService {
         // `status`/`error` pair.
         var exportError: Error?
         do {
-            try await export.export(to: outURL, as: .mov)
+            // SAVEHW1101 (CRITFL1005): keeps the source's rate per pixel and bit depth when it can.
+            let wroteAtSourceQuality = try await CompositedVideoWriter.exportKeepingSourceQuality(
+                asset: asset, videoComposition: composition, outputURL: outURL, metadata: try await asset.load(.metadata),
+                diagnostics: { CameraDiagnostics.shared.record("video_aspect_crop_\($0)", fields: $1) })
+            if !wroteAtSourceQuality { try await export.export(to: outURL, as: .mov) }
         } catch {
             exportError = error
         }
@@ -3961,12 +4123,16 @@ actor CameraCaptureService {
         expectsAudio: Bool
     ) async throws -> [String: String] {
         do {
+            let readbackStarted = ProcessInfo.processInfo.systemUptime
             let result = try await RecordingReadbackVerifier.verify(
                 at: url,
                 label: "Recording",
                 expectsAudio: expectsAudio,
                 maximumVideoForwardPTSGapSeconds: RecordingReadbackVerifier.singleCameraForwardGapLimitSeconds
             )
+            CameraDiagnostics.shared.record("recording_readback_finished", fields: [
+                "duration_ms": String(Int((ProcessInfo.processInfo.systemUptime - readbackStarted) * 1_000))
+            ])
             let readback = result.timeline
             let geometry = result.geometry
             let measuredFrameRate = result.measuredFrameRate
@@ -4027,7 +4193,13 @@ actor CameraCaptureService {
             CameraDiagnostics.shared.record(
                 error: error,
                 event: "recording_track_readback_failed",
-                fields: ["file_extension": url.pathExtension.lowercased()]
+                fields: {
+                    var fields = ["file_extension": url.pathExtension.lowercased()]
+                    if let readbackError = error as? MediaTrackReadbackError, case .audioVideoSkew(let evidence) = readbackError {
+                        fields.merge(CameraMediaReadbackAdapter.skewFields(evidence)) { _, new in new }
+                    }
+                    return fields
+                }()
             )
             throw CameraMediaReadbackAdapter.captureError(error)
         }
@@ -5485,7 +5657,8 @@ actor CameraCaptureService {
             requestedPhotoPixels: settings.photoResolution.pixelCount,
             supportsZeroShutterLag: photoOutput.isZeroShutterLagSupported,
             supportsResponsiveCapture: photoOutput.isResponsiveCaptureSupported,
-            supportsDeferredPhotoDelivery: photoOutput.isAutoDeferredPhotoDeliverySupported,
+            supportsDeferredPhotoDelivery: photoOutput.isAutoDeferredPhotoDeliverySupported
+                && !CameraProcessingActivity.comparesWithoutAutoDeferred,
             supportsContentAwareDistortionCorrection: photoOutput.isContentAwareDistortionCorrectionSupported,
             supportsHEVC: photoOutput.availablePhotoCodecTypes.contains(.hevc),
             requiresBakedEffects: bakesPhotoEffects
@@ -8507,6 +8680,15 @@ actor CameraCaptureService {
         codec: CapturePhotoCodec
     ) -> CaptureResult {
         guard let data = result.data else { return result }
+        // SAVEHW1101: a deferred proxy goes to Photos untouched. Its metadata fallback re-encoded
+        // the placeholder (1.5 → 5.7 MB), which could cut it off from Apple's final render. The
+        // capture EXIF is already in it; location and date travel with the Photos request.
+        guard result.metadata["resourceType"] != "photoProxy" else {
+            var metadata = result.metadata.merging(snapshot.mediaFields) { current, _ in current }
+            metadata["metadataEmbedded"] = "false"
+            metadata["locationTagged"] = String(snapshot.location != nil)
+            return result.replacing(metadata: metadata)
+        }
         let embeddingStarted = ProcessInfo.processInfo.systemUptime
         // SENSLUT1101: the sensor's gain, exposure and white balance travel in the EXIF user comment,
         // so a look applied later (deferred processing) still knows the light it was shot in.
@@ -8764,7 +8946,9 @@ actor CameraCaptureService {
     private func photoCaptureTimedOut(id: Int64) {
         guard photoRequests[id] != nil else { return }
         CameraDiagnostics.shared.record("photo_capture_timed_out", fields: [
-            "timeout_seconds": "30", "request_id": String(id)
+            "timeout_seconds": "30", "request_id": String(id),
+            "in_flight": String(photoRequests.count), "session_running": String(session.isRunning),
+            "session_interrupted": String(session.isInterrupted)
         ])
         completePhotoCapture(
             .failure(CaptureError.captureFailed("Photo capture processing timed out.")), id: id
@@ -8778,7 +8962,13 @@ actor CameraCaptureService {
     }
 
     private func completePhotoCapture(_ result: Result<CaptureResult, Error>, id: Int64) {
-        guard let request = photoRequests.removeValue(forKey: id) else { return }
+        guard let request = photoRequests.removeValue(forKey: id) else {
+            // IP11NIGHT1101: the camera answered after this shot was already reported as failed.
+            CameraDiagnostics.shared.record("photo_capture_late_delivery", fields: [
+                "request_id": String(id), "succeeded": String((try? result.get()) != nil)
+            ])
+            return
+        }
         request.timeout.cancel()
         request.continuation.resume(with: result)
     }
@@ -9200,5 +9390,44 @@ private extension StillPhotoCaptureFlashMode {
         case .auto: return .auto
         case .on: return .on
         }
+    }
+}
+
+/// CALIBV2-1101: receives one calibration RAW. Holds itself until the photo arrives (the output
+/// keeps only a weak reference to its delegate).
+private final class CalibrationRAWDelegate: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
+    private var finish: ((Result<(data: Data, iso: Double, duration: Double), Error>) -> Void)?
+    private var keepAlive: CalibrationRAWDelegate?
+    private let lock = NSLock()
+    private let wantsRAW: Bool
+
+    init(wantsRAW: Bool = true, _ finish: @escaping (Result<(data: Data, iso: Double, duration: Double), Error>) -> Void) {
+        self.wantsRAW = wantsRAW
+        self.finish = finish
+        super.init()
+        keepAlive = self
+    }
+
+    /// Delivers once; later calls (the photo after a time-out, or the reverse) do nothing.
+    private func deliver(_ result: Result<(data: Data, iso: Double, duration: Double), Error>) {
+        let finish = lock.withLock { () -> ((Result<(data: Data, iso: Double, duration: Double), Error>) -> Void)? in
+            defer { self.finish = nil; keepAlive = nil }
+            return self.finish
+        }
+        finish?(result)
+    }
+
+    func fail(_ error: Error) { deliver(.failure(error)) }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        if let error { deliver(.failure(error)); return }
+        guard photo.isRawPhoto == wantsRAW, let data = photo.fileDataRepresentation() else {
+            deliver(.failure(CaptureError.unsupported("RAW photo data")))
+            return
+        }
+        let exif = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+        let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [Double])?.first ?? 0
+        let duration = exif[kCGImagePropertyExifExposureTime as String] as? Double ?? 0
+        deliver(.success((data, iso, duration)))
     }
 }

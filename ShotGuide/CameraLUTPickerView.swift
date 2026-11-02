@@ -13,9 +13,11 @@ import struct CameraCore.OverlayVectorDocument
 import struct CameraCore.OverlayVectorPath
 import enum CameraCore.OverlayVectorPathKind
 import enum MultiPhotoModeRuntime.MultiPhotoProductionResultPolicy
+import CameraMediaProcessing
 import CameraUI
 import CoreImage
 import CoreLocation
+import LUTKit
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -33,10 +35,18 @@ struct CameraLUTPickerView: View {
     let onImport: (URL) -> Void
     let onDone: () -> Void
     @State private var importing = false
+    /// CALIBLUT1101 (user): when each look was last calibrated with the BOKKI Chart on this camera.
+    @State private var calibrations = CameraCalibrationStore.shared.calibrations
+    /// CALIBRESET1101 (user): the look whose calibration the trash button is about to remove.
+    @State private var removingCalibration: CameraLUTItem?
+    /// LUTRECIPE1102 (user): the Custom look and imported looks can be tuned; the cities cannot.
+    @State private var tuning: CameraLUTItem?
+    @State private var recipeRevision = 0
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 20) {
+                ScrollViewReader { scroller in
                 ScrollView(.vertical, showsIndicators: true) {
                     LazyVStack(spacing: 10) {
                         Button(action: onSelectSensorRAW) {
@@ -76,6 +86,7 @@ struct CameraLUTPickerView: View {
                         .accessibilityLabel("Apple ProRAW")
                         .accessibilityValue(sensorRAWSelected ? cameraUIString("camera.value.selected") : "")
                         .accessibilityIdentifier("shotguide.lut.sensorRAW")
+                        .id(Self.sensorRAWRowID)
 
                         ForEach(items) { item in
                             Button {
@@ -84,7 +95,8 @@ struct CameraLUTPickerView: View {
                                 HStack(spacing: 14) {
                                     CameraLUTReferenceThumbnailView(
                                         item: item,
-                                        intensity: intensity
+                                        intensity: intensity,
+                                        revision: recipeRevision
                                     )
                                         .frame(width: 112, height: 72)
                                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -104,10 +116,34 @@ struct CameraLUTPickerView: View {
                                                     .accessibilityHidden(true)
                                             }
                                         }
-                                    Text(displayName(for: item))
-                                        .font(.body.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(displayName(for: item))
+                                                .font(.body.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                            // LUTFACEICON1101 (user): looks that soften themselves on faces.
+                                            if CameraFaceGuardEnabled.for(item) {
+                                                Image(systemName: "face.smiling")
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(.secondary)
+                                                    .accessibilityLabel("Face protection")
+                                            }
+                                        }
+                                        if !item.isIdentity, let profile = calibrations[item.id] {
+                                            Text("Calibrated \(Self.calibrationDateText(profile.createdAt))"
+                                                 + (profile.focus == CalibrationFocus.skin.rawValue ? " · Skin" : ""))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    // Room for the trash button laid over the row, so it covers no text.
+                                    if !item.isIdentity, calibrations[item.id] != nil {
+                                        Color.clear.frame(width: 44, height: 44)
+                                    }
+                                    if CameraLUTRecipe.isUserEditable(item.id) {
+                                        Color.clear.frame(width: 44, height: 44)
+                                    }
                                     if !sensorRAWSelected && selectedIdentifier == item.id {
                                         Image(systemName: "checkmark.circle.fill")
                                             .foregroundStyle(.yellow)
@@ -124,11 +160,57 @@ struct CameraLUTPickerView: View {
                                     ? cameraUIString("camera.value.selected") : ""
                             )
                             .accessibilityIdentifier("shotguide.lut.option.\(item.id)")
+                            .overlay(alignment: .trailing) {
+                                HStack(spacing: 0) {
+                                if CameraLUTRecipe.isUserEditable(item.id) {
+                                    Button {
+                                        tuning = item
+                                    } label: {
+                                        Image(systemName: "slider.horizontal.3")
+                                            .font(.body.weight(.medium))
+                                            .frame(width: 44, height: 44)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(.secondary)
+                                    .disabled(isRecording)
+                                    .accessibilityLabel("Tune \(item.name)")
+                                    .accessibilityIdentifier("shotguide.lut.tune.\(item.id)")
+                                }
+                                if !item.isIdentity, calibrations[item.id] != nil {
+                                    Button {
+                                        removingCalibration = item
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.body.weight(.medium))
+                                            .frame(width: 44, height: 44)
+                                            // CALIBRESET1101 (user: hard to tap): the whole 44 pt square takes the
+                                            // tap, not just the glyph's pixels.
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(.secondary)
+                                    .disabled(isRecording)
+                                    .accessibilityLabel("Remove calibration")
+                                    .accessibilityIdentifier("shotguide.lut.calibration.remove.\(item.id)")
+                                }
+                                }
+                                .padding(.trailing, !sensorRAWSelected && selectedIdentifier == item.id ? 38 : 10)
+                            }
+                            .id(item.id)
                         }
                     }
                     .padding(.horizontal, 18)
                 }
                 .accessibilityIdentifier("shotguide.lut.options")
+                // LUTFOCUS1101 (user): open with the chosen look in the middle of the list.
+                .onAppear {
+                    // After the sheet's first layout, or the lazy rows below the fold are not there yet.
+                    DispatchQueue.main.async {
+                        scroller.scrollTo(sensorRAWSelected ? Self.sensorRAWRowID : selectedIdentifier, anchor: .center)
+                    }
+                }
+                }
 
                 // IP11V1013A: scope UI scrolling to the LUT list, not the mode rail.
                 VStack(spacing: 8) {
@@ -164,6 +246,25 @@ struct CameraLUTPickerView: View {
                 }
             }
         }
+        .sheet(item: $tuning) { item in
+            CameraLUTRecipeEditor(item: item, intensity: intensity) { recipeRevision += 1 }
+                .presentationDetents([.medium, .large])
+        }
+        .confirmationDialog(
+            "Remove the calibration for \(removingCalibration?.name ?? "this look")?",
+            isPresented: Binding(get: { removingCalibration != nil }, set: { if !$0 { removingCalibration = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remove Calibration", role: .destructive) {
+                if let item = removingCalibration {
+                    CameraCalibrationStore.shared.remove(lutID: item.id)
+                    calibrations = CameraCalibrationStore.shared.calibrations
+                }
+                removingCalibration = nil
+            }
+        } message: {
+            Text("The look goes back to its default colours on every lens.")
+        }
         .fileImporter(
             isPresented: $importing,
             allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data],
@@ -174,18 +275,29 @@ struct CameraLUTPickerView: View {
         }
     }
 
+    private static let sensorRAWRowID = "shotguide.lut.row.sensorRAW"
+
+    /// "Nov 1, 2026", always in English.
+    static func calibrationDateText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "MMM d, yyyy"
+        return formatter.string(from: date)
+    }
+
     private func displayName(for item: CameraLUTItem) -> String {
         item.isIdentity ? cameraUIString("camera.lut.appleDefault") : item.name
     }
 }
 
-private struct CameraLUTReferenceThumbnailView: View {
+struct CameraLUTReferenceThumbnailView: View {
     let item: CameraLUTItem
     let intensity: Double
+    var revision = 0
     @State private var renderedImage: UIImage?
 
     private var renderKey: String {
-        "\(item.id)-\(Int((intensity * 20).rounded()))"
+        "\(item.id)-\(Int((intensity * 20).rounded()))-\(revision)"
     }
 
     var body: some View {
@@ -222,6 +334,7 @@ private actor CameraLUTReferenceThumbnailRenderer {
     private struct CacheKey: Hashable {
         let identifier: String
         let intensityStep: Int
+        let recipe: CameraLUTRecipe?
     }
 
     private let context = CIContext(options: [.cacheIntermediates: false])
@@ -239,7 +352,8 @@ private actor CameraLUTReferenceThumbnailRenderer {
         referenceData: Data
     ) -> Data? {
         let intensityStep = item.isIdentity ? 0 : Int((min(max(intensity, 0), 1) * 20).rounded())
-        let key = CacheKey(identifier: item.id, intensityStep: intensityStep)
+        let key = CacheKey(identifier: item.id, intensityStep: intensityStep,
+                               recipe: CameraLUTRecipe.recipe(forIdentifier: item.id))
         if let cached = cache[key] { return cached }
 
         let source: CIImage

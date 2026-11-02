@@ -24,11 +24,14 @@ final class SharedMovieDataAspectCropPolicyTests: XCTestCase {
             width: 3840, height: 2160, landscapeRatio: 16.0 / 9.0))
     }
 
-    func testBelowFourKStaysOnMovieFileOutput() {
-        XCTAssertFalse(VideoModeStabilizationPolicy.needsWriterAspectCrop(
+    /// IP11NIGHT1101: a 10-minute FHD 4:3 take waited 88 s for the after-Stop export on iPhone 11 Pro.
+    func testBelowFourKAlsoCropsInTheWriter() {
+        XCTAssertTrue(VideoModeStabilizationPolicy.needsWriterAspectCrop(
             width: 1920, height: 1080, landscapeRatio: 4.0 / 3.0))
-        XCTAssertFalse(VideoModeStabilizationPolicy.needsWriterAspectCrop(
+        XCTAssertTrue(VideoModeStabilizationPolicy.needsWriterAspectCrop(
             width: 2560, height: 1440, landscapeRatio: 1.0))
+        XCTAssertFalse(VideoModeStabilizationPolicy.needsWriterAspectCrop(
+            width: 1920, height: 1080, landscapeRatio: 16.0 / 9.0))
     }
 
     func testInvalidInputsNeedNoCrop() {

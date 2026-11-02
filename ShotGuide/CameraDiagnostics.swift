@@ -194,7 +194,27 @@ enum CameraPrivacySanitizer {
 final class CameraProcessingActivity: @unchecked Sendable {
     static let shared = CameraProcessingActivity()
     static let captureDidBecomeIdle = Notification.Name("com.taption.shotguide.processing.capture-idle")
-    static let stillCaptureHoldSeconds: TimeInterval = 2
+    /// NOBG1101 (user: process at capture, not later): this was 2 s, so every LUT photo sat idle for two
+    /// seconds after the last shutter. The shutter already frees at exposure, and a job yields only to recording.
+    static let stillCaptureHoldSeconds: TimeInterval = comparesWithBeforeNoBackground ? 2 : 0
+    /// COREHW1101: on a measurement build, `-ShotGuideCompareBeforeBGMIN` restores the old hold and
+    /// always-on roll in the same binary, so before and after are measured under one build.
+    /// IP11NIGHT1101: `-ShotGuideCompareNoAutoDeferred` keeps Apple's deferred delivery off on a measurement build.
+    static var comparesWithoutAutoDeferred: Bool {
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        ProcessInfo.processInfo.arguments.contains("-ShotGuideCompareNoAutoDeferred")
+        #else
+        false
+        #endif
+    }
+
+    static var comparesWithBeforeNoBackground: Bool {
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        ProcessInfo.processInfo.arguments.contains("-ShotGuideCompareBeforeBGMIN")
+        #else
+        false
+        #endif
+    }
     private let lock = NSLock()
     private var recordingOwners = Set<ObjectIdentifier>()
     private var stillHoldUntil: TimeInterval = 0
@@ -507,6 +527,31 @@ final class CameraDiagnostics: @unchecked Sendable {
         UserDefaults.standard.removeObject(forKey: Self.cinematicFocusBreadcrumbKey)
     }
 
+    private static func isSavePathEvent(_ event: String) -> Bool {
+        ["photo_", "video_", "recording_", "lut_", "deferred_", "multicam_", "session_churn", "capture_session",
+         "camera_graph_recovery", "camera_error"].contains { event.hasPrefix($0) }
+    }
+
+    private var didResetSavePathLog = false
+
+    /// `Documents/SAVEHW1101/save-path.jsonl`; called on the serial writer.
+    private func appendSavePathLog(_ data: Data) {
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SAVEHW1101", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("save-path.jsonl")
+        // devicectl copies only the first 10 MB of a file, so each launch of a probe run starts it afresh.
+        if !didResetSavePathLog {
+            didResetSavePathLog = true
+            try? FileManager.default.removeItem(at: url)
+        }
+        if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: data)
+    }
+
     func record(_ event: String, fields: [String: String] = [:]) {
         console.info("\(event, privacy: .public)")
         var versionedFields = ["app_version": appVersion, "build_number": buildNumber,
@@ -531,10 +576,27 @@ final class CameraDiagnostics: @unchecked Sendable {
                 var data = try encoder.encode(entry)
                 data.append(0x0A)
                 try appendOnWriter(data)
+                // SAVEHW1101: the full log is too big to copy off a device; a probe run keeps the
+                // save-path events in a small file of their own.
+                if CameraPerformanceProbe.enabled, Self.isSavePathEvent(event) { appendSavePathLog(data) }
             } catch {
                 closeWriterHandle()
                 console.error("diagnostics_write_failed: \(error.localizedDescription, privacy: .public)")
             }
+        }
+    }
+
+    /// SAVEHW1101: `Documents/SAVEHW1101/log-tail.jsonl`, the end of the log.
+    func writeLogTail(bytes: Int) {
+        writeQueue.sync {
+            closeWriterHandle()
+            let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("SAVEHW1101", isDirectory: true)
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            guard let handle = try? FileHandle(forReadingFrom: logURL), let size = try? handle.seekToEnd() else { return }
+            defer { try? handle.close() }
+            try? handle.seek(toOffset: size > UInt64(bytes) ? size - UInt64(bytes) : 0)
+            try? handle.readToEnd()?.write(to: directory.appendingPathComponent("log-tail.jsonl"))
         }
     }
 

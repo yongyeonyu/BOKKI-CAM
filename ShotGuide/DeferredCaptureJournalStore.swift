@@ -589,7 +589,21 @@ struct DeferredCaptureJournalStore {
         #endif
     }
 
+    /// JOBCACHE1101 (user: the phone ran hot): the queue re-reads a job at every stage and every
+    /// progress check, and a journal carries its whole LUT cube (≈3.4 MB), so each read was a full
+    /// decode plus a path rebase. A journal that has not changed on disk is answered from memory.
+    private static let readCache = DeferredCaptureJournalReadCache()
+
     func readJob(at url: URL) throws -> (stored: DeferredCaptureJob, relocated: DeferredCaptureJob?) {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let stamp = (attributes?[.modificationDate] as? Date).map { ($0, attributes?[.size] as? Int ?? -1) }
+        if let stamp, let cached = Self.readCache.value(for: url, modified: stamp.0, size: stamp.1) { return cached }
+        let result = try readJobFromDisk(at: url)
+        if let stamp { Self.readCache.store(result, for: url, modified: stamp.0, size: stamp.1) }
+        return result
+    }
+
+    private func readJobFromDisk(at url: URL) throws -> (stored: DeferredCaptureJob, relocated: DeferredCaptureJob?) {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let data = try Data(contentsOf: url)
@@ -612,5 +626,33 @@ struct DeferredCaptureJournalStore {
                                           actualDirectory: URL) throws -> Data {
         try DeferredCaptureJournalPathPolicy.rebasedJournalData(data, storedDirectory: storedDirectory,
             actualDirectory: actualDirectory)
+    }
+}
+
+/// JOBCACHE1101: decoded journals keyed by path, valid while the file's modification date and size
+/// are unchanged (every write replaces the file atomically, so both move).
+final class DeferredCaptureJournalReadCache: @unchecked Sendable {
+    private struct Entry {
+        let modified: Date
+        let size: Int
+        let value: (stored: DeferredCaptureJob, relocated: DeferredCaptureJob?)
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+
+    func value(for url: URL, modified: Date, size: Int) -> (stored: DeferredCaptureJob, relocated: DeferredCaptureJob?)? {
+        lock.withLock {
+            guard let entry = entries[url.path], entry.modified == modified, entry.size == size else { return nil }
+            return entry.value
+        }
+    }
+
+    func store(_ value: (stored: DeferredCaptureJob, relocated: DeferredCaptureJob?), for url: URL, modified: Date, size: Int) {
+        lock.withLock {
+            // Finished takes leave the queue; keep the cache from growing with them.
+            if entries.count > 32 { entries.removeAll() }
+            entries[url.path] = Entry(modified: modified, size: size, value: value)
+        }
     }
 }

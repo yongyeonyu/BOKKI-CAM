@@ -88,6 +88,31 @@ extension CameraCaptureController {
 
     func startPerformanceProbeIfRequested() {
         guard CameraPerformanceProbe.enabled, performanceTask == nil else { return }
+        // SAVEHW1101: the full log is too big to copy off a device; keeps its last 4 MB in a small file.
+        if LaunchArguments.has(.uiTestLogTail) {
+            CameraDiagnostics.shared.writeLogTail(bytes: 4_000_000)
+            return
+        }
+        if LaunchArguments.has(.uiTestLiveLUTParity) {
+            performanceTask = Task { @MainActor [weak self] in
+                while self?.availableLUTs.isEmpty == true { try? await Task.sleep(for: .milliseconds(200)) }
+                guard let looks = self?.availableLUTs else { return }
+                await Task.detached(priority: .userInitiated) { LiveLUTParityProbe.run(looks: looks) }.value
+            }
+            return
+        }
+        if LaunchArguments.has(.uiTestRecipeChart) {
+            performanceTask = Task { @MainActor [weak self] in await self?.runRecipeChartProbe() }
+            return
+        }
+        if LaunchArguments.has(.uiTestRecipeBench) {
+            performanceTask = Task { @MainActor [weak self] in
+                while self?.availableLUTs.isEmpty == true { try? await Task.sleep(for: .milliseconds(200)) }
+                guard let looks = self?.availableLUTs else { return }
+                await Task.detached(priority: .userInitiated) { CameraLUTRecipeBench.run(looks: looks) }.value
+            }
+            return
+        }
         if LaunchArguments.has(.uiTestLUTShots) {
             performanceTask = Task { @MainActor [weak self] in await self?.runLUTShotProbe() }
             return
@@ -1061,8 +1086,44 @@ extension CameraCaptureController {
                 for index in 0..<(recordingOnly ? 1 : 5) {
                     var updated = settings
                     updated.horizonLockMode = horizonOnly || !index.isMultiple(of: 2) ? .lock360 : .off
+                    // SAVEHW1101: `-ShotGuideUITestVideoFormat 3840x2160@30[@hdr][@stab][@wide][@square]` picks the take's format; a
+                    // stored time-lapse interval would otherwise turn the take into a time-lapse. The owner's
+                    // settings come back after the take.
+                    let ownerSettings = settings
+                    let ownerLUT = selectedLUTIdentifier
+                    if let format = LaunchArguments.value(after: .uiTestVideoFormat)?.split(separator: "@"),
+                       format.count >= 2, let resolution = CaptureVideoResolution(rawValue: String(format[0])),
+                       let rate = Double(format[1]) {
+                        updated.videoResolution = resolution
+                        updated.frameRate = rate
+                        updated.timeLapseIntervalSeconds = 0
+                        updated.hdrEnabled = format.dropFirst(2).contains("hdr")
+                        if format.dropFirst(2).contains("stab") { updated.videoStabilizationChoice = .auto }
+                        if format.dropFirst(2).contains("wide") { updated.aspectRatio = .sixteenByNine }
+                        if format.dropFirst(2).contains("square") { updated.aspectRatio = .oneByOne }
+                    }
                     applySettings(updated)
+                    defer {
+                        if LaunchArguments.has(.uiTestVideoFormat) || LaunchArguments.has(.uiTestVideoLUT) {
+                            selectEditingLUT(ownerLUT)
+                            var restored = settings
+                            restored.videoResolution = ownerSettings.videoResolution
+                            restored.frameRate = ownerSettings.frameRate
+                            restored.timeLapseIntervalSeconds = ownerSettings.timeLapseIntervalSeconds
+                            restored.hdrEnabled = ownerSettings.hdrEnabled
+                            restored.videoStabilizationChoice = ownerSettings.videoStabilizationChoice
+                            restored.aspectRatio = ownerSettings.aspectRatio
+                            applySettings(restored)
+                        }
+                    }
                     try await wait("recording_ready") { ready() && self.settings.horizonLockMode == updated.horizonLockMode }
+                    // SAVEHW1101: `-ShotGuideUITestVideoLUT <id|identity>` picks the take's look.
+                    if let requested = LaunchArguments.value(after: .uiTestVideoLUT) {
+                        let look = requested.hasPrefix("shotguide-") || requested == "identity" ? requested : "shotguide-" + requested
+                        selectEditingLUT(look)
+                        try await Task.sleep(for: .milliseconds(600))
+                        try await wait("recording_lut_ready") { ready() }
+                    }
                     let physicalRotation = LaunchArguments.has(.uiTestPerformancePhysicalRotation)
                     if physicalRotation {
                         publishDiagnosticsStatus("Rotation test: hold upright. Recording starts in 10 seconds.")
@@ -1096,7 +1157,8 @@ extension CameraCaptureController {
                             "recording": String(isRecording), "settings_preserved": "true"])
                         break
                     }
-                    try await Task.sleep(for: .seconds(physicalRotation ? 30 : 10))
+                    let takeSeconds = LaunchArguments.value(after: .uiTestVideoSeconds).flatMap(Int.init)
+                    try await Task.sleep(for: .seconds(takeSeconds ?? (physicalRotation ? 30 : 10)))
                     guard isRecording, recordingEpoch == measuredRecordingEpoch else {
                         throw NSError(domain: "IP11OPT001.recordingEndedEarly", code: 1)
                     }
@@ -1109,13 +1171,15 @@ extension CameraCaptureController {
                     try await wait("video_originals_saved", timeout: 180) {
                         guard !self.isRecording, ready(),
                               let jobID = self.recentResult?.metadata["processingJobID"] else { return false }
+                        // SAVEHW1101: a post-graded LUT take publishes no original, only its graded file.
                         return probe.hasCompletedOriginalVideoJob(jobID)
+                            || (LaunchArguments.has(.uiTestVideoLUT) && probe.hasCompletedVideoJob(jobID))
                     }
                     guard let originalJobID = recentResult?.metadata["processingJobID"] else {
                         throw NSError(domain: "IP11OPT001.missingOriginalJobID", code: 1)
                     }
                     let originalIdentifiers = probe.originalVideoIdentifiers(for: originalJobID)
-                    guard !originalIdentifiers.isEmpty else {
+                    guard !originalIdentifiers.isEmpty || LaunchArguments.has(.uiTestVideoLUT) else {
                         throw NSError(domain: "IP11OPT001.missingOriginalAssetIDs", code: 1)
                     }
                     add("record_stop_to_originals_saved", stop, fields: [
@@ -1124,7 +1188,12 @@ extension CameraCaptureController {
                         "storage_policy": settings.outputStoragePolicy.rawValue,
                         "processing_job_id": originalJobID,
                         "original_asset_ids": originalIdentifiers.joined(separator: ","),
-                        "readback": captureReliabilityReadbackValue
+                        "readback": captureReliabilityReadbackValue,
+                        // SAVEHW1101: how the take was graded and how its writer kept up.
+                        "take_metadata": (recentResult?.metadata ?? [:])
+                            .filter { $0.key.hasPrefix("lut") || $0.key.lowercased().contains("pacing")
+                                || $0.key.lowercased().contains("frame") || $0.key == "videoCaptureTransport" }
+                            .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ";")
                     ])
                     if LaunchArguments.has(.uiTestPerformanceWaitForProcessing),
                        let jobID = self.recentResult?.metadata["processingJobID"] {
@@ -1597,6 +1666,13 @@ extension CameraCaptureController {
                              "all_pressed_ms": String(pressed),
                              "all_saved_ms": String(Int((ProcessInfo.processInfo.systemUptime - start) * 1000)),
                              "saved": String(probe.savedCount - before.count)])
+                save("running")
+                // SAVEHW1101: a deferred proxy is replaced by Apple's final render later; check that one too.
+                try await Task.sleep(for: .seconds(60))
+                let lateDirectory = directory.appendingPathComponent("burst-late", isDirectory: true)
+                try FileManager.default.createDirectory(at: lateDirectory, withIntermediateDirectories: true)
+                _ = try await probe.exportSavedAssets(to: lateDirectory, expectsAudio: false,
+                                                      identifiers: Array(probe.savedIdentifiers.subtracting(before)))
                 save("completed")
                 return
             }

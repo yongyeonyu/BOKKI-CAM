@@ -1,7 +1,7 @@
 import Foundation
 @preconcurrency import MultipeerConnectivity
 
-/// CALIB1101: the camera end of the BOKKI Checker link. MultipeerConnectivity runs over Bluetooth and
+/// CALIB1101: the camera end of the BOKKI Chart link. MultipeerConnectivity runs over Bluetooth and
 /// peer-to-peer Wi-Fi, so the two devices need no router or server — only to be near each other.
 /// Browses for `bokki-calib`, connects to the first Checker that speaks protocol v1, and turns the
 /// request/answer pairs of the protocol into async calls.
@@ -11,10 +11,10 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
 
         public var errorDescription: String? {
             switch self {
-            case .noChecker: "No BOKKI Checker found nearby. Open its Calibration target screen."
-            case .timeout(let what): "BOKKI Checker did not answer (\(what))."
-            case .refused(let why): "BOKKI Checker refused: \(why)"
-            case .notLocked: "BOKKI Checker's brightness is not locked."
+            case .noChecker: "No BOKKI Chart found nearby. Open its Calibration target screen."
+            case .timeout(let what): "BOKKI Chart did not answer (\(what))."
+            case .refused(let why): "BOKKI Chart refused: \(why)"
+            case .notLocked: "BOKKI Chart's brightness is not locked."
             }
         }
     }
@@ -32,6 +32,10 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
     private var invited: Set<String> = []
     /// From the Checker's QR code: only the Checker advertising this token is invited.
     private var token: String?
+    /// Set once `hello` succeeded; a dropped link is rejoined with the same `hello`.
+    private var helloDevice: String?
+    /// CALIBDROP1101: every state change, send, reply, timeout and rejoin, for the run's link log.
+    public var onEvent: (@Sendable (String) -> Void)?
 
     public init(displayName: String) {
         peer = MCPeerID(displayName: displayName)
@@ -43,25 +47,54 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
     }
 
     /// Finds a Checker and completes the `hello`/`ready` handshake.
+    /// Optional parts of the protocol the Checker listed in `ready`.
+    public private(set) var features: [String] = []
+
     public func connect(device: String, token: String? = nil, timeout: Double = 15) async throws
         -> (device: String, display: CalibrationDisplayInfo, charts: [String], features: [String]) {
-        try await withTimeout(timeout, .noChecker) {
-            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-                self.lock.withLock {
-                    self.connected = c
-                    self.token = token
-                }
-                self.browser.startBrowsingForPeers()
-            }
-        }
-        browser.stopBrowsingForPeers()
-        let reply = try await request(.hello(device: device), expecting: "ready", timeout: 5)
+        lock.withLock { self.token = token }
+        try await waitForChecker(timeout)
+        let reply = try await send(.hello(device: device), expecting: "ready", timeout: 5)
         guard case .ready(let checkerDevice, let display, let charts, let features) = reply else {
             throw LinkError.refused("no ready")
         }
         guard display.brightnessLocked else { throw LinkError.notLocked }
         handshake = features.contains(CalibrationProtocol.handshakeFeature)
+        self.features = features
+        lock.withLock { helloDevice = device }
         return (checkerDevice, display, charts, features)
+    }
+
+    /// Browses until a Checker (the QR's one, when there is a token) joins the session.
+    private func waitForChecker(_ timeout: Double) async throws {
+        event("browse")
+        try await withTimeout(timeout, .noChecker, onExit: { error in
+            self.lock.withLock { () -> CheckedContinuation<Void, Error>? in
+                defer { self.connected = nil }
+                return self.connected
+            }?.resume(throwing: error)
+        }) {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                self.lock.withLock { self.connected = c }
+                self.browser.startBrowsingForPeers()
+            }
+        }
+        browser.stopBrowsingForPeers()
+    }
+
+    /// CALIBDROP1101 (user: "the link keeps dropping"): a run stopped half way when the link fell.
+    /// Find the same Checker again and repeat `hello`; the caller then resends what was lost.
+    private func rejoin() async throws {
+        guard let device = lock.withLock({ () -> String? in
+            checker = nil
+            invited.removeAll()
+            return helloDevice
+        }) else { throw LinkError.noChecker }
+        session.disconnect()
+        try await waitForChecker(15)
+        let reply = try await send(.hello(device: device), expecting: "ready", timeout: 5)
+        guard case .ready = reply else { throw LinkError.refused("no ready") }
+        event("rejoined")
     }
 
     /// Asks for a target and returns once the Checker says it is on screen. Retries once.
@@ -91,41 +124,83 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
         guard case .ack(let acked) = reply, acked == seq else { throw LinkError.refused("ack for another step") }
     }
 
-    public func end() {
-        if let checker = lock.withLock({ checker }), let data = try? CalibrationMessage.end.encoded() {
-            try? session.send(data, toPeers: [checker], with: .reliable)
-        }
-        browser.stopBrowsingForPeers()
-        session.disconnect()
+    /// CALIBV2-1101: puts the run's result on the Checker's screen (when it lists `results`).
+    public func showResult(_ result: CalibrationResult) async throws {
+        let seq = lock.withLock { () -> Int in defer { nextSeq += 1 }; return nextSeq }
+        let reply = try await request(.result(seq: seq, result: result), expecting: "ack", timeout: 5)
+        guard case .ack(let acked) = reply, acked == seq else { throw LinkError.refused("ack for another step") }
     }
 
+    public func end() {
+        event("end")
+        lock.withLock { helloDevice = nil }
+        browser.stopBrowsingForPeers()
+        guard let checker = lock.withLock({ checker }), let data = try? CalibrationMessage.end.encoded(),
+              (try? session.send(data, toPeers: [checker], with: .reliable)) != nil else {
+            session.disconnect()
+            return
+        }
+        // CALIBEND1101 (Checker report): disconnecting at once often lost `end`, so the Checker took
+        // it for a drop and held the last target. Give the reliable send time to leave first.
+        let session = session
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) { session.disconnect() }
+    }
+
+    /// Sends and waits for the answer; when the link has fallen, rejoins (twice at most) and resends.
     private func request(_ message: CalibrationMessage, expecting type: String, timeout: Double) async throws -> CalibrationMessage {
-        guard let checker = lock.withLock({ checker }) else { throw LinkError.noChecker }
-        let data = try message.encoded()
-        return try await withTimeout(timeout, .timeout(type)) {
-            try await withCheckedThrowingContinuation { (c: CheckedContinuation<CalibrationMessage, Error>) in
-                self.lock.withLock { self.waiting[type] = c }
-                do { try self.session.send(data, toPeers: [checker], with: .reliable) } catch {
-                    self.lock.withLock { self.waiting[type] = nil }
-                    c.resume(throwing: error)
-                }
+        var rejoins = 0
+        while true {
+            do {
+                return try await send(message, expecting: type, timeout: timeout)
+            } catch LinkError.noChecker where rejoins < 2 && !Task.isCancelled {
+                rejoins += 1
+                event("dropped while waiting for \(type); rejoin \(rejoins)")
+                try await rejoin()
             }
         }
     }
 
+    private func send(_ message: CalibrationMessage, expecting type: String, timeout: Double) async throws -> CalibrationMessage {
+        guard let checker = lock.withLock({ checker }) else { throw LinkError.noChecker }
+        let data = try message.encoded()
+        event("send, expecting \(type)")
+        let reply = try await withTimeout(timeout, .timeout(type), onExit: { self.fail(type, $0) }) {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<CalibrationMessage, Error>) in
+                self.lock.withLock { self.waiting[type] = c }
+                do { try self.session.send(data, toPeers: [checker], with: .reliable) } catch {
+                    self.event("send failed: \(error.localizedDescription)")
+                    self.fail(type, LinkError.noChecker)
+                }
+            }
+        }
+        event("got \(type)")
+        return reply
+    }
+
+    /// Runs `body` for at most `seconds`. A continuation never resumes on its own when the task
+    /// group is cancelled, so `onExit` resumes whatever `body` is waiting on — on time-out and on
+    /// cancellation — or the group would wait for it forever.
     private func withTimeout<T: Sendable>(_ seconds: Double, _ error: LinkError,
+                                          onExit: @escaping @Sendable (Error) -> Void,
                                           _ body: @escaping @Sendable () async throws -> T) async throws -> T {
         try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask { try await body() }
-            group.addTask {
-                try await Task.sleep(for: .seconds(seconds))
+            group.addTask { [weak self] in
+                do { try await Task.sleep(for: .seconds(seconds)) } catch {
+                    onExit(CancellationError())
+                    throw CancellationError()
+                }
+                self?.event("timed out: \(error.localizedDescription)")
+                onExit(error)
                 throw error
             }
             defer { group.cancelAll() }
             guard let first = try await group.next() else { throw error }
             return first
-        }.self
+        }
     }
+
+    private func event(_ text: String) { onEvent?(text) }
 
     private func fail(_ type: String, _ error: Error) {
         lock.withLock { waiting.removeValue(forKey: type) }?.resume(throwing: error)
@@ -143,14 +218,18 @@ extension CameraCalibrationLink: MCNearbyServiceBrowserDelegate {
             return true
         }
         guard info?["pv"] == String(CalibrationProtocol.version), first else { return }
+        event("invite \(peerID.displayName)")
         browser.invitePeer(peerID, to: session, withContext: nil, timeout: 10)
     }
 
-    public func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {}
+    public func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {
+        event("lost \(peerID.displayName)")
+    }
 }
 
 extension CameraCalibrationLink: MCSessionDelegate {
     public func session(_ session: MCSession, peer peerID: MCPeerID, didChange state: MCSessionState) {
+        event("\(peerID.displayName) " + (state == .connected ? "connected" : state == .connecting ? "connecting" : "not connected"))
         switch state {
         case .connected:
             let c = lock.withLock { () -> CheckedContinuation<Void, Error>? in
@@ -179,6 +258,7 @@ extension CameraCalibrationLink: MCSessionDelegate {
         case .shown: type = "shown"
         case .ack: type = "ack"
         case .error(_, let why):
+            event("checker error: \(why)")
             let all = lock.withLock { () -> [CheckedContinuation<CalibrationMessage, Error>] in
                 defer { waiting.removeAll() }
                 return Array(waiting.values)

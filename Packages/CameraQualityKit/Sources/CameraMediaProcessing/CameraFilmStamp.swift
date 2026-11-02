@@ -1,14 +1,15 @@
 import CoreGraphics
 import CoreImage
+import CameraQualityRender
 import CoreText
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
 /// STAMP1101 (user): a film-camera data-back stamp burned into the photo's lower-left corner —
-/// the date, then camera/lens and place lines, in the orange of a
-/// date-back LED. Composited before the colour look, the way the LED exposed the film before it
-/// was developed, so each look tints the stamp in its own colours. Each line is optional.
+/// the date, then camera/lens and place lines. Each line is optional.
+/// STAMPWHITE1101 (user): near-white letters with no outline, drawn after the colour look so no look
+/// can turn them grey.
 public struct CameraFilmStamp: Equatable, Sendable {
     public var date: Date?
     public var cameraLine: String?
@@ -34,25 +35,15 @@ public struct CameraFilmStamp: Equatable, Sendable {
 }
 
 public enum CameraFilmStampRenderer {
-    /// LED orange (sRGB) and the hotter core of the digits.
-    static let ink = (r: 1.0, g: 0.47, b: 0.12)
+    /// Near-white (sRGB).
+    static let ink = (r: 0.96, g: 0.96, b: 0.94)
 
     /// Burns `stamp` into `image`; returns the image unchanged when the stamp is empty.
     public static func apply(_ stamp: CameraFilmStamp, to image: CIImage) -> CIImage {
         let canvas = image.extent
         guard !stamp.isEmpty, !canvas.isInfinite, canvas.width > 64, canvas.height > 64,
               let overlay = overlay(stamp, canvas: canvas) else { return image }
-        let short = Double(min(canvas.width, canvas.height))
-        // STAMPSHARP1101 (user: "too blurry"): only a thin halo (the LED light spreading in the
-        // emulsion), then the letters themselves drawn opaque on top, so they stay crisp on bright and
-        // dark scenes alike. A screen blend washed them out on light backgrounds.
-        let glow = overlay.clampedToExtent()
-            .applyingGaussianBlur(sigma: short * 0.0012)
-            .cropped(to: canvas)
-            .applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0.35)])
-        return overlay
-            .composited(over: glow.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: image]))
-            .cropped(to: canvas)
+        return overlay.composited(over: image).cropped(to: canvas)
     }
 
     /// The stamp alone, transparent elsewhere, placed on `canvas`.
@@ -131,19 +122,15 @@ public enum CameraFilmStampEncoder {
     /// quality. Pixels keep their stored orientation, so the HDR gain map, depth and mattes copied
     /// across stay on the same grid. Returns nil when there is nothing to draw or the data is not a
     /// still this can re-encode.
-    public static func stamped(_ data: Data, fields: [String: String], context: CIContext = CIContext()) -> Data? {
+    public static func stamped(_ data: Data, fields: [String: String],
+                               context: CIContext = CameraGPUResources.context(.background)) -> Data? {
         guard hasStamp(fields),
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let type = CGImageSourceGetType(source) as String?,
               type == UTType.heic.identifier || type == UTType.jpeg.identifier,
               let stored = CIImage(data: data, options: [.applyOrientationProperty: false]) else { return nil }
         var properties = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
-        let stamp = CameraFilmStamp(
-            date: fields[dateKey].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) },
-            cameraLine: fields[cameraKey] != nil ? cameraLine(properties) : nil,
-            placeLine: fields[placeKey]
-        )
-        guard !stamp.isEmpty else { return nil }
+        guard let stamp = stamp(fields: fields, properties: properties) else { return nil }
         let orientation = (properties[kCGImagePropertyOrientation] as? UInt32)
             .flatMap(CGImagePropertyOrientation.init(rawValue:)) ?? .up
         let back = CameraFilmStampRenderer.apply(stamp, to: stored.oriented(orientation)).oriented(orientation.inverse)
@@ -159,6 +146,17 @@ public enum CameraFilmStampEncoder {
         CameraAuxiliaryImageData.copy(from: source, to: destination)   // HDRKEEP1101: same pixel grid
         guard CGImageDestinationFinalize(destination) else { return nil }
         return output as Data
+    }
+
+    /// The stamp `fields` describe for a photo with these properties; nil when there is nothing to draw.
+    public static func stamp(fields: [String: String], properties: [CFString: Any]) -> CameraFilmStamp? {
+        guard hasStamp(fields) else { return nil }
+        let stamp = CameraFilmStamp(
+            date: fields[dateKey].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) },
+            cameraLine: fields[cameraKey] != nil ? cameraLine(properties) : nil,
+            placeLine: fields[placeKey]
+        )
+        return stamp.isEmpty ? nil : stamp
     }
 
     /// `iPhone 18 Pro Max  24mm  f1.8  ISO 64  1/120` from the photo's own EXIF.

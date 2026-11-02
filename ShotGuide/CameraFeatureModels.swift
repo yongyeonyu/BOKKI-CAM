@@ -1612,6 +1612,8 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     /// capture graph and the preview policy both read this one property, so they cannot
     /// disagree about which route the take uses.
     var sharesHighRateMovieData: Bool {
+        // SAVEHW1101: a take the GPU grades live is written from the data output, whatever its format.
+        if liveLUTRecording, singleCameraMode == .video, !horizonLockMode.isEnabled, timeLapseIntervalSeconds == 0 { return true }
         let landscapeCropRatio = forcesLandscapeVideoOutput
             ? VideoFramingGeometry.landscapeRatio(aspectRatio)
             : VideoFramingGeometry.videoAspectCropRatio(for: aspectRatio)
@@ -1743,6 +1745,9 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var microphoneMode: CaptureMicrophoneMode? = nil
     var effectiveMicrophoneMode: CaptureMicrophoneMode { microphoneMode ?? .auto }
     var horizonLockMode: HorizonLockMode = .off
+    /// SAVEHW1101: the selected look can grade live, so the session is built without MovieFileOutput.
+    /// Derived from the selection, never stored.
+    var liveLUTRecording = false
     /// OVLSEP1030: the active overlay slot's vector grid and album photo are shown
     /// independently (grid popup checkboxes); both default to shown.
     var overlayShowsGrid: Bool = true

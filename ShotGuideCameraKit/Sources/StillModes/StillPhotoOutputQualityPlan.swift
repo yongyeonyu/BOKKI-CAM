@@ -130,14 +130,14 @@ public struct StillPhotoOutputQualityPlan: Equatable, Sendable {
         let responsiveCapture = zeroShutterLag && facts.supportsResponsiveCapture
         let deferredPhotoDelivery = facts.usesProcessedPhoto
             && facts.supportsDeferredPhotoDelivery
-            && facts.requestedPhotoPixels >= 20_000_000
-            && facts.requestedPhotoPixels < 40_000_000
+            // SAVEHW1101 (user): no pixel window of our own. It kept 48 MP and automatic
+            // resolution out of Apple's deferred path, so the shutter waited ~3 s for work the
+            // ISP can finish later. The output itself decides shot by shot whether to use it.
             && facts.supportsHEVC
             // TFIX1026A: a proxy is a placeholder that Photos later replaces with
             // the system's own render, so anything this app bakes (LUT, regional
-            // LUT, software aperture, portrait lighting) is thrown away. The 24MP
-            // path was the one inside the pixel window, and it saved graded pixels
-            // as `.photoProxy` — the photo then came out ungraded.
+            // LUT, software aperture, portrait lighting) is thrown away. A baked shot
+            // saved as `.photoProxy` comes out ungraded.
             && !facts.requiresBakedEffects
         let contentAwareDistortionCorrection = facts.usesProcessedPhoto
             && facts.supportsContentAwareDistortionCorrection

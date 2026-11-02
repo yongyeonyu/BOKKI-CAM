@@ -30,6 +30,7 @@ actor CameraLUTLibrary {
 
     func load() throws -> [CameraLUTItem] {
         if let cached { return cached }
+        CameraLUTRecipeStore.installSaved()
         var items = try Self.builtIns()
         let directory = try libraryDirectory()
         let urls = try FileManager.default.contentsOfDirectory(
@@ -158,6 +159,9 @@ actor CameraLUTLibrary {
             ("bali_infrared", "Bali"),
             ("sydney_print", "Sydney")   // LUTPRINT1101: screen-print poster inks
         ]
+        // LUTRECIPE1102 (user): one look the user tunes, after the cities.
+        let custom = CameraLUTItem(cube: LUTCatalog.identity3D(
+            size: 2, identifier: CameraLUTRecipe.customIdentifier, name: "Custom"))
         return [CameraLUTItem(cube: LUTCatalog.identity3D(size: 17))] + (try presets.map { file, name in
             guard let url = Bundle.main.url(forResource: file, withExtension: "cube", subdirectory: "LUTs") else {
                 throw CaptureError.captureFailed("Missing built-in LUT: \(name)")
@@ -168,7 +172,7 @@ actor CameraLUTLibrary {
                 name: name,
                 source: .builtIn
             ))
-        })
+        }) + [custom]
     }
 
 }

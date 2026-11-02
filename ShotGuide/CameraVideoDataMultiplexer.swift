@@ -18,6 +18,9 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
     private var horizonProcessor: HorizonLockFrameProcessor?
     private var horizonSink: HorizonLockMediaSink?
     private var horizonTransformObserver: (@Sendable (HorizonLockTransform) -> Void)?
+    private var liveGrader: LiveLUTFrameGrader?
+    private var droppedFrames: [String: Int] = [:]
+    private var lastDropReportUptime = 0.0
 
     /// How far behind the host clock the frames arrive, sampled periodically.
     ///
@@ -58,6 +61,11 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
         }
     }
 
+    /// SAVEHW1101: set before the take's sink and cleared with it, so every recorded frame is graded once.
+    func setLiveGrader(_ grader: LiveLUTFrameGrader?) {
+        lock.withLock { liveGrader = grader }
+    }
+
     func setSink(_ sink: AVCaptureVideoDataOutputSampleBufferDelegate?, generation: CaptureGeneration? = nil) {
         lock.lock()
         if self.sink !== sink || sinkGeneration != generation {
@@ -87,6 +95,7 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
         horizonProcessor = nil
         horizonSink = nil
         horizonTransformObserver = nil
+        liveGrader = nil
         lock.unlock()
     }
 
@@ -104,6 +113,7 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
         let horizonProcessor = self.horizonProcessor
         let horizonSink = self.horizonSink
         let horizonTransformObserver = self.horizonTransformObserver
+        let liveGrader = self.liveGrader
         lock.unlock()
         // IP11V1013A: a scalar clock observation lets the direct writer drain
         // the capture frames preceding stop without retaining another buffer.
@@ -150,9 +160,36 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
             deliverPreview(sink, revision: sinkRevision, earliest: earliest, clock: clock,
                 output: output, sample: deliveredSampleBuffer, connection: connection)
             // IP11V1013A: an untransformed direct writer shares this sensor tap.
-            horizonSink?.appendVideo(deliveredSampleBuffer)
+            // SAVEHW1101: only the writer's copy carries the look; the viewfinder applies its own.
+            horizonSink?.appendVideo(liveGrader?.grade(deliveredSampleBuffer) ?? deliveredSampleBuffer)
             recorder?.append(deliveredSampleBuffer)
         }
+    }
+
+    /// COREHW1101: frames AVFoundation dropped before this delegate saw them, by its own reason. The
+    /// recording's PTS gaps show that a frame is missing; only this says whether we were late
+    /// (`FrameWasLate`), held too many buffers (`OutOfBuffer`) or the system stalled (`Discontinuity`).
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didDrop sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        let attachment = CMGetAttachment(sampleBuffer, key: kCMSampleBufferAttachmentKey_DroppedFrameReason,
+                                         attachmentModeOut: nil)
+        let reason = attachment as? String ?? "unknown"
+        let now = ProcessInfo.processInfo.systemUptime
+        let report = lock.withLock { () -> (counts: [String: Int], recording: Bool)? in
+            droppedFrames[reason, default: 0] += 1
+            guard now - lastDropReportUptime >= 1 else { return nil }
+            lastDropReportUptime = now
+            return (droppedFrames, horizonSink != nil)
+        }
+        guard let report else { return }
+        CameraDiagnostics.shared.record("video_frames_dropped", fields: [
+            "path": diagnosticLabel,
+            "recording": String(report.recording),
+            "total_by_reason": report.counts.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
+        ])
     }
 
     // ACTLAT1006: queued samples from a retired binding cannot populate the

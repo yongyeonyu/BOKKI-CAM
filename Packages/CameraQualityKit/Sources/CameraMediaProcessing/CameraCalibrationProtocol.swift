@@ -1,6 +1,6 @@
 import Foundation
 
-/// CALIB1101: BOKKI CAM ↔ BOKKI Checker link, protocol v1. The wire format is specified in
+/// CALIB1101: BOKKI CAM ↔ BOKKI Chart link, protocol v1. The wire format is specified in
 /// `docs/calibration/CALIB1101-checker-link.md`; these types mirror it field for field.
 public enum CalibrationProtocol {
     public static let version = 1
@@ -8,6 +8,8 @@ public enum CalibrationProtocol {
     public static let defaultChartID = "cc24_after2014"
     /// Optional feature: after each shot the CAM sends `captured` and waits for the Checker's `ack`.
     public static let handshakeFeature = "handshake"
+    /// CALIBV2-1101: the Checker shows the run's `result` and answers it with `ack`.
+    public static let resultsFeature = "results"
 }
 
 public enum CalibrationTarget: Equatable, Sendable, Codable {
@@ -97,14 +99,67 @@ public struct CalibrationPatch: Equatable, Sendable, Codable {
 
 /// Where a `show` sits in the run, so the Checker can show the same progress as the CAM.
 public struct CalibrationStep: Equatable, Sendable, Codable {
+    /// CALIBV2-1101: the part of the run a step belongs to.
+    public enum Phase: String, Sendable, Codable {
+        case setup, exposure, measure, skin, verify
+    }
+
     public var index: Int
     public var total: Int
     public var label: String
+    /// Optional; a v1 Checker without it simply ignores the key.
+    public var phase: Phase?
+    /// Set when this `show` repeats a step whose shot was unusable (`captured` with `ok: false`).
+    public var retake: Bool?
 
-    public init(index: Int, total: Int, label: String) {
+    public init(index: Int, total: Int, label: String, phase: Phase? = nil, retake: Bool? = nil) {
         self.index = index
         self.total = total
         self.label = label
+        self.phase = phase
+        self.retake = retake
+    }
+}
+
+/// CALIBV2-1101: the run's outcome, sent to the Checker to show (`results` feature).
+public struct CalibrationResult: Equatable, Sendable, Codable {
+    public struct Patch: Equatable, Sendable, Codable {
+        public var name: String
+        public var p3: [Double]
+        /// CIEDE2000 between the screen colour and the camera, before and after correction.
+        public var before: Double
+        public var after: Double
+        public var skin: Bool
+
+        public init(name: String, p3: [Double], before: Double, after: Double, skin: Bool) {
+            self.name = name
+            self.p3 = p3
+            self.before = before
+            self.after = after
+            self.skin = skin
+        }
+    }
+
+    /// `balanced` or `skin`.
+    public var focus: String
+    /// The look the profile belongs to.
+    public var look: String
+    public var averageBefore: Double
+    public var averageAfter: Double
+    public var skinAverageAfter: Double
+    /// The separate verification shots, corrected with the new profile.
+    public var verifyAverageAfter: Double
+    public var patches: [Patch]
+
+    public init(focus: String, look: String, averageBefore: Double, averageAfter: Double,
+                skinAverageAfter: Double, verifyAverageAfter: Double, patches: [Patch]) {
+        self.focus = focus
+        self.look = look
+        self.averageBefore = averageBefore
+        self.averageAfter = averageAfter
+        self.skinAverageAfter = skinAverageAfter
+        self.verifyAverageAfter = verifyAverageAfter
+        self.patches = patches
     }
 }
 
@@ -118,6 +173,8 @@ public enum CalibrationMessage: Equatable, Sendable {
     /// CALIB1101 handshake (user): the CAM has shot `seq`; the Checker answers `ack` before the next `show`.
     case captured(seq: Int, ok: Bool, step: CalibrationStep? = nil)
     case ack(seq: Int)
+    /// CALIBV2-1101: the run's outcome; the Checker shows it and answers `ack`.
+    case result(seq: Int, result: CalibrationResult)
     case end
     case error(seq: Int?, message: String)
 
@@ -136,6 +193,7 @@ public enum CalibrationMessage: Equatable, Sendable {
         var features: [String]?
         var step: CalibrationStep?
         var ok: Bool?
+        var result: CalibrationResult?
     }
 
     public func encoded() throws -> Data {
@@ -144,7 +202,7 @@ public enum CalibrationMessage: Equatable, Sendable {
         case .hello(let device):
             e.type = "hello"; e.pv = CalibrationProtocol.version; e.app = "BOKKI CAM"; e.device = device
         case .ready(let device, let display, let charts, let features):
-            e.type = "ready"; e.pv = CalibrationProtocol.version; e.app = "BOKKI Checker"; e.device = device
+            e.type = "ready"; e.pv = CalibrationProtocol.version; e.app = "BOKKI Chart"; e.device = device
             e.display = display; e.charts = charts; e.features = features.isEmpty ? nil : features
         case .show(let seq, let target, let step):
             e.type = "show"; e.seq = seq; e.target = target; e.step = step
@@ -154,6 +212,8 @@ public enum CalibrationMessage: Equatable, Sendable {
             e.type = "ack"; e.seq = seq
         case .shown(let seq, let target, let layout, let patches):
             e.type = "shown"; e.seq = seq; e.target = target; e.layout = layout; e.patches = patches
+        case .result(let seq, let result):
+            e.type = "result"; e.seq = seq; e.result = result
         case .end:
             e.type = "end"
         case .error(let seq, let message):
@@ -181,6 +241,7 @@ public enum CalibrationMessage: Equatable, Sendable {
         case "shown":
             return .shown(seq: try need(e.seq, "seq"), target: try need(e.target, "target"), layout: e.layout,
                           patches: e.patches ?? [])
+        case "result": return .result(seq: try need(e.seq, "seq"), result: try need(e.result, "result"))
         case "end": return .end
         case "error": return .error(seq: e.seq, message: e.message ?? "")
         default: throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "unknown type \(e.type)"))

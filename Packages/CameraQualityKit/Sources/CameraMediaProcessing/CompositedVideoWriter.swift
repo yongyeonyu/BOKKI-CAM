@@ -80,13 +80,14 @@ public enum CompositedVideoWriter {
     }
 
     public static func export(
-        composition: AVComposition,
+        composition: AVAsset,
         videoComposition: AVVideoComposition,
         mainVideoTrack: AVAssetTrack,
         duration: CMTime,
         outputURL: URL,
         metadata: [AVMetadataItem],
         requestedBitRate: Int?,
+        keepsSourceQuality: Bool = false,   // SAVEHW1101: a 10-bit SDR source stays 10-bit, the rate is held
         progress: (@Sendable (Double) -> Void)?,
         diagnostics: (@Sendable (String, [String: String]) -> Void)? = nil
     ) async throws {
@@ -103,8 +104,10 @@ public enum CompositedVideoWriter {
         }
         let extensions = CMFormatDescriptionGetExtensions(sourceFormat) as NSDictionary? ?? [:]
         let transferFunction = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String
+        let isTenBit = keepsSourceQuality && codec == .hevc
+            && (extensions[kCMFormatDescriptionExtension_BitsPerComponent] as? NSNumber)?.intValue == 10
         let isHDR = isHDR(sourceFormat)
-        let pixelFormat = isHDR
+        let pixelFormat = isHDR || isTenBit
             ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
             : kCVPixelFormatType_32BGRA
 
@@ -156,6 +159,7 @@ public enum CompositedVideoWriter {
         let estimatedDataRate = try await mainVideoTrack.load(.estimatedDataRate)
         let nominalRate = try await mainVideoTrack.load(.nominalFrameRate)
         var compression: [String: Any] = [:]
+        if isTenBit, !isHDR { compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel }
         if isHDR {
             compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel
             compression[kVTCompressionPropertyKey_HDRMetadataInsertionMode as String] = kVTHDRMetadataInsertionMode_Auto
@@ -198,7 +202,10 @@ public enum CompositedVideoWriter {
             outputSettings: videoSettings,
             sourceFormatHint: sourceFormat
         )
-        videoInput.expectsMediaDataInRealTime = false
+        // SAVEHW1101: in offline mode the encoder treats the average rate as a ceiling and stayed at
+        // 8 Mbps of a 21 Mbps source. The capture encoder's mode holds the rate; frames still wait for
+        // `isReadyForMoreMediaData`, so nothing is dropped.
+        videoInput.expectsMediaDataInRealTime = keepsSourceQuality
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: videoInput,
             sourcePixelBufferAttributes: [
@@ -284,6 +291,46 @@ public enum CompositedVideoWriter {
             streams.reader.cancelReading()
             streams.writer.cancelWriting()
             throw error
+        }
+    }
+
+    /// SAVEHW1101 (CRITFL1005): an export preset picks its own rate and raster limit (7 Mbps for a
+    /// 22 Mbps take, 3840 wide for 4032). This keeps the source's rate per pixel, the composition's
+    /// raster and the source's bit depth. Returns false, with nothing left at `outputURL`, when the
+    /// asset does not fit (several video or audio tracks, a codec other than HEVC or H.264) or the
+    /// writer failed; the caller then uses its preset. Cancellation throws.
+    public static func exportKeepingSourceQuality(
+        asset: AVAsset,
+        videoComposition: AVVideoComposition,
+        outputURL: URL,
+        metadata: [AVMetadataItem],
+        diagnostics: (@Sendable (String, [String: String]) -> Void)? = nil
+    ) async throws -> Bool {
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        guard videoTracks.count == 1, let track = videoTracks.first,
+              try await asset.loadTracks(withMediaType: .audio).count <= 1 else { return false }
+        let started = ProcessInfo.processInfo.systemUptime
+        do {
+            let (rate, naturalSize, transform, duration) = try await (
+                track.load(.estimatedDataRate), track.load(.naturalSize), track.load(.preferredTransform), asset.load(.duration))
+            // A crop keeps the bits per pixel; rotation does not change the area.
+            let sourceArea = abs(naturalSize.applying(transform).width * naturalSize.applying(transform).height)
+            let outputArea = videoComposition.renderSize.width * videoComposition.renderSize.height
+            let share = sourceArea > 0 && outputArea > 0 ? min(1, Double(outputArea / sourceArea)) : 1
+            try await export(
+                composition: asset, videoComposition: videoComposition, mainVideoTrack: track, duration: duration,
+                outputURL: outputURL, metadata: metadata, requestedBitRate: Int(Double(rate) * share),
+                keepsSourceQuality: true, progress: nil)
+            diagnostics?("export_source_quality", [
+                "duration_ms": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)),
+                "source_bit_rate": String(Int(rate)), "target_bit_rate": String(Int(Double(rate) * share))
+            ])
+            return true
+        } catch {
+            try? FileManager.default.removeItem(at: outputURL)
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            diagnostics?("export_source_quality_failed", ["error": error.localizedDescription])
+            return false
         }
     }
 

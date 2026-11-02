@@ -366,6 +366,51 @@ public enum MediaTrackReadback {
         let maximumForwardGapSeconds: Double?
     }
 
+    /// The same timeline as the reader pass, stepped through the sample table in decode order.
+    /// Nil when the track has no cursors or the table does not fit the track's time range.
+    private static func sampleTableTimeline(
+        track: AVAssetTrack, timeRange: CMTimeRange, measureForwardGaps: Bool,
+        startToleranceSeconds: Double, durationToleranceSeconds: Double
+    ) async -> TimelineReadback? {
+        guard (try? await track.load(.canProvideSampleCursors)) == true,
+              let cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder() else { return nil }
+        var sampleCount = 0
+        var first = 0.0
+        var minimum = Double.greatestFiniteMagnitude
+        var last = 0.0
+        var maximumEnd = -Double.greatestFiniteMagnitude
+        var previous: Double?
+        var maximumRegression = 0.0
+        var sampleIntervals: [(startSeconds: Double, endSeconds: Double)] = []
+        repeat {
+            let presentationTime = cursor.presentationTimeStamp
+            guard presentationTime.isNumeric, presentationTime.seconds.isFinite else { return nil }
+            let presentationSeconds = presentationTime.seconds
+            if sampleCount == 0 { first = presentationSeconds }
+            minimum = min(minimum, presentationSeconds)
+            if let previous { maximumRegression = max(maximumRegression, previous - presentationSeconds) }
+            previous = presentationSeconds
+            last = presentationSeconds
+            let duration = cursor.currentSampleDuration
+            let endSeconds = duration.isNumeric && duration.seconds.isFinite
+                ? presentationSeconds + max(0, duration.seconds)
+                : presentationSeconds
+            maximumEnd = max(maximumEnd, endSeconds)
+            if measureForwardGaps { sampleIntervals.append((presentationSeconds, endSeconds)) }
+            sampleCount += 1
+        } while cursor.stepInDecodeOrder(byCount: 1) == 1
+        guard sampleCount > 0,
+              abs(minimum - timeRange.start.seconds) <= startToleranceSeconds,
+              abs(maximumEnd - CMTimeRangeGetEnd(timeRange).seconds) <= durationToleranceSeconds else { return nil }
+        return TimelineReadback(
+            timeline: MediaSampleTimeline(
+                sampleCount: sampleCount, firstPresentationSeconds: first, minimumPresentationSeconds: minimum,
+                lastPresentationSeconds: last, maximumEndSeconds: maximumEnd, maximumRegressionSeconds: maximumRegression
+            ),
+            maximumForwardGapSeconds: measureForwardGaps ? maximumForwardPTSGapSeconds(for: sampleIntervals) : nil
+        )
+    }
+
     private static func timeline(
         asset: AVAsset,
         track: AVAssetTrack,
@@ -384,6 +429,17 @@ public enum MediaTrackReadback {
               timeRange.duration.seconds.isFinite,
               timeRange.duration.seconds > 0 else {
             throw MediaTrackReadbackError.invalidTrackTimeRange(label: label)
+        }
+
+        // SAVEHW1101 (user: saving is slow): the sample table holds every timestamp, so a take is
+        // checked without reading its media. The full read grew with take length (5–6 s for 10
+        // minutes of 4K). Tables that do not line up with the track go through the full read below.
+        // Audio stays on the reader: it is small, and the reader applies the AAC trim the table lacks.
+        if track.mediaType == .video, let fromTable = await sampleTableTimeline(
+            track: track, timeRange: timeRange, measureForwardGaps: measureForwardGaps,
+            startToleranceSeconds: startToleranceSeconds, durationToleranceSeconds: durationToleranceSeconds
+        ) {
+            return fromTable
         }
 
         let reader: AVAssetReader

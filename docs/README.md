@@ -9,6 +9,7 @@
 | [testing-plan.md](testing-plan.md) | 테스트 계층 L0~L6·기기 매트릭스·릴리스 게이트·실행 절차(TEST1024A) |
 | [product-plan-review-2026-10-24.md](product-plan-review-2026-10-24.md) | 제품 계획 검토: 계획 부재 진단, 계획 대비 실제, P0~P2 우선순위 |
 | [development-validation.md](development-validation.md) | 빌드·설치·로그·테스트 명령, 기기 ID |
+| [lut-recipe.md](lut-recipe.md) | LUT 레시피: 수식 구조, 수정 권한, Chart 측정 명령(LUTRECIPE1102) |
 | [testflight-automation.md](testflight-automation.md) | TestFlight 자동 빌드업: 인증·트리거·검증 절차와 함정(TFCFG1024A) |
 | [shotguide-session-protocol.md](shotguide-session-protocol.md) | 채팅 경계(ShotGuide 전용), 제품 결정 |
 | [New_Chat.md](../New_Chat.md) | 최신 Git/TestFlight·심사·남은 실기기 검증 인계 |

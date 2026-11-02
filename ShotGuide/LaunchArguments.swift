@@ -40,6 +40,13 @@ enum LaunchFlag {
     case uiTestCaptureReliability
     case uiTestLUTShots
     case uiTestShutterBurst
+    case uiTestVideoLUT
+    case uiTestVideoSeconds
+    case uiTestVideoFormat
+    case uiTestLiveLUTParity
+    case uiTestRecipeBench
+    case uiTestRecipeChart
+    case uiTestLogTail
     case uiTestCreatorPromptFrameEditing
     case uiTestDegradedMultiPhotoPreview
     case uiTestFakeAirPodsStereo
@@ -81,6 +88,7 @@ enum LaunchFlag {
     case uiTestRecordingAspect
     case uiTestRecordingBackResolution
     case uiTestRecordingColorEffect
+    case uiTestRecordingLook
     case uiTestRecordingCreatorSingle
     case uiTestRecordingCycles
     case uiTestRecordingFPS
@@ -158,6 +166,13 @@ enum LaunchFlag {
         case .uiTestCaptureReliability: "-ShotGuideUITestCaptureReliability"
         case .uiTestLUTShots: "-ShotGuideUITestLUTShots"
         case .uiTestShutterBurst: "-ShotGuideUITestShutterBurst"
+        case .uiTestVideoLUT: "-ShotGuideUITestVideoLUT"
+        case .uiTestVideoSeconds: "-ShotGuideUITestVideoSeconds"
+        case .uiTestVideoFormat: "-ShotGuideUITestVideoFormat"
+        case .uiTestLiveLUTParity: "-ShotGuideUITestLiveLUTParity"
+        case .uiTestRecipeBench: "-ShotGuideUITestRecipeBench"
+        case .uiTestRecipeChart: "-ShotGuideUITestRecipeChart"
+        case .uiTestLogTail: "-ShotGuideUITestLogTail"
         case .uiTestCreatorPromptFrameEditing: "-ShotGuideUITestCreatorPromptFrameEditing"
         case .uiTestDegradedMultiPhotoPreview: "-ShotGuideUITestDegradedMultiPhotoPreview"
         case .uiTestFakeAirPodsStereo: "-ShotGuideUITestFakeAirPodsStereo"
@@ -199,6 +214,7 @@ enum LaunchFlag {
         case .uiTestRecordingAspect: "-ShotGuideUITestRecordingAspect"
         case .uiTestRecordingBackResolution: "-ShotGuideUITestRecordingBackResolution"
         case .uiTestRecordingColorEffect: "-ShotGuideUITestRecordingColorEffect"
+        case .uiTestRecordingLook: "-ShotGuideUITestRecordingLook"
         case .uiTestRecordingCreatorSingle: "-ShotGuideUITestRecordingCreatorSingle"
         case .uiTestRecordingCycles: "-ShotGuideUITestRecordingCycles"
         case .uiTestRecordingFPS: "-ShotGuideUITestRecordingFPS"

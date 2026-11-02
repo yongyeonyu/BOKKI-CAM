@@ -874,6 +874,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 colorContract: colorContract,
                 preparedCubeData: preparedCubeData,
                 faces: faces,
+                faceColors: faces.isEmpty ? nil : faceRegionTracker.latestColors,
                 sensor: CameraLUTSensorState.shared.current   // SENSLUT1101: live gain and white balance
             ) {
                 if backgroundOnly {

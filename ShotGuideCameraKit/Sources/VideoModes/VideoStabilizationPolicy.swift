@@ -382,12 +382,13 @@ public enum VideoModeStabilizationPolicy {
                     width: requestedWidth, height: requestedHeight, landscapeRatio: requestedLandscapeCropRatio))
     }
 
-    /// SPDOPT1021: true for a 4K-or-larger source whose centre crop to `landscapeRatio` (width / height of the
-    /// landscape raster) removes pixels. Below 4K the post-Stop export is under 0.2 s, so it stays on MovieFileOutput.
+    /// SPDOPT1021: true for a source whose centre crop to `landscapeRatio` (width / height of the landscape
+    /// raster) removes pixels, so the shared writer crops while encoding instead of re-exporting after Stop.
+    /// IP11NIGHT1101: this also covers sources below 4K. The export they were left with costs about 15% of the
+    /// take's length on iPhone 11 Pro: a 10-minute FHD 4:3 take waited 88 s after Stop.
     public static func needsWriterAspectCrop(width: Int, height: Int, landscapeRatio: Double?) -> Bool {
         guard let landscapeRatio, landscapeRatio.isFinite, landscapeRatio > 0,
-              width > 0, height > 0,
-              Double(width) * Double(height) >= 3840 * 2160 else { return false }
+              width > 0, height > 0 else { return false }
         let croppedWidth = min(Double(width), Double(height) * landscapeRatio)
         let croppedHeight = min(Double(height), Double(width) / landscapeRatio)
         func even(_ value: Double) -> Int { Int(value / 2) * 2 }
