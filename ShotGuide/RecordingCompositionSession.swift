@@ -53,11 +53,11 @@ struct PiPLayoutSidecar: Codable, Sendable {
     }
 }
 
-/// PIPJSON1029: PiP recordings compose after the take, from the sidecar, never during it.
-/// The realtime composite (RTPIPH1006) stays in the code for the screen-recording fallback and
-/// for a later opt-in; a PiP take asks for it only when this is true.
+/// MULTILUT1103 (user): a PiP take composes while it records on the phone that has the room for it;
+/// the save has nothing left to render. Any other phone, or a take the live path cannot serve, composes
+/// after the take from the sidecar (PIPJSON1029). The two sensor files are kept either way.
 enum PiPRecordingPolicy {
-    static let composesInRealtime = false
+    static var composesInRealtime: Bool { LiveLUTPolicy.allows(frameRate: 0) }
 }
 
 /// PIPBG1003A: capture sidecars separately from frame delivery and UI rendering.

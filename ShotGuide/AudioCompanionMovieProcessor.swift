@@ -1,3 +1,4 @@
+import Accelerate
 @preconcurrency import AVFoundation
 import CameraQualityCore
 import CoreGraphics
@@ -517,7 +518,8 @@ actor AudioCompanionMovieProcessor {
             commonFormat: .pcmFormatFloat32,
             interleaved: false
         )
-        let blockFrameCount = 480
+        // MULTILUT1103: half a second per block; the mix is per sample, so the block size does not change it.
+        let blockFrameCount = 24_000
         let outputBatchFrameCount = 24_000
         // OMNMX1015A: Preserve the NR controls API for recovery compatibility;
         // controls currently cannot enable NR or select just one input.
@@ -546,9 +548,9 @@ actor AudioCompanionMovieProcessor {
                 throw CaptureError.captureFailed("The ClearScene PCM output buffer could not be created.")
             }
             buffer.frameLength = AVAudioFrameCount(frameCount)
-            for frame in 0..<frameCount {
-                channels[0][frame] = pendingOutputSamples[frame * 2]
-                channels[1][frame] = pendingOutputSamples[frame * 2 + 1]
+            var split = DSPSplitComplex(realp: channels[0], imagp: channels[1])
+            pendingOutputSamples.withUnsafeBytes { bytes in
+                vDSP_ctoz(bytes.bindMemory(to: DSPComplex.self).baseAddress!, 2, &split, 1, vDSP_Length(frameCount))
             }
             try outputFile.write(from: buffer)
             outputWriteCount += 1

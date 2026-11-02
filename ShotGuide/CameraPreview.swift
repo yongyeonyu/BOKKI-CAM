@@ -551,7 +551,13 @@ final class CameraSensorDriver: NSObject,
         if appOwnedBuffer {
             pixelBuffer = sourceBuffer
         } else {
-            switch makeOwnedPixelBuffer(from: sourceBuffer) {
+            let copyStart = CameraPerformanceProbe.enabled ? ProcessInfo.processInfo.systemUptime : nil
+            let copied = LiteSignposts.frame("PreviewFrameCopy") { makeOwnedPixelBuffer(from: sourceBuffer) }
+            if let copyStart {
+                CameraPerformanceProbe.shared.recordLatency(.previewFrameCopy,
+                    milliseconds: (ProcessInfo.processInfo.systemUptime - copyStart) * 1_000)
+            }
+            switch copied {
             case let .success(owned):
                 pixelBuffer = owned
             case let .failure(failure, allocationStatus):

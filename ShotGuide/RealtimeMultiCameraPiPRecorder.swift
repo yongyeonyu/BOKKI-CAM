@@ -125,6 +125,7 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
     private var audioBlockedAt: TimeInterval?
     private var renderedFrameCount = 0
     private var maximumObservedSkewSeconds = 0.0
+    private var repeatedSubFrames = 0
     private var cachedHUDOverlay: CIImage?
     private var cachedHUDTime = -Double.infinity
     private var cachedHUDHasLocation: Bool?
@@ -217,6 +218,7 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
              "maximum_pending_frames_per_side": String(maximumPendingFramesPerSide),
              "maximum_output_buffers": String(maximumOutputBuffers),
              "pairing_max_skew_seconds": String(maximumObservedSkewSeconds),
+             "pairing_repeated_sub_frames": String(repeatedSubFrames),
              "startup_preroll_frames": String(startupPrerollFrameCount),
              "maximum_pending_audio_samples": String(maximumObservedPendingAudioCount),
              "startup_frames_outside_common_window": String(startupMainFramesOutsideCommonWindow)]
@@ -410,6 +412,7 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
                 discardPrefix(subIndex, side: .front)
             }
             maximumObservedSkewSeconds = max(maximumObservedSkewSeconds, skew)
+            if skew > 1.5 / oppositeFrameRate { repeatedSubFrames += 1 }
             let pair = SynchronizedPair(
                 main: main.sampleBuffer,
                 sub: sub.sampleBuffer,

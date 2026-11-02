@@ -553,6 +553,7 @@ final class CameraDiagnostics: @unchecked Sendable {
     }
 
     func record(_ event: String, fields: [String: String] = [:]) {
+        LiteSignposts.diagnosticEvent(event)
         console.info("\(event, privacy: .public)")
         var versionedFields = ["app_version": appVersion, "build_number": buildNumber,
             "device_model": deviceModel,

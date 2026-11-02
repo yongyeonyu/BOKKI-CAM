@@ -7,6 +7,75 @@ import ImageIO
 import CameraCore
 import Metal
 import QuartzCore
+import os
+
+/// LITE1103: Instruments marks for W0. Compiled only with the acceptance probes and emitted only on a probe run.
+enum LiteSignposts {
+    #if SHOTGUIDE_RECORDING_ACCEPTANCE
+    private static let log = OSLog(subsystem: "com.taption.shotguide", category: .pointsOfInterest)
+    #endif
+
+    /// Diagnostics already name these moments, so one hook marks start and mode change without touching the capture code.
+    @inline(__always)
+    static func diagnosticEvent(_ event: String) {
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        guard CameraPerformanceProbe.enabled else { return }
+        switch event {
+        case "app_launch": os_signpost(.begin, log: log, name: "Startup")
+        case "app_did_become_active": os_signpost(.event, log: log, name: "AppActive")
+        case "camera_mode_change_requested": os_signpost(.begin, log: log, name: "ModeSwitch")
+        case "camera_start_ready", "camera_warm_reconfiguration_ready", "multicam_warm_reconfiguration_ready":
+            os_signpost(.end, log: log, name: "ModeSwitch")
+            os_signpost(.event, log: log, name: "CameraReady")
+        default: break
+        }
+        #endif
+    }
+
+    static func firstPreview() {
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        os_signpost(.end, log: log, name: "Startup")
+        #endif
+    }
+
+    @inline(__always)
+    static func lutLoad<T>(_ work: () throws -> T) rethrows -> T {
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        guard CameraPerformanceProbe.enabled else { return try work() }
+        os_signpost(.begin, log: log, name: "LUTLibraryLoad")
+        let began = ProcessInfo.processInfo.systemUptime
+        defer {
+            CameraPerformanceProbe.shared.noteLUTLibraryLoad(milliseconds: (ProcessInfo.processInfo.systemUptime - began) * 1_000)
+            os_signpost(.end, log: log, name: "LUTLibraryLoad")
+        }
+        #endif
+        return try work()
+    }
+
+    @inline(__always)
+    static func frameCallbackBegin() {
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        os_signpost(.begin, log: log, name: "FrameCallback")
+        #endif
+    }
+
+    @inline(__always)
+    static func frameCallbackEnd() {
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        os_signpost(.end, log: log, name: "FrameCallback")
+        #endif
+    }
+
+    @inline(__always)
+    static func frame<T>(_ name: StaticString, _ work: () -> T) -> T {
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        guard CameraPerformanceProbe.enabled else { return work() }
+        os_signpost(.begin, log: log, name: name)
+        defer { os_signpost(.end, log: log, name: name) }
+        #endif
+        return work()
+    }
+}
 
 /// IP11OPT001: inert unless explicitly launched by the real-device test plan.
 final class CameraPerformanceProbe: @unchecked Sendable {
@@ -60,6 +129,8 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         case omniPCMAssembly, omniDSP
         // COREHW1101: GPU time of a capture-path render, and how long the capture queue sat waiting for it.
         case captureRenderGPU, captureRenderWait
+        // LITE1103: the full-resolution copy of a camera frame in the software preview.
+        case previewFrameCopy
     }
 
     /// COREHW1101: one line a second on a probe run, the hardware picture the frame timings lack: how many
@@ -127,7 +198,52 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     private var previewingByRoute: [String: Bool] = [:]
     private var processedPreviewUptime: Double?
     private var launchUptime = ProcessInfo.processInfo.systemUptime
-    func markAppStart() { lock.withLock { launchUptime = ProcessInfo.processInfo.systemUptime } }
+    func markAppStart() {
+        lock.withLock {
+            launchUptime = ProcessInfo.processInfo.systemUptime
+            appInitDate = Date()
+        }
+    }
+    private var appInitDate: Date?
+    private var lutLibraryLoadMilliseconds: Double?
+    private var firstPreviewMarked = false
+    func noteLUTLibraryLoad(milliseconds: Double) { lock.withLock { lutLibraryLoadMilliseconds = lutLibraryLoadMilliseconds ?? milliseconds } }
+    var lutLibraryLoadReadback: Double? { lock.withLock { lutLibraryLoadMilliseconds } }
+    /// LITE1103: time dyld and static init spend before `App.init`, which `appStartUptime` does not see.
+    var processStartToAppInitMilliseconds: Double? {
+        var process = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&name, 4, &process, &size, nil, 0) == 0, let initialized = lock.withLock({ appInitDate }) else { return nil }
+        let started = process.kp_proc.p_starttime
+        return (initialized.timeIntervalSince1970 - (Double(started.tv_sec) + Double(started.tv_usec) / 1_000_000)) * 1_000
+    }
+    /// LITE1103: CPU seconds per thread name; index 0 of `task_threads` is the main thread. Threads that
+    /// already exited are missing here, so the total comes from `environment()`.
+    static func threadCPUSeconds() -> [String: Double] {
+        var list: thread_act_array_t?
+        var count: mach_msg_type_number_t = 0
+        guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let list else { return [:] }
+        defer {
+            for index in 0..<Int(count) { mach_port_deallocate(mach_task_self_, list[index]) }
+            vm_deallocate(mach_task_self_, vm_address_t(bitPattern: list), vm_size_t(Int(count) * MemoryLayout<thread_act_t>.stride))
+        }
+        var result: [String: Double] = [:]
+        for index in 0..<Int(count) {
+            var info = thread_extended_info_data_t()
+            var infoCount = mach_msg_type_number_t(MemoryLayout<thread_extended_info_data_t>.size / MemoryLayout<natural_t>.size)
+            let status = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(infoCount)) {
+                    thread_info(list[index], thread_flavor_t(THREAD_EXTENDED_INFO), $0, &infoCount)
+                }
+            }
+            guard status == KERN_SUCCESS else { continue }
+            let name = withUnsafeBytes(of: info.pth_name) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+            let key = index == 0 ? "main" : (name.isEmpty ? "unnamed" : name)
+            result[key, default: 0] += Double(info.pth_user_time + info.pth_system_time) / 1_000_000_000
+        }
+        return result
+    }
     var appStartUptime: Double { lock.withLock { launchUptime } }
     /// PSTART1025V #1: the launch time lived in memory only, so a run could not say where the
     /// ~700 ms at the head of `camera_start_to_valid_preview` came from — app start, scene
@@ -151,6 +267,10 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         lock.withLock {
             if route == "single" { previewing = value }
             else { previewingByRoute[route] = value }
+            if value, !firstPreviewMarked {
+                firstPreviewMarked = true
+                LiteSignposts.firstPreview()
+            }
         }
     }
     var nativePreviewing: Bool { lock.withLock { previewing } }
@@ -314,6 +434,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         lock.withLock {
             var result = [
                 "delivered_frames": String(frameStatistics.deliveredFrames),
+                "frame_gap_p50_ms": frameStatistics.gaps.percentile(0.5).map { String($0) } ?? "unavailable",
                 "frame_gap_p95_ms": frameStatistics.gaps.percentile(0.95).map { String($0) } ?? "unavailable",
                 "frame_gap_max_ms": String(frameStatistics.gaps.maximumMilliseconds),
                 "pts_regressions": String(frameStatistics.ptsRegressions),
@@ -328,6 +449,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
             for (stage, distribution) in latencies {
                 let key = stage.rawValue
                 result[key + "_samples"] = String(distribution.count)
+                result[key + "_p50_ms"] = distribution.percentile(0.5).map { String($0) } ?? "unavailable"
                 result[key + "_p95_ms"] = distribution.percentile(0.95).map { String($0) } ?? "unavailable"
                 result[key + "_max_ms"] = String(distribution.maximumMilliseconds)
                 result[key + "_total_ms"] = String(distribution.totalMilliseconds)

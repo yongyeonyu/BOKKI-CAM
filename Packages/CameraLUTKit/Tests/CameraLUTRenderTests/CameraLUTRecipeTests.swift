@@ -33,7 +33,15 @@ final class CameraLUTRecipeTests: XCTestCase {
             CameraLUTRecipe(bands: [.init(hue: 140, full: 20, fade: 50, hueShift: 25, chroma: 0.7, lightness: 0.03),
                                     .init(hue: 260, full: 10, fade: 40, lightnessLow: 0.3, lightnessHigh: 0.8, chroma: 1.4)],
                             baseChroma: 0.8, tint: 0.004, warmth: -0.01, shadowWarmth: -0.01, highlightWarmth: 0.012, contrast: 0.2, shadows: 0.02, highlights: -0.03,
-                            skinProtection: 0.8)
+                            skinProtection: 0.8),
+            CameraLUTRecipe(bands: [.init(hue: 140, full: 20, fade: 50, hueShift: 25)], baseChroma: 1.1, shadowTint: -0.03, highlightTint: 0.02,
+                            lightnessTwist: 60, chromaTwist: 300, attractors: 3, attractorHue: 340, attractorStrength: 0.9,
+                            skinProtection: 0.5),
+            CameraLUTRecipe(shadowWarmth: -0.05, shadowTint: 0.05, chromaTwist: 200),
+            CameraLUTRecipe(contrast: 0.1, chromaDensity: 0.4, skinProtection: 0.6),
+            CameraLUTRecipe(baseChroma: 1.3, lightnessFlip: 1),
+            CameraLUTRecipe(bands: [.init(hue: 40, full: 20, fade: 40, chroma: 1.2, chromaCeiling: 0.08)], baseChroma: 0),
+            CameraLUTRecipe(chromaDensity: 0.2, lightnessFlip: 0.4)
         ]
         let colours: [SIMD3<Double>] = [
             [0.5, 0.5, 0.5], [0.8, 0.1, 0.1], [0.1, 0.7, 0.2], [0.1, 0.2, 0.8], [0.6, 0.4, 0.3], [0.02, 0.01, 0.01],
@@ -113,9 +121,203 @@ final class CameraLUTRecipeTests: XCTestCase {
         XCTAssertGreaterThan(chroma(berlin.evaluate(linear: [0.7, 0.03, 0.03])), 0.3)   // red
         XCTAssertLessThan(chroma(berlin.evaluate(linear: [0.05, 0.5, 0.6])), 0.01)       // cyan
         XCTAssertLessThan(chroma(berlin.evaluate(linear: [0.6, 0.05, 0.6])), 0.01)       // magenta
-        let skin = berlin.evaluate(linear: [0.62, 0.36, 0.26])                           // half kept
-        XCTAssertGreaterThan(chroma(skin), 0.1)
-        XCTAssertLessThan(chroma(skin), chroma([0.62, 0.36, 0.26]))
+        // Skin as measured on a real person, overcast and in shade: it keeps nearly all its colour with no face found.
+        for skin in [oklch(0.45, 0.04, 33), oklch(0.47, 0.045, 36), oklch(0.7, 0.04, 38), oklch(0.43, 0.068, 32)] {
+            XCTAssertGreaterThan(chroma(berlin.evaluate(linear: skin)), chroma(skin) * 0.85)
+        }
+        XCTAssertLessThan(chroma(berlin.evaluate(linear: oklch(0.62, 0.017, 229))), 0.003)   // concrete
+        XCTAssertLessThan(chroma(berlin.evaluate(linear: oklch(0.75, 0.05, 92))), 0.003)     // pale yellow wood, under the yellow band's gate
+        for (name, colour) in [("orange", oklch(0.72, 0.16, 58)), ("orange", oklch(0.65, 0.14, 65)), ("pink", oklch(0.72, 0.14, 350)), ("magenta", oklch(0.6, 0.2, 328)),
+                               ("purple", oklch(0.5, 0.15, 305)), ("teal", oklch(0.7, 0.11, 190)), ("cyan", oklch(0.8, 0.12, 200))] {
+            XCTAssertLessThan(chroma(berlin.evaluate(linear: colour)), 0.02, name)
+        }
+        for (name, colour) in [("yellow", oklch(0.85, 0.17, 102)), ("green", oklch(0.6, 0.17, 142)), ("blue", oklch(0.45, 0.2, 262))] {
+            XCTAssertGreaterThan(chroma(berlin.evaluate(linear: colour)), 0.2, name)
+        }
+    }
+
+    func testFormulaLooksKeepSkinWhileTheyMoveColour() throws {
+        let skinTone: SIMD3<Double> = [0.62, 0.36, 0.26]
+        for id in ["shotguide-bali_infrared", "shotguide-prague_dusk", "shotguide-singapore_neon"] {
+            let recipe = try XCTUnwrap(CameraLUTRecipe.recipe(forIdentifier: id))
+            let skin = recipe.evaluate(linear: skinTone)
+            XCTAssertLessThan(abs(skin.x - skinTone.x) + abs(skin.y - skinTone.y) + abs(skin.z - skinTone.z), 0.2, id)
+            let foliage = recipe.evaluate(linear: [0.12, 0.34, 0.08])
+            let moved = abs(foliage.x / foliage.y - 0.12 / 0.34) + abs(foliage.z / foliage.y - 0.08 / 0.34)
+            XCTAssertGreaterThan(moved, 0.1, "\(id) moves greens off their hue")
+        }
+    }
+
+    func testShapedKernelCompiles() {
+        // A kernel that fails to compile falls back to the baked cube and would still pass the formula comparison.
+        for count in 0...CameraLUTRecipe.maximumBands {
+            XCTAssertNotNil(CameraLUTRecipe.kernel(bandCount: count, shaped: true), "\(count) bands")
+        }
+    }
+
+    private func oklch(_ l: Double, _ c: Double, _ degrees: Double) -> SIMD3<Double> {
+        let (a, b) = (c * cos(degrees * .pi / 180), c * sin(degrees * .pi / 180))
+        func cube(_ x: Double) -> Double { x * x * x }
+        let (m, n, o) = (cube(l + 0.3963377774 * a + 0.2158037573 * b), cube(l - 0.1055613458 * a - 0.0638541728 * b),
+                         cube(l - 0.0894841775 * a - 1.2914855480 * b))
+        return SIMD3(4.0767416621 * m - 3.3077115913 * n + 0.2309699292 * o,
+                     -1.2684380046 * m + 2.6097574011 * n - 0.3413193965 * o,
+                     -0.0041960863 * m - 0.7034186147 * n + 1.7076147010 * o)
+    }
+
+    private func hue(_ rgb: SIMD3<Double>) -> Double {
+        func root(_ x: Double) -> Double { x < 0 ? -pow(-x, 1.0 / 3) : pow(x, 1.0 / 3) }
+        let l = root(0.4122214708 * rgb.x + 0.5363325363 * rgb.y + 0.0514459929 * rgb.z)
+        let m = root(0.2119034982 * rgb.x + 0.6806995451 * rgb.y + 0.1073969566 * rgb.z)
+        let s = root(0.0883024619 * rgb.x + 0.2817188376 * rgb.y + 0.6299787005 * rgb.z)
+        return atan2(0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s) * 180 / .pi
+    }
+
+    /// OKLab a and b: hue says little on the near-black and near-white tones, the distance here does.
+    private func plane(_ rgb: SIMD3<Double>) -> SIMD2<Double> {
+        func root(_ x: Double) -> Double { x < 0 ? -pow(-x, 1.0 / 3) : pow(x, 1.0 / 3) }
+        let l = root(0.4122214708 * rgb.x + 0.5363325363 * rgb.y + 0.0514459929 * rgb.z)
+        let m = root(0.2119034982 * rgb.x + 0.6806995451 * rgb.y + 0.1073969566 * rgb.z)
+        let s = root(0.0883024619 * rgb.x + 0.2817188376 * rgb.y + 0.6299787005 * rgb.z)
+        return SIMD2(1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+    }
+
+    func testAttractorsGatherHuesWithoutCrossing() {
+        let recipe = CameraLUTRecipe(attractors: 2, attractorHue: 70, attractorStrength: 1)
+        func turned(_ degrees: Double) -> Double { hue(recipe.evaluate(linear: oklch(0.65, 0.08, degrees))) }
+        XCTAssertEqual(turned(70), 70, accuracy: 0.5)
+        XCTAssertEqual(turned(250), -110, accuracy: 0.5)
+        XCTAssertEqual(turned(85), 70, accuracy: 2)       // gathered next to the point
+        XCTAssertEqual(turned(160), 160, accuracy: 0.5)   // halfway between the points, nothing pulls
+        var previous = turned(70)
+        for degrees in stride(from: 75.0, through: 245, by: 5) {
+            let turn = turned(degrees)
+            let now = turn < 0 ? turn + 360 : turn
+            XCTAssertGreaterThanOrEqual(now + 0.2, previous, "\(degrees)")
+            previous = now
+        }
+    }
+
+    func testLightnessTwistTurnsDarkAndLightOppositeWays() {
+        let recipe = CameraLUTRecipe(lightnessTwist: 40)
+        XCTAssertEqual(hue(recipe.evaluate(linear: oklch(0.5, 0.08, 200))) , -160, accuracy: 1)
+        XCTAssertGreaterThan(hue(recipe.evaluate(linear: oklch(0.25, 0.05, 200))), -160 + 15)
+        XCTAssertLessThan(hue(recipe.evaluate(linear: oklch(0.75, 0.08, 200))), -160 - 15 + 360)
+    }
+
+    /// What the formula looks do to the ring every city is judged on.
+    private var ring: [SIMD3<Double>] {
+        stride(from: 0.0, to: 360, by: 15).flatMap { degrees in
+            [oklch(0.45, 0.08, degrees), oklch(0.6, 0.1, degrees), oklch(0.75, 0.08, degrees)]
+        }.filter { $0.min() >= 0 && $0.max() <= 1 }
+    }
+
+    func testFormulaCitiesAreAllDifferent() throws {
+        // Comic and sketch differ in their drawing, not in their recipes.
+        let cities = CameraLUTRecipe.table.filter { $0.value.replacesCube && CameraLUTFinish.finish(forIdentifier: $0.key)?.stylize == nil }
+        let outputs = cities.mapValues { recipe in ring.map { recipe.evaluate(sRGB: $0) } }
+        let names = outputs.keys.sorted()
+        for (i, a) in names.enumerated() {
+            for b in names[(i + 1)...] {
+                let distance = zip(outputs[a]!, outputs[b]!).map { x, y in
+                    let d = x - y
+                    return (d * d).sum().squareRoot()
+                }.reduce(0, +) / Double(ring.count)
+                XCTAssertGreaterThan(distance, 0.06, "\(a) and \(b)")
+            }
+        }
+    }
+
+    func testFormulaCitiesKeepTonesInOrder() throws {
+        for (id, recipe) in CameraLUTRecipe.table where recipe.replacesCube && recipe.lightnessFlip == 0 {
+            var previous = -Double.infinity
+            for level in stride(from: 0.0, through: 1, by: 0.05) {
+                let grey = recipe.evaluate(linear: [level, level, level])
+                let value = 0.2126 * grey.x + 0.7152 * grey.y + 0.0722 * grey.z
+                XCTAssertGreaterThan(value + 1e-3, previous, "\(id) at \(level)")
+                previous = value
+            }
+        }
+    }
+
+    func testMergedLooksLeadToLooksThatExist() {
+        let files = Set(CameraLUTPresets.cities.map { "shotguide-" + $0.file })
+        for (old, new) in CameraLUTPresets.merged {
+            XCTAssertFalse(files.contains(old))
+            XCTAssertTrue(files.contains(new))
+            XCTAssertEqual(CameraLUTPresets.currentIdentifier(old), new)
+        }
+        XCTAssertEqual(CameraLUTPresets.currentIdentifier("shotguide-summer_platform"), "shotguide-summer_platform")
+    }
+
+    func testGroupsCoverEveryCityInListOrderAndEachHasAFew() throws {
+        let inGroups = CameraLUTPresets.groups.flatMap(\.files)
+        XCTAssertEqual(inGroups, CameraLUTPresets.cities.map(\.file))
+        XCTAssertEqual(Set(inGroups).count, inGroups.count)
+        for group in CameraLUTPresets.groups { XCTAssertGreaterThanOrEqual(group.files.count, 3, group.name) }
+    }
+
+    func testFormulaCitiesOutsideTheFaceGuardLeaveSkinAlone() throws {
+        // CameraLUTFaceGuard lists the looks that move the Monk tones by 9 a*b* units or more, and leaves out
+        // the ones whose whole point is the face sharing the treatment.
+        let treatment = ["shotguide-vienna_duotone", "shotguide-budapest_bleach", "shotguide-las_vegas_flip"]
+        let monk: [SIMD3<Double>] = [[0.92, 0.84, 0.77], [0.90, 0.80, 0.70], [0.93, 0.82, 0.63], [0.82, 0.70, 0.49], [0.68, 0.51, 0.30],
+                                     [0.35, 0.21, 0.09], [0.22, 0.11, 0.06], [0.12, 0.05, 0.03], [0.04, 0.03, 0.02], [0.02, 0.02, 0.01]]
+        for (id, recipe) in CameraLUTRecipe.table
+        where recipe.replacesCube && CameraLUTFaceGuard.strength(forIdentifier: id) == nil && !treatment.contains(id) {
+            for tone in monk {
+                let out = recipe.evaluate(linear: tone)
+                let shift = plane(out) - plane(tone)
+                XCTAssertLessThan((shift * shift).sum().squareRoot(), 0.035, "\(id) on \(tone)")
+            }
+        }
+    }
+
+    func testLasVegasKeepsPrimariesAndEveryStrengthKeepsItsRange() throws {
+        let vegas = try XCTUnwrap(CameraLUTRecipe.recipe(forIdentifier: "shotguide-las_vegas_flip"))
+        let red = oklch(0.55, 0.16, 29), grey = SIMD3<Double>(0.8, 0.8, 0.8)
+        let kept = vegas.evaluate(linear: red)
+        XCTAssertEqual(kept.x, red.x, accuracy: 0.02)
+        XCTAssertLessThan(vegas.evaluate(linear: grey).x, 0.1)
+        // A mix with the inverted picture would reach grey at 5. Here black stays black and something reaches white.
+        for level in 1...9 {
+            var darkest = Double.infinity, brightest = -Double.infinity
+            for step in stride(from: 0.0, through: 1, by: 0.02) {
+                let tone = step * step * step   // even in lightness, so the tone that turns white is sampled
+                let value = vegas.evaluate(linear: [tone, tone, tone], amount: Double(level) / 10).y
+                darkest = min(darkest, value)
+                brightest = max(brightest, value)
+            }
+            XCTAssertLessThan(darkest, 0.03, "strength \(level)")
+            XCTAssertGreaterThan(brightest, 0.75, "strength \(level)")
+        }
+    }
+
+    func testChromaDensityDarkensColourAndLeavesGrey() {
+        let recipe = CameraLUTRecipe(chromaDensity: 0.5)
+        let vivid = oklch(0.6, 0.12, 60)
+        XCTAssertLessThan(recipe.evaluate(linear: vivid).sum(), vivid.sum())
+        XCTAssertEqual(recipe.evaluate(linear: [0.3, 0.3, 0.3]).x, 0.3, accuracy: 0.001)
+    }
+
+    func testLightnessFlipTurnsToneOverAndKeepsHue() {
+        let recipe = CameraLUTRecipe(lightnessFlip: 1)
+        XCTAssertLessThan(recipe.evaluate(linear: [1, 1, 1]).x, 0.001)
+        XCTAssertGreaterThan(recipe.evaluate(linear: [0, 0, 0]).x, 0.9)
+        XCTAssertEqual(hue(recipe.evaluate(linear: oklch(0.45, 0.06, 200))), 200 - 360, accuracy: 1)
+    }
+
+    func testEverydayCitiesKeepColoursInTheirFamily() throws {
+        // User: too distorted. Only Bali and Las Vegas may leave a colour's family behind.
+        let exempt = ["shotguide-bali_infrared", "shotguide-las_vegas_flip", "shotguide-vienna_duotone"]
+        for (id, recipe) in CameraLUTRecipe.table where recipe.replacesCube && !exempt.contains(id) && recipe.baseChroma > 0 {
+            for degrees in stride(from: 0.0, to: 360, by: 6) {
+                let colour = oklch(0.65, 0.09, degrees)
+                guard colour.min() >= 0, colour.max() <= 1 else { continue }
+                let turned = abs(remainder(hue(recipe.evaluate(linear: colour)) - hue(colour), 360))
+                XCTAssertLessThan(turned, 75, "\(id) at \(degrees)")
+            }
+        }
     }
 
     func testBrighterStaysBrighterAboveWhite() throws {
@@ -178,6 +380,65 @@ final class CameraLUTRecipeTests: XCTestCase {
         XCTAssertEqual(recipe.baseChroma, 0.5)
         XCTAssertEqual(recipe.contrast, 0)
         XCTAssertEqual(recipe.bands.first?.chroma, 1)
+        XCTAssertEqual(recipe.attractors, 0)
+        XCTAssertEqual(recipe.shadowTint, 0)
+    }
+
+    func testSoftGlowChangesOnlyTheFace() {
+        let canvas = CGRect(x: 0, y: 0, width: 400, height: 400)
+        let flat = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: canvas)
+        let edge = CIImage(color: CIColor(red: 0.2, green: 0.2, blue: 0.2)).cropped(to: CGRect(x: 200, y: 0, width: 200, height: 400))
+        let scene = edge.composited(over: flat)
+        let face = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+        let out = CameraLUTFaceGuard.softGlow(scene, strength: 0.4, faces: [face], canvas: canvas)
+        func value(_ image: CIImage, _ x: CGFloat, _ y: CGFloat) -> Float {
+            var p = [Float](repeating: 0, count: 4)
+            context.render(image, toBitmap: &p, rowBytes: 16, bounds: CGRect(x: x, y: y, width: 1, height: 1), format: .RGBAf,
+                           colorSpace: linear)
+            return p[0]
+        }
+        XCTAssertEqual(out.extent, canvas)
+        XCTAssertGreaterThan(value(out, 150, 200), value(scene, 150, 200))                 // brighter on the face
+        XCTAssertGreaterThan(value(out, 203, 200), value(scene, 203, 200))                 // the edge softens
+        XCTAssertEqual(value(out, 5, 5), value(scene, 5, 5), accuracy: 0.001)              // nothing outside
+        XCTAssertEqual(value(out, 395, 395), value(scene, 395, 395), accuracy: 0.001)
+        XCTAssertNil(CameraLUTFaceGuard.softGlow(forIdentifier: "shotguide-oslo_fjord"))
+    }
+
+    func testSmoothingRemovesFineLinesAndKeepsStrongEdges() {
+        let canvas = CGRect(x: 0, y: 0, width: 400, height: 400)
+        let skin = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: canvas)
+        let wrinkle = CIImage(color: CIColor(red: 0.46, green: 0.46, blue: 0.46)).cropped(to: CGRect(x: 120, y: 240, width: 160, height: 2))
+        let eye = CIImage(color: CIColor(red: 0.03, green: 0.03, blue: 0.03)).cropped(to: CGRect(x: 180, y: 170, width: 40, height: 10))
+        let scene = eye.composited(over: wrinkle.composited(over: skin))
+        let out = CameraLUTFaceGuard.softGlow(scene, strength: 0.4, faces: [CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)], canvas: canvas)
+        func value(_ image: CIImage, _ x: CGFloat, _ y: CGFloat) -> Float {
+            var p = [Float](repeating: 0, count: 4)
+            context.render(image, toBitmap: &p, rowBytes: 16, bounds: CGRect(x: x, y: y, width: 1, height: 1), format: .RGBAf,
+                           colorSpace: linear)
+            return p[0]
+        }
+        let line = value(out, 200, 241), around = value(out, 200, 256)
+        XCTAssertLessThan(around - line, (value(scene, 200, 256) - value(scene, 200, 241)) * 0.7)   // the line fades, some texture stays
+        XCTAssertLessThan(value(out, 200, 175), around * 0.5)                                       // the eye stays dark
+    }
+
+    func testSharedPresetsLoadWithFlagsAndNoChineseCities() throws {
+        let cubes = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("ShotGuide/LUTs", isDirectory: true)
+        let looks = try CameraLUTPresets.load(cubesIn: cubes)
+        XCTAssertEqual(looks.first?.descriptor.identifier, "identity")
+        XCTAssertEqual(looks[1].descriptor.name, "Seoul")
+        XCTAssertEqual(looks.last?.descriptor.identifier, CameraLUTRecipe.customIdentifier)
+        for look in looks.dropFirst().dropLast() {
+            XCTAssertNotNil(CameraLUTPresets.flag(forIdentifier: look.descriptor.identifier), look.descriptor.name)
+            XCTAssertNotNil(CameraLUTPresets.group(forIdentifier: look.descriptor.identifier), look.descriptor.name)
+        }
+        let names = Set(looks.map(\.descriptor.name))
+        for city in ["Hong Kong", "Macau", "Beijing", "Shanghai", "Shenzhen", "Guangzhou", "Chengdu"] {
+            XCTAssertFalse(names.contains(city))
+        }
     }
 
     func testRecipeRoundTripsThroughJSON() throws {
@@ -201,6 +462,17 @@ final class CameraLUTRecipeSheetTests: XCTestCase {
         let contract = CameraImageColorContract(input: .sRGBSDR8Full, working: .sRGBSDR8Full, output: .sRGBSDR8Full)
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
         try context.writePNGRepresentation(of: small, to: URL(fileURLWithPath: "\(out)/source.png"), format: .RGBA8, colorSpace: sRGB)
+        // FACEGLOW1102: Seoul with its face glow, against the same look without it.
+        if let text = try? String(contentsOfFile: "\(luts)/summer_platform.cube", encoding: .utf8) {
+            let seoul = try CubeLUTParser().parse(text, identifier: "shotguide-summer_platform", name: "Seoul", source: .builtIn)
+            let plain = try CubeLUTParser().parse(text, identifier: "plain-seoul", name: "Seoul", source: .builtIn)
+            let faces = CameraFaceRegionDetector.detect(in: small)
+            try context.writePNGRepresentation(of: CameraLUTRenderer().filteredImage(small, lut: plain, intensity: 1, colorContract: contract),
+                                               to: URL(fileURLWithPath: "\(out)/seoul_plain.png"), format: .RGBA8, colorSpace: sRGB)
+            try context.writePNGRepresentation(of: CameraLUTRenderer().filteredImage(small, lut: seoul, intensity: 1, colorContract: contract,
+                                                                                     canvas: small.extent, faces: faces),
+                                               to: URL(fileURLWithPath: "\(out)/seoul_glow.png"), format: .RGBA8, colorSpace: sRGB)
+        }
         for file in CameraLUTRecipe.table.keys.sorted() {
             let stem = String(file.dropFirst("shotguide-".count))
             let renderer = CameraLUTRenderer()

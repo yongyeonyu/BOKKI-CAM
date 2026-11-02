@@ -189,6 +189,10 @@ public final class CameraLUTRenderer: @unchecked Sendable {
                     .composited(over: output)
             }
         }
+        // FACEGLOW1102: the look's soft glow, faces only.
+        if !faces.isEmpty, !frame.isInfinite, let glow = CameraLUTFaceGuard.softGlow(forIdentifier: lut.descriptor.identifier) {
+            output = CameraLUTFaceGuard.softGlow(output, strength: glow * amount, faces: faces, canvas: frame)
+        }
         // SENSLUT1101: corrections from the sensor's gain and white balance for this picture.
         if let sensor, !frame.isInfinite {
             output = CameraLUTSensorAdaptation.apply(to: output, cube: prepared, context: sensor,

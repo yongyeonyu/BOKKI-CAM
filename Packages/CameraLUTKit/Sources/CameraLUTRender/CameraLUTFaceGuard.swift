@@ -29,21 +29,75 @@ public enum CameraLUTFaceGuard {
     /// sepia, bleach, duotone). The strongest shifts get the most back.
     static let strength: [String: Double] = [
         "shotguide-stockholm_night": 0.70,      // Stockholm (24.3)
-        "shotguide-amsterdam_cross": 0.65,      // Amsterdam (18.4)
+        "shotguide-summer_platform": 0.45,      // Seoul (user)
         "shotguide-golden_years_film": 0.60,    // Rome (15.8)
-        "shotguide-helsinki_blue": 0.55,        // Helsinki (13.0)
         "shotguide-sydney_print": 0.50,         // Sydney (12.8, user)
         "shotguide-faded_memories": 0.50,       // Havana (12.3)
-        "shotguide-santorini_airy": 0.45,       // Santorini (11.1)
         "shotguide-hong_kong_90s": 0.60,        // Hanoi (10.9)
-        "shotguide-pirate_gold": 0.50,          // Paris (9.4)
-        "shotguide-quebec_autumn": 0.50,        // Quebec (9.2)
         // Selective colour: the face keeps some colour against the grey (user, Berlin)
         "shotguide-dublin_green": 0.45,         // Dublin (12.2)
         "shotguide-berlin_gray": 0.45,          // Berlin (10.0)
     ]
 
     public static func strength(forIdentifier identifier: String) -> Double? { strength[identifier] }
+
+    /// FACESMOOTH1102 (user: natural, wrinkles gone): a pixel close to its surroundings is a wrinkle or a pore
+    /// and takes the smooth copy; one far from them is an eye, a brow or a lip and stays. Compared on a
+    /// perceptual scale, so shadows are judged like highlights. Some texture is always kept, or skin reads as plastic.
+    private static let smoothingKernel: CIColorKernel? = try? CIColorKernel(source: """
+    kernel vec4 bokkiSkinSmooth(__sample s, __sample b, float amount) {
+      float ls = dot(s.rgb, vec3(0.2126, 0.7152, 0.0722));
+      float lb = dot(b.rgb, vec3(0.2126, 0.7152, 0.0722));
+      float d = abs(sqrt(max(ls, 0.0)) - sqrt(max(lb, 0.0)));
+      return vec4(mix(s.rgb, b.rgb, amount * (1.0 - smoothstep(0.025, 0.09, d))), s.a);
+    }
+    """)
+
+    /// FACEGLOW1102 (user: Seoul, faces only, a little): strength of the glow on a face, 0…1. Needs a blur,
+    /// so a look with it takes the deferred grade, not the live lattice.
+    static let softGlow: [String: Double] = ["shotguide-summer_platform": 0.40]
+
+    public static func softGlow(forIdentifier identifier: String) -> Double? { softGlow[identifier] }
+
+    /// Fine lines smoothed away, then a blurred copy screened over the face. Screening adds light and leaves
+    /// the eyes and mouth sharp; a plain mix read as out of focus. Blurred small and only around the faces,
+    /// so it stays cheap on a preview frame, and sized from the faces, so a preview and a 4K file look alike.
+    public static func softGlow(_ image: CIImage, strength: Double, faces: [CGRect], canvas: CGRect) -> CIImage {
+        let area = region(faces: faces, canvas: canvas)
+        guard strength > 0.001, !area.isEmpty, let mask = mask(faces: faces, canvas: canvas) else { return image }
+        let fullSigma = Double(min(area.width, area.height)) * 0.02
+        let scale = min(1, 2 / max(fullSigma, 0.001))
+        let padded = area.insetBy(dx: -CGFloat(fullSigma * 3), dy: -CGFloat(fullSigma * 3)).intersection(canvas)
+        let blurred = image.cropped(to: padded)
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: fullSigma * scale)
+            .transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+            .cropped(to: area)
+        func alpha(_ image: CIImage, _ a: Double) -> CIImage {
+            image.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: a)])
+        }
+        func scaled(_ image: CIImage, _ k: Double) -> CIImage {
+            image.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: k, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: k, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: k, w: 0)
+            ])
+        }
+        let base = image.cropped(to: area)
+        let smoothing = min(0.7, strength * 1.5)
+        let softened = smoothingKernel?.apply(extent: area, arguments: [base, blurred, smoothing])
+            ?? blurred.applyingFilter("CIBlendWithAlphaMask", parameters: [
+                kCIInputBackgroundImageKey: base,
+                kCIInputMaskImageKey: alpha(CIImage(color: .white).cropped(to: area), strength * 0.3)
+            ]).cropped(to: area)
+        let glowing = scaled(blurred, strength * 0.3)
+            .applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: softened])
+            .cropped(to: area)
+        return glowing.applyingFilter("CIBlendWithAlphaMask", parameters: [
+            kCIInputBackgroundImageKey: base, kCIInputMaskImageKey: mask.cropped(to: area)
+        ]).cropped(to: area).composited(over: image)
+    }
 
     /// 0…1: how far apart the face and the background are after the look, in a*b* units, so a face
     /// that already sits with its scene keeps the look and one that stands out is corrected.

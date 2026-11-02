@@ -1,4 +1,5 @@
 #if SHOTGUIDE_RECORDING_ACCEPTANCE
+import CameraMediaProcessing
 import Foundation
 import CameraCore
 import Photos
@@ -765,10 +766,24 @@ final class CameraRecordingRepeatProbe {
             await add("realtime_pip_result", cycle: cycle, start: stop,
                 fields: ["composition": metadata["realtimeComposition"] ?? "missing",
                          "fallback_reason": metadata["realtimeCompositionFallbackReason"] ?? "",
+                         "queue_listed": String(await CaptureProcessingQueue.shared.snapshot().contains { $0.id == "video:\(id)" }),
                          "processing_job_id": id])
         }
         guard !expectsPIP || metadata["compositionRequested"] == "true" else {
             throw error("Requested PIP was absent from recording job \(id)")
+        }
+        // QUEUEHOLD1102: a second take while this one's export is running, as a user who keeps shooting.
+        if let seconds = argument(.uiTestRecordDuringExport).flatMap(Double.init) {
+            try await wait("cycle_\(cycle)_export_running", timeout: 60) { CompositedExportPause.hasPausableExport }
+            try await Task.sleep(for: .seconds(2))
+            let overlapStart = ProcessInfo.processInfo.systemUptime
+            try await wait("cycle_\(cycle)_overlap_ready", timeout: 30) { self.ready }
+            camera.capture()
+            try await wait("cycle_\(cycle)_overlap_recording", timeout: 30) { self.camera.isRecording }
+            try await Task.sleep(for: .seconds(seconds))
+            camera.capture()
+            try await wait("cycle_\(cycle)_overlap_idle", timeout: 120) { self.ready }
+            await add("overlap_take_recorded", cycle: cycle, start: overlapStart)
         }
         try await wait("cycle_\(cycle)_originals_saved", timeout: isLongRun ? 1_800 : 180) {
             // IP11NIGHT1101: a graded take publishes only its graded file, so it has no originals step.
@@ -810,7 +825,9 @@ final class CameraRecordingRepeatProbe {
         }
         try await finishDerivatives(uuid, expectsPIP: expectsPIP, cycle: cycle)
         let identifiers = probe.videoIdentifiers(for: id)
+        // SAVEHW1101: a take graded while it recorded has one file, the final one.
         let requiresDistinctDerivative = !LaunchArguments.contains(arguments, .uiTestRecordingNativeOutputOnly)
+            && metadata["lutBakedLive"] != "true"
         guard !identifiers.isEmpty, Set(originals).isSubset(of: Set(identifiers)),
               (!requiresDistinctDerivative || !Set(identifiers).subtracting(originals).isEmpty),
               assetsBeforeCycle.isDisjoint(with: identifiers) else {

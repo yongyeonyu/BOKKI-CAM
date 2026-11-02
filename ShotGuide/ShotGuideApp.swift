@@ -1,4 +1,6 @@
+import CameraMediaProcessing
 import SwiftUI
+import CameraMediaProcessing
 import BackgroundTasks
 import AVFoundation
 import CameraCore
@@ -58,6 +60,7 @@ struct ShotGuideApp: App {
 
     init() {
         CameraLUTRecipeStore.installSaved()   // LUTRECIPE1102: before a queued take can render
+        CompositedExportPause.install { CameraProcessingActivity.shared.isRecording }   // QUEUEHOLD1102
         if CameraPerformanceProbe.enabled {
             CameraPerformanceProbe.shared.markAppStart()
             CameraPerformanceProbe.shared.startRuntimeSampling()

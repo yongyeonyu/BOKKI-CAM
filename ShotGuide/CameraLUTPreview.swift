@@ -866,7 +866,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             }
         } else if let item {
             // LUTFACE1101: faces come from a background detector a few times a second.
-            let faces = CameraFaceGuardEnabled.for(item) ? faceRegionTracker.latestFaces(updatingWith: oriented) : []
+            let faces = !CameraFaceGuardEnabled.for(item) ? []
+                : CameraFaceGuardEnabled.measuredFaces.isEmpty ? faceRegionTracker.latestFaces(updatingWith: oriented)
+                : CameraFaceGuardEnabled.measuredFaces
             if let lutImage = CameraLUTRenderer.filteredImage(
                 oriented,
                 item: item,

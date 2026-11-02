@@ -575,7 +575,11 @@ final class CameraCaptureController {
                 return value
             }
             if let data = UserDefaults.standard.data(forKey: "camera.lut.regions.\(settings.mode.rawValue)"),
-               let value = try? JSONDecoder().decode(RegionalLUTPreference.self, from: data) {
+               var value = try? JSONDecoder().decode(RegionalLUTPreference.self, from: data) {
+                // LUTMERGE1103: a merged look's saved region gets the look it became.
+                value.personIdentifier = CameraLUTPresets.currentIdentifier(value.personIdentifier)
+                value.backgroundIdentifier = CameraLUTPresets.currentIdentifier(value.backgroundIdentifier)
+                value.allIdentifier = CameraLUTPresets.currentIdentifier(value.allIdentifier)
                 return value
             }
             var value = RegionalLUTPreference()
@@ -668,7 +672,9 @@ final class CameraCaptureController {
               !SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
                   mode: settings.mode, isSingleSensorCreator: settings.isSingleSensorCreator),
               let item = availableLUTs.first(where: { $0.id == selectedLUTIdentifier }),
-              !item.hasNoEffect, item.cube.descriptor.dimension == .threeD else { return false }
+              !item.hasNoEffect, item.cube.descriptor.dimension == .threeD,
+              CameraLUTFaceGuard.softGlow(forIdentifier: item.id) == nil,   // FACEGLOW1102: needs a blur
+              CameraLUTFinish.finish(forIdentifier: item.id)?.stylize == nil else { return false }   // STYLIZE1102: looks at neighbouring pixels
         return true
     }
 
@@ -2096,6 +2102,7 @@ final class CameraCaptureController {
                 await self.multiCamService.setAudioWaveformMeter(self.audioWaveformMeter)
                 await self.dualAspectLensService.setAudioWaveformMeter(self.audioWaveformMeter)
                 self.availableLUTs = try await self.lutLibrary.load()
+                self.selectedLUTIdentifier = CameraLUTPresets.currentIdentifier(self.selectedLUTIdentifier)   // LUTMERGE1103
                 if !self.availableLUTs.contains(where: { $0.id == self.selectedLUTIdentifier }) {
                     self.selectedLUTIdentifier = "identity"
                 }
@@ -9502,6 +9509,17 @@ final class CameraCaptureController {
                         return item
                     }
                     await multiCamService.setHorizonLiveLUT(liveLUT, intensity: colorEffectSnapshot.intensity)
+                    // MULTILUT1103: both sensor files and the composite take the look on the GPU while recording.
+                    let liveFrameLUT = colorEffectSnapshot.item.flatMap { item -> CameraLUTItem? in
+                        PiPRecordingPolicy.composesInRealtime && !captureSettings.horizonLockMode.isEnabled
+                            && recordingRegionalLUTSnapshot == nil && activeSoftwareApertureFNumber == nil
+                            && colorEffectSnapshot.intensity > 0 && !item.isIdentity
+                            && item.cube.descriptor.dimension == .threeD
+                            && CameraLUTFaceGuard.softGlow(forIdentifier: item.id) == nil
+                            && CameraLUTFinish.finish(forIdentifier: item.id)?.stylize == nil ? item : nil
+                    }
+                    await multiCamService.setLiveFrameLUT(liveFrameLUT, intensity: colorEffectSnapshot.intensity)
+                    let lookNeedsDeferredGrade = colorEffectSnapshot.item?.isIdentity == false && liveFrameLUT == nil
                     _ = try await multiCamService.startRecording(
                         metadataSnapshot: metadataSnapshot,
                         previewFrameDelivery: multiCamPreviewFrameDeliveryRequired(for: captureSettings),
@@ -9510,7 +9528,7 @@ final class CameraCaptureController {
                         // PIPJSON1029: originals + layout sidecar now; the composite is a queued job.
                         realtimePiPRequest: PiPRecordingPolicy.composesInRealtime ? recordingCompositionSession.map { session in
                             RealtimeMultiCameraPiPRecordingRequest(state: session.state,
-                                admissionFailure: (captureSettings.horizonLockMode.isEnabled || colorEffectSnapshot.item != nil
+                                admissionFailure: (captureSettings.horizonLockMode.isEnabled || lookNeedsDeferredGrade
                                     || self.recordingRegionalLUTSnapshot != nil || self.activeSoftwareApertureFNumber != nil
                                     || AirPodsTrackRecorder.shared.isActive) ? "Effects or external audio require synchronized deferred composition" : nil,
                                 screenCaptureRegion: PiPScreenCaptureSurfaceStore.shared.snapshot())
@@ -12495,7 +12513,7 @@ final class CameraCaptureController {
         }
         // TOPSHR1031: on a mode switch the LUT (a top-bar choice) stays as it is.
         if !keepsLUT {
-            selectedLUTIdentifier = profile.lutIdentifier
+            selectedLUTIdentifier = CameraLUTPresets.currentIdentifier(profile.lutIdentifier)   // LUTMERGE1103
             lutIntensity = profile.lutIntensity
         }
         if let data = try? JSONEncoder().encode(profile.regionalLUT) {

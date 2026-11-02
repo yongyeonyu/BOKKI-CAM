@@ -93,6 +93,7 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 사진: `-ShotGuideUITestLUTShots <id,…|all> [-ShotGuideUITestShutterBurst N]`
 - 모드 전환: `-ShotGuideUITestModeBenchmark`, `-ShotGuideUITestSessionChurn -ShotGuideUITestSessionChurnIterations N`
 - 레시피 속도: `-ShotGuideUITestRecipeBench` → `Documents/LUTRECIPE1102/bench.json`
+- 얼굴 처리 속도: 위 벤치의 `cube_face_glow` 행(`CameraLUTFaceGuard.softGlow`).
 - Chart 측정: `-ShotGuideUITestRecipeChart` → `Documents/LUTRECIPE1102/chart.json` ([lut-recipe.md](lut-recipe.md))
 - 색 일치: `-ShotGuideUITestLiveLUTParity` → `Documents/SAVEHW1101/parity.json`
 - 실시간 LUT 측정: `-ShotGuideUITestPerformanceVideoOnly -ShotGuideUITestPerformanceWaitForProcessing -ShotGuideUITestVideoLUT <look> -ShotGuideUITestVideoFormat 3840x2160@30 -ShotGuideUITestVideoSeconds N` → `Documents/IP11OPT001/<run>/measurements.json`
@@ -132,3 +133,4 @@ Scripts/run_host_tests.sh
 - `Localizable.xcstrings`는 텍스트로만 편집한다(JSON 재직렬화 금지).
 - AVAudioEngine 오프라인 렌더링에서는 `scheduleBuffer`의 async 버전을 쓰면 안 된다(영원히 반환하지 않는다).
 
+패키지 테스트가 설명 없이 실패하면 `.build`를 지우고 다시 돌립니다. 2026-11-02에 낡은 산출물 때문에 맞는 코드가 실패한 적이 있습니다.

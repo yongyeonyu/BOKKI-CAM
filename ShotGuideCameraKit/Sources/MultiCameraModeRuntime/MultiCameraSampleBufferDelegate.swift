@@ -4,6 +4,11 @@ import Foundation
 import MultiCameraModes
 import MultiCameraRuntime
 
+/// MULTILUT1103: what the writers receive for a frame; the viewfinder keeps the sensor frame.
+public typealias MultiCameraRecordingFrameTransform = @Sendable (
+    CMSampleBuffer,
+    DualCaptureCameraSide
+) -> CMSampleBuffer
 public typealias MultiCameraRealtimeVideoSampleHandler = @Sendable (
     CMSampleBuffer,
     DualCaptureCameraSide
@@ -166,6 +171,7 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
     private let horizonFrameSink: MultiCameraHorizonFrameSink?
     private let horizonFrameStatusHandler: MultiCameraHorizonFrameStatusHandler?
     private let horizonAudioSampleHandler: MultiCameraHorizonAudioSampleHandler?
+    private let recordingFrameTransform: MultiCameraRecordingFrameTransform?
     private let realtimeVideoSampleHandler: MultiCameraRealtimeVideoSampleHandler?
     private let realtimeAudioSampleHandler: MultiCameraRealtimeAudioSampleHandler?
     private let horizonGeneration: UInt64
@@ -189,6 +195,7 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
         horizonFrameSink: MultiCameraHorizonFrameSink? = nil,
         horizonFrameStatusHandler: MultiCameraHorizonFrameStatusHandler? = nil,
         horizonAudioSampleHandler: MultiCameraHorizonAudioSampleHandler? = nil,
+        recordingFrameTransform: MultiCameraRecordingFrameTransform? = nil,
         realtimeVideoSampleHandler: MultiCameraRealtimeVideoSampleHandler? = nil,
         realtimeAudioSampleHandler: MultiCameraRealtimeAudioSampleHandler? = nil,
         horizonGeneration: UInt64 = 0,
@@ -213,6 +220,7 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
         self.horizonFrameSink = horizonFrameSink
         self.horizonFrameStatusHandler = horizonFrameStatusHandler
         self.horizonAudioSampleHandler = horizonAudioSampleHandler
+        self.recordingFrameTransform = recordingFrameTransform
         self.realtimeVideoSampleHandler = realtimeVideoSampleHandler
         self.realtimeAudioSampleHandler = realtimeAudioSampleHandler
         self.horizonGeneration = horizonGeneration
@@ -300,11 +308,12 @@ public final class MultiCameraSampleBufferDelegate: NSObject,
                               alreadyPreviewed: Bool) {
         // Preserve one source admission for originals and derivatives, even
         // when stop is requested while the full-quality worker is draining.
-        if let recorder, !recorder.appendVideo(sample, side: side) {
+        let recorded = recordingFrameTransform?(sample, side) ?? sample
+        if let recorder, !recorder.appendVideo(recorded, side: side) {
             if !alreadyPreviewed { previewFrameSink?.captureOutput(output, didOutput: sample, from: connection) }
             return
         }
-        realtimeVideoSampleHandler?(sample, side)
+        realtimeVideoSampleHandler?(recorded, side)
         frameTelemetry?.recordDelivered(side: side)
         guard let horizonFrameProcessor else {
             if !alreadyPreviewed { previewFrameSink?.captureOutput(output, didOutput: sample, from: connection) }

@@ -9,9 +9,10 @@
 | [testflight-automation.md](testflight-automation.md) | TestFlight 자동 빌드업 절차와 함정 |
 | [shotguide-session-protocol.md](shotguide-session-protocol.md) | 채팅 경계, 제품 결정 |
 | [camera-package-architecture.md](camera-package-architecture.md) | 패키지·모듈 구조 |
+| [lightweight-architecture-plan.md](lightweight-architecture-plan.md) | LITE1103: 앱을 가볍게 바꾸는 구조 전환 계획 |
 | [design-system.md](design-system.md) | UI 규격 |
 | [ux-optimization-plan.md](ux-optimization-plan.md) | 남은 UXOPT 정의와 회귀선 |
-| [lut-recipe.md](lut-recipe.md) | LUT 레시피 구조, 수정 권한, Chart 측정 |
+| [lut-recipe.md](lut-recipe.md) | LUT 레시피 구조, 수정 권한, 얼굴 마감, Chart 측정 |
 | [calibration/CALIB1101-checker-link.md](calibration/CALIB1101-checker-link.md) | BOKKI CAM과 BOKKI Chart의 프로토콜 기준 |
 | [app-support-privacy.md](app-support-privacy.md) | 고객지원 FAQ, 개인정보처리방침 문안 |
 | [project-identity-migration.md](project-identity-migration.md) | 번들 ID 이전 결정에 필요한 내용 |

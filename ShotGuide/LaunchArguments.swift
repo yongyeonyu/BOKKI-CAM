@@ -46,6 +46,9 @@ enum LaunchFlag {
     case uiTestLiveLUTParity
     case uiTestRecipeBench
     case uiTestRecipeChart
+    case uiTestFakeFace
+    case uiTestLitePreview
+    case uiTestRecordDuringExport
     case uiTestLogTail
     case uiTestCreatorPromptFrameEditing
     case uiTestDegradedMultiPhotoPreview
@@ -172,6 +175,9 @@ enum LaunchFlag {
         case .uiTestLiveLUTParity: "-ShotGuideUITestLiveLUTParity"
         case .uiTestRecipeBench: "-ShotGuideUITestRecipeBench"
         case .uiTestRecipeChart: "-ShotGuideUITestRecipeChart"
+        case .uiTestFakeFace: "-ShotGuideUITestFakeFace"
+        case .uiTestLitePreview: "-ShotGuideUITestLitePreview"
+        case .uiTestRecordDuringExport: "-ShotGuideUITestRecordDuringExport"
         case .uiTestLogTail: "-ShotGuideUITestLogTail"
         case .uiTestCreatorPromptFrameEditing: "-ShotGuideUITestCreatorPromptFrameEditing"
         case .uiTestDegradedMultiPhotoPreview: "-ShotGuideUITestDegradedMultiPhotoPreview"

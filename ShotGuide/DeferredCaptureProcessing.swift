@@ -715,7 +715,9 @@ actor DeferredCaptureProcessing {
             for target in priorityTargets { job.completedOutputs["\(target.key).final"] = target.url }
             CameraPerformanceProbe.shared.videoJobCompletedWithoutFiles(job.id)
         } else {
-            job = try await saveFinalTargets(priorityTargets, job: job, gradedSides: needsIdleCompletion(job))
+            // A two-lens Dual Aspect's targets here are already its crops, not graded sides.
+            job = try await saveFinalTargets(priorityTargets, job: job,
+                                             gradedSides: needsIdleCompletion(job) && job.independentDualAspectConfiguration == nil)
         }
 
         job.priorityCompleted = true
@@ -2341,7 +2343,9 @@ actor DeferredCaptureProcessing {
                                 try await Task.sleep(for: .milliseconds(200))
                                 let info = ProcessInfo.processInfo
                                 let active = await MainActor.run { UIApplication.shared.applicationState == .active }
-                                guard active, !CameraProcessingActivity.shared.isCaptureActive,
+                                let captureBlocks = CameraProcessingActivity.shared.isCaptureActive
+                                    && !CompositedExportPause.hasPausableExport   // QUEUEHOLD1102
+                                guard active, !captureBlocks,
                                       info.thermalState != .critical,
                                       CameraDiagnostics.currentMemoryPressure != .critical else {
                                     throw ProcessingError.resourceConstrained
@@ -2405,7 +2409,7 @@ actor DeferredCaptureProcessing {
         if let cube = job.lutCube {
             return CameraLUTItem(cube: cube)
         }
-        guard let identifier = job.dualAspectPlan?.lutIdentifier,
+        guard let identifier = job.dualAspectPlan?.lutIdentifier.map(CameraLUTPresets.currentIdentifier),   // LUTMERGE1103
               identifier != "identity",
               job.lutIntensity > 0 else {
             return nil
@@ -2890,7 +2894,10 @@ actor DeferredCaptureProcessing {
             group.addTask {
                 while true {
                     try await Task.sleep(for: .milliseconds(200))
-                    if CameraProcessingActivity.shared.isCaptureActive { throw ProcessingError.resourceConstrained }
+                    // QUEUEHOLD1102: only an export that cannot hold still has to give way and start over.
+                    if CameraProcessingActivity.shared.isCaptureActive, !CompositedExportPause.hasPausableExport {
+                        throw ProcessingError.resourceConstrained
+                    }
                 }
             }
             defer { group.cancelAll() }

@@ -257,7 +257,9 @@ actor CameraLUTVideoProcessor {
                 let output = applyingSoftwareAperture(blended, backgroundMask: normalizedBackground)
                 return AVCIImageFilteringResult(resultImage: output, ciContext: renderContext)
             }
-            let faces = faceTracker?.faces(in: request.sourceImage, at: request.compositionTime.seconds) ?? []
+            let faces = faceTracker == nil || CameraFaceGuardEnabled.measuredFaces.isEmpty
+                ? faceTracker?.faces(in: request.sourceImage, at: request.compositionTime.seconds) ?? []
+                : CameraFaceGuardEnabled.measuredFaces
             guard let filtered = CameraLUTRenderer.filteredImage(
                 source,
                 item: item,

@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// OMNMX1015A: The caller aligns/resamples PCM to a common 48 kHz timeline.
@@ -14,11 +15,17 @@ public enum ClearSceneSynchronizedMixer {
         let sampleCount = (routes.map { $0.samples.count / 2 }.min() ?? 0) * 2
         let weight: Float = routes.isEmpty ? 0 : 1 / Float(routes.count)
         var mixed = [Float](repeating: 0, count: sampleCount)
+        var clipped = [Float](repeating: 0, count: sampleCount)
+        var bottom: Float = -1, top: Float = 1, routeWeight = weight
         for route in routes {
-            for index in 0..<sampleCount {
-                let sample = route.samples[index]
-                // Normalized PCM averaging provides headroom without a noise gate.
-                mixed[index] += (sample.isFinite ? max(-1, min(1, sample)) : 0) * weight
+            // MULTILUT1103: a whole block at once; a non-finite sample (rare) makes its sum non-finite.
+            var sum: Float = 0
+            vDSP_sve(route.samples, 1, &sum, vDSP_Length(sampleCount))
+            let source = sum.isFinite ? route.samples : route.samples.map { $0.isFinite ? $0 : 0 }
+            // Normalized PCM averaging provides headroom without a noise gate.
+            vDSP_vclip(source, 1, &bottom, &top, &clipped, 1, vDSP_Length(sampleCount))
+            mixed.withUnsafeMutableBufferPointer { output in
+                vDSP_vsma(clipped, 1, &routeWeight, output.baseAddress!, 1, output.baseAddress!, 1, vDSP_Length(sampleCount))
             }
         }
         return ClearSceneFusionOutput(samples: mixed, decision: ClearSceneFusionDecision(

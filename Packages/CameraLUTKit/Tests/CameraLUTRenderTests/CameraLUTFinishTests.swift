@@ -89,7 +89,7 @@ final class CameraLUTFinishTests: XCTestCase {
             let r = Double(i % 17) / 16, g = Double((i / 17) % 17) / 16, b = Double(i / 289) / 16
             return "\(min(1, r * 1.3)) \(g * 0.7) \(b * 0.5)"            // strong orange push
         }.joined(separator: "\n")
-        let lut = try CubeLUTParser().parse("LUT_3D_SIZE 17\n" + text, identifier: "shotguide-amsterdam_cross",
+        let lut = try CubeLUTParser().parse("LUT_3D_SIZE 17\n" + text, identifier: "shotguide-hong_kong_90s",
                                             name: "t", source: .builtIn)
         let renderer = CameraLUTRenderer()
         let face = CGRect(x: 0.35, y: 0.35, width: 0.3, height: 0.3)

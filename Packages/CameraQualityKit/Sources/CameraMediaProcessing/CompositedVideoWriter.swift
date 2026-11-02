@@ -63,6 +63,40 @@ private final class CompositedWriterStreams: @unchecked Sendable {
 /// FINREV1003: One reader/writer pass for PiP plus HUD. It keeps the selected
 /// main camera's codec, canvas, nominal cadence, color tags and estimated rate;
 /// compressed audio samples pass through without a second audio encode.
+/// QUEUEHOLD1102 (user: the save queue never gets through): exports written here hold still while the
+/// camera records and carry on from the same frame, instead of being cancelled and started over. A user
+/// who keeps shooting then still sees the queue go down between takes.
+public enum CompositedExportPause {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var gate: (@Sendable () -> Bool)?
+    nonisolated(unsafe) private static var active = 0
+
+    /// `shouldHold` is read between frames.
+    public static func install(_ shouldHold: @escaping @Sendable () -> Bool) {
+        lock.withLock { gate = shouldHold }
+    }
+
+    /// Whether a running export can hold still, so that nothing needs cancelling for the camera.
+    public static var hasPausableExport: Bool { lock.withLock { active > 0 } }
+
+    static func began() { lock.withLock { active += 1 } }
+    static func ended() { lock.withLock { active -= 1 } }
+
+    /// Waits while the camera needs the hardware; returns how long it waited.
+    static func holdIfNeeded(diagnostics: (@Sendable (String, [String: String]) -> Void)?) async throws {
+        guard let gate = lock.withLock({ gate }), gate() else { return }
+        let started = ProcessInfo.processInfo.systemUptime
+        diagnostics?("export_paused_for_capture", [:])
+        while gate() {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        diagnostics?("export_resumed_after_capture", [
+            "paused_ms": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
+        ])
+    }
+}
+
 public enum CompositedVideoWriter {
     public struct ExportError: LocalizedError, Sendable {
         public let message: String
@@ -91,6 +125,8 @@ public enum CompositedVideoWriter {
         progress: (@Sendable (Double) -> Void)?,
         diagnostics: (@Sendable (String, [String: String]) -> Void)? = nil
     ) async throws {
+        CompositedExportPause.began()
+        defer { CompositedExportPause.ended() }
         let descriptions = try await mainVideoTrack.load(.formatDescriptions)
         guard let sourceFormat = descriptions.first else {
             throw ExportError("The output format of the selected main camera could not be read.")
@@ -346,6 +382,7 @@ public enum CompositedVideoWriter {
         streams.diagnostics?("before_first_video_read", [:])
         while true {
             try Task.checkCancellation()
+            try await CompositedExportPause.holdIfNeeded(diagnostics: streams.diagnostics)
             let readStart = clock.now
             let nextSample = streams.videoOutput.copyNextSampleBuffer()
             readDuration += readStart.duration(to: clock.now)
@@ -417,6 +454,7 @@ public enum CompositedVideoWriter {
         streams.diagnostics?("before_first_audio_read", [:])
         while true {
             try Task.checkCancellation()
+            try await CompositedExportPause.holdIfNeeded(diagnostics: nil)
             let readStart = clock.now
             let nextSample = output.copyNextSampleBuffer()
             readDuration += readStart.duration(to: clock.now)

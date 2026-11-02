@@ -6,6 +6,7 @@
 - 구현은 `ShotGuide/`, 테스트는 `ShotGuideTests/`, 검증 명령은 `docs/development-validation.md`, 남은 작업은 `docs/backlog.md`, 현재 테스트 현황은 `test.md`, 지운 이력은 git(`1903d9a`)에서 찾는다.
 - `UIMIN1017A`: 메뉴·설정 항목·컨트롤은 요청 없이 추가하지 않는다. 같은 기능을 두 곳에서 조작하는 중복 UI를 만들지 않으며, 새 컨트롤이 필요해 보이면 보고에서 제안하고 사용자가 결정한다. UI는 최소·단순을 기본으로 한다.
 - `LUTNOCN1031`: LUT는 모두 도시 이름으로 짓되 중국 도시(홍콩, 마카오 포함)는 쓰지 않는다. 새 LUT를 추가하거나 이름을 바꿀 때 확인한다.
+- `ENGSHARE1102`: 필터 엔진(`Packages/CameraLUTKit`, 큐브 `ShotGuide/LUTs`)의 원본은 이 저장소다. BOKKI Filter는 받아 쓰기만 하고 엔진을 수정하지 않는다. 엔진 변경은 Filter에도 바로 반영되므로 공개 API를 바꾸면 Filter 빌드도 함께 확인한다.
 - `DOCUPD2901`: 코드 변경 규칙(완료 정의·성능·구조·빌드)은 `docs/engineering-rules.md`를 따른다. 문서 목록은 `docs/README.md`.
 - 완료 보고에는 실행 명령과 artifact 경로를 함께 남기며, build/install만으로 실기기 기능을 통과 처리하지 않는다.
 - `DEVCTL1030`: 실기기 테스트는 `xcrun devicectl device process launch`로 앱을 직접 실행하는 방식을 기본으로 한다(앱 내장 프로브와 런치 인자, 예: `-ShotGuideUITestRecordingRepeat`·`-ShotGuidePortraitBench`, 결과는 앱 `Documents`의 전용 폴더에서 `devicectl device copy from`으로 수집). XCUITest(`xcodebuild test`)는 기기 자동화 모드 활성화 시간 초과("Timed out while enabling automation mode")가 반복되므로 devicectl로 검증할 수 없는 UI 조작에만 사용하고, 그 경우 이유를 보고에 남긴다. 화면 확인은 `devicectl device capture screenshot`을 쓴다.

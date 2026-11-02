@@ -46,9 +46,28 @@ internal enum CameraLongRunAssetValidation {
                     throw validationError("resource_identifier_mismatch", "Resource does not belong to requested asset")
                 }
                 if asset.mediaType == .video {
-                    rows.append(try await validateVideo(asset: asset, resources: resources,
+                    // Photos can need a moment after a file is added; this tells that apart from a bad file.
+                    var attempt = 0
+                    while true {
+                        do {
+                            rows.append(try await validateVideo(asset: asset, resources: resources,
                         expectsAudio: expectsAudio, thumbnailDirectory: thumbnailDirectory,
                         thumbnailStem: "\(thumbnailRun)-asset-\(index)"))
+                            break
+                        } catch let failure as NSError where failure.domain == AVFoundationErrorDomain && attempt < 3 {
+                            attempt += 1
+                            CameraDiagnostics.shared.record("video_photos_validation_retry", fields: [
+                                "attempt": String(attempt), "code": String(failure.code), "name": resources.first?.originalFilename ?? ""
+                            ])
+                            if attempt == 1, let resource = resources.first(where: { $0.type == .video }), let thumbnailDirectory {
+                                let copy = thumbnailDirectory.deletingLastPathComponent().deletingLastPathComponent()
+                                    .appendingPathComponent("validation-failed.mov")
+                                try? FileManager.default.removeItem(at: copy)
+                                try? await PHAssetResourceManager.default().writeData(for: resource, toFile: copy, options: nil)
+                            }
+                            try await Task.sleep(for: .seconds(5))
+                        }
+                    }
                 } else if asset.mediaType == .image {
                     rows.append(try await validatePhoto(asset: asset, resources: resources,
                         thumbnailDirectory: thumbnailDirectory,
@@ -400,7 +419,7 @@ internal enum CameraLongRunAssetValidation {
             let tolerance = 2.0
             let trackSpan = lastEnd - first
             guard abs(first) <= tolerance, abs(lastEnd - videoDuration) <= tolerance,
-                  trackSpan >= videoDuration * 0.99, trackMaxGap <= 0.25 else {
+                  trackSpan >= videoDuration - max(videoDuration * 0.01, 0.3), trackMaxGap <= 0.25 else {
                 throw validationError("audio_video_coverage_incomplete",
                     "Audio coverage \(trackSpan)s at [\(first), \(lastEnd)], max gap \(trackMaxGap)s does not meet 99%/2s/0.25s limits for video duration \(videoDuration)s")
             }

@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 // RFC0041006: Platform-independent stereo fusion; one engine per serial producer.
@@ -40,16 +41,19 @@ public enum ClearSceneFractionalDelay {
         let fraction = max(0, min(0.999_999, fraction))
         guard fraction > 0.000_001 else { return samples }
         var aligned = samples
-        var previousLeft = previousFrame?.left ?? 0
-        var previousRight = previousFrame?.right ?? 0
-        let weight = Float(fraction)
-        for frame in 0..<(samples.count / 2) {
-            let currentLeft = samples[frame * 2]
-            let currentRight = samples[frame * 2 + 1]
-            aligned[frame * 2] = previousLeft * weight + currentLeft * (1 - weight)
-            aligned[frame * 2 + 1] = previousRight * weight + currentRight * (1 - weight)
-            previousLeft = currentLeft
-            previousRight = currentRight
+        var weight = Float(fraction)
+        var remainder = 1 - weight
+        aligned[0] = (previousFrame?.left ?? 0) * weight + samples[0] * remainder
+        aligned[1] = (previousFrame?.right ?? 0) * weight + samples[1] * remainder
+        // MULTILUT1103: interleaved stereo, so one frame back is two samples back.
+        let frames = samples.count / 2
+        if frames > 1 {
+            samples.withUnsafeBufferPointer { source in
+                aligned.withUnsafeMutableBufferPointer { output in
+                    vDSP_vsmsma(source.baseAddress!, 1, &weight, source.baseAddress! + 2, 1, &remainder,
+                                output.baseAddress! + 2, 1, vDSP_Length((frames - 1) * 2))
+                }
+            }
         }
         return aligned
     }

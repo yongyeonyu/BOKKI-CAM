@@ -28,7 +28,9 @@ public enum RealtimeVideoPairingPolicy {
         let selectedSeconds = timestamp(index)
         let newestSeconds = timestamp(subSampleCount - 1)
         guard selectedSeconds.isFinite, newestSeconds.isFinite else { return .failure(.invalidClock) }
-        let tolerance = max(1 / mainFrameRate, 1 / subFrameRate)
+        // MULTILUT1103: two sensors run on separate clocks, so the newest past frame reaches one full period
+        // old on any long take. One dropped sub frame repeats the frame before it, as the player would.
+        let tolerance = 2.5 * max(1 / mainFrameRate, 1 / subFrameRate)
         let skew = mainSeconds - selectedSeconds
         guard skew <= tolerance else { return .failure(.staleSubframe) }
         // Lookahead proves that no newer sub sample belongs to this main frame.

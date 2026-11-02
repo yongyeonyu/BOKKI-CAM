@@ -24,15 +24,23 @@ git show 1903d9a:test.md
 
 ## 2. 오늘 저녁 ([18], Chart)
 
-- [ ] 레시피 속도: `-ShotGuideUITestRecipeBench` [18]
-- [ ] 실시간 LUT와 레시피 색 일치: `-ShotGuideUITestLiveLUTParity`, Berlin·Dublin·Helsinki·Zurich·Custom 포함 여부 [18]
-- [ ] 레시피 LUT 4K30·4K60 실시간 녹화: 누락 프레임, 저장 파일 [18]
-- [ ] 저장 규칙: 모드별 오리지날+프로세스, 프로세스만 [18]
+- [ ] 빌드 120 이후 작업 커밋: Seoul 얼굴 보정·뽀샤시·주름 완화·아이콘 반짝이는 커밋 전이고 TestFlight 120에도 없습니다.
+- [ ] 레시피 LUT 4K60 실시간 녹화 [18]. 프로브의 `-ShotGuideUITestRecordingFPS`가 적용되지 않아 4K30으로 찍혔습니다.
+- [ ] Seoul 4K 사후 처리에 `lut_export_source_quality` 이벤트가 없습니다 [18]. 원본 비트레이트 경로를 탔는지 확인합니다.
+- [ ] 일반 영상 20초 검증 도구 오류 원인 [18]. 기기 검증은 -11832로 실패하지만 같은 파일은 Mac에서 607프레임 전부 디코딩됩니다(`build/validation/LUTRECIPE1102/validation-failed.mov`). 3초 파일은 통과합니다.
 - [ ] HUD·Dual Aspect 비트레이트: 최신 빌드로 직접 촬영 후 로그 확인 [18][손]. 명령은 `dv`.
 - [ ] Chart 측정과 Berlin·Dublin·Helsinki·Zurich 튜닝 [손]. 절차는 `docs/lut-recipe.md`.
 - [ ] Custom·가져온 LUT 튜닝 직접 조작, 실제 얼굴 색 [손]
+- [ ] Seoul 얼굴 뽀샤시·주름 완화 실제 얼굴 확인, LUT 목록의 얼굴+반짝이 아이콘 확인 [손]. 미리보기 체감과 저장본 일치까지 봅니다.
 - [ ] 65³ 격자가 좁은 색 구간과 피부 경계를 무디게 하는지, 촬영 전 격자 굽기 시간 [18]
 - [ ] iPhone 18 설정 복구 확인: 타임랩스(원래 10초), 해상도, LUT, 저장 형식 MP4 [18][손]
+
+## 2-1. BOKKI CAM 저장 큐·미리보기 (iPhone 14 제보)
+
+- [ ] 내보내기 일시정지(QUEUEHOLD1102)를 iPhone 11에서 중첩 촬영으로 확인. iPhone 18은 통과했습니다: `build/validation/IP11NIGHT1101/overlap*`.
+- [ ] 얼굴이 있는 프레임의 미리보기 지연: iPhone 11, Seoul 가짜 얼굴에서 GPU 38.6 ms, 입력→화면 63 ms, 받은 1192 중 982 버림. 다른 얼굴 LUT는 미측정.
+- [ ] 실시간 LUT를 iPhone 14급으로 넓힐지 결정. iPhone 14 실측 없음(`LiveLUTPolicy`).
+- [ ] 멈춤 없는 경우의 재시작은 남아 있습니다: 발열 critical, 메모리 critical, 앱 이탈, 프리셋 대체 경로.
 
 ## 3. 실기기 검증 대기
 
@@ -153,6 +161,7 @@ git show 1903d9a:test.md
 
 - [ ] 엔진 P3 RecordingPipeline, P4 멀티캠, P5 기본값 전환, V2 미적용 설정 (docs/review-2026-10-31/ARCHHW1031-structure-and-hw-resources.md:81-83)
 - [ ] 호라이즌 on/off 재시작, Swift 6 준비 (docs/review-2026-11-01/ARCH1101.md:285-299)
+- [ ] Seoul 얼굴 뽀샤시를 Metal 실시간 경로에 넣기. 지금 Seoul은 iPhone 18에서도 사후 처리입니다.
 - [ ] 녹화 후 재인코딩 축소: LUT+HUD, DualAspect, 내보내기 진단 이벤트 (ver/S2-HWPATH.md:81-84)
 - [ ] Release 문자열 게이트 2개 (ver/S3-STRUCT.md:29,43)
 - [ ] 스탬프가 촬영을 막지 않게, 압축 저널 (ver/SAVEHW1101.md:101,109)
@@ -173,7 +182,7 @@ git show 1903d9a:test.md
 ## 6. 대표님 결정 대기
 
 - [ ] 번들 ID `com.bokki.cam` 이전
-- [ ] 필터 앱 기획 (`BOKKI Editor` + `CameraLUTKit` + 하드웨어 인코딩 + D-Log)
+- [ ] BOKKI Filter(`~/Documents/BOKKI Filter`, 빈 앱 뼈대) 기획: 화면, D-Log, 내보내기, `BOKKI Editor` 연결. 가격 구조도 정합니다. 유료 다운로드는 프로모 코드가 버전·플랫폼당 100개, 인앱 결제는 오퍼 코드를 씁니다.
 - [ ] 16:9+손떨림 보정 실시간 전환(데이터 출력 2개 필요)
 - [ ] 호라이즌 비동기화 H5, 세그먼트 교체 H10 (ver/S2-HWPATH.md:16-17,70,78)
 - [ ] dualCapture 선두 검정 처리안 (test.md:1179)

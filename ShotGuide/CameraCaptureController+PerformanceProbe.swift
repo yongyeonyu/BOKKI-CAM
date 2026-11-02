@@ -64,7 +64,168 @@ import UIKit
 
 // RFTOP1019A: acceptance and performance probe harness moved out of CameraCaptureController.swift unchanged.
 // IP11OPT001: deterministic real-camera actions, opt-in only. No preferences persist.
+/// LITE1103: main-thread frame pacing; camera frames on a native layer are not visible to the app.
+@MainActor private final class LiteDisplayLinkSampler: NSObject {
+    private var link: CADisplayLink?
+    private var last: CFTimeInterval?
+    private(set) var intervals: [Double] = []
+    func start() {
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+    @objc private func tick(_ link: CADisplayLink) {
+        if let last { intervals.append((link.timestamp - last) * 1_000) }
+        last = link.timestamp
+    }
+    func stop() { link?.invalidate(); link = nil }
+}
+
 extension CameraCaptureController {
+    /// LITE1103: W0 preview measurement. One launch, one condition, no capture. `-ShotGuideUITestLitePreview <label>`
+    /// with `-ShotGuideInitialMode`, optional `-ShotGuideUITestVideoLUT`, `-ShotGuideUITestFakeFace`, and a label
+    /// containing "horizon". Writes `Documents/LITE1103/preview.json`.
+    func runLitePreviewProbe() async {
+        let label = LaunchArguments.value(after: .uiTestLitePreview) ?? "unnamed"
+        let seconds = LaunchArguments.value(after: .uiTestVideoSeconds).flatMap(Double.init) ?? 60
+        let probe = CameraPerformanceProbe.shared
+        let began = probe.appStartUptime
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("LITE1103", isDirectory: true)
+        var report: [String: Any] = ["request_id": "LITE1103", "label": label, "status": "running",
+                                     "token": Self.uitestRunToken ?? "none",
+                                     "build_configuration": CameraPerformanceProbe.recordingAcceptanceCompiled ? "acceptance_compiled" : "not_compiled"]
+        func write() {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: directory.appendingPathComponent("preview.json"), options: .atomic)
+            }
+        }
+        write()
+        func ready() -> Bool { accessState == .ready && !isBusy && !isModeTransitioning && hasActiveCaptureSession }
+        func previewReady() -> Bool { activeCaptureGraph == .multiCam ? probe.validMultiCameraPreviewing : probe.validPreviewing }
+        func wait(_ what: String, timeout: Double = 60, until predicate: () -> Bool) async throws {
+            let deadline = ProcessInfo.processInfo.systemUptime + timeout
+            while !predicate() {
+                try Task.checkCancellation()
+                if ProcessInfo.processInfo.systemUptime >= deadline {
+                    throw NSError(domain: "LITE1103.timeout.\(what)", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "\(what): \(lastError ?? "no app error")"])
+                }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        do {
+            var previewAt: Double?, lutsAt: Double?
+            let deadline = ProcessInfo.processInfo.systemUptime + 60
+            while previewAt == nil || lutsAt == nil {
+                let now = ProcessInfo.processInfo.systemUptime
+                if previewAt == nil, ready(), previewReady() { previewAt = now }
+                if lutsAt == nil, availableLUTs.count >= 6 { lutsAt = now }
+                if now >= deadline {
+                    throw NSError(domain: "LITE1103.timeout.launch", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                        "preview=\(previewAt != nil) luts=\(lutsAt != nil): \(lastError ?? "no app error")"])
+                }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            report["launch_to_preview_ms"] = (previewAt! - began) * 1_000
+            report["launch_to_lut_ready_ms"] = (lutsAt! - began) * 1_000
+            report["lut_library_load_ms"] = probe.lutLibraryLoadReadback ?? -1
+            report["process_start_to_app_init_ms"] = probe.processStartToAppInitMilliseconds ?? -1
+            report["launch_environment"] = CameraPerformanceProbe.environment()
+            let look = LaunchArguments.value(after: .uiTestVideoLUT).map {
+                $0.hasPrefix("shotguide-") || $0 == "identity" ? $0 : "shotguide-" + $0
+            } ?? "identity"
+            selectEditingLUT(look)
+            if label.contains("horizon") {
+                var updated = settings
+                if updated.videoStabilizationChoice == .action { updated.videoStabilizationChoice = .auto }
+                updated.horizonLockMode = .lock360
+                applySettings(updated)
+            }
+            if label.contains("hud") {
+                var updated = settings
+                updated.setRideHUDEnabledForRecording(true)
+                updated.rideHUDStyle = .dashboard
+                applySettings(updated)
+            }
+            try await Task.sleep(for: .seconds(3))
+            try await wait("settled") { ready() && previewReady() }
+            // Let the camera settle before the window opens.
+            try await Task.sleep(for: .seconds(5))
+            let before = CameraPerformanceProbe.environment()
+            // A run that starts warm is not comparable; say so at once instead of spending the window.
+            if before["thermal"] != "0" {
+                report["status"] = "warm_start"
+                report["thermal_start"] = before["thermal"] ?? "unavailable"
+                write()
+                return
+            }
+            let threadsBefore = CameraPerformanceProbe.threadCPUSeconds()
+            let sampler = LiteDisplayLinkSampler()
+            let start = ProcessInfo.processInfo.systemUptime
+            var peakFootprint = Double(before["physical_footprint_bytes"] ?? "") ?? 0
+            sampler.start()
+            probe.beginFrames(expectedFPS: capability.activeVideoFrameRate)
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            let pressureDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+            var timeline: [[String: Any]] = []
+            var nextSample = start
+            while ProcessInfo.processInfo.systemUptime - start < seconds {
+                try await Task.sleep(for: .seconds(1))
+                let environment = CameraPerformanceProbe.environment()
+                let footprint = Double(environment["physical_footprint_bytes"] ?? "") ?? 0
+                peakFootprint = max(peakFootprint, footprint)
+                let now = ProcessInfo.processInfo.systemUptime
+                if now >= nextSample {
+                    nextSample = now + 10
+                    timeline.append(["t": now - start, "cpu_seconds": Double(environment["cpu_seconds"] ?? "") ?? 0,
+                                     "footprint_bytes": footprint, "thermal": environment["thermal"] ?? "unavailable",
+                                     "system_pressure": pressureDevice?.systemPressureState.level.rawValue ?? "unknown",
+                                     "battery_level": UIDevice.current.batteryLevel,
+                                     "battery_state": UIDevice.current.batteryState.rawValue])
+                }
+            }
+            report["timeline"] = timeline
+            let timing = probe.endFrames(expectedFPS: capability.activeVideoFrameRate)
+            sampler.stop()
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            let after = CameraPerformanceProbe.environment()
+            let threadsAfter = CameraPerformanceProbe.threadCPUSeconds()
+            var threadDelta: [String: Double] = [:]
+            for (name, value) in threadsAfter { threadDelta[name] = value - (threadsBefore[name] ?? 0) }
+            let sorted = sampler.intervals.sorted()
+            report["window_seconds"] = elapsed
+            report["cpu_seconds"] = (Double(after["cpu_seconds"] ?? "") ?? 0) - (Double(before["cpu_seconds"] ?? "") ?? 0)
+            report["thread_cpu_seconds"] = threadDelta.filter { $0.value > 0.01 }
+            report["footprint_start_bytes"] = Double(before["physical_footprint_bytes"] ?? "") ?? 0
+            report["footprint_peak_bytes"] = peakFootprint
+            report["peak_rss_bytes"] = after["peak_rss_bytes"] ?? "unavailable"
+            report["thermal_start"] = before["thermal"] ?? "unavailable"
+            report["thermal_end"] = after["thermal"] ?? "unavailable"
+            report["low_power"] = after["low_power"] ?? "unavailable"
+            report["display_intervals"] = sorted.count
+            report["display_interval_p50_ms"] = sorted.isEmpty ? -1 : sorted[sorted.count / 2]
+            report["display_interval_p95_ms"] = sorted.isEmpty ? -1 : sorted[sorted.count * 95 / 100]
+            report["display_interval_max_ms"] = sorted.last ?? -1
+            report["timing"] = timing
+            report["mode"] = settings.mode.rawValue
+            report["look"] = look
+            report["horizon"] = settings.horizonLockMode.isEnabled
+            report["graph"] = String(describing: activeCaptureGraph)
+            report["format"] = (capability.activeVideoResolution.map { String(describing: $0) } ?? "unavailable")
+                + "@" + (capability.activeVideoFrameRate.map { String($0) } ?? "unavailable")
+            report["requested_format"] = String(describing: settings.videoResolution) + "@" + String(settings.frameRate)
+            report["hdr"] = settings.hdrEnabled
+            report["ride_hud"] = settings.rideHUDEnabled
+            report["status"] = "completed"
+        } catch {
+            report["status"] = "failed"
+            report["error"] = String(describing: error)
+        }
+        write()
+    }
+
     /// PSTART1025V: which *app instance* published the current readback.
     ///
     /// `shotguide.performance.readback` is queried by bundle identifier, so when another
@@ -91,6 +252,10 @@ extension CameraCaptureController {
         // SAVEHW1101: the full log is too big to copy off a device; keeps its last 4 MB in a small file.
         if LaunchArguments.has(.uiTestLogTail) {
             CameraDiagnostics.shared.writeLogTail(bytes: 4_000_000)
+            return
+        }
+        if LaunchArguments.has(.uiTestLitePreview) {
+            performanceTask = Task { @MainActor [weak self] in await self?.runLitePreviewProbe() }
             return
         }
         if LaunchArguments.has(.uiTestLiveLUTParity) {

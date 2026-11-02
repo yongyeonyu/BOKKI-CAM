@@ -50,7 +50,7 @@ enum CameraLUTRecipeBench {
         }
         guard let look, let prepared = CameraLUTRenderer.prepareCubeData(for: look) else { return save("no_look") }
         let cases: [(String, CameraLUTRecipe?, Bool)] = [
-            ("cube", nil, true), ("cube_again", nil, true), ("formula_2_bands_cube", twoBands, true),
+            ("cube", nil, true), ("cube_again", nil, true), ("cube_face_glow", nil, true), ("formula_2_bands_cube", twoBands, true),
             ("formula_6_bands_cube", sixBands, true), ("formula_6_bands_alone", sixBands, false)
         ]
         let context = CameraGPUResources.context(.realtime)
@@ -69,6 +69,10 @@ enum CameraLUTRecipeBench {
                     guard let graded = CameraLUTRenderer.filteredImage(
                         image, item: look, intensity: 1, colorSpace: display, preparedCubeData: prepared) else { return save("no_grade") }
                     image = graded
+                }
+                if name == "cube_face_glow" {   // FACEGLOW1102: one face a third of the frame's height
+                    image = CameraLUTFaceGuard.softGlow(image, strength: 0.4, faces: [CGRect(x: 0.4, y: 0.33, width: 0.19, height: 0.33)],
+                                                        canvas: input.extent)
                 }
                 for index in 0..<16 {
                     let destination = CIRenderDestination(pixelBuffer: target)

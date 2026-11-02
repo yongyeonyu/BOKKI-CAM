@@ -163,6 +163,7 @@ extension CameraCaptureController {
             directory = take.frontVideoURL.deletingLastPathComponent()
             audioPlan = take.audioRenderPlan
             commonStartSeconds = take.manifest.commonStartSeconds
+            lutBakedLive = take.framesLUTBakedLive
             realtimeCompositionURL = take.realtimePiPVideoURL
             compositionVideoBitRate = take.compositionVideoBitRate
             realtimeCompositionHostStartSeconds = take.realtimePiPHostStartSeconds

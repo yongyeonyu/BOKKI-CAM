@@ -86,6 +86,13 @@ actor MultiCamCaptureService {
     func setHorizonLiveLUT(_ item: CameraLUTItem?, intensity: Double) {
         horizonLiveLUT = item.map { ($0, intensity) }
     }
+    /// MULTILUT1103: the next take's look, graded on the GPU on each side's way to its writers.
+    var liveFrameLUT: (item: CameraLUTItem, intensity: Double)?
+    var liveFrameGraders: [DualCaptureCameraSide: LiveLUTFrameGrader] = [:]
+
+    func setLiveFrameLUT(_ item: CameraLUTItem?, intensity: Double) {
+        liveFrameLUT = item.map { ($0, intensity) }
+    }
     var horizonRecorders: [DualCaptureCameraSide: HorizonLockRecorder] = [:]
     var horizonOutputStates: [DualCaptureCameraSide: MultiCamHorizonOutputState] = [:]
     var horizonGeneration: UInt64 = 0

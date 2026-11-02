@@ -17,15 +17,18 @@ public struct CameraLUTFinish: Equatable, Sendable {
     public var halation: Double = 0
     /// Printed-paper fibre texture in light areas, 0…1.
     public var paper: Double = 0
+    /// STYLIZE1102: the picture redrawn as a comic or a sketch.
+    public var stylize: CameraLUTStylize?
 
-    public init(vignette: Double = 0, bloom: Double = 0, halation: Double = 0, paper: Double = 0) {
+    public init(vignette: Double = 0, bloom: Double = 0, halation: Double = 0, paper: Double = 0, stylize: CameraLUTStylize? = nil) {
         self.vignette = vignette
         self.bloom = bloom
         self.halation = halation
         self.paper = paper
+        self.stylize = stylize
     }
 
-    public var isEmpty: Bool { vignette <= 0 && bloom <= 0 && halation <= 0 && paper <= 0 }
+    public var isEmpty: Bool { vignette <= 0 && bloom <= 0 && halation <= 0 && paper <= 0 && stylize == nil }
 
     /// The finish of a bundled look, keyed by its cube identifier (`shotguide-<file>`).
     public static func finish(forIdentifier identifier: String) -> CameraLUTFinish? {
@@ -37,11 +40,10 @@ public struct CameraLUTFinish: Equatable, Sendable {
         "shotguide-golden_years_film": CameraLUTFinish(vignette: 0.30, halation: 0.30),       // Rome
         "shotguide-pirate_gold": CameraLUTFinish(vignette: 0.25, halation: 0.15),             // Paris
         "shotguide-faded_memories": CameraLUTFinish(vignette: 0.30, bloom: 0.10),             // Havana
-        "shotguide-lisbon_polaroid": CameraLUTFinish(vignette: 0.35, bloom: 0.15),            // Lisbon
-        "shotguide-quebec_autumn": CameraLUTFinish(vignette: 0.20, bloom: 0.10),              // Quebec
         "shotguide-barcelona_kodachrome": CameraLUTFinish(vignette: 0.25),                    // Barcelona
         // Cinematic and night
         "shotguide-hero_cinema": CameraLUTFinish(vignette: 0.25, bloom: 0.10),                // Los Angeles
+        "shotguide-miami_neon": CameraLUTFinish(vignette: 0.25, bloom: 0.8, halation: 0.5),   // Miami
         "shotguide-prague_dusk": CameraLUTFinish(vignette: 0.30, bloom: 0.10),                // Prague
         "shotguide-singapore_neon": CameraLUTFinish(vignette: 0.20, bloom: 0.30),             // Singapore
         "shotguide-hong_kong_street": CameraLUTFinish(bloom: 0.25),                           // Tokyo
@@ -56,6 +58,18 @@ public struct CameraLUTFinish: Equatable, Sendable {
         "shotguide-reykjavik_mono": CameraLUTFinish(vignette: 0.30),                          // Reykjavik
         // Art
         "shotguide-sydney_print": CameraLUTFinish(paper: 0.60),                               // Sydney
+        "shotguide-brussels_comic": CameraLUTFinish(stylize: .comic),                         // Brussels
+        "shotguide-florence_sketch": CameraLUTFinish(paper: 0.45, stylize: .sketch),          // Florence
+        "shotguide-mumbai_watercolor": CameraLUTFinish(paper: 0.35, stylize: .watercolor),    // Mumbai
+        "shotguide-rio_animation": CameraLUTFinish(stylize: .animation),                      // Rio
+        "shotguide-mexico_city_oil": CameraLUTFinish(stylize: .oil),                          // Mexico City
+        "shotguide-montreal_game": CameraLUTFinish(vignette: 0.15, stylize: .game),           // Montreal
+        "shotguide-porto_film": CameraLUTFinish(vignette: 0.25, bloom: 0.15, halation: 0.85, stylize: .film), // Porto
+        "shotguide-manila_digicam": CameraLUTFinish(stylize: .digicam),                       // Manila
+        "shotguide-cape_town_steps": CameraLUTFinish(stylize: .colourSteps),                  // Cape Town
+        "shotguide-new_york_pop": CameraLUTFinish(stylize: .pop),                             // New York
+        // Cinematic
+        "shotguide-kyoto_film": CameraLUTFinish(halation: 0.35),                              // Kyoto
     ]
 
     /// Applies the finish scaled by the look's intensity. `canvas` is the picture's frame; an
@@ -64,7 +78,7 @@ public struct CameraLUTFinish: Equatable, Sendable {
         guard !isEmpty, amount > 0, !canvas.isInfinite, !canvas.isNull,
               canvas.width > 1, canvas.height > 1 else { return image }
         let short = Double(min(canvas.width, canvas.height))
-        var output = image
+        var output = stylize?.apply(to: image, canvas: canvas, amount: amount) ?? image
         if halation > 0 { output = Self.halation(output, canvas: canvas, short: short, strength: halation * amount) }
         if bloom > 0 { output = Self.bloom(output, canvas: canvas, short: short, strength: bloom * amount) }
         if paper > 0 { output = Self.paper(output, canvas: canvas, short: short, strength: paper * amount) }

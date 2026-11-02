@@ -47,6 +47,16 @@ final class RealtimeVideoPairingPolicyTests: XCTestCase {
         XCTAssertEqual(select([0.9, 1.01]), .failure(.staleSubframe))
     }
 
+    func testMULTILUT1103SensorDriftAndOneDroppedSubFrameKeepPairing() {
+        guard case .pair(let index, _) = select([1 - 0.0334, 1.0001]) else {
+            return XCTFail("A sub frame just over one period old is ordinary clock drift")
+        }
+        XCTAssertEqual(index, 0)
+        guard case .pair = select([1 - 0.0667, 1.0001]) else {
+            return XCTFail("One dropped sub frame repeats the frame before it")
+        }
+    }
+
     func testFutureOnlyStreamCannotBePairedToEarlierMainFrame() {
         XCTAssertEqual(select([1.01, 1.02]), .failure(.futureSubframe))
     }

@@ -134,8 +134,10 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
             }
         }
         let callbackStart = CameraPerformanceProbe.enabled ? ProcessInfo.processInfo.systemUptime : nil
+        if callbackStart != nil { LiteSignposts.frameCallbackBegin() }
         defer {
             if let callbackStart {
+                LiteSignposts.frameCallbackEnd()
                 CameraPerformanceProbe.shared.recordLatency(.callbackWork,
                     milliseconds: (ProcessInfo.processInfo.systemUptime - callbackStart) * 1_000)
             }

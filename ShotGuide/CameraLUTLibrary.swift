@@ -19,6 +19,10 @@ struct CameraLUTItem: Identifiable, Equatable, Sendable {
 
 /// LUTFACE1101: whether a look softens itself on faces (bundled colour looks; not mono/print).
 enum CameraFaceGuardEnabled {
+    /// FACEGLOW1102: measuring the face path with no face in front of the camera (`-ShotGuideUITestFakeFace`).
+    static let measuredFaces: [CGRect] = CameraPerformanceProbe.enabled && LaunchArguments.has(.uiTestFakeFace)
+        ? [CGRect(x: 0.4, y: 0.33, width: 0.2, height: 0.33)] : []
+
     static func `for`(_ item: CameraLUTItem) -> Bool {
         CameraLUTFaceGuard.strength(forIdentifier: item.id) != nil
     }
@@ -35,7 +39,7 @@ actor CameraLUTLibrary {
     func load() throws -> [CameraLUTItem] {
         if let cached { return cached }
         CameraLUTRecipeStore.installSaved()
-        var items = try Self.builtIns()
+        var items = try LiteSignposts.lutLoad { try Self.builtIns() }
         let directory = try libraryDirectory()
         let urls = try FileManager.default.contentsOfDirectory(
             at: directory,
@@ -104,83 +108,18 @@ actor CameraLUTLibrary {
         return root
     }
 
-    /// LUTFLAG1031: the flag shown on the top-bar LUT icon for each built-in city look.
-    private static let flags: [String: String] = [
-        "maldives_vivid": "🇲🇻", "golden_years_film": "🇮🇹", "faded_memories": "🇨🇺", "night_glow": "🇹🇭",
-        "vienna_duotone": "🇦🇹", "summer_platform": "🇰🇷", "hong_kong_90s": "🇻🇳", "hong_kong_street": "🇯🇵",
-        "hero_cinema": "🇺🇸", "pirate_gold": "🇫🇷", "oslo_fjord": "🇳🇴",
-        "copenhagen_blossom": "🇩🇰", "berlin_gray": "🇩🇪", "prague_dusk": "🇨🇿", "singapore_neon": "🇸🇬", "quebec_autumn": "🇨🇦", "helsinki_blue": "🇫🇮",
-        "reykjavik_mono": "🇮🇸", "istanbul_sepia": "🇹🇷", "budapest_bleach": "🇭🇺", "dublin_green": "🇮🇪", "santorini_airy": "🇬🇷", "stockholm_night": "🇸🇪", "amsterdam_cross": "🇳🇱", "bali_infrared": "🇮🇩", "dubai_cyber": "🇦🇪", "marrakech_desert": "🇲🇦", "lisbon_polaroid": "🇵🇹", "barcelona_kodachrome": "🇪🇸", "sydney_print": "🇦🇺", "zurich_gold": "🇨🇭"
-    ]
-
     static func flag(forIdentifier identifier: String) -> String? {
-        guard identifier.hasPrefix("shotguide-") else { return nil }
-        return flags[String(identifier.dropFirst("shotguide-".count))]
+        CameraLUTPresets.flag(forIdentifier: identifier)
     }
 
+    /// ENGSHARE1102: the list and the cube files are shared with the other BOKKI apps.
     private static func builtIns() throws -> [CameraLUTItem] {
-        // LUTCITY1031 (user): the app's LUT concept is cities — famous cities and capitals, plus resort
-        // destinations (Maldives, Guam, Cebu…) — every built-in look is named after one.
-        // File names stay as they were, so a saved selection survives the rename.
-        // LUTORDER1031 (user): Seoul first, right after the Apple default.
-        let presets = [
-            // LUTGROUP1101 (user): looks grouped by feel, Seoul first. Each look's generator is named in
-            // ShotGuide/LUTs/ATTRIBUTION.md; file names stay fixed so a saved selection survives.
-            // Clean and bright
-            ("summer_platform", "Seoul"),
-            ("santorini_airy", "Santorini"),
-            ("copenhagen_blossom", "Copenhagen"),
-            ("maldives_vivid", "Maldives"),
-            ("night_glow", "Bangkok"),
-            // Warm, golden and film
-            ("golden_years_film", "Rome"),
-            ("pirate_gold", "Paris"),
-            ("faded_memories", "Havana"),
-            ("lisbon_polaroid", "Lisbon"),
-            ("quebec_autumn", "Quebec"),
-            ("marrakech_desert", "Marrakech"),
-            ("barcelona_kodachrome", "Barcelona"),
-            // Cinematic and night
-            ("hero_cinema", "Los Angeles"),
-            ("prague_dusk", "Prague"),
-            ("singapore_neon", "Singapore"),
-            ("hong_kong_street", "Tokyo"),
-            ("hong_kong_90s", "Hanoi"),   // LUTNOCN1031: no Chinese cities; file name kept
-            ("amsterdam_cross", "Amsterdam"),
-            ("dubai_cyber", "Dubai"),
-            // Cool and blue
-            ("oslo_fjord", "Oslo"),
-            ("helsinki_blue", "Helsinki"),
-            ("stockholm_night", "Stockholm"),
-            // Grey, selective colour and monochrome
-            ("berlin_gray", "Berlin"),
-            ("dublin_green", "Dublin"),
-            ("budapest_bleach", "Budapest"),
-            ("vienna_duotone", "Vienna"),
-            ("istanbul_sepia", "Istanbul"),
-            ("reykjavik_mono", "Reykjavik"),
-            // Art
-            ("bali_infrared", "Bali"),
-            ("sydney_print", "Sydney")   // LUTPRINT1101: screen-print poster inks
-        ]
-        // LUTRECIPE1102 (user): one look the user tunes, after the cities.
-        let custom = CameraLUTItem(cube: LUTCatalog.identity3D(
-            size: 2, identifier: CameraLUTRecipe.customIdentifier, name: "Custom"))
-        // LUTZURICH1102 (user): a formula with no cube file, with the cool looks.
-        let zurich = CameraLUTItem(cube: LUTCatalog.identity3D(size: 2, identifier: "shotguide-zurich_gold", name: "Zurich"))
-        var cities = try presets.map { file, name in
-            guard let url = Bundle.main.url(forResource: file, withExtension: "cube", subdirectory: "LUTs") else {
-                throw CaptureError.captureFailed("Missing built-in LUT: \(name)")
-            }
-            return CameraLUTItem(cube: try CubeLUTParser().parse(
-                String(contentsOf: url, encoding: .utf8),
-                identifier: "shotguide-\(file)",
-                name: name,
-                source: .builtIn
-            ))
+        let directory = (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("LUTs", isDirectory: true)
+        do {
+            return try CameraLUTPresets.load(cubesIn: directory).map { CameraLUTItem(cube: $0) }
+        } catch let error as CameraLUTPresetError {
+            throw CaptureError.captureFailed(error.localizedDescription)
         }
-        cities.insert(zurich, at: cities.firstIndex { $0.id == "shotguide-oslo_fjord" } ?? cities.endIndex)
-        return [CameraLUTItem(cube: LUTCatalog.identity3D(size: 17))] + cities + [custom]
     }
 
 }

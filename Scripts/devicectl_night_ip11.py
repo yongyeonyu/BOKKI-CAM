@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 
-UDID = "00008030-001628201AD2802E"
+UDID = os.environ.get("BOKKI_DEVICE", "00008030-001628201AD2802E")   # iPhone 11 Pro by default
 BUNDLE = "com.taption.shotguide"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "build/validation/IP11NIGHT1101")
@@ -142,6 +142,10 @@ def main():
     try:
         if len(sys.argv) > 2:
             code, text = run("device", "install", "app", "--device", UDID, sys.argv[2], timeout=400)
+            while code != 0 and "ocked" in text:   # wait for the phone instead of ending the run
+                log("install: phone locked, waiting")
+                time.sleep(60)
+                code, text = run("device", "install", "app", "--device", UDID, sys.argv[2], timeout=400)
             log(f"install: {code} {text[-80:] if code else ''}")
             if code:
                 return 4
@@ -165,7 +169,13 @@ def main():
             log(f"{label}: launch")
             code, text = run("device", "process", "launch", "--device", UDID, "--terminate-existing", BUNDLE, "--",
                              *item["args"])
-            if code != 0 and "ocked" not in text:
+            # A locked phone is not a result: wait for it, or the whole queue burns through unrun.
+            while code != 0 and "ocked" in text:
+                log(f"{label}: phone locked, waiting")
+                time.sleep(60)
+                code, text = run("device", "process", "launch", "--device", UDID, "--terminate-existing", BUNDLE, "--",
+                                 *item["args"])
+            if code != 0:
                 # The previous run's process may still be going away.
                 time.sleep(20)
                 code, text = run("device", "process", "launch", "--device", UDID, "--terminate-existing", BUNDLE, "--",

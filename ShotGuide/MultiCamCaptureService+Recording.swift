@@ -8,6 +8,7 @@ import CameraHardwareKit
 import CoreMedia
 import CoreImage
 import DeviceHealthKit
+import LUTKit
 import DualCameraEngine
 import MultiCameraModes
 import MultiCameraRuntime
@@ -406,6 +407,25 @@ extension MultiCamCaptureService {
         } else {
             frameStatusHandler = nil
         }
+        // MULTILUT1103: one grader per side, on that side's own worker, so the cameras grade in parallel.
+        var frameGraders: [DualCaptureCameraSide: LiveLUTFrameGrader] = [:]
+        if let live = liveFrameLUT, !horizonMode.isEnabled {
+            for side in [DualCaptureCameraSide.front, .back] {
+                guard let grader = LiveLUTMetalGrader(item: live.item, intensity: live.intensity,
+                                                      sensor: CameraLUTSensorState.shared.current) else {
+                    frameGraders.removeAll()
+                    break
+                }
+                frameGraders[side] = LiveLUTFrameGrader(grader: grader)
+            }
+        }
+        liveFrameGraders = frameGraders
+        var recordingFrameTransform: MultiCameraRecordingFrameTransform?
+        if !frameGraders.isEmpty {
+            recordingFrameTransform = { [frameGraders] (sample: CMSampleBuffer, side: DualCaptureCameraSide) -> CMSampleBuffer in
+                frameGraders[side]?.grade(sample) ?? sample
+            }
+        }
         // REVTOP1027: state the handler type so the inner closures are formed `@Sendable`.
         let realtimeVideoSampleHandler: MultiCameraRealtimeVideoSampleHandler? = realtimeRecorder.map {
             sink -> MultiCameraRealtimeVideoSampleHandler in
@@ -423,6 +443,7 @@ extension MultiCamCaptureService {
             horizonFrameProcessor: frameProcessorForSide(.front),
             horizonFrameSink: frameSinkForSide(.front),
             horizonFrameStatusHandler: frameStatusHandler,
+            recordingFrameTransform: recordingFrameTransform,
             realtimeVideoSampleHandler: realtimeVideoSampleHandler,
             horizonGeneration: generation,
             recordDiagnostic: { event, fields in
@@ -437,6 +458,7 @@ extension MultiCamCaptureService {
             horizonFrameProcessor: frameProcessorForSide(.back),
             horizonFrameSink: frameSinkForSide(.back),
             horizonFrameStatusHandler: frameStatusHandler,
+            recordingFrameTransform: recordingFrameTransform,
             realtimeVideoSampleHandler: realtimeVideoSampleHandler,
             horizonGeneration: generation,
             recordDiagnostic: { event, fields in
@@ -729,6 +751,17 @@ extension MultiCamCaptureService {
         }
         horizonProcessors.values.forEach { $0.setLiveLUT(nil, intensity: 0) }
         horizonLiveLUT = nil
+        let frameLUTCounts = liveFrameGraders.values.map(\.counts)
+        let framesLUTBakedLive = frameLUTCounts.count == 2 && frameLUTCounts.allSatisfy { $0.graded > 0 && $0.missed == 0 }
+        if !frameLUTCounts.isEmpty {
+            CameraDiagnostics.shared.record("multicam_live_lut_finished", fields: [
+                "graded_frames": frameLUTCounts.map { String($0.graded) }.joined(separator: ","),
+                "missed_frames": frameLUTCounts.map { String($0.missed) }.joined(separator: ","),
+                "baked": String(framesLUTBakedLive)
+            ])
+        }
+        liveFrameGraders.removeAll()
+        liveFrameLUT = nil
         horizonRecorders.removeAll()
         horizonOutputStates.removeAll()
         installHorizonPreviewDelegatesIfNeeded()
@@ -764,7 +797,8 @@ extension MultiCamCaptureService {
             realtimePiPFailure: realtimePiPFailure,
             realtimePiPHostStartSeconds: realtimePiPHostStartSeconds,
             compositionVideoBitRate: compositionBitRate,
-            horizonLUTBakedLive: horizonLUTBakedLive
+            horizonLUTBakedLive: horizonLUTBakedLive,
+            framesLUTBakedLive: framesLUTBakedLive
         )
         if stabilizationTailTimedOut {
             CameraDiagnostics.shared.record("multicam_stabilization_tail_timeout", fields: [
@@ -887,7 +921,8 @@ extension MultiCamCaptureService {
                 realtimePiPFailure: realtimePiPFailure,
                 realtimePiPHostStartSeconds: realtimePiPHostStartSeconds,
                 compositionVideoBitRate: compositionBitRate,
-                horizonLUTBakedLive: horizonLUTBakedLive
+                horizonLUTBakedLive: horizonLUTBakedLive,
+                framesLUTBakedLive: framesLUTBakedLive
             )
         } catch {
             CameraDiagnostics.shared.record("multicam_failed_staging_preserved", fields: [

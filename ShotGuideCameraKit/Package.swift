@@ -51,7 +51,7 @@ let package = Package(
                 "RecordingElapsedClock.swift",
                 "HorizonLockGeometry.swift", "HorizonLockAlgorithm.swift",
                 "OneEuroFilter.swift", "HorizonGyroStabilizer.swift",
-                "RecordingPhotoLibraryPolicy.swift", "RecordingCaptureActionPolicy.swift", "CaptureCallbackDeadline.swift", "AppScreenRecordingCoordinator.swift", "CaptureLUTPublicationPolicy.swift", "FinalOnlyQueueVisibilityPolicy.swift",
+                "RecordingPhotoLibraryPolicy.swift", "RecordingCaptureActionPolicy.swift", "CaptureCallbackDeadline.swift", "AppScreenRecordingCoordinator.swift", "CaptureLUTPublicationPolicy.swift",
                 "CaptureProcessingQueueOrder.swift", "CaptureProcessingWakeState.swift", "LatestPendingAnalysisWork.swift",
                 "BubbleLevelHapticPolicy.swift", "BubbleLevelProjection.swift", "RideHUDMapCameraPolicy.swift",
                 "RideHUDMapDirectionPolicy.swift", "RideHUDRecordingOutputPolicy.swift", "RideRecordingMetrics.swift", "PhotoLibraryLoadPhase.swift", "PhotoLibraryPaging.swift",

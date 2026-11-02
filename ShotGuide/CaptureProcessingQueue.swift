@@ -77,7 +77,6 @@ actor CaptureProcessingQueue {
     }
 
     func snapshot() async -> [CaptureProcessingQueueItem] {
-        let isForeground = await MainActor.run { UIApplication.shared.applicationState == .active }
         let captureActive = CameraProcessingActivity.shared.isCaptureActive
         return await orderedInventory().map { item in
             var result = item
@@ -90,15 +89,6 @@ actor CaptureProcessingQueue {
             // QPAUSE1031: running or resource-waiting work is held while the camera captures.
             if captureActive, result.isProcessing || result.stage == "Waiting" { result.stage = "Paused for Capture" }
             return result
-        }.filter { item in
-            !FinalOnlyQueueVisibilityPolicy.shouldDeferFromRetryInventory(
-                publishesOriginalsToPhotos: item.publishesOriginalsToPhotos,
-                isForeground: isForeground,
-                isProcessing: item.isProcessing,
-                hasFailure: item.reason != nil || item.canRetry,
-                isWaiting: item.stage.localizedCaseInsensitiveContains("waiting"),
-                processingStartedAt: item.processingStartedAt
-            )
         }
     }
 

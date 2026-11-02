@@ -126,7 +126,17 @@ struct CameraLUTPickerView: View {
                                                 Image(systemName: "face.smiling")
                                                     .font(.subheadline)
                                                     .foregroundStyle(.secondary)
-                                                    .accessibilityLabel("Face protection")
+                                                    // FACEGLOW1102 (user): the look also gives faces a soft glow.
+                                                    .overlay(alignment: .topTrailing) {
+                                                        if CameraLUTFaceGuard.softGlow(forIdentifier: item.id) != nil {
+                                                            Image(systemName: "sparkle")
+                                                                .font(.system(size: 9, weight: .bold))
+                                                                .foregroundStyle(.yellow)
+                                                                .offset(x: 6, y: -5)
+                                                        }
+                                                    }
+                                                    .accessibilityLabel(CameraLUTFaceGuard.softGlow(forIdentifier: item.id) != nil
+                                                        ? "Face protection and soft glow" : "Face protection")
                                             }
                                         }
                                         if !item.isIdentity, let profile = calibrations[item.id] {
