@@ -97,6 +97,7 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - Chart 측정: `-ShotGuideUITestRecipeChart` → `Documents/LUTRECIPE1102/chart.json` ([lut-recipe.md](lut-recipe.md))
 - 색 일치: `-ShotGuideUITestLiveLUTParity` → `Documents/SAVEHW1101/parity.json`
 - 실시간 LUT 측정: `-ShotGuideUITestPerformanceVideoOnly -ShotGuideUITestPerformanceWaitForProcessing -ShotGuideUITestVideoLUT <look> -ShotGuideUITestVideoFormat 3840x2160@30 -ShotGuideUITestVideoSeconds N` → `Documents/IP11OPT001/<run>/measurements.json`
+- 멀티카메라 실시간 합성: `-ShotGuideUITestRecordingRealtimePiP -ShotGuideUITestRecordingMode dualCapture -ShotGuideUITestRecordingLook <look>` → 기록 `realtime_pip_result`(`queue_listed` 포함), `multicam_live_lut_finished`, `multicam_realtime_pip_finished`. 큐 정의 예: `build/validation/IP11NIGHT1101/m18d.json`
 - 로그 끝부분: `-ShotGuideUITestLogTail` → `Documents/SAVEHW1101/log-tail.jsonl`
 
 `devicectl device copy from`은 파일 앞 약 10 MB만 복사합니다.
