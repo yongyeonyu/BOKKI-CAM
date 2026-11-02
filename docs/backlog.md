@@ -201,5 +201,5 @@ git show 1903d9a:test.md
 - [ ] WAV 보존 정책, LUT 가져오기 크기 상한 (deliverables/gstack/pre-launch-check-bokki-cam-2026-10-24.md:58-59)
 - [ ] `PHAssetResource` `fileSize` KVC 심사 위험 (`ShotGuide/PhotoLibraryMediaView.swift:966`)
 - 불확실: 게시본에 옛 이름·심박수 문구 잔존 (docs/app-support-privacy.md:104)
-- 불확실: 빌드 119 이후 TestFlight 없음, 116~119 기록 없음 (test.md:697-700)
+- [ ] 빌드 120 TestFlight 설치 확인: 테스터 화면 노출 [손]
 - 불확실: 블루투스 UID 평문 저장, 확장 타깃 개인정보 매니페스트 미감사 (docs/review-2026-10-19/release-readiness.md:15)
