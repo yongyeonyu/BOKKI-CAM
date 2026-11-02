@@ -1,5 +1,6 @@
 import CameraMediaProcessing
 import CoreImage
+import LUTKit
 import SwiftUI
 import UIKit
 
@@ -78,6 +79,10 @@ final class CameraCalibrationRunner: ObservableObject {
             let skinTones = focus == .skin ? CalibrationSkinTones.tones : []
             let verifyNames = ["dark skin", "light skin", "neutral 5 (.70 D)", "red", "green", "blue"]
             let verifyPatches = patches.filter { verifyNames.contains($0.name) }
+            // CALIBVERIFY1102 (user): every chosen LUT is shot on each verify target. With none chosen
+            // the verify phase still takes one shot per target, without per-LUT numbers.
+            let verifyLUTs = Self.verifyLUTs(camera.availableLUTs)
+            let shotsPerTarget = max(1, verifyLUTs.count)
 
             status("Metering on the white screen…")
             _ = try await link.show(.flat(p3: [1, 1, 1]), step: CalibrationStep(index: 0, total: 0, label: "Metering", phase: .setup))
@@ -91,8 +96,11 @@ final class CameraCalibrationRunner: ObservableObject {
             var lockedExposure: (iso: Double, duration: Double)?
             var field: CameraCalibrationAnalysis.FlatField?
             // One round per colour; a shot taken while the phone moved is repeated (twice at most).
-            func shoot(_ p3: [Double], _ label: String, _ phase: CalibrationStep.Phase) async throws
-                -> CameraCalibrationAnalysis.LinearBitmap {
+            /// CALIBVERIFY1102: `shotLabels` shoots the colour once per label without another `show`
+            /// (the Checker keeps the target up); each shot is acknowledged with `captured` for the
+            /// same seq, and a bad shot repeats the whole target with a new `show`.
+            func shootMany(_ p3: [Double], _ label: String, _ phase: CalibrationStep.Phase, shotLabels: [String])
+                async throws -> [CameraCalibrationAnalysis.LinearBitmap] {
                 index += 1
                 for attempt in 0..<3 {
                     let step = CalibrationStep(index: index, total: total, label: label, phase: phase,
@@ -101,32 +109,43 @@ final class CameraCalibrationRunner: ObservableObject {
                     log.append("step \(index)/\(total) \(label)" + (attempt > 0 ? " retake \(attempt)" : ""))
                     let shown = try await link.show(.flat(p3: p3), step: step)
                     try await Task.sleep(for: Self.settle)
-                    let raw = try await camera.captureCalibrationRAW()
-                    shots.keep(raw.data, index: index, label: label, fileExtension: "dng")
-                    let bitmap = try await Self.linearBitmap(raw.data)
-                    if let lockedExposure {
-                        guard abs(raw.iso - lockedExposure.iso) <= max(1, lockedExposure.iso * 0.02),
-                              abs(raw.duration - lockedExposure.duration) <= lockedExposure.duration * 0.02 else {
-                            log.append("exposure moved: iso \(raw.iso) \(raw.duration)s")
-                            try await link.captured(seq: shown.seq, ok: false, step: step)
-                            throw CameraCalibrationRunError.exposureNotLocked
+                    var bitmaps: [CameraCalibrationAnalysis.LinearBitmap] = []
+                    var usable = true
+                    for (shotIndex, shotLabel) in shotLabels.enumerated() {
+                        let shotStep = shotLabels.count > 1
+                            ? CalibrationStep(index: index, total: total, label: shotLabel, phase: phase,
+                                              retake: attempt > 0 ? true : nil) : step
+                        if shotLabels.count > 1 { status("Step \(index) of \(total) · \(shotLabel)") }
+                        let raw = try await camera.captureCalibrationRAW()
+                        shots.keep(raw.data, index: index * 100 + shotIndex, label: shotLabel, fileExtension: "dng")
+                        let bitmap = try await Self.linearBitmap(raw.data)
+                        if let lockedExposure {
+                            guard abs(raw.iso - lockedExposure.iso) <= max(1, lockedExposure.iso * 0.02),
+                                  abs(raw.duration - lockedExposure.duration) <= lockedExposure.duration * 0.02 else {
+                                log.append("exposure moved: iso \(raw.iso) \(raw.duration)s")
+                                try await link.captured(seq: shown.seq, ok: false, step: shotStep)
+                                throw CameraCalibrationRunError.exposureNotLocked
+                            }
+                        } else {
+                            lockedExposure = (raw.iso, raw.duration)
+                            log.append("locked iso \(raw.iso) \(raw.duration)s")
                         }
-                    } else {
-                        lockedExposure = (raw.iso, raw.duration)
-                        log.append("locked iso \(raw.iso) \(raw.duration)s")
-                    }
-                    if let field {
-                        let uneven = CameraCalibrationAnalysis.flatStats(bitmap, field: field).unevenness
-                        log.append("uneven \(String(format: "%.3f", uneven))")
-                        if uneven > 0.06 {
-                            try await link.captured(seq: shown.seq, ok: false, step: step)
-                            continue
+                        if let field {
+                            let uneven = CameraCalibrationAnalysis.flatStats(bitmap, field: field).unevenness
+                            log.append("uneven \(String(format: "%.3f", uneven))")
+                            if uneven > 0.06 { usable = false }
                         }
+                        try await link.captured(seq: shown.seq, ok: usable, step: shotStep)
+                        if !usable { break }
+                        bitmaps.append(bitmap)
                     }
-                    try await link.captured(seq: shown.seq, ok: true, step: step)
-                    return bitmap
+                    if usable { return bitmaps }
                 }
                 throw CameraCalibrationRunError.holdStill
+            }
+            func shoot(_ p3: [Double], _ label: String, _ phase: CalibrationStep.Phase) async throws
+                -> CameraCalibrationAnalysis.LinearBitmap {
+                try await shootMany(p3, label, phase, shotLabels: [label])[0]
             }
 
             let white = try await shoot([1, 1, 1], "White", .setup)
@@ -167,21 +186,38 @@ final class CameraCalibrationRunner: ObservableObject {
                                      weight: focus.weight(skin: true, neutral: false), skin: true))
             }
             var verify: [CameraMediaProcessing.CameraCalibrationProfile.Sample] = []
+            /// Per verify target, the colour each LUT shot measured (linear, white screen = 1).
+            var verifyShots: [[SIMD3<Double>]] = []
             for patch in verifyPatches {
-                let flat = try await shoot(patch.p3, "Verify · " + patch.name, .verify)
-                verify.append(.init(name: patch.name, p3: patch.p3, measured: normalised(flat), weight: 1,
-                                    skin: CalibrationSkinTones.chartSkinNames.contains(patch.name)))
+                let shotLabels = verifyLUTs.isEmpty ? ["Verify · " + patch.name]
+                    : verifyLUTs.enumerated().map { lut, item in
+                        CalibrationVerifyPlan.shotLabel(target: patch.name, lutName: item.name, lut: lut, of: verifyLUTs.count)
+                    }
+                let flats = try await shootMany(patch.p3, CalibrationVerifyPlan.showLabel(target: patch.name, luts: verifyLUTs.count),
+                                                .verify, shotLabels: shotLabels).map(normalised)
+                verifyShots.append(flats)
+                // The plain verify numbers use the mean of the target's shots (the LUT does not change a RAW).
+                verify.append(.init(name: patch.name, p3: patch.p3, measured: flats.reduce(.zero, +) / Double(flats.count),
+                                    weight: 1, skin: CalibrationSkinTones.chartSkinNames.contains(patch.name)))
             }
 
             status("Calculating…")
             try await camera.setCalibrationLocks(false)
             locked = false
             guard let cameraID = await camera.calibrationCameraID(),
-                  let profile = CameraMediaProcessing.CameraCalibrationProfile.fit(
+                  let fitted = CameraMediaProcessing.CameraCalibrationProfile.fit(
                     samples: samples, verify: verify, focus: focus, lutID: look.id,
                     deviceModel: CameraCalibrationStore.deviceModel, cameraID: cameraID,
                     checkerDevice: checker.device, display: checker.display, sensorFields: sensorFields) else {
                 throw CameraCalibrationAnalysis.Failure.notEnoughPatches
+            }
+            var profile = fitted
+            if !verifyLUTs.isEmpty {
+                profile.verifyLUTs = Self.lutVerification(profile: profile, luts: verifyLUTs, targets: verifyPatches,
+                                                          shots: verifyShots)
+                for lut in profile.verifyLUTs ?? [] {
+                    log.append(String(format: "verify %@ ΔE %.2f", lut.name, lut.average))
+                }
             }
             try CameraCalibrationStore.shared.save(profile)
             let skinNames = Set(samples.filter(\.skin).map(\.name))
@@ -213,6 +249,45 @@ final class CameraCalibrationRunner: ObservableObject {
             phase = .failed(error.localizedDescription)
         }
         if locked { try? await camera.setCalibrationLocks(false) }
+    }
+
+    /// CALIBVERIFY1102: the LUTs the user can verify (every look with an effect) ...
+    static func verifiableLUTs(_ all: [CameraLUTItem]) -> [CameraLUTItem] { all.filter { !$0.hasNoEffect } }
+
+    /// ... and the ones chosen, in library order. All of them until the user turns some off.
+    static func verifyLUTs(_ all: [CameraLUTItem]) -> [CameraLUTItem] {
+        let chosen = Set(CalibrationLUTSelection().selected(from: verifiableLUTs(all).map(\.id)))
+        return verifiableLUTs(all).filter { chosen.contains($0.id) }
+    }
+
+    /// CALIBVERIFY1102: per LUT and verify target, ΔE2000 between the LUT's output for the colour as
+    /// defined and for the shot corrected with the new matrix. The LUT is rendered without its own
+    /// stored correction, so every LUT is judged on this run's matrix alone.
+    nonisolated static func lutVerification(
+        profile: CameraMediaProcessing.CameraCalibrationProfile, luts: [CameraLUTItem],
+        targets: [CalibrationPatch], shots: [[SIMD3<Double>]]
+    ) -> [CalibrationLUTVerify] {
+        let context = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB) as Any])
+        let space = CGColorSpace(name: CGColorSpace.displayP3)!
+        func output(_ p3: SIMD3<Double>, _ item: CameraLUTItem, corrected: Bool) -> SIMD3<Double>? {
+            guard let color = CIColor(red: p3.x, green: p3.y, blue: p3.z, colorSpace: space) else { return nil }
+            var image = CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+            if corrected { image = profile.apply(to: image) }
+            guard let graded = try? SharedCameraLUTRenderer.shared.filteredImage(
+                image, lut: item.cube, intensity: 1, includesFinish: false, includesCorrection: false) else { return nil }
+            return try? CameraCalibrationAnalysis.measureFlat(photo: graded, fraction: 1, context: context)
+        }
+        return luts.enumerated().compactMap { lutIndex, item in
+            var names: [String] = [], expected: [SIMD3<Double>] = [], actual: [SIMD3<Double>] = []
+            for (t, target) in targets.enumerated() where lutIndex < shots[t].count {
+                let ideal = SIMD3(target.p3[0], target.p3[1], target.p3[2])
+                let seen = CameraCalibrationAnalysis.gamma(shots[t][lutIndex])
+                guard let want = output(ideal, item, corrected: false), let got = output(seen, item, corrected: true) else { continue }
+                names.append(target.name); expected.append(want); actual.append(got)
+            }
+            guard !names.isEmpty else { return nil }
+            return CalibrationLUTVerify(id: item.id, name: item.name, names: names, expected: expected, actual: actual)
+        }
     }
 
     /// The `UserDefaults` key of the card's Balanced / Skin choice.
@@ -280,6 +355,8 @@ struct CameraCalibrationPanel: View {
     let onClose: () -> Void
     /// CALIBV2-1101 (user): Balanced, or skin tones first.
     @AppStorage(CameraCalibrationRunner.focusKey) private var focus = CalibrationFocus.balanced.rawValue
+    /// Redraws the LUT menu after a toggle (the choice itself lives in `CalibrationLUTSelection`).
+    @State private var verifyRevision = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -318,6 +395,7 @@ struct CameraCalibrationPanel: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("shotguide.calibration.focus")
+            verifyLUTMenu
             if let blocker = camera.calibrationBlocker {
                 Text(blocker.localizedDescription)
                     .font(.subheadline).foregroundStyle(.orange)
@@ -345,6 +423,29 @@ struct CameraCalibrationPanel: View {
             Text(message).font(.subheadline).foregroundStyle(.orange)
             startButton("Try Again")
         }
+    }
+
+    /// CALIBVERIFY1102 (user): which LUTs the verify phase shoots; remembered, all by default.
+    private var verifyLUTMenu: some View {
+        let all = CameraCalibrationRunner.verifiableLUTs(camera.availableLUTs)
+        let chosen = CameraCalibrationRunner.verifyLUTs(camera.availableLUTs).count
+        _ = verifyRevision
+        return Menu {
+            ForEach(all) { item in
+                Toggle(item.name, isOn: Binding(
+                    get: { CalibrationLUTSelection().isSelected(item.id) },
+                    set: { CalibrationLUTSelection().setSelected(item.id, $0); verifyRevision += 1 }))
+            }
+        } label: {
+            HStack {
+                Text("Verify LUTs")
+                Spacer()
+                Text("\(chosen) of \(all.count)").foregroundStyle(.white.opacity(0.7))
+                Image(systemName: "chevron.up.chevron.down").font(.caption)
+            }
+            .font(.subheadline)
+        }
+        .accessibilityIdentifier("shotguide.calibration.verifyluts")
     }
 
     private func startButton(_ title: String) -> some View {

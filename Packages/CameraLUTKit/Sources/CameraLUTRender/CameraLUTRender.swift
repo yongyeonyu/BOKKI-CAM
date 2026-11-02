@@ -111,13 +111,16 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         faces: [CGRect] = [],
         faceColors: CameraLUTFaceColors? = nil,   // LUTFACE1102: nil corrects at full weight
         sensor: CameraLUTSensorContext? = nil,
-        includesFinish: Bool = true   // SAVEHW1101: the live grade bakes the colour part alone
+        includesFinish: Bool = true,   // SAVEHW1101: the live grade bakes the colour part alone
+        includesCorrection: Bool = true   // CALIBVERIFY1102: false to judge the look on a given colour
     ) throws -> CIImage {
         try validate(colorContract)
         let amount = LUTIntensity.clamped(intensity)
         guard amount > 0, lut.descriptor.identifier != "identity" else { return input }
         // CALIB1101 / CALIBLUT1101: this look's measured colour correction comes before it.
-        let corrected = CameraLUTInputCorrection.corrected(input, lutID: CameraLUTRecipe.baseIdentifier(lut.descriptor.identifier))
+        let corrected = includesCorrection
+            ? CameraLUTInputCorrection.corrected(input, lutID: CameraLUTRecipe.baseIdentifier(lut.descriptor.identifier))
+            : input
         // LUTRECIPE1102: the look's colour formula works on the camera's colours, before its cube.
         let recipe = CameraLUTRecipe.recipe(forIdentifier: lut.descriptor.identifier)
         let source = recipe?.apply(to: corrected, amount: amount) ?? corrected

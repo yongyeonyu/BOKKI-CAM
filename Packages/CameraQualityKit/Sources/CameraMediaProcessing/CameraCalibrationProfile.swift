@@ -32,6 +32,8 @@ public struct CameraCalibrationProfile: Codable, Equatable, Sendable {
     public var focus: String?
     /// CALIBV2-1101: separate verification shots corrected with this profile.
     public var verify: [PatchResult]?
+    /// CALIBVERIFY1102: the verify error per chosen LUT; nil for older profiles.
+    public var verifyLUTs: [CalibrationLUTVerify]?
 
     public var averageDeltaEBefore: Double { patches.map(\.deltaEBefore).reduce(0, +) / Double(max(1, patches.count)) }
     public var averageDeltaEAfter: Double { patches.map(\.deltaEAfter).reduce(0, +) / Double(max(1, patches.count)) }
@@ -134,7 +136,7 @@ public struct CameraCalibrationProfile: Codable, Equatable, Sendable {
             patches: patches.map {
                 .init(name: $0.name, p3: $0.target, before: $0.deltaEBefore, after: $0.deltaEAfter,
                       skin: skinNames.contains($0.name))
-            })
+            }, verifyLUTs: verifyLUTs)
     }
 
     /// sRGB-linear → P3-linear (Core Image's working space is linear sRGB primaries).

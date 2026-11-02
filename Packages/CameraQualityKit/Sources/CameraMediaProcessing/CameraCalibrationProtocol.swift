@@ -244,9 +244,14 @@ public struct CalibrationResult: Equatable, Sendable, Codable {
     /// The separate verification shots, corrected with the new profile.
     public var verifyAverageAfter: Double
     public var patches: [Patch]
+    /// CALIBVERIFY1102: the verify error per LUT (`id`, `name`, `average`, `patches` with `name` and
+    /// `deltaE`). Optional: a Checker that does not know it ignores the key.
+    public var verifyLUTs: [CalibrationLUTVerify]?
 
     public init(focus: String, look: String, averageBefore: Double, averageAfter: Double,
-                skinAverageAfter: Double, verifyAverageAfter: Double, patches: [Patch]) {
+                skinAverageAfter: Double, verifyAverageAfter: Double, patches: [Patch],
+                verifyLUTs: [CalibrationLUTVerify]? = nil) {
+        self.verifyLUTs = verifyLUTs
         self.focus = focus
         self.look = look
         self.averageBefore = averageBefore

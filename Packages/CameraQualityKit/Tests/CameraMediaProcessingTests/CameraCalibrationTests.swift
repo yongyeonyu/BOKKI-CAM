@@ -361,5 +361,84 @@ final class CameraCalibrationTests: XCTestCase {
         XCTAssertEqual(v2.patches.count, 6)
         XCTAssertEqual(v2.verify?.count, 1)
     }
+
+    // MARK: CALIBVERIFY1102
+
+    func testVerifyShotLoopShowsOncePerTargetAndShootsEveryLUT() {
+        let shots = CalibrationVerifyPlan.shots(targets: 3, luts: 4)
+        XCTAssertEqual(shots.count, 12)
+        // Target-major: all LUTs of a target before the next target (one `show` per target).
+        XCTAssertEqual(shots.map(\.target), [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2])
+        XCTAssertEqual(shots.map(\.lut), [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3])
+        XCTAssertTrue(CalibrationVerifyPlan.shots(targets: 2, luts: 0).isEmpty)
+        XCTAssertEqual(CalibrationVerifyPlan.showLabel(target: "red", luts: 12), "Verify · red · 12 LUTs")
+        XCTAssertEqual(CalibrationVerifyPlan.showLabel(target: "red", luts: 1), "Verify · red")
+        XCTAssertEqual(CalibrationVerifyPlan.shotLabel(target: "red", lutName: "Berlin Gray", lut: 2, of: 12),
+                       "Verify · red · LUT 3 of 12 · Berlin Gray")
+    }
+
+    func testLUTSelectionIsRememberedAndNewLUTsStartChosen() throws {
+        let suite = "CalibrationLUTSelectionTests"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let all = ["berlin", "dublin", "helsinki"]
+        XCTAssertEqual(CalibrationLUTSelection(defaults: defaults).selected(from: all), all)
+        CalibrationLUTSelection(defaults: defaults).setSelected("dublin", false)
+        // A new object on the same defaults (a later launch) sees the choice.
+        let later = CalibrationLUTSelection(defaults: defaults)
+        XCTAssertEqual(later.selected(from: all), ["berlin", "helsinki"])
+        XCTAssertFalse(later.isSelected("dublin"))
+        XCTAssertEqual(later.selected(from: all + ["zurich"]), ["berlin", "helsinki", "zurich"])
+        later.setSelected("dublin", true)
+        XCTAssertEqual(CalibrationLUTSelection(defaults: defaults).selected(from: all), all)
+    }
+
+    func testPerLUTVerifyAveragesAndRidesOnTheResultWithoutBreakingOldOnes() throws {
+        let ideal = SIMD3(0.5, 0.5, 0.5)
+        let off = SIMD3(0.55, 0.5, 0.5)
+        let lut = CalibrationLUTVerify(id: "berlin", name: "Berlin Gray", names: ["red", "blue"],
+                                       expected: [ideal, ideal], actual: [ideal, off])
+        XCTAssertEqual(lut.patches[0].deltaE, 0, accuracy: 1e-9)
+        XCTAssertGreaterThan(lut.patches[1].deltaE, 0.5)
+        XCTAssertEqual(lut.average, (lut.patches[0].deltaE + lut.patches[1].deltaE) / 2, accuracy: 1e-12)
+
+        let result = CalibrationResult(focus: "balanced", look: "Berlin Gray", averageBefore: 5, averageAfter: 2,
+                                       skinAverageAfter: 1, verifyAverageAfter: 2, patches: [], verifyLUTs: [lut])
+        XCTAssertEqual(try CalibrationMessage.decode(CalibrationMessage.result(seq: 1, result: result).encoded()),
+                       .result(seq: 1, result: result))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: CalibrationMessage.result(seq: 1, result: result).encoded())
+                                 as? [String: Any])
+        let rows = try XCTUnwrap((json["result"] as? [String: Any])?["verifyLUTs"] as? [[String: Any]])
+        XCTAssertEqual(Set(rows[0].keys), ["id", "name", "average", "patches"])
+        XCTAssertEqual(Set((rows[0]["patches"] as? [[String: Any]])?[0].keys.map { $0 } ?? []), ["name", "deltaE"])
+        // Without LUT numbers the key is absent, so the CALIB1101 shape is unchanged.
+        let plain = CalibrationResult(focus: "balanced", look: "x", averageBefore: 1, averageAfter: 1,
+                                      skinAverageAfter: 1, verifyAverageAfter: 1, patches: [])
+        let plainJSON = String(data: try CalibrationMessage.result(seq: 2, result: plain).encoded(), encoding: .utf8)!
+        XCTAssertFalse(plainJSON.contains("verifyLUTs"))
+    }
+
+    func testProfileKeepsPerLUTVerifyAndOldProfilesStillDecode() throws {
+        let display = CalibrationDisplayInfo(brightnessLocked: true, widthPx: 1, heightPx: 1)
+        let colours: [[Double]] = [[0.2, 0.2, 0.2], [0.5, 0.5, 0.5], [0.8, 0.8, 0.8], [0.9, 0.2, 0.2],
+                                   [0.2, 0.9, 0.2], [0.2, 0.2, 0.9]]
+        var profile = try XCTUnwrap(CameraCalibrationProfile.fit(
+            measured: colours.map { SIMD3($0[0], $0[1], $0[2]) },
+            patches: colours.enumerated().map { CalibrationPatch(index: $0, name: "p\($0)", row: 0, column: $0, p3: $1) },
+            deviceModel: "d", cameraID: "c", chartID: "x", checkerDevice: "k", display: display, sensorFields: [:]))
+        XCTAssertNil(profile.verifyLUTs)
+        profile.verifyLUTs = [CalibrationLUTVerify(id: "a", name: "A", patches: [.init(name: "red", deltaE: 1.5)])]
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        XCTAssertEqual(try decoder.decode(CameraCalibrationProfile.self, from: encoder.encode(profile)).verifyLUTs,
+                       profile.verifyLUTs)
+        XCTAssertEqual(profile.result(look: "A", skinNames: []).verifyLUTs, profile.verifyLUTs)
+        // A profile saved before this feature has no key and decodes with nil.
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(profile)) as? [String: Any])
+        object["verifyLUTs"] = nil
+        XCTAssertNil(try decoder.decode(CameraCalibrationProfile.self,
+                                        from: JSONSerialization.data(withJSONObject: object)).verifyLUTs)
+    }
 }
 
