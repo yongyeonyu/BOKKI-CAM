@@ -6,7 +6,7 @@ A look's colour decisions as a formula, computed per pixel in OKLab, not read fr
 
 | Look | Recipe | Cube |
 |---|---|---|
-| Cities | Tuned in code and shipped (`CameraLUTRecipe.table`). Cannot be changed on the device. | A converted look sets `replacesCube`; the others keep their cube. |
+| Cities | Tuned in code and shipped (`CameraLUTRecipe.table`). Cannot be changed on the device. Converted so far: Berlin, Dublin, Helsinki, Zurich (draft values). | A converted look sets `replacesCube`; the others keep their cube. Zurich has no cube file. |
 | Custom | One slot, tuned on the device. | None. |
 | Imported `.cube` | Tuned on the device, applied before its cube. | Its own, always. |
 

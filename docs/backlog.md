@@ -1,6 +1,6 @@
 # 남은 작업 (2026-11-02 기준)
 
-완료했거나 테스트까지 끝난 항목은 지웠습니다. 지운 이력은 커밋 `1903d9a`에 있습니다.
+완료했거나 테스트까지 끝난 항목은 지웠습니다. 지운 이력은 커밋 `1903d9a`에 있습니다. 작업 기준 브랜치는 `main`입니다.
 
 ```bash
 git show 1903d9a:test.md
@@ -25,7 +25,7 @@ git show 1903d9a:test.md
 ## 2. 오늘 저녁 ([18], Chart)
 
 - [ ] 레시피 속도: `-ShotGuideUITestRecipeBench` [18]
-- [ ] 실시간 LUT와 레시피 색 일치: `-ShotGuideUITestLiveLUTParity`, 도시 3개와 Custom 포함 여부 [18]
+- [ ] 실시간 LUT와 레시피 색 일치: `-ShotGuideUITestLiveLUTParity`, Berlin·Dublin·Helsinki·Zurich·Custom 포함 여부 [18]
 - [ ] 레시피 LUT 4K30·4K60 실시간 녹화: 누락 프레임, 저장 파일 [18]
 - [ ] 저장 규칙: 모드별 오리지날+프로세스, 프로세스만 [18]
 - [ ] HUD·Dual Aspect 비트레이트: 최신 빌드로 직접 촬영 후 로그 확인 [18][손]. 명령은 `dv`.
