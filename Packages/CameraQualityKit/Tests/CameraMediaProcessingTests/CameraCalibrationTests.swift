@@ -257,5 +257,109 @@ final class CameraCalibrationTests: XCTestCase {
                          new.mean.x, new.mean.y, new.mean.z))
         }
     }
+
+    // MARK: CALIB1102
+
+    func testCatalogMessagesRoundTripAndMatchTheChartWire() throws {
+        let info = CalibrationChartInfo(id: "gray_6", title: "6-step gray", category: "gray", rows: 1, columns: 6, count: 6)
+        let messages: [CalibrationMessage] = [
+            .catalogRequest, .catalog([info]), .catalog([]),
+            .describe(seq: 9, id: "gray_6"), .describe(seq: nil, id: "gray_6"),
+            .described(seq: 9, id: "gray_6", info: info,
+                       patches: [CalibrationPatch(index: 0, name: "g0", row: 0, column: 0, p3: [0, 0, 0], lab: [0, 0, 0], clipped: true)]),
+        ]
+        for message in messages {
+            XCTAssertEqual(try CalibrationMessage.decode(message.encoded()), message)
+        }
+        XCTAssertEqual(String(data: try CalibrationMessage.catalogRequest.encoded(), encoding: .utf8), #"{"type":"catalog"}"#)
+        let wire = #"{"type":"catalog","future":1,"catalog":[{"id":"skin_monk","title":"Monk","category":"skin","subtitle":"s","rows":2,"columns":5,"count":10,"source":"x","extra":true}]}"#
+        XCTAssertEqual(try CalibrationMessage.decode(Data(wire.utf8)),
+                       .catalog([CalibrationChartInfo(id: "skin_monk", title: "Monk", category: "skin", subtitle: "s",
+                                                      rows: 2, columns: 5, count: 10, source: "x")]))
+        XCTAssertThrowsError(try CalibrationMessage.decode(Data(#"{"type":"describe"}"#.utf8)))
+    }
+
+    func testPatchesTargetEncodesAsSpecifiedAndValidates() throws {
+        let target = CalibrationTarget.patches(rows: 1, columns: 2, patches: [
+            CalibrationCustomPatch(name: "skin A", lab: [65, 18, 17]), CalibrationCustomPatch(p3: [0.5, 0.5, 0.5])])
+        let message = CalibrationMessage.show(seq: 7, target: target)
+        XCTAssertEqual(try CalibrationMessage.decode(message.encoded()), message)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: message.encoded()) as? [String: Any])
+        let t = try XCTUnwrap(json["target"] as? [String: Any])
+        XCTAssertEqual(t["kind"] as? String, "patches")
+        XCTAssertEqual(t["rows"] as? Int, 1)
+        XCTAssertEqual((t["patches"] as? [[String: Any]])?.first?["lab"] as? [Double], [65, 18, 17])
+        XCTAssertNil((t["patches"] as? [[String: Any]])?.first?["p3"])
+        XCTAssertNil(target.problem)
+
+        func bad(_ rows: Int, _ columns: Int, _ patches: [CalibrationCustomPatch]) -> String? {
+            CalibrationTarget.patches(rows: rows, columns: columns, patches: patches).problem
+        }
+        let gray = CalibrationCustomPatch(p3: [0.5, 0.5, 0.5])
+        XCTAssertNotNil(bad(2, 2, [gray]))
+        XCTAssertNotNil(bad(0, 0, []))
+        XCTAssertNotNil(bad(1, 1, [CalibrationCustomPatch(p3: [1.2, 0, 0])]))
+        XCTAssertNotNil(bad(1, 1, [CalibrationCustomPatch(lab: [101, 0, 0])]))
+        XCTAssertNotNil(bad(1, 1, [CalibrationCustomPatch(lab: [50, 201, 0])]))
+        XCTAssertNotNil(bad(1, 1, [CalibrationCustomPatch(name: "empty", p3: [0, 0])]))
+        XCTAssertNil(bad(32, 32, Array(repeating: gray, count: 1024)))
+        XCTAssertNotNil(bad(1, 1025, Array(repeating: gray, count: 1025)))
+        // A flat or chart target never has a problem.
+        XCTAssertNil(CalibrationTarget.chart(id: "x").problem)
+    }
+
+    func testClippedIsOptionalOnTheWireAndMarksPatchesUnreliable() throws {
+        let old = #"{"type":"shown","seq":1,"target":{"kind":"chart","id":"c"},"patches":[{"index":0,"name":"a","row":0,"column":0,"p3":[1,0,0]}]}"#
+        guard case .shown(_, _, _, let patches) = try CalibrationMessage.decode(Data(old.utf8)) else { return XCTFail() }
+        XCTAssertNil(patches[0].clipped)
+        XCTAssertTrue(patches[0].isReliable)
+        let new = old.replacingOccurrences(of: #""p3":[1,0,0]"#, with: #""p3":[1,0,0],"clipped":true"#)
+        guard case .shown(_, _, _, let clippedPatches) = try CalibrationMessage.decode(Data(new.utf8)) else { return XCTFail() }
+        XCTAssertFalse(clippedPatches[0].isReliable)
+        // Not sent when absent: an old Checker sees the CALIB1101 patch shape.
+        let encoded = String(data: try JSONEncoder().encode(patches[0]), encoding: .utf8)!
+        XCTAssertFalse(encoded.contains("clipped"))
+    }
+
+    func testNewRequestsAreNotSentToAChartWithoutTheFeature() async throws {
+        let link = CameraCalibrationLink(displayName: "test")
+        XCTAssertTrue(link.features.isEmpty)      // an old Chart's `ready` lists no CALIB1102 feature
+        func unsupported(_ feature: String, _ call: () async throws -> Void) async {
+            do { try await call(); XCTFail("sent without \(feature)") } catch {
+                XCTAssertEqual(error as? CameraCalibrationLink.LinkError, .unsupported(feature))
+            }
+        }
+        await unsupported("catalog") { _ = try await link.catalog() }
+        await unsupported("catalog") { _ = try await link.describe("gray_6") }
+        await unsupported("custom") {
+            _ = try await link.show(rows: 1, columns: 1, patches: [CalibrationCustomPatch(p3: [0, 0, 0])])
+        }
+    }
+
+    func testClippedPatchesAreLeftOutOfTheFit() throws {
+        let display = CalibrationDisplayInfo(brightnessLocked: true, widthPx: 100, heightPx: 100)
+        let colours: [[Double]] = [[0.2, 0.2, 0.2], [0.5, 0.5, 0.5], [0.8, 0.8, 0.8], [0.9, 0.2, 0.2],
+                                   [0.2, 0.9, 0.2], [0.2, 0.2, 0.9], [1, 0, 0]]
+        let patches = colours.enumerated().map { i, p3 in
+            CalibrationPatch(index: i, name: "p\(i)", row: 0, column: i, p3: p3, clipped: i == 6 ? true : nil)
+        }
+        let measured = colours.map { SIMD3($0[0], $0[1], $0[2]) }
+        let profile = try XCTUnwrap(CameraCalibrationProfile.fit(
+            measured: measured, patches: patches, deviceModel: "d", cameraID: "c", chartID: "x",
+            checkerDevice: "k", display: display, sensorFields: [:]))
+        XCTAssertEqual(profile.patches.map(\.name), (0..<6).map { "p\($0)" })
+
+        func sample(_ i: Int, clipped: Bool) -> CameraCalibrationProfile.Sample {
+            let c = SIMD3(colours[i][0], colours[i][1], colours[i][2])
+            return .init(name: "p\(i)", p3: colours[i], measured: CameraCalibrationAnalysis.linear(c), weight: 1, skin: false,
+                         clipped: clipped)
+        }
+        let samples = (0..<7).map { sample($0, clipped: $0 == 6) }
+        let v2 = try XCTUnwrap(CameraCalibrationProfile.fit(
+            samples: samples, verify: [sample(0, clipped: false), sample(6, clipped: true)], focus: .balanced, lutID: "l",
+            deviceModel: "d", cameraID: "c", checkerDevice: "k", display: display, sensorFields: [:]))
+        XCTAssertEqual(v2.patches.count, 6)
+        XCTAssertEqual(v2.verify?.count, 1)
+    }
 }
 

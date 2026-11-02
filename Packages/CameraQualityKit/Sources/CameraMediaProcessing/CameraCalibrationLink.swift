@@ -8,6 +8,9 @@ import Foundation
 public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
     public enum LinkError: Error, LocalizedError, Equatable {
         case noChecker, timeout(String), refused(String), notLocked
+        /// CALIB1102: the Checker's `ready.features` lacks what the call needs; nothing was sent.
+        case unsupported(String)
+        case invalid(String)
 
         public var errorDescription: String? {
             switch self {
@@ -15,6 +18,8 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
             case .timeout(let what): "BOKKI Chart did not answer (\(what))."
             case .refused(let why): "BOKKI Chart refused: \(why)"
             case .notLocked: "BOKKI Chart's brightness is not locked."
+            case .unsupported(let feature): "This BOKKI Chart version does not support \(feature). Update BOKKI Chart."
+            case .invalid(let why): "Invalid colours: \(why)"
             }
         }
     }
@@ -100,6 +105,10 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
     /// Asks for a target and returns once the Checker says it is on screen. Retries once.
     public func show(_ target: CalibrationTarget, step: CalibrationStep? = nil) async throws
         -> (seq: Int, layout: CalibrationLayout?, patches: [CalibrationPatch]) {
+        if case .patches = target {
+            try require(CalibrationProtocol.customFeature)
+            if let why = target.problem { throw LinkError.invalid(why) }
+        }
         let seq = lock.withLock { () -> Int in defer { nextSeq += 1 }; return nextSeq }
         for attempt in 0..<2 {
             do {
@@ -111,6 +120,38 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
             }
         }
         throw LinkError.timeout("shown")
+    }
+
+    /// CALIB1102: shows the CAM's own colours (row-major, `rows * columns` patches) with the same
+    /// fiducials, margin and gap as every chart, so the patch finder is unchanged. The returned
+    /// patches carry the colours as drawn, with `clipped` set where `p3` was out of gamut.
+    public func show(rows: Int, columns: Int, patches: [CalibrationCustomPatch], step: CalibrationStep? = nil) async throws
+        -> (seq: Int, layout: CalibrationLayout?, patches: [CalibrationPatch]) {
+        try await show(.patches(rows: rows, columns: columns, patches: patches), step: step)
+    }
+
+    /// CALIB1102: the Checker's showable charts. Needs the `catalog` feature.
+    public func catalog() async throws -> [CalibrationChartInfo] {
+        try require(CalibrationProtocol.catalogFeature)
+        let reply = try await request(.catalogRequest, expecting: "catalog", timeout: 5)
+        guard case .catalog(let rows) = reply else { throw LinkError.refused("no catalog") }
+        return rows
+    }
+
+    /// CALIB1102: a chart's colours, without putting it on screen. Needs the `catalog` feature.
+    public func describe(_ id: String) async throws -> (info: CalibrationChartInfo?, patches: [CalibrationPatch]) {
+        try require(CalibrationProtocol.catalogFeature)
+        let seq = lock.withLock { () -> Int in defer { nextSeq += 1 }; return nextSeq }
+        let reply = try await request(.describe(seq: seq, id: id), expecting: "described", timeout: 5)
+        guard case .described(_, let described, let info, let patches) = reply, described == id else {
+            throw LinkError.refused("described another chart")
+        }
+        return (info, patches)
+    }
+
+    /// Never send a message whose feature the Checker did not list (an old Chart answers `error`).
+    private func require(_ feature: String) throws {
+        guard features.contains(feature) else { throw LinkError.unsupported(feature) }
     }
 
     /// Handshake: tells the Checker the shot of `seq` is done and waits for its `ack` before the
@@ -256,6 +297,8 @@ extension CameraCalibrationLink: MCSessionDelegate {
         switch message {
         case .ready: type = "ready"
         case .shown: type = "shown"
+        case .catalog: type = "catalog"
+        case .described: type = "described"
         case .ack: type = "ack"
         case .error(_, let why):
             event("checker error: \(why)")

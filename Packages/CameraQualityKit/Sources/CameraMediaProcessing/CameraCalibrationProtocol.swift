@@ -10,19 +10,100 @@ public enum CalibrationProtocol {
     public static let handshakeFeature = "handshake"
     /// CALIBV2-1101: the Checker shows the run's `result` and answers it with `ack`.
     public static let resultsFeature = "results"
+    /// CALIB1102: `catalog` / `describe` requests; `ready.charts` lists every showable chart.
+    public static let catalogFeature = "catalog"
+    /// CALIB1102: target `patches` (the CAM's own colours) and `clipped` on patches.
+    public static let customFeature = "custom"
+    /// Most patches one `patches` target may carry.
+    public static let maxCustomPatches = 1024
+}
+
+/// CALIB1102: one row of the Checker's chart catalog. `title` and `subtitle` are display text in the
+/// Checker's language; `id` is the stable key.
+public struct CalibrationChartInfo: Equatable, Sendable, Codable {
+    public var id: String
+    public var title: String
+    /// reference, combo, gray, wb, skin, hue, video or custom.
+    public var category: String
+    public var subtitle: String?
+    public var rows: Int
+    public var columns: Int
+    public var count: Int
+    public var source: String?
+
+    public init(id: String, title: String, category: String, subtitle: String? = nil, rows: Int, columns: Int,
+                count: Int, source: String? = nil) {
+        self.id = id
+        self.title = title
+        self.category = category
+        self.subtitle = subtitle
+        self.rows = rows
+        self.columns = columns
+        self.count = count
+        self.source = source
+    }
+}
+
+/// CALIB1102: a colour the CAM defines itself in a `patches` target — Display P3 code values
+/// (0…1) or CIE L*a*b* D50 (L* 0…100, a* and b* within ±200). Exactly one of the two is set.
+public struct CalibrationCustomPatch: Equatable, Sendable, Codable {
+    public var name: String?
+    public var p3: [Double]?
+    public var lab: [Double]?
+
+    public init(name: String? = nil, p3: [Double]) {
+        self.name = name
+        self.p3 = p3
+    }
+
+    public init(name: String? = nil, lab: [Double]) {
+        self.name = name
+        self.lab = lab
+    }
+
+    /// Why the Checker would refuse this patch, or nil when it is valid.
+    var problem: String? {
+        if let p3 {
+            return p3.count == 3 && p3.allSatisfy({ $0.isFinite && (0...1).contains($0) })
+                ? nil : "p3 needs three values in 0...1"
+        }
+        if let lab {
+            return lab.count == 3 && lab.allSatisfy(\.isFinite) && (0...100).contains(lab[0])
+                && lab[1...].allSatisfy({ abs($0) <= 200 }) ? nil : "lab needs L* 0...100 and a*, b* within 200"
+        }
+        return "needs p3 or lab"
+    }
 }
 
 public enum CalibrationTarget: Equatable, Sendable, Codable {
     case chart(id: String)
     case flat(p3: [Double])
+    /// CALIB1102 (feature `custom`): a rows × columns grid of the CAM's own colours, row-major.
+    case patches(rows: Int, columns: Int, patches: [CalibrationCustomPatch])
 
-    private enum CodingKeys: String, CodingKey { case kind, id, p3 }
+    private enum CodingKeys: String, CodingKey { case kind, id, p3, rows, columns, patches }
+
+    /// Why a `patches` target would be refused (count, size, colour ranges); nil for other targets.
+    public var problem: String? {
+        guard case .patches(let rows, let columns, let patches) = self else { return nil }
+        guard rows >= 1, columns >= 1, rows * columns == patches.count else { return "patches needs rows * columns patches" }
+        guard patches.count <= CalibrationProtocol.maxCustomPatches else {
+            return "at most \(CalibrationProtocol.maxCustomPatches) patches"
+        }
+        for (i, patch) in patches.enumerated() {
+            if let why = patch.problem { return "patch \(i): \(why)" }
+        }
+        return nil
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(String.self, forKey: .kind) {
         case "chart": self = .chart(id: try c.decode(String.self, forKey: .id))
         case "flat": self = .flat(p3: try c.decode([Double].self, forKey: .p3))
+        case "patches":
+            self = .patches(rows: try c.decode(Int.self, forKey: .rows), columns: try c.decode(Int.self, forKey: .columns),
+                            patches: try c.decode([CalibrationCustomPatch].self, forKey: .patches))
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "unknown target \(other)")
         }
@@ -37,6 +118,11 @@ public enum CalibrationTarget: Equatable, Sendable, Codable {
         case .flat(let p3):
             try c.encode("flat", forKey: .kind)
             try c.encode(p3, forKey: .p3)
+        case .patches(let rows, let columns, let patches):
+            try c.encode("patches", forKey: .kind)
+            try c.encode(rows, forKey: .rows)
+            try c.encode(columns, forKey: .columns)
+            try c.encode(patches, forKey: .patches)
         }
     }
 }
@@ -86,14 +172,22 @@ public struct CalibrationPatch: Equatable, Sendable, Codable {
     public var column: Int
     public var p3: [Double]
     public var lab: [Double]?
+    /// CALIB1102: the colour is outside Display P3, so `p3` is clipped and differs from the
+    /// requested or published colour. Absent means false.
+    public var clipped: Bool?
 
-    public init(index: Int, name: String, row: Int, column: Int, p3: [Double], lab: [Double]? = nil) {
+    /// False for a clipped patch: the screen did not show its colour, so it must not steer a fit.
+    public var isReliable: Bool { clipped != true }
+
+    public init(index: Int, name: String, row: Int, column: Int, p3: [Double], lab: [Double]? = nil,
+                clipped: Bool? = nil) {
         self.index = index
         self.name = name
         self.row = row
         self.column = column
         self.p3 = p3
         self.lab = lab
+        self.clipped = clipped
     }
 }
 
@@ -177,6 +271,12 @@ public enum CalibrationMessage: Equatable, Sendable {
     case result(seq: Int, result: CalibrationResult)
     case end
     case error(seq: Int?, message: String)
+    /// CALIB1102 (feature `catalog`): asks for the list of showable charts.
+    case catalogRequest
+    case catalog([CalibrationChartInfo])
+    /// CALIB1102 (feature `catalog`): asks for a chart's colours without showing it.
+    case describe(seq: Int?, id: String)
+    case described(seq: Int?, id: String, info: CalibrationChartInfo?, patches: [CalibrationPatch])
 
     private struct Envelope: Codable {
         var type: String
@@ -194,6 +294,9 @@ public enum CalibrationMessage: Equatable, Sendable {
         var step: CalibrationStep?
         var ok: Bool?
         var result: CalibrationResult?
+        var id: String?
+        var info: CalibrationChartInfo?
+        var catalog: [CalibrationChartInfo]?
     }
 
     public func encoded() throws -> Data {
@@ -214,6 +317,14 @@ public enum CalibrationMessage: Equatable, Sendable {
             e.type = "shown"; e.seq = seq; e.target = target; e.layout = layout; e.patches = patches
         case .result(let seq, let result):
             e.type = "result"; e.seq = seq; e.result = result
+        case .catalogRequest:
+            e.type = "catalog"
+        case .catalog(let rows):
+            e.type = "catalog"; e.catalog = rows
+        case .describe(let seq, let id):
+            e.type = "describe"; e.seq = seq; e.id = id
+        case .described(let seq, let id, let info, let patches):
+            e.type = "described"; e.seq = seq; e.id = id; e.info = info; e.patches = patches
         case .end:
             e.type = "end"
         case .error(let seq, let message):
@@ -243,6 +354,11 @@ public enum CalibrationMessage: Equatable, Sendable {
                           patches: e.patches ?? [])
         case "result": return .result(seq: try need(e.seq, "seq"), result: try need(e.result, "result"))
         case "end": return .end
+        // `catalog` is the request from the CAM and the answer from the Checker; the answer has rows.
+        case "catalog": return e.catalog.map { .catalog($0) } ?? .catalogRequest
+        case "describe": return .describe(seq: e.seq, id: try need(e.id, "id"))
+        case "described":
+            return .described(seq: e.seq, id: try need(e.id, "id"), info: e.info, patches: e.patches ?? [])
         case "error": return .error(seq: e.seq, message: e.message ?? "")
         default: throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "unknown type \(e.type)"))
         }

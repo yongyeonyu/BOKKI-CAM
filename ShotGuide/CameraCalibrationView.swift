@@ -73,7 +73,7 @@ final class CameraCalibrationRunner: ObservableObject {
             let chart = try await link.show(.chart(id: CalibrationProtocol.defaultChartID),
                                             step: CalibrationStep(index: 0, total: 0, label: "Colour list", phase: .setup))
             try await link.captured(seq: chart.seq, ok: true)
-            let patches = chart.patches
+            let patches = chart.patches.filter(\.isReliable)   // CALIB1102: clipped colours are not measured
             guard patches.count >= 6 else { throw CameraCalibrationAnalysis.Failure.notEnoughPatches }
             let skinTones = focus == .skin ? CalibrationSkinTones.tones : []
             let verifyNames = ["dark skin", "light skin", "neutral 5 (.70 D)", "red", "green", "blue"]
