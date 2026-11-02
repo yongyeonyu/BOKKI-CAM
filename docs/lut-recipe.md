@@ -10,16 +10,20 @@ A look's colour decisions as a formula, computed per pixel in OKLab, not read fr
 | Custom | One slot, tuned on the device. | None. |
 | Imported `.cube` | Tuned on the device, applied before its cube. | Its own, always. |
 
+## Captures
+
+A capture uses `CameraLUTRecipeStore.frozen`: Custom and imported looks get an identifier fixed to the values at that moment (`<id>@<hash>`), stored across launches, the latest 32. Tuning later does not change a queued take. An untuned Custom is treated as no look.
+
 ## Formula
 
 `Packages/CameraLUTKit/Sources/CameraLUTRender/CameraLUTRecipe.swift`. Order in `filteredImage`: calibration → recipe → cube → face guard → sensor → finish.
 
 - Up to 6 bands: hue, width, fade, chroma gate, lightness range; each moves hue, chroma and lightness.
 - `baseChroma` applies to what no band selects; 0 keeps only the bands' colours.
-- `tint`, `warmth`, `contrast`, `shadows`, `highlights`; `skinProtection` keeps skin's own colour against all of it.
+- `tint`, `warmth`, `shadowWarmth`, `highlightWarmth`, `contrast`, `shadows`, `highlights`; `skinProtection` keeps skin's own colour against all of it.
 - Intensity scales the moves, not a mix with the source.
 
-The kernel and `evaluate(linear:)` are the same formula (`testKernelMatchesTheSwiftFormula`). The kernel is Core Image Kernel Language, which is deprecated, because looks also render on software contexts, which cannot run Metal kernels. If it stops compiling, `apply` returns the image unchanged, and the test fails first on the Mac.
+The kernel and `evaluate(linear:)` are the same formula (`testKernelMatchesTheSwiftFormula`). The kernel is Core Image Kernel Language, which is deprecated, because looks also render on software contexts, which cannot run Metal kernels. If it stops compiling, `apply` bakes the same formula into a 65³ cube and logs `recipe_kernel_unavailable`.
 
 The Metal live grade needs no change: it bakes its 65³ lattice through `filteredImage`, so a recipe arrives in it. Between lattice points it interpolates, so live takes do not get the per-pixel edge.
 

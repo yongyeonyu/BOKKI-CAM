@@ -7,6 +7,7 @@ import CameraCore
 @MainActor
 enum AppOrientationGate {
     fileprivate(set) static var mask: UIInterfaceOrientationMask = .portrait
+    private static var animationPause = 0
 
     /// True when the phone is already held sideways, so the album should not open upright first.
     static var opensInLandscape: Bool { UIDevice.current.orientation.isLandscape }
@@ -18,7 +19,12 @@ enum AppOrientationGate {
         mask = newMask
         if !animated {
             UIView.setAnimationsEnabled(false)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { UIView.setAnimationsEnabled(true) }
+            animationPause += 1
+            let pause = animationPause
+            // Only the latest pause turns animations back on, so a quick second turn stays hidden too.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if pause == animationPause { UIView.setAnimationsEnabled(true) }
+            }
         }
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             var controller = scene.keyWindow?.rootViewController
@@ -51,6 +57,7 @@ struct ShotGuideApp: App {
     @State private var recordedFirstActive = false
 
     init() {
+        CameraLUTRecipeStore.installSaved()   // LUTRECIPE1102: before a queued take can render
         if CameraPerformanceProbe.enabled {
             CameraPerformanceProbe.shared.markAppStart()
             CameraPerformanceProbe.shared.startRuntimeSampling()

@@ -176,8 +176,19 @@ actor DeferredCaptureProcessing {
         guard let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("ShotGuide/DualCaptures", isDirectory: true),
               let takes = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+        // Moved aside here and deleted off the actor: several GB would hold up the first save of the launch,
+        // and a job starting meanwhile makes a new `.scratch`.
+        var abandoned: [URL] = []
         for take in takes {
-            try? fileManager.removeItem(at: take.appendingPathComponent(".scratch", isDirectory: true))
+            let scratch = take.appendingPathComponent(".scratch", isDirectory: true)
+            let aside = take.appendingPathComponent(".scratch-abandoned-\(UUID().uuidString)", isDirectory: true)
+            if (try? fileManager.moveItem(at: scratch, to: aside)) != nil { abandoned.append(aside) }
+            let contents = (try? fileManager.contentsOfDirectory(at: take, includingPropertiesForKeys: nil)) ?? []
+            abandoned += contents.filter { $0.lastPathComponent.hasPrefix(".scratch-abandoned-") && $0 != aside }
+        }
+        guard !abandoned.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for url in abandoned { try? FileManager.default.removeItem(at: url) }
         }
     }
 
@@ -374,9 +385,19 @@ actor DeferredCaptureProcessing {
         }
 
         do {
-            let result = try await runForegroundStage(
-                loadNewJob(withID: jobID) ?? job, originalsSaved: originalsSaved
-            )
+            let result: PriorityRunResult
+            do {
+                result = try await runForegroundStage(
+                    loadNewJob(withID: jobID) ?? job, originalsSaved: originalsSaved
+                )
+            } catch {
+                // SAVEHW1101: leaving the app took the GPU away; the stages resume on the CPU renderer.
+                guard !Task.isCancelled, await usesSoftwareRendererForPriority() else { throw error }
+                CameraDiagnostics.shared.record("deferred_gpu_interrupted_restarting_on_cpu", fields: ["job_id": jobID.uuidString])
+                result = try await runForegroundStage(
+                    loadNewJob(withID: jobID) ?? job, originalsSaved: originalsSaved
+                )
+            }
             if !Task.isCancelled, !result.job.idleCompleted {
                 startMapPreparationIfNeeded(
                     for: result.job,
@@ -583,6 +604,22 @@ actor DeferredCaptureProcessing {
         _ initialJob: DeferredCaptureJob,
         originalsSaved: (@Sendable ([String]) async -> Void)? = nil
     ) async throws -> PriorityRunResult {
+        // OUTDEF1102: Processed leaves the original out only when a processed file can come of the take.
+        // Otherwise the original is what is saved, or the take would reach Photos as nothing at all.
+        if var unfinishable = loadNewJob(withID: initialJob.id), !unfinishable.publishesOriginalsToPhotos {
+            var lutUsable = true
+            if unfinishable.lutCube != nil || unfinishable.regionalLUT != nil {
+                lutUsable = hasRenderableLUT(in: unfinishable, item: try await resolveLUT(for: unfinishable))
+            }
+            let correctionFailure = await correctionInputFailureReason(for: unfinishable)
+            if !lutUsable || correctionFailure != nil {
+                unfinishable.publishOriginalToPhotos = true
+                try writeJournal(unfinishable)
+                CameraDiagnostics.shared.record("deferred_processed_unavailable_saving_original", fields: [
+                    "job_id": unfinishable.id.uuidString
+                ])
+            }
+        }
         _ = try await saveOriginals(jobID: initialJob.id)
         var job = loadNewJob(withID: initialJob.id) ?? initialJob
         activeQueueJob = job.id

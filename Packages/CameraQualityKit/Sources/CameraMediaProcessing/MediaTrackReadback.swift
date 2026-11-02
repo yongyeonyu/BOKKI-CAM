@@ -370,7 +370,7 @@ public enum MediaTrackReadback {
     /// Nil when the track has no cursors or the table does not fit the track's time range.
     private static func sampleTableTimeline(
         track: AVAssetTrack, timeRange: CMTimeRange, measureForwardGaps: Bool,
-        startToleranceSeconds: Double, durationToleranceSeconds: Double
+        startToleranceSeconds: Double, durationToleranceSeconds: Double, fileSize: Int64?
     ) async -> TimelineReadback? {
         guard (try? await track.load(.canProvideSampleCursors)) == true,
               let cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder() else { return nil }
@@ -383,6 +383,11 @@ public enum MediaTrackReadback {
         var maximumRegression = 0.0
         var sampleIntervals: [(startSeconds: Double, endSeconds: Double)] = []
         repeat {
+            // A table pointing past the end of the file means lost media: the full read below reports it.
+            if let fileSize {
+                let storage = cursor.currentChunkStorageRange
+                guard storage.offset < 0 || storage.offset + storage.length <= fileSize else { return nil }
+            }
             let presentationTime = cursor.presentationTimeStamp
             guard presentationTime.isNumeric, presentationTime.seconds.isFinite else { return nil }
             let presentationSeconds = presentationTime.seconds
@@ -437,7 +442,10 @@ public enum MediaTrackReadback {
         // Audio stays on the reader: it is small, and the reader applies the AAC trim the table lacks.
         if track.mediaType == .video, let fromTable = await sampleTableTimeline(
             track: track, timeRange: timeRange, measureForwardGaps: measureForwardGaps,
-            startToleranceSeconds: startToleranceSeconds, durationToleranceSeconds: durationToleranceSeconds
+            startToleranceSeconds: startToleranceSeconds, durationToleranceSeconds: durationToleranceSeconds,
+            fileSize: (asset as? AVURLAsset).flatMap { asset in
+                (try? FileManager.default.attributesOfItem(atPath: asset.url.path))?[.size] as? Int64
+            }
         ) {
             return fromTable
         }

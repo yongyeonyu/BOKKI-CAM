@@ -96,7 +96,7 @@ struct CameraLUTPickerView: View {
                                     CameraLUTReferenceThumbnailView(
                                         item: item,
                                         intensity: intensity,
-                                        revision: recipeRevision
+                                        revision: Self.tunable(item) ? recipeRevision : 0
                                     )
                                         .frame(width: 112, height: 72)
                                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -141,7 +141,7 @@ struct CameraLUTPickerView: View {
                                     if !item.isIdentity, calibrations[item.id] != nil {
                                         Color.clear.frame(width: 44, height: 44)
                                     }
-                                    if CameraLUTRecipe.isUserEditable(item.id) {
+                                    if Self.tunable(item) {
                                         Color.clear.frame(width: 44, height: 44)
                                     }
                                     if !sensorRAWSelected && selectedIdentifier == item.id {
@@ -162,7 +162,7 @@ struct CameraLUTPickerView: View {
                             .accessibilityIdentifier("shotguide.lut.option.\(item.id)")
                             .overlay(alignment: .trailing) {
                                 HStack(spacing: 0) {
-                                if CameraLUTRecipe.isUserEditable(item.id) {
+                                if Self.tunable(item) {
                                     Button {
                                         tuning = item
                                     } label: {
@@ -247,7 +247,11 @@ struct CameraLUTPickerView: View {
             }
         }
         .sheet(item: $tuning) { item in
-            CameraLUTRecipeEditor(item: item, intensity: intensity) { recipeRevision += 1 }
+            CameraLUTRecipeEditor(item: item, intensity: intensity) {
+                recipeRevision += 1
+                // Tuning can make the selected look start or stop changing the picture.
+                if selectedIdentifier == item.id { selectedIdentifier = item.id }
+            }
                 .presentationDetents([.medium, .large])
         }
         .confirmationDialog(
@@ -276,6 +280,11 @@ struct CameraLUTPickerView: View {
     }
 
     private static let sensorRAWRowID = "shotguide.lut.row.sensorRAW"
+
+    /// A 1D import never reaches the colour pipeline, so there is nothing to tune.
+    private static func tunable(_ item: CameraLUTItem) -> Bool {
+        CameraLUTRecipe.isUserEditable(item.id) && item.cube.descriptor.dimension == .threeD
+    }
 
     /// "Nov 1, 2026", always in English.
     static func calibrationDateText(_ date: Date) -> String {

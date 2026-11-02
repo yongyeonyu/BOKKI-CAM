@@ -1,11 +1,5 @@
 # ShotGuide camera package architecture
 
-## RFTOP1013A — processing 경계 보강 (2026-10-13)
-
-- CameraCore는 `CaptureProcessingRetryState`, `CaptureCompletionCache`, `VideoArrivalCadence`의 platform-neutral 상태를 소유합니다. 사진/영상 actor·recorder가 각 인스턴스의 동시 접근과 IO를 계속 소유하며 actor/lock 경계를 이동하지 않습니다.
-- 앱 adapter는 `DualAspectVideoProcessor`, `CameraPhotoLUTRenderer`, `CameraVideoColorProfile`, `RideHUDVideoProcessor`, `PhotoDepthMapNormalizer`, `CinematicBackgroundLUTRenderer`, `CameraLUTVideoProcessor`로 분리했습니다. 기존 pixel/export 본문·Codable 계약은 유지했습니다.
-- `CameraProcessing.swift`에는 frame processing/quality 계약 및 공용 quality bridge를 남겼습니다. Photo LUT와 frame processor가 공유하는 두 bridge 타입만 module internal이며 외부 API로 노출하지 않았습니다. 새 외부 라이브러리·타깃·의존 계층은 없습니다.
-- 호스트 17건·실제 iOS 컴파일 PASS. 양 실기기 acceptance는 아직 대기이며 속도/화질 개선을 측정한 변경이 아닙니다. test.md RFTOP1013A를 참고합니다.
 
 ## Current boundaries — 2026-10-06 (RELAPP1006)
 
@@ -24,7 +18,7 @@
 | `DeviceHealthKit` | CPU/core/memory/thermal scheduling policy. No Apple HealthKit or heart-rate API. Noncritical keeps selected capabilities and quality. |
 | `ShotGuide` | UI, camera/Photos adapters, diagnostics, durable journals, OS task delivery and integration. |
 
-RELPKG1005 consolidates existing libraries and extracts the budget decision into an existing package. No new external dependency is added. Exact cache/pool/copy/cancellation costs are bounded; whole-device speedups require new measurements. Physical output and quality acceptance remain separate from package/build checks. See [current review](review-2026-10-05/multidimensional-review.md) and [current pending checks](review-2026-10-05/pending-validation.md).
+RELPKG1005 consolidates existing libraries and extracts the budget decision into an existing package. No new external dependency is added. Exact cache/pool/copy/cancellation costs are bounded; whole-device speedups require new measurements. Physical output and quality acceptance remain separate from package/build checks. See `git show 1903d9a:docs/review-2026-10-05/multidimensional-review.md` and `git show 1903d9a:docs/review-2026-10-05/pending-validation.md`.
 
 MCPREV1006 adds `MultiCameraRecordingFrameQueue` to the existing MultiCameraModeRuntime target. Camera callbacks copy full-format source pixels/timing/color into a bounded app-owned pool and deliver ordinary preview before writer work. Each sensor has its own serial recording FIFO; the app closes camera admission and drains capture callbacks, then the owned FIFOs, before closing recorder admission. `CameraSensorDriver` recognizes the owned sample marker and avoids a second full-size copy. Pool saturation uses an observable ordered synchronous drain to preserve recording quality and frame order, so unlimited overload is not a smooth-preview guarantee. Horizon correction remains on its worker path. Physical FHD30 HW/SW cadence and six native regression tests passed; actual displayed-frame acceptance, bright-scene saved media, realtime PiP/HUD and 60fps acceptance remain separate in [test.md](../test.md) and MCPREV1006/validation-result.json. No dependency, format, selected quality or bitrate reduction is added by this queue change.
 

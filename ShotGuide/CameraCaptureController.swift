@@ -648,7 +648,7 @@ final class CameraCaptureController {
 
     /// ACTEXCL1101: a look was just chosen while Action mode is on, so Action gives way.
     private func turnOffActionForLUT(_ identifier: String) {
-        guard identifier != "identity",
+        guard identifier != "identity", availableLUTs.first(where: { $0.id == identifier })?.hasNoEffect != true,
               VideoModeStabilizationPolicy.supportsUserChoice(for: settings.mode),
               settings.effectiveVideoStabilizationIntent == .action else { return }
         var updated = settings
@@ -668,7 +668,7 @@ final class CameraCaptureController {
               !SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
                   mode: settings.mode, isSingleSensorCreator: settings.isSingleSensorCreator),
               let item = availableLUTs.first(where: { $0.id == selectedLUTIdentifier }),
-              !item.isIdentity, item.cube.descriptor.dimension == .threeD else { return false }
+              !item.hasNoEffect, item.cube.descriptor.dimension == .threeD else { return false }
         return true
     }
 
@@ -709,6 +709,9 @@ final class CameraCaptureController {
 
     func setEditingLUTIntensity(_ intensity: Double) {
         guard !isRecording, intensity.isFinite else { return }
+        defer {   // HDR takes grade live only at full intensity.
+            if !isRecording, settings.liveLUTRecording != liveLUTRecordingWanted(settings) { applySettings(settings) }
+        }
         let amount = min(max(intensity, 0), 1)
         guard supportsRegionalLUT else { lutIntensity = amount; return }
         var value = regionalLUTPreference
@@ -1360,10 +1363,10 @@ final class CameraCaptureController {
 
         var usesCreativeEffect: Bool { item?.isIdentity == false && intensity.isFinite && intensity > 0 }
 
-        func originalPublicationIntent(regionalHasEffect: Bool, storagePolicy: CaptureOutputStoragePolicy) -> Bool? {
+        func originalPublicationIntent(hasProcessing: Bool, storagePolicy: CaptureOutputStoragePolicy) -> Bool? {
             CaptureLUTPublicationPolicy.originalPublicationIntent(
                 hasNonIdentityLUT: item?.isIdentity == false,
-                intensity: intensity, regionalHasEffect: regionalHasEffect, storagePolicy: storagePolicy)
+                intensity: intensity, hasProcessing: hasProcessing, storagePolicy: storagePolicy)
         }
     }
 
@@ -4940,7 +4943,7 @@ final class CameraCaptureController {
                 let selectedPhotoLUT = colorEffectSnapshot.item
                 let shouldSaveFinalPhoto = request.saveToPhotos
                 let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(
-                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true, storagePolicy: request.outputStoragePolicy)
+                    hasProcessing: regionalLUTSnapshot?.hasEffect == true, storagePolicy: request.outputStoragePolicy)
                 let defersPhotoEffects = shouldSaveFinalPhoto && request.photoCodec != .raw
                     && (originalPublicationIntent != nil || softwareApertureFNumber != nil || portraitRenderingRequired)
                 // TFIX1026A: Apple's deferred delivery returns a proxy that Photos
@@ -4951,7 +4954,7 @@ final class CameraCaptureController {
                 // (re)configured inside it.
                 let bakesEffects = photoBakesEffects(
                     lut: selectedPhotoLUT,
-                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true,
+                    hasProcessing: regionalLUTSnapshot?.hasEffect == true,
                     softwareApertureFNumber: softwareApertureFNumber,
                     portraitRenderingRequired: portraitRenderingRequired,
                     settings: request
@@ -5364,7 +5367,7 @@ final class CameraCaptureController {
                         : 0
                 )
                 let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(
-                    regionalHasEffect: false, storagePolicy: settings.outputStoragePolicy)
+                    hasProcessing: false, storagePolicy: settings.outputStoragePolicy)
                 let outputFormat: MultiPhotoOutputFormat = settings.photoCodec == .jpeg ? .jpeg : .heif
                 await applyMultiPhotoResolutionOverrides()
                 // Horizon Lock in multi-photo: level every sensor's image by the
@@ -6331,7 +6334,7 @@ final class CameraCaptureController {
         let codec = settings.photoCodec
         let saveToPhotos = settings.saveToPhotos
         let originalPublicationIntent = colorEffect.originalPublicationIntent(
-            regionalHasEffect: regionalLUT?.hasEffect == true, storagePolicy: settings.outputStoragePolicy)
+            hasProcessing: regionalLUT?.hasEffect == true, storagePolicy: settings.outputStoragePolicy)
         let storagePolicy: CaptureOutputStoragePolicy = originalPublicationIntent == false ? .processedOnly : settings.outputStoragePolicy
         Task { [weak self] in
             guard let self else { return }
@@ -6347,7 +6350,7 @@ final class CameraCaptureController {
                 // cannot rebuild the session without interrupting the video.
                 let bakesEffects = photoBakesEffects(
                     lut: colorEffect.item,
-                    regionalHasEffect: regionalLUT?.hasEffect == true,
+                    hasProcessing: regionalLUT?.hasEffect == true,
                     softwareApertureFNumber: activeSoftwareApertureFNumber,
                     portraitRenderingRequired: false,
                     settings: settings
@@ -6474,7 +6477,7 @@ final class CameraCaptureController {
                     intensity: Double(captureSettings.portraitLightingIntensity)
                 ) == true
                 let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(
-                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true,
+                    hasProcessing: regionalLUTSnapshot?.hasEffect == true,
                     storagePolicy: captureSettings.outputStoragePolicy
                 )
                 let gradesBurstFrames = captureSettings.photoCodec != .raw
@@ -9318,7 +9321,7 @@ final class CameraCaptureController {
         recordingRegionalLUTSnapshot = activeRegionalLUT
         recordingLUTSnapshot = colorEffectSnapshot
         recordingOutputStoragePolicySnapshot = colorEffectSnapshot.originalPublicationIntent(
-            regionalHasEffect: recordingRegionalLUTSnapshot?.hasEffect == true,
+            hasProcessing: recordingRegionalLUTSnapshot?.hasEffect == true,
             storagePolicy: captureSettings.outputStoragePolicy) == false
             ? .processedOnly : captureSettings.outputStoragePolicy
         // TFIX1026A: the take configures the still pipeline too, because a photo
@@ -9326,7 +9329,7 @@ final class CameraCaptureController {
         // is what keeps that still out of Apple's deferred delivery.
         let recordingBakesEffects = photoBakesEffects(
             lut: colorEffectSnapshot.item,
-            regionalHasEffect: recordingRegionalLUTSnapshot?.hasEffect == true,
+            hasProcessing: recordingRegionalLUTSnapshot?.hasEffect == true,
             softwareApertureFNumber: activeSoftwareApertureFNumber,
             portraitRenderingRequired: false,
             settings: captureSettings
@@ -10611,7 +10614,8 @@ final class CameraCaptureController {
         guard allowsCreativeEffect,
               selectedLUTIdentifier != "identity",
               intensity > 0,
-              let item = availableLUTs.first(where: { $0.id == selectedLUTIdentifier }) else {
+              let item = availableLUTs.first(where: { $0.id == selectedLUTIdentifier }),
+              !item.hasNoEffect else {   // LUTRECIPE1102: an untouched Custom is the camera's own picture
             return CameraLUTSelectionSnapshot(
                 identifier: "identity",
                 intensity: 0,
@@ -10621,7 +10625,7 @@ final class CameraCaptureController {
         return CameraLUTSelectionSnapshot(
             identifier: item.id,
             intensity: intensity,
-            item: item
+            item: CameraLUTRecipeStore.frozen(item)   // LUTRECIPE1102: a capture keeps these values
         )
     }
 
@@ -10633,7 +10637,7 @@ final class CameraCaptureController {
     /// one resolution came back ungraded.
     private func photoBakesEffects(
         lut: CameraLUTItem?,
-        regionalHasEffect: Bool,
+        hasProcessing: Bool,
         softwareApertureFNumber: Double?,
         portraitRenderingRequired: Bool,
         settings: ShotGuideCaptureSettings
@@ -10643,7 +10647,7 @@ final class CameraCaptureController {
         )
         return StillPhotoBakedEffectPolicy.requiresBakedEffects(.init(
             hasCreativeLUT: lut != nil,
-            regionalLUTHasEffect: regionalHasEffect,
+            regionalLUTHasEffect: hasProcessing,
             softwareApertureActive: softwareApertureFNumber != nil,
             portraitRenderingRequired: portraitRenderingRequired,
             usesProcessedPhoto: settings.photoCodec != .raw,

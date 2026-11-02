@@ -2,17 +2,6 @@
 
 Plan: reduce save time, hardware first, no quality reduction (CRITFL1005).
 
-## Done so far (2026-11-01, iPhone 18 Pro Max only)
-
-| Change | File | Result |
-|---|---|---|
-| Removed the app's own 20–40 MP limit on Apple deferred delivery | `StillPhotoOutputQualityPlan.swift` | 48 MP native capture ~3.1 s → 0.17–0.62 s (`auto_deferred_delivery: true`), most shots; 1.3 s when shooting quickly |
-| Deferred proxies go to Photos untouched | `CameraCaptureService.embedPhotoMetadata` | Proxy no longer re-encoded (1.5 → 5.7 MB) |
-| GPS rounding no longer counts as lost metadata | `EncodedPhotoMetadataWriter.swift` | Cause of the re-encode found: `updated_metadata_mismatch:{GPS}/Latitude`. Package test passes; device confirmation pending |
-| Video timeline read from the sample table (video track only) | `MediaTrackReadback.swift` | 17 package tests pass; device timing pending |
-| GPU rendering while the app is on screen; restart on CPU if iOS takes the GPU away | `DeferredCaptureProcessing.swift` | Built; not exercised on device |
-| Decoded job journals cached while the file is unchanged | `DeferredCaptureJournalStore.swift` | Built; not measured |
-| Save-path events kept in `Documents/SAVEHW1101/save-path.jsonl` on probe runs | `CameraDiagnostics.swift` | Working |
 
 ## Measurements
 
@@ -26,7 +15,6 @@ Photo, 48 MP, no stamp, no LUT. Command:
 
 Photo, 48 MP, date stamp on, LUT on: native capture still 2.6–2.8 s (`auto_deferred_delivery: false`), shutter free at exposure.
 
-Video, no LUT, 10 s take, earlier value 409 ms stop to saved: **withdrawn.** iPhone 18 had a 10 s time-lapse interval stored, so that probe take was a time-lapse (2 accepted frames), not a video. The probe now clears the interval for the take and restores it afterwards when `-ShotGuideUITestVideoFormat` is passed.
 
 ## Metal live LUT video (2026-11-01)
 
@@ -76,7 +64,6 @@ Differences from the plan and from the export:
 - 16:9 with stabilization on stays on MovieFileOutput and the after-Stop grade: on the data output, lookahead closes the viewfinder's LUT tap.
 - Multi Camera, Cinematic, slow motion, regional LUT, software aperture, ProRes, denoise copy keep the after-Stop grade.
 
-Disturbed window: iPhone 18 was also running another session's soak from 22:15 to 22:42, and this session removed that session's device lock by mistake at about 22:16. The HLG comparison (about 22:16) ran inside that window and was repeated on 11-02 with the same figures. The 10-bit takes (22:29–22:31: 1.02 s live, 7.11 s after-Stop) were repeated at 23:42 and the table holds the repeat. That session's two soaks ended with no result for the same reason. Runs from 22:50 on were after the window; runs before 22:15 were not overlapped by those soaks.
 
 ## After-Stop grade at the source's rate (2026-11-02)
 

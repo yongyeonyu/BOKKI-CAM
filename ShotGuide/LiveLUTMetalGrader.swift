@@ -634,13 +634,23 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
         guard let source = CMSampleBufferGetImageBuffer(sample),
               let destination = makeBuffer(like: source),
               grader.render(source: source, destination: destination, faces: grader.liveFaces(in: source),
-                            faceColors: grader.liveFaceColors),
+                            faceColors: grader.liveFaceColors) || renderOnCoreImage(source, to: destination),
               let output = makeSample(destination, matching: sample, source: source) else {
             lock.withLock { missed += 1 }
             return sample
         }
         lock.withLock { graded += 1 }
         return output
+    }
+
+    /// A frame the GPU pass could not serve still takes the look, so the file has no ungraded frames in it.
+    private func renderOnCoreImage(_ source: CVPixelBuffer, to destination: CVPixelBuffer) -> Bool {
+        let image = CIImage(cvPixelBuffer: source)
+        guard let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3),
+              let graded = CameraLUTRenderer.filteredImage(image, item: grader.item, intensity: grader.amount,
+                                                           colorSpace: space) else { return false }
+        CameraGPUResources.context(.realtime).render(graded, to: destination, bounds: image.extent, colorSpace: space)
+        return true
     }
 
     private func makeBuffer(like source: CVPixelBuffer) -> CVPixelBuffer? {

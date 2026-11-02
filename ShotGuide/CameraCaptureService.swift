@@ -3575,7 +3575,6 @@ actor CameraCaptureService {
             // LUTLIVE1101: the sink is detached and drained; read the take's live-grade counts, then clear.
             let liveLUTCounts = horizonLiveLUTActive ? (liveLUTFrameGrader?.counts ?? processor?.liveLUTCounts) : nil
             processor?.setLiveLUT(nil, intensity: 0)
-            videoDataMultiplexer.setLiveGrader(nil)
             liveLUTFrameGrader = nil
             horizonLiveLUTActive = false
             horizonLiveLUT = nil
@@ -3651,6 +3650,7 @@ actor CameraCaptureService {
                     metadata["lutLiveGradedFrames"] = String(liveLUTCounts.graded)
                     metadata["lutLiveMissedFrames"] = String(liveLUTCounts.missed)
                     if liveLUTCounts.graded > 0 { metadata["lutBakedLive"] = "true" }
+                    if liveLUTCounts.missed > 0 { CameraUserNotice.post("Some frames of this video were saved without the look.") }
                     CameraDiagnostics.shared.record("lut_live_bake_finished", fields: [
                         "graded_frames": String(liveLUTCounts.graded),
                         "missed_frames": String(liveLUTCounts.missed),

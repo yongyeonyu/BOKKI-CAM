@@ -34,7 +34,7 @@
 - **패키지**: 30개 타깃 중 7개가 1–5줄짜리 재export 껍데기다. 4개(`CameraEngineKit`·`CameraLUTKit`·`CameraImageKit`·`CameraQualityKit` shim)는 아무도 import하지 않는다. `CameraEngineStateMachine`은 제품 코드에서 쓰이지 않는다.
 - **테스트 코드가 Release에 들어감**: 서로 다른 `-ShotGuide…` 런치 인자가 113개이고 대부분 `#if`로 막혀 있지 않다. 예: `CameraCaptureService.swift:4841` 그래프 실패 주입, `ShotGuideCameraView.swift:1324–1460` 테스트용 readback 오버레이.
 - **동시성**: 앱 타깃은 `SWIFT_VERSION = 5.0`. 앱의 `@unchecked Sendable` 48개, `Task.detached` 42개. 세션이 actor 밖으로 노출된다(`CameraCaptureService.swift:168/171`의 `nonisolated` session).
-- 이전 리뷰(`review-2026-10-19/multicam-structure.md`)의 R1·R2·R3·R5는 이미 끝났다. 남은 것은 R6(Photos 저장 분리)·R7(멀티캠 분리)·R8(녹화 수명주기 분해)이다.
+- 이전 리뷰(`git show 1903d9a:docs/review-2026-10-19/multicam-structure.md`)의 R1·R2·R3·R5는 이미 끝났다. 남은 것은 R6(Photos 저장 분리)·R7(멀티캠 분리)·R8(녹화 수명주기 분해)이다.
 
 ### 하드웨어 자원 현황 (소스로 확인)
 | # | 비효율 | 근거 | 영향 |
@@ -166,7 +166,7 @@ Wave 1만 하고 구조 정리는 미룬다.
 4. [ ] 다른 세션이 작업 중인 파일(현재 미커밋: `CameraCaptureController.swift`, `CameraCaptureService.swift`, `CameraControlsView.swift` 등)과 겹치므로 착수 전에 그 작업이 커밋됐는지 확인
 
 ## 진행 기록 — S1 엔진 (2026-11-01, 브랜치 `claude/s1-capture-engine-8cd4e1`)
-P1·P2 구현 상태. 측정 결과와 명령은 `docs/verification/S1-ENGV2.md`.
+P1·P2 구현 상태. 측정 결과와 명령은 `git show 1903d9a:docs/verification/S1-ENGV2.md`.
 
 | 구성 요소 | 파일 | 상태 |
 |---|---|---|

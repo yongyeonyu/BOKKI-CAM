@@ -48,8 +48,11 @@ public enum CameraLUTFaceGuard {
     /// 0…1: how far apart the face and the background are after the look, in a*b* units, so a face
     /// that already sits with its scene keeps the look and one that stands out is corrected.
     public static func weight(colors: CameraLUTFaceColors, cube: CameraPreparedLUTCube, amount: Double) -> Double {
+        // LUTRECIPE1102: a look that is a formula alone is judged by the formula; its cube is not applied.
+        let recipe = CameraLUTRecipe.recipe(forIdentifier: cube.identifier).flatMap { $0.replacesCube ? $0 : nil }
         func graded(_ color: SIMD3<Double>) -> SIMD3<Double> {
-            color + (sample(cube, color) - color) * amount
+            if let recipe { return recipe.evaluate(sRGB: color, amount: amount) }
+            return color + (sample(cube, color) - color) * amount
         }
         let face = chromaPlane(graded(colors.face))
         let background = chromaPlane(graded(colors.background))

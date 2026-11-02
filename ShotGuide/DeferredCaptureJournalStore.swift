@@ -650,8 +650,8 @@ final class DeferredCaptureJournalReadCache: @unchecked Sendable {
 
     func store(_ value: (stored: DeferredCaptureJob, relocated: DeferredCaptureJob?), for url: URL, modified: Date, size: Int) {
         lock.withLock {
-            // Finished takes leave the queue; keep the cache from growing with them.
-            if entries.count > 32 { entries.removeAll() }
+            // A journal holds its whole cube (up to about 6 MB decoded); only the jobs in play are worth keeping.
+            if entries[url.path] == nil, entries.count >= 4 { entries.removeAll() }
             entries[url.path] = Entry(modified: modified, size: size, value: value)
         }
     }

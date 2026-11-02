@@ -6,34 +6,6 @@
 
 ---
 
-## 1. 화면비 선택 UI — **복원 대상 아님 (의도적 고정)**
-
-### 확인한 사실
-
-| 확인 | 근거 |
-|---|---|
-| 비율은 실행마다 4:3으로 **강제**된다 | `CameraCaptureController+SettingsPersistence.swift:234` `settings.aspectRatio = .fourByThree` |
-| 비율은 **저장하지 않는다** | 같은 파일 `:335` `defaults.removeObject(forKey: "camera.aspectRatio")` |
-| 유일한 비율 선택 UI는 **dead code** | `CameraFormatSettingsPanel`을 생성하는 곳이 저장소에 0건 |
-| 그 UI가 사라진 시점 | `c7a67b1`(2026-10-21)이 `CameraControlsView.topLeftFormatPopover`를 삭제 |
-| 남은 형식 컨트롤은 코덱뿐 | `CameraControlsView.swift:1620` `videoFormatControls` |
-
-즉 "비율 UI가 실수로 빠졌다"가 아니라 **저장·로드 양쪽에서 4:3이 계약으로 박혀 있고**,
-그 결정과 함께 UI가 제거됐다. `defaults.removeObject`가 남아 있는 것이 그 증거다 —
-누가 UI만 되살리면 값을 저장해도 다음 실행에서 다시 지워진다.
-
-### 판정
-
-- **복원은 회귀 수리가 아니라 제품 변경이다.** `UIMIN1017A`(메뉴·설정 항목은 요청 없이
-  추가하지 않는다)에 따라 대표 승인 없이 진행하지 않는다.
-- 되살린다면 필요한 변경은 UI 하나가 아니다. ① `CameraFormatSettingsPanel`을 다시
-  마운트하고 ② `:234`의 강제 대입을 지우고 ③ `:335`의 `removeObject`를 실제 저장으로
-  바꾸고 ④ `loadSettings`가 저장값을 읽도록 해야 한다. **네 곳이 한 묶음**이다.
-- 비율이 4:3으로 고정된 상태를 전제로 쓰인 검증이 이미 있다
-  (`ShotGuideUITests.swift:1575` VERIFY1025, 16:9 래스터를 고를 수 없어 4:3 래스터 두 개로
-  대체). UI를 되살리면 이 테스트의 전제도 함께 바뀐다.
-
-**결론: 보류 유지.** 승인 시 위 ①–④를 한 커밋으로 처리하고 VERIFY1025를 다시 쓴다.
 
 ---
 
@@ -97,61 +69,6 @@ LUT의 프레임 요구)를 비교하는 코드가 없었고, LUT가 항상 이�
 
 ---
 
-## 4. 셔터 hit-test — **오탐 단정은 고쳤고, 나머지는 실기기 확인 전이다**
-
-### 고친 것
-
-`testPhotoCameraModeLabelIsCenteredInCaptureButtonOnRealDevice`가 `capture.isHittable`을
-단정했다. 이건 "셔터가 눌린다"가 아니라 "hit-test가 셔터로 귀결된다"는 대리 지표이고,
-모드 라벨이 셔터 안에 그려져 rail의 선택 항목이 셔터 중심을 덮는다
-(iPhone 11 Pro에서 mode.photo `172.3,743.3 30.8x15.7` vs 셔터 중심 `187.6,751`).
-이제 `isEnabled`를 단정하고 hit-test 값은 출력만 하며, 탭은 중심 좌표로 한다.
-
-### 남은 것 — **17건은 아직 "깨졌다"고 말할 수 없다**
-
-`-ShotGuideControlsExpanded`로 띄운 뒤 셔터를 누르는 테스트가 다수 있다. `SETCLS1003`
-이후 확장 패널은 카드 밖을 스크림으로 덮고 `촬영` 영역을 명시적 닫기 영역으로 쓰므로,
-**패널이 열려 있는 동안의 셔터 탭은 녹화가 아니라 닫기**다. PHSAVE1025V는 이 이유로
-`testPhotoShutterCapturesAndSavesOriginalOnRealDevice`에서 `-ShotGuideControlsExpanded`를
-제거했다.
-
-그러나 다음 테스트들이 실제로 패널을 연 상태에서 셔터를 누르는지는 **아직 확인하지
-않았다.** 센서 메뉴에서 해상도를 고르는 동작이 패널을 닫을 수도 있어, 소스만 보고
-"17건이 깨졌다"고 단정하면 PHSAVE1025V가 이미 지적한 오진을 반복한다.
-
-후보(확장 실행 + 셔터 탭, 소스 스캔 기준):
-
-```
-verifyRECICL1005RecordingSequence
-testHZICN9221ALandscapeHorizonLockRecordsOnRealDevice
-testCAPMAX0908NormalVideoRecords4K60
-testVID4K60RecordsActual4K60MovieWhenExplicitlyRequested
-verifyPhotoCropPhotos
-testCNHZN27001CinematicHorizonPhotosKeepEditableOriginalAndCorrectedCopy
-testDualAspectShutterCapturesAndSavesBothVideosOnRealDevice
-testPHOTOS907ADeniedLibraryOffersSettingsRecovery
-testMPHZN27001MultiPhotoHorizonCaptureOnRealDevice
-testMultiPhotoCaptureReturnsToReadyOnRealDevice
-testDualCaptureFiveRunPerformanceWhenExplicitlyRequested
-```
-
-**다음 단계**: 각 테스트를 실기기에서 1회씩 돌려 셔터 탭 시점의 `isHittable`과
-`state=recording` 전이를 확인한다. 실패하는 것만 패널을 먼저 닫도록 고친다. 11건을 한 번에
-"같은 문제"로 묶어 일괄 수정하지 않는다.
-
----
-
-## 5. 첫 바인딩 정착 면제 — **측정 도구만 넣었다 (기본값 불변)**
-
-`CameraNativePreview.bindingSettleDelay`(150 ms)가 콜드 스타트에서 `+158 ms`를 쓴다는
-근거는 **두 실행의 차이**뿐이다. 정착 창을 면제하려면 그 비용을 직접 재야 한다.
-
-`-camera.previewBindingSettleDelayMs 0`을 추가했다. 한 바이너리에서 두 팔을 돌릴 수 있어야
-열 상태와 창을 분리할 수 있기 때문에 빌드 변형이 아니라 실행 인자다. **기본값은 150 ms
-그대로**이고, launch 바인딩이 전이와 겹치는 사례가 전 실행에 있었으므로 A/B 없이는
-면제하지 않는다.
-
-UI 테스트 쪽은 `SHOTGUIDE_EXTRA_LAUNCH_ARGS`로 추가 인자를 받는다.
 
 ---
 
@@ -175,31 +92,3 @@ Debug 표본만으로 판정하던 항목이다. Release로 두 번 돌렸다(18
 
 ---
 
-## 7. EISDEF1024 / ACTMODE1024 실기기 검증 — **통과 (Horizon 충돌 경로만 미검증)**
-
-18 Pro Max에서 `action` → `movie_resolved_mode=5`, `preferred=active=resolved`, `reason=none`,
-`degraded=false`, `action_state=active`. `high` → mode 3, `action_state=not_action`.
-둘 다 `thermal_band=nominal`. **"mode 5를 지원하는 기기에서 실제로 5가 붙는다"는 첫 실측**이다
-(기존 기록은 11 Pro의 3뿐).
-
-`testACTMODE1024ActionWithHorizonLockReportsConflict`는 skip됐다 — 탭은 합성됐고 방해 요소도
-없었는데 값이 `off`에 머물렀다. 제품에는 되돌리는 경로(`settingsAfterHorizonLockFailure`)가
-있으므로 "런타임 실패로 되돌아감"과 "탭이 닿지 않음"이 구분되지 않았다. **어느 쪽인지
-확인하기 전에는 결함이라고 쓰지 않는다.** 이 테스트는 어떤 기록에서도 통과한 적이 없다.
-
-**후속 (`315d143`)**: 그 구분을 테스트에 넣었다. 탭 후 ① 값이 `off`를 벗어나면 arm 성공,
-② 에러 알림이 뜨면 런타임이 되돌린 것(알림 본문을 skip 메시지에 남긴다), ③ 30초 동안 둘 다
-없으면 **실패** — 합성 탭이 컨트롤에 닿지 않은 것이므로 "이 포맷은 미지원"으로 넘기지 않는다.
-`TEST BUILD SUCCEEDED`까지 확인했고 기기 실행은 아직이다(러너가
-`Timed out while enabling automation mode`로 초기화 실패, CoreDeviceService 재시작으로도 안 풀림).
-
-## 8. `ShotGuideTests` 전체 — **이번 변경이 만든 실패 0건, 그러나 배치 실행을 믿을 수 없다**
-
-855검사 44 skip 78실패(30 메서드). 실패 30건만 격리 재실행하면 13건만 남는다 — 17건은
-앞선 스위트가 남긴 상태(지도 미준비, 카메라 점유) 때문이다. 남은 13건 중 11건은 기준선
-`9de3d6f`에서 **동일하게** 실패하고, 2건은 격리에서 통과하거나 기준선도 실패한다
-(`testHUDSAV1005` HEAD 2/2 통과, `testRECICL1005` HEAD·기준선 모두 실패).
-
-**결론**: 커밋 5건의 회귀는 없다. 다만 `docs/testing-plan.md:118`의 "834검사 0실패"를
-오늘 같은 방법으로 재현할 수 없으므로, **그 수치를 현재 기준선으로 인용하지 않는다.**
-상세: `docs/verification-history/2026-10-26-device-suite-18pm.md`.

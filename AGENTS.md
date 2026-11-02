@@ -3,8 +3,9 @@
 - `TFINT82901`: TestFlight 빌드업 요청은 별도 재확인 없이 처리 완료된 빌드를 항상 `BOKKI CAM Internal` 그룹에 추가한다. BRNALL1008에서 기존 ShotGuide Internal의 이름만 변경했으며 동일한 그룹 ID `6a07ae25-4122-4f8d-b215-16874a39683b`를 사용한다. 그룹 빌드 목록과 테스터 화면 노출까지 readback한 뒤에만 완료로 보고한다.
 - `TFCFG1024A`: "테스트플라이트 연결해서 빌드업해" 요청은 `./Scripts/testflight_release.sh`로 처리한다(스킬 `testflight-buildup`). 설정은 `Scripts/testflight.env` 한 곳이며 서명 키 `.p8`은 저장소 밖에만 둔다. 실행 전 `--check`가 인증·ASC 앱 레코드·서명 자산을 판정하고, FAIL이면 빌드를 시작하지 않는다. 서명은 API로 만든 App Store 프로파일을 고정 매핑하는 방식(`asc.py signing --ensure`)을 쓰며, Xcode 계정 로그인에 의존하지 않는다. 완료 판정은 `UPLOAD SUCCEEDED` + Delivery UUID + ASC `processingState=VALID` + 내부 그룹 빌드 목록 노출 네 가지가 모두 확인된 경우에만 한다. 절차·함정은 `docs/testflight-automation.md`.
 - `MCOPT82901`: 멀티카메라 처리 모드는 `HW only`를 기본으로 하며, `SW + HW`는 동일한 하드웨어 입력 위에 소프트웨어 preview 합성을 명시적으로 선택한 경우에만 사용한다. 두 모드의 선택·실제 적용·미지원 사유와 실기기 결과를 분리 기록한다.
-- 구현은 `ShotGuide/`, 테스트는 `ShotGuideTests/`, 검증 명령은 `docs/development-validation.md`, 요청·완료 증거는 `temp.md`와 `test.md`를 기준으로 찾는다.
+- 구현은 `ShotGuide/`, 테스트는 `ShotGuideTests/`, 검증 명령은 `docs/development-validation.md`, 남은 작업은 `docs/backlog.md`, 현재 테스트 현황은 `test.md`, 지운 이력은 git(`1903d9a`)에서 찾는다.
 - `UIMIN1017A`: 메뉴·설정 항목·컨트롤은 요청 없이 추가하지 않는다. 같은 기능을 두 곳에서 조작하는 중복 UI를 만들지 않으며, 새 컨트롤이 필요해 보이면 보고에서 제안하고 사용자가 결정한다. UI는 최소·단순을 기본으로 한다.
+- `LUTNOCN1031`: LUT는 모두 도시 이름으로 짓되 중국 도시(홍콩, 마카오 포함)는 쓰지 않는다. 새 LUT를 추가하거나 이름을 바꿀 때 확인한다.
 - `DOCUPD2901`: 코드 변경 규칙(완료 정의·성능·구조·빌드)은 `docs/engineering-rules.md`를 따른다. 문서 목록은 `docs/README.md`.
 - 완료 보고에는 실행 명령과 artifact 경로를 함께 남기며, build/install만으로 실기기 기능을 통과 처리하지 않는다.
 - `DEVCTL1030`: 실기기 테스트는 `xcrun devicectl device process launch`로 앱을 직접 실행하는 방식을 기본으로 한다(앱 내장 프로브와 런치 인자, 예: `-ShotGuideUITestRecordingRepeat`·`-ShotGuidePortraitBench`, 결과는 앱 `Documents`의 전용 폴더에서 `devicectl device copy from`으로 수집). XCUITest(`xcodebuild test`)는 기기 자동화 모드 활성화 시간 초과("Timed out while enabling automation mode")가 반복되므로 devicectl로 검증할 수 없는 UI 조작에만 사용하고, 그 경우 이유를 보고에 남긴다. 화면 확인은 `devicectl device capture screenshot`을 쓴다.

@@ -139,9 +139,12 @@ extension CameraCaptureController {
         }
         let link = CameraCalibrationLink(displayName: UIDevice.current.name)
         var locked = false
+        // A measuring run leaves the camera as it found it.
+        var restore: (settings: ShotGuideCaptureSettings, look: String)?
         do {
             save("waiting_for_camera")
             while availableLUTs.isEmpty { try await Task.sleep(for: .milliseconds(200)) }
+            restore = (settings, selectedLUTIdentifier)
             setMode(.photo)
             var waited = 0
             while !(accessState == .ready && !isBusy && !isModeTransitioning && hasActiveCaptureSession && settings.mode == .photo) {
@@ -187,13 +190,7 @@ extension CameraCaptureController {
                 return (shown.seq, step)
             }
             func raw(_ data: Data) async throws -> CameraCalibrationAnalysis.LinearBitmap {
-                try await Task.detached(priority: .userInitiated) {
-                    guard let image = CameraCalibrationAnalysis.developRAW(data),
-                          let bitmap = CameraCalibrationAnalysis.LinearBitmap(image: image) else {
-                        throw CameraCalibrationRunError.noPhoto
-                    }
-                    return bitmap
-                }.value
+                try await CameraCalibrationRunner.linearBitmap(data)
             }
             save("metering")
             _ = try await link.show(.flat(p3: [1, 1, 1]), step: CalibrationStep(index: 0, total: 0, label: "Metering", phase: .setup))
@@ -244,5 +241,10 @@ extension CameraCaptureController {
         }
         if locked { try? await setCalibrationLocks(false) }
         _ = await prepareCalibrationRAW(false)
+        if let restore {
+            selectEditingLUT(restore.look)
+            setMode(restore.settings.mode)
+            applySettings(restore.settings)
+        }
     }
 }

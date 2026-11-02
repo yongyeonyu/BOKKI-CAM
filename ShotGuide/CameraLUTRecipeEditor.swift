@@ -14,20 +14,69 @@ enum CameraLUTRecipeStore {
         return recipes
     }
 
+    /// Runs at launch, before any queued take is rendered.
     static func installSaved() {
-        for (identifier, recipe) in lock.withLock({ stored() }) {
+        let saved = lock.withLock { stored() }
+        for (identifier, recipe) in saved {
             CameraLUTRecipe.setUserRecipe(recipe, forIdentifier: identifier)
         }
+        let recipes = Array(saved.values)
+        Task.detached(priority: .utility) { CameraLUTRecipe.warmUpKernels(for: recipes) }
     }
 
-    /// Takes effect on the next rendered frame; nil returns the look to untouched.
-    static func save(_ recipe: CameraLUTRecipe?, forIdentifier identifier: String) {
+    /// Takes effect on the next rendered frame; nil returns the look to untouched. `persisting: false` is
+    /// for a slider still moving, with a final call when it settles.
+    static func save(_ recipe: CameraLUTRecipe?, forIdentifier identifier: String, persisting: Bool = true) {
         guard CameraLUTRecipe.isUserEditable(identifier) else { return }
         CameraLUTRecipe.setUserRecipe(recipe, forIdentifier: identifier)
+        guard persisting else { return }
         lock.withLock {
             var recipes = stored()
             recipes[identifier] = recipe
-            if let data = try? JSONEncoder().encode(recipes) { UserDefaults.standard.set(data, forKey: key) }
+            write(recipes)
+        }
+    }
+
+    private static func write(_ recipes: [String: CameraLUTRecipe]) {
+        if let data = try? JSONEncoder().encode(recipes) { UserDefaults.standard.set(data, forKey: key) }
+    }
+
+    // MARK: Captures
+
+    private static let frozenOrderKey = "camera.lut.recipes.frozenOrder.v1"
+    /// Enough for every take that can wait in the queue; the oldest set of values goes first.
+    private static let frozenLimit = 32
+    nonisolated(unsafe) private static var frozenItems: [String: CameraLUTItem] = [:]
+
+    /// The look with today's values fixed under an identifier of their own, so a take keeps them whatever
+    /// is tuned later, across launches. A bundled look, or one with nothing tuned, is returned as it is.
+    static func frozen(_ item: CameraLUTItem) -> CameraLUTItem {
+        guard CameraLUTRecipe.isUserEditable(item.id), let recipe = CameraLUTRecipe.recipe(forIdentifier: item.id),
+              !recipe.isIdentity else { return item }
+        let identifier = CameraLUTRecipe.frozenIdentifier(base: item.id, recipe: recipe)
+        return lock.withLock {
+            if let cached = frozenItems[identifier] { return cached }
+            let cube = item.cube
+            let descriptor = LUTDescriptor(identifier: identifier, name: cube.descriptor.name, source: cube.descriptor.source,
+                                           dimension: cube.descriptor.dimension, size: cube.descriptor.size)
+            guard let copy = try? CubeLUT(descriptor: descriptor, title: cube.title, domainMinimum: cube.domainMinimum,
+                                          domainMaximum: cube.domainMaximum, values: cube.values) else { return item }
+            CameraLUTRecipe.setUserRecipe(recipe, forIdentifier: identifier)
+            var recipes = stored()
+            var order = UserDefaults.standard.stringArray(forKey: frozenOrderKey) ?? []
+            if recipes[identifier] == nil { order.append(identifier) }
+            recipes[identifier] = recipe
+            while order.count > frozenLimit {
+                let oldest = order.removeFirst()
+                recipes[oldest] = nil
+                frozenItems[oldest] = nil
+                CameraLUTRecipe.setUserRecipe(nil, forIdentifier: oldest)
+            }
+            write(recipes)
+            UserDefaults.standard.set(order, forKey: frozenOrderKey)
+            let frozen = CameraLUTItem(cube: copy)
+            frozenItems[identifier] = frozen
+            return frozen
         }
     }
 }
@@ -53,6 +102,7 @@ struct CameraLUTRecipeEditor: View {
     @State private var recipe = CameraLUTRecipe()
     @State private var colour = "Red"
     @State private var revision = 0
+    @State private var settle: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -100,14 +150,28 @@ struct CameraLUTRecipeEditor: View {
                 }
             }
         }
-        .onAppear { recipe = CameraLUTRecipe.recipe(forIdentifier: item.id) ?? CameraLUTRecipe() }
+        .onAppear {
+            recipe = CameraLUTRecipe.recipe(forIdentifier: item.id) ?? CameraLUTRecipe()
+            Task.detached(priority: .userInitiated) { CameraLUTRecipe.warmUpAllKernels() }
+        }
+        .onDisappear {
+            settle?.cancel()
+            CameraLUTRecipeStore.save(recipe.isIdentity ? nil : recipe, forIdentifier: item.id)
+            onChange()
+        }
     }
 
     private func update(_ change: (inout CameraLUTRecipe) -> Void) {
         change(&recipe)
-        CameraLUTRecipeStore.save(recipe.isIdentity ? nil : recipe, forIdentifier: item.id)
-        revision += 1
-        onChange()
+        // The look follows at once; saving and the thumbnail wait for the slider to pause.
+        CameraLUTRecipeStore.save(recipe.isIdentity ? nil : recipe, forIdentifier: item.id, persisting: false)
+        settle?.cancel()
+        settle = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            CameraLUTRecipeStore.save(recipe.isIdentity ? nil : recipe, forIdentifier: item.id)
+            revision += 1
+        }
     }
 
     private func row(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, neutral: Double) -> some View {

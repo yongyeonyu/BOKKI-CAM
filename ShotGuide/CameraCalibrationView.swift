@@ -219,7 +219,7 @@ final class CameraCalibrationRunner: ObservableObject {
     static let focusKey = "camera.calibration.focus"
 
     /// A RAW developed without tone mapping, as linear floats (≤ 1200 px is plenty for screen areas).
-    private nonisolated static func linearBitmap(_ data: Data) async throws -> CameraCalibrationAnalysis.LinearBitmap {
+    nonisolated static func linearBitmap(_ data: Data) async throws -> CameraCalibrationAnalysis.LinearBitmap {
         try await Task.detached(priority: .userInitiated) {
             guard let image = CameraCalibrationAnalysis.developRAW(data),
                   let bitmap = CameraCalibrationAnalysis.LinearBitmap(image: image) else {

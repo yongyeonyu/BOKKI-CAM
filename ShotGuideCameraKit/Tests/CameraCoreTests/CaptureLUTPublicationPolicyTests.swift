@@ -21,6 +21,6 @@ final class CaptureLUTPublicationPolicyTests: XCTestCase {
     private func intent(_ nonIdentity: Bool, _ intensity: Double, regional: Bool = false,
                         policy: CaptureOutputStoragePolicy) -> Bool? {
         CaptureLUTPublicationPolicy.originalPublicationIntent(
-            hasNonIdentityLUT: nonIdentity, intensity: intensity, regionalHasEffect: regional, storagePolicy: policy)
+            hasNonIdentityLUT: nonIdentity, intensity: intensity, hasProcessing: regional, storagePolicy: policy)
     }
 }

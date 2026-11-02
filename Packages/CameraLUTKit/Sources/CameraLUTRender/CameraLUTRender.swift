@@ -117,7 +117,7 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         let amount = LUTIntensity.clamped(intensity)
         guard amount > 0, lut.descriptor.identifier != "identity" else { return input }
         // CALIB1101 / CALIBLUT1101: this look's measured colour correction comes before it.
-        let corrected = CameraLUTInputCorrection.corrected(input, lutID: lut.descriptor.identifier)
+        let corrected = CameraLUTInputCorrection.corrected(input, lutID: CameraLUTRecipe.baseIdentifier(lut.descriptor.identifier))
         // LUTRECIPE1102: the look's colour formula works on the camera's colours, before its cube.
         let recipe = CameraLUTRecipe.recipe(forIdentifier: lut.descriptor.identifier)
         let source = recipe?.apply(to: corrected, amount: amount) ?? corrected
@@ -174,10 +174,16 @@ public final class CameraLUTRenderer: @unchecked Sendable {
             if weight > 0.01, !region.isEmpty {
                 // LUTFACE1103 (user: slow on iPhone 11): the second blend renders only around the faces,
                 // not over the whole frame.
-                output = blended(amount * (1 - strength * weight)).cropped(to: region)
+                // LUTRECIPE1102: a formula is not linear in its amount, so a formula-only look mixes in the
+                // lighter render by the weight, as the live grade's two lattices do.
+                let lighter = replacesCube ? blended(amount * (1 - strength)) : blended(amount * (1 - strength * weight))
+                let mask = replacesCube
+                    ? faceMask.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: weight)])
+                    : faceMask
+                output = lighter.cropped(to: region)
                     .applyingFilter("CIBlendWithAlphaMask", parameters: [
                         kCIInputBackgroundImageKey: output.cropped(to: region),
-                        kCIInputMaskImageKey: faceMask.cropped(to: region)
+                        kCIInputMaskImageKey: mask.cropped(to: region)
                     ])
                     .cropped(to: region)
                     .composited(over: output)

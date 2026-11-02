@@ -55,7 +55,7 @@ L2·L3 통과를 L4·L5 대신 쓰지 않는다. 반대로 L4만으로 L5를 대
 | 저장본 확인 | 필수 | 필수 |
 | UI 자동화 | 가능(2026-10-24 활성 확인) | 가능하나 **초기화 timeout 빈발** — 잠금 해제·화면 켜짐 필요 |
 
-- 기기 UDID는 `New_Chat.md` 기준. 연결 불가를 시뮬레이터로 대체하지 않는다(`SIMRUL1003`).
+- 기기 UDID는 `development-validation.md` 기준. 연결 불가를 시뮬레이터로 대체하지 않는다(`SIMRUL1003`).
 - 시뮬레이터가 필요하면 용도·대상·예상 용량을 먼저 설명하고 승인을 받은 뒤, 용도 종료 시 생성 산출물을 폐기한다.
 - 모든 측정에 발열·저전력·전원·장면 조건을 기록한다. 조건 없는 수치는 비교 불가로 표시한다.
 
@@ -101,7 +101,6 @@ Scripts/run_host_tests.sh                 # 디자인 토큰 24 + 녹화 경과 
 Scripts/audit_camera_package_boundaries.sh
 ```
 
-결과(2026-10-24 실행): ratchet 통과, 호스트 34/34 통과.
 
 경계 감사는 이 Mac에서 매니페스트 검증만 건너뛴다. `swift package describe`가 SwiftPM 샌드박스를 쓰는데 이 환경에서 `sandbox_apply: Operation not permitted`로 실패하고, 해당 서브커맨드는 `--disable-sandbox`를 받지 않는다(exit 64). 스크립트는 이 상황을 감지해 경고를 출력하고 소스 검사만 수행한 뒤 "partially passed (source checks only)"로 끝난다. **매니페스트 검증을 포함한 "통과"로 표기하지 않는다.**
 
@@ -115,17 +114,14 @@ xcodebuild test -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" \
   OTHER_SWIFT_FLAGS='$(inherited) -disable-sandbox'
 ```
 
-- 실측(2026-10-24): 아이폰 11 Pro `834검사 44 skip 0실패`(370.8초), 아이폰 18 Pro Max `834검사 40 skip 0실패`(380.9초).
 - **이 수치는 2026-10-26에 재현되지 않았다.** 같은 18 Pro Max에서 `855검사 44 skip 78실패`(30 메서드)가 나왔고, 실패분만 격리 재실행하면 13건으로 줄었다(17건은 앞선 스위트가 남긴 지도 미준비·카메라 점유 때문). 남은 13건은 세션 시작 직전 커밋 `9de3d6f`에서도 동일하게 실패한다 → **배치 1회의 실패 수를 회귀 지표로 쓰지 않는다.** 실패가 나오면 반드시 격리 재실행으로 확인한다. 상세: `docs/verification-history/2026-10-26-device-suite-18pm.md`.
 - skip은 실패가 아니라 launch argument·권한 조건부 옵트인 검사다(`CameraProcessingTests` 22, `PhotoLibraryPlaybackTests` 5, `ApertureControlRenderTests` 4, `PhysicalAlbumReadbackTests` 3, `DeferredPhotoProcessingTests` 3, `CameraRecordingRepeatProbeTests` 3, `CameraFeatureModelsTests` 3, `MultiPhotoCaptureTimingTests` 2, `BubbleLevelHapticsTests` 1). 기기별 차이는 카메라 권한 승인 상태와 하드웨어 지원(예: 4K100+ 미지원 11) 때문이다.
 
 - 빌드 잠금 확인 후 실행(`pgrep -fl "xcodebuild.*HZBLK92301"`).
 - 834개 전체는 시간이 길다. UX 항목 관련 스위트부터: `CameraFeatureModelsTests`, `EnhancedMicrophoneRecorderTests`, 신규 `RecordingElapsedClockTests`.
-- **서명 차단은 해소됐다(2026-10-24).** 원인은 Xcode에 Apple ID가 로그인되어 있지 않았던 것(`IDE.Identifiers.Prod` 빈 배열)이었고, `axony99@gmail.com` 로그인 후 자동 서명이 `com.bokkiyaw.cam` 전용 프로파일을 만들었다. 이제 `-allowProvisioningUpdates`가 동작한다. entitlement를 임의로 제거해 우회하지 않는다.
 - **장시간 테이크 중 세션 인터럽트에 주의한다.** `capture_session_interrupted(reason=3)`가 테이크 도중 발생하면 프레임이 끊기고 오디오/비디오 길이가 어긋난다(서비스 레벨 테스트는 인터럽트 처리가 없어 이 형태로 실패한다). 앱은 `CameraCaptureController`가 녹화를 정상 종료한다. 같은 테스트가 어떤 실행에서는 통과하고 어떤 실행에서는 실패하면 코드가 아니라 이 인터럽트를 먼저 확인한다.
 - **시뮬레이터로 대체할 수 없다.** 앱 타깃이 `ShotGuide/PiPScreenCaptureFallback.swift:9`에서 `import ScreenCaptureKit`을 무조건 수행하고, 이 프레임워크는 iPhoneSimulator SDK에 없다. 따라서 앱 단위 테스트는 실기기 전용이다.
 - 패키지는 **2026-10-24부로 macOS에서 빌드·테스트된다**. `CameraMacroFocusControl.swift`를 `#if os(iOS)` + macOS 스텁으로 분리한 뒤 `swift build --disable-sandbox` → `Build complete!`, `swift test --disable-sandbox` → XCTest 689 + Swift Testing 60 = **749검사 0실패**(22개 테스트 번들). 이 실행으로 드러난 오래된 기대값 2건은 소스 변경 이력(UIPAN1018A 패널 300→460/100→160, QRLIVE1018A 사진 모드 메타데이터 출력)을 근거로 테스트를 갱신했다.
-- 앱 단위 테스트(`ShotGuideTests`)는 기기 서명이 풀리기 전까지 **기존 부팅된 시뮬레이터**에서 돌린다. 새 시뮬레이터 생성은 SIMRUL1003에 따라 사전 확인이 필요하다.
 
 ### Phase 2 — 실기기 native·저장본 (두 기기)
 
@@ -170,15 +166,4 @@ TEST_RUNNER_SHOTGUIDE_TEST_ALLVAL_PHYSICAL=1 xcodebuild test \
 
 ## 9. 이번 사이클 체크리스트
 
-- [x] L0 토큰 ratchet 기준선 수립·통과
-- [x] L0 패키지 경계 감사 실행(소스 검사만 — 매니페스트 검증은 샌드박스로 건너뜀)
-- [x] L1 호스트 34검사 실행 경로 확보(`run_host_tests.sh`)
-- [x] G1 앱 전체 빌드 SUCCEEDED(2026-10-24, 2m55s)
-- [x] UXOPT03용 `RecordingElapsedClock` 패키지 타입 + 호스트 테스트(10/10)
-- [x] 패키지 macOS 빌드·테스트 가능(749검사 0실패, 22번들) — `CameraMacroFocusControl` 플랫폼 분리
-- [x] 낡은 패키지 테스트 기대값 2건 정정(UIPAN1018A·QRLIVE1018A 근거)
-- [x] Phase 1 앱 단위 테스트 실기기 실행(834검사 0실패)
-- [x] UI 자동화 실행 확인 — 단, `TEST_RUNNER_SHOTGUIDE_TEST_ALLVAL_PHYSICAL=1`을 넘겨야 본문이 실행된다(없으면 0.1초 skip).
-- [x] P0 UXOPT03 기기 측정(600초, 드리프트 0)
 - [ ] P0 UXOPT01·02 측정(첫 프레임 예산·시작 실패 유도)
-- [ ] UXOPT04 4경로 로그 실측

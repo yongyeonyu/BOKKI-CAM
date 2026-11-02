@@ -55,7 +55,7 @@ final class SharedMovieDataAspectCropPolicyTests: XCTestCase {
         }
         XCTAssertTrue(shared())
         XCTAssertFalse(shared(ratio: nil))
-        XCTAssertFalse(shared(width: 1920, height: 1080))
+        XCTAssertTrue(shared(width: 1920, height: 1080))   // IP11NIGHT1101: below 4K too
         XCTAssertFalse(shared(horizon: true))
         XCTAssertFalse(shared(interval: 1))
         XCTAssertFalse(shared(mode: .cinematic))

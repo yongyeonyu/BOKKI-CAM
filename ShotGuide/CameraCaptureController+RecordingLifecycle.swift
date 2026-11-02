@@ -305,7 +305,7 @@ extension CameraCaptureController {
             storagePolicy: lutBakedLive && correctedVideoURLs == nil ? .originalAndProcessed : outputStoragePolicySnapshot,
             publishOriginalToPhotos: lutBakedLive && correctedVideoURLs == nil ? true
                 : colorEffectSnapshot.originalPublicationIntent(
-                    regionalHasEffect: regionalLUTSnapshot?.hasEffect == true || correctedVideoURLs != nil
+                    hasProcessing: regionalLUTSnapshot?.hasEffect == true || correctedVideoURLs != nil
                         || sharedPlan != nil || usesIndependentDualAspect,
                     storagePolicy: outputStoragePolicySnapshot),
             regionalLUT: regionalLUTSnapshot,

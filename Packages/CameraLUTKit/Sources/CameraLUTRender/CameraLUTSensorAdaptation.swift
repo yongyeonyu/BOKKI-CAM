@@ -64,6 +64,11 @@ public enum CameraLUTSensorAdaptation {
 
     /// The look's warm (+) or cool (−) shift of a neutral mid grey: output red − blue at 0.5.
     public static func lookWarmth(_ cube: CameraPreparedLUTCube) -> Double {
+        // LUTRECIPE1102: a look that is a formula alone has its warmth in the formula.
+        if let recipe = CameraLUTRecipe.recipe(forIdentifier: cube.identifier), recipe.replacesCube {
+            let grey = recipe.evaluate(sRGB: SIMD3(repeating: 0.5))
+            return grey.x - grey.z
+        }
         let n = cube.dimension
         guard n > 1 else { return 0 }
         let i = n / 2

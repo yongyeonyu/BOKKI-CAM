@@ -119,7 +119,8 @@ public enum EncodedPhotoMetadataWriter {
     /// That is not worth a full re-encode of every located photo (300-800 ms, 2.7 to 7.5 MB on iPhone 11).
     private static func gpsCoordinateTolerance(group: CFString, key: CFString) -> Double? {
         guard group == kCGImagePropertyGPSDictionary else { return nil }
-        return key == kCGImagePropertyGPSLatitude || key == kCGImagePropertyGPSLongitude ? 1e-5 : 1
+        if key == kCGImagePropertyGPSLatitude || key == kCGImagePropertyGPSLongitude { return 1e-5 }
+        return key == kCGImagePropertyGPSAltitude || key == kCGImagePropertyGPSHPositioningError ? 1 : nil
     }
 
     /// The first update that did not reach the copy, as `group/key`, or nil when all did.

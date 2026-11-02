@@ -11,6 +11,10 @@ struct CameraLUTItem: Identifiable, Equatable, Sendable {
     var isUserImported: Bool { cube.descriptor.source == .userImported }
     /// LUTFORM1101: the look also carries a position-dependent finish (vignette, bloom, …).
     var hasRuntimeFinish: Bool { CameraLUTFinish.finish(forIdentifier: id) != nil }
+    /// LUTRECIPE1102: Apple default, or the Custom look nobody has tuned yet.
+    var hasNoEffect: Bool {
+        isIdentity || (id == CameraLUTRecipe.customIdentifier && CameraLUTRecipe.recipe(forIdentifier: id)?.isIdentity != false)
+    }
 }
 
 /// LUTFACE1101: whether a look softens itself on faces (bundled colour looks; not mono/print).
@@ -106,7 +110,7 @@ actor CameraLUTLibrary {
         "vienna_duotone": "🇦🇹", "summer_platform": "🇰🇷", "hong_kong_90s": "🇻🇳", "hong_kong_street": "🇯🇵",
         "hero_cinema": "🇺🇸", "pirate_gold": "🇫🇷", "oslo_fjord": "🇳🇴",
         "copenhagen_blossom": "🇩🇰", "berlin_gray": "🇩🇪", "prague_dusk": "🇨🇿", "singapore_neon": "🇸🇬", "quebec_autumn": "🇨🇦", "helsinki_blue": "🇫🇮",
-        "reykjavik_mono": "🇮🇸", "istanbul_sepia": "🇹🇷", "budapest_bleach": "🇭🇺", "dublin_green": "🇮🇪", "santorini_airy": "🇬🇷", "stockholm_night": "🇸🇪", "amsterdam_cross": "🇳🇱", "bali_infrared": "🇮🇩", "dubai_cyber": "🇦🇪", "marrakech_desert": "🇲🇦", "lisbon_polaroid": "🇵🇹", "barcelona_kodachrome": "🇪🇸", "sydney_print": "🇦🇺"
+        "reykjavik_mono": "🇮🇸", "istanbul_sepia": "🇹🇷", "budapest_bleach": "🇭🇺", "dublin_green": "🇮🇪", "santorini_airy": "🇬🇷", "stockholm_night": "🇸🇪", "amsterdam_cross": "🇳🇱", "bali_infrared": "🇮🇩", "dubai_cyber": "🇦🇪", "marrakech_desert": "🇲🇦", "lisbon_polaroid": "🇵🇹", "barcelona_kodachrome": "🇪🇸", "sydney_print": "🇦🇺", "zurich_gold": "🇨🇭"
     ]
 
     static func flag(forIdentifier identifier: String) -> String? {
@@ -162,7 +166,9 @@ actor CameraLUTLibrary {
         // LUTRECIPE1102 (user): one look the user tunes, after the cities.
         let custom = CameraLUTItem(cube: LUTCatalog.identity3D(
             size: 2, identifier: CameraLUTRecipe.customIdentifier, name: "Custom"))
-        return [CameraLUTItem(cube: LUTCatalog.identity3D(size: 17))] + (try presets.map { file, name in
+        // LUTZURICH1102 (user): a formula with no cube file, with the cool looks.
+        let zurich = CameraLUTItem(cube: LUTCatalog.identity3D(size: 2, identifier: "shotguide-zurich_gold", name: "Zurich"))
+        var cities = try presets.map { file, name in
             guard let url = Bundle.main.url(forResource: file, withExtension: "cube", subdirectory: "LUTs") else {
                 throw CaptureError.captureFailed("Missing built-in LUT: \(name)")
             }
@@ -172,7 +178,9 @@ actor CameraLUTLibrary {
                 name: name,
                 source: .builtIn
             ))
-        }) + [custom]
+        }
+        cities.insert(zurich, at: cities.firstIndex { $0.id == "shotguide-oslo_fjord" } ?? cities.endIndex)
+        return [CameraLUTItem(cube: LUTCatalog.identity3D(size: 17))] + cities + [custom]
     }
 
 }
