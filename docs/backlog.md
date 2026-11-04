@@ -56,8 +56,14 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 
 ## 2-3. 구조 전환 (LITE1103)
 
-- [ ] W0 나머지: iPhone 18 전체, iPhone 11 2·3라운드, 10분 미리보기 발열, 모드 전환, 10분 녹화 후 발열, 트레이스. 재개 방법은 `docs/verification/LITE1103-W0.md`.
-- [ ] Video·Multi Camera의 메인 스레드 사용 원인: LUT 없이 60초당 약 18초(iPhone 11, 1회).
+- [ ] W0 나머지: iPhone 18 전체, 모드 전환, 트레이스. iPhone 11 결과와 재개 방법은 `docs/verification/LITE1103-W0.md`.
+- [ ] 최적안 후보 구현 여부: `idea.md`. 1순위 iPhone 11 실시간 LUT 켜기, 2순위 Dual Aspect + LUT 원본 저장, 3순위 복사본 자동 정리.
+- [ ] iPhone 11 Metal 대 Core Image CPU·색 재측정, 뜨거운 상태 실시간 LUT 10분, Multi Camera 10분 원본의 사진 앱 저장 확인(로그 복사 실패).
+- [ ] iPhone 11 Multi Camera·Creator 실시간 합성 `writer_backpressure`(렌더 0) 원인 확인. 결과: `docs/verification/LITE1103-IP11-BENCH.md`.
+- [ ] Multi Camera + Horizon 프로브 실패(사진 앱 ID 없음), Slow Motion `unsupported` 원인 확인.
+- [ ] Filter가 촬영 설정(LUT, PiP, HUD)을 읽는 기능. 지금은 저장본에 LUT와 HUD가 없고 `ride-hud.json`은 앱 안에만 있음.
+- [ ] Horizon 저장본 1514×2018 (4K 요청) 원인과, Horizon + 실시간 LUT 저장본에 LUT가 입혀졌는지 확인.
+- [ ] 삭제 메뉴(STORCLR1104) 화면·실제 삭제 확인, iPhone 18 전달.
 - [ ] W1 이후는 W0 뒤 승인. 계획: `docs/lightweight-architecture-plan.md`.
 - [ ] 엔진 큐브 파서 개선은 W1 S2에서 처리: iPhone 11 필터 준비 약 2.1초.
 
@@ -114,6 +120,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - 불확실: [18] 스모크 녹화 단계 `CancellationError` (ver/S2-HWPATH.md:93)
 
 ### 수평·액션·오디오
+- [ ] 외부 마이크(EXTMIC1104): 수신기 없는 Multi Camera 저장본 소리(Multi Camera·Creator 시작·녹화는 5회 통과), AirPods와 수신기 동시 연결을 iPhone 11에서 확인. PiP 합성은 위 실시간 합성 실패 항목으로 옮김. 송신기 2개가 1채널에 합쳐지는지도 확인. AirPods 단독 실기기 경로, 추가한 단위 테스트 실행도 남았다. 음량은 사용자가 들어 보고 문제없다고 판단했지만 큰 소리의 최대값이 약 -40 dB로 낮은 이유는 미확인이고 미터도 기준음으로 검증하지 않았다. 측정용 임시 프로브는 커밋하지 않았다(`build/validation/EXTMIC1104/`). iPhone 11 Lightning 수신기는 iOS 입력 최대 1채널이라 2채널과 `Ext 2CH` 표시는 iPhone 18에서만 추가 확인 가능.
 - [ ] 수평 고정을 실제로 기울여 확인: 영상·전면·멀티·각도·Auto fit·크롭 일치 (test.md:435-572,744)
 - [ ] 액션 포맷 4건 (docs/review-2026-10-27/action-mode-improvements.md:56-59)
 - [ ] Action 배제 3경로 탭과 알림 (test.md:24)
