@@ -1,0 +1,121 @@
+{
+ "build_configuration": "acceptance_compiled",
+ "cpu_seconds": 13.909896,
+ "display_interval_max_ms": 17.06604170612991,
+ "display_interval_p50_ms": 16.691750031895936,
+ "display_interval_p95_ms": 16.69287495315075,
+ "display_intervals": 3612,
+ "footprint_peak_bytes": 119834512,
+ "footprint_start_bytes": 119801720,
+ "format": "unavailable@unavailable",
+ "graph": "multiCam",
+ "hdr": false,
+ "horizon": false,
+ "label": "multicam",
+ "launch_environment": {
+  "app_active_uptime": "553253.0004999167",
+  "app_launch_uptime": "553252.5690432084",
+  "cpu_seconds": "2.5635250000000003",
+  "device_model": "iPhone12,3",
+  "low_power": "false",
+  "os": "Version 27.2 (Build 24B119)",
+  "peak_rss_bytes": "153894912",
+  "physical_footprint_bytes": "64096120",
+  "thermal": "0",
+  "uptime": "553254.469646375"
+ },
+ "launch_to_lut_ready_ms": 1201.863499940373,
+ "launch_to_preview_ms": 1893.5910416767001,
+ "look": "identity",
+ "low_power": "false",
+ "lut_library_load_ms": 426.60279164556414,
+ "mode": "dualCapture",
+ "other_apps": [
+  "TaptionPlan",
+  "TaptionPlanWidget"
+ ],
+ "peak_rss_bytes": "154075136",
+ "process_start_to_app_init_ms": 39.43800926208496,
+ "request_id": "LITE1103",
+ "requested_format": "CaptureVideoResolution(width: 0, height: 0)@0.0",
+ "ride_hud": false,
+ "status": "completed",
+ "thermal_end": "0",
+ "thermal_start": "0",
+ "thread_cpu_seconds": {
+  "com.apple.CoreMotion.MotionThread": 0.321072,
+  "main": 8.367224,
+  "unnamed": 5.014129
+ },
+ "timeline": [
+  {
+   "battery_level": 1,
+   "battery_state": 3,
+   "cpu_seconds": 4.496319,
+   "footprint_bytes": 119768952,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 1.0170546249719337,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 3,
+   "cpu_seconds": 6.8299140000000005,
+   "footprint_bytes": 119719800,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 11.199609374976717,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 3,
+   "cpu_seconds": 9.266465,
+   "footprint_bytes": 119670648,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 21.499595208326355,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 3,
+   "cpu_seconds": 11.648944,
+   "footprint_bytes": 119670648,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 31.696850916719995,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 3,
+   "cpu_seconds": 13.94946,
+   "footprint_bytes": 119637880,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 41.8958815416554,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 3,
+   "cpu_seconds": 16.295974,
+   "footprint_bytes": 119637880,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 52.11137549998239,
+   "thermal": "0"
+  }
+ ],
+ "timing": {
+  "delivered_frames": "0",
+  "estimated_missing_frames_from_pts": "unavailable",
+  "expected_fps": "unavailable",
+  "frame_gap_max_ms": "0.0",
+  "frame_gap_p50_ms": "unavailable",
+  "frame_gap_p95_ms": "unavailable",
+  "large_gap_offsets_s": "",
+  "native_preview_presentation": "not_measured_by_video_data_callback",
+  "percentile_resolution_ms": "0.125",
+  "pts_regressions": "0",
+  "sampling_path": "single_video_data_output"
+ },
+ "token": "756cad86-1605-4534-9c61-7a65d549dbd0",
+ "window_seconds": 60.29831350001041
+}

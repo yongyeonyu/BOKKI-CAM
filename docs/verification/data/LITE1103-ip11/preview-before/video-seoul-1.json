@@ -1,0 +1,22 @@
+{
+ "build_configuration": "acceptance_compiled",
+ "error": "CancellationError()",
+ "label": "video-seoul",
+ "other_apps": [
+  "BOKKIFilter",
+  "CalendarWidgetExtension",
+  "Fitness",
+  "MobileCal",
+  "MobileSMS",
+  "Photos",
+  "PhotosReliveWidget",
+  "Taption",
+  "TaptionPlan",
+  "TaptionPlanWidget",
+  "VoiceMemos",
+  "YouTubeCreator"
+ ],
+ "request_id": "LITE1103",
+ "status": "failed",
+ "token": "031cee9e-e9cf-4eeb-a811-9ba3c46046a4"
+}

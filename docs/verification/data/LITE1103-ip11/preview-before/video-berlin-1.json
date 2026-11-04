@@ -1,0 +1,29 @@
+{
+ "build_configuration": "acceptance_compiled",
+ "error": "CancellationError()",
+ "label": "video-berlin",
+ "launch_environment": {
+  "app_active_uptime": "551820.1994740834",
+  "app_launch_uptime": "551819.77958275",
+  "cpu_seconds": "2.253059",
+  "device_model": "iPhone12,3",
+  "low_power": "false",
+  "os": "Version 27.2 (Build 24B119)",
+  "peak_rss_bytes": "154009600",
+  "physical_footprint_bytes": "42010488",
+  "thermal": "0",
+  "uptime": "551821.2681948334"
+ },
+ "launch_to_lut_ready_ms": 1165.8887083176523,
+ "launch_to_preview_ms": 1483.288083341904,
+ "lut_library_load_ms": 420.87087500840425,
+ "other_apps": [
+  "Photos",
+  "TaptionPlan",
+  "TaptionPlanWidget"
+ ],
+ "process_start_to_app_init_ms": 46.17810249328613,
+ "request_id": "LITE1103",
+ "status": "failed",
+ "token": "16a28962-a345-4e04-88c7-070925287714"
+}

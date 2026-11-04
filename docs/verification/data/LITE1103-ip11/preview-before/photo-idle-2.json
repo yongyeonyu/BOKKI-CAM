@@ -1,0 +1,130 @@
+{
+ "build_configuration": "acceptance_compiled",
+ "cpu_seconds": 3.8656000000000006,
+ "display_interval_max_ms": 16.827750019729137,
+ "display_interval_p50_ms": 16.69362501706928,
+ "display_interval_p95_ms": 16.694291727617383,
+ "display_intervals": 3645,
+ "footprint_peak_bytes": 41371488,
+ "footprint_start_bytes": 41371488,
+ "format": "CaptureVideoResolution(width: 4032, height: 3024)@30.0",
+ "graph": "single",
+ "hdr": false,
+ "horizon": false,
+ "label": "photo-idle",
+ "launch_environment": {
+  "app_active_uptime": "552549.8447278334",
+  "app_launch_uptime": "552549.41621475",
+  "cpu_seconds": "3.104668",
+  "device_model": "iPhone12,3",
+  "low_power": "false",
+  "os": "Version 27.2 (Build 24B119)",
+  "peak_rss_bytes": "148193280",
+  "physical_footprint_bytes": "41846624",
+  "thermal": "0",
+  "uptime": "552551.1673044167"
+ },
+ "launch_to_lut_ready_ms": 1297.3833333235234,
+ "launch_to_preview_ms": 1744.7949999477714,
+ "look": "identity",
+ "low_power": "false",
+ "lut_library_load_ms": 517.5658749649301,
+ "mode": "photo",
+ "other_apps": [
+  "BOKKIFilter",
+  "CalendarWidgetExtension",
+  "Fitness",
+  "MobileCal",
+  "MobileSMS",
+  "PhotosReliveWidget",
+  "Taption",
+  "TaptionPlan",
+  "TaptionPlanWidget",
+  "VoiceMemos",
+  "YouTubeCreator"
+ ],
+ "peak_rss_bytes": "148307968",
+ "process_start_to_app_init_ms": 41.24903678894043,
+ "request_id": "LITE1103",
+ "requested_format": "CaptureVideoResolution(width: 0, height: 0)@0.0",
+ "ride_hud": false,
+ "status": "completed",
+ "thermal_end": "0",
+ "thermal_start": "0",
+ "thread_cpu_seconds": {
+  "com.apple.CoreMotion.MotionThread": 0.996365,
+  "main": 1.4247210000000001,
+  "unnamed": 0.9113369999999998
+ },
+ "timeline": [
+  {
+   "battery_level": 1,
+   "battery_state": 3,
+   "cpu_seconds": 3.674545,
+   "footprint_bytes": 41289568,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 1.0405067916726694,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 3,
+   "cpu_seconds": 4.373497,
+   "footprint_bytes": 41289568,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 11.313415833283216,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 3,
+   "cpu_seconds": 5.045866,
+   "footprint_bytes": 41289568,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 21.608942250022665,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 3,
+   "cpu_seconds": 5.683899,
+   "footprint_bytes": 41207648,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 31.91354229161516,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 3,
+   "cpu_seconds": 6.321607,
+   "footprint_bytes": 41207648,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 42.22665154165588,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 3,
+   "cpu_seconds": 6.962323,
+   "footprint_bytes": 41207648,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 52.56752020830754,
+   "thermal": "0"
+  }
+ ],
+ "timing": {
+  "delivered_frames": "0",
+  "estimated_missing_frames_from_pts": "0",
+  "expected_fps": "30.0",
+  "frame_gap_max_ms": "0.0",
+  "frame_gap_p50_ms": "unavailable",
+  "frame_gap_p95_ms": "unavailable",
+  "large_gap_offsets_s": "",
+  "native_preview_presentation": "not_measured_by_video_data_callback",
+  "percentile_resolution_ms": "0.125",
+  "pts_regressions": "0",
+  "sampling_path": "single_video_data_output"
+ },
+ "token": "27627229-69f6-4eef-84e8-fea60ebf9f9f",
+ "window_seconds": 60.85402016667649
+}

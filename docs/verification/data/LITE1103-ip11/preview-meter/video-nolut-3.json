@@ -1,0 +1,139 @@
+{
+ "build_configuration": "acceptance_compiled",
+ "cpu_seconds": 9.329614000000001,
+ "display_interval_max_ms": 16.825583297759295,
+ "display_interval_p50_ms": 16.691750031895936,
+ "display_interval_p95_ms": 16.69254165608436,
+ "display_intervals": 3636,
+ "footprint_peak_bytes": 63358912,
+ "footprint_start_bytes": 63358912,
+ "format": "CaptureVideoResolution(width: 4032, height: 3024)@30.0",
+ "free_bytes": 35011755097,
+ "graph": "single",
+ "hdr": false,
+ "horizon": false,
+ "label": "video-nolut",
+ "launch_environment": {
+  "app_active_uptime": "587629.9174872084",
+  "app_launch_uptime": "587629.4965676251",
+  "cpu_seconds": "1.788366",
+  "device_model": "iPhone12,3",
+  "low_power": "false",
+  "os": "Version 27.2 (Build 24B119)",
+  "peak_rss_bytes": "151683072",
+  "physical_footprint_bytes": "42993528",
+  "thermal": "0",
+  "uptime": "587631.06246775"
+ },
+ "launch_to_lut_ready_ms": 1092.2807499300689,
+ "launch_to_preview_ms": 1559.5593332545832,
+ "look": "identity",
+ "low_power": "false",
+ "lut_library_load_ms": 334.8499999847263,
+ "mode": "video",
+ "other_apps": [
+  "PhotosReliveWidget",
+  "TaptionPlan"
+ ],
+ "peak_rss_bytes": "261881856",
+ "process_start_to_app_init_ms": 39.721012115478516,
+ "request_id": "LITE1103",
+ "requested_format": "CaptureVideoResolution(width: 4032, height: 3024)@30.0",
+ "ride_hud": false,
+ "status": "completed",
+ "storage_cleanup": {
+  "removable_bytes": 105823756288,
+  "unsaved_bytes": 30794752000,
+  "unsaved_count": 5
+ },
+ "thermal_end": "0",
+ "thermal_start": "0",
+ "thread_cpu_seconds": {
+  "com.apple.CoreMotion.MotionThread": 1.0923,
+  "main": 3.7325410000000003,
+  "unnamed": 4.433259
+ },
+ "timeline": [
+  {
+   "battery_level": 1,
+   "battery_state": 2,
+   "cpu_seconds": 9.57923,
+   "footprint_bytes": 63293376,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 1.041635625064373,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 2,
+   "cpu_seconds": 11.173154,
+   "footprint_bytes": 63276992,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 11.337376541690901,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 2,
+   "cpu_seconds": 12.720665,
+   "footprint_bytes": 63276992,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 21.580903083318844,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 2,
+   "cpu_seconds": 14.357592,
+   "footprint_bytes": 63227840,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 31.899453875026666,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 2,
+   "cpu_seconds": 15.907272,
+   "footprint_bytes": 63227840,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 42.1984047916485,
+   "thermal": "0"
+  },
+  {
+   "battery_level": 1,
+   "battery_state": 2,
+   "cpu_seconds": 17.561557,
+   "footprint_bytes": 63227840,
+   "system_pressure": "AVCaptureSystemPressureLevelNominal",
+   "t": 52.43937375000678,
+   "thermal": "0"
+  }
+ ],
+ "timing": {
+  "callbackWork_max_ms": "0.6703333929181099",
+  "callbackWork_overflow_samples": "0",
+  "callbackWork_p50_ms": "0.125",
+  "callbackWork_p95_ms": "0.25",
+  "callbackWork_samples": "1822",
+  "callbackWork_total_ms": "101.5333739342168",
+  "captureToCallback_max_ms": "59.27172803785652",
+  "captureToCallback_overflow_samples": "0",
+  "captureToCallback_p50_ms": "55.625",
+  "captureToCallback_p95_ms": "56.625",
+  "captureToCallback_samples": "1822",
+  "captureToCallback_total_ms": "99497.17792146839",
+  "delivered_frames": "1822",
+  "estimated_missing_frames_from_pts": "0",
+  "expected_fps": "30.0",
+  "frame_gap_max_ms": "33.33922300953418",
+  "frame_gap_p50_ms": "33.33922300953418",
+  "frame_gap_p95_ms": "33.33922300953418",
+  "large_gap_offsets_s": "",
+  "native_preview_presentation": "not_measured_by_video_data_callback",
+  "percentile_resolution_ms": "0.125",
+  "pts_regressions": "0",
+  "sampling_path": "single_video_data_output"
+ },
+ "token": "a1c75110-fa97-4204-a405-344229bf4f13",
+ "window_seconds": 60.698645500000566
+}
