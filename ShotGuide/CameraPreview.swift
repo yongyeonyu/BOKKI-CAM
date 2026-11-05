@@ -1772,12 +1772,17 @@ final class DualAspectPreviewView: UIView {
             let destination = CGRect(origin: .zero, size: view.drawableSize)
             let filtered: CIImage
             if let lutItem {
+                // LITE1103: the look renders at the size on screen, as in `LUTCameraPreviewView`.
+                let shrink = max(destination.width / max(source.extent.width, 1), destination.height / max(source.extent.height, 1))
+                let sized = shrink < 0.98 && CameraLUTFinish.finish(forIdentifier: lutItem.id)?.stylize == nil
+                    ? source.transformed(by: CGAffineTransform(scaleX: shrink, y: shrink)) : source
                 guard let image = CameraLUTRenderer.filteredImage(
-                    source,
+                    sized,
                     item: lutItem,
                     intensity: lutIntensity,
                     colorContract: colorPlan.colorContract,
-                    preparedCubeData: preparedLUTCube
+                    preparedCubeData: preparedLUTCube,
+                    recipeTable: .whenReady
                 ) else { return false }
                 filtered = image
             } else {

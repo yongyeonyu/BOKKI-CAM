@@ -17,6 +17,9 @@ public enum DualCaptureVideoAppendRejectionPolicy {
     public static let backPressureGapLimitSeconds = 0.5
     public static let startupGraceSeconds = 1.5
 
+    /// LITE1103: any encoder back-pressure keeps the take. A writer or conversion failure still ends it.
+    public static func keepsTake(reason: String) -> Bool { reason == "input_not_ready" }
+
     public static func tolerates(
         reason: String,
         gapSinceLastAcceptedSeconds: Double?,

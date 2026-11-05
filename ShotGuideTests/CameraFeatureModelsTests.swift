@@ -643,6 +643,34 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(PiPRecordingPolicy.composesInRealtime)
     }
 
+    func testSTORCLR1104OnlyCopiesAreNeverRemovedByDefault() {
+        func kind(hasJournal: Bool = true, readable: Bool = true, busy: Bool = false, finished: Bool = false, failed: Bool = false,
+                  inPhotos: Bool = false, manifest: Bool = false, age: TimeInterval = 7_200) -> CaptureStorageCleanupKind {
+            CaptureStorageCleanupPolicy.classify(hasJournal: hasJournal, journalReadable: readable, isBusy: busy, finished: finished,
+                failed: failed, originalsInPhotos: inPhotos, hasPendingManifest: manifest, ageSeconds: age)
+        }
+        XCTAssertEqual(kind(finished: true), .removable)
+        XCTAssertEqual(kind(failed: true, inPhotos: true), .removable)
+        XCTAssertEqual(kind(failed: true, inPhotos: false), .unsaved)
+        XCTAssertEqual(kind(readable: false), .unsaved)
+        XCTAssertEqual(kind(manifest: true), .unsaved)
+        XCTAssertEqual(kind(inPhotos: true), .keep, "A queued job is not a failed one")
+        XCTAssertEqual(kind(busy: true, failed: true, inPhotos: true), .keep)
+        XCTAssertEqual(kind(hasJournal: false, age: 60), .keep, "May still be between Stop and the queue")
+        XCTAssertEqual(kind(hasJournal: false), .removable)
+    }
+
+    func testLITE1103TakeFieldsCarryWhatFilterNeeds() throws {
+        let fields = TakePostProcessingFields.fields(lutIdentifier: "shotguide-berlin_gray", lutIntensity: 0.5,
+                                                     configuration: .frontMain, hudStyle: RideHUDStyle.allCases.first)
+        XCTAssertEqual(fields["postLUT"], "shotguide-berlin_gray")
+        XCTAssertEqual(fields["postLUTIntensity"], "0.5")
+        XCTAssertEqual(fields["postHUDStyle"], RideHUDStyle.allCases.first?.rawValue)
+        let pip = try XCTUnwrap(fields["postPiP"]?.data(using: .utf8))
+        XCTAssertEqual(try JSONDecoder().decode(MultiCamPreviewConfiguration.self, from: pip), .frontMain)
+        XCTAssertTrue(TakePostProcessingFields.fields(lutIdentifier: nil, lutIntensity: 1, configuration: nil, hudStyle: nil).isEmpty)
+    }
+
     func testHZLENS0001OnlySystemZoomFactorsAreShown() {
         for system in [0.5, 0.6] {
             let ultra = CameraLens(id: "ultra", position: .back, kind: .ultraWide,
@@ -4721,6 +4749,22 @@ final class CameraFeatureModelsTests: XCTestCase {
 
         XCTAssertTrue(CameraCaptureController.audioWaveformsMatchVideoCamera([front], position: .front))
         XCTAssertFalse(CameraCaptureController.audioWaveformsMatchVideoCamera([front], position: .back))
+
+        // EXTMIC1104: an external microphone follows neither camera side.
+        let external = AudioWaveformSnapshot(
+            routeID: "single.aux",
+            label: "Ext",
+            samples: [],
+            rmsDecibels: -60,
+            peakDecibels: -60,
+            peakHoldDecibels: -60,
+            isClipping: false,
+            isShared: true,
+            presentationTime: 0,
+            updateSequence: 1
+        )
+        XCTAssertTrue(CameraCaptureController.audioWaveformsMatchVideoCamera([external], position: .front))
+        XCTAssertTrue(CameraCaptureController.audioWaveformsMatchVideoCamera([external], position: .back))
     }
 
     func testOMNRST1001EnhancedSnapshotsMustBeRetiredBeforeStandardRouteResumes() throws {

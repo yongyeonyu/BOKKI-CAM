@@ -105,6 +105,7 @@ final class PhotoLibraryImageLoader: ObservableObject {
         options.resizeMode = .exact
         options.isNetworkAccessAllowed = allowNetwork
         options.isSynchronous = false
+        options.allowSecondaryDegradedImage = true   // APICAM1105: a sharper stand-in for a photo still processing
         options.progressHandler = { [weak self] progress, _, _, _ in
             Task { @MainActor [weak self] in
                 guard let self,

@@ -263,7 +263,9 @@ final class CameraCaptureController {
         position: CameraLensPosition
     ) -> Bool {
         let expectedRouteID = position == .front ? "single.front" : "single.back"
-        return snapshots.allSatisfy { $0.routeID == expectedRouteID }
+        // EXTMIC1104: an external microphone does not belong to a camera side. Dropping its route
+        // left the widget on "waiting for signal" while audio was flowing.
+        return snapshots.allSatisfy { $0.routeID == expectedRouteID || $0.routeID == "single.aux" }
     }
 
     nonisolated static func dualAspectReadinessUsesIndependentDrivers(
@@ -529,6 +531,11 @@ final class CameraCaptureController {
     var lastError: String?
 
     private(set) var thermalWarningMessage: String?
+    /// FINISH1105: the take the app is asking about.
+    private(set) var takeFinishPrompt: UUID?
+    /// FINISH1105: a take is finishing; capture stays off and the camera is released.
+    private(set) var isFinishingTake = false
+    private(set) var takeFinishProgress: Double?
     private(set) var diagnosticsExportStatus: String?
     @ObservationIgnored private var statusToken = 0
     @ObservationIgnored private var sharedSoftwareApertureEnabled = false
@@ -664,7 +671,7 @@ final class CameraCaptureController {
     /// SAVEHW1101: only a plain full-frame LUT qualifies for the live grade; regional/background LUT,
     /// aperture blur and denoise still need the ungraded frames, so those takes keep the deferred grade.
     func liveLUTGradingEligible(_ settings: ShotGuideCaptureSettings) -> Bool {
-        guard LiveLUTPolicy.allows(frameRate: settings.frameRate), settings.mode == .video, settings.timeLapseIntervalSeconds <= 0,
+        guard LiveLUTPolicy.allows(frameRate: settings.frameRate, lutIdentifier: selectedLUTIdentifier), settings.mode == .video, settings.timeLapseIntervalSeconds <= 0,
               settings.videoCodec != .proRes422,
               // A partial look over HLG highlights did not match the export (mean ΔE 1.3); the full look does.
               !settings.hdrEnabled || currentLUTSelectionSnapshot().intensity >= 1,
@@ -936,6 +943,7 @@ final class CameraCaptureController {
     var activeCaptureGraph: ActiveCaptureGraph = .none
     private(set) var recoveryModeAvailable: CameraMode?
     private(set) var audioWaveforms: [AudioWaveformSnapshot] = []
+    @ObservationIgnored private var audioWaveformCardsUptime = 0.0
 
     var displayedAudioWaveforms: [AudioWaveformSnapshot] {
         // MICWGT2901: every input feeding the take gets its own card: the iPhone
@@ -1070,18 +1078,29 @@ final class CameraCaptureController {
                         CameraDiagnostics.shared.record("take_input_level_live", fields: ["role": "AirPods"])
                     }
                     airPodsLevelSequence &+= 1
-                    airPodsMicrophone = airPodsSnapshot(rms: rms, peak: peak, live: true)
+                    // LITE1103: same split as the camera routes.
+                    let snapshot = airPodsSnapshot(rms: rms, peak: peak, live: true)
+                    AudioLevelFeed.shared.publish(snapshot)
+                    if airPodsMicrophone.map({ $0.cardsDiffer(snapshot) }) ?? true
+                        || snapshot.presentationTime - (airPodsMicrophone?.presentationTime ?? 0) >= 1 {
+                        airPodsMicrophone = snapshot
+                    }
                 case .iPhone:
                     if iPhoneTrackMicrophone == nil {
                         CameraDiagnostics.shared.record("take_input_level_live", fields: ["role": "iPhone"])
                     }
                     iPhoneTrackLevelSequence &+= 1
-                    iPhoneTrackMicrophone = AudioWaveformSnapshot(
+                    let snapshot = AudioWaveformSnapshot(
                         routeID: "airpods.iphone", label: "iPhone", samples: [], rmsDecibels: rms,
                         peakDecibels: peak, peakHoldDecibels: peak, isClipping: peak >= -0.5,
                         isShared: false, presentationTime: ProcessInfo.processInfo.systemUptime,
                         updateSequence: iPhoneTrackLevelSequence
                     )
+                    AudioLevelFeed.shared.publish(snapshot)
+                    if iPhoneTrackMicrophone.map({ $0.cardsDiffer(snapshot) }) ?? true
+                        || snapshot.presentationTime - (iPhoneTrackMicrophone?.presentationTime ?? 0) >= 1 {
+                        iPhoneTrackMicrophone = snapshot
+                    }
                 }
             }
         }
@@ -1124,6 +1143,7 @@ final class CameraCaptureController {
         let readiness = microphoneReadiness.readbackValue
         let graph = activeCaptureGraph.rawValue
         Task { [captureService] in
+            await captureService.requestExternalStereoInputIfNeeded()
             var fields = await captureService.audioWaveformPipelineFacts()
             fields["state"] = state
             fields["reason"] = reason
@@ -2750,6 +2770,9 @@ final class CameraCaptureController {
     }
 
     func start() {
+        // FINISH1105: the encode has the phone to itself until it ends.
+        guard !isFinishingTake else { return }
+        askToFinishPendingTake()
         beginDeviceOrientationNotifications()
         endRecordingFinalizationBackgroundTask()
         endSensorShutdownBackgroundTask()
@@ -2779,7 +2802,7 @@ final class CameraCaptureController {
         retryPendingDualCapturePhotoSavesIfNeeded()
         if hasActiveCaptureSession {
             CameraLaunchJournal.markClean()
-            levelMonitor.start()
+            syncLevelMonitor()
             CameraDiagnostics.shared.record("camera_preview_resumed_after_interruption", fields: [
                 "graph": activeCaptureGraph.rawValue,
                 "mode": settings.mode.rawValue
@@ -3069,7 +3092,15 @@ final class CameraCaptureController {
         }
 
         let isFirstSampleForGeneration = audioWaveformSeenRoles.isEmpty
-        audioWaveforms = snapshots
+        // LITE1103: levels go to the meter layers; the cards redraw on a state change or once a second.
+        for snapshot in snapshots { AudioLevelFeed.shared.publish(snapshot) }
+        let cardsUptime = ProcessInfo.processInfo.systemUptime
+        if snapshots.count != audioWaveforms.count
+            || zip(snapshots, audioWaveforms).contains(where: { $0.cardsDiffer($1) })
+            || cardsUptime - audioWaveformCardsUptime >= 1 {
+            audioWaveformCardsUptime = cardsUptime
+            audioWaveforms = snapshots
+        }
         if isFirstSampleForGeneration {
             CameraDiagnostics.shared.record("audio_waveform_first_sample_ready", fields: [
                 "mode": settings.mode.rawValue,
@@ -3357,6 +3388,8 @@ final class CameraCaptureController {
         // ACTEXCL1101 (user): Action mode never runs together with Horizon Lock or a LUT. The
         // switch just turned on wins and the other is turned off, with a notice.
         var updated = updated
+        // HWGATE1105: a saved Horizon choice does not carry into Multi Camera where the phone cannot hold 30 fps with it.
+        if updated.usesMultiCamSession, !LiveLUTPolicy.allowsMultiCamHorizon { updated.horizonLockMode = .off }
         if VideoModeStabilizationPolicy.supportsUserChoice(for: updated.mode),
            updated.effectiveVideoStabilizationIntent == .action {
             let actionJustOn = settings.effectiveVideoStabilizationIntent != .action
@@ -4721,6 +4754,7 @@ final class CameraCaptureController {
     }
 
     func capture(source: String) {
+        guard !isFinishingTake else { return }
         // Stop/cancel/restart intent must not be dropped by the general busy gate.
         switch RecordingCaptureActionPolicy.action(phase: recordingControlPhase,
             isVideoMode: settings.mode.requiresVideoRecording, lifecycleActive: isLifecycleActive,
@@ -6189,6 +6223,59 @@ final class CameraCaptureController {
         }
     }
 
+    /// FINISH1105 (user): ask about a saved take's finish. A measurement never sees the question.
+    func askToFinishPendingTake() {
+        guard !isRecording, takeFinishPrompt == nil, !isFinishingTake else { return }
+        Task { [weak self] in
+            guard let id = await DeferredCaptureProcessing.shared.nextTakeAwaitingFinish(),
+                  let self, !isRecording, takeFinishPrompt == nil, !isFinishingTake else { return }
+            takeFinishPrompt = id
+            if LaunchArguments.hasAnyUITestArgument {
+                if LaunchArguments.value(after: .uiTestFinishChoice) == "finish" { finishTakeNow() } else { keepOriginalsOnly() }
+            }
+        }
+    }
+
+    func keepOriginalsOnly() {
+        guard let id = takeFinishPrompt else { return }
+        takeFinishPrompt = nil
+        Task { [weak self] in
+            await DeferredCaptureProcessing.shared.declineFinish(jobID: id)
+            self?.askToFinishPendingTake()
+        }
+    }
+
+    func finishTakeNow() {
+        guard let id = takeFinishPrompt else { return }
+        takeFinishPrompt = nil
+        isFinishingTake = true
+        takeFinishProgress = nil
+        stop()   // The user chose full resources for the encode.
+        let queueID = "video:" + id.uuidString
+        let progress = Task { [weak self] in
+            while !Task.isCancelled {
+                let item = await DeferredCaptureProcessing.shared.queueSnapshot().first { $0.id == queueID }
+                self?.takeFinishProgress = item?.progressFraction
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        Task { [weak self] in
+            var failure: Error?
+            do {
+                await DeferredCaptureProcessing.shared.approveFinish(jobID: id)
+                try await CaptureProcessingQueue.shared.start(queueID)
+            } catch { failure = error }
+            progress.cancel()
+            guard let self else { return }
+            CameraDiagnostics.shared.record("take_finish_ended", fields: [
+                "job_id": id.uuidString, "failure": failure?.localizedDescription ?? "none"])
+            isFinishingTake = false
+            takeFinishProgress = nil
+            if failure != nil { lastError = "The video could not be finished. Its originals are in Photos." }
+            start()
+        }
+    }
+
     func schedulePriorityVideoProcessing(jobID: UUID) {
         let pending = recentResult
         let taskID = UUID()
@@ -6220,6 +6307,7 @@ final class CameraCaptureController {
                 let urls = processed.urls
                 guard let self else { return }
                 photoLibrarySync.refresh()
+                askToFinishPendingTake()
                 guard let pending, let url = urls.first,
                       recentResult?.metadata["processingJobID"] == jobID.uuidString else { return }
                 let thumbnail = await Self.videoThumbnail(at: url)
@@ -7022,7 +7110,7 @@ final class CameraCaptureController {
                         activeCaptureGraph = .single
                     }
                     activeCaptureSignature = plan.signature
-                    levelMonitor.start()
+                    syncLevelMonitor()
                     if LaunchArguments.has(.uiTestAudioLevelMeters) {
                         audioWaveforms = Self.simulatorAudioLevelMeterSnapshots()
                     }
@@ -7722,7 +7810,7 @@ final class CameraCaptureController {
         clearStartStatus()
         CameraLaunchJournal.markClean()
         lastError = nil
-        levelMonitor.start()
+        syncLevelMonitor()
         updateVideoRotation()
         CameraDiagnostics.shared.record("camera_start_ready", fields: [
             "graph": graph.rawValue,
@@ -9400,7 +9488,11 @@ final class CameraCaptureController {
                 "captureType": "video",
                 "mode": captureSettings.mode.rawValue,
                 "videoCodec": captureSettings.videoCodec.rawValue
-            ]
+            ].merging(usesMultiCam ? TakePostProcessingFields.fields(
+                lutIdentifier: colorEffectSnapshot.usesCreativeEffect ? colorEffectSnapshot.item?.id : nil,
+                lutIntensity: colorEffectSnapshot.intensity,
+                configuration: dualPreviewConfiguration.mode == .pictureInPicture ? dualPreviewConfiguration : nil,
+                hudStyle: recordingRideHUDStyleSnapshot) : [:]) { _, new in new }
         )
         recordingMetadataSnapshot = metadataSnapshot
         CameraDiagnostics.shared.record("recording_orientation_snapshot", fields: [
@@ -12007,6 +12099,15 @@ final class CameraCaptureController {
                 physicalOrientation: physicalOrientation
             )
         }
+    }
+
+    /// LITE1103: device motion runs only for what reads it: the level, Horizon and the HUD's g-force.
+    var levelMonitorNeeded: Bool {
+        settings.levelEnabled || settings.horizonLockMode.isEnabled || settings.rideHUDEnabled
+    }
+
+    func syncLevelMonitor() {
+        if levelMonitorNeeded { levelMonitor.start() } else { levelMonitor.stop() }
     }
 
     var levelHapticsAllowed: Bool {

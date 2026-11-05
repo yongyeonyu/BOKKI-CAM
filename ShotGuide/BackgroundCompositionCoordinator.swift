@@ -334,7 +334,8 @@ enum BackgroundCompositionCoordinator {
             "resource": allowsGPU ? "gpu" : "cpu"
         ])
 
-        let worker = Task(priority: .background) {
+        // LITE1103: the user asked for this file; background priority took 16 minutes on 76 s of audio.
+        let worker = Task(priority: .userInitiated) {
             let succeeded = await DeferredCaptureProcessing.shared.processComposition(
                 jobID: jobID,
                 allowsGPU: allowsGPU,
@@ -382,7 +383,7 @@ enum BackgroundCompositionCoordinator {
     private static func runInForeground(jobID: UUID, allowIdleRecovery: Bool) {
         guard workByJobID[jobID] == nil else { return }
         if !allowIdleRecovery { foregroundOnlyJobIDs.insert(jobID) }
-        let worker = Task(priority: .utility) {
+        let worker = Task(priority: .userInitiated) {
             let succeeded = await DeferredCaptureProcessing.shared.processComposition(
                 jobID: jobID,
                 allowsGPU: false,

@@ -103,7 +103,10 @@ extension CameraCaptureController {
         }
         write()
         func ready() -> Bool { accessState == .ready && !isBusy && !isModeTransitioning && hasActiveCaptureSession }
-        func previewReady() -> Bool { activeCaptureGraph == .multiCam ? probe.validMultiCameraPreviewing : probe.validPreviewing }
+        func previewReady() -> Bool {
+            if activeCaptureGraph == .dualAspect { return true }
+            return activeCaptureGraph == .multiCam ? probe.validMultiCameraPreviewing : probe.validPreviewing
+        }
         func wait(_ what: String, timeout: Double = 60, until predicate: () -> Bool) async throws {
             let deadline = ProcessInfo.processInfo.systemUptime + timeout
             while !predicate() {
@@ -133,6 +136,11 @@ extension CameraCaptureController {
             report["lut_library_load_ms"] = probe.lutLibraryLoadReadback ?? -1
             report["process_start_to_app_init_ms"] = probe.processStartToAppInitMilliseconds ?? -1
             report["launch_environment"] = CameraPerformanceProbe.environment()
+            let cleanup = await DeferredCaptureProcessing.shared.storageCleanupSummary()
+            report["storage_cleanup"] = ["removable_bytes": cleanup.removableBytes, "unsaved_bytes": cleanup.unsavedBytes,
+                                         "unsaved_count": cleanup.unsavedCount]
+            report["free_bytes"] = (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(
+                forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? -1
             let look = LaunchArguments.value(after: .uiTestVideoLUT).map {
                 $0.hasPrefix("shotguide-") || $0 == "identity" ? $0 : "shotguide-" + $0
             } ?? "identity"
@@ -141,6 +149,12 @@ extension CameraCaptureController {
                 var updated = settings
                 if updated.videoStabilizationChoice == .action { updated.videoStabilizationChoice = .auto }
                 updated.horizonLockMode = .lock360
+                applySettings(updated)
+            }
+            if label.contains("leveloff") {
+                var updated = settings
+                updated.levelEnabled = false
+                updated.setRideHUDEnabledForRecording(false)
                 applySettings(updated)
             }
             if label.contains("hud") {
@@ -256,6 +270,14 @@ extension CameraCaptureController {
         }
         if LaunchArguments.has(.uiTestLitePreview) {
             performanceTask = Task { @MainActor [weak self] in await self?.runLitePreviewProbe() }
+            return
+        }
+        if LaunchArguments.has(.uiTestLiveLUTBakeStress) {
+            performanceTask = Task { @MainActor [weak self] in
+                while self?.availableLUTs.isEmpty == true { try? await Task.sleep(for: .milliseconds(200)) }
+                guard let looks = self?.availableLUTs else { return }
+                await Task.detached(priority: .userInitiated) { LiveLUTParityProbe.runBakeStress(looks: looks) }.value
+            }
             return
         }
         if LaunchArguments.has(.uiTestLiveLUTParity) {

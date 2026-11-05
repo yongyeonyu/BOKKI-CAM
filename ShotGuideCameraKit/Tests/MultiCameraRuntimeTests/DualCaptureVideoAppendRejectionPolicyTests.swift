@@ -1,6 +1,13 @@
 import XCTest
 @testable import MultiCameraRecordingPolicy
 
+final class DualCaptureLongStallTests: XCTestCase {
+    func testLITE1103BackPressureKeepsTheTakeAndOtherFailuresDoNot() {
+        XCTAssertTrue(DualCaptureVideoAppendRejectionPolicy.keepsTake(reason: "input_not_ready"))
+        XCTAssertFalse(DualCaptureVideoAppendRejectionPolicy.keepsTake(reason: "missing_video_input"))
+    }
+}
+
 /// MCBP1029: a momentary `input_not_ready` is a dropped frame; a long one is a frozen interval.
 final class DualCaptureVideoAppendRejectionPolicyTests: XCTestCase {
     func testAOneFrameBackPressureGapIsTolerated() {

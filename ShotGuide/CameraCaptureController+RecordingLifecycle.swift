@@ -163,7 +163,7 @@ extension CameraCaptureController {
             directory = take.frontVideoURL.deletingLastPathComponent()
             audioPlan = take.audioRenderPlan
             commonStartSeconds = take.manifest.commonStartSeconds
-            lutBakedLive = take.framesLUTBakedLive
+            lutBakedLive = take.framesLUTBakedLive && take.realtimePiPVideoURL != nil
             realtimeCompositionURL = take.realtimePiPVideoURL
             compositionVideoBitRate = take.compositionVideoBitRate
             realtimeCompositionHostStartSeconds = take.realtimePiPHostStartSeconds
@@ -287,6 +287,21 @@ extension CameraCaptureController {
             && settings.includeAudio && airPodsAudioPlan == nil && audioPlan == nil
             && settings.effectiveMicrophoneMode != .auto
             && enhancedMicrophoneRoute && VoiceIsolationProcessor.isAvailable
+        // LITE1103 (user): a Multi Camera take saves at Stop. Only a composite made while recording is kept;
+        // anything that would render afterwards moves to BOKKI Filter. Settings stay in the movie and sidecars.
+        let originalsOnly = recordingUsesMultiCam && realtimeCompositionURL == nil
+        let lutEffect = colorEffectSnapshot.item.map { !$0.hasNoEffect && !$0.isIdentity } == true && colorEffectSnapshot.intensity > 0
+        // FINISH1105 (user): what would render after the take waits for a yes, with the originals already in Photos:
+        // Multi Camera's composite, and a plain Video take whose look could not be graded while it recorded.
+        // A Horizon take is excepted: its leveled copies are what reach Photos, and holding them back would save nothing.
+        let multiCamFinishWanted = originalsOnly && correctedVideoURLs == nil && (lutEffect || hud != nil || regionalLUTSnapshot?.hasEffect == true
+            || activeSoftwareApertureFNumber != nil || dualPreviewConfigurationSnapshot?.mode == .pictureInPicture)
+        let slowLUTFinishWanted = recordingMode == .video && !recordingUsesMultiCam && !lutBakedLive
+            && correctedVideoURLs == nil && lutEffect
+        let awaitsFinishApproval = multiCamFinishWanted || slowLUTFinishWanted
+        let dropsFinish = originalsOnly && !awaitsFinishApproval
+        let compositesPiP = !dropsFinish && dualPreviewConfigurationSnapshot?.mode == .pictureInPicture
+        let keepsEveryOriginal = (lutBakedLive || originalsOnly || slowLUTFinishWanted) && correctedVideoURLs == nil
         let job = DeferredCaptureJob(
             directory: directory, originalVideoURLs: originals,
             correctedVideoURLs: correctedVideoURLs,
@@ -295,48 +310,52 @@ extension CameraCaptureController {
             // SENSLUT1101: the sensor's gain and white balance at the end of the take, for the look.
             metadataSnapshot: metadataSnapshot?.addingMediaFields(CameraLUTSensorState.shared.current?.fields ?? [:]),
             airPodsAudioPlan: airPodsAudioPlan,
-            audioPlan: audioPlan,
-            lutCube: colorEffectSnapshot.item?.cube,
+            // LITE1103: the final mix only feeds a composite; requested per-route WAVs still export.
+            audioPlan: dropsFinish && audioPlan?.exportedWAVURLs.isEmpty != false ? nil : audioPlan,
+            lutCube: dropsFinish ? nil : colorEffectSnapshot.item?.cube,
             lutIntensity: colorEffectSnapshot.intensity,
             lutBakedLive: lutBakedLive,
-            softwareApertureFNumber: activeSoftwareApertureFNumber,
+            // OUTDEF1103: an approved composite grades in its one encode.
+            compositesLUTInPiP: multiCamFinishWanted && compositesPiP && lutEffect,
+            softwareApertureFNumber: dropsFinish ? nil : activeSoftwareApertureFNumber,
             // OUTDEF1102: one rule in every mode, including Cinematic (replaces CINSAVE1031). A Horizon copy
             // counts as processing, so its untouched original follows the setting too.
             // SAVEHW1101: a plain take graded live has one file, and it is the final one.
-            storagePolicy: lutBakedLive && correctedVideoURLs == nil ? .originalAndProcessed : outputStoragePolicySnapshot,
-            publishOriginalToPhotos: lutBakedLive && correctedVideoURLs == nil ? true
+            storagePolicy: keepsEveryOriginal ? .originalAndProcessed : outputStoragePolicySnapshot,
+            publishOriginalToPhotos: keepsEveryOriginal ? true
                 : colorEffectSnapshot.originalPublicationIntent(
                     hasProcessing: regionalLUTSnapshot?.hasEffect == true || correctedVideoURLs != nil
                         || sharedPlan != nil || usesIndependentDualAspect,
                     storagePolicy: outputStoragePolicySnapshot),
-            regionalLUT: regionalLUTSnapshot,
-            completesCompositionInForeground: recordingMode == .creator,
+            regionalLUT: dropsFinish ? nil : regionalLUTSnapshot,
+            completesCompositionInForeground: recordingMode == .creator && !dropsFinish,
             backgroundCompositionEnabled: compositionSessionSnapshot?.backgroundEnabled ?? settings.backgroundCompositionEnabled,
             pipLayoutTimeline: compositionSessionSnapshot?.samples(commonStartSeconds: commonStartSeconds) ?? [],
             realtimeCompositionURL: realtimeCompositionURL,
             compositionVideoBitRate: compositionVideoBitRate,
             realtimeCompositionHostStartSeconds: realtimeCompositionHostStartSeconds,
-            pipConfiguration: dualPreviewConfigurationSnapshot?.mode == .pictureInPicture
-                ? dualPreviewConfigurationSnapshot : nil,
-            hud: hud,
+            pipConfiguration: compositesPiP ? dualPreviewConfigurationSnapshot : nil,
+            hud: dropsFinish ? nil : hud,
             denoise: permitsAutomaticDenoiseCopy && !recordingUsesMultiCam
                 && recordingMode != .dualAspect && recordingMode != .timeLapse && recordingMode != .cinematic,
             voiceIsolation: voiceIsolation,
             dualAspectPlan: sharedPlan,
-            lutBackgroundOnly: regionalLUTSnapshot != nil,
+            lutBackgroundOnly: !dropsFinish && regionalLUTSnapshot != nil,
             independentDualAspectConfiguration: usesIndependentDualAspect
                 ? dualAspectConfigurationSnapshot : nil,
             independentDualAspectSourcesAreNative: usesIndependentDualAspect,
             slowMotion: recordingMode == .slowMotion,
-            timeLapse: recordingMode == .timeLapse
+            timeLapse: recordingMode == .timeLapse,
+            awaitsFinishApproval: awaitsFinishApproval
         )
         // PIPJSON1029: the layout record lives next to the originals before the job
         // that renders from it is queued.
-        if let pipConfiguration = job.pipConfiguration {
+        if let pipConfiguration = dualPreviewConfigurationSnapshot, pipConfiguration.mode == .pictureInPicture,
+           job.pipConfiguration != nil || originalsOnly {
             let sidecar = PiPLayoutSidecar(
                 version: PiPLayoutSidecar.currentVersion, createdAt: Date(), mode: recordingMode.rawValue,
                 commonStartSeconds: commonStartSeconds, originals: originals.map(\.lastPathComponent),
-                configuration: pipConfiguration, samples: job.pipLayoutTimeline, hudIncluded: job.hud != nil)
+                configuration: pipConfiguration, samples: job.pipLayoutTimeline, hudIncluded: hud != nil)
             do {
                 let url = try sidecar.write(to: directory)
                 CameraDiagnostics.shared.record("pip_layout_sidecar_written", fields: [
@@ -345,6 +364,14 @@ extension CameraCaptureController {
                 ])
             } catch {
                 CameraDiagnostics.shared.record(error: error, event: "pip_layout_sidecar_write_failed")
+            }
+        }
+        // LITE1103: the take's ride data for BOKKI Filter; the job no longer carries it.
+        if originalsOnly, let hud {
+            do {
+                try JSONEncoder().encode(hud).write(to: directory.appendingPathComponent("ride-hud.json"), options: .atomic)
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "ride_hud_sidecar_write_failed")
             }
         }
         try await DeferredCaptureProcessing.shared.enqueue(job)
@@ -361,18 +388,20 @@ extension CameraCaptureController {
             "hud_composition": String(job.hud != nil),
             "pip_composition": String(job.pipConfiguration != nil),
             "airpods_audio": String(job.airPodsAudioPlan != nil),
+            "originals_only": String(originalsOnly),
+            "awaits_finish_approval": String(awaitsFinishApproval),
             "job_id": job.id.uuidString
         ])
         CaptureIdleScheduler.schedule()
         captureFields["processingState"] = "processing_lut"
         captureFields["processingJobID"] = job.id.uuidString
-        captureFields["compositionRequested"] = String(job.pipConfiguration != nil)
+        captureFields["compositionRequested"] = String(job.pipConfiguration != nil && !awaitsFinishApproval)
         captureFields["backgroundCompositionEnabled"] = String(job.backgroundCompositionEnabled)
         // RTPIPH1006: a live-composited movie only needs its Photos
         // transaction; do not announce another background encode.
         if job.realtimeCompositionURL != nil {
             publishDiagnosticsStatus("PIP and HUD recording finished. Saving to Photos.")
-        } else if job.pipConfiguration != nil {
+        } else if job.pipConfiguration != nil, !awaitsFinishApproval {
             let mapPreparationNeeded = job.hud?.requiresMapSnapshots == true && job.realtimeCompositionURL == nil
             publishDiagnosticsStatus(job.backgroundCompositionEnabled
                 ? (mapPreparationNeeded

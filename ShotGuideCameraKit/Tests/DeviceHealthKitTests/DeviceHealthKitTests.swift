@@ -216,4 +216,27 @@ final class DeviceHealthKitTests: XCTestCase {
         XCTAssertEqual(backPressure.level, .highLoad)
         XCTAssertEqual(backPressure.writerBackPressureCount, 1)
     }
+
+    func testCompositionKeepsGPUUntilThermalCritical() {
+        let mib = UInt64(1_024 * 1_024)
+        func usesGPU(_ thermal: DeviceThermalState) -> Bool {
+            MediaProcessingResourcePlan.resolve(
+                snapshot: ResourceSnapshot(thermalState: thermal, availableMemoryBytes: 2_048 * mib),
+                inputCount: 1, estimatedMemoryPerExport: 256 * mib,
+                isForeground: true, isRecording: false, hasGPU: true).usesGPU
+        }
+        XCTAssertTrue(usesGPU(.nominal))
+        XCTAssertTrue(usesGPU(.serious))
+        XCTAssertFalse(usesGPU(.critical))
+    }
+
+    func testTwoCamera4KCompositionKeepsGPUWhenTheMemoryEstimateExceedsTheBudget() {
+        let mib = UInt64(1_024 * 1_024)
+        let plan = MediaProcessingResourcePlan.resolve(
+            snapshot: ResourceSnapshot(activeProcessorCount: 6, thermalState: .serious, availableMemoryBytes: 1_720 * mib),
+            inputCount: 1, estimatedMemoryPerExport: 1_140 * mib,
+            isForeground: true, isRecording: false, hasGPU: true)
+        XCTAssertTrue(plan.usesGPU)
+        XCTAssertEqual(plan.maximumConcurrentVideoExports, 1)
+    }
 }

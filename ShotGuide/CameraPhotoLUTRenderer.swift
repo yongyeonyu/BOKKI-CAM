@@ -134,7 +134,8 @@ enum CameraLUTRenderer {
         canvas: CGRect? = nil,
         faces: [CGRect] = [],
         faceColors: CameraLUTFaceColors? = nil,
-        sensor: CameraLUTSensorContext? = nil
+        sensor: CameraLUTSensorContext? = nil,
+        recipeTable: CameraLUTRecipeTable = .off
     ) -> CIImage? {
         if let qualityContext,
            let resolvedQuality = CameraQualityProcessingBridge.resolve(
@@ -170,7 +171,8 @@ enum CameraLUTRenderer {
             canvas: canvas,
             faces: faces,   // LUTFACE1101
             faceColors: faceColors,
-            sensor: sensor  // SENSLUT1101
+            sensor: sensor,  // SENSLUT1101
+            recipeTable: recipeTable
         )
     }
 

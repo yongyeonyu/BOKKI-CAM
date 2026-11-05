@@ -408,8 +408,9 @@ extension MultiCamCaptureService {
             frameStatusHandler = nil
         }
         // MULTILUT1103: one grader per side, on that side's own worker, so the cameras grade in parallel.
+        // The look goes into the composite only; each camera's own file is its original.
         var frameGraders: [DualCaptureCameraSide: LiveLUTFrameGrader] = [:]
-        if let live = liveFrameLUT, !horizonMode.isEnabled {
+        if let live = liveFrameLUT, !horizonMode.isEnabled, realtimeRecorder != nil {
             for side in [DualCaptureCameraSide.front, .back] {
                 guard let grader = LiveLUTMetalGrader(item: live.item, intensity: live.intensity,
                                                       sensor: CameraLUTSensorState.shared.current) else {
@@ -420,9 +421,9 @@ extension MultiCamCaptureService {
             }
         }
         liveFrameGraders = frameGraders
-        var recordingFrameTransform: MultiCameraRecordingFrameTransform?
+        var compositeFrameTransform: MultiCameraCompositeFrameTransform?
         if !frameGraders.isEmpty {
-            recordingFrameTransform = { [frameGraders] (sample: CMSampleBuffer, side: DualCaptureCameraSide) -> CMSampleBuffer in
+            compositeFrameTransform = { [frameGraders] (sample: CMSampleBuffer, side: DualCaptureCameraSide) -> CMSampleBuffer in
                 frameGraders[side]?.grade(sample) ?? sample
             }
         }
@@ -443,7 +444,7 @@ extension MultiCamCaptureService {
             horizonFrameProcessor: frameProcessorForSide(.front),
             horizonFrameSink: frameSinkForSide(.front),
             horizonFrameStatusHandler: frameStatusHandler,
-            recordingFrameTransform: recordingFrameTransform,
+            compositeFrameTransform: compositeFrameTransform,
             realtimeVideoSampleHandler: realtimeVideoSampleHandler,
             horizonGeneration: generation,
             recordDiagnostic: { event, fields in
@@ -458,7 +459,7 @@ extension MultiCamCaptureService {
             horizonFrameProcessor: frameProcessorForSide(.back),
             horizonFrameSink: frameSinkForSide(.back),
             horizonFrameStatusHandler: frameStatusHandler,
-            recordingFrameTransform: recordingFrameTransform,
+            compositeFrameTransform: compositeFrameTransform,
             realtimeVideoSampleHandler: realtimeVideoSampleHandler,
             horizonGeneration: generation,
             recordDiagnostic: { event, fields in
@@ -767,7 +768,9 @@ extension MultiCamCaptureService {
         installHorizonPreviewDelegatesIfNeeded()
         let takeDirectory = manifest.frontVideoURL.deletingLastPathComponent()
         manifest.writeSidecar(in: takeDirectory)
-        let realtimePiPURL = await realtimeRecorder?.finish()
+        // A composite with ungraded frames in it is no final file: the take composes afterwards from its originals.
+        let realtimePiPFinished = await realtimeRecorder?.finish()
+        let realtimePiPURL = frameLUTCounts.isEmpty || framesLUTBakedLive ? realtimePiPFinished : nil
         let realtimePiPHostStartSeconds = realtimeRecorder?.hostStartSeconds
         let realtimePiPFailure = realtimeWasRequested && realtimePiPURL == nil
             ? (realtimeRecorder?.failureReason ?? realtimeStartFailure ?? "realtime_pip_incomplete")

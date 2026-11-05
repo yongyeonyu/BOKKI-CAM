@@ -77,7 +77,7 @@ extension MultiCamCaptureService {
         case .frontCamera: "Front"
         case .backCamera: "Back"
         // FIX26-1028 (#11): one vocabulary with the single-camera widget.
-        case .aggregate: "System"
+        case .aggregate: usesExternalAudioInput ? "Ext" : "System"
         // MICNAM1003: this extra input is still metered/recorded; name its UI role.
         // MICBTM1029: it is the phone's third built-in microphone (Apple's "Bottom" data
         // source, position unspecified), not an external input, so it is no longer "EXT".

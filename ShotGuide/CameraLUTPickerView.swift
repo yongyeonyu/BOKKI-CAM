@@ -121,6 +121,13 @@ struct CameraLUTPickerView: View {
                                             Text(displayName(for: item))
                                                 .font(.body.weight(.semibold))
                                                 .foregroundStyle(.primary)
+                                            // LUTGLOW1105 (user): looks that spread light with bloom or halation. They render slower.
+                                            if let finish = CameraLUTFinish.finish(forIdentifier: item.id), finish.bloom > 0 || finish.halation > 0 {
+                                                Image(systemName: "sun.haze")
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(.secondary)
+                                                    .accessibilityLabel("Light glow")
+                                            }
                                             // LUTFACEICON1101 (user): looks that soften themselves on faces.
                                             if CameraFaceGuardEnabled.for(item) {
                                                 Image(systemName: "face.smiling")

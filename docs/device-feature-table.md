@@ -1,0 +1,90 @@
+# 기기별 기능 표 (HWGATE1105)
+
+코드: `ShotGuideCameraKit/Sources/DeviceHealthKit/DeviceFeatureTable.swift`. 사양 원본과 출처: `docs/device-specs/`. 카메라 지원 여부는 앱이 실행 중에 AVFoundation으로 다시 확인합니다.
+
+## 규칙
+
+- 같은 칩·메모리는 같은 기능을 씁니다(사용자 결정). 몸체가 크게 다른 Duo는 따로 둡니다.
+- 실제로 측정한 기기는 iPhone 11 Pro(`iPhone12,3`), iPhone 18 Pro Max(`iPhone19,7`) 두 대뿐입니다. 나머지 근거는 추론입니다.
+- 없는 기종과 iPad는 기본값이 꺼짐입니다. 앱은 iPhone 전용 빌드(`TARGETED_DEVICE_FAMILY = 1`)라 iPad에서는 호환 모드로 돕니다.
+- iPhone 11 Pro 4K30 실시간 LUT는 발열 2에서 시작한 10분에서도 프레임 누락 3~5로 통과했습니다.
+- 시뮬레이터로는 성능을 확인할 수 없습니다. 실제 카메라, 하드웨어 인코더, 발열이 없습니다.
+
+## iPhone
+
+| 기종 | 식별자 | 칩 | 메모리 | 후면 | 전면 | 실시간 LUT | 실시간 합성 | 근거 |
+|---|---|---|---|---|---|---|---|---|
+| iPhone 11 | iPhone12,1 | A13 Bionic | 4 GB | 12/12 MP | 12 MP | 30 fps까지 | 끔 | 같은 칩·메모리 |
+| iPhone 11 Pro | iPhone12,3 | A13 Bionic | 4 GB | 12/12/12 MP | 12 MP | 4K30까지 | 끔 | 측정 |
+| iPhone 11 Pro Max | iPhone12,5 | A13 Bionic | 4 GB | 12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 같은 칩·메모리 |
+| iPhone SE (2nd generation) | iPhone12,8 | A13 Bionic | 3 GB | 12 MP | 7 MP | 끔 | 끔 | 같은 칩, 메모리 적음, 미측정 |
+| iPhone 12 mini | iPhone13,1 | A14 Bionic | 4 GB | 12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 12 | iPhone13,2 | A14 Bionic | 4 GB | 12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 12 Pro | iPhone13,3 | A14 Bionic | 6 GB | 12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 12 Pro Max | iPhone13,4 | A14 Bionic | 6 GB | 12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 13 mini | iPhone14,4 | A15 Bionic | 4 GB | 12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 13 | iPhone14,5 | A15 Bionic | 4 GB | 12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 13 Pro | iPhone14,2 | A15 Bionic | 6 GB | 12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 13 Pro Max | iPhone14,3 | A15 Bionic | 6 GB | 12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone SE (3rd generation) | iPhone14,6 | A15 Bionic | 4 GB | 12 MP | 7 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 14 | iPhone14,7 | A15 Bionic | 6 GB | 12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 14 Plus | iPhone14,8 | A15 Bionic | 6 GB | 12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 14 Pro | iPhone15,2 | A16 Bionic | 6 GB | 48/12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 14 Pro Max | iPhone15,3 | A16 Bionic | 6 GB | 48/12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 15 | iPhone15,4 | A16 Bionic | 6 GB | 48/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 15 Plus | iPhone15,5 | A16 Bionic | 6 GB | 48/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 15 Pro | iPhone16,1 | A17 Pro | 8 GB | 48/12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 15 Pro Max | iPhone16,2 | A17 Pro | 8 GB | 48/12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 16 | iPhone17,3 | A18 | 8 GB | 48/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 16 Plus | iPhone17,4 | A18 | 8 GB | 48/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 16 Pro | iPhone17,1 | A18 Pro | 8 GB | 48/12/48/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 16 Pro Max | iPhone17,2 | A18 Pro | 8 GB | 48/12/48/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 16e | iPhone17,5 | A18 | 8 GB | 48/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 17 | iPhone18,3 | A19 | 8 GB | 48/12/48 MP | 18 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 17 Pro | iPhone18,1 | A19 Pro | 12 GB | 48/12/48/48/12 MP | 18 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 17 Pro Max | iPhone18,2 | A19 Pro | 12 GB | 48/12/48/48/12 MP | 18 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone Air | iPhone18,4 | A19 Pro | 12 GB | 48/12 MP | 18 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 17e | iPhone18,5 | A19 | 8 GB | 48/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 18 Pro | iPhone19,2 | A20 Pro | 12 GB | 48/12/48/48/12 MP | 18 MP | 4K60까지 | 켬 | 같은 칩·메모리 |
+| iPhone 18 Pro Max | iPhone19,3, iPhone19,7 | A20 Pro | 12 GB | 48/12/48/48/12 MP | 18 MP | 4K60까지 | 켬 | 측정 |
+| iPhone Duo | iPhone19,4 | A20 Pro | 12 GB | 48/12/48 MP | 12 MP | 30 fps까지 | 끔 | 같은 칩, 접이식 몸체, 미측정 |
+
+`iPhone 18`, `18e`는 아직 없습니다. 메모리 일부는 단일 출처입니다(`iphone.json`의 `confidence`).
+
+## iPad
+
+모두 실시간 LUT와 실시간 합성이 꺼져 있습니다. 측정한 iPad가 없습니다.
+
+| 기종 | 식별자 | 칩 | 메모리 | 후면 카메라 수 | 후면 최대 |
+|---|---|---|---|---|---|
+| iPad (8th generation) | iPad11,6, iPad11,7 | A12 Bionic | 3 GB | 1 | 1080p |
+| iPad (9th generation) | iPad12,1, iPad12,2 | A13 Bionic | 3 GB | 1 | 1080p |
+| iPad (10th generation) | iPad13,18, iPad13,19 | A14 Bionic | 4 GB | 1 | 4K |
+| iPad (A16) | iPad15,7, iPad15,8 | A16 | 6 GB | 1 | 4K |
+| iPad mini (5th generation) | iPad11,1, iPad11,2 | A12 Bionic | 3 GB | 1 | 1080p |
+| iPad mini (6th generation) | iPad14,1, iPad14,2 | A15 Bionic | 4 GB | 1 | 4K |
+| iPad mini (A17 Pro) | iPad16,1, iPad16,2 | A17 Pro | 8 GB | 1 | 4K |
+| iPad mini (A20 Pro) | iPad19,1, iPad19,2 | A20 Pro | 12 GB | 1 | 4K |
+| iPad Air (3rd generation) | iPad11,3, iPad11,4 | A12 Bionic | 3 GB | 1 | 1080p |
+| iPad Air (4th generation) | iPad13,1, iPad13,2 | A14 Bionic | 4 GB | 1 | 4K |
+| iPad Air (5th generation) | iPad13,16, iPad13,17 | Apple M1 | 8 GB | 1 | 4K |
+| iPad Air 11-inch (M2) | iPad14,8, iPad14,9 | Apple M2 | 8 GB | 1 | 4K |
+| iPad Air 13-inch (M2) | iPad14,10, iPad14,11 | Apple M2 | 8 GB | 1 | 4K |
+| iPad Air 11-inch (M3) | iPad15,3, iPad15,4 | Apple M3 | 8 GB | 1 | 4K |
+| iPad Air 13-inch (M3) | iPad15,5, iPad15,6 | Apple M3 | 8 GB | 1 | 4K |
+| iPad Air 11-inch (M4) | iPad16,8, iPad16,9 | Apple M4 | 12 GB | 1 | 4K |
+| iPad Air 13-inch (M4) | iPad16,10, iPad16,11 | Apple M4 | 12 GB | 1 | 4K |
+| iPad Pro 11-inch (1st generation) | iPad8,1, iPad8,2, iPad8,3, iPad8,4 | A12X Bionic | [4, 6] GB | 1 | 4K |
+| iPad Pro 11-inch (2nd generation) | iPad8,9, iPad8,10 | A12Z Bionic | 6 GB | 2 | 4K |
+| iPad Pro 11-inch (3rd generation) | iPad13,4, iPad13,5, iPad13,6, iPad13,7 | Apple M1 | [8, 16] GB | 2 | 4K |
+| iPad Pro 11-inch (4th generation) | iPad14,3, iPad14,4 | Apple M2 | [8, 16] GB | 2 | 4K |
+| iPad Pro 12.9-inch (3rd generation) | iPad8,5, iPad8,6, iPad8,7, iPad8,8 | A12X Bionic | [4, 6] GB | 1 | 4K |
+| iPad Pro 12.9-inch (4th generation) | iPad8,11, iPad8,12 | A12Z Bionic | 6 GB | 2 | 4K |
+| iPad Pro 12.9-inch (5th generation) | iPad13,8, iPad13,9, iPad13,10, iPad13,11 | Apple M1 | [8, 16] GB | 2 | 4K |
+| iPad Pro 12.9-inch (6th generation) | iPad14,5, iPad14,6 | Apple M2 | [8, 16] GB | 2 | 4K |
+| iPad Pro 11-inch (M4) | iPad16,3, iPad16,4 | Apple M4 | [8, 16] GB | 1 | 4K |
+| iPad Pro 13-inch (M4) | iPad16,5, iPad16,6 | Apple M4 | [8, 16] GB | 1 | 4K |
+| iPad Pro 11-inch (M5) | iPad17,1, iPad17,2 | Apple M5 | [12, 16] GB | 1 | 4K |
+| iPad Pro 13-inch (M5) | iPad17,3, iPad17,4 | Apple M5 | [12, 16] GB | 1 | 4K |
+
+iPad mini (A20 Pro)는 iPadOS 27부터입니다. 식별자 일부는 출처가 엇갈립니다(`ipad.json`).

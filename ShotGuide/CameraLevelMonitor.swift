@@ -134,7 +134,8 @@ final class HorizonPreviewRoll: ObservableObject {
     private func startIfNeeded() {
         guard link == nil else { return }
         let link = CADisplayLink(target: HorizonPreviewRollTarget(self), selector: #selector(HorizonPreviewRollTarget.tick))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        // LITE1103: 120 Hz costs power, and a fallback between camera frames has no need for it.
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
         self.link = link
     }

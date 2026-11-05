@@ -120,16 +120,25 @@ public enum CameraLUTPresets {
     /// Identity, the cities in order, then the look the user tunes. `directory` holds the `.cube` files.
     /// A look that is a formula with no cube file gets a cube that only names it.
     public static func load(cubesIn directory: URL) throws -> [CubeLUT] {
-        let cities = try cities.map { file, name -> CubeLUT in
-            let identifier = "shotguide-\(file)"
-            let url = directory.appendingPathComponent(file).appendingPathExtension("cube")
-            if !FileManager.default.fileExists(atPath: url.path), CameraLUTRecipe.recipe(forIdentifier: identifier)?.replacesCube == true {
-                return LUTCatalog.identity3D(size: 2, identifier: identifier, name: name)
+        // LITE1103: every core parses, one file each.
+        let cities = Self.cities
+        var parsed = [Result<CubeLUT, Error>?](repeating: nil, count: cities.count)
+        parsed.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let out = buffer
+            DispatchQueue.concurrentPerform(iterations: cities.count) { index in
+                let (file, name) = cities[index]
+                out[index] = Result { () throws -> CubeLUT in
+                    let identifier = "shotguide-\(file)"
+                    let url = directory.appendingPathComponent(file).appendingPathExtension("cube")
+                    if !FileManager.default.fileExists(atPath: url.path), CameraLUTRecipe.recipe(forIdentifier: identifier)?.replacesCube == true {
+                        return LUTCatalog.identity3D(size: 2, identifier: identifier, name: name)
+                    }
+                    guard let text = try? String(contentsOf: url, encoding: .utf8) else { throw CameraLUTPresetError.missingCube(name) }
+                    return try CubeLUTParser().parse(text, identifier: identifier, name: name, source: .builtIn)
+                }
             }
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else { throw CameraLUTPresetError.missingCube(name) }
-            return try CubeLUTParser().parse(text, identifier: identifier, name: name, source: .builtIn)
         }
-        return [LUTCatalog.identity3D(size: 17)] + cities   // LUTRECIPE1102: one look the user tunes, after the cities
+        return [LUTCatalog.identity3D(size: 17)] + (try parsed.map { try $0!.get() })   // LUTRECIPE1102: one look the user tunes, after the cities
             + [LUTCatalog.identity3D(size: 2, identifier: CameraLUTRecipe.customIdentifier, name: "Custom")]
     }
 }

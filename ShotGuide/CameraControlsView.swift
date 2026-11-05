@@ -1157,7 +1157,7 @@ struct CameraControlsView: View {
     // video-only (it needs the live capture connection).
     private var horizonSupported: Bool {
         settings.singleCameraMode == .video || mode == .cinematic
-            || settings.usesMultiCamSession || mode.isPhotoMode
+            || (settings.usesMultiCamSession && LiveLUTPolicy.allowsMultiCamHorizon) || mode.isPhotoMode
     }
 
     // EISDEF1024: the intent drives live video connections. Stills keep the
@@ -1557,6 +1557,7 @@ struct CameraControlsView: View {
                     }
                     .accessibilityIdentifier("shotguide.camera.output.storagePolicy")
                     .disabled(isRecording)
+                    CaptureStorageCleanupRow(isRecording: isRecording)
                 }
                 // STAMP1101 (user): film date-back stamp, each line on its own switch.
                 panelSection("Photo Stamp", enabled: mode.isPhotoMode,
@@ -3415,6 +3416,66 @@ private struct LUTRGBIcon: View {
             }
         }
         .accessibilityHidden(true)
+        }
+    }
+}
+
+/// STORCLR1104 (user): removes the working files of finished and failed takes. Photos is untouched.
+private struct CaptureStorageCleanupRow: View {
+    let isRecording: Bool
+    @State private var summary = CaptureStorageCleanupSummary()
+    @State private var confirming = false
+    @State private var cleaning = false
+    @State private var lastRemoved: Int64?
+
+    private func size(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private var detail: String {
+        if cleaning { return "Deleting" }
+        if let lastRemoved { return "Freed \(size(lastRemoved))" }
+        return size(summary.removableBytes + summary.unsavedBytes)
+    }
+
+    var body: some View {
+        Button { confirming = true } label: {
+            HStack {
+                Text("Delete Failed Files")
+                Spacer()
+                Text(detail).foregroundStyle(.white.opacity(0.6))
+            }
+            .font(.subheadline)
+            .foregroundStyle(.white)
+        }
+        .accessibilityIdentifier("shotguide.camera.storage.cleanup")
+        .disabled(isRecording || cleaning || summary.removableBytes + summary.unsavedBytes == 0)
+        .task { await refresh() }
+        .confirmationDialog("Delete Failed Files?", isPresented: $confirming, titleVisibility: .visible) {
+            if summary.removableBytes > 0 {
+                Button("Delete \(size(summary.removableBytes))", role: .destructive) { clean(includingUnsaved: false) }
+            }
+            if summary.unsavedCount > 0 {
+                Button("Also Delete \(summary.unsavedCount) Unsaved (\(size(summary.unsavedBytes)))", role: .destructive) {
+                    clean(includingUnsaved: true)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(summary.unsavedCount > 0
+                ? "Removes app files of finished and failed videos. Photos is not changed. Unsaved videos are not in Photos and cannot be recovered."
+                : "Removes app files of finished and failed videos. Photos is not changed.")
+        }
+    }
+
+    private func refresh() async { summary = await DeferredCaptureProcessing.shared.storageCleanupSummary() }
+
+    private func clean(includingUnsaved: Bool) {
+        cleaning = true
+        Task {
+            lastRemoved = await DeferredCaptureProcessing.shared.cleanUpStorage(includingUnsaved: includingUnsaved)
+            await refresh()
+            cleaning = false
         }
     }
 }

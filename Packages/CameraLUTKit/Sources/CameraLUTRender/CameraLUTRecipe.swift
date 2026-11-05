@@ -8,6 +8,10 @@ import simd
 /// so a narrow colour range keeps a clean edge and colours outside the cube's sRGB domain are still seen
 /// as what they are. Bundled looks are tuned here and shipped; only `custom` and imported looks can be
 /// changed on the device.
+/// How a frame reads a look's formula. `.required` bakes on the caller's thread; `.whenReady` computes per pixel
+/// until a background bake lands, so a viewfinder frame never waits.
+public enum CameraLUTRecipeTable: Sendable { case off, whenReady, required }
+
 public struct CameraLUTRecipe: Codable, Hashable, Sendable {
     /// One colour range and what happens to it. Hues are OKLCh degrees.
     public struct Band: Codable, Hashable, Sendable {
@@ -583,10 +587,11 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
               sum += w; acc += w * c\(i).xyz;
             """
         }.joined(separator: "\n")
+        // CORRUPT1105: atan(0, 0) is NaN on the iPhone GPU, and pure black asks for it. The offset keeps it defined.
         let turning = """
           angle += turn.x * (1.0 - 2.0 * T) + turn.y * C;
           float points = max(turn.z, 1.0);
-          angle -= pull.x * sin(points * (atan(u.y, u.x) - turn.w)) / points * smoothstep(0.015, 0.05, C);
+          angle -= pull.x * sin(points * (atan(u.y, u.x + 0.000001) - turn.w)) / points * smoothstep(0.015, 0.05, C);
         """
         let lifting = """
           L -= pull.w * C * (1.0 - keep);
@@ -668,10 +673,30 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         }
     }
 
+    // MARK: Table
+
+    /// LITE1103 (user): the formula read from a table, for frames. A table costs one lookup a pixel whatever the
+    /// formula holds, but it interpolates between its points, so saved photos keep the per-pixel formula.
+    func applyTable(to image: CIImage, amount: Double, mode: CameraLUTRecipeTable) -> CIImage {
+        guard mode != .off, amount > 0, !isIdentity else { return apply(to: image, amount: amount) }
+        let key = BakeKey(recipe: self, amount: amount)
+        if let data = Self.lock.withLock({ Self.bakes[key] }) { return Self.cube(image, data) }
+        if mode == .required { return Self.cube(image, bake(amount: amount)) }
+        let starts = Self.lock.withLock { Self.baking.insert(key).inserted }
+        if starts {
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = bake(amount: amount)
+                _ = Self.lock.withLock { Self.baking.remove(key) }
+            }
+        }
+        return apply(to: image, amount: amount)
+    }
+
     // MARK: Fallback
 
     private struct BakeKey: Hashable { let recipe: CameraLUTRecipe; let amount: Double }
     nonisolated(unsafe) private static var bakes: [BakeKey: Data] = [:]
+    nonisolated(unsafe) private static var baking: Set<BakeKey> = []
     nonisolated(unsafe) private static var warnedAboutKernel = false
     static let bakeDimension = 65
 
@@ -681,6 +706,31 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         if Self.lock.withLock({ defer { Self.warnedAboutKernel = true }; return !Self.warnedAboutKernel }) {
             Logger(subsystem: "CameraLUTRender", category: "Recipe").error("recipe_kernel_unavailable: using a baked cube")
         }
+        return Self.cube(image, bake(amount: amount))
+    }
+
+    /// Display P3, so a camera's wide colours and a look's saturated ones are not cut at sRGB.
+    private static let tableColorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CameraLUTRenderer.cubeInputColorSpace
+
+    private static func cube(_ image: CIImage, _ data: Data) -> CIImage {
+        image.applyingFilter("CIColorCubeWithColorSpace", parameters: [
+            "inputCubeDimension": bakeDimension, "inputCubeData": data, "inputColorSpace": tableColorSpace
+        ])
+    }
+
+    private static func linearSRGB(fromLinearP3 c: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(1.2249401763 * c.x - 0.2249401763 * c.y,
+              -0.0420569547 * c.x + 1.0420569547 * c.y,
+              -0.0196375546 * c.x - 0.0786360455 * c.y + 1.0982736001 * c.z)
+    }
+
+    private static func linearP3(fromLinearSRGB c: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(0.8224619687 * c.x + 0.1775380313 * c.y,
+              0.0331941989 * c.x + 0.9668058011 * c.y,
+              0.0170826307 * c.x + 0.0723974407 * c.y + 0.9105199286 * c.z)
+    }
+
+    private func bake(amount: Double) -> Data {
         let n = Self.bakeDimension
         let key = BakeKey(recipe: self, amount: amount)
         let data: Data
@@ -695,7 +745,8 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
                     for g in 0..<n {
                         for red in 0..<n {
                             let grid = SIMD3(Double(red), Double(g), Double(b)) / Double(n - 1)
-                            let value = Self.encoded(Self.evaluate(r, linear: Self.decoded(grid)))
+                            let linear = Self.linearSRGB(fromLinearP3: Self.decoded(grid))
+                            let value = Self.encoded(Self.linearP3(fromLinearSRGB: Self.evaluate(r, linear: linear)))
                             let i = (red + g * n + b * n * n) * 4
                             (out[i], out[i + 1], out[i + 2]) = (Float(value.x), Float(value.y), Float(value.z))
                         }
@@ -708,8 +759,6 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
                 Self.bakes[key] = data
             }
         }
-        return image.applyingFilter("CIColorCubeWithColorSpace", parameters: [
-            "inputCubeDimension": n, "inputCubeData": data, "inputColorSpace": CameraLUTRenderer.cubeInputColorSpace
-        ])
+        return data
     }
 }

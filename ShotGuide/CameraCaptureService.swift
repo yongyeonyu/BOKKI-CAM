@@ -51,6 +51,21 @@ final class ModeSwitchPhaseClock: @unchecked Sendable {
 
 /// Serializes camera-session mutations and capture requests behind an actor.
 /// Guide layers are not part of this service and are never written into media.
+/// APICAM1105: the Camera Control sliders need a delegate to become active. The app has nothing to hide for them.
+private final class CaptureControlsActivityDelegate: NSObject, AVCaptureSessionControlsDelegate {
+    static let shared = CaptureControlsActivityDelegate()
+    static let queue = DispatchQueue(label: "com.taption.shotguide.capture-controls")
+
+    func sessionControlsDidBecomeActive(_ session: AVCaptureSession) {
+        CameraDiagnostics.shared.record("capture_controls_active", fields: [:])
+    }
+    func sessionControlsWillEnterFullscreenAppearance(_ session: AVCaptureSession) {}
+    func sessionControlsWillExitFullscreenAppearance(_ session: AVCaptureSession) {}
+    func sessionControlsDidBecomeInactive(_ session: AVCaptureSession) {
+        CameraDiagnostics.shared.record("capture_controls_inactive", fields: [:])
+    }
+}
+
 actor CameraCaptureService {
     // PRVCRS1003: both attach and detach are graph mutations, serialized with
     // configure/start/stop/reset. UI readiness alone cannot protect setSession.
@@ -2016,7 +2031,10 @@ actor CameraCaptureService {
     /// REVTOP1027: whether the take used the enhanced built-in microphone pair; voice isolation
     /// follows it automatically.
     func usesEnhancedMicrophoneRoute() -> Bool {
-        appliedMicrophoneRoute?.enhanced == true
+        // EXTMIC1104: the policy also calls aux + system and AirPods + system "enhanced", but only
+        // one input is captured there. Voice isolation must not touch an external stereo take.
+        guard let route = appliedMicrophoneRoute, route.enhanced else { return false }
+        return route.kind == .front || route.kind == .back
     }
 
     func currentCapability() -> CaptureCapability {
@@ -3158,6 +3176,10 @@ actor CameraCaptureService {
             var encodingSettings = qualityAdjustedVideoSettings(recommended, codec: requested.videoCodec, settings: writerSettings)
             var compression = encodingSettings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
             compression[AVVideoAllowFrameReorderingKey] = false
+            // APICAM1105: frames written untouched can keep the camera's HDR metadata instead of the encoder recomputing it.
+            let keepsHDRMetadata = requested.hdrEnabled && liveGrader == nil
+            videoDataOutput.preservesDynamicHDRMetadata = keepsHDRMetadata
+            if keepsHDRMetadata { compression[kVTCompressionPropertyKey_PreserveDynamicHDRMetadata as String] = true }
             encodingSettings[AVVideoCompressionPropertiesKey] = compression
             // AIRPODS1028: under the AirPods dual route the session audio is a 3-channel
             // aggregate the AAC writer rejects; the AirPods take supplies the movie's audio.
@@ -3166,8 +3188,9 @@ actor CameraCaptureService {
             recordingMovieCarriesCaptureAudio = movieCarriesCaptureAudio
             let recorder = try HorizonLockRecorder(
                 outputURL: url,
+                videoMediaTimeScale: videoDataOutput.recommendedMediaTimeScaleForAssetWriter,
                 videoSettings: encodingSettings,
-                metadata: metadataSnapshot.quickTimeMetadataItems, includeAudio: movieCarriesCaptureAudio,
+                metadata: writerMetadata(metadataSnapshot.quickTimeMetadataItems, codec: requested.videoCodec.avCodec), includeAudio: movieCarriesCaptureAudio,
                 // OISAU1014A: ordinary recording keeps the selected input's
                 // channel layout; the roll writer's legacy stereo default stays intact.
                 audioSettings: audioDataOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov)
@@ -3298,8 +3321,9 @@ actor CameraCaptureService {
             let forceLandscapeAspect = requested.forcesLandscapeVideoOutput
             let direct = try HorizonLockRecorder(
                 outputURL: renderedURL,
+                videoMediaTimeScale: videoDataOutput.recommendedMediaTimeScaleForAssetWriter,
                 videoSettings: videoSettings,
-                metadata: metadataSnapshot.quickTimeMetadataItems,
+                metadata: writerMetadata(metadataSnapshot.quickTimeMetadataItems, codec: requested.videoCodec.avCodec),
                 includeAudio: requested.includeAudio,
                 trackTransform: CGAffineTransform(
                     rotationAngle: effectiveCaptureRotationAngle() * .pi / 180
@@ -3320,8 +3344,9 @@ actor CameraCaptureService {
                     let originalURL = url.deletingPathExtension().appendingPathExtension("original.mov")
                     let rawWriter = try HorizonLockRecorder(
                         outputURL: originalURL,
+                videoMediaTimeScale: videoDataOutput.recommendedMediaTimeScaleForAssetWriter,
                         videoSettings: videoSettings,
-                        metadata: metadataSnapshot.quickTimeMetadataItems,
+                        metadata: writerMetadata(metadataSnapshot.quickTimeMetadataItems, codec: requested.videoCodec.avCodec),
                         includeAudio: requested.includeAudio,
                         trackTransform: CGAffineTransform(
                             rotationAngle: effectiveCaptureRotationAngle() * .pi / 180
@@ -7256,8 +7281,18 @@ actor CameraCaptureService {
             .map { CameraZoomPreset(factor: $0) }
     }
 
+    /// APICAM1105: what the system recommends for this configuration, beside the app's own items.
+    private func writerMetadata(_ items: [AVMetadataItem], codec: AVVideoCodecType) -> [AVMetadataItem] {
+        guard videoDataOutput.availableVideoCodecTypesForAssetWriter(writingTo: .mov).contains(codec) else { return items }
+        return items + (videoDataOutput.recommendedMovieMetadata(forVideoCodecType: codec, assetWriterOutputFileType: .mov) ?? [])
+    }
+
     private func configureCaptureControls(for device: AVCaptureDevice) {
         guard session.supportsControls else { return }
+        // APICAM1105: the header says controls stay inactive without a delegate.
+        if session.controlsDelegate == nil {
+            session.setControlsDelegate(CaptureControlsActivityDelegate.shared, queue: CaptureControlsActivityDelegate.queue)
+        }
         for control in captureControls where session.controls.contains(control) {
             session.removeControl(control)
         }
@@ -7649,6 +7684,10 @@ actor CameraCaptureService {
             horizonLockEnabled: currentSettings.horizonLockMode.isEnabled,
             timeLapseIntervalSeconds: currentSettings.timeLapseIntervalSeconds
         ) || usesSharedHighRateMovieData(for: currentSettings)
+        // APICAM1105: automatic low-light noise reduction targets movie outputs; a data output that records asks for it.
+        if #available(iOS 27.0, *), carriesRecordingSamples {
+            videoDataOutput.connection(with: .video)?.automaticallyEnablesLowLightVideoNoiseReduction = true
+        }
         for output in session.outputs {
             guard let connection = output.connection(with: .video) else { continue }
             let isVideoDataOutput = output === videoDataOutput
@@ -8468,6 +8507,9 @@ actor CameraCaptureService {
                 }
             }
         }
+        // EXTMIC1104: outside the gate on purpose. Selecting the input moves the route later,
+        // and that route change does not re-request preferences.
+        CaptureMicrophoneConfiguration.requestStereoFromExternalInput(audioSession: audioSession)
         let actualExternal = audioSession.currentRoute.inputs.contains { $0.portType != .builtInMic }
         configureAudioWaveformDelegate()
         if applyPreferences {
@@ -8523,6 +8565,13 @@ actor CameraCaptureService {
         input.multichannelAudioMode = .firstOrderAmbisonics
     }
 
+    /// EXTMIC1104: the refresh can run before a mode switch has finished and the route may settle
+    /// without a notification, so this runs again once audio is actually flowing.
+    func requestExternalStereoInputIfNeeded() {
+        guard session.isRunning, !AirPodsTrackRecorder.shared.isActive else { return }
+        CaptureMicrophoneConfiguration.requestStereoFromExternalInput()
+    }
+
     /// AWSTAT1029: everything that decides whether the waveform widget can show a signal, for
     /// `audio_waveform_widget_state` / `audio_waveform_no_samples`. The widget stayed on
     /// "waiting for signal" with AirPods connected and nothing in the log said why.
@@ -8549,6 +8598,8 @@ actor CameraCaptureService {
             "outputs": audio.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ","),
             "preferred_input": audio.preferredInput?.portType.rawValue ?? "none",
             "input_channels": String(audio.inputNumberOfChannels),
+            "max_input_channels": String(audio.maximumInputNumberOfChannels),
+            "preferred_input_channels": String(audio.preferredInputNumberOfChannels),
             "sample_rate": String(audio.sampleRate)
         ]
         if #available(iOS 26.0, *) {

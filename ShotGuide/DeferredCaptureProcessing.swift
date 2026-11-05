@@ -12,6 +12,44 @@ import LUTKit
 import Photos
 import UIKit
 
+/// STORCLR1104: what Free Up Storage may remove.
+struct CaptureStorageCleanupSummary: Sendable, Equatable {
+    var removableBytes: Int64 = 0
+    var unsavedBytes: Int64 = 0
+    var unsavedCount = 0
+}
+
+enum CaptureStorageCleanupKind: Sendable, Equatable {
+    /// Finished, or failed after its originals reached Photos.
+    case removable
+    /// A failed take whose originals never reached Photos: this is the only copy.
+    case unsaved
+    case keep
+}
+
+struct CaptureStorageCleanupEntry: Sendable {
+    let url: URL
+    let kind: CaptureStorageCleanupKind
+    let jobID: UUID?
+    let bytes: Int64
+}
+
+enum CaptureStorageCleanupPolicy {
+    /// A take without a journal may still be between Stop and its queue entry, or back a recent thumbnail.
+    static let minimumAgeSeconds: TimeInterval = 3_600
+
+    static func classify(hasJournal: Bool, journalReadable: Bool, isBusy: Bool, finished: Bool, failed: Bool,
+                         originalsInPhotos: Bool, hasPendingManifest: Bool, ageSeconds: TimeInterval) -> CaptureStorageCleanupKind {
+        if isBusy { return .keep }
+        if hasPendingManifest { return .unsaved }
+        guard hasJournal else { return ageSeconds >= minimumAgeSeconds ? .removable : .keep }
+        guard journalReadable else { return .unsaved }
+        if finished { return .removable }
+        guard failed else { return .keep }
+        return originalsInPhotos ? .removable : .unsaved
+    }
+}
+
 actor DeferredCaptureProcessing {
     static let shared = DeferredCaptureProcessing()
 
@@ -98,6 +136,13 @@ actor DeferredCaptureProcessing {
     private var compositionProgress: [UUID: Double] = [:]
     private var compositionProgressCallbacks: [UUID: @Sendable (Double) -> Void] = [:]
     private var compositionGPUJobs = Set<UUID>()
+    private var journalURLsByJobID: [UUID: URL] = [:]
+    private struct QueueJournalEntry {
+        let modified: Date?
+        let size: Int?
+        let job: DeferredCaptureJob
+    }
+    private var queueJournalCache: [URL: QueueJournalEntry] = [:]
     /// SAVEHW1101: composition jobs that started rendering on the GPU because the app was on screen.
     /// iOS takes the GPU away when the app leaves, so such a job restarts on the CPU renderer.
     private var foregroundGPUCompositionJobs = Set<UUID>()
@@ -233,7 +278,7 @@ actor DeferredCaptureProcessing {
             try applyFileProtection(to: url)
         }
         try writeJournal(job)
-        if job.pipConfiguration != nil { scheduledCompositionJobs.insert(job.id) }
+        if job.pipConfiguration != nil, !job.awaitsFinishApproval { scheduledCompositionJobs.insert(job.id) }
     }
 
     func prepareCompositionForBackground(jobID: UUID) async -> Bool {
@@ -287,6 +332,7 @@ actor DeferredCaptureProcessing {
 
     private func runComposition(jobID: UUID, allowsGPU: Bool, progress: @escaping @Sendable (Double) -> Void) async -> Bool {
         if validCompletedReadback(for: jobID) != nil { progress(1); return true }
+        if loadNewJob(withID: jobID)?.awaitsFinishApproval == true { return false }
         guard compositionJobs.insert(jobID).inserted else { return false }
         scheduledCompositionJobs.remove(jobID)
         if allowsGPU { compositionGPUJobs.insert(jobID) }
@@ -423,6 +469,10 @@ actor DeferredCaptureProcessing {
     func processIdle(jobID: UUID) async throws -> [URL] {
         guard let job = loadNewJob(withID: jobID) else {
             throw ProcessingError.jobNotFound(jobID)
+        }
+        if job.awaitsFinishApproval {
+            _ = try await saveOriginals(jobID: jobID)
+            return []
         }
         try await acquireProcessingSlot(priority: false)
         defer { releaseProcessingSlot() }
@@ -577,11 +627,46 @@ actor DeferredCaptureProcessing {
         }
     }
 
+    /// FINISH1105: the next take whose originals are in Photos and whose finish has no answer yet.
+    func nextTakeAwaitingFinish() -> UUID? {
+        for url in journalURLs(named: "deferred-processing.json") {
+            guard let job = try? loadJob(at: url), job.awaitsFinishApproval, !isQueueJobBusy(job.id),
+                  job.originalVideoURLs.allSatisfy({ job.photoIdentifiers[$0.path] != nil }) else { continue }
+            return job.id
+        }
+        return nil
+    }
+
+    /// FINISH1105: yes. The job is an ordinary queue entry from here, and a crash resumes it as one.
+    @discardableResult
+    func approveFinish(jobID: UUID) -> Bool {
+        guard var job = loadNewJob(withID: jobID), job.awaitsFinishApproval else { return false }
+        job.awaitsFinishApproval = false
+        guard (try? writeJournal(job)) != nil else { return false }
+        CameraDiagnostics.shared.record("take_finish_approved", fields: ["job_id": jobID.uuidString])
+        return true
+    }
+
+    /// FINISH1105: no. The originals are the take; the working copy goes.
+    func declineFinish(jobID: UUID) {
+        guard var job = loadNewJob(withID: jobID), job.awaitsFinishApproval,
+              job.originalVideoURLs.allSatisfy({ job.photoIdentifiers[$0.path] != nil }) else { return }
+        job.awaitsFinishApproval = false
+        job.priorityCompleted = true
+        job.idleCompleted = true
+        let originals = job.originalVideoURLs.enumerated().map { VideoTarget(key: "video.\($0.offset)", url: $0.element) }
+        guard (try? writeJournal(job)) != nil, (try? retireCompletedJob(job, targets: originals)) != nil else { return }
+        CameraDiagnostics.shared.record("take_finish_declined", fields: ["job_id": jobID.uuidString])
+        CameraPerformanceProbe.shared.videoJobIdleCompleted(jobID,
+            identifiers: originals.compactMap { job.photoIdentifiers[$0.url.path] })
+        scheduleFinishedTakeRemoval(job)
+    }
+
     func hasPendingJobs() -> Bool {
         let journals = journalURLs(named: "deferred-processing.json")
         if journals.contains(where: { url in
             guard let job = try? loadJob(at: url) else { return true }
-            return job.blockedReason == nil && job.backgroundCompositionEnabled
+            return job.blockedReason == nil && job.backgroundCompositionEnabled && !job.awaitsFinishApproval
         }) {
             return true
         }
@@ -590,6 +675,7 @@ actor DeferredCaptureProcessing {
 
     private func process(job initialJob: DeferredCaptureJob) async throws {
         let priority = try await runPriorityStage(initialJob)
+        if priority.job.awaitsFinishApproval { return }
         guard !priority.job.idleCompleted else {
             try retireCompletedJob(priority.job, targets: priority.targets)
             return
@@ -622,6 +708,13 @@ actor DeferredCaptureProcessing {
         }
         _ = try await saveOriginals(jobID: initialJob.id)
         var job = loadNewJob(withID: initialJob.id) ?? initialJob
+        // FINISH1105: the take is safe in Photos. Everything else waits for the user's answer.
+        if job.awaitsFinishApproval {
+            let originals = job.originalVideoURLs.enumerated().map { VideoTarget(key: "video.\($0.offset)", url: $0.element) }
+            CameraPerformanceProbe.shared.videoJobCompleted(job.id,
+                identifiers: originals.compactMap { job.photoIdentifiers[$0.url.path] })
+            return PriorityRunResult(job: job, targets: originals, savedURLs: originals.map(\.url))
+        }
         activeQueueJob = job.id
         activeQueueStartedAt = Date()
         activeQueueStage = "Preparing"
@@ -684,7 +777,7 @@ actor DeferredCaptureProcessing {
             targets: sensorTargets,
             applyRetime: job.priorityRetimeRequired,
             applyDenoise: job.priorityDenoiseRequired,
-            applyLUT: true,
+            applyLUT: !job.compositesLUTInPiP,
             applyHUD: false,
             applyVoiceIsolation: job.voiceIsolation
         )
@@ -709,8 +802,9 @@ actor DeferredCaptureProcessing {
         job = microphoneOutputs.job
         priorityTargets = microphoneOutputs.targets
         activeQueueStage = "Saving Processed Video"
-        // OUTDEF1102 (user): the graded sensor files are saved first, then the composite, in every setting.
-        if job.dualAspectPlan != nil, !job.publishesOriginalsToPhotos {
+        // OUTDEF1102 (user): the graded sensor files are saved first, then the composite.
+        // OUTDEF1103 (user): a Multi Camera PiP take with a LUT has no graded sensor files, only the composite.
+        if job.compositesLUTInPiP || (job.dualAspectPlan != nil && !job.publishesOriginalsToPhotos) {
             // Processed keeps the two crops; the whole frame they come from is not one of the outputs.
             for target in priorityTargets { job.completedOutputs["\(target.key).final"] = target.url }
             CameraPerformanceProbe.shared.videoJobCompletedWithoutFiles(job.id)
@@ -728,6 +822,7 @@ actor DeferredCaptureProcessing {
         job.lastError = nil
         job.blockedReason = nil
         try writeJournal(job)
+        if job.idleCompleted { scheduleFinishedTakeRemoval(job) }
         CameraPerformanceProbe.shared.videoJobCompleted(job.id,
             identifiers: priorityTargets.compactMap { job.photoIdentifiers[$0.url.path] })
         return PriorityRunResult(
@@ -772,7 +867,8 @@ actor DeferredCaptureProcessing {
         originalsSaved: (@Sendable ([String]) async -> Void)? = nil
     ) async throws -> PriorityRunResult {
         let priority = try await runPriorityStage(job, originalsSaved: originalsSaved)
-        guard (priority.job.completesCompositionInForeground || priority.job.pipConfiguration != nil), !priority.job.idleCompleted else { return priority }
+        guard (priority.job.completesCompositionInForeground || priority.job.pipConfiguration != nil), !priority.job.idleCompleted,
+              !priority.job.awaitsFinishApproval else { return priority }
         if priority.job.realtimeCompositionURL == nil {
             startMapPreparationIfNeeded(for: priority.job, sourceURLs: priority.targets.map(\.url))
         }
@@ -907,6 +1003,7 @@ actor DeferredCaptureProcessing {
         job.lastError = nil
         job.blockedReason = nil
         try writeJournal(job)
+        scheduleFinishedTakeRemoval(job)
         CameraPerformanceProbe.shared.videoJobIdleCompleted(
             job.id,
             identifiers: finalTargets.compactMap { job.photoIdentifiers[$0.url.path] }
@@ -921,6 +1018,7 @@ actor DeferredCaptureProcessing {
         guard let hud = initialJob.hud,
               hud.requiresMapSnapshots,
               !initialJob.idleCompleted,
+              !initialJob.awaitsFinishApproval,
               !sourceURLs.isEmpty else { return }
         guard mapPreparationTasks[initialJob.id] == nil else { return }
 
@@ -1891,7 +1989,11 @@ actor DeferredCaptureProcessing {
             "renderer": useGPU ? "gpu" : "cpu",
             "export_workers": "1"
         ])
-        let output = try await Self.yieldingToCapture { [job] in
+        // OUTDEF1103: the one encode of this take carries the look.
+        let lookItem = job.compositesLUTInPiP ? try await resolveLUT(for: job) : nil
+        let look = hasRenderableLUT(in: job, item: lookItem) ? lookItem : nil
+        let output: URL
+        do { output = try await Self.yieldingToCapture { [job] in
             try await processor.process(
                 frontURL: frontCopy,
                 backURL: backCopy,
@@ -1903,10 +2005,15 @@ actor DeferredCaptureProcessing {
                 hudContext: hudContext,
                 configurationTimeline: job.pipLayoutTimeline,
                 requestedBitRate: job.compositionVideoBitRate,
+                look: look,
+                lookIntensity: job.lutIntensity,
                 onProgress: { fraction in
                     Task { await self.reportCompositionProgress(initialJob.id, 0.20 + 0.75 * fraction) }
                 }
             )
+        } } catch {
+            await saveOriginalsAfterCompositeFailure(job, error: error)
+            throw error
         }
         try Task.checkCancellation()
         let saved = try checkpointGeneratedStage(
@@ -1955,14 +2062,14 @@ actor DeferredCaptureProcessing {
         if let lutItem, lutItem.cube.descriptor.dimension == .oneD {
             throw ProcessingError.permanent("1D LUT video processing is unsupported")
         }
-        // RESOPT1002: Only independent, stateless LUT exports share a task group.
+        // RESOPT1002: Only independent, stateless LUT exports share a task group, one export at a time (DAHANG1105).
         // Journals and Photos remain owned by this actor; source order is restored after rendering.
         if targets.count > 1, !applyRetime, !applyDenoise, !applyHUD, !applyVoiceIsolation,
            applyLUT, let lutItem, hasRenderableLUT(in: job, item: lutItem),
            !wantsSoftwareAperture, !useSoftwarePriorityRenderer, job.regionalLUT == nil, job.lutScope == .fullFrame {
             let plan = await videoResourcePlan(targets: targets)
             if plan.maximumConcurrentVideoExports > 1 {
-                return try await processIndependentLUTTargets(job, targets: targets, item: lutItem, plan: plan)
+                return try await processIndependentLUTTargets(job, targets: targets, item: lutItem)
             }
         }
         var resultTargets: [VideoTarget] = []
@@ -2288,8 +2395,7 @@ actor DeferredCaptureProcessing {
     }
 
     private func processIndependentLUTTargets(
-        _ initialJob: DeferredCaptureJob, targets: [VideoTarget], item: CameraLUTItem,
-        plan: MediaProcessingResourcePlan
+        _ initialJob: DeferredCaptureJob, targets: [VideoTarget], item: CameraLUTItem
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = initialJob
         var results = targets
@@ -2359,14 +2465,12 @@ actor DeferredCaptureProcessing {
                     return (input, output)
                 }
             }
-            while next < min(inputs.count, plan.maximumConcurrentVideoExports) {
+            // DAHANG1105: two of these at once stopped within the first frames on iPhone 18 and never finished
+            // (4 of 4 runs, longest 15 minutes). One at a time wrote both in 38 s. Cause not traced.
+            if let first = inputs.first {
                 try checkPriorityResources()
-                if next > 0 {
-                    let current = await videoResourcePlan(targets: targets)
-                    if current.maximumConcurrentVideoExports < plan.maximumConcurrentVideoExports { break }
-                }
-                submit(inputs[next])
-                next += 1
+                submit(first)
+                next = 1
             }
             while let (input, output) = try await group.next() {
                 try Task.checkCancellation()
@@ -2377,18 +2481,6 @@ actor DeferredCaptureProcessing {
                 finishedExports += 1
                 reportCompositionProgress(job.id, 0.95 * Double(finishedExports) / Double(max(1, inputs.count)))
                 if next < inputs.count {
-                    // Re-evaluate between batches; a new recording or reduced headroom
-                    // drains current workers before admitting another export.
-                    let current = await videoResourcePlan(targets: targets)
-                    if current.maximumConcurrentVideoExports < plan.maximumConcurrentVideoExports {
-                        while let (pending, rendered) = try await group.next() {
-                            try Task.checkCancellation()
-                            let saved = try checkpointGeneratedStage(rendered, key: "\(pending.target.key).lut",
-                                expectedURL: pending.expectedURL, job: job)
-                            job = saved.job
-                            results[pending.index] = VideoTarget(key: pending.target.key, url: saved.url)
-                        }
-                    }
                     try checkPriorityResources()
                     submit(inputs[next])
                     next += 1
@@ -2809,7 +2901,8 @@ actor DeferredCaptureProcessing {
             // original, so it is named for what it is. "Original" marks a copy kept beside a processed one.
             let leveledLive = job.correctedVideoURLs == nil && job.metadataSnapshot?.mediaFields["horizon"] == "1"
             // SAVEHW1101: the same for a take graded while it recorded.
-            let gradedLive = job.correctedVideoURLs == nil && job.lutBakedLive
+            // MULTILUT1103: a PiP take grades its composite; the cameras' files are originals.
+            let gradedLive = job.correctedVideoURLs == nil && job.lutBakedLive && job.pipConfiguration == nil
             let processedFollows = job.correctedVideoURLs?.isEmpty == false || (job.lutCube != nil && !job.lutBakedLive)
                 || job.regionalLUT != nil || job.softwareApertureFNumber != nil || job.denoise
                 || job.voiceIsolation || job.hud != nil || job.slowMotion || job.timeLapse
@@ -2878,6 +2971,23 @@ actor DeferredCaptureProcessing {
               thermal != .critical,
               CameraDiagnostics.currentMemoryPressure != .critical else {
             throw ProcessingError.resourceConstrained
+        }
+    }
+
+    /// OUTDEF1103: Processed has no graded camera files to fall back on, so a composite that fails
+    /// leaves the originals in Photos rather than a take with no file there at all.
+    private func saveOriginalsAfterCompositeFailure(_ job: DeferredCaptureJob, error: Error) async {
+        guard job.compositesLUTInPiP, !job.publishesOriginalsToPhotos, !Task.isCancelled,
+              !(error is CancellationError), await !usesSoftwareRendererForPriority() else { return }
+        if case ProcessingError.resourceConstrained? = error as? ProcessingError { return }
+        guard var latest = loadNewJob(withID: job.id) else { return }
+        latest.publishOriginalToPhotos = true
+        do {
+            try writeJournal(latest)
+            _ = try await saveOriginals(jobID: job.id)
+            CameraDiagnostics.shared.record("deferred_composite_failed_saving_original", fields: ["job_id": job.id.uuidString])
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "deferred_composite_failed_original_save_failed")
         }
     }
 
@@ -3006,8 +3116,21 @@ actor DeferredCaptureProcessing {
     }
 
     func queueSnapshot() -> [CaptureProcessingQueueItem] {
-        journalURLs(named: "deferred-processing.json").compactMap { try? loadJob(at: $0) }
-            .filter { !$0.idleCompleted }.map { queueItem(for: $0) }
+        // LITE1103: this actor also saves originals; a queue read must not decode unchanged journals again.
+        var cache: [URL: QueueJournalEntry] = [:]
+        let jobs = journalURLs(named: "deferred-processing.json").compactMap { url -> DeferredCaptureJob? in
+            let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let modified = values?.contentModificationDate, size = values?.fileSize
+            if let entry = queueJournalCache[url], modified != nil, entry.modified == modified, entry.size == size {
+                cache[url] = entry
+                return entry.job
+            }
+            guard let job = try? loadJob(at: url) else { return nil }
+            cache[url] = QueueJournalEntry(modified: modified, size: size, job: job)
+            return job
+        }
+        queueJournalCache = cache
+        return jobs.filter { !$0.idleCompleted }.map { queueItem(for: $0) }
     }
 
     func prepareQueueInventory() -> Bool {
@@ -3027,7 +3150,8 @@ actor DeferredCaptureProcessing {
         let active = activeQueueJob == job.id || originalSaveTasks[job.id] != nil || priorityQueueJobs.contains(job.id) || compositionJobs.contains(job.id) || scheduledCompositionJobs.contains(job.id) || mapPreparationTasks[job.id] != nil
         let reason = active ? nil : (job.blockedReason ?? job.lastError)
         let waiting = reason?.contains("resourceConstrained") == true || reason?.contains("thermal") == true
-        let stage = scheduledCompositionJobs.contains(job.id) && job.hud?.requiresMapSnapshots == true && job.mapCacheState != .ready ? "Preparing Map"
+        let stage = job.awaitsFinishApproval && !active ? "Waiting for Approval"
+            : scheduledCompositionJobs.contains(job.id) && job.hud?.requiresMapSnapshots == true && job.mapCacheState != .ready ? "Preparing Map"
             : originalSaveTasks[job.id] != nil ? "Saving Original"
             : activeQueueJob == job.id ? activeQueueStage
             : mapPreparationTasks[job.id] != nil ? "Preparing Map"
@@ -3069,6 +3193,8 @@ actor DeferredCaptureProcessing {
     func runQueueJob(_ id: UUID, mode: CaptureProcessingQueue.RunMode) async throws -> Bool {
         guard let initial = loadNewJob(withID: id) else { return validCompletedReadback(for: id) != nil }
         guard queueItem(for: initial).canStart else { return false }
+        // FINISH1105: starting it by hand from the queue is the same yes as the prompt's.
+        if mode == .manual, initial.awaitsFinishApproval { _ = approveFinish(jobID: id) }
         if mode == .automaticRetry {
             guard queueItem(for: initial).canRetry,
                   let attempt = autoRetryAttempts.reserveAttempt(for: id) else { return false }
@@ -3112,6 +3238,122 @@ actor DeferredCaptureProcessing {
 
     nonisolated static func failureStage(_ attempts: Int) -> String {
         CaptureProcessingRetryState<UUID>.failureStage(after: attempts)
+    }
+
+    /// STORCLR1104 (user): finished and failed takes keep their working files after Photos has its copy.
+    func storageCleanupSummary() -> CaptureStorageCleanupSummary {
+        var summary = CaptureStorageCleanupSummary()
+        for entry in storageCleanupEntries() {
+            switch entry.kind {
+            case .removable: summary.removableBytes += entry.bytes
+            case .unsaved:
+                summary.unsavedBytes += entry.bytes
+                summary.unsavedCount += 1
+            case .keep: break
+            }
+        }
+        return summary
+    }
+
+    /// Removes what the summary counted. Photos is untouched. Nothing runs while the camera records.
+    func cleanUpStorage(includingUnsaved: Bool) async -> Int64 {
+        guard !CameraProcessingActivity.shared.isCaptureActive else { return 0 }
+        var removed: Int64 = 0
+        for entry in storageCleanupEntries()
+        where entry.kind == .removable || (includingUnsaved && entry.kind == .unsaved) {
+            // Off the actor: a take can be several GB. A job or take that started meanwhile is left alone.
+            guard !CameraProcessingActivity.shared.isCaptureActive,
+                  entry.jobID.map({ !isQueueJobBusy($0) }) ?? true else { continue }
+            let url = entry.url
+            let deleted = await Task.detached(priority: .utility) {
+                (try? FileManager.default.removeItem(at: url)) != nil
+            }.value
+            if deleted { removed += entry.bytes }
+            if let id = entry.jobID, deleted {
+                autoRetryAttempts.reset(id)
+                journalURLsByJobID[id] = nil
+            }
+        }
+        CameraDiagnostics.shared.record("storage_cleanup_finished", fields: [
+            "removed_bytes": String(removed), "including_unsaved": String(includingUnsaved)
+        ])
+        return removed
+    }
+
+    /// STORCLR1105 (user): a take's working files go as soon as Photos has it. The short wait lets the queue and
+    /// its readback finish with the journal. A take missed here, for example while recording, goes at the next launch.
+    private func scheduleFinishedTakeRemoval(_ job: DeferredCaptureJob) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            await self?.removeFinishedTake(job)
+        }
+    }
+
+    /// Takes the job as it finished: by now the queue has retired its journal.
+    private func removeFinishedTake(_ job: DeferredCaptureJob) async {
+        let id = job.id
+        guard !CameraProcessingActivity.shared.isCaptureActive, !isQueueJobBusy(id),
+              job.idleCompleted, !job.photoIdentifiers.isEmpty,
+              let root = try? appSupportShotGuideRoot(),
+              job.directory.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/") else { return }
+        let directory = job.directory
+        let bytes = Self.storageBytes(at: directory, fileManager: fileManager)
+        let deleted = await Task.detached(priority: .utility) {
+            (try? FileManager.default.removeItem(at: directory)) != nil
+        }.value
+        guard deleted else { return }
+        autoRetryAttempts.reset(id)
+        journalURLsByJobID[id] = nil
+        CameraDiagnostics.shared.record("finished_take_removed", fields: ["bytes": String(bytes)])
+    }
+
+    private func isQueueJobBusy(_ id: UUID) -> Bool {
+        activeQueueJob == id || originalSaveTasks[id] != nil || priorityQueueJobs.contains(id)
+            || compositionJobs.contains(id) || scheduledCompositionJobs.contains(id) || mapPreparationTasks[id] != nil
+    }
+
+    private func storageCleanupEntries() -> [CaptureStorageCleanupEntry] {
+        guard let root = try? appSupportShotGuideRoot() else { return [] }
+        var entries: [CaptureStorageCleanupEntry] = []
+        let now = Date()
+        func children(_ directory: URL) -> [URL] {
+            (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        }
+        func age(_ url: URL) -> TimeInterval {
+            (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                .flatMap { $0 }.map { now.timeIntervalSince($0) } ?? 0
+        }
+        for take in children(root.appendingPathComponent("DualCaptures", isDirectory: true)) {
+            let journal = take.appendingPathComponent("deferred-processing.json")
+            let hasJournal = fileManager.fileExists(atPath: journal.path)
+            let job = hasJournal ? try? loadJob(at: journal) : nil
+            let kind = CaptureStorageCleanupPolicy.classify(
+                hasJournal: hasJournal, journalReadable: job != nil,
+                isBusy: job.map { isQueueJobBusy($0.id) } ?? false,
+                finished: job?.idleCompleted ?? false,
+                failed: job.map { $0.blockedReason != nil || $0.lastError != nil } ?? false,
+                originalsInPhotos: job.map { job in job.originalVideoURLs.allSatisfy { job.photoIdentifiers[$0.path] != nil } } ?? false,
+                hasPendingManifest: fileManager.fileExists(atPath: take.appendingPathComponent("photo-library-pending.json").path),
+                ageSeconds: age(take))
+            entries.append(.init(url: take, kind: kind, jobID: job?.id, bytes: Self.storageBytes(at: take, fileManager: fileManager)))
+        }
+        // Leftover render outputs and interrupted recordings. Files in use are recent, and capture is checked before removal.
+        for url in children(root.appendingPathComponent("LUTVideos", isDirectory: true)) + children(fileManager.temporaryDirectory)
+        where url.lastPathComponent.hasPrefix(".") == false {
+            let kind: CaptureStorageCleanupKind = age(url) >= CaptureStorageCleanupPolicy.minimumAgeSeconds ? .removable : .keep
+            entries.append(.init(url: url, kind: kind, jobID: nil, bytes: Self.storageBytes(at: url, fileManager: fileManager)))
+        }
+        return entries
+    }
+
+    private static func storageBytes(at url: URL, fileManager: FileManager) -> Int64 {
+        let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isRegularFileKey]
+        func size(_ file: URL) -> Int64 {
+            guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true else { return 0 }
+            return Int64(values.totalFileAllocatedSize ?? 0)
+        }
+        guard let files = fileManager.enumerator(at: url, includingPropertiesForKeys: Array(keys)) else { return size(url) }
+        return files.reduce(size(url)) { total, item in total + ((item as? URL).map(size) ?? 0) }
     }
 
     /// QRETRY2801: removes a queued job and its working files. Active jobs are kept.
@@ -3172,6 +3414,7 @@ actor DeferredCaptureProcessing {
 
     private func writeJournal(_ job: DeferredCaptureJob) throws {
         try journalStore.writeJournal(job)
+        journalURLsByJobID[job.id] = journalURL(for: job)
     }
 
     private func loadJob(at url: URL) throws -> DeferredCaptureJob {
@@ -3199,8 +3442,14 @@ actor DeferredCaptureProcessing {
     }
 
     private func loadNewJob(withID id: UUID) -> DeferredCaptureJob? {
-        journalURLs(named: "deferred-processing.json").compactMap { try? loadJob(at: $0) }
-            .first { $0.id == id }
+        // LITE1103: Stop to saved waited on decoding every journal; a known job reads only its own.
+        if let url = journalURLsByJobID[id], let job = try? loadJob(at: url), job.id == id { return job }
+        for url in journalURLs(named: "deferred-processing.json") {
+            guard let job = try? loadJob(at: url) else { continue }
+            journalURLsByJobID[job.id] = url
+            if job.id == id { return job }
+        }
+        return nil
     }
 
     private func persistFailure(at url: URL, error: Error) {

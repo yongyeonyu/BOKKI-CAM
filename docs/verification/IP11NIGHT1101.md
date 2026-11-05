@@ -55,8 +55,8 @@ Original + Processed unless marked. Read from `saved_asset_names` in `build/vali
 
 | Mode | Setting | Saved |
 |---|---|---|
-| Multi Camera, LUT | Both | Original, Original_2, LUT, LUT_2, PiP composite |
-| Multi Camera, LUT | Processed | LUT, LUT_2, PiP composite |
+| Multi Camera, LUT | Both | Original, Original_2, PiP composite (OUTDEF1103, not yet read back) |
+| Multi Camera, LUT | Processed | PiP composite (OUTDEF1103, not yet read back). If the composite fails: Original, Original_2 |
 | Multi Camera, no LUT | Processed | Original, Original_2, PiP composite |
 | Creator, LUT | Both | Original, Original_2, LUT, LUT_2, PiP composite |
 | Creator, LUT | Processed | LUT, LUT_2, PiP composite |
@@ -64,6 +64,8 @@ Original + Processed unless marked. Read from `saved_asset_names` in `build/vali
 | Video, no LUT | Processed | Video |
 | Horizon | Processed | Horizon |
 | Dual Aspect | Processed | DualAspect, DualAspect_2 |
+
+User decision (2026-11-03, OUTDEF1103): a Multi Camera PiP take with a LUT grades its composite in one encode and makes no graded camera files. Creator, Horizon and realtime takes are unchanged.
 
 User decision (2026-11-02): Multi Camera with no LUT on Processed keeps both camera files beside the composite, so neither camera's picture is lost.
 

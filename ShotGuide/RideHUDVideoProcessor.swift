@@ -60,6 +60,36 @@ private final class RideHUDOverlayCache: @unchecked Sendable {
 /// PIPBG1003A: Immutable HUD inputs shared with the fused PiP video compositor.
 /// It evaluates telemetry and uses the same 5 Hz overlay cache as the standalone
 /// HUD export, so the fused path keeps the existing HUD drawing and map contract.
+/// LITE1103 (user): the HUD is drawn again only when something it shows changes. Each value is kept a little finer
+/// than it is printed, in every unit, so a change on screen always changes this.
+struct RideHUDOverlaySignature: Hashable {
+    let second: Int
+    let hasLocation: Bool
+    let speed: Int?
+    let altitude: Int?
+    let distance: Int?
+    let grade: Int?
+    let acceleration: Int?
+    let pace: Int?
+    let map: ObjectIdentifier?
+
+    init(state: RideTelemetryState?, timestamp: Date, mapImage: CGImage?) {
+        func kept(_ value: Double?, per unit: Double) -> Int? {
+            guard let value, value.isFinite else { return nil }
+            return Int((value * unit).rounded())
+        }
+        second = Int(timestamp.timeIntervalSince1970.rounded(.down))
+        hasLocation = state != nil
+        speed = kept(state?.speedMetersPerSecond, per: 100)
+        altitude = kept(state?.altitudeMeters, per: 10)
+        distance = kept(state?.distanceMeters, per: 1)
+        grade = kept(state?.gradePercent, per: 10)
+        acceleration = kept(state?.accelerationG, per: 200)
+        pace = kept(state?.paceSecondsPerKilometer, per: 2)
+        map = mapImage.map { ObjectIdentifier($0) }
+    }
+}
+
 struct RideHUDVideoCompositingContext: Sendable {
     let style: RideHUDStyle
     let measurementSystem: RideMeasurementSystem
@@ -92,9 +122,10 @@ struct RideHUDVideoCompositingContext: Sendable {
             commonStartSeconds: commonStartSeconds
         ) else { return nil }
         let state = timeline.state(atMediaSeconds: mediaSeconds, commonStartSeconds: commonStartSeconds)
-        // GPSHUD1004: invalidate immediately at GPS loss/recovery, even inside
-        // the same text-cache bucket; never show a cached map during an outage.
-        let cacheKey = "\(style.rawValue)-\(Int((mediaSeconds * 5).rounded(.down)))-\(state != nil)" as NSString
+        let mapImage = state == nil ? nil : mapSnapshots?.value(atHostSeconds: commonStartSeconds + mediaSeconds)
+        // GPSHUD1004: invalidate immediately at GPS loss/recovery; never show a cached map during an outage.
+        let signature = RideHUDOverlaySignature(state: state, timestamp: timestamp, mapImage: mapImage)
+        let cacheKey = "\(style.rawValue)-\(signature.hashValue)-\(state != nil)" as NSString
         return overlayCache.image(for: cacheKey) {
             RideHUDVideoProcessor.makeOverlayFrame(
                 style: style,
@@ -103,9 +134,7 @@ struct RideHUDVideoCompositingContext: Sendable {
                 measurementSystem: measurementSystem,
                 sourceExtent: sourceExtent,
                 layout: layout,
-                mapImage: state == nil ? nil : mapSnapshots?.value(
-                    atHostSeconds: commonStartSeconds + mediaSeconds
-                )
+                mapImage: mapImage
             )
         }
     }

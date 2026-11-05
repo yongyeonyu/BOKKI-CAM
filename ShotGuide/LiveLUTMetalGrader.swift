@@ -6,6 +6,7 @@ import LUTKit
 import CameraQualityRender
 import CoreImage
 import CoreMedia
+import DeviceHealthKit
 import CoreVideo
 import Foundation
 import Metal
@@ -41,7 +42,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         var workToSource2 = SIMD4<Float>.zero
         var tfMax: Float = 1, faceCount: Float = 0, hasHalation: Float = 0, hasBloom: Float = 0
         var hasPaper: Float = 0, hasVignette: Float = 0, glowScale: Float = 1, strength: Float = 0
-        var hasInverseCube: Float = 0, faceWeight: Float = 1, pad1: Float = 0, pad2: Float = 0
+        var hasInverseCube: Float = 0, faceWeight: Float = 1, mirrored: Float = 0, pad2: Float = 0
         var face0 = SIMD4<Float>.zero, face1 = SIMD4<Float>.zero, face2 = SIMD4<Float>.zero
         var face3 = SIMD4<Float>.zero, face4 = SIMD4<Float>.zero, face5 = SIMD4<Float>.zero
         var canvas = SIMD4<Float>.zero
@@ -49,13 +50,14 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
 
     /// Compiled once per process; a take should not pay for pipeline creation.
     private final class Pipelines: @unchecked Sendable {
-        let luma8, chroma8, luma16, chroma16, glowSource, halation, bloom: MTLRenderPipelineState
+        let luma8, chroma8, luma16, chroma16, glowSource, halation, bloom, display: MTLRenderPipelineState
         init?(device: MTLDevice) {
-            guard let library = device.makeDefaultLibrary(), let vertex = library.makeFunction(name: "hzVertex") else { return nil }
-            func make(_ name: String, _ format: MTLPixelFormat) -> MTLRenderPipelineState? {
+            guard let library = device.makeDefaultLibrary(), let vertex = library.makeFunction(name: "hzVertex"),
+                  let shadeVertex = library.makeFunction(name: "liveLUTVertex") else { return nil }
+            func make(_ name: String, _ format: MTLPixelFormat, shades: Bool = true) -> MTLRenderPipelineState? {
                 guard let fragment = library.makeFunction(name: name) else { return nil }
                 let descriptor = MTLRenderPipelineDescriptor()
-                descriptor.vertexFunction = vertex
+                descriptor.vertexFunction = shades ? shadeVertex : vertex
                 descriptor.fragmentFunction = fragment
                 descriptor.colorAttachments[0].pixelFormat = format
                 return try? device.makeRenderPipelineState(descriptor: descriptor)
@@ -64,12 +66,15 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
                   let chroma8 = make("liveLUTFragmentChroma", .rg8Unorm),
                   let luma16 = make("liveLUTFragmentLuma", .r16Unorm),
                   let chroma16 = make("liveLUTFragmentChroma", .rg16Unorm),
-                  let glowSource = make("liveLUTFragmentGlowSource", .rgba16Float),
-                  let halation = make("liveLUTFragmentHalation", .rgba16Float),
-                  let bloom = make("liveLUTFragmentBloom", .rgba16Float) else { return nil }
+                  let glowSource = make("liveLUTFragmentGlowSource", .rgba16Float, shades: false),
+                  let halation = make("liveLUTFragmentHalation", Self.glowFormat, shades: false),
+                  let bloom = make("liveLUTFragmentBloom", Self.glowFormat, shades: false),
+                  let display = make("liveLUTFragmentDisplay", .bgra8Unorm) else { return nil }
             (self.luma8, self.chroma8, self.luma16, self.chroma16) = (luma8, chroma8, luma16, chroma16)
-            (self.glowSource, self.halation, self.bloom) = (glowSource, halation, bloom)
+            (self.glowSource, self.halation, self.bloom, self.display) = (glowSource, halation, bloom, display)
         }
+        /// LUTFAST1105: half the bytes of RGBA16F per full-frame read, with no alpha to carry. Glow is never negative.
+        static let glowFormat = MTLPixelFormat.rg11b10Float
         static let shared: Pipelines? = CameraGPUResources.shared.flatMap { Pipelines(device: $0.device) }
     }
 
@@ -203,6 +208,9 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         CameraDiagnostics.shared.record("lut_live_grader_prepared", fields: [
             "look": item.id, "bake_ms": String(Int((ProcessInfo.processInfo.systemUptime - start) * 1000)),
             "ok": String(baked != nil), "primaries": ColorKey(format).primaries ?? "untagged",
+            "tf_max": baked.map { String($0.tfMax) } ?? "none",
+            "lattice_grey": baked.map { String(Self.fingerprint($0).grey) } ?? "none",
+            "sensor": sensor.map { "\($0.fields)" } ?? "none",
             "transfer": ColorKey(format).transfer ?? "untagged",
             "matrix": attachments[kCMFormatDescriptionExtension_YCbCrMatrix] as? String ?? "untagged"
         ])
@@ -212,6 +220,70 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     func prepareFinish(frame: CGSize, canvasForFrame: (@Sendable (CGSize) -> CGSize)?) {
         self.canvasForFrame = canvasForFrame
         finishTextures = makeFinishTextures(frame: frame)
+    }
+
+    /// `CIContext.render(toBitmap:)` reports nothing when it writes nothing. Every table's input is opaque, so a pixel
+    /// that is not opaque was never written. A guard: 6,000 stress bakes on iPhone 11 Pro never tripped it.
+    private static let failedRendersLock = NSLock()
+    nonisolated(unsafe) private static var failedRenders: [String: Int] = [:]
+    static var failedRenderCounts: [String: Int] { failedRendersLock.withLock { failedRenders } }
+
+    private static func renderChecked(_ table: String, attempt: () -> Bool) -> Bool {
+        for tryNumber in 1...3 {
+            if attempt() { return true }
+            failedRendersLock.withLock { failedRenders[table, default: 0] += 1 }
+            CameraDiagnostics.shared.record("lut_live_bake_render_unwritten", fields: ["table": table, "try": String(tryNumber)])
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return false
+    }
+
+    private static func everyAlphaIsOpaque<Value: BinaryFloatingPoint>(_ pixels: [Value]) -> Bool {
+        var index = 3
+        while index < pixels.count {
+            if pixels[index] < 0.99 { return false }
+            index += 4
+        }
+        return true
+    }
+
+    /// `-ShotGuideUITestLiveLUTBakeStress`: shows what the unfiltered lattice does to a dark frame.
+    nonisolated(unsafe) static var keepsNonFiniteForProbe = false
+
+    /// CORRUPT1105: what a bake came to, so two bakes of one look can be compared and a broken take can be read back.
+    private static func fingerprint(_ baked: Baked) -> (tfMax: Float, lattice: Int, grey: Bool) {
+        let n = latticeDimension
+        var pixels = [Float16](repeating: 0, count: n * n * n * 4)
+        pixels.withUnsafeMutableBytes {
+            baked.lattice.getBytes($0.baseAddress!, bytesPerRow: n * 8, bytesPerImage: n * n * 8,
+                                   from: MTLRegionMake3D(0, 0, 0, n, n, n), mipmapLevel: 0, slice: 0)
+        }
+        var hasher = Hasher()
+        pixels.withUnsafeBytes { hasher.combine(bytes: $0) }
+        var grey = true
+        var index = 0
+        while index < pixels.count {
+            if abs(pixels[index] - pixels[index + 2]) > 0.002 { grey = false; break }
+            index += 4
+        }
+        return (baked.tfMax, hasher.finalize(), grey)
+    }
+
+    /// `-ShotGuideUITestLiveLUTBakeStress`: the lattice's values, to say how far apart two bakes that differ are.
+    func latticeForStress(buffer: CVPixelBuffer) -> [Float16]? {
+        guard let baked = bake(buffer: buffer) else { return nil }
+        let n = Self.latticeDimension
+        var pixels = [Float16](repeating: 0, count: n * n * n * 4)
+        pixels.withUnsafeMutableBytes {
+            baked.lattice.getBytes($0.baseAddress!, bytesPerRow: n * 8, bytesPerImage: n * n * 8,
+                                   from: MTLRegionMake3D(0, 0, 0, n, n, n), mipmapLevel: 0, slice: 0)
+        }
+        return pixels
+    }
+
+    /// `-ShotGuideUITestLiveLUTBakeStress`: one full bake, for repeating. nil when it failed.
+    func bakeForStress(buffer: CVPixelBuffer) -> (tfMax: Float, lattice: Int, grey: Bool)? {
+        bake(buffer: buffer).map(Self.fingerprint)
     }
 
     private func bake(buffer: CVPixelBuffer) -> Baked? {
@@ -255,9 +327,25 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
             image, lut: item.cube, intensity: amount, colorContract: contract, preparedCube: prepared,
             canvas: image.extent, faces: [], sensor: sensor, includesFinish: false) else { return nil }
         var output = [Float16](repeating: 0, count: n * n * n * 4)
-        output.withUnsafeMutableBytes {
-            bakeContext.render(graded, toBitmap: $0.baseAddress!, rowBytes: n * n * 8, bounds: image.extent,
-                               format: .RGBAh, colorSpace: working)
+        guard Self.renderChecked("lattice", attempt: {
+            output.withUnsafeMutableBytes {
+                bakeContext.render(graded, toBitmap: $0.baseAddress!, rowBytes: n * n * 8, bounds: image.extent,
+                                   format: .RGBAh, colorSpace: working)
+            }
+            return Self.everyAlphaIsOpaque(output)
+        }) else { return nil }
+        // CORRUPT1105: the recipe kernel once baked NaN into the grid's black corner, and a dark room recorded as
+        // black-and-white noise at 900 Mbps with no original behind it. No look should reach this now; it stays as the
+        // guard against the next one. Black stays black; any other cell takes its lower neighbour's value.
+        var nonFinite = 0
+        for index in output.indices where index % 4 != 3 && !output[index].isFinite {
+            nonFinite += 1
+            if !Self.keepsNonFiniteForProbe { output[index] = index >= 4 ? output[index - 4] : 0 }
+        }
+        if nonFinite > 0 {
+            Self.failedRendersLock.withLock { Self.failedRenders["lattice_non_finite_\(sensor == nil ? "no_sensor" : "sensor")", default: 0] += 1 }
+            CameraDiagnostics.shared.record("lut_live_bake_non_finite", fields: ["look": item.id, "values": String(nonFinite),
+                                                                                 "sensor": sensor.map { "\($0.fields)" } ?? "none"])
         }
         let descriptor = MTLTextureDescriptor()
         descriptor.textureType = .type3D
@@ -278,10 +366,13 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         let image = CIImage(bitmapData: basis.withUnsafeBytes { Data($0) }, bytesPerRow: 48,
                             size: CGSize(width: 3, height: 1), format: .RGBAf, colorSpace: working)
         var out = [Float](repeating: 0, count: 12)
-        out.withUnsafeMutableBytes {
-            bakeContext.render(image, toBitmap: $0.baseAddress!, rowBytes: 48, bounds: image.extent,
-                               format: .RGBAf, colorSpace: linear)
-        }
+        guard Self.renderChecked("matrix", attempt: {
+            out.withUnsafeMutableBytes {
+                bakeContext.render(image, toBitmap: $0.baseAddress!, rowBytes: 48, bounds: image.extent,
+                                   format: .RGBAf, colorSpace: linear)
+            }
+            return out[3] > 0.99 && out[7] > 0.99 && out[11] > 0.99
+        }) else { return nil }
         return simd_float3x3(SIMD3(out[0], out[1], out[2]), SIMD3(out[4], out[5], out[6]), SIMD3(out[8], out[9], out[10]))
     }
 
@@ -297,10 +388,13 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         let image = CIImage(bitmapData: ramp.withUnsafeBytes { Data($0) }, bytesPerRow: count * 16,
                             size: CGSize(width: count, height: 1), format: .RGBAf, colorSpace: colorSpace)
         var out = [Float](repeating: 0, count: count * 4)
-        out.withUnsafeMutableBytes {
-            bakeContext.render(image, toBitmap: $0.baseAddress!, rowBytes: count * 16, bounds: image.extent,
-                               format: .RGBAf, colorSpace: linear)
-        }
+        guard Self.renderChecked("inverse_tf", attempt: {
+            out.withUnsafeMutableBytes {
+                bakeContext.render(image, toBitmap: $0.baseAddress!, rowBytes: count * 16, bounds: image.extent,
+                                   format: .RGBAf, colorSpace: linear)
+            }
+            return out[(count - 1) * 4] > 0.25 && Self.everyAlphaIsOpaque(out)
+        }) else { return nil }
         let maximum = max(out[(count - 1) * 4], 1e-3)
         var table = [UInt16](repeating: 0, count: count)
         var j = 0
@@ -330,10 +424,13 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         let image = CIImage(bitmapData: input.withUnsafeBytes { Data($0) }, bytesPerRow: n * n * 16,
                             size: CGSize(width: n * n, height: n), format: .RGBAf, colorSpace: linear)
         var output = [Float16](repeating: 0, count: n * n * n * 4)
-        output.withUnsafeMutableBytes {
-            bakeContext.render(image, toBitmap: $0.baseAddress!, rowBytes: n * n * 8, bounds: image.extent,
-                               format: .RGBAh, colorSpace: colorSpace)
-        }
+        guard Self.renderChecked("inverse_cube", attempt: {
+            output.withUnsafeMutableBytes {
+                bakeContext.render(image, toBitmap: $0.baseAddress!, rowBytes: n * n * 8, bounds: image.extent,
+                                   format: .RGBAh, colorSpace: colorSpace)
+            }
+            return Self.everyAlphaIsOpaque(output)
+        }) else { return nil }
         let descriptor = MTLTextureDescriptor()
         descriptor.textureType = .type3D
         descriptor.pixelFormat = .rgba16Float
@@ -354,8 +451,8 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         let short = Double(min(canvas.width, canvas.height))
         let scale = max(2, Int(short / 270))
         let lowWidth = max(1, Int(frame.width) / scale), lowHeight = max(1, Int(frame.height) / scale)
-        func target() -> MTLTexture? {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: lowWidth, height: lowHeight, mipmapped: false)
+        func target(_ format: MTLPixelFormat = Pipelines.glowFormat) -> MTLTexture? {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: lowWidth, height: lowHeight, mipmapped: false)
             descriptor.usage = [.renderTarget, .shaderRead, .shaderWrite]
             descriptor.storageMode = .private
             return device.makeTexture(descriptor: descriptor)
@@ -391,7 +488,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         let lowCanvas = CGSize(width: max(1, Int(canvas.width) / scale), height: max(1, Int(canvas.height) / scale))
         return FinishTextures(
             frame: frame, canvas: canvas, glowScale: scale,
-            glowSource: wantsGlow ? target() : nil,
+            glowSource: wantsGlow ? target(.rgba16Float) : nil,
             halationExtract: wantsHalation ? target() : nil,
             halation: wantsHalation ? target() : nil,
             bloomExtract: wantsBloom ? target() : nil,
@@ -429,18 +526,87 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
               let destinationLuma = texture(destination, plane: 0, format: plan.luma),
               let destinationChroma = texture(destination, plane: 1, format: plan.chroma),
               let commandBuffer = queue.makeCommandBuffer() else { return false }
+        let radians = placement.rotationDegrees * .pi / 180
+        let magnification = placement.zoom.isFinite && placement.zoom > 1 ? placement.zoom : 1
+        var u = uniforms(source: source, frame: frame, plan: plan, matrix: matrix, baked: baked,
+                         cosine: Float(cos(radians) / magnification), sine: Float(sin(radians) / magnification),
+                         translationX: Float(placement.translationX), translationY: Float(placement.translationY),
+                         faces: faces, faceColors: faceColors)
+        let textures = finish == nil ? nil : finishTextures
+        if let textures, let finish {
+            guard encodeGlow(commandBuffer, textures: textures, finish: finish, uniforms: &u, luma: sourceLuma.texture,
+                             chroma: sourceChroma.texture, baked: baked) else { return false }
+        }
+        func pass(_ target: MTLTexture, _ pipeline: MTLRenderPipelineState) -> Bool {
+            encodeShade(commandBuffer, target: target, pipeline: pipeline, uniforms: &u, luma: sourceLuma.texture,
+                        chroma: sourceChroma.texture, baked: baked, textures: textures)
+        }
+        guard pass(destinationLuma.texture, plan.sixteenBit ? pipelines.luma16 : pipelines.luma8),
+              pass(destinationChroma.texture, plan.sixteenBit ? pipelines.chroma16 : pipelines.chroma8) else { return false }
+        commandBuffer.commit()
+        // The destination goes to the writer as soon as this returns.
+        let waitStart = ProcessInfo.processInfo.systemUptime
+        commandBuffer.waitUntilCompleted()
+        CameraPerformanceProbe.shared.recordCaptureRender(commandBuffer, waitStartedAt: waitStart)
+        withExtendedLifetime((sourceLuma.holder, sourceChroma.holder, destinationLuma.holder, destinationChroma.holder)) {}
+        return commandBuffer.status == .completed
+    }
 
+    /// LITE1103: everything a viewfinder draw needs, built off the main thread. Finishes follow the drawable.
+    func prepareViewfinder(source: CVPixelBuffer, drawable: CGSize) -> Bool {
+        // The space the viewfinder reads a frame in; the saved file's tags can read the same codes brighter.
+        let profile = CameraVideoColorProfile.read(from: source)
+        baked = bake(key: ColorKey(source), colorSpace: CameraVideoColorProfile.sourceColorSpace(for: source, profile: profile),
+                     profile: profile)
+        if finish != nil { finishTextures = makeFinishTextures(frame: drawable) }
+        return baked != nil && (finish == nil || finishTextures != nil)
+    }
+
+    func viewfinderIsPrepared(for source: CVPixelBuffer) -> Bool { baked?.key == ColorKey(source) }
+
+    /// LITE1103: the look on the viewfinder, with no Core Image graph per frame. `rotationDegrees` is the capture
+    /// angle, clockwise and a multiple of 90. Returns what the command buffer must keep alive, nil when it cannot draw.
+    func encodeViewfinder(source: CVPixelBuffer, target: MTLTexture, commandBuffer: MTLCommandBuffer,
+                          rotationDegrees: Double, mirrored: Bool, fillsBounds: Bool,
+                          faces: [CGRect], faceColors: CameraLUTFaceColors?) -> AnyObject? {
+        let frame = CGSize(width: target.width, height: target.height)
+        guard let baked, let plan = Self.plan(for: CVPixelBufferGetPixelFormatType(source)), !plan.sixteenBit,
+              let matrix = Self.matrixCoefficients(of: source),
+              finish == nil || finishTextures?.frame == frame,
+              let luma = texture(source, plane: 0, format: plan.luma),
+              let chroma = texture(source, plane: 1, format: plan.chroma) else { return nil }
+        let quarterTurned = Int(rotationDegrees.rounded()) % 180 != 0
+        let width = Double(CVPixelBufferGetWidth(source)), height = Double(CVPixelBufferGetHeight(source))
+        let scaleX = Double(frame.width) / (quarterTurned ? height : width)
+        let scaleY = Double(frame.height) / (quarterTurned ? width : height)
+        let scale = fillsBounds ? max(scaleX, scaleY) : min(scaleX, scaleY)
+        let radians = -rotationDegrees * .pi / 180
+        var u = uniforms(source: source, frame: frame, plan: plan, matrix: matrix, baked: baked,
+                         cosine: Float(cos(radians) / scale), sine: Float(sin(radians) / scale),
+                         translationX: 0, translationY: 0, faces: faces, faceColors: faceColors)
+        u.mirrored = mirrored ? 1 : 0
+        let textures = finish == nil ? nil : finishTextures
+        if let textures, let finish {
+            guard encodeGlow(commandBuffer, textures: textures, finish: finish, uniforms: &u, luma: luma.texture,
+                             chroma: chroma.texture, baked: baked) else { return nil }
+        }
+        guard encodeShade(commandBuffer, target: target, pipeline: pipelines.display, uniforms: &u, luma: luma.texture,
+                          chroma: chroma.texture, baked: baked, textures: textures) else { return nil }
+        return [luma.holder, chroma.holder, source] as NSArray
+    }
+
+    private func uniforms(source: CVPixelBuffer, frame: CGSize, plan: FormatPlan, matrix: SIMD2<Float>, baked: Baked,
+                          cosine: Float, sine: Float, translationX: Float, translationY: Float,
+                          faces: [CGRect], faceColors: CameraLUTFaceColors?) -> Uniforms {
         var u = Uniforms()
         u.srcWidth = Float(CVPixelBufferGetWidth(source))
         u.srcHeight = Float(CVPixelBufferGetHeight(source))
         u.dstWidth = Float(frame.width)
         u.dstHeight = Float(frame.height)
-        let radians = placement.rotationDegrees * .pi / 180
-        let magnification = placement.zoom.isFinite && placement.zoom > 1 ? placement.zoom : 1
-        u.cosine = Float(cos(radians) / magnification)
-        u.sine = Float(sin(radians) / magnification)
-        u.translationX = Float(placement.translationX)
-        u.translationY = Float(placement.translationY)
+        u.cosine = cosine
+        u.sine = sine
+        u.translationX = translationX
+        u.translationY = translationY
         u.ycc = plan.ycc
         u.kRkB = matrix
         let n = Float(Self.latticeDimension)
@@ -455,9 +621,10 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
             prepared.map { CameraLUTFaceGuard.weight(colors: colors, cube: $0, amount: amount) }
         } ?? 1
         u.faceWeight = Float(weight)
+        let srcWidth = u.srcWidth, srcHeight = u.srcHeight
         let boxes = faceStrength == nil || weight <= 0.01 ? [] : Array(faces.prefix(6)).map { face -> SIMD4<Float> in
-            SIMD4(Float(face.midX) * u.srcWidth, Float(face.midY) * u.srcHeight,
-                  Float(face.width) * u.srcWidth * 0.68, Float(face.height) * u.srcHeight * 0.85)
+            SIMD4(Float(face.midX) * srcWidth, Float(face.midY) * srcHeight,
+                  Float(face.width) * srcWidth * 0.68, Float(face.height) * srcHeight * 0.85)
         }
         u.faceCount = Float(boxes.count)
         withUnsafeMutablePointer(to: &u.face0) { first in
@@ -469,48 +636,38 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         let canvas = textures?.canvas ?? frame
         u.canvas = SIMD4(Float((frame.width - canvas.width) / 2), Float((frame.height - canvas.height) / 2),
                          Float(canvas.width), Float(canvas.height))
-        if let textures, let finish {
+        if let textures {
             u.glowScale = Float(textures.glowScale)
             u.hasPaper = textures.paper == nil ? 0 : 1
             u.hasVignette = textures.vignette == nil ? 0 : 1
-            guard encodeGlow(commandBuffer, textures: textures, finish: finish, uniforms: &u, luma: sourceLuma.texture,
-                             chroma: sourceChroma.texture, baked: baked) else { return false }
         }
-        let halation = textures?.halation ?? placeholder2D
-        let bloom = textures?.bloom ?? placeholder2D
-        let paper = textures?.paper ?? placeholder2D
-        let vignette = textures?.vignette ?? placeholder2D
-        func pass(_ target: MTLTexture, _ pipeline: MTLRenderPipelineState) -> Bool {
-            let descriptor = MTLRenderPassDescriptor()
-            descriptor.colorAttachments[0].texture = target
-            descriptor.colorAttachments[0].loadAction = .dontCare
-            descriptor.colorAttachments[0].storeAction = .store
-            guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else { return false }
-            encoder.setRenderPipelineState(pipeline)
-            encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.size, index: 0)
-            encoder.setFragmentTexture(sourceLuma.texture, index: 0)
-            encoder.setFragmentTexture(sourceChroma.texture, index: 1)
-            encoder.setFragmentTexture(baked.lattice, index: 2)
-            encoder.setFragmentTexture(baked.faceLattice, index: 3)
-            encoder.setFragmentTexture(halation, index: 4)
-            encoder.setFragmentTexture(bloom, index: 5)
-            encoder.setFragmentTexture(paper, index: 6)
-            encoder.setFragmentTexture(vignette, index: 7)
-            encoder.setFragmentTexture(baked.inverseTF, index: 8)
-            encoder.setFragmentTexture(baked.inverseCube ?? baked.lattice, index: 9)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            encoder.endEncoding()
-            return true
-        }
-        guard pass(destinationLuma.texture, plan.sixteenBit ? pipelines.luma16 : pipelines.luma8),
-              pass(destinationChroma.texture, plan.sixteenBit ? pipelines.chroma16 : pipelines.chroma8) else { return false }
-        commandBuffer.commit()
-        // The destination goes to the writer as soon as this returns.
-        let waitStart = ProcessInfo.processInfo.systemUptime
-        commandBuffer.waitUntilCompleted()
-        CameraPerformanceProbe.shared.recordCaptureRender(commandBuffer, waitStartedAt: waitStart)
-        withExtendedLifetime((sourceLuma.holder, sourceChroma.holder, destinationLuma.holder, destinationChroma.holder)) {}
-        return commandBuffer.status == .completed
+        return u
+    }
+
+    private func encodeShade(_ commandBuffer: MTLCommandBuffer, target: MTLTexture, pipeline: MTLRenderPipelineState,
+                             uniforms u: inout Uniforms, luma: MTLTexture, chroma: MTLTexture, baked: Baked,
+                             textures: FinishTextures?) -> Bool {
+        let descriptor = MTLRenderPassDescriptor()
+        descriptor.colorAttachments[0].texture = target
+        descriptor.colorAttachments[0].loadAction = .dontCare
+        descriptor.colorAttachments[0].storeAction = .store
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else { return false }
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setVertexBytes(&u, length: MemoryLayout<Uniforms>.size, index: 0)
+        encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.size, index: 0)
+        encoder.setFragmentTexture(luma, index: 0)
+        encoder.setFragmentTexture(chroma, index: 1)
+        encoder.setFragmentTexture(baked.lattice, index: 2)
+        encoder.setFragmentTexture(baked.faceLattice, index: 3)
+        encoder.setFragmentTexture(textures?.halation ?? placeholder2D, index: 4)
+        encoder.setFragmentTexture(textures?.bloom ?? placeholder2D, index: 5)
+        encoder.setFragmentTexture(textures?.paper ?? placeholder2D, index: 6)
+        encoder.setFragmentTexture(textures?.vignette ?? placeholder2D, index: 7)
+        encoder.setFragmentTexture(baked.inverseTF, index: 8)
+        encoder.setFragmentTexture(baked.inverseCube ?? baked.lattice, index: 9)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+        return true
     }
 
     private func encodeGlow(_ commandBuffer: MTLCommandBuffer, textures: FinishTextures, finish: CameraLUTFinish,
@@ -594,19 +751,34 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     }
 }
 
-/// SAVEHW1101: which takes grade live, only where it was measured with no frame lost; every other
-/// take keeps the deferred grade (CRITFL1005). iPhone 18 Pro Max: 4K30 and 4K60, none lost. iPhone 11
-/// Pro stays off: a 10-minute 4K30 take at serious thermal state held 6158 of about 18000 frames (10 s
-/// takes lost none), 4K60 held 373 of 625. `-camera.video.liveLUT YES/NO` overrides.
+/// SAVEHW1101: which takes grade live, only where no frame is lost; every other take keeps the deferred grade
+/// (CRITFL1005). HWGATE1105: `DeviceFeatureTable` decides per model. `-camera.video.liveLUT YES/NO` overrides.
 enum LiveLUTPolicy {
     static let overrideKey = "camera.video.liveLUT"
 
-    static func allows(frameRate: Double) -> Bool {
+    /// LITE1103: the viewfinder draws a look through the lattice. `-camera.preview.metalLUT NO` keeps Core Image.
+    static let viewfinderAllowed = UserDefaults.standard.object(forKey: "camera.preview.metalLUT") == nil
+        || UserDefaults.standard.bool(forKey: "camera.preview.metalLUT")
+
+    static func allows(frameRate: Double, lutIdentifier: String? = nil) -> Bool {
         if UserDefaults.standard.object(forKey: overrideKey) != nil {
             return UserDefaults.standard.bool(forKey: overrideKey)
         }
-        return deviceModel == "iPhone19,7"
+        let finish = lutIdentifier.flatMap(CameraLUTFinish.finish(forIdentifier:))
+        return features.allowsLiveLUT(frameRate: frameRate, hasGlow: (finish?.bloom ?? 0) > 0 || (finish?.halation ?? 0) > 0)
     }
+
+    static var composesPiPInRealtime: Bool {
+        if UserDefaults.standard.object(forKey: overrideKey) != nil {
+            return UserDefaults.standard.bool(forKey: overrideKey)
+        }
+        return features.composesPiPInRealtime
+    }
+
+    /// HWGATE1105: a device limit, so `-camera.video.liveLUT` does not change it.
+    static var allowsMultiCamHorizon: Bool { features.allowsMultiCamHorizon }
+
+    private static let features = DeviceFeatureTable.features(machineIdentifier: deviceModel)
 
     private static let deviceModel: String = {
         var system = utsname()

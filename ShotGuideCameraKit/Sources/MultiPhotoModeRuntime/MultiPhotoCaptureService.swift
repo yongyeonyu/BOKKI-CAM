@@ -4658,8 +4658,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         if output.isResponsiveCaptureSupported {
             output.isResponsiveCaptureEnabled = true
         }
+        // APICAM1105 (user): it can lower quality during rapid captures, so Multi Photo keeps it off.
         if output.isFastCapturePrioritizationSupported {
-            output.isFastCapturePrioritizationEnabled = true
+            output.isFastCapturePrioritizationEnabled = false
         }
     }
 

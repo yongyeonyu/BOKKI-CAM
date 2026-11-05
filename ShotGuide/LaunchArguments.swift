@@ -44,6 +44,7 @@ enum LaunchFlag {
     case uiTestVideoSeconds
     case uiTestVideoFormat
     case uiTestLiveLUTParity
+    case uiTestLiveLUTBakeStress
     case uiTestRecipeBench
     case uiTestRecipeChart
     case uiTestFakeFace
@@ -75,6 +76,7 @@ enum LaunchFlag {
     case uiTestOrientation
     case uiTestOverlayGridPhotoFixture
     case uiTestPerformance
+    case uiTestFinishChoice
     case uiTestPerformanceHorizonOnly
     case uiTestPerformanceLaunchOnly
     case uiTestPerformanceManualStart
@@ -99,6 +101,7 @@ enum LaunchFlag {
     case uiTestRecordingLongRun
     case uiTestRecordingMode
     case uiTestRecordingNativeOutputOnly
+    case uiTestRecordingOriginalsOnly
     case uiTestRecordingPreviewCadence
     case uiTestRecordingRealtimePiP
     case uiTestRecordingRecoverJob
@@ -173,6 +176,7 @@ enum LaunchFlag {
         case .uiTestVideoSeconds: "-ShotGuideUITestVideoSeconds"
         case .uiTestVideoFormat: "-ShotGuideUITestVideoFormat"
         case .uiTestLiveLUTParity: "-ShotGuideUITestLiveLUTParity"
+        case .uiTestLiveLUTBakeStress: "-ShotGuideUITestLiveLUTBakeStress"
         case .uiTestRecipeBench: "-ShotGuideUITestRecipeBench"
         case .uiTestRecipeChart: "-ShotGuideUITestRecipeChart"
         case .uiTestFakeFace: "-ShotGuideUITestFakeFace"
@@ -204,6 +208,7 @@ enum LaunchFlag {
         case .uiTestOrientation: "-ShotGuideUITestOrientation"
         case .uiTestOverlayGridPhotoFixture: "-ShotGuideUITestOverlayGridPhotoFixture"
         case .uiTestPerformance: "-ShotGuideUITestPerformance"
+        case .uiTestFinishChoice: "-ShotGuideUITestFinishChoice"
         case .uiTestPerformanceHorizonOnly: "-ShotGuideUITestPerformanceHorizonOnly"
         case .uiTestPerformanceLaunchOnly: "-ShotGuideUITestPerformanceLaunchOnly"
         case .uiTestPerformanceManualStart: "-ShotGuideUITestPerformanceManualStart"
@@ -228,6 +233,7 @@ enum LaunchFlag {
         case .uiTestRecordingLongRun: "-ShotGuideUITestRecordingLongRun"
         case .uiTestRecordingMode: "-ShotGuideUITestRecordingMode"
         case .uiTestRecordingNativeOutputOnly: "-ShotGuideUITestRecordingNativeOutputOnly"
+        case .uiTestRecordingOriginalsOnly: "-ShotGuideUITestRecordingOriginalsOnly"
         case .uiTestRecordingPreviewCadence: "-ShotGuideUITestRecordingPreviewCadence"
         case .uiTestRecordingRealtimePiP: "-ShotGuideUITestRecordingRealtimePiP"
         case .uiTestRecordingRecoverJob: "-ShotGuideUITestRecordingRecoverJob"

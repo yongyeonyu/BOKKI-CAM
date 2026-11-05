@@ -36,6 +36,8 @@ public enum DeferredStartPolicy {
     ) -> DeferredStartPolicyDecision {
         // CRTFX1015A: the audio meter and frame writers require a negotiated
         // audio stream at startup. A video consumer must not defer its audio.
+        // APICAM1105: deferring on a native preview too did not start sooner on iPhone 11 Pro
+        // (1553, 2056, 1908 ms against 1574, 1553, 1555 ms), so it stays immediate.
         let deferredOutputs: Set<DeferredStartOutputKind> = hasVideoDataConsumer
             ? [.photo, .movie, .metadata]
             : []

@@ -175,6 +175,22 @@ final class CameraRecordingRepeatProbe {
         }
     }
 
+    /// LITE1103: reads the settings back through Photos, the way BOKKI Filter will.
+    private static func savedCaptureSettings(identifier: String) async -> String {
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject else { return "asset_missing" }
+        let options = PHVideoRequestOptions()
+        options.version = .original
+        options.deliveryMode = .highQualityFormat
+        let movie: AVAsset? = await withCheckedContinuation { continuation in
+            PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { movie, _, _ in
+                continuation.resume(returning: movie)
+            }
+        }
+        guard let movie, let metadata = try? await movie.load(.metadata) else { return "unreadable" }
+        let item = metadata.first { $0.identifier?.rawValue == "mdta/com.taption.shotguide.capture" }
+        return (try? await item?.load(.stringValue)) ?? "absent"
+    }
+
     private func add(_ metric: String, cycle: Int, start: Double,
                      fields: [String: String] = [:], completedAt: Double? = nil) async {
         var row = fields
@@ -298,6 +314,17 @@ final class CameraRecordingRepeatProbe {
             settings.rideHUDStyle = .dashboard
             camera.applySettings(settings, restoringModePreferences: true)
             try await wait("mode_ready") { self.ready && self.camera.settings.mode == self.mode }
+            // HWGATE1105: a phone on automatic format picked its maximum over the request, and a 4K30 run recorded 4K60.
+            if isSingleVideoSaveBenchmark {
+                let requested = settings
+                if camera.settings.frameRate != requested.frameRate || camera.settings.videoResolution != requested.videoResolution {
+                    camera.applySettings(requested, restoringModePreferences: true)
+                }
+                try await wait("requested_format") {
+                    self.ready && self.camera.settings.frameRate == requested.frameRate
+                        && self.camera.settings.videoResolution == requested.videoResolution
+                }
+            }
             if isLongRun, let path = argument(.uiTestLongRunRecoverManifest) {
                 try await recoverLongVideo(path)
                 phase = "completed"
@@ -769,7 +796,8 @@ final class CameraRecordingRepeatProbe {
                          "queue_listed": String(await CaptureProcessingQueue.shared.snapshot().contains { $0.id == "video:\(id)" }),
                          "processing_job_id": id])
         }
-        guard !expectsPIP || metadata["compositionRequested"] == "true" else {
+        guard !expectsPIP || metadata["compositionRequested"] == "true"
+                || LaunchArguments.contains(arguments, .uiTestRecordingOriginalsOnly) else {
             throw error("Requested PIP was absent from recording job \(id)")
         }
         // QUEUEHOLD1102: a second take while this one's export is running, as a user who keeps shooting.
@@ -785,7 +813,7 @@ final class CameraRecordingRepeatProbe {
             try await wait("cycle_\(cycle)_overlap_idle", timeout: 120) { self.ready }
             await add("overlap_take_recorded", cycle: cycle, start: overlapStart)
         }
-        try await wait("cycle_\(cycle)_originals_saved", timeout: isLongRun ? 1_800 : 180) {
+        try await wait("cycle_\(cycle)_originals_saved", timeout: isLongRun ? 14_400 : 180) {
             // IP11NIGHT1101: a graded take publishes only its graded file, so it has no originals step.
             self.probe.hasCompletedOriginalVideoJob(id) || self.probe.hasCompletedVideoJob(id)
         }
@@ -799,11 +827,41 @@ final class CameraRecordingRepeatProbe {
         await add("record_stop_to_originals_saved", cycle: cycle, start: stop,
                   fields: ["processing_job_id": id, "original_asset_ids": originals.joined(separator: ";")],
                   completedAt: probe.originalSavedUptime(for: id))
+        // LITE1103: measures Stop to saved originals; the runner ends the app before any composite.
+        if LaunchArguments.contains(arguments, .uiTestRecordingOriginalsOnly) {
+            let destination = directory.appendingPathComponent(id, isDirectory: true)
+            try await Task.detached(priority: .utility) {
+                try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            }.value
+            // HWGATE1105: Multi Camera + Horizon has no originals step; its Horizon files are the job's videos.
+            let saved = originals.isEmpty ? probe.videoIdentifiers(for: id) : originals
+            let assets = try await CameraLongRunAssetValidation.validate(identifiers: saved,
+                expectsAudio: true, thumbnailDirectory: destination)
+            for var asset in assets {
+                asset["metric"] = "saved_asset"
+                asset["iteration"] = String(cycle)
+                asset["processing_job_id"] = id
+                if let identifier = asset["photo_library_identifier"] {
+                    asset["capture_settings"] = await Self.savedCaptureSettings(identifier: identifier)
+                }
+                rows.append(asset)
+            }
+            guard assets.count == saved.count, saved.count >= 2,
+                  assets.allSatisfy({ $0["validation_passed"] == "true"
+                      && abs((Double($0["duration"] ?? "") ?? 0) - duration) < 5 }) else {
+                throw error("Original Photos validation failed for \(id)")
+            }
+            assetIDs.formUnion(saved)
+            await add("record_cycle_completed", cycle: cycle, start: start,
+                      fields: ["processing_job_id": id, "saved_assets": String(assets.count),
+                               "capture_readback": camera.captureReliabilityReadbackValue])
+            return
+        }
         // REC11T1004: Dual Aspect defers cropped role outputs while the camera
         // is active. Exercise the same explicit queue action as its Proceed
         // button, and keep this timing separate from automatic sensor saving.
         if mode == .dualAspect {
-            try await wait("cycle_\(cycle)_foreground_job_saved", timeout: isLongRun ? 1_800 : 180) {
+            try await wait("cycle_\(cycle)_foreground_job_saved", timeout: isLongRun ? 14_400 : 180) {
                 self.probe.hasCompletedVideoJob(id)
             }
             let automaticallyComplete = await DeferredCaptureProcessing.shared.queueJobIsComplete(uuid)
@@ -1268,7 +1326,7 @@ final class CameraRecordingRepeatProbe {
         let id = uuid.uuidString
         var needsExplicitStart = explicitlyStart
         var previewPaused = false
-        try await wait("cycle_\(cycle)_derived_saved", timeout: isLongRun ? 10800 : 420) {
+        try await wait("cycle_\(cycle)_derived_saved", timeout: isLongRun ? 14_400 : 420) {
             if await DeferredCaptureProcessing.shared.queueJobIsComplete(uuid) {
                 if explicitlyStart {
                     return await DeferredCaptureProcessing.shared

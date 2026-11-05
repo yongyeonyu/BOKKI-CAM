@@ -22,9 +22,7 @@ enum CaptureMicrophoneConfiguration {
             hasAirPods: inputs.contains {
                 $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE
             },
-            hasAux: inputs.contains {
-                $0.portType == .usbAudio || $0.portType == .headsetMic || $0.portType == .lineIn
-            },
+            hasAux: inputs.contains(where: isExternalWired),
             hasBuiltInFront: orientations.contains(.front),
             hasBuiltInBack: orientations.contains(.back),
             hasSystemBuiltIn: builtIn != nil
@@ -151,6 +149,49 @@ enum CaptureMicrophoneConfiguration {
             if audioSession.preferredInput != nil { try? audioSession.setPreferredInput(nil) }
             return nil
         }
+    }
+
+    /// EXTMIC1104: a wired input keeps its own channels. iOS may open a stereo USB
+    /// microphone as one channel, and the capture output and the movie follow what
+    /// the session reports, so ask for two whenever the hardware really has two.
+    /// A mono input is left alone. Guarded by the stored preference, so the route
+    /// change this write can cause does not write it again.
+    static func requestStereoFromExternalInput(
+        audioSession: AVAudioSession = .sharedInstance()
+    ) {
+        guard audioSession.currentRoute.inputs.contains(where: isExternalWired),
+              audioSession.maximumInputNumberOfChannels >= 2,
+              audioSession.preferredInputNumberOfChannels != 2 else { return }
+        do {
+            try audioSession.setPreferredInputNumberOfChannels(2)
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "external_mic_channels_failed")
+        }
+        CameraDiagnostics.shared.record("external_mic_channels_requested", fields: routeReadback(audioSession))
+    }
+
+    static func isExternalWired(_ port: AVAudioSessionPortDescription) -> Bool {
+        port.portType == .usbAudio || port.portType == .headsetMic || port.portType == .lineIn
+    }
+
+    /// What the route really offers, for the logs. Port names can carry personal
+    /// names, so only types and channel counts are written.
+    static func routeReadback(
+        _ audioSession: AVAudioSession = .sharedInstance()
+    ) -> [String: String] {
+        [
+            "inputs": audioSession.currentRoute.inputs
+                .map { "\($0.portType.rawValue):\($0.channels?.count ?? 0)" }.joined(separator: ","),
+            "available_inputs": (audioSession.availableInputs ?? [])
+                .map(\.portType.rawValue).joined(separator: ","),
+            "preferred_input": audioSession.preferredInput?.portType.rawValue ?? "none",
+            "input_channels": String(audioSession.inputNumberOfChannels),
+            "max_input_channels": String(audioSession.maximumInputNumberOfChannels),
+            "preferred_input_channels": String(audioSession.preferredInputNumberOfChannels),
+            "sample_rate": String(audioSession.sampleRate),
+            "category": audioSession.category.rawValue,
+            "mode": audioSession.mode.rawValue
+        ]
     }
 
     /// Other modes (ambisonic capture) must not inherit the stereo pattern an earlier Video "All"

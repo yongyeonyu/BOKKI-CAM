@@ -61,6 +61,11 @@ struct ShotGuideApp: App {
     init() {
         CameraLUTRecipeStore.installSaved()   // LUTRECIPE1102: before a queued take can render
         CompositedExportPause.install { CameraProcessingActivity.shared.isRecording }   // QUEUEHOLD1102
+        // STORCLR1105 (user): what an earlier run could not remove goes shortly after launch. Unsaved takes stay.
+        Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .seconds(20))
+            _ = await DeferredCaptureProcessing.shared.cleanUpStorage(includingUnsaved: false)
+        }
         if CameraPerformanceProbe.enabled {
             CameraPerformanceProbe.shared.markAppStart()
             CameraPerformanceProbe.shared.startRuntimeSampling()
@@ -143,6 +148,13 @@ enum CaptureIdleScheduler {
     }
 
     static func register() {
+        // LITE1103: work held back by critical heat starts again once the device cools, without leaving the app.
+        NotificationCenter.default.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
+        ) { _ in
+            guard ProcessInfo.processInfo.thermalState != .critical else { return }
+            Task { @MainActor in resumePriorityWhenActive() }
+        }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
             guard let task = task as? BGProcessingTask else {
                 task.setTaskCompleted(success: false)

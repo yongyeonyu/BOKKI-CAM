@@ -90,6 +90,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var videoAppendAttempts = 0
     private var videoBackPressureDrops = 0
     private var toleratedBackPressureDrops = 0
+    private var largestLoggedBackPressureGapSeconds = 0.0
     private var audioAppendAttempts = 0
     private var audioBackPressureDrops = 0
     private var videoAppendFailureReasons: [String: Int] = [:]
@@ -1251,6 +1252,19 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                         "tolerated_drops": String(toleratedBackPressureDrops),
                         "gap_ms": gapSinceLastAccepted.map { String(format: "%.1f", $0 * 1_000) } ?? "none",
                         "since_segment_start_ms": sinceSegmentStart.map { String(format: "%.1f", $0 * 1_000) } ?? "none"
+                    ])
+                }
+            } else if DualCaptureVideoAppendRejectionPolicy.keepsTake(reason: reason) {
+                // LITE1103 (user: a take must save): a long encoder stall leaves a gap in the movie; it no
+                // longer loses the take. iPhone 11 Pro stalled 500 ms at 5:45 of a 10-minute 4K+4K take.
+                let gap = gapSinceLastAccepted ?? 0
+                if gap >= largestLoggedBackPressureGapSeconds + 0.5 {
+                    largestLoggedBackPressureGapSeconds = gap
+                    record("multicam_video_back_pressure_gap_kept", fields: [
+                        "side": "\(side)",
+                        "attempts": String(videoAppendAttempts),
+                        "back_pressure_drops": String(videoBackPressureDrops),
+                        "gap_ms": String(format: "%.1f", gap * 1_000)
                     ])
                 }
             } else {

@@ -646,6 +646,12 @@ struct AudioWaveformCard: View {
     /// AIRONE1029: earbuds never show left/right; the app cannot tell which bud records.
     private var isStereo: Bool { snapshot.channelDecibels.count == 2 && !isEarbudRoute }
 
+    /// EXTMIC1104: the channel count comes from the delivered audio buffers, so a mono
+    /// external microphone keeps the plain "Ext" label.
+    private var routeTitle: String {
+        snapshot.label == "Ext" && isStereo ? "Ext 2CH" : snapshot.label
+    }
+
     @ViewBuilder
     private var content: some View {
             if isEarbudRoute {
@@ -653,7 +659,7 @@ struct AudioWaveformCard: View {
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.orange)
             }
-            Text(snapshot.label)
+            Text(routeTitle)
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
                 .lineLimit(1)
                 .frame(minWidth: orientation.isLandscape ? 38 : 0, alignment: orientation.isLandscape ? .leading : .center)
@@ -661,188 +667,249 @@ struct AudioWaveformCard: View {
 
             if isStereo {
                 // AIRLR1018A: left and right levels side by side.
-                let sides: [(String, Float)] = [("L", snapshot.channelDecibels[0]), ("R", snapshot.channelDecibels[1])]
                 if orientation.isLandscape {
                     VStack(spacing: 3) {
-                        ForEach(sides, id: \.0) { side in
-                            HorizontalAudioLevelMeter(
-                                rmsDecibels: side.1, peakDecibels: side.1, peakHoldDecibels: side.1,
-                                isClipping: snapshot.isClipping, color: waveformColor,
-                                updateSequence: snapshot.updateSequence)
-                            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 4, maxHeight: 4)
+                        ForEach(0..<2, id: \.self) { channel in
+                            AudioLevelMeter(snapshot: snapshot, channel: channel, vertical: false)
+                                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 4, maxHeight: 4)
                         }
                     }
                 } else {
                     HStack(spacing: 4) {
-                        ForEach(sides, id: \.0) { side in
-                            VerticalAudioLevelMeter(
-                                samples: [], rmsDecibels: side.1, peakDecibels: side.1, peakHoldDecibels: side.1,
-                                isClipping: snapshot.isClipping, color: waveformColor,
-                                updateSequence: snapshot.updateSequence)
-                            .frame(width: 5)
-                            .frame(minHeight: 26, maxHeight: .infinity)
-                            .accessibilityIdentifier("shotguide.audio.channel.\(side.0)")
+                        ForEach(0..<2, id: \.self) { channel in
+                            AudioLevelMeter(snapshot: snapshot, channel: channel, vertical: true)
+                                .frame(width: 5)
+                                .frame(minHeight: 26, maxHeight: .infinity)
+                                .accessibilityIdentifier("shotguide.audio.channel.\(channel == 0 ? "L" : "R")")
                         }
                     }
                 }
             } else if orientation.isLandscape {
-                HorizontalAudioLevelMeter(
-                    rmsDecibels: snapshot.rmsDecibels,
-                    peakDecibels: snapshot.peakDecibels,
-                    peakHoldDecibels: snapshot.peakHoldDecibels,
-                    isClipping: snapshot.isClipping,
-                    color: waveformColor,
-                    updateSequence: snapshot.updateSequence
-                )
-                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 5, maxHeight: 5)
+                AudioLevelMeter(snapshot: snapshot, channel: nil, vertical: false)
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 5, maxHeight: 5)
             } else {
-                VerticalAudioLevelMeter(
-                    samples: snapshot.samples,
-                    rmsDecibels: snapshot.rmsDecibels,
-                    peakDecibels: snapshot.peakDecibels,
-                    peakHoldDecibels: snapshot.peakHoldDecibels,
-                    isClipping: snapshot.isClipping,
-                    color: waveformColor,
-                    updateSequence: snapshot.updateSequence
-                )
-                .frame(width: 5)
-                .frame(minHeight: 42, maxHeight: .infinity)
+                AudioLevelMeter(snapshot: snapshot, channel: nil, vertical: true)
+                    .frame(width: 5)
+                    .frame(minHeight: 42, maxHeight: .infinity)
             }
 
-            Text(levelText)
-                .foregroundStyle(snapshot.isClipping ? .red : .white.opacity(0.84))
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .frame(minWidth: orientation.isLandscape ? 34 : 0, alignment: orientation.isLandscape ? .trailing : .center)
-            .monospacedDigit()
-            .lineLimit(1)
-            .minimumScaleFactor(0.65)
-    }
-
-    private var waveformColor: Color {
-        if snapshot.isClipping { return .red }
-        if snapshot.routeID.localizedCaseInsensitiveContains("front") { return .green }
-        if snapshot.routeID.localizedCaseInsensitiveContains("back") { return .cyan }
-        if snapshot.routeID.localizedCaseInsensitiveContains("unused") { return .yellow }
-        if snapshot.routeID == "airpods" || snapshot.routeID.hasPrefix("single.airpods") { return .orange }
-        return .mint
-    }
-
-    private var levelText: String {
-        if snapshot.updateSequence == 0, let availability = snapshot.availabilityLabel { return availability }
-        if snapshot.isClipping { return "CLIP" }
-        if snapshot.rmsDecibels <= -75 { return "Silence" }
-        return "\(Int(snapshot.rmsDecibels.rounded())) dB"
+            AudioLevelReadout(snapshot: snapshot, alignment: orientation.isLandscape ? .right : .center)
+                .frame(minWidth: orientation.isLandscape ? 34 : 0, maxWidth: orientation.isLandscape ? 40 : .infinity,
+                       minHeight: 12, maxHeight: 12)
     }
 
 }
 
-private struct HorizontalAudioLevelMeter: View {
-    let rmsDecibels: Float
-    let peakDecibels: Float
-    let peakHoldDecibels: Float
-    let isClipping: Bool
-    let color: Color
-    let updateSequence: UInt64
+/// LITE1103: levels change 10 times a second and go straight to the meter layers. The cards around them are
+/// SwiftUI and redraw only when a route's state changes, and once a second for accessibility.
+@MainActor
+final class AudioLevelFeed {
+    static let shared = AudioLevelFeed()
+    private var latest: [String: AudioWaveformSnapshot] = [:]
+    private let listeners = NSHashTable<AnyObject>.weakObjects()
 
-    var body: some View {
-        GeometryReader { proxy in
-            let rmsWidth = max(2, proxy.size.width * normalized(rmsDecibels))
-            let peakX = proxy.size.width * normalized(peakDecibels)
-            let holdX = proxy.size.width * normalized(peakHoldDecibels)
-
-            ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.12))
-                Capsule()
-                    .fill(isClipping ? Color.red : color)
-                    .frame(width: rmsWidth)
-                    .animation(.linear(duration: 0.06), value: updateSequence)
-                marker(at: peakX, height: proxy.size.height, opacity: 0.92)
-                marker(at: holdX, height: proxy.size.height, opacity: 0.56)
-            }
+    func publish(_ snapshot: AudioWaveformSnapshot) {
+        latest[snapshot.routeID] = snapshot
+        for case let listener as AudioLevelListening in listeners.allObjects where listener.routeID == snapshot.routeID {
+            listener.apply(snapshot)
         }
-        .accessibilityHidden(true)
     }
 
-    private func marker(at x: CGFloat, height: CGFloat, opacity: Double) -> some View {
-        Path { path in
-            path.move(to: CGPoint(x: x, y: -4))
-            path.addLine(to: CGPoint(x: x, y: height + 4))
-        }
-        .stroke(.white.opacity(opacity), lineWidth: opacity > 0.8 ? 1.4 : 0.8)
-    }
+    func add(_ listener: AudioLevelListening) { listeners.add(listener) }
 
-    private func normalized(_ decibels: Float) -> CGFloat {
-        min(1, max(0, (CGFloat(decibels) + 60) / 60))
+    /// A card's own snapshot can be up to a second older than the last level; a "Ready" card has no level.
+    func current(for snapshot: AudioWaveformSnapshot) -> AudioWaveformSnapshot {
+        guard snapshot.availabilityLabel == nil, let fed = latest[snapshot.routeID],
+              fed.updateSequence > snapshot.updateSequence else { return snapshot }
+        return fed
     }
 }
 
-private struct VerticalAudioLevelMeter: View {
-    let samples: [Float]
-    let rmsDecibels: Float
-    let peakDecibels: Float
-    let peakHoldDecibels: Float
-    let isClipping: Bool
-    let color: Color
-    let updateSequence: UInt64
+@MainActor
+protocol AudioLevelListening: AnyObject {
+    var routeID: String { get }
+    func apply(_ snapshot: AudioWaveformSnapshot)
+}
 
-    var body: some View {
-        GeometryReader { proxy in
-            let rmsHeight = max(2, proxy.size.height * normalized(rmsDecibels))
-            let peakY = proxy.size.height * (1 - normalized(peakDecibels))
-            let holdY = proxy.size.height * (1 - normalized(peakHoldDecibels))
-
-            ZStack(alignment: .bottom) {
-                Capsule()
-                    .fill(.white.opacity(0.12))
-
-                VStack(spacing: 0) {
-                    Rectangle()
-                        .fill(.red.opacity(0.22))
-                        .frame(height: proxy.size.height * 0.10)
-                    Spacer(minLength: 0)
-                }
-                .clipShape(Capsule())
-
-                Capsule()
-                    .fill(isClipping ? Color.red : color)
-                    .frame(height: rmsHeight)
-                    .animation(.linear(duration: 0.06), value: updateSequence)
-
-                Path { path in
-                    guard samples.count > 1 else { return }
-                    let centerX = proxy.size.width / 2
-                    let step = proxy.size.height / CGFloat(samples.count - 1)
-                    for (index, sample) in samples.enumerated() {
-                        let y = CGFloat(index) * step
-                        let halfWidth = max(0.75, proxy.size.width * normalizedSample(sample) / 2)
-                        path.move(to: CGPoint(x: centerX - halfWidth, y: y))
-                        path.addLine(to: CGPoint(x: centerX + halfWidth, y: y))
-                    }
-                }
-                .stroke(color, lineWidth: 1.2)
-                .animation(.linear(duration: 0.06), value: updateSequence)
-
-                Path { path in
-                    path.move(to: CGPoint(x: -4, y: peakY))
-                    path.addLine(to: CGPoint(x: proxy.size.width + 4, y: peakY))
-                }
-                .stroke(.white.opacity(0.92), lineWidth: 1.4)
-
-                Path { path in
-                    path.move(to: CGPoint(x: -4, y: holdY))
-                    path.addLine(to: CGPoint(x: proxy.size.width + 4, y: holdY))
-                }
-                .stroke(.white.opacity(0.56), style: StrokeStyle(lineWidth: 0.8, dash: [3, 2]))
-            }
-        }
-        .accessibilityHidden(true)
+extension AudioWaveformSnapshot {
+    /// LITE1103: what the SwiftUI part of a card shows; levels are not part of it.
+    func cardsDiffer(_ other: AudioWaveformSnapshot) -> Bool {
+        routeID != other.routeID || label != other.label || isShared != other.isShared
+            || isClipping != other.isClipping || availabilityLabel != other.availabilityLabel
+            || channelDecibels.count != other.channelDecibels.count
     }
 
-    private func normalized(_ decibels: Float) -> CGFloat {
+    var levelText: String {
+        if updateSequence == 0, let availabilityLabel { return availabilityLabel }
+        if isClipping { return "CLIP" }
+        if rmsDecibels <= -75 { return "Silence" }
+        return "\(Int(rmsDecibels.rounded())) dB"
+    }
+
+    var meterColor: UIColor {
+        if routeID.localizedCaseInsensitiveContains("front") { return UIColor(Color.green) }
+        if routeID.localizedCaseInsensitiveContains("back") { return UIColor(Color.cyan) }
+        if routeID.localizedCaseInsensitiveContains("unused") { return UIColor(Color.yellow) }
+        if routeID == "airpods" || routeID.hasPrefix("single.airpods") { return UIColor(Color.orange) }
+        return UIColor(Color.mint)
+    }
+}
+
+private struct AudioLevelReadout: UIViewRepresentable {
+    let snapshot: AudioWaveformSnapshot
+    let alignment: NSTextAlignment
+
+    func makeUIView(context: Context) -> AudioLevelReadoutView {
+        let view = AudioLevelReadoutView(routeID: snapshot.routeID)
+        AudioLevelFeed.shared.add(view)
+        return view
+    }
+
+    func updateUIView(_ view: AudioLevelReadoutView, context: Context) {
+        view.routeID = snapshot.routeID
+        view.textAlignment = alignment
+        view.apply(AudioLevelFeed.shared.current(for: snapshot))
+    }
+}
+
+private final class AudioLevelReadoutView: UILabel, AudioLevelListening {
+    var routeID: String
+
+    init(routeID: String) {
+        self.routeID = routeID
+        super.init(frame: .zero)
+        font = .monospacedSystemFont(ofSize: 10, weight: .medium)
+        adjustsFontSizeToFitWidth = true
+        minimumScaleFactor = 0.65
+        isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    func apply(_ snapshot: AudioWaveformSnapshot) {
+        let next = snapshot.levelText
+        if text != next { text = next }
+        textColor = snapshot.isClipping ? .systemRed : .white.withAlphaComponent(0.84)
+    }
+}
+
+private struct AudioLevelMeter: UIViewRepresentable {
+    let snapshot: AudioWaveformSnapshot
+    let channel: Int?
+    let vertical: Bool
+
+    func makeUIView(context: Context) -> AudioLevelMeterView {
+        let view = AudioLevelMeterView(routeID: snapshot.routeID)
+        AudioLevelFeed.shared.add(view)
+        return view
+    }
+
+    func updateUIView(_ view: AudioLevelMeterView, context: Context) {
+        view.routeID = snapshot.routeID
+        view.channel = channel
+        view.vertical = vertical
+        view.apply(AudioLevelFeed.shared.current(for: snapshot))
+    }
+}
+
+/// Layers only: a level update changes frames and one path, with no view evaluation or implicit animation.
+private final class AudioLevelMeterView: UIView, AudioLevelListening {
+    var routeID: String
+    var channel: Int?
+    var vertical = true
+    private let track = CALayer()
+    private let redZone = CALayer()
+    private let fill = CALayer()
+    private let samples = CAShapeLayer()
+    private let peak = CALayer()
+    private let hold = CAShapeLayer()
+    private var current: AudioWaveformSnapshot?
+
+    init(routeID: String) {
+        self.routeID = routeID
+        super.init(frame: .zero)
+        isAccessibilityElement = false
+        track.backgroundColor = UIColor.white.withAlphaComponent(0.12).cgColor
+        track.masksToBounds = true
+        redZone.backgroundColor = UIColor.systemRed.withAlphaComponent(0.22).cgColor
+        track.addSublayer(redZone)
+        samples.fillColor = nil
+        samples.lineWidth = 1.2
+        peak.backgroundColor = UIColor.white.withAlphaComponent(0.92).cgColor
+        hold.fillColor = nil
+        hold.strokeColor = UIColor.white.withAlphaComponent(0.56).cgColor
+        hold.lineWidth = 0.8
+        for sublayer in [track, fill, samples, peak, hold] { layer.addSublayer(sublayer) }
+        for sublayer in [track, redZone, fill, samples, peak, hold] { sublayer.actions = Self.noActions }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    private static let noActions: [String: CAAction] = ["bounds": NSNull(), "position": NSNull(), "path": NSNull(),
+                                                        "backgroundColor": NSNull(), "strokeColor": NSNull(), "hidden": NSNull()]
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let current { apply(current) }
+    }
+
+    func apply(_ snapshot: AudioWaveformSnapshot) {
+        current = snapshot
+        let size = bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        var rms = snapshot.rmsDecibels, peakLevel = snapshot.peakDecibels, holdLevel = snapshot.peakHoldDecibels
+        if let channel, snapshot.channelDecibels.indices.contains(channel) {
+            rms = snapshot.channelDecibels[channel]; peakLevel = rms; holdLevel = rms
+        }
+        let color = (snapshot.isClipping ? UIColor.systemRed : snapshot.meterColor).cgColor
+        track.frame = bounds
+        track.cornerRadius = min(size.width, size.height) / 2
+        fill.backgroundColor = color
+        redZone.isHidden = !vertical
+        let holdPath = CGMutablePath()
+        if vertical {
+            redZone.frame = CGRect(x: 0, y: 0, width: size.width, height: size.height * 0.10)
+            let height = max(2, size.height * Self.normalized(rms))
+            fill.frame = CGRect(x: 0, y: size.height - height, width: size.width, height: height)
+            fill.cornerRadius = size.width / 2
+            peak.frame = CGRect(x: -4, y: size.height * (1 - Self.normalized(peakLevel)) - 0.7, width: size.width + 8, height: 1.4)
+            let y = size.height * (1 - Self.normalized(holdLevel))
+            holdPath.move(to: CGPoint(x: -4, y: y))
+            holdPath.addLine(to: CGPoint(x: size.width + 4, y: y))
+            hold.lineDashPattern = [3, 2]
+        } else {
+            let width = max(2, size.width * Self.normalized(rms))
+            fill.frame = CGRect(x: 0, y: 0, width: width, height: size.height)
+            fill.cornerRadius = size.height / 2
+            peak.frame = CGRect(x: size.width * Self.normalized(peakLevel) - 0.7, y: -4, width: 1.4, height: size.height + 8)
+            let x = size.width * Self.normalized(holdLevel)
+            holdPath.move(to: CGPoint(x: x, y: -4))
+            holdPath.addLine(to: CGPoint(x: x, y: size.height + 4))
+            hold.lineDashPattern = nil
+        }
+        hold.path = holdPath
+        let points = vertical && channel == nil ? snapshot.samples : []
+        samples.strokeColor = color
+        samples.path = points.count > 1 ? Self.samplesPath(points, size: size) : nil
+    }
+
+    private static func samplesPath(_ points: [Float], size: CGSize) -> CGPath {
+        let path = CGMutablePath()
+        let step = size.height / CGFloat(points.count - 1)
+        for (index, sample) in points.enumerated() {
+            let y = CGFloat(index) * step
+            let halfWidth = max(0.75, size.width * normalizedSample(sample) / 2)
+            path.move(to: CGPoint(x: size.width / 2 - halfWidth, y: y))
+            path.addLine(to: CGPoint(x: size.width / 2 + halfWidth, y: y))
+        }
+        return path
+    }
+
+    private static func normalized(_ decibels: Float) -> CGFloat {
         min(1, max(0, (CGFloat(decibels) + 60) / 60))
     }
 
-    private func normalizedSample(_ amplitude: Float) -> CGFloat {
+    private static func normalizedSample(_ amplitude: Float) -> CGFloat {
         let decibels = 20 * log10(max(CGFloat(amplitude), 0.001))
         return min(1, max(0, (decibels + 60) / 60))
     }

@@ -57,7 +57,24 @@ struct PiPLayoutSidecar: Codable, Sendable {
 /// the save has nothing left to render. Any other phone, or a take the live path cannot serve, composes
 /// after the take from the sidecar (PIPJSON1029). The two sensor files are kept either way.
 enum PiPRecordingPolicy {
-    static var composesInRealtime: Bool { LiveLUTPolicy.allows(frameRate: 0) }
+    static var composesInRealtime: Bool { LiveLUTPolicy.composesPiPInRealtime }
+}
+
+/// LITE1103: what BOKKI Filter needs to finish a Multi Camera original, written into the movie at the start of the take.
+enum TakePostProcessingFields {
+    static func fields(lutIdentifier: String?, lutIntensity: Double,
+                       configuration: MultiCamPreviewConfiguration?, hudStyle: RideHUDStyle?) -> [String: String] {
+        var fields: [String: String] = [:]
+        if let lutIdentifier {
+            fields["postLUT"] = lutIdentifier
+            fields["postLUTIntensity"] = String(lutIntensity)
+        }
+        if let configuration, let data = try? JSONEncoder().encode(configuration) {
+            fields["postPiP"] = String(data: data, encoding: .utf8)
+        }
+        if let hudStyle { fields["postHUDStyle"] = hudStyle.rawValue }
+        return fields
+    }
 }
 
 /// PIPBG1003A: capture sidecars separately from frame delivery and UI rendering.

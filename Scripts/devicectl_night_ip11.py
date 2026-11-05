@@ -21,7 +21,7 @@ UDID = os.environ.get("BOKKI_DEVICE", "00008030-001628201AD2802E")   # iPhone 11
 BUNDLE = "com.taption.shotguide"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "build/validation/IP11NIGHT1101")
-LOCK = f"/tmp/bokki-device-{UDID}.lock"
+LOCK = os.environ.get("BOKKI_DEVICE_LOCK", f"/tmp/bokki-device-{UDID}.lock")
 MIN_FREE = 20_000_000_000
 REPORT_FILE = {"PERF1011A1": "measurements.json", "IP11OPT001": "measurements.json", "LUTSHOT1101": "shots.json"}
 CONTAINER = ["--domain-type", "appDataContainer", "--domain-identifier", BUNDLE]
@@ -47,8 +47,19 @@ def log(text):
 
 
 def app_files(pattern):
-    _, text = run("device", "info", "files", "--device", UDID, *CONTAINER, "--username", "mobile", timeout=240)
-    return {m.group(0) for m in re.finditer(pattern, text)}
+    # A listing that timed out read as "no files", and an old report then looked new.
+    # Over Wi-Fi the whole container can take minutes; a report folder takes seconds. Its listing is
+    # relative to that folder, so the prefix goes back on before matching.
+    scope = re.match(r"Documents/[^/]+", pattern)
+    where = ["--subdirectory", scope.group(0)] if scope else []
+    prefix = scope.group(0) + "/" if scope else ""
+    for attempt in range(3):
+        code, text = run("device", "info", "files", "--device", UDID, *CONTAINER, "--username", "mobile", *where,
+                         timeout=420)
+        if code == 0:
+            return {m.group(0) for line in text.splitlines() for m in re.finditer(pattern, prefix + line)}
+        time.sleep(20)
+    raise RuntimeError("the app's files could not be listed")
 
 
 def crash_logs():
@@ -188,6 +199,12 @@ def main():
                 time.sleep(60)
                 continue
             status, data, report_path = wait_for_report(item, before, directory)
+            if item.get("terminate_after"):
+                # Leaves no composite running through the next item's cooldown.
+                _, listing = run("device", "info", "processes", "--device", UDID)
+                for line in listing.splitlines():
+                    if "ShotGuide.app/ShotGuide" in line:
+                        run("device", "process", "terminate", "--device", UDID, "--pid", line.split()[0])
             summary = summarize(data)
             summary.update(label=label, status=status, seconds=int(time.time() - started),
                            finished=time.strftime("%H:%M:%S"))

@@ -63,6 +63,9 @@ struct DeferredCaptureJob: Codable, Sendable {
     /// LUTLIVE1101: the corrected (leveled) movie was graded live while recording, so the
     /// priority pass must not grade it again. The untouched original stays ungraded.
     let lutBakedLive: Bool
+    /// OUTDEF1103: a Multi Camera PiP take grades its composite in one encode, so no graded camera files are made.
+    /// Missing in older journals, which finish on the path they started.
+    let compositesLUTInPiP: Bool
     /// APRALL2801: software depth-of-field f-number for Video/Multi recordings,
     /// applied as a masked background blur in the deferred post-processing stage
     /// (the same stage the LUT is baked). nil when the effect is off.
@@ -96,6 +99,8 @@ struct DeferredCaptureJob: Codable, Sendable {
     var photoIdentifiers: [String: String]
     var priorityCompleted: Bool
     var idleCompleted: Bool
+    /// FINISH1105 (user): the originals save at Stop; the look, PiP and HUD wait for the user to say yes.
+    var awaitsFinishApproval: Bool
     var mapCacheState: DeferredCaptureMapCacheState
     var mapCacheError: String?
 
@@ -118,6 +123,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         lutCube: CubeLUT? = nil,
         lutIntensity: Double = 1,
         lutBakedLive: Bool = false,
+        compositesLUTInPiP: Bool = false,
         softwareApertureFNumber: Double? = nil,
         storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
         publishOriginalToPhotos: Bool? = nil,
@@ -144,6 +150,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         photoIdentifiers: [String: String] = [:],
         priorityCompleted: Bool = false,
         idleCompleted: Bool = false,
+        awaitsFinishApproval: Bool = false,
         mapCacheState: DeferredCaptureMapCacheState? = nil,
         id: UUID = UUID()
     ) {
@@ -160,6 +167,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         self.lutCube = lutCube
         self.lutIntensity = min(max(lutIntensity.isFinite ? lutIntensity : 0, 0), 1)
         self.lutBakedLive = lutBakedLive
+        self.compositesLUTInPiP = compositesLUTInPiP
         self.softwareApertureFNumber = softwareApertureFNumber
         self.storagePolicy = storagePolicy
         self.publishOriginalToPhotos = publishOriginalToPhotos
@@ -185,6 +193,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         self.photoIdentifiers = photoIdentifiers
         self.priorityCompleted = priorityCompleted
         self.idleCompleted = idleCompleted
+        self.awaitsFinishApproval = awaitsFinishApproval
         self.mapCacheState = mapCacheState
             ?? (hud?.requiresMapSnapshots == true ? .pending : .notRequired)
         self.mapCacheError = nil
@@ -229,12 +238,13 @@ struct DeferredCaptureJob: Codable, Sendable {
         case correctionFailureReason
         case metadataSnapshot, audioPlan, airPodsAudioPlan, lutCube
         case lutIntensity, storagePolicy, publishOriginalToPhotos, regionalLUT, pipConfiguration, hud, denoise, voiceIsolation
+        case compositesLUTInPiP
         case completesCompositionInForeground, backgroundCompositionEnabled, pipLayoutTimeline, realtimeCompositionURL, compositionVideoBitRate, realtimeCompositionHostStartSeconds, finalMixHostStartSeconds
         case softwareApertureFNumber, lutBakedLive
         case dualAspectPlan, lutBackgroundOnly, lutScope, independentDualAspectConfiguration
         case independentDualAspectSourcesAreNative
         case slowMotion, timeLapse, completedOutputs, photoIdentifiers, priorityCompleted
-        case idleCompleted, mapCacheState, mapCacheError, legacyState, blockedReason, lastError
+        case idleCompleted, awaitsFinishApproval, mapCacheState, mapCacheError, legacyState, blockedReason, lastError
     }
 
     init(from decoder: Decoder) throws {
@@ -280,6 +290,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         backgroundCompositionEnabled = try values.decodeIfPresent(Bool.self, forKey: .backgroundCompositionEnabled) ?? true
         pipLayoutTimeline = (try values.decodeIfPresent([PiPVideoLayoutSample].self, forKey: .pipLayoutTimeline) ?? []).filter { $0.mediaSeconds.isFinite && $0.mediaSeconds >= 0 }.sorted { $0.mediaSeconds < $1.mediaSeconds }
         realtimeCompositionURL = try values.decodeIfPresent(URL.self, forKey: .realtimeCompositionURL)
+        compositesLUTInPiP = try values.decodeIfPresent(Bool.self, forKey: .compositesLUTInPiP) ?? false
         compositionVideoBitRate = try values.decodeIfPresent(Int.self, forKey: .compositionVideoBitRate).flatMap { $0 > 0 ? $0 : nil }
         realtimeCompositionHostStartSeconds = try values.decodeIfPresent(Double.self, forKey: .realtimeCompositionHostStartSeconds)
         finalMixHostStartSeconds = try values.decodeIfPresent(Double.self, forKey: .finalMixHostStartSeconds)
@@ -325,6 +336,7 @@ struct DeferredCaptureJob: Codable, Sendable {
             forKey: .priorityCompleted
         ) ?? false
         idleCompleted = try values.decodeIfPresent(Bool.self, forKey: .idleCompleted) ?? false
+        awaitsFinishApproval = try values.decodeIfPresent(Bool.self, forKey: .awaitsFinishApproval) ?? false
         mapCacheState = try values.decodeIfPresent(
             DeferredCaptureMapCacheState.self,
             forKey: .mapCacheState
@@ -365,6 +377,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         try values.encode(backgroundCompositionEnabled, forKey: .backgroundCompositionEnabled)
         try values.encode(pipLayoutTimeline, forKey: .pipLayoutTimeline)
         try values.encodeIfPresent(realtimeCompositionURL, forKey: .realtimeCompositionURL)
+        try values.encode(compositesLUTInPiP, forKey: .compositesLUTInPiP)
         try values.encodeIfPresent(compositionVideoBitRate, forKey: .compositionVideoBitRate)
         try values.encodeIfPresent(realtimeCompositionHostStartSeconds, forKey: .realtimeCompositionHostStartSeconds)
         try values.encodeIfPresent(finalMixHostStartSeconds, forKey: .finalMixHostStartSeconds)
@@ -389,6 +402,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         try values.encode(photoIdentifiers, forKey: .photoIdentifiers)
         try values.encode(priorityCompleted, forKey: .priorityCompleted)
         try values.encode(idleCompleted, forKey: .idleCompleted)
+        if awaitsFinishApproval { try values.encode(awaitsFinishApproval, forKey: .awaitsFinishApproval) }
         try values.encode(mapCacheState, forKey: .mapCacheState)
         try values.encodeIfPresent(mapCacheError, forKey: .mapCacheError)
         try values.encodeIfPresent(legacyState, forKey: .legacyState)

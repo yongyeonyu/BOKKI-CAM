@@ -128,7 +128,8 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
     private var repeatedSubFrames = 0
     private var cachedHUDOverlay: CIImage?
     private var cachedHUDTime = -Double.infinity
-    private var cachedHUDHasLocation: Bool?
+    private var cachedHUDSignature: RideHUDOverlaySignature?
+    private var hudOverlayDraws = 0
     private var isFinished = false
 
     init(
@@ -210,7 +211,7 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
 
     var readback: [String: String] {
         queue.sync {
-            var fields: [String: String] = ["renderer": "metal_core_image", "gpu": renderDeviceName,
+            var fields: [String: String] = ["hud_overlay_draws": String(hudOverlayDraws), "renderer": "metal_core_image", "gpu": renderDeviceName,
              "hardware_encoder": String(hardwareEncoder?.usesHardwareEncoder ?? false),
              "codec": codec.rawValue, "bitrate": String(bitrate), "fps": String(frameRate),
              "rendered_frames": String(renderedFrameCount), "encoded_frames": String(encodedFrameCount),
@@ -607,15 +608,20 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
            let timestamp = snapshot.presentationTimestamp(atHostSeconds: pair.seconds) {
             // PIPBG1003A: telemetry changes at sensor cadence; reuse its bitmap
             // between updates instead of redrawing large HUD text at video FPS.
-            let hasLocation = snapshot.hudState != nil
+            // GPSHUD1004: GPS loss or recovery shows on the next frame.
             if cachedHUDOverlay == nil || pair.seconds - cachedHUDTime >= 0.2
-                || cachedHUDHasLocation != hasLocation {
-                cachedHUDOverlay = RideHUDVideoProcessor.makeOverlayFrame(style: style, state: snapshot.hudState,
-                    timestamp: timestamp,
-                    measurementSystem: snapshot.measurementSystem, sourceExtent: canvas,
-                    layout: snapshot.hudLayout, mapImage: snapshot.mapImage)
+                || cachedHUDSignature?.hasLocation != (snapshot.hudState != nil) {
                 cachedHUDTime = pair.seconds
-                cachedHUDHasLocation = hasLocation
+                let signature = RideHUDOverlaySignature(state: snapshot.hudState, timestamp: timestamp,
+                                                        mapImage: snapshot.mapImage)
+                if cachedHUDOverlay == nil || signature != cachedHUDSignature {
+                    cachedHUDOverlay = RideHUDVideoProcessor.makeOverlayFrame(style: style, state: snapshot.hudState,
+                        timestamp: timestamp,
+                        measurementSystem: snapshot.measurementSystem, sourceExtent: canvas,
+                        layout: snapshot.hudLayout, mapImage: snapshot.mapImage)
+                    cachedHUDSignature = signature
+                    hudOverlayDraws += 1
+                }
             }
             let overlay = cachedHUDOverlay!
             output = overlay.composited(over: output).cropped(to: canvas)

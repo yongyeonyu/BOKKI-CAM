@@ -1,0 +1,4896 @@
+[
+  {
+    "model": "iPad (8th generation)",
+    "family": "iPad",
+    "year_introduced": 2020,
+    "release_date": "2020-09-18",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "26.7.2",
+      "note": "capped at iPadOS 26.x: iPadOS 27 dropped A12 models",
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad11,6?type=ipsw",
+        "https://www.bgr.com/2190915/ipad-models-that-wont-get-ipados-27-update/"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad11,6"
+      ],
+      "cellular": [
+        "iPad11,7"
+      ],
+      "a_numbers": [
+        "A2270",
+        "A2428",
+        "A2429",
+        "A2430"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad11,6.json",
+        "https://api.appledb.dev/device/iPad11,7.json",
+        "https://api.ipsw.me/v4/device/iPad11,6?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad11,7?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A12 Bionic",
+    "cpu": {
+      "total": 6,
+      "performance": 2,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 4,
+    "neural_engine_cores": 8,
+    "core_counts_basis": "wikipedia chip page; Apple's spec page gives no core counts",
+    "ram": {
+      "gb": 3,
+      "by_storage": null,
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "Apple does not state RAM. Xcode device_traits memory class disagrees (see report); not used.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models",
+        "https://9to5mac.com/ipad-ram-list",
+        "https://everymac.com/systems/apple/ipad/all-regular-full-size-ipad-models.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 8,
+        "aperture": "f/2.4",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "video image stabilization"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 1.2,
+      "aperture": "f/2.4",
+      "lens": "FaceTime HD",
+      "truedepth": false,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": false,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "1080p",
+      "max_fps": 30,
+      "note": "slo-mo 720p120"
+    },
+    "max_video_front": {
+      "resolution": "720p",
+      "max_fps": null,
+      "note": "fps not stated"
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": null,
+      "extended_dynamic_range_front": null,
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC"
+      ],
+      "basis": "Wikipedia A12 page, not Apple",
+      "sources": [
+        "https://en.wikipedia.org/wiki/Apple_A12"
+      ]
+    },
+    "video_formats_recorded": null,
+    "lidar": false,
+    "usb": {
+      "connector": "Lightning",
+      "max_gbps": 0.48,
+      "basis": "inferred: Wikipedia states 480 Mbit/s for other A12 Lightning models; Apple does not state speed",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models"
+      ]
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/kb/SP822?locale=en_US",
+      "https://support.apple.com/en-us/118451",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/Apple_A12",
+      "https://en.wikipedia.org/wiki/List_of_iPad_models",
+      "https://9to5mac.com/ipad-ram-list"
+    ]
+  },
+  {
+    "model": "iPad (9th generation)",
+    "family": "iPad",
+    "year_introduced": 2021,
+    "release_date": "2021-09-24",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad12,1?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad12,1"
+      ],
+      "cellular": [
+        "iPad12,2"
+      ],
+      "a_numbers": [
+        "A2602",
+        "A2603",
+        "A2604",
+        "A2605"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad12,1.json",
+        "https://api.appledb.dev/device/iPad12,2.json",
+        "https://api.ipsw.me/v4/device/iPad12,1?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad12,2?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A13 Bionic",
+    "cpu": {
+      "total": 6,
+      "performance": 2,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 4,
+    "neural_engine_cores": 8,
+    "core_counts_basis": "wikipedia chip page; Apple's spec page gives no core counts",
+    "ram": {
+      "gb": 3,
+      "by_storage": null,
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "Apple does not state RAM. Xcode device_traits memory class disagrees (see report); not used.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models",
+        "https://9to5mac.com/ipad-ram-list",
+        "https://everymac.com/systems/apple/ipad/all-regular-full-size-ipad-models.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 8,
+        "aperture": "f/2.4",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "video image stabilization + cinematic (1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.4",
+      "lens": "Ultra Wide, 122 deg",
+      "truedepth": false,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "1080p",
+      "max_fps": 30,
+      "note": "25 or 30 fps; slo-mo 720p120"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": null,
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": null,
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "Lightning",
+      "max_gbps": 0.48,
+      "basis": "inferred: Wikipedia states 480 Mbit/s for other Lightning iPads; Apple does not state speed",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models"
+      ]
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/111898",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/Apple_A13",
+      "https://en.wikipedia.org/wiki/List_of_iPad_models",
+      "https://9to5mac.com/ipad-ram-list"
+    ]
+  },
+  {
+    "model": "iPad (10th generation)",
+    "family": "iPad",
+    "year_introduced": 2022,
+    "release_date": "2022-10-26",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad13,18?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad13,18"
+      ],
+      "cellular": [
+        "iPad13,19"
+      ],
+      "a_numbers": [
+        "A2696",
+        "A2757",
+        "A2777",
+        "A3162"
+      ],
+      "confidence": "confirmed",
+      "note": "A3162 appears on Apple's page but not in EveryMac's iPadOS 26 list.",
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad13,18.json",
+        "https://api.appledb.dev/device/iPad13,19.json",
+        "https://api.ipsw.me/v4/device/iPad13,18?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad13,19?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A14 Bionic",
+    "cpu": {
+      "total": 6,
+      "performance": 2,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 4,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec for totals, GPU and NE; 2+4 split from Wikipedia A14",
+    "ram": {
+      "gb": 4,
+      "by_storage": null,
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "Apple does not state RAM.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models",
+        "https://9to5mac.com/ipad-ram-list"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "video image stabilization + cinematic (1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.4",
+      "lens": "Center Stage",
+      "truedepth": false,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'Landscape' in camera name",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": null,
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 0.48,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Landscape stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/111840",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/Apple_A14",
+      "https://en.wikipedia.org/wiki/List_of_iPad_models",
+      "https://9to5mac.com/ipad-ram-list"
+    ]
+  },
+  {
+    "model": "iPad (A16)",
+    "family": "iPad",
+    "year_introduced": 2025,
+    "release_date": "2025-03-12",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad15,7?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad15,7"
+      ],
+      "cellular": [
+        "iPad15,8"
+      ],
+      "a_numbers": [
+        "A3354",
+        "A3355",
+        "A3356"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad15,7.json",
+        "https://api.appledb.dev/device/iPad15,8.json",
+        "https://api.ipsw.me/v4/device/iPad15,7?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad15,8?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A16",
+    "cpu": {
+      "total": 5,
+      "performance": null,
+      "efficiency": null,
+      "tier": null
+    },
+    "gpu_cores": 4,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec; performance/efficiency split not stated by Apple or Wikipedia",
+    "ram": {
+      "gb": 6,
+      "by_storage": null,
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "Apple does not state RAM. Xcode memory class 6 agrees.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models",
+        "https://en.wikipedia.org/wiki/Apple_A16",
+        "https://everymac.com/systems/apple/ipad/all-regular-full-size-ipad-models.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "video image stabilization + cinematic (1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.4",
+      "lens": "Center Stage",
+      "truedepth": false,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'Landscape' in camera name",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": null,
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 0.48,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Landscape stereo speakers, one top and one bottom"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/122240",
+      "https://www.apple.com/ipad-11/specs/",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/Apple_A16",
+      "https://en.wikipedia.org/wiki/List_of_iPad_models"
+    ]
+  },
+  {
+    "model": "iPad mini (5th generation)",
+    "family": "iPad mini",
+    "year_introduced": 2019,
+    "release_date": "2019-03-18",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "26.7.2",
+      "note": "capped at iPadOS 26.x: iPadOS 27 dropped A12 models",
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad11,1?type=ipsw",
+        "https://www.bgr.com/2190915/ipad-models-that-wont-get-ipados-27-update/"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad11,1"
+      ],
+      "cellular": [
+        "iPad11,2"
+      ],
+      "a_numbers": [
+        "A2133",
+        "A2124",
+        "A2125",
+        "A2126"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad11,1.json",
+        "https://api.appledb.dev/device/iPad11,2.json",
+        "https://api.ipsw.me/v4/device/iPad11,1?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad11,2?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A12 Bionic",
+    "cpu": {
+      "total": 6,
+      "performance": 2,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 4,
+    "neural_engine_cores": 8,
+    "core_counts_basis": "wikipedia chip page; Apple's spec page gives no core counts",
+    "ram": {
+      "gb": 3,
+      "by_storage": null,
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "Apple does not state RAM. Xcode device_traits memory class disagrees (see report); not used.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models",
+        "https://9to5mac.com/ipad-ram-list",
+        "https://everymac.com/systems/apple/ipad/all-regular-full-size-ipad-models.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 8,
+        "aperture": "f/2.4",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "video image stabilization"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 7,
+      "aperture": "f/2.2",
+      "lens": "FaceTime HD",
+      "truedepth": false,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": false,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "1080p",
+      "max_fps": null,
+      "note": "fps not stated; 'Slo-mo (240 fps)' without resolution"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 30,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": null,
+      "extended_dynamic_range_front": "Auto HDR for photos and videos (Apple wording); no fps cap",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC"
+      ],
+      "basis": "Wikipedia A12 page, not Apple",
+      "sources": [
+        "https://en.wikipedia.org/wiki/Apple_A12"
+      ]
+    },
+    "video_formats_recorded": null,
+    "lidar": false,
+    "usb": {
+      "connector": "Lightning",
+      "max_gbps": 0.48,
+      "basis": "single-source: Wikipedia list of iPad models",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models"
+      ]
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/kb/SP788?locale=en_US",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/Apple_A12",
+      "https://en.wikipedia.org/wiki/List_of_iPad_models",
+      "https://9to5mac.com/ipad-ram-list"
+    ]
+  },
+  {
+    "model": "iPad mini (6th generation)",
+    "family": "iPad mini",
+    "year_introduced": 2021,
+    "release_date": "2021-09-24",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad14,1?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad14,1"
+      ],
+      "cellular": [
+        "iPad14,2"
+      ],
+      "a_numbers": [
+        "A2567",
+        "A2568",
+        "A2569"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad14,1.json",
+        "https://api.appledb.dev/device/iPad14,2.json",
+        "https://api.ipsw.me/v4/device/iPad14,1?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad14,2?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A15 Bionic",
+    "cpu": {
+      "total": 6,
+      "performance": 2,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": 4,
+      "by_storage": null,
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "Apple does not state RAM.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models",
+        "https://9to5mac.com/ipad-ram-list"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.4",
+      "lens": "Ultra Wide",
+      "truedepth": false,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": null,
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 5,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Landscape stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/kb/SP850?locale=en_US",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/List_of_iPad_models",
+      "https://9to5mac.com/ipad-ram-list"
+    ]
+  },
+  {
+    "model": "iPad mini (A17 Pro)",
+    "family": "iPad mini",
+    "year_introduced": 2024,
+    "release_date": "2024-10-23",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad16,1?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad16,1"
+      ],
+      "cellular": [
+        "iPad16,2"
+      ],
+      "a_numbers": [
+        "A2993",
+        "A2995",
+        "A2996"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad16,1.json",
+        "https://api.appledb.dev/device/iPad16,2.json",
+        "https://api.ipsw.me/v4/device/iPad16,1?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad16,2?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A17 Pro",
+    "cpu": {
+      "total": 6,
+      "performance": 2,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": 8,
+      "by_storage": null,
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "Apple does not state RAM. Xcode memory class 8 agrees.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models",
+        "https://9to5mac.com/ipad-ram-list"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.4",
+      "lens": "Center Stage",
+      "truedepth": false,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Apple lists ProRes for playback only."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": null,
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Landscape stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/121456",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/List_of_iPad_models",
+      "https://9to5mac.com/ipad-ram-list"
+    ]
+  },
+  {
+    "model": "iPad mini (A20 Pro)",
+    "family": "iPad mini",
+    "year_introduced": 2026,
+    "release_date": "2026-11-06",
+    "ipados": {
+      "runs_ipados_26": false,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": null,
+      "note": "no iPadOS 26 build exists: Apple says it runs iPadOS 27; kept because the request says 26 or later",
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad19,1?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad19,1"
+      ],
+      "cellular": [
+        "iPad19,2"
+      ],
+      "a_numbers": [
+        "A3595",
+        "A3596",
+        "A3597"
+      ],
+      "confidence": "confirmed",
+      "note": "Agreement: Xcode 27.2 device table (j510ap/j511ap), AppleDB, Apple Wiki search snippet, Wikipedia. Not on retail hardware yet: ipsw.me has no firmware and EveryMac still shows 'Pending'. iPad19,2 is the CELLULAR identifier; the simulator lists only it.",
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad19,1.json",
+        "https://api.appledb.dev/device/iPad19,2.json",
+        "https://api.ipsw.me/v4/device/iPad19,1?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad19,2?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A20 Pro",
+    "cpu": {
+      "variants": [
+        {
+          "storage": "128GB, 256GB",
+          "total": 5,
+          "performance": 2,
+          "efficiency": 3,
+          "performance_label": "super"
+        },
+        {
+          "storage": "512GB",
+          "total": 6,
+          "performance": 2,
+          "efficiency": 4,
+          "performance_label": "super"
+        }
+      ]
+    },
+    "gpu_cores": 7,
+    "neural_engine_cores": {
+      "128GB, 256GB": 16,
+      "512GB": "Dual 16-core (32)"
+    },
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": 12,
+      "by_storage": null,
+      "apple_stated": false,
+      "confidence": "single-source",
+      "note": "Software evidence only (Xcode 27.2, which I read locally: class 12 for both identifiers; EveryMac 'software analysis'; reported Geekbench). Apple does not state it. No teardown found. Same for all storage tiers per EveryMac.",
+      "sources": [
+        "https://everymac.com/systems/apple/ipad/specs/apple-ipad-mini-a20-pro-6-core-cpu-7-core-gpu-2026-wifi-only-specs.html",
+        "https://www.neoteo.com/en/ipad-mini-ram-12-gb-reported-across-storage-tiers",
+        "https://www.idropnews.com/?p=270395",
+        "https://en.wikipedia.org/wiki/List_of_iPad_models"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.0",
+      "lens": "Center Stage",
+      "truedepth": false,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'landscape Center Stage'; Apple newsroom: 'on the landscape edge'",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Apple lists ProRes for playback only."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": null,
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": null,
+      "count_basis": "Apple gives no speaker count",
+      "description": "Stereo audio using Acoustic Display"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": "Availability is 2026-11-06, one day after this research; Apple support.apple.com spec page not found, apple.com/ipad-mini/specs used.",
+    "sources": [
+      "https://www.apple.com/ipad-mini/specs/",
+      "https://www.apple.com/newsroom/2026/10/apple-gives-ipad-mini-its-biggest-update-ever/",
+      "https://theapplewiki.com/wiki/IPad_mini_(A20_Pro)"
+    ]
+  },
+  {
+    "model": "iPad Air (3rd generation)",
+    "family": "iPad Air",
+    "year_introduced": 2019,
+    "release_date": "2019-03-18",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "26.7.2",
+      "note": "capped at iPadOS 26.x: iPadOS 27 dropped A12 models",
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad11,3?type=ipsw",
+        "https://www.bgr.com/2190915/ipad-models-that-wont-get-ipados-27-update/"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad11,3"
+      ],
+      "cellular": [
+        "iPad11,4"
+      ],
+      "a_numbers": [
+        "A2152",
+        "A2123",
+        "A2153",
+        "A2154"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad11,3.json",
+        "https://api.appledb.dev/device/iPad11,4.json",
+        "https://api.ipsw.me/v4/device/iPad11,3?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad11,4?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A12 Bionic",
+    "cpu": {
+      "total": 6,
+      "performance": 2,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 4,
+    "neural_engine_cores": 8,
+    "core_counts_basis": "wikipedia chip page; Apple's spec page gives no core counts",
+    "ram": {
+      "gb": 3,
+      "by_storage": null,
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "Apple does not state RAM. Xcode device_traits memory class disagrees (see report); not used.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models",
+        "https://9to5mac.com/ipad-ram-list",
+        "https://everymac.com/systems/apple/ipad/all-regular-full-size-ipad-models.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 8,
+        "aperture": "f/2.4",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "video image stabilization"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 7,
+      "aperture": "f/2.2",
+      "lens": "FaceTime HD",
+      "truedepth": false,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": false,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "1080p",
+      "max_fps": null,
+      "note": "fps not stated; 'Slo-mo (240 fps)' without resolution"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 30,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": null,
+      "extended_dynamic_range_front": "Auto HDR for photos and videos (Apple wording); no fps cap",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC"
+      ],
+      "basis": "Wikipedia A12 page, not Apple",
+      "sources": [
+        "https://en.wikipedia.org/wiki/Apple_A12"
+      ]
+    },
+    "video_formats_recorded": null,
+    "lidar": false,
+    "usb": {
+      "connector": "Lightning",
+      "max_gbps": 0.48,
+      "basis": "inferred: Wikipedia states 480 Mbit/s for mini 5, same connector era; Air 3 row truncated",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models"
+      ]
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/111939",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/Apple_A12",
+      "https://en.wikipedia.org/wiki/List_of_iPad_models",
+      "https://9to5mac.com/ipad-ram-list"
+    ]
+  },
+  {
+    "model": "iPad Air (4th generation)",
+    "family": "iPad Air",
+    "year_introduced": 2020,
+    "release_date": "2020-10-23",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad13,1?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad13,1"
+      ],
+      "cellular": [
+        "iPad13,2"
+      ],
+      "a_numbers": [
+        "A2316",
+        "A2324",
+        "A2325",
+        "A2072"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad13,1.json",
+        "https://api.appledb.dev/device/iPad13,2.json",
+        "https://api.ipsw.me/v4/device/iPad13,1?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad13,2?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A14 Bionic",
+    "cpu": {
+      "total": 6,
+      "performance": 2,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 4,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "wikipedia chip page; Apple's spec page gives no core counts",
+    "ram": {
+      "gb": 4,
+      "by_storage": null,
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "Apple does not state RAM.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models",
+        "https://9to5mac.com/ipad-ram-list"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 7,
+      "aperture": "f/2.2",
+      "lens": "FaceTime HD",
+      "truedepth": false,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": false,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": null,
+      "extended_dynamic_range_front": null,
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": null,
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 5,
+      "basis": "single-source: Wikipedia (USB 3.0); Apple page says only USB-C",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models"
+      ]
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/111905",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/Apple_A14",
+      "https://en.wikipedia.org/wiki/List_of_iPad_models",
+      "https://9to5mac.com/ipad-ram-list"
+    ]
+  },
+  {
+    "model": "iPad Air (5th generation)",
+    "family": "iPad Air",
+    "year_introduced": 2022,
+    "release_date": "2022-03-18",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad13,16?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad13,16"
+      ],
+      "cellular": [
+        "iPad13,17"
+      ],
+      "a_numbers": [
+        "A2588",
+        "A2589",
+        "A2591"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad13,16.json",
+        "https://api.appledb.dev/device/iPad13,17.json",
+        "https://api.ipsw.me/v4/device/iPad13,16?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad13,17?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M1",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 8,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": 8,
+      "by_storage": null,
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/111887"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.4",
+      "lens": "Ultra Wide, 122 deg",
+      "truedepth": false,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC"
+      ],
+      "basis": "apple_spec Media Engine: hardware-accelerated H.264, HEVC"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/111887",
+      "https://support.apple.com/en-us/108043"
+    ]
+  },
+  {
+    "model": "iPad Air 11-inch (M2)",
+    "family": "iPad Air",
+    "year_introduced": 2024,
+    "release_date": "2024-05-15",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad14,8?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad14,8"
+      ],
+      "cellular": [
+        "iPad14,9"
+      ],
+      "a_numbers": [
+        "A2902",
+        "A2903",
+        "A2904"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad14,8.json",
+        "https://api.appledb.dev/device/iPad14,9.json",
+        "https://api.ipsw.me/v4/device/iPad14,8?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad14,9?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M2",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 9,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": 8,
+      "by_storage": null,
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/119894"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.0",
+      "lens": "Ultra Wide",
+      "truedepth": false,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'Landscape' in camera name",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC"
+      ],
+      "basis": "apple_spec Media Engine: hardware-accelerated H.264, HEVC"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Landscape stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/119894",
+      "https://support.apple.com/en-us/108043"
+    ]
+  },
+  {
+    "model": "iPad Air 13-inch (M2)",
+    "family": "iPad Air",
+    "year_introduced": 2024,
+    "release_date": "2024-05-15",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad14,10?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad14,10"
+      ],
+      "cellular": [
+        "iPad14,11"
+      ],
+      "a_numbers": [
+        "A2898",
+        "A2899",
+        "A2900"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad14,10.json",
+        "https://api.appledb.dev/device/iPad14,11.json",
+        "https://api.ipsw.me/v4/device/iPad14,10?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad14,11?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M2",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 9,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": 8,
+      "by_storage": null,
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/119893"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.0",
+      "lens": "Ultra Wide",
+      "truedepth": false,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'Landscape' in camera name",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC"
+      ],
+      "basis": "apple_spec Media Engine: hardware-accelerated H.264, HEVC"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Landscape stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/119893",
+      "https://support.apple.com/en-us/108043"
+    ]
+  },
+  {
+    "model": "iPad Air 11-inch (M3)",
+    "family": "iPad Air",
+    "year_introduced": 2025,
+    "release_date": "2025-03-12",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad15,3?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad15,3"
+      ],
+      "cellular": [
+        "iPad15,4"
+      ],
+      "a_numbers": [
+        "A3266",
+        "A3267",
+        "A3270"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad15,3.json",
+        "https://api.appledb.dev/device/iPad15,4.json",
+        "https://api.ipsw.me/v4/device/iPad15,3?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad15,4?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M3",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 9,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": 8,
+      "by_storage": null,
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/122241"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.0",
+      "lens": "Center Stage",
+      "truedepth": false,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'Landscape' in camera name",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Media Engine has a ProRes encoder, but Apple does not list ProRes capture from the cameras."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "8K HEVC",
+        "4K H.264",
+        "ProRes",
+        "ProRes RAW"
+      ],
+      "decode_extra": [
+        "AV1"
+      ],
+      "basis": "apple_spec Media Engine"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Landscape stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/122241",
+      "https://support.apple.com/en-us/108043"
+    ]
+  },
+  {
+    "model": "iPad Air 13-inch (M3)",
+    "family": "iPad Air",
+    "year_introduced": 2025,
+    "release_date": "2025-03-12",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad15,5?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad15,5"
+      ],
+      "cellular": [
+        "iPad15,6"
+      ],
+      "a_numbers": [
+        "A3268",
+        "A3269",
+        "A3271"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad15,5.json",
+        "https://api.appledb.dev/device/iPad15,6.json",
+        "https://api.ipsw.me/v4/device/iPad15,5?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad15,6?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M3",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 9,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": 8,
+      "by_storage": null,
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/122242"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.0",
+      "lens": "Center Stage",
+      "truedepth": false,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'Landscape' in camera name",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Media Engine has a ProRes encoder, but Apple does not list ProRes capture from the cameras."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "8K HEVC",
+        "4K H.264",
+        "ProRes",
+        "ProRes RAW"
+      ],
+      "decode_extra": [
+        "AV1"
+      ],
+      "basis": "apple_spec Media Engine"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Landscape stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/122242",
+      "https://support.apple.com/en-us/108043"
+    ]
+  },
+  {
+    "model": "iPad Air 11-inch (M4)",
+    "family": "iPad Air",
+    "year_introduced": 2026,
+    "release_date": "2026-03-11",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad16,8?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad16,8"
+      ],
+      "cellular": [
+        "iPad16,9"
+      ],
+      "a_numbers": [
+        "A3459",
+        "A3460",
+        "A3463"
+      ],
+      "confidence": "confirmed",
+      "note": "iPad16,9 (the simulator's identifier) is the CELLULAR model; Wi-Fi is one lower.",
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad16,8.json",
+        "https://api.appledb.dev/device/iPad16,9.json",
+        "https://api.ipsw.me/v4/device/iPad16,8?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad16,9?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M4",
+    "cpu": {
+      "total": 8,
+      "performance": 3,
+      "efficiency": 5,
+      "tier": null
+    },
+    "gpu_cores": 9,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": 12,
+      "by_storage": null,
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/126471"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.0",
+      "lens": "Center Stage",
+      "truedepth": false,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'Landscape' in camera name",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Media Engine has a ProRes encoder, but Apple does not list ProRes capture from the cameras."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC",
+        "ProRes",
+        "ProRes RAW"
+      ],
+      "decode_extra": [
+        "AV1"
+      ],
+      "basis": "apple_spec Media Engine"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Landscape stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/126471",
+      "https://support.apple.com/en-us/108043"
+    ]
+  },
+  {
+    "model": "iPad Air 13-inch (M4)",
+    "family": "iPad Air",
+    "year_introduced": 2026,
+    "release_date": "2026-03-11",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad16,10?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad16,10"
+      ],
+      "cellular": [
+        "iPad16,11"
+      ],
+      "a_numbers": [
+        "A3461",
+        "A3462",
+        "A3464"
+      ],
+      "confidence": "confirmed",
+      "note": "iPad16,11 (the simulator's identifier) is the CELLULAR model; Wi-Fi is one lower.",
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad16,10.json",
+        "https://api.appledb.dev/device/iPad16,11.json",
+        "https://api.ipsw.me/v4/device/iPad16,10?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad16,11?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M4",
+    "cpu": {
+      "total": 8,
+      "performance": 3,
+      "efficiency": 5,
+      "tier": null
+    },
+    "gpu_cores": 9,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": 12,
+      "by_storage": null,
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/126472"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.0",
+      "lens": "Center Stage",
+      "truedepth": false,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'Landscape' in camera name",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Media Engine has a ProRes encoder, but Apple does not list ProRes capture from the cameras."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC",
+        "ProRes",
+        "ProRes RAW"
+      ],
+      "decode_extra": [
+        "AV1"
+      ],
+      "basis": "apple_spec Media Engine"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 2,
+      "count_basis": "inferred from Apple's word 'stereo'",
+      "description": "Landscape stereo speakers"
+    },
+    "microphones": {
+      "count": 2,
+      "count_basis": "apple_spec",
+      "description": "Dual microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/126472",
+      "https://support.apple.com/en-us/108043"
+    ]
+  },
+  {
+    "model": "iPad Pro 11-inch (1st generation)",
+    "family": "iPad Pro",
+    "year_introduced": 2018,
+    "release_date": "2018-11-07",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "26.7.2",
+      "note": "capped at iPadOS 26.x: iPadOS 27 dropped A12X models",
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad8,1?type=ipsw",
+        "https://www.bgr.com/2190915/ipad-models-that-wont-get-ipados-27-update/"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad8,1",
+        "iPad8,2"
+      ],
+      "cellular": [
+        "iPad8,3",
+        "iPad8,4"
+      ],
+      "a_numbers": [
+        "A1980",
+        "A2013",
+        "A1934",
+        "A1979"
+      ],
+      "confidence": "confirmed",
+      "note": "iPad8,2 and iPad8,4 are the 1TB/6GB variants (AppleDB, ipsw.me).",
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad8,1.json",
+        "https://api.appledb.dev/device/iPad8,2.json",
+        "https://api.appledb.dev/device/iPad8,3.json",
+        "https://api.appledb.dev/device/iPad8,4.json",
+        "https://api.ipsw.me/v4/device/iPad8,1?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad8,2?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad8,3?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad8,4?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A12X Bionic",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 7,
+    "neural_engine_cores": 8,
+    "core_counts_basis": "wikipedia A12X page; Apple's spec page gives no core counts",
+    "ram": {
+      "gb": [
+        4,
+        6
+      ],
+      "by_storage": {
+        "64GB, 256GB, 512GB": {
+          "gb": 4,
+          "identifiers": [
+            "iPad8,1",
+            "iPad8,3"
+          ]
+        },
+        "1TB": {
+          "gb": 6,
+          "identifiers": [
+            "iPad8,2",
+            "iPad8,4"
+          ]
+        }
+      },
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "64/256/512GB: 4 GB; 1TB: 6 GB. Apple does not state RAM. Xcode memory class reads 8 for these identifiers, which is wrong for A12X; not used.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models",
+        "https://9to5mac.com/ipad-ram-list",
+        "https://en.wikipedia.org/wiki/IPad_Pro"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 7,
+      "aperture": "f/2.2",
+      "lens": "TrueDepth",
+      "truedepth": true,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": false,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": null
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": null,
+      "extended_dynamic_range_front": null,
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC"
+      ],
+      "basis": "Wikipedia A12X page, not Apple",
+      "sources": [
+        "https://en.wikipedia.org/wiki/Apple_A12X"
+      ]
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "Wikipedia iPad Pro table; forum reports; Apple spec page says only USB-C",
+      "sources": [
+        "https://en.wikipedia.org/wiki/IPad_Pro"
+      ]
+    },
+    "avcapture_multicam": {
+      "documented": true,
+      "value": true,
+      "note": "Apple WWDC19 says 'the latest iPad Pro' without naming sizes or generations; applied to the 2018 iPad Pro by date. Confirm at runtime.",
+      "confidence": "single-source",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/"
+      ]
+    },
+    "speakers": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Four speaker audio"
+    },
+    "microphones": {
+      "count": 5,
+      "count_basis": "apple_spec",
+      "description": "Five microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/kb/SP784?locale=en_US",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/Apple_A12X",
+      "https://en.wikipedia.org/wiki/List_of_iPad_models",
+      "https://9to5mac.com/ipad-ram-list"
+    ]
+  },
+  {
+    "model": "iPad Pro 11-inch (2nd generation)",
+    "family": "iPad Pro",
+    "year_introduced": 2020,
+    "release_date": "2020-03-25",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad8,9?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad8,9"
+      ],
+      "cellular": [
+        "iPad8,10"
+      ],
+      "a_numbers": [
+        "A2228",
+        "A2068",
+        "A2230",
+        "A2231"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad8,9.json",
+        "https://api.appledb.dev/device/iPad8,10.json",
+        "https://api.ipsw.me/v4/device/iPad8,9?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad8,10?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A12Z Bionic",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 8,
+    "neural_engine_cores": 8,
+    "core_counts_basis": "wikipedia A12X/A12Z page; Apple's spec page gives no core counts",
+    "ram": {
+      "gb": 6,
+      "by_storage": null,
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "Apple does not state RAM. Xcode memory class 6 agrees.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/IPad_Pro",
+        "https://9to5mac.com/ipad-ram-list"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (1080p, 720p)"
+        }
+      },
+      {
+        "role": "Ultra Wide",
+        "mp": 10,
+        "aperture": "f/2.4",
+        "field_of_view_deg": 125,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 7,
+      "aperture": "f/2.2",
+      "lens": "TrueDepth",
+      "truedepth": true,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": false,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "Wide 24/30/60; Ultra Wide 4K60"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": null,
+      "extended_dynamic_range_front": null,
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC"
+      ],
+      "basis": "inferred: Wikipedia says A12Z uses the A12X design",
+      "sources": [
+        "https://en.wikipedia.org/wiki/Apple_A12X"
+      ]
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": true,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "inferred: Wikipedia table mapping ambiguous for this generation; Apple page says only USB-C",
+      "sources": [
+        "https://en.wikipedia.org/wiki/IPad_Pro"
+      ]
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Four speaker audio"
+    },
+    "microphones": {
+      "count": 5,
+      "count_basis": "apple_spec",
+      "description": "Five microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/kb/SP814?locale=en_US",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/Apple_A12X",
+      "https://9to5mac.com/ipad-ram-list"
+    ]
+  },
+  {
+    "model": "iPad Pro 11-inch (3rd generation)",
+    "family": "iPad Pro",
+    "year_introduced": 2021,
+    "release_date": "2021-05-21",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad13,4?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad13,4",
+        "iPad13,5"
+      ],
+      "cellular": [
+        "iPad13,6",
+        "iPad13,7"
+      ],
+      "a_numbers": [
+        "A2377",
+        "A2459",
+        "A2301",
+        "A2460"
+      ],
+      "confidence": "single-source",
+      "note": "Conflict on iPad13,5/iPad13,6: AppleDB, ipsw.me board names (x=1/2TB), and Xcode memory classes make iPad13,5 Wi-Fi 1/2TB and iPad13,6 cellular. EveryMac lists iPad13,5 as cellular, and ipsw.me labels are inconsistent for the 11-inch. Followed AppleDB; Apple Wiki page could not be read.",
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad13,4.json",
+        "https://api.appledb.dev/device/iPad13,5.json",
+        "https://api.appledb.dev/device/iPad13,6.json",
+        "https://api.appledb.dev/device/iPad13,7.json",
+        "https://api.ipsw.me/v4/device/iPad13,4?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad13,5?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad13,6?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad13,7?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M1",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 8,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": [
+        8,
+        16
+      ],
+      "by_storage": {
+        "128GB, 256GB, 512GB": {
+          "gb": 8,
+          "identifiers": [
+            "iPad13,4",
+            "iPad13,6"
+          ]
+        },
+        "1TB, 2TB": {
+          "gb": 16,
+          "identifiers": [
+            "iPad13,5",
+            "iPad13,7"
+          ]
+        }
+      },
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": "128/256/512GB: 8 GB; 1TB/2TB: 16 GB, on separate identifiers.",
+      "sources": [
+        "https://support.apple.com/kb/SP843?locale=en_US"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      },
+      {
+        "role": "Ultra Wide",
+        "mp": 10,
+        "aperture": "f/2.4",
+        "field_of_view_deg": 125,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.4",
+      "lens": "TrueDepth Ultra Wide, 122 deg",
+      "truedepth": true,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "Wide; Ultra Wide 4K fps not stated"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": null,
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": true,
+    "usb": {
+      "connector": "Thunderbolt 3 / USB 4",
+      "max_gbps": 40,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Four speaker audio"
+    },
+    "microphones": {
+      "count": 5,
+      "count_basis": "apple_spec",
+      "description": "Five microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/kb/SP843?locale=en_US",
+      "https://support.apple.com/en-us/108043",
+      "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html"
+    ]
+  },
+  {
+    "model": "iPad Pro 11-inch (4th generation)",
+    "family": "iPad Pro",
+    "year_introduced": 2022,
+    "release_date": "2022-10-26",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad14,3?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad14,3"
+      ],
+      "cellular": [
+        "iPad14,4"
+      ],
+      "a_numbers": [
+        "A2759",
+        "A2761",
+        "A2435",
+        "A2762"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad14,3.json",
+        "https://api.appledb.dev/device/iPad14,4.json",
+        "https://api.ipsw.me/v4/device/iPad14,3?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad14,4?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M2",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 10,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": [
+        8,
+        16
+      ],
+      "by_storage": {
+        "128GB, 256GB, 512GB": 8,
+        "1TB, 2TB": 16
+      },
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": "128/256/512GB: 8 GB; 1TB/2TB: 16 GB. Identifier does not separate tiers: Xcode lists -A/-B suffixes in its device table; whether hw.machine reports a suffix is unconfirmed.",
+      "sources": [
+        "https://support.apple.com/en-us/111842"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      },
+      {
+        "role": "Ultra Wide",
+        "mp": 10,
+        "aperture": "f/2.4",
+        "field_of_view_deg": 125,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.4",
+      "lens": "TrueDepth Ultra Wide, 122 deg",
+      "truedepth": true,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "Wide; Ultra Wide 4K fps not stated"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": true,
+      "max": "4K30",
+      "storage_limit": "1080p30 on 128GB",
+      "note": "Spec page lists ProRes capture. MacRumors 2022 reported the M2 iPad Pro Camera app did not expose it, third-party apps required; current Camera app behavior not verified."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC",
+        "ProRes",
+        "ProRes RAW"
+      ],
+      "basis": "apple_spec Media Engine"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": true,
+    "usb": {
+      "connector": "Thunderbolt 3 / USB 4",
+      "max_gbps": 40,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Four speaker audio"
+    },
+    "microphones": {
+      "count": 5,
+      "count_basis": "apple_spec",
+      "description": "Five microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/111842",
+      "https://support.apple.com/en-us/108043",
+      "https://www.macrumors.com/2022/10/28/prores-video-recording-ipad-pro/"
+    ]
+  },
+  {
+    "model": "iPad Pro 12.9-inch (3rd generation)",
+    "family": "iPad Pro",
+    "year_introduced": 2018,
+    "release_date": "2018-11-07",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "26.7.2",
+      "note": "capped at iPadOS 26.x: iPadOS 27 dropped A12X models",
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad8,5?type=ipsw",
+        "https://www.bgr.com/2190915/ipad-models-that-wont-get-ipados-27-update/"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad8,5",
+        "iPad8,6"
+      ],
+      "cellular": [
+        "iPad8,7",
+        "iPad8,8"
+      ],
+      "a_numbers": [
+        "A1876",
+        "A2014",
+        "A1895",
+        "A1983"
+      ],
+      "confidence": "confirmed",
+      "note": "iPad8,6 and iPad8,8 are the 1TB/6GB variants (AppleDB, ipsw.me).",
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad8,5.json",
+        "https://api.appledb.dev/device/iPad8,6.json",
+        "https://api.appledb.dev/device/iPad8,7.json",
+        "https://api.appledb.dev/device/iPad8,8.json",
+        "https://api.ipsw.me/v4/device/iPad8,5?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad8,6?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad8,7?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad8,8?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A12X Bionic",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 7,
+    "neural_engine_cores": 8,
+    "core_counts_basis": "wikipedia A12X page; Apple's spec page gives no core counts",
+    "ram": {
+      "gb": [
+        4,
+        6
+      ],
+      "by_storage": {
+        "64GB, 256GB, 512GB": {
+          "gb": 4,
+          "identifiers": [
+            "iPad8,5",
+            "iPad8,7"
+          ]
+        },
+        "1TB": {
+          "gb": 6,
+          "identifiers": [
+            "iPad8,6",
+            "iPad8,8"
+          ]
+        }
+      },
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "64/256/512GB: 4 GB; 1TB: 6 GB. Apple does not state RAM. Xcode memory class reads 8 for these identifiers, which is wrong for A12X; not used.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/List_of_iPad_models",
+        "https://9to5mac.com/ipad-ram-list",
+        "https://en.wikipedia.org/wiki/IPad_Pro"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 7,
+      "aperture": "f/2.2",
+      "lens": "TrueDepth",
+      "truedepth": true,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": false,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": null
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": null,
+      "extended_dynamic_range_front": null,
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC"
+      ],
+      "basis": "Wikipedia A12X page, not Apple",
+      "sources": [
+        "https://en.wikipedia.org/wiki/Apple_A12X"
+      ]
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": false,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "Wikipedia iPad Pro table; forum reports; Apple spec page says only USB-C",
+      "sources": [
+        "https://en.wikipedia.org/wiki/IPad_Pro"
+      ]
+    },
+    "avcapture_multicam": {
+      "documented": true,
+      "value": true,
+      "note": "Apple WWDC19 says 'the latest iPad Pro' without naming sizes or generations; applied to the 2018 iPad Pro by date. Confirm at runtime.",
+      "confidence": "single-source",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/"
+      ]
+    },
+    "speakers": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Four speaker audio"
+    },
+    "microphones": {
+      "count": 5,
+      "count_basis": "apple_spec",
+      "description": "Five microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/111979",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/Apple_A12X",
+      "https://en.wikipedia.org/wiki/List_of_iPad_models",
+      "https://9to5mac.com/ipad-ram-list"
+    ]
+  },
+  {
+    "model": "iPad Pro 12.9-inch (4th generation)",
+    "family": "iPad Pro",
+    "year_introduced": 2020,
+    "release_date": "2020-03-25",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad8,11?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad8,11"
+      ],
+      "cellular": [
+        "iPad8,12"
+      ],
+      "a_numbers": [
+        "A2229",
+        "A2069",
+        "A2232",
+        "A2233"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad8,11.json",
+        "https://api.appledb.dev/device/iPad8,12.json",
+        "https://api.ipsw.me/v4/device/iPad8,11?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad8,12?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "A12Z Bionic",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 8,
+    "neural_engine_cores": 8,
+    "core_counts_basis": "wikipedia A12X/A12Z page; Apple's spec page gives no core counts",
+    "ram": {
+      "gb": 6,
+      "by_storage": null,
+      "apple_stated": false,
+      "confidence": "confirmed",
+      "note": "Apple does not state RAM. Xcode memory class 6 agrees.",
+      "sources": [
+        "https://en.wikipedia.org/wiki/IPad_Pro",
+        "https://9to5mac.com/ipad-ram-list"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (1080p, 720p)"
+        }
+      },
+      {
+        "role": "Ultra Wide",
+        "mp": 10,
+        "aperture": "f/2.4",
+        "field_of_view_deg": 125,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 7,
+      "aperture": "f/2.2",
+      "lens": "TrueDepth",
+      "truedepth": true,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": false,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "Wide 24/30/60; Ultra Wide 4K60"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": null,
+      "extended_dynamic_range_front": null,
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC"
+      ],
+      "basis": "inferred: Wikipedia says A12Z uses the A12X design",
+      "sources": [
+        "https://en.wikipedia.org/wiki/Apple_A12X"
+      ]
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": true,
+    "usb": {
+      "connector": "USB-C",
+      "max_gbps": 10,
+      "basis": "inferred: Wikipedia table mapping ambiguous for this generation; Apple page says only USB-C",
+      "sources": [
+        "https://en.wikipedia.org/wiki/IPad_Pro"
+      ]
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Four speaker audio"
+    },
+    "microphones": {
+      "count": 5,
+      "count_basis": "apple_spec",
+      "description": "Five microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/kb/SP815?locale=en_US",
+      "https://support.apple.com/en-us/108043",
+      "https://en.wikipedia.org/wiki/Apple_A12X",
+      "https://9to5mac.com/ipad-ram-list"
+    ]
+  },
+  {
+    "model": "iPad Pro 12.9-inch (5th generation)",
+    "family": "iPad Pro",
+    "year_introduced": 2021,
+    "release_date": "2021-05-21",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad13,8?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad13,8",
+        "iPad13,9"
+      ],
+      "cellular": [
+        "iPad13,10",
+        "iPad13,11"
+      ],
+      "a_numbers": [
+        "A2378",
+        "A2461",
+        "A2379",
+        "A2462"
+      ],
+      "confidence": "single-source",
+      "note": "Conflict on iPad13,9/iPad13,10: AppleDB, ipsw.me board names (x=1/2TB), and Xcode memory classes make iPad13,9 Wi-Fi 1/2TB and iPad13,10 cellular. EveryMac lists iPad13,9 as cellular, and ipsw.me labels are inconsistent for the 11-inch. Followed AppleDB; Apple Wiki page could not be read.",
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad13,8.json",
+        "https://api.appledb.dev/device/iPad13,9.json",
+        "https://api.appledb.dev/device/iPad13,10.json",
+        "https://api.appledb.dev/device/iPad13,11.json",
+        "https://api.ipsw.me/v4/device/iPad13,8?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad13,9?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad13,10?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad13,11?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M1",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 8,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": [
+        8,
+        16
+      ],
+      "by_storage": {
+        "128GB, 256GB, 512GB": {
+          "gb": 8,
+          "identifiers": [
+            "iPad13,8",
+            "iPad13,10"
+          ]
+        },
+        "1TB, 2TB": {
+          "gb": 16,
+          "identifiers": [
+            "iPad13,9",
+            "iPad13,11"
+          ]
+        }
+      },
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": "128/256/512GB: 8 GB; 1TB/2TB: 16 GB, on separate identifiers.",
+      "sources": [
+        "https://support.apple.com/kb/SP844?locale=en_US"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      },
+      {
+        "role": "Ultra Wide",
+        "mp": 10,
+        "aperture": "f/2.4",
+        "field_of_view_deg": 125,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.4",
+      "lens": "TrueDepth Ultra Wide, 122 deg",
+      "truedepth": true,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "Wide; Ultra Wide 4K fps not stated"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": false,
+      "max": null,
+      "storage_limit": null,
+      "note": "Not listed for recording on Apple's spec page."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": null,
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": true,
+    "usb": {
+      "connector": "Thunderbolt 3 / USB 4",
+      "max_gbps": 40,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Four speaker audio"
+    },
+    "microphones": {
+      "count": 5,
+      "count_basis": "apple_spec",
+      "description": "Five microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/kb/SP844?locale=en_US",
+      "https://support.apple.com/en-us/108043",
+      "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html"
+    ]
+  },
+  {
+    "model": "iPad Pro 12.9-inch (6th generation)",
+    "family": "iPad Pro",
+    "year_introduced": 2022,
+    "release_date": "2022-10-26",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad14,5?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad14,5"
+      ],
+      "cellular": [
+        "iPad14,6"
+      ],
+      "a_numbers": [
+        "A2436",
+        "A2437",
+        "A2764",
+        "A2766"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad14,5.json",
+        "https://api.appledb.dev/device/iPad14,6.json",
+        "https://api.ipsw.me/v4/device/iPad14,5?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad14,6?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M2",
+    "cpu": {
+      "total": 8,
+      "performance": 4,
+      "efficiency": 4,
+      "tier": null
+    },
+    "gpu_cores": 10,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": [
+        8,
+        16
+      ],
+      "by_storage": {
+        "128GB, 256GB, 512GB": 8,
+        "1TB, 2TB": 16
+      },
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": "128/256/512GB: 8 GB; 1TB/2TB: 16 GB. Identifier does not separate tiers: Xcode lists -A/-B suffixes in its device table; whether hw.machine reports a suffix is unconfirmed.",
+      "sources": [
+        "https://support.apple.com/kb/SP883?locale=en_US"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      },
+      {
+        "role": "Ultra Wide",
+        "mp": 10,
+        "aperture": "f/2.4",
+        "field_of_view_deg": 125,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.4",
+      "lens": "TrueDepth Ultra Wide, 122 deg",
+      "truedepth": true,
+      "landscape_placement": false,
+      "landscape_basis": "inferred: Apple spec text has no 'Landscape' wording and no placement statement",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "Wide; Ultra Wide 4K fps not stated"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": true,
+      "max": "4K30",
+      "storage_limit": "1080p30 on 128GB",
+      "note": "Spec page lists ProRes capture. MacRumors 2022 reported the M2 iPad Pro Camera app did not expose it, third-party apps required; current Camera app behavior not verified."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC",
+        "ProRes",
+        "ProRes RAW"
+      ],
+      "basis": "apple_spec Media Engine"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": true,
+    "usb": {
+      "connector": "Thunderbolt 3 / USB 4",
+      "max_gbps": 40,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Four speaker audio"
+    },
+    "microphones": {
+      "count": 5,
+      "count_basis": "apple_spec",
+      "description": "Five microphones"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/kb/SP883?locale=en_US",
+      "https://support.apple.com/en-us/108043",
+      "https://www.macrumors.com/2022/10/28/prores-video-recording-ipad-pro/"
+    ]
+  },
+  {
+    "model": "iPad Pro 11-inch (M4)",
+    "family": "iPad Pro",
+    "year_introduced": 2024,
+    "release_date": "2024-05-15",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad16,3?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad16,3"
+      ],
+      "cellular": [
+        "iPad16,4"
+      ],
+      "a_numbers": [
+        "A2836",
+        "A2837",
+        "A3006"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad16,3.json",
+        "https://api.appledb.dev/device/iPad16,4.json",
+        "https://api.ipsw.me/v4/device/iPad16,3?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad16,4?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M4",
+    "cpu": {
+      "variants": [
+        {
+          "storage": "256GB, 512GB",
+          "total": 9,
+          "performance": 3,
+          "efficiency": 6,
+          "performance_label": "performance"
+        },
+        {
+          "storage": "1TB, 2TB",
+          "total": 10,
+          "performance": 4,
+          "efficiency": 6,
+          "performance_label": "performance"
+        }
+      ]
+    },
+    "gpu_cores": 10,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": [
+        8,
+        16
+      ],
+      "by_storage": {
+        "256GB, 512GB": 8,
+        "1TB, 2TB": 16
+      },
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": "Identifier does not separate tiers: Xcode lists -A/-B suffixes in its device table; whether hw.machine reports a suffix is unconfirmed.",
+      "sources": [
+        "https://support.apple.com/en-us/119892"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.0",
+      "lens": "TrueDepth, Center Stage",
+      "truedepth": true,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'Landscape' in camera name",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": true,
+      "max": "4K30",
+      "storage_limit": "1080p30 on 256GB",
+      "note": "Spec page lists ProRes capture. Apple's ProRes article 109041 does not name any iPad for recording; Camera app exposure not verified."
+    },
+    "apple_log": {
+      "value": false,
+      "apple_listed": false,
+      "basis": "Anecdotal 2024 user reports only (Blackmagic forum, MacRumors forum); Apple spec page silent.",
+      "sources": [
+        "https://support.apple.com/en-us/109041",
+        "https://forum.blackmagicdesign.com/viewtopic.php?p=1071592",
+        "https://forums.macrumors.com/threads/final-cut-camera-ipad-log-color-profile-can-it-be-used.2433563"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "8K H.264",
+        "HEVC",
+        "ProRes",
+        "ProRes RAW"
+      ],
+      "decode_extra": [
+        "AV1"
+      ],
+      "basis": "apple_spec Media Engine"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": true,
+    "usb": {
+      "connector": "Thunderbolt 3 / USB 4",
+      "max_gbps": 40,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Four speaker audio"
+    },
+    "microphones": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Studio-quality four-mic array"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/119892",
+      "https://support.apple.com/en-us/108043"
+    ]
+  },
+  {
+    "model": "iPad Pro 13-inch (M4)",
+    "family": "iPad Pro",
+    "year_introduced": 2024,
+    "release_date": "2024-05-15",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad16,5?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad16,5"
+      ],
+      "cellular": [
+        "iPad16,6"
+      ],
+      "a_numbers": [
+        "A2925",
+        "A2926",
+        "A3007"
+      ],
+      "confidence": "confirmed",
+      "note": null,
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad16,5.json",
+        "https://api.appledb.dev/device/iPad16,6.json",
+        "https://api.ipsw.me/v4/device/iPad16,5?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad16,6?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M4",
+    "cpu": {
+      "variants": [
+        {
+          "storage": "256GB, 512GB",
+          "total": 9,
+          "performance": 3,
+          "efficiency": 6,
+          "performance_label": "performance"
+        },
+        {
+          "storage": "1TB, 2TB",
+          "total": 10,
+          "performance": 4,
+          "efficiency": 6,
+          "performance_label": "performance"
+        }
+      ]
+    },
+    "gpu_cores": 10,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": [
+        8,
+        16
+      ],
+      "by_storage": {
+        "256GB, 512GB": 8,
+        "1TB, 2TB": 16
+      },
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": "Identifier does not separate tiers: Xcode lists -A/-B suffixes in its device table; whether hw.machine reports a suffix is unconfirmed.",
+      "sources": [
+        "https://support.apple.com/en-us/119891"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.0",
+      "lens": "TrueDepth, Center Stage",
+      "truedepth": true,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'Landscape' in camera name",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": true,
+      "max": "4K30",
+      "storage_limit": "1080p30 on 256GB",
+      "note": "Spec page lists ProRes capture. Apple's ProRes article 109041 does not name any iPad for recording; Camera app exposure not verified."
+    },
+    "apple_log": {
+      "value": false,
+      "apple_listed": false,
+      "basis": "Anecdotal 2024 user reports only (Blackmagic forum, MacRumors forum); Apple spec page silent.",
+      "sources": [
+        "https://support.apple.com/en-us/109041",
+        "https://forum.blackmagicdesign.com/viewtopic.php?p=1071592",
+        "https://forums.macrumors.com/threads/final-cut-camera-ipad-log-color-profile-can-it-be-used.2433563"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "8K H.264",
+        "HEVC",
+        "ProRes",
+        "ProRes RAW"
+      ],
+      "decode_extra": [
+        "AV1"
+      ],
+      "basis": "apple_spec Media Engine"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": true,
+    "usb": {
+      "connector": "Thunderbolt 3 / USB 4",
+      "max_gbps": 40,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Four speaker audio"
+    },
+    "microphones": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Studio-quality four-mic array"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/119891",
+      "https://support.apple.com/en-us/108043"
+    ]
+  },
+  {
+    "model": "iPad Pro 11-inch (M5)",
+    "family": "iPad Pro",
+    "year_introduced": 2025,
+    "release_date": "2025-10-22",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad17,1?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad17,1"
+      ],
+      "cellular": [
+        "iPad17,2"
+      ],
+      "a_numbers": [
+        "A3357",
+        "A3358",
+        "A3359"
+      ],
+      "confidence": "confirmed",
+      "note": "iPad17,2 (the simulator's identifier) is the CELLULAR model; Wi-Fi is one lower. DeviceKit PR #467 lists different numbers (11-inch iPad17,3/4); treated as wrong against AppleDB, ipsw.me, Xcode, EveryMac.",
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad17,1.json",
+        "https://api.appledb.dev/device/iPad17,2.json",
+        "https://api.ipsw.me/v4/device/iPad17,1?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad17,2?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M5",
+    "cpu": {
+      "variants": [
+        {
+          "storage": "256GB, 512GB",
+          "total": 9,
+          "performance": 3,
+          "efficiency": 6,
+          "performance_label": "super"
+        },
+        {
+          "storage": "1TB, 2TB",
+          "total": 10,
+          "performance": 4,
+          "efficiency": 6,
+          "performance_label": "super"
+        }
+      ]
+    },
+    "gpu_cores": 10,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": [
+        12,
+        16
+      ],
+      "by_storage": {
+        "256GB, 512GB": 12,
+        "1TB, 2TB": 16
+      },
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": "Identifier does not separate tiers: Xcode lists -A/-B suffixes in its device table; whether hw.machine reports a suffix is unconfirmed.",
+      "sources": [
+        "https://support.apple.com/en-us/125406"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.0",
+      "lens": "TrueDepth, Center Stage",
+      "truedepth": true,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'Landscape' in camera name",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": true,
+      "max": "4K30",
+      "storage_limit": "1080p30 on 256GB",
+      "note": "Spec page lists ProRes capture. Apple's ProRes article 109041 does not name any iPad for recording; Camera app exposure not verified."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC",
+        "ProRes",
+        "ProRes RAW"
+      ],
+      "decode_extra": [
+        "AV1"
+      ],
+      "basis": "apple_spec Media Engine"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": true,
+    "usb": {
+      "connector": "Thunderbolt 3 / USB 4",
+      "max_gbps": 40,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Four speaker audio"
+    },
+    "microphones": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Studio-quality four-mic array"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/125406",
+      "https://support.apple.com/en-us/108043",
+      "https://github.com/devicekit/DeviceKit/pull/467"
+    ]
+  },
+  {
+    "model": "iPad Pro 13-inch (M5)",
+    "family": "iPad Pro",
+    "year_introduced": 2025,
+    "release_date": "2025-10-22",
+    "ipados": {
+      "runs_ipados_26": true,
+      "qualifies_26_or_later": true,
+      "latest_firmware_seen": "27.2",
+      "note": null,
+      "sources": [
+        "https://forums.macrumors.com/threads/apple-says-ipados-26-is-compatible-with-these-ipad-models.2458450/",
+        "https://everymac.com/systems/apple/ipad/ipad-faq/ipados-26-supported-devices-ipad-system-requirements.html",
+        "https://api.ipsw.me/v4/device/iPad17,3?type=ipsw"
+      ]
+    },
+    "identifiers": {
+      "wifi": [
+        "iPad17,3"
+      ],
+      "cellular": [
+        "iPad17,4"
+      ],
+      "a_numbers": [
+        "A3360",
+        "A3361",
+        "A3362"
+      ],
+      "confidence": "confirmed",
+      "note": "iPad17,4 (the simulator's identifier) is the CELLULAR model; Wi-Fi is one lower. DeviceKit PR #467 lists different numbers (11-inch iPad17,3/4); treated as wrong against AppleDB, ipsw.me, Xcode, EveryMac.",
+      "sources": [
+        "https://support.apple.com/en-us/108043",
+        "https://everymac.com/devices/by-identifier/all-ipad-model-identifiers.html",
+        "https://api.appledb.dev/device/iPad17,3.json",
+        "https://api.appledb.dev/device/iPad17,4.json",
+        "https://api.ipsw.me/v4/device/iPad17,3?type=ipsw",
+        "https://api.ipsw.me/v4/device/iPad17,4?type=ipsw"
+      ],
+      "local_evidence": "Xcode 27.2 (27B52) Platforms/iPhoneOS.platform/usr/standalone/device_traits.db, read locally; iPhoneOS device table, not a simulator list"
+    },
+    "chip": "Apple M5",
+    "cpu": {
+      "variants": [
+        {
+          "storage": "256GB, 512GB",
+          "total": 9,
+          "performance": 3,
+          "efficiency": 6,
+          "performance_label": "super"
+        },
+        {
+          "storage": "1TB, 2TB",
+          "total": 10,
+          "performance": 4,
+          "efficiency": 6,
+          "performance_label": "super"
+        }
+      ]
+    },
+    "gpu_cores": 10,
+    "neural_engine_cores": 16,
+    "core_counts_basis": "apple_spec",
+    "ram": {
+      "gb": [
+        12,
+        16
+      ],
+      "by_storage": {
+        "256GB, 512GB": 12,
+        "1TB, 2TB": 16
+      },
+      "apple_stated": true,
+      "confidence": "confirmed",
+      "note": "Identifier does not separate tiers: Xcode lists -A/-B suffixes in its device table; whether hw.machine reports a suffix is unconfirmed.",
+      "sources": [
+        "https://support.apple.com/en-us/125407"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "Wide",
+        "mp": 12,
+        "aperture": "f/1.8",
+        "field_of_view_deg": null,
+        "stabilization": {
+          "optical_listed_by_apple": false,
+          "photo": "auto image stabilization",
+          "video": "cinematic (4K, 1080p, 720p)"
+        }
+      }
+    ],
+    "front_camera": {
+      "mp": 12,
+      "aperture": "f/2.0",
+      "lens": "TrueDepth, Center Stage",
+      "truedepth": true,
+      "landscape_placement": true,
+      "landscape_basis": "apple_spec: 'Landscape' in camera name",
+      "center_stage": true,
+      "note": null
+    },
+    "max_video_rear": {
+      "resolution": "4K",
+      "max_fps": 60,
+      "note": "slo-mo 1080p240"
+    },
+    "max_video_front": {
+      "resolution": "1080p",
+      "max_fps": 60,
+      "note": null
+    },
+    "prores": {
+      "recording_listed_by_apple": true,
+      "max": "4K30",
+      "storage_limit": "1080p30 on 256GB",
+      "note": "Spec page lists ProRes capture. Apple's ProRes article 109041 does not name any iPad for recording; Camera app exposure not verified."
+    },
+    "apple_log": {
+      "value": null,
+      "apple_listed": false,
+      "basis": "Not on Apple's spec page; 109041 mentions Log for iPhone only.",
+      "sources": [
+        "https://support.apple.com/en-us/109041"
+      ]
+    },
+    "hdr_video": {
+      "hdr_capture_listed_by_apple": false,
+      "extended_dynamic_range_rear": "up to 30 fps",
+      "extended_dynamic_range_front": "up to 30 fps",
+      "note": "Apple lists 'extended dynamic range' or 'Auto HDR', not an HDR/Dolby Vision capture format, on every iPad spec page."
+    },
+    "hardware_video_codecs": {
+      "encode": [
+        "H.264",
+        "HEVC",
+        "ProRes",
+        "ProRes RAW"
+      ],
+      "decode_extra": [
+        "AV1"
+      ],
+      "basis": "apple_spec Media Engine"
+    },
+    "video_formats_recorded": [
+      "HEVC",
+      "H.264"
+    ],
+    "lidar": true,
+    "usb": {
+      "connector": "Thunderbolt 3 / USB 4",
+      "max_gbps": 40,
+      "basis": "apple_spec",
+      "sources": []
+    },
+    "avcapture_multicam": {
+      "documented": false,
+      "value": null,
+      "note": "No per-model Apple documentation found; use AVCaptureMultiCamSession.isMultiCamSupported at runtime.",
+      "sources": [
+        "https://developer.apple.com/videos/play/wwdc2019/249/",
+        "https://developer.apple.com/documentation/avfoundation/avcapturemulticamsession/ismulticamsupported.md"
+      ]
+    },
+    "speakers": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Four speaker audio"
+    },
+    "microphones": {
+      "count": 4,
+      "count_basis": "apple_spec",
+      "description": "Studio-quality four-mic array"
+    },
+    "notes": null,
+    "sources": [
+      "https://support.apple.com/en-us/125407",
+      "https://support.apple.com/en-us/108043",
+      "https://github.com/devicekit/DeviceKit/pull/467"
+    ]
+  }
+]

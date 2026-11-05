@@ -6,6 +6,7 @@ import CoreImage.CIFilterBuiltins
 import Foundation
 import VideoToolbox
 import CameraQualityRender
+import LUTKit
 
 actor DualCapturePiPVideoProcessor {
     private let usesSoftwareRenderer: Bool
@@ -24,6 +25,8 @@ actor DualCapturePiPVideoProcessor {
         hudContext: RideHUDVideoCompositingContext? = nil,
         configurationTimeline: [PiPVideoLayoutSample] = [],
         requestedBitRate: Int? = nil,
+        look: CameraLUTItem? = nil,
+        lookIntensity: Double = 0,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         try Task.checkCancellation()
@@ -254,6 +257,8 @@ actor DualCapturePiPVideoProcessor {
             kCMFormatDescriptionExtension_TransferFunction
         ] as? String
         let sourceEstimatedBitRate = try await mainSource.load(.estimatedDataRate)
+        let mainLookProfile = CameraVideoColorProfile.read(from: mainFormatDescription)
+        let subLookProfile = CameraVideoColorProfile.read(from: try await subSource.load(.formatDescriptions).first)
         let instruction = DualCapturePiPInstruction(
             timeRange: CMTimeRange(start: .zero, duration: duration),
             mainTrackID: mainTrack.trackID,
@@ -268,7 +273,13 @@ actor DualCapturePiPVideoProcessor {
             hudContext: resolvedHUDContext,
             configurationTimeline: configurationTimeline,
             timelineOriginSeconds: compositionTimelineOriginSeconds,
-            mainTransferFunction: mainTransferFunction
+            mainTransferFunction: mainTransferFunction,
+            frameLook: look.map { item in
+                Self.frameLook(
+                    item: item, intensity: lookIntensity, sensor: metadataSnapshot?.sensorContext,
+                    mainProfile: mainLookProfile, subProfile: subLookProfile
+                )
+            }
         )
         let isHDRSource = CompositedVideoWriter.isHDR(mainFormatDescription)
         // REVTOP1027: iOS 26 `Configuration` value replaces the deprecated mutable composition.
@@ -354,6 +365,37 @@ actor DualCapturePiPVideoProcessor {
             throw CaptureError.captureFailed("PiP result video validation failed.")
         }
         return outputURL
+    }
+
+    /// OUTDEF1103: the same per-frame look as `CameraLUTVideoProcessor`, for each camera before composition.
+    nonisolated private static func frameLook(
+        item: CameraLUTItem,
+        intensity: Double,
+        sensor: CameraLUTSensorContext?,
+        mainProfile: CameraVideoColorProfile,
+        subProfile: CameraVideoColorProfile
+    ) -> DualCapturePiPFrameLook {
+        let amount = min(max(intensity, 0), 1)
+        let cube = CameraLUTRenderer.prepareCubeData(for: item)
+        let usesFaces = CameraFaceGuardEnabled.for(item)
+        let mainFaces = usesFaces ? CameraFaceRegionTracker(interval: 0.2) : nil
+        let subFaces = usesFaces ? CameraFaceRegionTracker(interval: 0.2) : nil
+        return { image, isMain, seconds in
+            let tracker = isMain ? mainFaces : subFaces
+            let faces = tracker?.faces(in: image, at: seconds) ?? []
+            return CameraLUTRenderer.filteredImage(
+                image.clampedToExtent(),
+                item: item,
+                intensity: amount,
+                colorContract: (isMain ? mainProfile : subProfile).colorContract,
+                preparedCubeData: cube,
+                canvas: image.extent,
+                faces: faces,
+                faceColors: faces.isEmpty ? nil : tracker?.latestColors,
+                sensor: sensor,
+                recipeTable: .required
+            )?.cropped(to: image.extent) ?? image
+        }
     }
 
     nonisolated private static func evenSize(_ size: CGSize) -> CGSize {
@@ -524,6 +566,7 @@ final class DualCapturePiPInstruction: NSObject, AVVideoCompositionInstructionPr
     let configurationTimeline: [PiPVideoLayoutSample]
     let timelineOriginSeconds: Double
     let mainTransferFunction: String?
+    let frameLook: DualCapturePiPFrameLook?
 
     init(
         timeRange: CMTimeRange,
@@ -539,7 +582,8 @@ final class DualCapturePiPInstruction: NSObject, AVVideoCompositionInstructionPr
         hudContext: RideHUDVideoCompositingContext?,
         configurationTimeline: [PiPVideoLayoutSample],
         timelineOriginSeconds: Double,
-        mainTransferFunction: String?
+        mainTransferFunction: String?,
+        frameLook: DualCapturePiPFrameLook? = nil
     ) {
         self.timeRange = timeRange
         self.mainTrackID = mainTrackID
@@ -555,9 +599,12 @@ final class DualCapturePiPInstruction: NSObject, AVVideoCompositionInstructionPr
         self.configurationTimeline = configurationTimeline
         self.timelineOriginSeconds = timelineOriginSeconds
         self.mainTransferFunction = mainTransferFunction
+        self.frameLook = frameLook
         self.requiredSourceTrackIDs = [NSNumber(value: mainTrackID), NSNumber(value: subTrackID)]
     }
 }
+
+typealias DualCapturePiPFrameLook = @Sendable (_ image: CIImage, _ isMain: Bool, _ seconds: Double) -> CIImage
 
 class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     class var outputPixelFormat: OSType { kCVPixelFormatType_32BGRA }
@@ -642,8 +689,14 @@ class DualCapturePiPCompositor: NSObject, AVVideoCompositing, @unchecked Sendabl
             fallback: instruction.configuration
         )
         let swapsMainAndInset = frameConfiguration.mainPane != instruction.configuration.mainPane
-        let mainImage = CIImage(cvPixelBuffer: swapsMainAndInset ? subBuffer : mainBuffer)
-        let subImage = CIImage(cvPixelBuffer: swapsMainAndInset ? mainBuffer : subBuffer)
+        var gradedMain = CIImage(cvPixelBuffer: mainBuffer)
+        var gradedSub = CIImage(cvPixelBuffer: subBuffer)
+        if let frameLook = instruction.frameLook {
+            gradedMain = frameLook(gradedMain, true, compositionSeconds)
+            gradedSub = frameLook(gradedSub, false, compositionSeconds)
+        }
+        let mainImage = swapsMainAndInset ? gradedSub : gradedMain
+        let subImage = swapsMainAndInset ? gradedMain : gradedSub
         let mainTransform = swapsMainAndInset ? instruction.subTransform : instruction.mainTransform
         let subTransform = swapsMainAndInset ? instruction.mainTransform : instruction.subTransform
         var output = Self.composeFrame(

@@ -26,7 +26,11 @@ git show 1903d9a:test.md
 
 - [ ] 레시피 LUT 4K60 실시간 녹화 [18]. 프로브의 `-ShotGuideUITestRecordingFPS`가 적용되지 않아 4K30으로 찍혔습니다.
 - [ ] Seoul 4K 사후 처리에 `lut_export_source_quality` 이벤트가 없습니다 [18]. 원본 비트레이트 경로를 탔는지 확인합니다.
-- [ ] 일반 영상 20초 검증 도구 오류 원인 [18]. 기기 검증은 -11832로 실패하지만 같은 파일은 Mac에서 607프레임 전부 디코딩됩니다(`build/validation/LUTRECIPE1102/validation-failed.mov`). 3초 파일은 통과합니다.
+- [ ] 일반 영상 20초 검증 도구 오류 원인 [18]. 기기 검증은 -11832로 실패하지만 같은 파일은 Mac에서 607프레임 전부 디코딩됩니다(`build/validation/LUTRECIPE1102/validation-failed.mov`). 3초 파일은 통과합니다. 4K30·4K60 60초 파일도 같은 실패인데 사진 앱 재생은 정상입니다(사용자 확인).
+- [ ] 저장본 비트레이트와 Horizon 해상도(LUT 없음 1230×922) [18]. 밝은 장면 Video + Berlin 6.6 Mbps, 어두운 장면 1.0 Mbps, iPhone 11은 22.6 Mbps. 차이 원인 미확인.
+- [ ] iPhone 11 4K60 실시간 LUT를 LUT별로 허용할지 [11]. Berlin은 7회 통과(10분 3.98초), Hanoi는 약 15% 프레임 부족. 지금은 30 fps까지만 켜서 4K60 Berlin 60초가 86.74초 걸립니다.
+- [ ] Dual Aspect + LUT 저장 중 앱이 강제 종료된 촬영의 복구 [18]. 프로브 다음 실행의 복구 작업이 0건이었습니다. 동시 내보내기가 멈춘 원인도 미확인(DAHANG1105, 한 번에 하나로 수정).
+- [ ] iPhone 18 미리보기 Dual Aspect + Berlin 2·3회차가 카메라 없이 측정된 원인 [18].
 - [ ] HUD·Dual Aspect 비트레이트: 최신 빌드로 직접 촬영 후 로그 확인 [18][손]. 명령은 `dv`.
 - [ ] Chart 측정과 Berlin·Dublin·Helsinki·Zurich 튜닝 [손]. 절차는 `docs/lut-recipe.md`.
 - [ ] Custom·가져온 LUT 튜닝 직접 조작, 실제 얼굴 색 [손]
@@ -59,7 +63,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] W0 나머지: iPhone 18 전체, 모드 전환, 트레이스. iPhone 11 결과와 재개 방법은 `docs/verification/LITE1103-W0.md`.
 - [ ] 최적안 후보 구현 여부: `idea.md`. 1순위 iPhone 11 실시간 LUT 켜기, 2순위 Dual Aspect + LUT 원본 저장, 3순위 복사본 자동 정리.
 - [ ] iPhone 11 Metal 대 Core Image CPU·색 재측정, 뜨거운 상태 실시간 LUT 10분, Multi Camera 10분 원본의 사진 앱 저장 확인(로그 복사 실패).
-- [ ] iPhone 11 Multi Camera·Creator 실시간 합성 `writer_backpressure`(렌더 0) 원인 확인. 결과: `docs/verification/LITE1103-IP11-BENCH.md`.
+- [ ] 결정: iPhone 11 실시간 합성은 끄고 실시간 LUT만 켤지(`LiveLUTPolicy` 분리), 중간 기종 범위. 합성 실패 원인 측정은 끝남. 결과: `docs/verification/LITE1103-IP11-BENCH.md`.
 - [ ] Multi Camera + Horizon 프로브 실패(사진 앱 ID 없음), Slow Motion `unsupported` 원인 확인.
 - [ ] Filter가 촬영 설정(LUT, PiP, HUD)을 읽는 기능. 지금은 저장본에 LUT와 HUD가 없고 `ride-hud.json`은 앱 안에만 있음.
 - [ ] Horizon 저장본 1514×2018 (4K 요청) 원인과, Horizon + 실시간 LUT 저장본에 LUT가 입혀졌는지 확인.
@@ -246,3 +250,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - 불확실: 게시본에 옛 이름·심박수 문구 잔존 (docs/app-support-privacy.md:104)
 - [ ] 빌드 120 TestFlight 설치 확인: 테스터 화면 노출 [손]
 - 불확실: 블루투스 UID 평문 저장, 확장 타깃 개인정보 매니페스트 미감사 (docs/review-2026-10-19/release-readiness.md:15)
+
+- [CORRUPT1105] 실시간 LUT NaN 수정의 실제 어두운 장면 촬영 검증(iPhone 11, 18). 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
+- [FINISH1105] 승인 후 합성의 실기기 확인(질문, 합성, 거절, 작업 파일 삭제)과 iPhone 18에 남은 측정 촬영 대기열 항목 정리. Dual Aspect + Berlin 저장 56.6초 원인. 기록: 같은 문서.
+- [LIVECOLOR1105] 번짐 수정의 HLG 전체 측정(iPhone 11, 18)과 실제 촬영 색 비교. 기록: 같은 문서.

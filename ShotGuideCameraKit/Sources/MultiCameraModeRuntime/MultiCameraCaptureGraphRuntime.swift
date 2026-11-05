@@ -49,6 +49,9 @@ public final class MultiCameraCaptureGraphRuntime {
     public private(set) var frontAudioRouteID: String?
     public private(set) var backAudioRouteID: String?
     public private(set) var isConfigured = false
+    /// EXTMIC1104: the audio session is on an external input, so the built-in position ports mean
+    /// nothing. Read when the graph is configured; both cameras share the one input.
+    public var prefersExternalAudioInput = false
 
     private let recordDiagnostic: @Sendable (String, [String: String]) -> Void
 
@@ -533,6 +536,11 @@ public final class MultiCameraCaptureGraphRuntime {
             ))
         }
 
+        if prefersExternalAudioInput,
+           let shared = candidates.first(where: { $0.position == .unspecified }) ?? candidates.first {
+            candidates = [shared]
+        }
+
         var connected: [Connected] = []
         for candidate in candidates {
             let output = AVCaptureAudioDataOutput()
@@ -568,6 +576,10 @@ public final class MultiCameraCaptureGraphRuntime {
                 channelCount: Int(channels)
             )
         }
+        recordDiagnostic("multicam_audio_ports", [
+            "ports": routingPorts.map { "\($0.id):\($0.channelCount)" }.joined(separator: ","),
+            "external": String(prefersExternalAudioInput)
+        ])
         let plan = AudioRoutingPlanner().plan(ports: routingPorts)
         let omniRouteID = connected.first { $0.candidate.position == .unspecified }?.candidate.id
         frontAudioRouteID = plan.frontPortID ?? omniRouteID ?? plan.backPortID

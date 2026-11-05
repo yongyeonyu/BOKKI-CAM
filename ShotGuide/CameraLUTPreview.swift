@@ -199,6 +199,17 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private weak var sensorDriver: CameraSensorDriver?
     private var liveFrameHandlerID: UUID?
     private var latestImage: CIImage?
+    private var latestPixelBuffer: CVPixelBuffer?
+    /// LITE1103: main thread only. The look for the viewfinder, one bake per look, intensity and sensor state.
+    private struct ViewfinderLUTKey: Equatable {
+        var look: String
+        var intensity: Double
+        var sensor: [Int]
+        var drawable: CGSize
+    }
+    private var viewfinderGrader: (key: ViewfinderLUTKey, grader: LiveLUTMetalGrader)?
+    private var viewfinderGraderBuilding: ViewfinderLUTKey?
+    private var viewfinderGraderBuiltUptime = 0.0
     private var latestOrientation: CameraOrientationResolution?
     private var item: CameraLUTItem?
     private var preparedCubeData: CameraPreparedLUTCube?
@@ -305,7 +316,10 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         renderLock.lock()
         let changed = displaySupportsExtendedDynamicRangeContent != supportsEDR
         displaySupportsExtendedDynamicRangeContent = supportsEDR
-        if changed { latestImage = nil }
+        if changed {
+            latestImage = nil
+            latestPixelBuffer = nil
+        }
         renderLock.unlock()
         if changed { metalView.setNeedsDisplay() }
     }
@@ -422,12 +436,14 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         if colorProfileChanged {
             latestImage = nil
+            latestPixelBuffer = nil
             latestValidDisplayImage = nil
             cachedColorSetup = nil
         }
         if driverChanged {
             liveFrameGeneration &+= 1
             latestImage = nil
+            latestPixelBuffer = nil
             latestValidDisplayImage = nil
             cachedColorSetup = nil
             acceptedFrameCount = 0
@@ -504,6 +520,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         segmentationGeneration &+= 1
         cachedColorSetup = nil
         latestImage = nil
+        latestPixelBuffer = nil
         latestSegmentationSample = nil
         segmentationWork.discardPending()
         latestBackgroundMaskSource = "unavailable"
@@ -649,6 +666,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             toneMapHDRInput: colorPlan.toneMapHDRInput
         )
         latestImage = previewImage
+        latestPixelBuffer = pixelBuffer
         latestImageUptime = now
         let requiresRegionalMask = regionalLUT?.hasEffect == true
         let requiresMask = backgroundOnly || requiresRegionalMask || softwareApertureActive
@@ -826,6 +844,12 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             finishRender(commandBuffer: nil)
             return
         }
+        if !requiresMask, !portraitMode, regionalLUT == nil, !isHDR, !colorPlan.toneMapHDRInput,
+           let item, drawViewfinderLUT(item: item, intensity: intensity, rotationAngle: rotationAngle, mirrored: mirrored,
+                                       fillsBounds: fillsBounds, drawable: drawable, commandBuffer: commandBuffer,
+                                       inputUptime: sourceInputUptime, startedUptime: renderStartedUptime) {
+            return
+        }
         var oriented = Self.orientedImage(source, rotationAngle: rotationAngle, mirrored: mirrored)
         if !portraitMode, portraitLighting != .natural, portraitLightingIntensity > 0 {
             if let backgroundMask {
@@ -865,6 +889,15 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 filtered = oriented
             }
         } else if let item {
+            // LITE1103: the look renders at the size on screen, not at the sensor's 12 MP. Finishes scale with
+            // the canvas; styles work on neighbouring pixels and keep the size their saved file has.
+            if !requiresMask, !portraitMode, CameraLUTFinish.finish(forIdentifier: item.id)?.stylize == nil {
+                let fit = view.drawableSize
+                let scaleX = fit.width / max(oriented.extent.width, 1)
+                let scaleY = fit.height / max(oriented.extent.height, 1)
+                let shrink = fillsBounds ? max(scaleX, scaleY) : min(scaleX, scaleY)
+                if shrink < 0.98 { oriented = oriented.transformed(by: CGAffineTransform(scaleX: shrink, y: shrink)) }
+            }
             // LUTFACE1101: faces come from a background detector a few times a second.
             let faces = !CameraFaceGuardEnabled.for(item) ? []
                 : CameraFaceGuardEnabled.measuredFaces.isEmpty ? faceRegionTracker.latestFaces(updatingWith: oriented)
@@ -877,7 +910,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 preparedCubeData: preparedCubeData,
                 faces: faces,
                 faceColors: faces.isEmpty ? nil : faceRegionTracker.latestColors,
-                sensor: CameraLUTSensorState.shared.current   // SENSLUT1101: live gain and white balance
+                sensor: CameraLUTSensorState.shared.current,   // SENSLUT1101: live gain and white balance
+                recipeTable: .whenReady   // LITE1103
             ) {
                 if backgroundOnly {
                     if let backgroundMask,
@@ -1015,6 +1049,75 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         commandBuffer.commit()
         recordHeartbeatIfNeeded()
+    }
+
+    /// LITE1103: a whole-frame look draws through the live grader's lattice instead of a Core Image graph per
+    /// frame. False falls through to Core Image: styles and Seoul's glow need neighbouring pixels, and a new look
+    /// or intensity shows through Core Image until its bake is ready. A sensor change keeps the last bake meanwhile.
+    private func drawViewfinderLUT(item: CameraLUTItem, intensity: Double, rotationAngle: CGFloat, mirrored: Bool,
+                                   fillsBounds: Bool, drawable: CAMetalDrawable, commandBuffer: MTLCommandBuffer,
+                                   inputUptime: TimeInterval, startedUptime: TimeInterval) -> Bool {
+        let degrees = Double(rotationAngle)
+        guard LiveLUTPolicy.viewfinderAllowed, !item.isIdentity, intensity > 0, item.cube.descriptor.dimension == .threeD,
+              degrees.truncatingRemainder(dividingBy: 90) == 0,
+              CameraLUTFaceGuard.softGlow(forIdentifier: item.id) == nil,
+              CameraLUTFinish.finish(forIdentifier: item.id)?.stylize == nil else { return false }
+        renderLock.lock()
+        let buffer = latestPixelBuffer
+        renderLock.unlock()
+        guard let buffer else { return false }
+        let sensorState = CameraLUTSensorState.shared.current
+        // A change the look can show: the adaptation runs from ISO 400 to 3200 and from 2800 to 9000 K.
+        var sensor = [-1, -1]
+        if let iso = sensorState?.iso { sensor[0] = Int((log2(min(max(iso, 400), 3200) / 400) * 3).rounded()) }
+        if let kelvin = sensorState?.colorTemperature { sensor[1] = Int((min(max(kelvin, 2800), 9000) / 300).rounded()) }
+        let key = ViewfinderLUTKey(look: item.id, intensity: intensity, sensor: sensor,
+                                   drawable: CGSize(width: drawable.texture.width, height: drawable.texture.height))
+        let now = ProcessInfo.processInfo.systemUptime
+        if viewfinderGrader?.key != key, viewfinderGraderBuilding == nil,
+           viewfinderGrader?.key.look != item.id || viewfinderGrader?.key.intensity != intensity
+            || viewfinderGrader?.key.drawable != key.drawable || now - viewfinderGraderBuiltUptime >= 3 {
+            viewfinderGraderBuilding = key
+            let drawableSize = key.drawable
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let start = ProcessInfo.processInfo.systemUptime
+                let grader = LiveLUTMetalGrader(item: item, intensity: intensity, sensor: sensorState)
+                let ready = grader?.prepareViewfinder(source: buffer, drawable: drawableSize) == true
+                CameraDiagnostics.shared.record("lut_viewfinder_grader_prepared", fields: [
+                    "look": item.id, "ok": String(ready),
+                    "bake_ms": String(Int((ProcessInfo.processInfo.systemUptime - start) * 1000))])
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.viewfinderGraderBuilding = nil
+                    self.viewfinderGraderBuiltUptime = ProcessInfo.processInfo.systemUptime
+                    if ready, let grader { self.viewfinderGrader = (key, grader) }
+                }
+            }
+        }
+        guard let current = viewfinderGrader, current.key.look == item.id, current.key.intensity == intensity,
+              current.key.drawable == key.drawable, current.grader.viewfinderIsPrepared(for: buffer) else { return false }
+        let faces = CameraFaceGuardEnabled.measuredFaces.isEmpty ? current.grader.liveFaces(in: buffer)
+            : CameraFaceGuardEnabled.measuredFaces
+        guard let keepAlive = current.grader.encodeViewfinder(
+            source: buffer, target: drawable.texture, commandBuffer: commandBuffer, rotationDegrees: degrees,
+            mirrored: mirrored, fillsBounds: fillsBounds, faces: faces, faceColors: current.grader.liveFaceColors) else { return false }
+        if CameraPerformanceProbe.enabled {
+            let probe = CameraPerformanceProbe.shared
+            probe.recordLatency(.previewQueueWait, milliseconds: (startedUptime - inputUptime) * 1_000)
+            probe.recordLatency(.previewEncode, milliseconds: (ProcessInfo.processInfo.systemUptime - startedUptime) * 1_000)
+            probe.observePresentation(of: drawable, inputUptime: inputUptime)
+        }
+        renderLock.lock()
+        inFlightEncodeDurationMs = 0
+        submittedFrameCount += 1
+        renderLock.unlock()
+        commandBuffer.present(drawable)
+        commandBuffer.addCompletedHandler { [weak self] commandBuffer in
+            withExtendedLifetime(keepAlive) { self?.finishRender(commandBuffer: commandBuffer) }
+        }
+        commandBuffer.commit()
+        recordHeartbeatIfNeeded()
+        return true
     }
 
     /// Must be called with `renderLock` held: the cache is written from the
@@ -1327,6 +1430,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             latestSegmentationSample = nil
             // RVWAP1015A: invalidation cannot release a still-running Vision worker.
             latestImage = nil
+            latestPixelBuffer = nil
             consecutiveRenderFailures = 0
             firstRenderFailureUptime = nil
             rendererFailureReported = false

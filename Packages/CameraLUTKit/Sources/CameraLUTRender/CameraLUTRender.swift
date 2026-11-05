@@ -111,7 +111,8 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         faces: [CGRect] = [],
         faceColors: CameraLUTFaceColors? = nil,   // LUTFACE1102: nil corrects at full weight
         sensor: CameraLUTSensorContext? = nil,
-        includesFinish: Bool = true   // SAVEHW1101: the live grade bakes the colour part alone
+        includesFinish: Bool = true,   // SAVEHW1101: the live grade bakes the colour part alone
+        recipeTable: CameraLUTRecipeTable = .off   // LITE1103: a table cannot hold values past 1, so SDR only
     ) throws -> CIImage {
         try validate(colorContract)
         let amount = LUTIntensity.clamped(intensity)
@@ -120,7 +121,8 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         let corrected = CameraLUTInputCorrection.corrected(input, lutID: CameraLUTRecipe.baseIdentifier(lut.descriptor.identifier))
         // LUTRECIPE1102: the look's colour formula works on the camera's colours, before its cube.
         let recipe = CameraLUTRecipe.recipe(forIdentifier: lut.descriptor.identifier)
-        let source = recipe?.apply(to: corrected, amount: amount) ?? corrected
+        let table = colorContract.input.dynamicRange == .hdr ? CameraLUTRecipeTable.off : recipeTable
+        let source = recipe?.applyTable(to: corrected, amount: amount, mode: table) ?? corrected
         let replacesCube = recipe?.replacesCube == true
         // Trust a caller-supplied preparedCube without re-fingerprinting the
         // full 64^3 cube: hashing ~786k floats on every call is a per-frame
@@ -154,7 +156,7 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         func blended(_ lighter: Double) -> CIImage {
             // A formula-only look scales the formula itself; the frame's own pass is `source`.
             if replacesCube, let recipe {
-                return lighter == amount ? source : recipe.apply(to: corrected, amount: lighter)
+                return lighter == amount ? source : recipe.applyTable(to: corrected, amount: lighter, mode: table)
             }
             let amount = lighter
             guard amount < 1 else { return cubed }

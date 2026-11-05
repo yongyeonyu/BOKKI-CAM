@@ -149,7 +149,8 @@ final class DeferredCaptureProcessingTests: XCTestCase {
             ResourceSnapshot(activeProcessorCount: 8, hardwareCost: 0.9, availableMemoryBytes: 2_048 * mib, hardwareEncoderCount: 2),
             ResourceSnapshot(activeProcessorCount: 8, availableMemoryBytes: 0, hardwareEncoderCount: 2)
         ] { XCTAssertEqual(plan(snapshot).maximumConcurrentVideoExports, 1) }
-        XCTAssertFalse(plan(ResourceSnapshot(thermalState: .serious, availableMemoryBytes: 2_048 * mib)).usesGPU)
+        XCTAssertTrue(plan(ResourceSnapshot(thermalState: .serious, availableMemoryBytes: 2_048 * mib)).usesGPU)
+        XCTAssertFalse(plan(ResourceSnapshot(thermalState: .critical, availableMemoryBytes: 2_048 * mib)).usesGPU)
         XCTAssertTrue(plan(ResourceSnapshot(activeProcessorCount: 8, thermalState: .fair,
                                            availableMemoryBytes: 2_048 * mib, hardwareEncoderCount: 2)).usesGPU)
     }

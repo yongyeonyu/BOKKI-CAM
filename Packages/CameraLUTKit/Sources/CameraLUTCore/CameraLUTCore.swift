@@ -376,6 +376,13 @@ public struct CubeLUTParser: Sendable {
     public init() {}
 
     public func parse(_ text: String, identifier: String = "custom", name: String = "Custom", source: LUTSource = .userImported) throws -> CubeLUT {
+        // LITE1103: an ordinary file needs no per-line strings. Anything unusual goes through the full parser below,
+        // so it decides what is accepted and which error is thrown.
+        if let cube = fastCube(text, identifier: identifier, name: name, source: source) { return cube }
+        return try parseLineByLine(text, identifier: identifier, name: name, source: source)
+    }
+
+    func parseLineByLine(_ text: String, identifier: String = "custom", name: String = "Custom", source: LUTSource = .userImported) throws -> CubeLUT {
         var title: String?
         var dimension: LUTDimension?
         var size: Int?
@@ -425,6 +432,98 @@ public struct CubeLUTParser: Sendable {
         let descriptor = LUTDescriptor(identifier: identifier, name: name, source: source, dimension: dimension, size: size)
         return try CubeLUT(descriptor: descriptor, title: title, domainMinimum: domainMinimum, domainMaximum: domainMaximum, values: values)
     }
+}
+
+extension CubeLUTParser {
+    /// Plain-ASCII `.cube` files only: comment lines, `TITLE "…"`, one `LUT_3D_SIZE`, and three plain decimals per line.
+    fileprivate func fastCube(_ text: String, identifier: String, name: String, source: LUTSource) -> CubeLUT? {
+        var text = text
+        return text.withUTF8 { bytes -> CubeLUT? in
+            var title: String?
+            var size: Int?
+            var values: [LUTRGB] = []
+            var index = 0
+            let count = bytes.count
+            while index < count {
+                var end = index
+                while end < count, bytes[end] != 10, bytes[end] != 13 {
+                    guard bytes[end] < 128, bytes[end] != 11, bytes[end] != 12 else { return nil }
+                    end += 1
+                }
+                defer { index = end + 1 }
+                var start = index
+                while start < end, bytes[start] == 32 || bytes[start] == 9 { start += 1 }
+                if start == end || bytes[start] == 35 { continue }
+                let first = bytes[start]
+                if first >= 48 && first <= 57 || first == 46 || first == 45 {
+                    guard size != nil, let rgb = Self.rgb(bytes, from: start, to: end) else { return nil }
+                    values.append(rgb)
+                    continue
+                }
+                let line = String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<end]), as: UTF8.self)
+                if line.contains("#") { return nil }
+                if line.hasPrefix("TITLE ") {
+                    guard title == nil, values.isEmpty, size == nil else { return nil }
+                    let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+                    guard parts.count >= 2 else { return nil }
+                    title = parts.dropFirst().joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                } else if line.hasPrefix("LUT_3D_SIZE ") {
+                    let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                    guard size == nil, parts.count == 2, let parsed = Int(parts[1]), parsed >= 2, parsed <= 256 else { return nil }
+                    size = parsed
+                    values.reserveCapacity(parsed * parsed * parsed)
+                } else {
+                    return nil
+                }
+            }
+            guard let size, values.count == size * size * size,
+                  let minimum = try? LUTRGB(red: 0, green: 0, blue: 0),
+                  let maximum = try? LUTRGB(red: 1, green: 1, blue: 1) else { return nil }
+            let descriptor = LUTDescriptor(identifier: identifier, name: name, source: source, dimension: .threeD, size: size)
+            return try? CubeLUT(descriptor: descriptor, title: title, domainMinimum: minimum, domainMaximum: maximum, values: values)
+        }
+    }
+
+    /// Three numbers and nothing else, or nil.
+    private static func rgb(_ bytes: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int) -> LUTRGB? {
+        var index = start
+        guard let red = number(bytes, &index, end), let green = number(bytes, &index, end), let blue = number(bytes, &index, end) else { return nil }
+        while index < end {
+            guard bytes[index] == 32 || bytes[index] == 9 else { return nil }
+            index += 1
+        }
+        return try? LUTRGB(red: red, green: green, blue: blue)
+    }
+
+    /// A plain decimal, correctly rounded: at most 15 digits over a power of ten that a Double holds exactly.
+    /// Exponents and longer numbers return nil and the full parser reads the file.
+    private static func number(_ bytes: UnsafeBufferPointer<UInt8>, _ index: inout Int, _ end: Int) -> Double? {
+        while index < end, bytes[index] == 32 || bytes[index] == 9 { index += 1 }
+        guard index < end else { return nil }
+        let negative = bytes[index] == 45
+        if negative { index += 1 }
+        var mantissa: UInt64 = 0, digits = 0, decimals = 0, seenPoint = false
+        while index < end, bytes[index] != 32, bytes[index] != 9 {
+            let byte = bytes[index]
+            if byte == 46 {
+                guard !seenPoint else { return nil }
+                seenPoint = true
+            } else if byte >= 48, byte <= 57 {
+                mantissa = mantissa * 10 + UInt64(byte - 48)
+                digits += 1
+                if seenPoint { decimals += 1 }
+                guard digits <= 15 else { return nil }
+            } else {
+                return nil
+            }
+            index += 1
+        }
+        guard digits > 0, decimals < powersOfTen.count else { return nil }
+        let value = Double(mantissa) / powersOfTen[decimals]
+        return negative ? -value : value
+    }
+
+    private static let powersOfTen: [Double] = (0...15).map { pow(10, Double($0)) }
 }
 
 public enum LUTCatalog {

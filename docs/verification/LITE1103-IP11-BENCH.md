@@ -113,7 +113,7 @@ Multi Camera·Creator 4K+4K (실시간 합성 요청):
 | Creator 원본만 | 60초 | 요청 안 함 | 사진 앱 ID 2개, Stop→원본 1.37초 | 0 |
 | Multi Camera + Berlin | 10분 | 실패 `writer_backpressure`, 렌더 0 | 18,016 / 18,020프레임, 누락 0. **사진 앱 저장은 미확인** | 2 |
 
-- 실시간 합성은 iPhone 11 4K+4K에서 한 프레임도 렌더하지 못하고 시작 직후 실패로 끝납니다. 콜백 예산 64 MiB에 최대 62.3 MB가 잡혀, 첫 렌더 전에 예산이 찬 것으로 추정합니다. 원인은 코드 변경으로 확인하지 않았습니다.
+- 실시간 합성은 iPhone 11 4K+4K에서 시작 직후 실패로 끝납니다. 2026-11-05 시작 구간 측정(코드는 측정 뒤 되돌림): 파일 기록기 준비 전 약 300 ms에 카메라 프레임이 쌓여 예산 64 MiB, 149 MB, 299 MB 모두 렌더 0으로 실패. 시작 프레임을 버리게 바꾸면 렌더가 시작되지만 4프레임 뒤 `stale_subframe_timestamp`로 실패, 인코딩 0. 첫 렌더 약 96 ms, 다음 3프레임 평균 약 35 ms로 프레임 예산 33 ms를 넘어 표본은 적지만 계속 유지는 어려워 보입니다. 장시간 유지는 측정하지 못했습니다.
 - 10분 Multi Camera는 로그 복사가 두 번 실패(6,414,228바이트 중 6,000,000에서 끊김)해 원본 저장 이벤트를 읽지 못했습니다. 측정 시점의 작업은 `Saving Original`이었습니다.
 - 수신기 없는 Multi Camera·Creator: 내장 포트(`front-0`, `back-0`, `unspecified-0`, `external=false`)로 5번 시작·녹화했고 오디오 쓰기 실패 0입니다. 저장본 소리는 확인하지 않았습니다.
 
@@ -164,3 +164,91 @@ python3 -I Scripts/lite_w0_measure.py 00008030-001628201AD2802E <out> 3 video-no
 ```
 
 `build/validation/`은 커밋되지 않으므로 큐 정의는 `data/LITE1103-ip11/`의 `*.queue.json`에 함께 둡니다.
+
+## 뜨거운 상태 재측정 (2026-11-05, 미커밋 빌드 `app-dahang`)
+
+충전 중, 책상 위, 10분 항목을 쉬지 않고 이어서 실행했습니다. 발열은 2(`serious`)까지 올랐고 3은 없었습니다.
+
+| 조합 (모두 4K60 16:9, 10분) | Stop→저장 | 콜백 p95 | 전달 프레임 / 누락 추정 | LUT 적용 / 파일 프레임 |
+|---|---|---|---|---|
+| Berlin, 5회 | 3.52~5.38초 | 15.5~16.0 ms | 36,132~36,177 / 5~10 | 36,013 / 36,013 (로그 있는 1회) |
+| Hanoi, 5회 | 5.17~5.81초 | 23.25~23.875 ms | 30,531~31,426 / 4,769~5,671 | 30,852~31,250 / 약 36,013 (로그 있는 3회) |
+
+Multi Camera 실시간 합성은 Berlin, HUD 모두 렌더 0, `writer_backpressure`로 다시 실패했습니다. 원본 저장 수는 이번 실패에서 프로브가 읽지 못했습니다.
+
+- **파일 프레임 수로 판정하면 안 됩니다.** 저장 단계가 빠진 자리를 앞 프레임으로 채워(`held_video_frames`) 파일은 약 36,010프레임이 됩니다. 4K60 Hanoi의 약 5,000프레임은 반복 프레임으로 추정합니다. 반복 수를 직접 읽지는 못했습니다.
+- **열보다 프레임당 비용 문제로 보입니다.** Hanoi 콜백 p95는 식은 4K30에서 24.5~25.25 ms, 발열 2의 4K60에서 23.25~23.875 ms로 비슷합니다. 4K60 예산 16.7 ms를 넘고 4K30 예산 33 ms 안입니다.
+- **4K30 뜨거운 상태:** 아래 별도 표. 위 시도에서는 프로브가 자동 설정 기기에서 4K60을 찍었고, 프로브를 고쳐 다시 쟀습니다.
+- **결과 버림:** `hot30-hanoi-2`, `hot30b-hanoi-1`은 스크립트가 00:24의 이전 보고서를 새 결과로 읽었습니다. 큐 항목 사이 약 4분 지연 뒤 발생.
+
+### 4K30 실시간 LUT, 앱 정책 기본값 (`app-hwgate`, override 없음)
+
+4K60 10분으로 달군 뒤 쉬지 않고 실행했습니다. 발열은 2로 시작해 1 이하로 내려갔습니다. 4K30 자체로는 발열 2를 유지하지 않았습니다.
+
+| 조합 (16:9, 10분) | Stop→저장 | 콜백 p95 | 전달 / 누락 추정 | LUT 적용 / 파일 프레임 | 발열 시작→끝 |
+|---|---|---|---|---|---|
+| Hanoi 1회차 | 2.70초 | 22.375 ms | 18,054 / 5 | 로그 없음 / 18,007 | 2→1 |
+| Hanoi 2회차 | 2.62초 | 23.0 ms | 18,055 / 3 | 18,011 / 18,007 | 1→1 |
+| Berlin | 2.88초 | 16.125 ms | 18,058 / 3 | 로그 없음 / 18,006 | 1→0 |
+
+4K60 Berlin은 정책상 Stop 뒤 렌더가 되어 60초 촬영에 86.74초입니다(3,611프레임). 실시간일 때는 10분에 3.98초입니다.
+
+### 미리보기 재측정 (`app-apicam`, 3회 평균, 60초당 CPU)
+
+| 조건 | Metal | Core Image | 줄어든 양 | 최대 메모리 (Metal / CI) |
+|---|---|---|---|---|
+| Video, LUT 없음 | 9.2초 | - | - | 200 MB |
+| Video + Berlin | 27.4초 | 33.3초 | 18% | 약 410 MB / 387 MB |
+| Video + Hanoi | 28.5초 | 35.4초 | 19% | 약 426 MB / 371 MB |
+| Multi Camera + Berlin | 31.9초 | 40.7초 | 22% | 약 406 MB / 342 MB |
+
+iPhone 18은 같은 조건에서 약 50% 줄었습니다. 화면 간격은 모두 p95 16.7 ms입니다. 색 차이는 이번에 재지 않았습니다.
+
+### Multi Camera + Horizon (프로브 수정 후, 60초)
+
+저장 1.80초, 두 파일 모두 1514×2692. **파일 프레임 1,431과 1,432로 23.7 fps입니다. 요청은 30 fps라 약 20% 부족합니다.** 1회 측정입니다.
+
+
+## 실시간 LUT 영상 손상 (CORRUPT1105, 2026-11-05)
+
+- **증상:** iPhone 11, 4K60, 어두운 방(ISO 3074). Los Angeles와 Oslo 60초 영상이 흑백 노이즈로 기록됐습니다. Los Angeles는 6.28 GB(896 Mbps)로 확인했고, 사진 앱이 둘 다 `PHPhotosError 3302`로 거부했습니다. LUT 전 원본은 없습니다.
+- **원인:** 긴 색 공식(`shaped`)이 순수 검은색에서 `atan(0, 0)`을 계산합니다. iPhone 11 GPU에서 이 값이 NaN이 되어 색 변환 표의 검은색 칸(0,0,0)에 들어가고, 어두운 픽셀이 이 칸을 거치며 깨집니다. NaN이 나온 15개 LUT와 긴 공식을 쓰는 15개 LUT가 정확히 일치합니다. Mac GPU에서는 재현되지 않습니다.
+- **대상:** amsterdam_cross, budapest_bleach, copenhagen_blossom, dubai_cyber, hero_cinema, kyoto_film, las_vegas_flip, marrakech_desert, miami_neon, oslo_fjord, porto_film, prague_dusk, singapore_neon, vienna_duotone, zurich_gold.
+- **재현 (합성 어두운 프레임, `-ShotGuideUITestLiveLUTBakeStress`, `build/validation/LITE1103/bake-stress5.json`):** NaN을 두면 Los Angeles와 Oslo에서 표본 픽셀의 18%(41,219 / 230,400)가 흰색이 됩니다. 걸러 내면 0개입니다. NaN이 없는 Hanoi는 두 경우 모두 0개입니다.
+- **수정:** `CameraLUTRecipe.swift` 공식의 `atan` 입력에 0.000001을 더했습니다(`CameraLUTStylize`와 같은 방식). 표를 만들 때 NaN을 걸러 내는 처리도 안전장치로 남겼습니다.
+- **수정 후 (`app-nanfix`, iPhone 11):** 표 생성 3,000회에서 NaN 0건(수정 전 932건), 걸러 내기를 끈 합성 어두운 프레임의 흰 픽셀 0(`bake-stress-nanfix.json`).
+- **색 비교 (`parity-nanfix.json`, 수정 전 `parity-hwgate3.json`, 같은 합성 프레임, 860건):** 수정 전에는 15개 LUT에서 p99 ΔE 50 초과가 238건, 수정 후 0건입니다. 긴 공식을 쓰지 않는 LUT 중 스타일 LUT를 뺀 380건은 전후 차이가 평균 0.002 이하로, 셰이더 속도 개선과 표 형식 변경은 색을 바꾸지 않았습니다.
+- **미확인:** 실제 카메라의 어두운 장면 촬영, iPhone 18. Core Image 후처리 경로와 BOKKI Filter는 같은 공식을 쓰므로 같이 고쳐지지만, 수정 전에 실제로 깨졌는지 따로 재지 않았습니다. 빌드 121에는 이 문제가 있고, 빌드 122에서 공식 수정만 배포했습니다.
+
+- **배포 (빌드 122):** `9697b1f` + `build/validation/HOTFIX122/hotfix122.patch`. 올리기 전 같은 코드의 측정 빌드로 색 비교를 돌려 iPhone 11, 18 모두 p99 ΔE 50 초과 0건(`parity-ip11.json`, `parity-ip18.json`). UPLOAD SUCCEEDED, Delivery `38bb0bc5-83ba-4c4c-ba27-a9c7884fd931`, VALID, BOKKI CAM Internal 목록 확인(`verification.json`). 테스터 화면 노출은 확인하지 못했습니다. 이 수정은 커밋되어 있지 않습니다.
+
+## 실시간과 후처리의 색 차이 (LIVECOLOR1105, 2026-11-06)
+
+- **원인:** 공식 LUT는 색 범위를 넘는 값(0 미만, 1 초과)을 남깁니다. Core Image는 번짐을 합칠 때 이 값을 0과 1로 맞추는 것으로 측정과 맞고, 실시간 셰이더는 그대로 계산했습니다. 음수가 번짐을 삼켜 강한 색이 원색으로 포화됐고, HDR에서는 1 초과가 그대로 남아 차이가 컸습니다.
+- **수정:** `HorizonLockShaders.metal`의 `liveLUTLight`에서 번짐 합성 전에 범위를 맞춥니다.
+- **결과 (iPhone 11, 합성 프레임, 평균 ΔE, 전 → 후):** Singapore P3 2.52 → 0.22, Dubai P3 2.38 → 0.23, Prague P3 1.41 → 0.22, Porto P3 2.00 → 1.00, Prague HLG 4.86 → 0.27. 전체 중앙값은 나빠지지 않았습니다.
+- **기각한 가설:** RGB를 자르지 않고 YUV로 쓰는 변경은 차이를 키워 되돌렸습니다.
+- **주의:** 번짐이 있는 공식 LUT는 HDR에서도 1(SDR 흰색)에서 잘립니다. 후처리가 원래 그렇게 동작하며, 실시간을 거기에 맞췄습니다.
+- **iPhone 18 (`parity-livecolor3-ip18.json`, 860건 완료):** HLG 평균 ΔE 최대 0.55(Porto), P3 최대 1.01(Porto), p99 50 초과 0건.
+- **iPhone 18 실제 촬영 (`IP11NIGHT1101/ip18real`, 4K60 60초, ISO 877~1032 확인분):** Los Angeles, Oslo, Dubai, Singapore, Miami, Kyoto, Hanoi, Zurich 모두 저장 완료. 프레임 3,625~3,630, 누락 3~4, GPU p95 3.75~6.25 ms, 표 NaN 기록 없음, 정지 후 저장 약 1초. 저장본 화면은 눈으로 확인하지 못했습니다.
+- **미확인:** iPhone 11 HLG는 발열로 일부만 끝났습니다(`parity-livecolor3.json`). 손상이 난 ISO 3074 수준의 어두운 촬영과 실시간·후처리 실제 촬영 색 비교는 하지 않았습니다.
+
+## iPhone 18 회귀 측정 (2026-11-06, `IP11NIGHT1101/ip18reg`, `ip18fix`)
+
+60초 촬영, 4K 요청. 측정 빌드는 Release + 프로브입니다.
+
+| 항목 | 결과 | 정지→저장 |
+|---|---|---|
+| Video | 완료, 누락 2 | 0.96초 |
+| Video + Hanoi | 완료, 누락 14 | 0.89초 |
+| Horizon | 완료, 누락 36, 1640×1230 | 0.82초 |
+| Multi Camera | 완료 | 1.16초 |
+| Multi Camera + Horizon | 수정 후 완료, 파일 2개, 1230×2188 | 1.02초 |
+| Dual Aspect + Berlin | 완료 | 56.6초 |
+| Creator | 완료 | 1.11초 |
+
+- **FINISH1105 회귀 (수정함):** 승인 흐름이 Multi Camera + Horizon 촬영도 붙잡아, 원본 저장 대상이 없는 채로 사진 앱에 아무것도 저장되지 않았습니다(`ip18reg`의 시간 초과). Horizon 촬영은 승인 흐름에서 제외했습니다. 이 조합에서 PiP 합성 제안은 나오지 않습니다. 빌드 122에는 이 문제가 없습니다.
+- **기기에 남은 것:** 실패한 측정 촬영의 작업 파일이 iPhone 18 처리 대기열에 "Waiting for Approval"로 남아 있을 수 있습니다. 지우지 않았습니다.
+- **Dual Aspect + Berlin 56.6초:** 빌드 비교 측정이 없어 이번 변경의 영향인지 판단하지 못했습니다.
+- **BOKKI Filter:** 엔진 공개 API에 `CameraLUTRecipeTable` 추가. Filter Release 빌드 성공(서명 없이).
+

@@ -18,7 +18,7 @@ import Testing
 @Test func bundledDeviceCatalogRequiresRuntimeCapabilityProbe() throws {
     let catalog = try DeviceCapabilityCatalog.bundled()
     let profile = try #require(catalog.profile(machineIdentifier: "iPhone15,2"))
-    #expect(catalog.catalogVersion == "2.1.0")
+    #expect(catalog.catalogVersion == "2.2.0")
     #expect(catalog.verifiedOS == "iOS/iPadOS 26")
     #expect(profile.cameraRoles == [.backUltraWide, .backWide, .backTelephoto, .front])
     #expect(profile.runtimeProbeRequired)
@@ -42,6 +42,13 @@ import Testing
     #expect(catalog.profile(machineIdentifier: "iPhone15,2")?.verificationStatus == .unverified)
     #expect(catalog.profile(machineIdentifier: "iPhone15,3")?.verificationStatus == .unverified)
     #expect(catalog.profile(machineIdentifier: "iPad14,6")?.verificationStatus == .verified)
+    // HWGATE1105: real device identifiers, 18 Pro Max under both of its own.
+    #expect(catalog.profile(machineIdentifier: "iPhone18,3")?.profileID == "iphone-17")
+    #expect(catalog.profile(machineIdentifier: "iPhone18,1")?.profileID == "iphone-17-pro")
+    for machineIdentifier in ["iPhone19,2", "iPhone19,3", "iPhone19,7"] {
+        #expect(catalog.profile(machineIdentifier: machineIdentifier)?.profileID == "iphone-18-pro")
+    }
+    #expect(catalog.profile(machineIdentifier: "iPhone19,4")?.profileID == "iphone-duo")
 }
 
 @Test func catalogValidatorRejectsDuplicateMachineIdentifiers() throws {

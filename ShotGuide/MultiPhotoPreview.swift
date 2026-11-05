@@ -1652,7 +1652,8 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
                 item: item,
                 intensity: renderState.3,
                 colorContract: colorContract,
-                preparedCubeData: renderState.2
+                preparedCubeData: renderState.2,
+                recipeTable: .whenReady   // LITE1103
             ) ?? oriented
         } ?? oriented
         let destination = CGRect(origin: .zero, size: view.drawableSize)

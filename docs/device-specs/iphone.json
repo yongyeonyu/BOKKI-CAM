@@ -1,0 +1,4218 @@
+[
+  {
+    "model": "iPhone 11",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone12,1"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "n104ap"
+    ],
+    "a_numbers_apple": [
+      "A2111",
+      "A2223",
+      "A2221"
+    ],
+    "chip": "A13 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 8,
+    "ram_gb": {
+      "value": 4,
+      "confidence": "single-source",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.8",
+        "stabilization": "OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.4",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/2.2",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": null,
+      "dolby_vision_front_max": null,
+      "cinematic_rear_max": null,
+      "cinematic_front_max": null,
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": null,
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [
+      "USB speed: not stated by Apple."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/111865",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 11 Pro",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone12,3"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d421ap"
+    ],
+    "a_numbers_apple": [
+      "A2160",
+      "A2217",
+      "A2215"
+    ],
+    "chip": "A13 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 8,
+    "ram_gb": {
+      "value": 4,
+      "confidence": "single-source",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.4",
+        "stabilization": null
+      },
+      {
+        "role": "wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.8",
+        "stabilization": "OIS (dual OIS with telephoto)"
+      },
+      {
+        "role": "telephoto_2x",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.0",
+        "stabilization": "OIS (dual OIS with wide)"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/2.2",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": null,
+      "dolby_vision_front_max": null,
+      "cinematic_rear_max": null,
+      "cinematic_front_max": null,
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": null,
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [
+      "cpu_performance_cores",
+      "cpu_efficiency_cores",
+      "gpu_cores",
+      "neural_engine_cores"
+    ],
+    "notes": [
+      "Page omits core counts; values taken from the same-chip model page (inferred, marked in inferred_fields)",
+      "Apple front list omits 25 fps 4K. No Dolby Vision or cinematic listed."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/111879",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 11 Pro Max",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone12,5"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d431ap"
+    ],
+    "a_numbers_apple": [
+      "A2161",
+      "A2220",
+      "A2218"
+    ],
+    "chip": "A13 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 8,
+    "ram_gb": {
+      "value": 4,
+      "confidence": "single-source",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.4",
+        "stabilization": null
+      },
+      {
+        "role": "wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.8",
+        "stabilization": "OIS (dual OIS with telephoto)"
+      },
+      {
+        "role": "telephoto_2x",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.0",
+        "stabilization": "OIS (dual OIS with wide)"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/2.2",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": null,
+      "dolby_vision_front_max": null,
+      "cinematic_rear_max": null,
+      "cinematic_front_max": null,
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": null,
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [
+      "cpu_performance_cores",
+      "cpu_efficiency_cores",
+      "gpu_cores",
+      "neural_engine_cores"
+    ],
+    "notes": [
+      "Page omits core counts; values taken from the same-chip model page (inferred, marked in inferred_fields)",
+      "Apple front list omits 25 fps 4K. No Dolby Vision or cinematic listed."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/111878",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone SE (2nd generation)",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone12,8"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d79ap"
+    ],
+    "a_numbers_apple": [
+      "A2275",
+      "A2298",
+      "A2296"
+    ],
+    "chip": "A13 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 8,
+    "ram_gb": {
+      "value": 3,
+      "confidence": "single-source",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.8",
+        "stabilization": "OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 7,
+        "aperture": "f/2.2",
+        "truedepth": false,
+        "note": "Not TrueDepth; Touch ID device"
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": null,
+      "front_1080p_max_fps": 30,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": null,
+      "dolby_vision_front_max": null,
+      "cinematic_rear_max": null,
+      "cinematic_front_max": null,
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": null,
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": null
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [
+      "Xcode memory class is 4 for this model while EveryMac lists 3 GB; class <6 does not map to GB. RAM is single-source."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/111882",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 12 mini",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone13,1"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d52gap"
+    ],
+    "a_numbers_apple": [
+      "A2176",
+      "A2398",
+      "A2400",
+      "A2399"
+    ],
+    "chip": "A14 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 4,
+      "confidence": "single-source",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "wide_main",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.6",
+        "stabilization": "OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.4",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/2.2",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K30",
+      "dolby_vision_front_max": "4K30",
+      "cinematic_rear_max": null,
+      "cinematic_front_max": null,
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": null,
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/111877",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 12",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone13,2"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d53gap"
+    ],
+    "a_numbers_apple": [
+      "A2172",
+      "A2402",
+      "A2404",
+      "A2403"
+    ],
+    "chip": "A14 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 4,
+      "confidence": "single-source",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "wide_main",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.6",
+        "stabilization": "OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.4",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/2.2",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K30",
+      "dolby_vision_front_max": "4K30",
+      "cinematic_rear_max": null,
+      "cinematic_front_max": null,
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": null,
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/111876",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 12 Pro",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone13,3"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d53pap"
+    ],
+    "a_numbers_apple": [
+      "A2341",
+      "A2406",
+      "A2408",
+      "A2407"
+    ],
+    "chip": "A14 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 6,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.4",
+        "stabilization": null
+      },
+      {
+        "role": "wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.6",
+        "stabilization": "OIS (dual OIS with telephoto)"
+      },
+      {
+        "role": "telephoto_2x",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.0",
+        "stabilization": "OIS (dual OIS with wide)"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/2.2",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "60 fps (resolution unstated on page)",
+      "dolby_vision_front_max": "30 fps (resolution unstated on page)",
+      "cinematic_rear_max": null,
+      "cinematic_front_max": null,
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": null,
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [
+      "cpu_performance_cores",
+      "cpu_efficiency_cores",
+      "gpu_cores",
+      "neural_engine_cores",
+      "dolby_vision resolution=4K not stated"
+    ],
+    "notes": [
+      "Page omits core counts; values taken from the same-chip model page (inferred, marked in inferred_fields)",
+      "Apple text says 'Dolby Vision up to 60 fps' without resolution; rear/front resolution left unstated.",
+      "Apple 12 Pro page lists both 'Sensor-shift OIS for video (Wide)' and 'OIS for video (Wide)'; page-internal ambiguity, resolved to OIS only from the page's still-photo line; unconfirmed."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/111875",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 12 Pro Max",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone13,4"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d54pap"
+    ],
+    "a_numbers_apple": [
+      "A2342",
+      "A2410",
+      "A2412",
+      "A2411"
+    ],
+    "chip": "A14 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 6,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.4",
+        "stabilization": null
+      },
+      {
+        "role": "wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS (dual OIS with telephoto)"
+      },
+      {
+        "role": "telephoto_2.5x",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.2",
+        "stabilization": "OIS (dual OIS with wide)"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/2.2",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "60 fps (resolution unstated on page)",
+      "dolby_vision_front_max": "30 fps (resolution unstated on page)",
+      "cinematic_rear_max": null,
+      "cinematic_front_max": null,
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": null,
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [
+      "cpu_performance_cores",
+      "cpu_efficiency_cores",
+      "gpu_cores",
+      "neural_engine_cores",
+      "dolby_vision resolution=4K not stated"
+    ],
+    "notes": [
+      "Page omits core counts; values taken from the same-chip model page (inferred, marked in inferred_fields)",
+      "Apple text says 'Dolby Vision up to 60 fps' without resolution; rear/front resolution left unstated."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/111874",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 13 mini",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone14,4"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d16ap"
+    ],
+    "a_numbers_apple": [
+      "A2481",
+      "A2626",
+      "A2629",
+      "A2630",
+      "A2628"
+    ],
+    "chip": "A15 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 4,
+      "confidence": "single-source",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "main",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.4",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/2.2",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "1080p30",
+      "cinematic_front_max": "1080p30",
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/111873",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 13",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone14,5"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d17ap"
+    ],
+    "a_numbers_apple": [
+      "A2482",
+      "A2631",
+      "A2634",
+      "A2635",
+      "A2633"
+    ],
+    "chip": "A15 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 4,
+      "confidence": "single-source",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "main",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.4",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/2.2",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "1080p30",
+      "cinematic_front_max": "1080p30",
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/111872",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 13 Pro",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone14,2"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d63ap"
+    ],
+    "a_numbers_apple": [
+      "A2483",
+      "A2636",
+      "A2639",
+      "A2640",
+      "A2638"
+    ],
+    "chip": "A15 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 6,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "telephoto_3x",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.8",
+        "stabilization": "OIS (dual OIS with wide)"
+      },
+      {
+        "role": "wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.5",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.8",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/2.2",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "1080p30",
+      "cinematic_front_max": "1080p30",
+      "action_mode_max": null,
+      "prores_rear_max": "4K30 (1080p30 on 128GB)",
+      "prores_front_max": "4K30 (1080p30 on 128GB)",
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264, ProRes",
+      "playback_formats_listed": "HEVC, H.264, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/111871",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 13 Pro Max",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone14,3"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d64ap"
+    ],
+    "a_numbers_apple": [
+      "A2484",
+      "A2641",
+      "A2644",
+      "A2645",
+      "A2643"
+    ],
+    "chip": "A15 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 6,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "telephoto_3x",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/2.8",
+        "stabilization": "OIS (dual OIS with wide)"
+      },
+      {
+        "role": "wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.5",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.8",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/2.2",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "1080p30",
+      "cinematic_front_max": "1080p30",
+      "action_mode_max": null,
+      "prores_rear_max": "4K30 (1080p30 on 128GB)",
+      "prores_front_max": "4K30 (1080p30 on 128GB)",
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264, ProRes",
+      "playback_formats_listed": "HEVC, H.264, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/111870",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone SE (3rd generation)",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone14,6"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d49ap"
+    ],
+    "a_numbers_apple": [
+      "A2595",
+      "A2782",
+      "A2784",
+      "A2785",
+      "A2783"
+    ],
+    "chip": "A15 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 4,
+      "confidence": "single-source",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "main",
+        "mp": 12,
+        "focal_mm": null,
+        "aperture": "f/1.8",
+        "stabilization": "OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 7,
+        "aperture": "f/2.2",
+        "truedepth": false,
+        "note": "Not TrueDepth; Touch ID device"
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": null,
+      "front_1080p_max_fps": 30,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": null,
+      "dolby_vision_front_max": null,
+      "cinematic_rear_max": null,
+      "cinematic_front_max": null,
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": null
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [
+      "EveryMac 4 GB; Xcode memory class 3 (same class as 4 GB models)."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/111866",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 14",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone14,7"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d27ap"
+    ],
+    "a_numbers_apple": [
+      "A2649",
+      "A2881",
+      "A2884",
+      "A2883",
+      "A2882"
+    ],
+    "chip": "A15 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 6,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "main",
+        "mp": 12,
+        "focal_mm": 26,
+        "aperture": "f/1.5",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": 13,
+        "aperture": "f/2.4",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 HDR",
+      "cinematic_front_max": "4K30 HDR",
+      "action_mode_max": "2.8K60",
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/111850",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 14 Plus",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone14,8"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d28ap"
+    ],
+    "a_numbers_apple": [
+      "A2632",
+      "A2885",
+      "A2888",
+      "A2887",
+      "A2886"
+    ],
+    "chip": "A15 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 6,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "main",
+        "mp": 12,
+        "focal_mm": 26,
+        "aperture": "f/1.5",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": 13,
+        "aperture": "f/2.4",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 HDR",
+      "cinematic_front_max": "4K30 HDR",
+      "action_mode_max": "2.8K60",
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/111854",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 14 Pro",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone15,2"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d73ap"
+    ],
+    "a_numbers_apple": [
+      "A2650",
+      "A2889",
+      "A2892",
+      "A2891",
+      "A2890"
+    ],
+    "chip": "A16 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 6,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "main",
+        "mp": 48,
+        "focal_mm": 24,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 48,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_3x",
+        "mp": 12,
+        "focal_mm": 77,
+        "aperture": "f/2.8",
+        "stabilization": "OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 HDR",
+      "cinematic_front_max": "4K30 HDR",
+      "action_mode_max": "2.8K60",
+      "prores_rear_max": "4K30 (1080p30 on 128GB)",
+      "prores_front_max": "4K30 (1080p30 on 128GB)",
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264, ProRes",
+      "playback_formats_listed": "HEVC, H.264, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/111849",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 14 Pro Max",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone15,3"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d74ap"
+    ],
+    "a_numbers_apple": [
+      "A2651",
+      "A2893",
+      "A2896",
+      "A2895",
+      "A2894"
+    ],
+    "chip": "A16 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 6,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "main",
+        "mp": 48,
+        "focal_mm": 24,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 48,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_3x",
+        "mp": 12,
+        "focal_mm": 77,
+        "aperture": "f/2.8",
+        "stabilization": "OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 HDR",
+      "cinematic_front_max": "4K30 HDR",
+      "action_mode_max": "2.8K60",
+      "prores_rear_max": "4K30 (1080p30 on 128GB)",
+      "prores_front_max": "4K30 (1080p30 on 128GB)",
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264, ProRes",
+      "playback_formats_listed": "HEVC, H.264, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "Lightning",
+      "speed_listed": null
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/111846",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": "Not stated on Apple page; Lightning connector only",
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 15",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone15,4"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d37ap"
+    ],
+    "a_numbers_apple": [
+      "A2846",
+      "A3089",
+      "A3092",
+      "A3090"
+    ],
+    "chip": "A16 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 6,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "main",
+        "mp": 48,
+        "focal_mm": 26,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": 13,
+        "aperture": "f/2.4",
+        "stabilization": null
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 52,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 HDR",
+      "cinematic_front_max": "4K30 HDR",
+      "action_mode_max": "2.8K60",
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 2 (up to 480Mb/s)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/111831",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 15 Plus",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone15,5"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d38ap"
+    ],
+    "a_numbers_apple": [
+      "A2847",
+      "A3093",
+      "A3096",
+      "A3094"
+    ],
+    "chip": "A16 Bionic",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 6,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "main",
+        "mp": 48,
+        "focal_mm": 26,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": 13,
+        "aperture": "f/2.4",
+        "stabilization": null
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 52,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 HDR",
+      "cinematic_front_max": "4K30 HDR",
+      "action_mode_max": "2.8K60",
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 2 (up to 480Mb/s)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/111830",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 15 Pro",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone16,1"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d83ap"
+    ],
+    "a_numbers_apple": [
+      "A2848",
+      "A3101",
+      "A3104",
+      "A3102"
+    ],
+    "chip": "A17 Pro",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 6,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 8,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "main",
+        "mp": 48,
+        "focal_mm": 24,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 48,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_3x",
+        "mp": 12,
+        "focal_mm": 77,
+        "aperture": "f/2.8",
+        "stabilization": "OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 HDR",
+      "cinematic_front_max": "4K30 HDR",
+      "action_mode_max": "2.8K60",
+      "prores_rear_max": "4K60 with external recording",
+      "prores_front_max": "4K60 with external recording",
+      "prores_raw": false,
+      "apple_log": "Log video recording, ACES",
+      "apple_log_front": "Log video recording, ACES",
+      "spatial_video": "1080p30",
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264, ProRes",
+      "playback_formats_listed": "HEVC, H.264, AV1, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 3 (up to 10Gb/s, needs 10Gb/s cable)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [
+      "Internal ProRes max not stated on Apple page; only external 4K60 line."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/111829",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 15 Pro Max",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone16,2"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d84ap"
+    ],
+    "a_numbers_apple": [
+      "A2849",
+      "A3105",
+      "A3108",
+      "A3106"
+    ],
+    "chip": "A17 Pro",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 6,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 8,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "main",
+        "mp": 48,
+        "focal_mm": 24,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 48,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_5x",
+        "mp": 12,
+        "focal_mm": 120,
+        "aperture": "f/2.8",
+        "stabilization": "3D sensor-shift OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 HDR",
+      "cinematic_front_max": "4K30 HDR",
+      "action_mode_max": "2.8K60",
+      "prores_rear_max": "4K60 with external recording",
+      "prores_front_max": "4K60 with external recording",
+      "prores_raw": false,
+      "apple_log": "Log video recording, ACES",
+      "apple_log_front": "Log video recording, ACES",
+      "spatial_video": "1080p30",
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264, ProRes",
+      "playback_formats_listed": "HEVC, H.264, AV1, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 3 (up to 10Gb/s, needs 10Gb/s cable)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": false,
+    "audio_mix": false,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [
+      "Internal ProRes max not stated on Apple page; only external 4K60 line."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/111828",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 16",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone17,3"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d47ap"
+    ],
+    "a_numbers_apple": [
+      "A3081",
+      "A3286",
+      "A3288",
+      "A3287"
+    ],
+    "chip": "A18",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 8,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 26,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 52,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 Dolby Vision",
+      "cinematic_front_max": "4K30 Dolby Vision",
+      "action_mode_max": "2.8K60 Dolby Vision",
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": "1080p30",
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, AV1",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 2 (up to 480Mb/s)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/121029",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 16 Plus",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone17,4"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d48ap"
+    ],
+    "a_numbers_apple": [
+      "A3082",
+      "A3289",
+      "A3291",
+      "A3290"
+    ],
+    "chip": "A18",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 8,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 26,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 52,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 12,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 Dolby Vision",
+      "cinematic_front_max": "4K30 Dolby Vision",
+      "action_mode_max": "2.8K60 Dolby Vision",
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": "1080p30",
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, AV1",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 2 (up to 480Mb/s)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/121030",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 16 Pro",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone17,1"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d93ap"
+    ],
+    "a_numbers_apple": [
+      "A3083",
+      "A3292",
+      "A3294",
+      "A3293"
+    ],
+    "chip": "A18 Pro",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 6,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 8,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 24,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 48,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 48,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      },
+      {
+        "role": "telephoto_5x",
+        "mp": 12,
+        "focal_mm": 120,
+        "aperture": "f/2.8",
+        "stabilization": "3D sensor-shift OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": 120,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": "4K120 (Fusion)",
+      "dolby_vision_rear_max": "4K120 (Fusion only); 4K60 others",
+      "dolby_vision_front_max": "4K60 per Apple text; see note",
+      "cinematic_rear_max": "4K30 Dolby Vision",
+      "cinematic_front_max": "4K30 Dolby Vision",
+      "action_mode_max": "2.8K60 Dolby Vision",
+      "prores_rear_max": "4K120 with external recording",
+      "prores_front_max": "4K60 with external recording",
+      "prores_raw": false,
+      "apple_log": "Log video recording, ACES",
+      "apple_log_front": "Log video recording, ACES",
+      "spatial_video": "1080p30",
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264, ProRes",
+      "playback_formats_listed": "HEVC, H.264, AV1, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 3 (up to 10Gb/s, needs 10Gb/s cable)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": 4,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [
+      "Conflict: Apple page's TrueDepth section repeats '4K Dolby Vision ... 100 fps (Fusion), or 120 fps (Fusion)'. A front camera has no Fusion lens; treated as a page copy error, not as a front 4K120 claim. Front max recorded as 60."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/121031",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 16 Pro Max",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone17,2"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d94ap"
+    ],
+    "a_numbers_apple": [
+      "A3084",
+      "A3295",
+      "A3297",
+      "A3296"
+    ],
+    "chip": "A18 Pro",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 6,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 8,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 24,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 48,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "ultra_wide",
+        "mp": 48,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      },
+      {
+        "role": "telephoto_5x",
+        "mp": 12,
+        "focal_mm": 120,
+        "aperture": "f/2.8",
+        "stabilization": "3D sensor-shift OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": 120,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": "4K120 (Fusion)",
+      "dolby_vision_rear_max": "4K120 (Fusion only); 4K60 others",
+      "dolby_vision_front_max": "4K60 per Apple text; see note",
+      "cinematic_rear_max": "4K30 Dolby Vision",
+      "cinematic_front_max": "4K30 Dolby Vision",
+      "action_mode_max": "2.8K60 Dolby Vision",
+      "prores_rear_max": "4K120 with external recording",
+      "prores_front_max": "4K60 with external recording",
+      "prores_raw": false,
+      "apple_log": "Log video recording, ACES",
+      "apple_log_front": "Log video recording, ACES",
+      "spatial_video": "1080p30",
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264, ProRes",
+      "playback_formats_listed": "HEVC, H.264, AV1, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 3 (up to 10Gb/s, needs 10Gb/s cable)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": 4,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [
+      "Conflict: Apple page's TrueDepth section repeats '4K Dolby Vision ... 100 fps (Fusion), or 120 fps (Fusion)'. A front camera has no Fusion lens; treated as a page copy error, not as a front 4K120 claim. Front max recorded as 60."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/121032",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 16e",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone17,5"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "v59ap"
+    ],
+    "a_numbers_apple": [
+      "A3212",
+      "A3408",
+      "A3410",
+      "A3409"
+    ],
+    "chip": "A18",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 8,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 26,
+        "aperture": "f/1.6",
+        "stabilization": "OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 52,
+        "aperture": "f/1.6",
+        "stabilization": "OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": null,
+      "cinematic_front_max": null,
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, AV1",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 2 (up to 480Mb/s)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [
+      "Single rear lens: rear multi-camera pairs are unavailable; front+back pairing not documented per-model."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/122208",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 17",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone18,3"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "v57ap"
+    ],
+    "a_numbers_apple": [
+      "A3258",
+      "A3519",
+      "A3521",
+      "A3520"
+    ],
+    "chip": "A19",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 8,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 26,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 52,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "fusion_ultra_wide",
+        "mp": 48,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 18,
+        "aperture": "f/1.9",
+        "truedepth": true,
+        "note": "Center Stage; Apple: 'TrueDepth technology in the Center Stage front camera'"
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 Dolby Vision",
+      "cinematic_front_max": "4K30 Dolby Vision",
+      "action_mode_max": "2.8K60 Dolby Vision",
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": "1080p30",
+      "dual_capture_max": "4K30 Dolby Vision",
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, AV1",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 2 (up to 480Mb/s)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [
+      "Identifier conflict: repo catalog device_capabilities.json maps iPhone18,1 to 17 and 18,2/18,3 to 17 Pro/Pro Max. Wrong against Xcode 27.2 device_traits, EveryMac, and adamawolf gist. Correct: iPhone 17 = iPhone18,3."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/125089",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 17 Pro",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone18,1"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "v53ap"
+    ],
+    "a_numbers_apple": [
+      "A3256",
+      "A3522",
+      "A3524",
+      "A3523"
+    ],
+    "chip": "A19 Pro",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 6,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 12,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 24,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 48,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "fusion_ultra_wide",
+        "mp": 48,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      },
+      {
+        "role": "fusion_telephoto_4x",
+        "mp": 48,
+        "focal_mm": 100,
+        "aperture": "f/2.8",
+        "stabilization": "3D sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_8x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 200,
+        "aperture": "f/2.8",
+        "stabilization": "3D sensor-shift OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 18,
+        "aperture": "f/1.9",
+        "truedepth": true,
+        "note": "Center Stage; Apple: 'TrueDepth technology in the Center Stage front camera'"
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": 120,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": "4K120 (Fusion Main)",
+      "dolby_vision_rear_max": "4K120 (Fusion Main); 4K60 others",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 Dolby Vision",
+      "cinematic_front_max": "4K30 Dolby Vision",
+      "action_mode_max": "2.8K60 Dolby Vision",
+      "prores_rear_max": "4K120 with external recording",
+      "prores_front_max": "4K60 with external recording",
+      "prores_raw": true,
+      "apple_log": "Apple Log 2, ACES",
+      "apple_log_front": "Apple Log 2, ACES",
+      "spatial_video": "1080p30",
+      "dual_capture_max": "4K30 Dolby Vision",
+      "recorded_formats_listed": "HEVC, H.264, ProRes, ProRes RAW",
+      "playback_formats_listed": "HEVC, H.264, AV1, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 3 (up to 10Gb/s, needs 10Gb/s cable)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": 4,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": "Apple materials page mentions a vapor chamber enclosure; no thermal limits published.",
+    "inferred_fields": [],
+    "notes": [
+      "Repo catalog maps iPhone18,1 to iPhone 17; wrong. Correct: iPhone 17 Pro = iPhone18,1.",
+      "Genlock support listed (compatible third-party hardware and software)."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/125090",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 17 Pro Max",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone18,2"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "v54ap"
+    ],
+    "a_numbers_apple": [
+      "A3257",
+      "A3525",
+      "A3527",
+      "A3526"
+    ],
+    "chip": "A19 Pro",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 6,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 12,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 24,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 48,
+        "aperture": "f/1.78",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "fusion_ultra_wide",
+        "mp": 48,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      },
+      {
+        "role": "fusion_telephoto_4x",
+        "mp": 48,
+        "focal_mm": 100,
+        "aperture": "f/2.8",
+        "stabilization": "3D sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_8x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 200,
+        "aperture": "f/2.8",
+        "stabilization": "3D sensor-shift OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 18,
+        "aperture": "f/1.9",
+        "truedepth": true,
+        "note": "Center Stage; Apple: 'TrueDepth technology in the Center Stage front camera'"
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": 120,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": "4K120 (Fusion Main)",
+      "dolby_vision_rear_max": "4K120 (Fusion Main); 4K60 others",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K30 Dolby Vision",
+      "cinematic_front_max": "4K30 Dolby Vision",
+      "action_mode_max": "2.8K60 Dolby Vision",
+      "prores_rear_max": "4K120 with external recording",
+      "prores_front_max": "4K60 with external recording",
+      "prores_raw": true,
+      "apple_log": "Apple Log 2, ACES",
+      "apple_log_front": "Apple Log 2, ACES",
+      "spatial_video": "1080p30",
+      "dual_capture_max": "4K30 Dolby Vision",
+      "recorded_formats_listed": "HEVC, H.264, ProRes, ProRes RAW",
+      "playback_formats_listed": "HEVC, H.264, AV1, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 3 (up to 10Gb/s, needs 10Gb/s cable)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": 4,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": "Apple materials page mentions a vapor chamber enclosure; no thermal limits published.",
+    "inferred_fields": [],
+    "notes": [
+      "Repo catalog maps 18,2 and 18,3 to Pro/Pro Max; wrong. Correct: iPhone 17 Pro Max = iPhone18,2 only.",
+      "Genlock support listed (compatible third-party hardware and software)."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/125091",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone Air",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone18,4"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "d23ap"
+    ],
+    "a_numbers_apple": [
+      "A3260",
+      "A3516",
+      "A3518",
+      "A3517"
+    ],
+    "chip": "A19 Pro",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 5,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 12,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 26,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 52,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 18,
+        "aperture": "f/1.9",
+        "truedepth": true,
+        "note": "Center Stage; Apple: 'TrueDepth technology in the Center Stage front camera'"
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": null,
+      "cinematic_front_max": null,
+      "action_mode_max": "2.8K60 Dolby Vision",
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": "4K30 Dolby Vision",
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, AV1",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 2 (up to 480Mb/s)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [
+      "Single rear lens (plus sensor crop)."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/125092",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 17e",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone18,5"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "v159ap"
+    ],
+    "a_numbers_apple": [
+      "A3575",
+      "A3635",
+      "A3634"
+    ],
+    "chip": "A19",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 4,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 8,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "https://macrumors.com/2026/03/05/iphone-17e-has-8gb-of-ram",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 26,
+        "aperture": "f/1.6",
+        "stabilization": "OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 52,
+        "aperture": "f/1.6",
+        "stabilization": "OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 12,
+        "aperture": "f/1.9",
+        "truedepth": true
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": null,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": null,
+      "dolby_vision_rear_max": "4K60",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": null,
+      "cinematic_front_max": null,
+      "action_mode_max": null,
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": null,
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, AV1",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 2 (up to 480Mb/s)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [],
+    "sources": [
+      "https://support.apple.com/en-us/126470",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://macrumors.com/2026/03/05/iphone-17e-has-8gb-of-ram",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 18 Pro",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone19,2"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "v63ap"
+    ],
+    "a_numbers_apple": [
+      "A3472",
+      "A3713",
+      "A3715",
+      "A3714"
+    ],
+    "chip": "A20 Pro",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 7,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 12,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "https://macrumors.com/2026/09/09/iphone-18-pro-and-pro-max-ram/",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 24,
+        "aperture": "f/1.48, 1.8, 2.8, 4.0 variable",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 48,
+        "aperture": null,
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "fusion_ultra_wide",
+        "mp": 48,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      },
+      {
+        "role": "fusion_telephoto_4x",
+        "mp": 48,
+        "focal_mm": 100,
+        "aperture": "f/2.8",
+        "stabilization": "3D sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_8x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 200,
+        "aperture": "f/2.8",
+        "stabilization": "3D sensor-shift OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 18,
+        "aperture": "f/1.9",
+        "truedepth": true,
+        "note": "Center Stage; Apple: 'TrueDepth technology in the Center Stage front camera'"
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": 120,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": "4K120 (Fusion Main)",
+      "dolby_vision_rear_max": "4K120 (Fusion Main); 4K60 others",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K60 Dolby Vision",
+      "cinematic_front_max": "4K30 Dolby Vision",
+      "action_mode_max": "2.8K60 Dolby Vision",
+      "prores_rear_max": "4K120 with external recording",
+      "prores_front_max": "4K60 with external recording",
+      "prores_raw": true,
+      "apple_log": "Apple Log 2, ACES",
+      "apple_log_front": "Apple Log 2, ACES",
+      "spatial_video": "1080p30",
+      "dual_capture_max": "4K30 Dolby Vision",
+      "recorded_formats_listed": "HEVC, H.264, ProRes, ProRes RAW",
+      "playback_formats_listed": "HEVC, H.264, AV1, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 3 (up to 10Gb/s, needs 10Gb/s cable)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": 4,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": "Apple materials page mentions a vapor chamber chassis; no thermal limits published.",
+    "inferred_fields": [],
+    "notes": [
+      "EveryMac assigns iPhone19,2 to all four 18 Pro A-numbers; only the Pro Max has a separate international identifier.",
+      "Genlock support listed (compatible third-party hardware and software)."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/148590",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://macrumors.com/2026/09/09/iphone-18-pro-and-pro-max-ram/",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "neural_engine_note": "Apple lists 'Dual 16-core Neural Engine'; neural_engine_cores=16 is per-engine, total not stated",
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone 18 Pro Max",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone19,3",
+        "iPhone19,7"
+      ],
+      "confidence": "confirmed",
+      "note": "Both identifiers exist in Xcode 27.2 device_traits as 'iPhone 18 Pro Max'. EveryMac: 19,3 = US A3473; 19,7 = A3716, A3717, A3718. Region split is single-source (EveryMac); Wikipedia attributes a modem difference (Snapdragon X80 in US, Apple C2 elsewhere) but does not tie it to identifiers."
+    },
+    "board_targets_xcode": [
+      "v64ap",
+      "v64sap"
+    ],
+    "a_numbers_apple": [
+      "A3473",
+      "A3716",
+      "A3718",
+      "A3717"
+    ],
+    "chip": "A20 Pro",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 7,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 12,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "https://macrumors.com/2026/09/09/iphone-18-pro-and-pro-max-ram/",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 24,
+        "aperture": "f/1.48, 1.8, 2.8, 4.0 variable",
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 48,
+        "aperture": null,
+        "stabilization": "2nd-gen sensor-shift OIS"
+      },
+      {
+        "role": "fusion_ultra_wide",
+        "mp": 48,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      },
+      {
+        "role": "fusion_telephoto_4x",
+        "mp": 48,
+        "focal_mm": 100,
+        "aperture": "f/2.8",
+        "stabilization": "3D sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_8x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 200,
+        "aperture": "f/2.8",
+        "stabilization": "3D sensor-shift OIS"
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "front",
+        "mp": 18,
+        "aperture": "f/1.9",
+        "truedepth": true,
+        "note": "Center Stage; Apple: 'TrueDepth technology in the Center Stage front camera'"
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": 120,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": "4K120 (Fusion Main)",
+      "dolby_vision_rear_max": "4K120 (Fusion Main); 4K60 others",
+      "dolby_vision_front_max": "4K60",
+      "cinematic_rear_max": "4K60 Dolby Vision",
+      "cinematic_front_max": "4K30 Dolby Vision",
+      "action_mode_max": "2.8K60 Dolby Vision",
+      "prores_rear_max": "4K120 with external recording",
+      "prores_front_max": "4K60 with external recording",
+      "prores_raw": true,
+      "apple_log": "Apple Log 2, ACES",
+      "apple_log_front": "Apple Log 2, ACES",
+      "spatial_video": "1080p30",
+      "dual_capture_max": "4K30 Dolby Vision",
+      "recorded_formats_listed": "HEVC, H.264, ProRes, ProRes RAW",
+      "playback_formats_listed": "HEVC, H.264, AV1, ProRes",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 3 (up to 10Gb/s, needs 10Gb/s cable)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets"
+    },
+    "microphones_count": 4,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": "Apple materials page mentions a vapor chamber chassis; no thermal limits published.",
+    "inferred_fields": [],
+    "notes": [
+      "Reconciled: real device iPhone19,7 is correct and not an error; Xcode simulator profile uses iPhone19,3 only. Catalogs must list both.",
+      "Genlock support listed (compatible third-party hardware and software)."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/148591",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://macrumors.com/2026/09/09/iphone-18-pro-and-pro-max-ram/",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "neural_engine_note": "Apple lists 'Dual 16-core Neural Engine'; neural_engine_cores=16 is per-engine, total not stated",
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  },
+  {
+    "model": "iPhone Duo",
+    "status": "released",
+    "min_os_support": {
+      "ios26_listed_by_apple": true,
+      "ios27_support": null
+    },
+    "machine_identifiers": {
+      "values": [
+        "iPhone19,4"
+      ],
+      "confidence": "confirmed",
+      "note": null
+    },
+    "board_targets_xcode": [
+      "v68ap"
+    ],
+    "a_numbers_apple": [
+      "A3447",
+      "A3719",
+      "A3721",
+      "A3720"
+    ],
+    "chip": "A20 Pro",
+    "cpu_performance_cores": 2,
+    "cpu_efficiency_cores": 4,
+    "gpu_cores": 7,
+    "neural_engine_cores": 16,
+    "ram_gb": {
+      "value": 12,
+      "confidence": "confirmed",
+      "sources": [
+        "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+        "https://www.gsmarena.com/apple_iphone_duo_fold-13804.php",
+        "https://www.macrumors.com/roundup/iphone-duo/",
+        "https://developer.apple.com/forums/thread/847747",
+        "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)"
+      ]
+    },
+    "rear_cameras": [
+      {
+        "role": "fusion_main",
+        "mp": 48,
+        "focal_mm": 26,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "telephoto_2x_sensor_crop",
+        "mp": 12,
+        "focal_mm": 52,
+        "aperture": "f/1.6",
+        "stabilization": "sensor-shift OIS"
+      },
+      {
+        "role": "fusion_ultra_wide",
+        "mp": 48,
+        "focal_mm": 13,
+        "aperture": "f/2.2",
+        "stabilization": null
+      }
+    ],
+    "front_cameras": [
+      {
+        "role": "outer_center_stage",
+        "mp": 12,
+        "aperture": "f/2.2",
+        "truedepth": false,
+        "note": "No TrueDepth listed by Apple; Touch ID per MacRumors roundup"
+      },
+      {
+        "role": "inner_under_display_facetime",
+        "mp": null,
+        "aperture": "f/1.8",
+        "truedepth": false,
+        "note": "Apple states no MP; GSMArena lists 4 MP (single-source). Video 1080p30/60 only."
+      }
+    ],
+    "video": {
+      "rear_4k_max_fps_system": 60,
+      "rear_4k_max_fps_main_only": 120,
+      "front_4k_max_fps": 60,
+      "front_1080p_max_fps": 60,
+      "slomo_rear": "1080p240",
+      "slomo_rear_4k": "4K120 (Fusion Main)",
+      "dolby_vision_rear_max": "4K120 (Fusion Main); 4K60 others",
+      "dolby_vision_front_max": "4K60 (outer)",
+      "cinematic_rear_max": "4K60 Dolby Vision",
+      "cinematic_front_max": "4K30 Dolby Vision (outer)",
+      "action_mode_max": "2.8K60 Dolby Vision",
+      "prores_rear_max": null,
+      "prores_front_max": null,
+      "prores_raw": false,
+      "apple_log": null,
+      "apple_log_front": null,
+      "spatial_video": null,
+      "dual_capture_max": "4K30 Dolby Vision",
+      "recorded_formats_listed": "HEVC, H.264",
+      "playback_formats_listed": "HEVC, H.264, AV1",
+      "codec_hardware": null,
+      "front_4k_note": null,
+      "slomo_front": "1080p120"
+    },
+    "usb": {
+      "connector": "USB-C",
+      "speed_listed": "USB 3 (up to 10Gb/s, needs 10Gb/s cable)"
+    },
+    "multicam": {
+      "avcapture_multicam_session_rule": "A12 or later per Apple WWDC19-225 hardware statement; this model's chip qualifies",
+      "per_model_confirmation": null,
+      "confidence": "inferred_from_chip_rule",
+      "runtime_check": "AVCaptureMultiCamSession.isMultiCamSupported / supportedMultiCamDeviceSets",
+      "note": "Rule says A20 Pro qualifies, but Apple's forum question about opposite-facing multicam on Duo is unanswered. Probe at runtime."
+    },
+    "microphones_count": null,
+    "spatial_audio_capture": true,
+    "audio_mix": true,
+    "battery_thermal_notes": null,
+    "inferred_fields": [],
+    "notes": [
+      "Marketed name confirmed: iPhone Duo.",
+      "A comment in adamawolf gist claims iPhone19,6 for Duo; Xcode 27.2 has no iPhone19,6, so rejected as unconfirmed.",
+      "MacRumors 2026-09-09 article said Xcode lacked Duo and estimated 12 GB; Xcode 27.2 now lists class 12.",
+      "Multi-camera: Apple forum thread 847747 asks about opposite-facing multicam on Duo and has no reply; ProRes/Log not listed by Apple (MacRumors also says no ProRes). Spatial video not listed.",
+      "Under-display camera MP disputed; see front_cameras."
+    ],
+    "sources": [
+      "https://support.apple.com/en-us/148588",
+      "https://support.apple.com/en-us/108044",
+      "https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html",
+      "file:///Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/usr/standalone/device_traits.db (Xcode 27.2, 27B52, read locally)",
+      "https://gist.github.com/adamawolf/3048717",
+      "https://www.gsmarena.com/apple_iphone_duo_fold-13804.php",
+      "https://www.macrumors.com/roundup/iphone-duo/",
+      "https://developer.apple.com/forums/thread/847747",
+      "https://everymac.com/systems/apple/iphone/index-iphone-specs.html",
+      "https://support.apple.com/guide/iphone/supported-models-iphe3fa5df43/26/ios/26",
+      "https://developer.apple.com/videos/play/wwdc19/225/"
+    ],
+    "neural_engine_note": "Apple lists 'Dual 16-core Neural Engine'; neural_engine_cores=16 is per-engine, total not stated",
+    "usb_note": null,
+    "video_note_codec_hardware": "Apple lists recorded formats only; hardware encoder/decoder presence per codec is not documented on spec pages (hardware field null)."
+  }
+]

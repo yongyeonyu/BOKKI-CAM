@@ -62,6 +62,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     private let finalDisplayAspectRatio: CGFloat?
     private let forceLandscape: Bool
     private let sourceTimelineOriginProvider: (() -> Double?)?
+    private let videoMediaTimeScale: CMTimeScale?
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
@@ -89,6 +90,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
 
     init(
         outputURL: URL,
+        videoMediaTimeScale: CMTimeScale? = nil,
         videoSettings: [String: Any],
         metadata: [AVMetadataItem],
         includeAudio: Bool = true,
@@ -104,6 +106,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             throw HorizonLockRecorderError.writer("Horizon Lock output URL already exists.")
         }
         self.outputURL = outputURL
+        self.videoMediaTimeScale = videoMediaTimeScale
         requestedVideoSettings = videoSettings
         self.metadata = metadata
         self.includeAudio = includeAudio
@@ -421,6 +424,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             sourceFormatHint: format
         )
         videoInput.expectsMediaDataInRealTime = true
+        if let videoMediaTimeScale { videoInput.mediaTimeScale = videoMediaTimeScale }   // APICAM1105
         // Bake the capture orientation into the track so a portrait take is
         // stored upright. Horizon Lock delivers a raw (landscape-raster) crop
         // with no rotation metadata, so without this the saved file came out

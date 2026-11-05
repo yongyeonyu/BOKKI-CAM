@@ -44,6 +44,125 @@ enum LiveLUTParityProbe {
                matrix: kCVImageBufferYCbCrMatrix_ITU_R_2020)
     ]
 
+    /// CORRUPT1105: repeats whole bakes, two at a time as the viewfinder and a take do, and counts tables Core Image left
+    /// unwritten. Writes `Documents/SAVEHW1101/bake-stress.json`. Records nothing and saves nothing to Photos.
+    static func runBakeStress(looks: [CameraLUTItem], rounds: Int = 1500) {
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SAVEHW1101", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let context = CameraGPUResources.context(.realtime)
+        let candidates = looks.filter { !$0.isIdentity && $0.cube.descriptor.dimension == .threeD }
+        let background = BackgroundFlag()
+        guard let format = formats.first, let source = makeSource(format, width: 1920, height: 1080, context: context),
+              !candidates.isEmpty else { return }
+        // A dark room at full gain, as the broken takes were: near-black luma with noise, near-neutral chroma.
+        var darkRows: [[String: String]] = []
+        if let dark = makeBuffer(like: source), let out = makeBuffer(like: source) {
+            CVPixelBufferLockBaseAddress(dark, [])
+            var generator = SystemRandomNumberGenerator()
+            for plane in 0..<2 {
+                guard let base = CVPixelBufferGetBaseAddressOfPlane(dark, plane) else { continue }
+                let rows = CVPixelBufferGetHeightOfPlane(dark, plane), bytes = CVPixelBufferGetBytesPerRowOfPlane(dark, plane)
+                let pixels = base.assumingMemoryBound(to: UInt8.self)
+                for index in 0..<(rows * bytes) {
+                    pixels[index] = plane == 0 ? UInt8.random(in: 0...12, using: &generator) : UInt8.random(in: 125...131, using: &generator)
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(dark, [])
+            CVBufferPropagateAttachments(source, dark)
+            for name in ["shotguide-hero_cinema", "shotguide-oslo_fjord", "shotguide-hong_kong_90s"] {
+                for keeps in [true, false] {
+                    guard let look = candidates.first(where: { $0.id == name }) else { continue }
+                    LiveLUTMetalGrader.keepsNonFiniteForProbe = keeps
+                    let grader = LiveLUTMetalGrader(item: look, intensity: 1,
+                                                    sensor: CameraLUTSensorContext(iso: 3074, exposureSeconds: 0.016454, colorTemperature: 4084))
+                    let rendered = grader?.render(source: dark, destination: out, faces: []) == true
+                    LiveLUTMetalGrader.keepsNonFiniteForProbe = false
+                    CVPixelBufferLockBaseAddress(out, .readOnly)
+                    var histogram = [Int](repeating: 0, count: 8)
+                    var chromaLow = 255, chromaHigh = 0
+                    if let luma = CVPixelBufferGetBaseAddressOfPlane(out, 0)?.assumingMemoryBound(to: UInt8.self),
+                       let chroma = CVPixelBufferGetBaseAddressOfPlane(out, 1)?.assumingMemoryBound(to: UInt8.self) {
+                        let width = CVPixelBufferGetWidth(out), height = CVPixelBufferGetHeight(out)
+                        let lumaBytes = CVPixelBufferGetBytesPerRowOfPlane(out, 0), chromaBytes = CVPixelBufferGetBytesPerRowOfPlane(out, 1)
+                        for y in stride(from: 0, to: height, by: 3) {
+                            for x in stride(from: 0, to: width, by: 3) { histogram[Int(luma[y * lumaBytes + x]) / 32] += 1 }
+                        }
+                        for y in stride(from: 0, to: height / 2, by: 3) {
+                            for x in stride(from: 0, to: width, by: 6) {
+                                let value = Int(chroma[y * chromaBytes + x])
+                                chromaLow = min(chromaLow, value); chromaHigh = max(chromaHigh, value)
+                            }
+                        }
+                    }
+                    CVPixelBufferUnlockBaseAddress(out, .readOnly)
+                    darkRows.append(["look": name, "nan_kept": String(keeps), "rendered": String(rendered),
+                                     "luma_histogram_by_32": "\(histogram)", "chroma_range": "\(chromaLow)-\(chromaHigh)"])
+                }
+            }
+        }
+        var failed = 0, different = 0
+        var mismatches: [[String: String]] = []
+        // The conditions of the broken take: a dark room at full gain.
+        let sensors: [CameraLUTSensorContext?] = [
+            CameraLUTSensorContext(iso: 3074, exposureSeconds: 0.016454, colorTemperature: 4084),
+            CameraLUTSensorContext(iso: 100, exposureSeconds: 0.01, colorTemperature: 5600), nil
+        ]
+        func save(_ state: String, round: Int) {
+            let body: [String: Any] = ["state": state, "rounds": round, "failed_bakes": failed, "different_lattices": different,
+                                       "mismatches": mismatches, "dark_frames": darkRows,
+                                       "unwritten_renders": LiveLUTMetalGrader.failedRenderCounts,
+                                       "environment": CameraPerformanceProbe.environment()]
+            if let data = try? JSONSerialization.data(withJSONObject: body, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: directory.appendingPathComponent("bake-stress.json"))
+            }
+        }
+        for round in 0..<rounds {
+            if background.isSet { return save("stopped_background", round: round) }
+            if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
+                return save("stopped_thermal", round: round)
+            }
+            let look = candidates[round % candidates.count]
+            let sensorIndex = (round / candidates.count) % sensors.count
+            let box = OutcomeBox()
+            DispatchQueue.concurrentPerform(iterations: 2) { index in
+                let grader = LiveLUTMetalGrader(item: look, intensity: 1, sensor: sensors[sensorIndex])
+                box.set(index, grader?.latticeForStress(buffer: source))
+            }
+            let pair = box.values
+            guard let one = pair[0], let two = pair[1] else { failed += 1; continue }
+            if one != two {
+                different += 1
+                var differing = 0, largest: Float = 0, at = 0
+                for index in one.indices where one[index] != two[index] {
+                    differing += 1
+                    let gap = abs(Float(one[index]) - Float(two[index]))
+                    if gap > largest { largest = gap; at = index }
+                }
+                func chroma(_ pixels: [Float16]) -> Float {
+                    var total: Float = 0
+                    var index = 0
+                    while index < pixels.count { total += abs(Float(pixels[index]) - Float(pixels[index + 2])); index += 4 }
+                    return total / Float(pixels.count / 4)
+                }
+                if mismatches.count < 40 {
+                    mismatches.append(["look": look.id, "sensor": String(sensorIndex), "values_differing": String(differing),
+                                       "largest_gap": String(largest), "at": String(at), "one": String(Float(one[at])),
+                                       "two": String(Float(two[at])), "chroma_one": String(chroma(one)), "chroma_two": String(chroma(two))])
+                }
+            }
+            if round % 25 == 0 { save("running", round: round + 1) }
+        }
+        save("completed", round: rounds)
+    }
+
+    private final class OutcomeBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [[Float16]?] = [nil, nil]
+        func set(_ index: Int, _ value: [Float16]?) { lock.withLock { stored[index] = value } }
+        var values: [[Float16]?] { lock.withLock { stored } }
+    }
+
     static func run(looks: [CameraLUTItem]) {
         let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("SAVEHW1101", isDirectory: true)

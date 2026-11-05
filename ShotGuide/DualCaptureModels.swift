@@ -268,7 +268,7 @@ struct DualCaptureTake: Equatable, Sendable {
     var compositionVideoBitRate: Int? = nil
     /// LUTLIVE1101: both leveled role movies were graded live while recording.
     var horizonLUTBakedLive = false
-    /// MULTILUT1103: every frame of both sensor files took the look while recording.
+    /// MULTILUT1103: every frame of the live composite took the look while recording.
     var framesLUTBakedLive = false
 }
 

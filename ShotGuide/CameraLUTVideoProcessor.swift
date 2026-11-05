@@ -269,7 +269,8 @@ actor CameraLUTVideoProcessor {
                 canvas: request.sourceImage.extent,   // LUTFORM1101: the source is clamped
                 faces: faces,
                 faceColors: faces.isEmpty ? nil : faceTracker?.latestColors,   // LUTFACE1102
-                sensor: sensorContext   // SENSLUT1101: the take's recorded sensor state
+                sensor: sensorContext,   // SENSLUT1101: the take's recorded sensor state
+                recipeTable: UserDefaults.standard.bool(forKey: "camera.export.noRecipeTable") ? .off : .required   // LITE1103 experiment
             ) else {
                 maskReadback.record("unavailable")
                 return AVCIImageFilteringResult(

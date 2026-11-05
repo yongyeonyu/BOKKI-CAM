@@ -64,6 +64,7 @@ actor MultiCamCaptureService {
     var audioRoutes: [ConfiguredDualCaptureAudioRoute] { graph.audioRoutes }
     var frontAudioRouteID: String? { graph.frontAudioRouteID }
     var backAudioRouteID: String? { graph.backAudioRouteID }
+    var usesExternalAudioInput: Bool { graph.prefersExternalAudioInput }
     var audioWaveformMeter: AudioWaveformMeter?
     var delegates: [NSObject] = []
     var lastAirPodsVideoOrigin: Double?
@@ -646,6 +647,7 @@ actor MultiCamCaptureService {
             }
             requestedFrontDeviceID = frontDeviceID
             requestedBackDeviceID = backDeviceID
+            if !configured { prepareExternalAudioInput() }
             try configureIfNeeded(
                 frontDeviceID: frontDeviceID,
                 backDeviceID: backDeviceID
@@ -1313,6 +1315,51 @@ actor MultiCamCaptureService {
         CameraDiagnostics.shared.record("multicam_audio_authorization", fields: [
             "status": audioStatus.rawValue
         ])
+    }
+
+    /// EXTMIC1104: capture's own audio configuration stays on the built-in array, so a connected
+    /// wired microphone needs the app to own the session and select it. Without one nothing here
+    /// changes. An input plugged in while the graph is live is picked up on the next graph build.
+    private func prepareExternalAudioInput() {
+        let audio = AVAudioSession.sharedInstance()
+        // availableInputs only lists recording inputs under an active recording category.
+        let previousCategory = audio.category
+        let previousMode = audio.mode
+        let previousOptions = audio.categoryOptions
+        if !AirPodsTrackRecorder.shared.isActive {
+            try? audio.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            try? audio.setActive(true)
+        }
+        guard !AirPodsTrackRecorder.shared.isActive,
+              let external = audio.availableInputs?.first(where: CaptureMicrophoneConfiguration.isExternalWired)
+                ?? audio.currentRoute.inputs.first(where: CaptureMicrophoneConfiguration.isExternalWired) else {
+            if !AirPodsTrackRecorder.shared.isActive {
+                try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+                try? audio.setCategory(previousCategory, mode: previousMode, options: previousOptions)
+            }
+            if graph.prefersExternalAudioInput {
+                session.automaticallyConfiguresApplicationAudioSession = true
+            }
+            graph.prefersExternalAudioInput = false
+            return
+        }
+        do {
+            session.usesApplicationAudioSession = true
+            session.automaticallyConfiguresApplicationAudioSession = false
+            try audio.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            try audio.setActive(true)
+            try audio.setPreferredInput(external)
+            graph.prefersExternalAudioInput = true
+            CaptureMicrophoneConfiguration.requestStereoFromExternalInput(audioSession: audio)
+            CameraDiagnostics.shared.record(
+                "multicam_external_mic_selected",
+                fields: CaptureMicrophoneConfiguration.routeReadback(audio)
+            )
+        } catch {
+            session.automaticallyConfiguresApplicationAudioSession = true
+            graph.prefersExternalAudioInput = false
+            CameraDiagnostics.shared.record(error: error, event: "multicam_external_mic_failed")
+        }
     }
 
     private func configureIfNeeded(

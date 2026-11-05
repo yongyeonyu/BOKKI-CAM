@@ -20,7 +20,9 @@ public struct MediaProcessingResourcePlan: Equatable, Sendable {
         let hasHeadroom = !isRecording && !snapshot.memoryWarning
             && snapshot.memoryPressure == .normal && !snapshot.lowPowerMode
             && (decision.allocationTier == .maximum || decision.allocationTier == .balanced)
-            && (snapshot.thermalState == .nominal || snapshot.thermalState == .fair) && memoryWorkers > 0
+            // LITE1103: composition keeps the GPU at serious; only critical falls back to the CPU renderer.
+            // LITE1103: the memory estimate limits parallel exports only; the CPU renderer needs the same buffers.
+            && snapshot.thermalState != .critical
             && (snapshot.hardwareCost.map { $0.isFinite && $0 < 0.85 } ?? true)
             && (snapshot.systemPressureCost.map { $0.isFinite && $0 < 0.85 } ?? true)
         let gpu = isForeground && hasGPU && hasHeadroom

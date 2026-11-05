@@ -1,0 +1,68 @@
+import Foundation
+
+/// HWGATE1105 (user): phones with the same chip and memory get the same features. Spec sources and the
+/// reasons per model are in `docs/device-feature-table.md`. AVFoundation discovery still decides what a
+/// camera can do at runtime; this table only says what the app chooses to run on it.
+public struct DeviceFeatures: Equatable, Sendable {
+    public enum Evidence: String, Sendable {
+        /// Run on this model with no frame lost.
+        case measured
+        /// Same chip and memory as a measured model.
+        case sameHardware
+        /// A newer chip than a measured model, with at least its memory.
+        case newerThanMeasured
+        /// No measurement to stand on; the feature stays off.
+        case unmeasured
+    }
+
+    /// Highest frame rate a take grades its LUT while recording. 0 means off.
+    public let liveLUTMaxFrameRate: Double
+    public let composesPiPInRealtime: Bool
+    public let evidence: Evidence
+    /// Multi Camera with Horizon Lock recorded 23 fps of 30 on iPhone 11 Pro, twice.
+    public var allowsMultiCamHorizon = true
+    /// LUTLIVE1105: a look with bloom or halation blurs the frame first. nil means the same limit as any look.
+    public var liveLUTMaxFrameRateWithGlow: Double?
+
+    public func allowsLiveLUT(frameRate: Double, hasGlow: Bool = false) -> Bool {
+        let limit = hasGlow ? liveLUTMaxFrameRateWithGlow ?? liveLUTMaxFrameRate : liveLUTMaxFrameRate
+        if limit == .infinity { return true }
+        return frameRate > 0 && frameRate <= limit + 0.5
+    }
+
+    static let off = DeviceFeatures(liveLUTMaxFrameRate: 0, composesPiPInRealtime: false, evidence: .unmeasured)
+}
+
+public enum DeviceFeatureTable {
+    /// 4K60 needs about 16.7 ms a frame. On iPhone 11 Pro every look with bloom or halation lost 131 to 663 frames
+    /// of about 3,660 at 4K60; every look without them lost 13 or fewer.
+    private static let a13Live = DeviceFeatures(liveLUTMaxFrameRate: 60, composesPiPInRealtime: false, evidence: .measured,
+                                                allowsMultiCamHorizon: false, liveLUTMaxFrameRateWithGlow: 30)
+    private static let upTo30 = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: false, evidence: .newerThanMeasured)
+    private static let a20Pro = DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .sameHardware)
+
+    private static let rows: [(models: [String], features: DeviceFeatures)] = [
+        // iPhone 11 Pro: a composite never started at any memory budget.
+        (["iPhone12,3"], a13Live),
+        (["iPhone12,1", "iPhone12,5"], DeviceFeatures(liveLUTMaxFrameRate: 60, composesPiPInRealtime: false, evidence: .sameHardware,
+                                                      allowsMultiCamHorizon: false, liveLUTMaxFrameRateWithGlow: 30)),
+        // iPhone SE (2nd): the same chip with 3 GB, not measured.
+        (["iPhone12,8"], DeviceFeatures(liveLUTMaxFrameRate: 0, composesPiPInRealtime: false, evidence: .unmeasured, allowsMultiCamHorizon: false)),
+        // iPhone 12 to 17, Air, SE (3rd), 16e, 17e.
+        (["iPhone13,1", "iPhone13,2", "iPhone13,3", "iPhone13,4",
+          "iPhone14,2", "iPhone14,3", "iPhone14,4", "iPhone14,5", "iPhone14,6", "iPhone14,7", "iPhone14,8",
+          "iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPhone16,1", "iPhone16,2",
+          "iPhone17,1", "iPhone17,2", "iPhone17,3", "iPhone17,4", "iPhone17,5",
+          "iPhone18,1", "iPhone18,2", "iPhone18,3", "iPhone18,4", "iPhone18,5"], upTo30),
+        // iPhone 18 Pro Max is sold under two identifiers; this one was measured.
+        (["iPhone19,7"], DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .measured)),
+        (["iPhone19,2", "iPhone19,3"], a20Pro),
+        // iPhone Duo: the chip of an 18 Pro in a foldable body that has not run any of this.
+        (["iPhone19,4"], upTo30)
+    ]
+
+    /// Every iPad, and any model not listed, stays off until one is measured.
+    public static func features(machineIdentifier: String) -> DeviceFeatures {
+        rows.first { $0.models.contains(machineIdentifier) }?.features ?? .off
+    }
+}

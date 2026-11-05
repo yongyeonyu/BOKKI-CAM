@@ -20,6 +20,13 @@ BASE = ["-ShotGuideUITestPerformance", "-ShotGuideUITestNoPreferencePersistence"
 CONDITIONS = {
     "photo-idle": ["-ShotGuideInitialMode", "photo"],
     "video-nolut": ["-ShotGuideInitialMode", "video"],
+    "video-leveloff": ["-ShotGuideInitialMode", "video"],
+    "video-hanoi": ["-ShotGuideInitialMode", "video", "-ShotGuideUITestVideoLUT", "shotguide-hong_kong_90s"],
+    "video-berlin-ci": ["-ShotGuideInitialMode", "video", "-ShotGuideUITestVideoLUT", "shotguide-berlin_gray", "-camera.preview.metalLUT", "NO"],
+    "video-hanoi-ci": ["-ShotGuideInitialMode", "video", "-ShotGuideUITestVideoLUT", "shotguide-hong_kong_90s", "-camera.preview.metalLUT", "NO"],
+    "multicam-berlin": ["-ShotGuideInitialMode", "dualCapture", "-ShotGuideUITestVideoLUT", "shotguide-berlin_gray"],
+    "multicam-berlin-ci": ["-ShotGuideInitialMode", "dualCapture", "-ShotGuideUITestVideoLUT", "shotguide-berlin_gray", "-camera.preview.metalLUT", "NO"],
+    "horizon-berlin": ["-ShotGuideInitialMode", "video", "-ShotGuideUITestVideoLUT", "shotguide-berlin_gray"],
     "video-berlin": ["-ShotGuideInitialMode", "video", "-ShotGuideUITestVideoLUT", "shotguide-berlin_gray"],
     "video-seoul": ["-ShotGuideInitialMode", "video", "-ShotGuideUITestVideoLUT", "shotguide-summer_platform"],
     "video-seoul-face": ["-ShotGuideInitialMode", "video", "-ShotGuideUITestVideoLUT", "shotguide-summer_platform",
@@ -32,6 +39,9 @@ CONDITIONS = {
     "soak-multicam-nolut": ["-ShotGuideInitialMode", "dualCapture"],
     "soak-multicam-berlin": ["-ShotGuideInitialMode", "dualCapture", "-ShotGuideUITestVideoLUT", "shotguide-berlin_gray"],
     "soak-multicam-hud": ["-ShotGuideInitialMode", "dualCapture"],
+    "multicam-hud": ["-ShotGuideInitialMode", "dualCapture"],
+    "dualaspect": ["-ShotGuideInitialMode", "dualAspect"],
+    "dualaspect-berlin": ["-ShotGuideInitialMode", "dualAspect", "-ShotGuideUITestVideoLUT", "shotguide-berlin_gray"],
 }
 SHORT_NAMES = ["photo-idle", "video-nolut", "video-berlin", "video-seoul", "video-seoul-face", "video-horizon", "multicam"]
 COOLDOWN = 30
@@ -91,7 +101,7 @@ def main():
     names = sys.argv[4].split(",") if len(sys.argv) > 4 and sys.argv[4] else SHORT_NAMES
     app = sys.argv[5] if len(sys.argv) > 5 else None
     os.makedirs(out, exist_ok=True)
-    lock = f"/tmp/bokki-device-{udid}.lock"
+    lock = os.environ.get("BOKKI_DEVICE_LOCK", f"/tmp/bokki-device-{udid}.lock")
     while True:
         try:
             os.mkdir(lock)

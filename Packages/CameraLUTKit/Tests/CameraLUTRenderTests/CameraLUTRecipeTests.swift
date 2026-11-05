@@ -27,6 +27,35 @@ final class CameraLUTRecipeTests: XCTestCase {
     private let keepRed = CameraLUTRecipe(
         bands: [.init(hue: 29, full: 15, fade: 30, chroma: 1.2)], baseChroma: 0)
 
+    // LITE1103: a table interpolates, so narrow edges soften; away from them it is the formula. Display-encoded error.
+    func testTableMatchesTheFormula() throws {
+        // Output as a Display P3 screen shows it, for colours in and past sRGB.
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+        func shown(_ image: CIImage) -> SIMD3<Double> {
+            var out = [Float](repeating: 0, count: 4)
+            out.withUnsafeMutableBytes {
+                context.render(image, toBitmap: $0.baseAddress!, rowBytes: 16, bounds: image.extent, format: .RGBAf, colorSpace: p3)
+            }
+            return SIMD3(Double(out[0]), Double(out[1]), Double(out[2])).clamped(lowerBound: .zero, upperBound: .one)
+        }
+        let levels: [Float] = stride(from: 0.03, through: 0.97, by: 0.235).map { Float($0) }
+        var samples: [[Float]] = []
+        for r in levels { for g in levels { for b in levels { samples.append([r, g, b, 1]) } } }
+        for id in ["shotguide-berlin_gray", "shotguide-miami_neon", "shotguide-oslo_fjord", "shotguide-zurich_gold"] {
+            let recipe = try XCTUnwrap(CameraLUTRecipe.recipe(forIdentifier: id), id)
+            var total = 0.0
+            for pixels in samples {
+                let image = CIImage(bitmapData: pixels.withUnsafeBytes { Data($0) }, bytesPerRow: 16,
+                                    size: CGSize(width: 1, height: 1), format: .RGBAf, colorSpace: p3)
+                let difference = shown(recipe.applyTable(to: image, amount: 1, mode: .required)) - shown(recipe.apply(to: image, amount: 1))
+                total += abs(difference.x) + abs(difference.y) + abs(difference.z)
+            }
+            let meanOf255 = total / Double(samples.count * 3) * 255
+            print("table_difference", id, meanOf255)
+            XCTAssertLessThan(meanOf255, 2.5, id)
+        }
+    }
+
     func testKernelMatchesTheSwiftFormula() {
         let recipes = [
             keepRed,
@@ -488,5 +517,27 @@ final class CameraLUTRecipeSheetTests: XCTestCase {
             try context.writePNGRepresentation(of: renderer.filteredImage(small, lut: recipeLook, intensity: 1, colorContract: contract),
                                                to: URL(fileURLWithPath: "\(out)/\(stem)_recipe.png"), format: .RGBA8, colorSpace: sRGB)
         }
+    }
+}
+
+final class CameraLUTRecipeBlackTests: XCTestCase {
+    /// CORRUPT1105: `atan(0, 0)` is NaN on the iPhone GPU, and the longer kernel asked for it at pure black.
+    /// The Mac GPU passes either way, so this guards the contract; `-ShotGuideUITestLiveLUTBakeStress` proves it on a device.
+    func testCORRUPT1105EveryLookStaysFiniteAtBlack() throws {
+        let working = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        let context = CIContext(options: [.workingColorSpace: working])
+        let values: [Float] = [0, 0, 0, 1, 0.0001, 0.0001, 0.0001, 1, 0.5, 0.5, 0.5, 1]
+        let image = CIImage(bitmapData: values.withUnsafeBytes { Data($0) }, bytesPerRow: 48,
+                            size: CGSize(width: 3, height: 1), format: .RGBAf, colorSpace: working)
+        var broken: [String] = []
+        for (identifier, recipe) in CameraLUTRecipe.table.sorted(by: { $0.key < $1.key }) {
+            var out = [Float](repeating: 0, count: 12)
+            out.withUnsafeMutableBytes {
+                context.render(recipe.apply(to: image, amount: 1), toBitmap: $0.baseAddress!, rowBytes: 48,
+                               bounds: image.extent, format: .RGBAf, colorSpace: working)
+            }
+            if out.contains(where: { !$0.isFinite }) { broken.append(identifier) }
+        }
+        XCTAssertEqual(broken, [])
     }
 }

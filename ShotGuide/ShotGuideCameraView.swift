@@ -331,6 +331,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .onChange(of: camera.settings.horizonLockMode.isEnabled, initial: true) { _, enabled in
                 camera.levelMonitor.setViewfinderLeveling(enabled)   // BGMIN1101
             }
+            .onChange(of: camera.levelMonitorNeeded) { _, _ in
+                if camera.hasActiveCaptureSession { camera.syncLevelMonitor() }   // LITE1103
+            }
             .fullScreenCover(isPresented: $showingRecentCapture, onDismiss: {
                 albumCameraRelease?.cancel()
                 albumCameraRelease = nil
@@ -409,6 +412,35 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 Button("OK", role: .cancel) { camera.dismissThermalWarning() }
             } message: {
                 Text(camera.thermalWarningMessage ?? "")
+            }
+            // FINISH1105 (user): originals are saved; the finish runs only on a yes, with capture off.
+            .alert("Finish This Video?", isPresented: Binding(
+                get: { camera.takeFinishPrompt != nil },
+                set: { _ in }
+            )) {
+                Button("Finish Now") { camera.finishTakeNow() }
+                Button("Keep Originals", role: .cancel) { camera.keepOriginalsOnly() }
+            } message: {
+                Text("The originals are saved. Finishing applies your effects and uses the phone's full power, so the camera stays off until it's done. Connect a charger.")
+            }
+            .overlay {
+                if camera.isFinishingTake {
+                    ZStack {
+                        Color.black.opacity(0.9).ignoresSafeArea()
+                        VStack(spacing: 14) {
+                            if let progress = camera.takeFinishProgress {
+                                ProgressView(value: progress).frame(maxWidth: 240)
+                            } else {
+                                ProgressView()
+                            }
+                            Text("Finishing video").font(.headline)
+                            Text("The camera is off until this is done. Connect a charger.")
+                                .font(.footnote).multilineTextAlignment(.center)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(24)
+                    }
+                }
             }
     }
 
@@ -3033,9 +3065,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         safeTop: CGFloat,
         safeLeading: CGFloat
     ) -> some View {
-        AdjustableAudioWaveformOverlay(
-            snapshots: camera.displayedAudioWaveforms,
-            readiness: camera.audioWaveformInputReadiness,
+        LiveAudioWaveformOverlay(
+            camera: camera,
             isGlobalEditing: isWaveformEditing,
             minimumTop: mode == .dualAspect ? safeTop + 220 : 0,
             safeTop: safeTop,
@@ -4703,4 +4734,29 @@ private final class SceneOrientationReaderView: UIView {
 
 #Preview {
     GuideEditorView()
+}
+
+/// LITE1103: the meter changes 10 times a second. Only this view reads it, so the camera screen
+/// around it is not evaluated again with every level.
+private struct LiveAudioWaveformOverlay: View {
+    let camera: CameraCaptureController
+    let isGlobalEditing: Bool
+    let minimumTop: CGFloat
+    let safeTop: CGFloat
+    let safeLeading: CGFloat
+    let orientation: CameraInterfaceOrientation
+    let rotationDegrees: Double
+
+    var body: some View {
+        AdjustableAudioWaveformOverlay(
+            snapshots: camera.displayedAudioWaveforms,
+            readiness: camera.audioWaveformInputReadiness,
+            isGlobalEditing: isGlobalEditing,
+            minimumTop: minimumTop,
+            safeTop: safeTop,
+            safeLeading: safeLeading,
+            orientation: orientation,
+            rotationDegrees: rotationDegrees
+        )
+    }
 }
