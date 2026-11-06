@@ -62,7 +62,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 
 - [ ] W0 나머지: iPhone 18 전체, 모드 전환, 트레이스. iPhone 11 결과와 재개 방법은 `docs/verification/LITE1103-W0.md`.
 - [ ] 최적안 후보 구현 여부: `idea.md`. 1순위 iPhone 11 실시간 LUT 켜기, 2순위 Dual Aspect + LUT 원본 저장, 3순위 복사본 자동 정리.
-- [ ] iPhone 11 Metal 대 Core Image CPU·색 재측정, 뜨거운 상태 실시간 LUT 10분, Multi Camera 10분 원본의 사진 앱 저장 확인(로그 복사 실패).
+- [ ] iPhone 11 Metal 대 Core Image CPU 재측정.
 - [ ] 결정: iPhone 11 실시간 합성은 끄고 실시간 LUT만 켤지(`LiveLUTPolicy` 분리), 중간 기종 범위. 합성 실패 원인 측정은 끝남. 결과: `docs/verification/LITE1103-IP11-BENCH.md`.
 - [ ] Multi Camera + Horizon 프로브 실패(사진 앱 ID 없음), Slow Motion `unsupported` 원인 확인.
 - [ ] Filter가 촬영 설정(LUT, PiP, HUD)을 읽는 기능. 지금은 저장본에 LUT와 HUD가 없고 `ride-hud.json`은 앱 안에만 있음.
@@ -252,5 +252,6 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - 불확실: 블루투스 UID 평문 저장, 확장 타깃 개인정보 매니페스트 미감사 (docs/review-2026-10-19/release-readiness.md:15)
 
 - [CORRUPT1105] 실시간 LUT NaN 수정의 실제 어두운 장면 촬영 검증(iPhone 11, 18). 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
-- [FINISH1105] 승인 후 합성의 실기기 확인(질문, 합성, 거절, 작업 파일 삭제)과 iPhone 18에 남은 측정 촬영 대기열 항목 정리. Dual Aspect + Berlin 저장 56.6초 원인. 기록: 같은 문서.
-- [LIVECOLOR1105] 번짐 수정의 HLG 전체 측정(iPhone 11, 18)과 실제 촬영 색 비교. 기록: 같은 문서.
+- [FINISH1105] 질문 창과 진행 화면 직접 조작 확인, 합성본 화면 확인 [손]. iPhone 18 대기열의 측정 촬영 항목 정리. Dual Aspect + Berlin 저장 56.6초 원인. 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
+- [STORCLR1106] iPhone 18에서 앱 내부 파일 자동 삭제 확인(사진 작업 폴더, Dual Aspect, AirPods 녹음).
+- [LIVECOLOR1105] 실시간·후처리 실제 촬영 색 비교 [손].

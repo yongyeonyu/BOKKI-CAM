@@ -1543,6 +1543,37 @@ actor DeferredPhotoProcessing {
 
     func prepareQueueInventory() -> Bool { migrateLegacyJobsIfNeeded() }
 
+    /// STORCLR1106 (user: nothing should stay behind): a photo job's folder goes once Photos has the take.
+    /// Kept: jobs still running or queued, jobs not saved to Photos, and failed jobs whose originals Photos lacks.
+    func removeFinishedJobs() -> Int64 {
+        var removed: Int64 = 0
+        for directory in jobDirectories() ?? [] {
+            guard let job = try? Self.loadJob(at: directory), !activeTakeIDs.contains(job.takeID), job.saveToPhotos else { continue }
+            let originalsInPhotos = !job.originalKeys.isEmpty
+                && job.originalKeys.allSatisfy { job.originalPhotoLibraryIdentifiers[$0] != nil }
+            let inPhotos = originalsInPhotos || !job.derivativePhotoLibraryIdentifiers.isEmpty
+                || !job.compositionPhotoLibraryIdentifiers.isEmpty
+            let finished = job.stage == .completed && inPhotos
+            let failedButSaved = job.stage == .blocked && originalsInPhotos
+            guard finished || failedButSaved else { continue }
+            let bytes = Self.allocatedBytes(at: directory)
+            if (try? FileManager.default.removeItem(at: directory)) != nil {
+                removed += bytes
+                autoRetryAttempts.reset(job.takeID)
+            }
+        }
+        return removed
+    }
+
+    private static func allocatedBytes(at url: URL) -> Int64 {
+        guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.totalFileAllocatedSizeKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in walker {
+            total += Int64((try? file.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize) ?? 0)
+        }
+        return total
+    }
+
     /// QRETRY2801: removes a queued photo job and its working files. Active jobs are kept.
     @discardableResult
     func deleteQueueJob(_ takeID: String) -> Bool {

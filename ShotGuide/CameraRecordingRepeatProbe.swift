@@ -796,7 +796,8 @@ final class CameraRecordingRepeatProbe {
                          "queue_listed": String(await CaptureProcessingQueue.shared.snapshot().contains { $0.id == "video:\(id)" }),
                          "processing_job_id": id])
         }
-        guard !expectsPIP || metadata["compositionRequested"] == "true"
+        // FINISH1105: a composite that waits for the user's answer is requested, not absent.
+        guard !expectsPIP || metadata["compositionRequested"] == "true" || metadata["awaitsFinishApproval"] == "true"
                 || LaunchArguments.contains(arguments, .uiTestRecordingOriginalsOnly) else {
             throw error("Requested PIP was absent from recording job \(id)")
         }
@@ -880,6 +881,23 @@ final class CameraRecordingRepeatProbe {
                 await add("manual_derivative_queue", cycle: cycle, start: queueStart,
                           fields: ["processing_job_id": id, "automatic_before_queue": "false"])
             }
+        }
+        // FINISH1105: the take waits for the user. Ask now, answer with `-ShotGuideUITestFinishChoice`, and time the answer.
+        if metadata["awaitsFinishApproval"] == "true" {
+            let finishing = LaunchArguments.value(after: .uiTestFinishChoice) == "finish"
+            let asked = ProcessInfo.processInfo.systemUptime
+            camera.askToFinishPendingTake()
+            try await wait("cycle_\(cycle)_finish_\(finishing ? "approved" : "declined")", timeout: finishing ? 3_600 : 180) {
+                let done = await DeferredCaptureProcessing.shared.queueJobIsComplete(uuid)
+                return done && !self.camera.isFinishingTake
+            }
+            let saved = probe.videoIdentifiers(for: id)
+            await add("finish_choice_completed", cycle: cycle, start: asked,
+                      fields: ["processing_job_id": id, "choice": finishing ? "finish" : "keep_originals",
+                               "photos_ids": String(saved.count), "originals": String(originals.count)])
+            assetIDs.formUnion(saved)
+            await add("record_cycle_completed", cycle: cycle, start: start, fields: ["processing_job_id": id])
+            return
         }
         try await finishDerivatives(uuid, expectsPIP: expectsPIP, cycle: cycle)
         let identifiers = probe.videoIdentifiers(for: id)

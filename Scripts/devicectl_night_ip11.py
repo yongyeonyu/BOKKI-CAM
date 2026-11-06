@@ -58,6 +58,13 @@ def app_files(pattern):
                          timeout=420)
         if code == 0:
             return {m.group(0) for line in text.splitlines() for m in re.finditer(pattern, prefix + line)}
+        # STORCLR1106: the app removes report folders when the user opens it; a missing folder has no files.
+        if scope:
+            pcode, parent = run("device", "info", "files", "--device", UDID, *CONTAINER, "--username", "mobile",
+                                "--subdirectory", "Documents", timeout=420)
+            name = scope.group(0).split("/", 1)[1]
+            if pcode == 0 and not re.search(r"(?m)^" + re.escape(name) + r"(\s|/)", parent):
+                return set()
         time.sleep(20)
     raise RuntimeError("the app's files could not be listed")
 

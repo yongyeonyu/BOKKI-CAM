@@ -396,6 +396,7 @@ extension CameraCaptureController {
         captureFields["processingState"] = "processing_lut"
         captureFields["processingJobID"] = job.id.uuidString
         captureFields["compositionRequested"] = String(job.pipConfiguration != nil && !awaitsFinishApproval)
+        captureFields["awaitsFinishApproval"] = String(awaitsFinishApproval)
         captureFields["backgroundCompositionEnabled"] = String(job.backgroundCompositionEnabled)
         // RTPIPH1006: a live-composited movie only needs its Photos
         // transaction; do not announce another background encode.

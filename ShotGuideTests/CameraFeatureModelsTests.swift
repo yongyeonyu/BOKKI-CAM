@@ -658,6 +658,15 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(kind(busy: true, failed: true, inPhotos: true), .keep)
         XCTAssertEqual(kind(hasJournal: false, age: 60), .keep, "May still be between Stop and the queue")
         XCTAssertEqual(kind(hasJournal: false), .removable)
+        XCTAssertEqual(CaptureStorageCleanupPolicy.classify(hasJournal: true, journalReadable: true, isBusy: false, finished: false,
+            failed: true, originalsInPhotos: true, hasPendingManifest: false, ageSeconds: 7_200, awaitsApproval: true), .keep,
+            "FINISH1105: waiting for the user's answer")
+        for name in ["PERF1011A1", "SAVEHW1101", "ENGV2", "PERF1011A1-cine-preference-repair.json", "PortraitDebug", "MPRECT.txt"] {
+            XCTAssertTrue(CaptureStorageCleanupPolicy.isTestReport(name), name)
+        }
+        for name in ["AirPods Audio", "Notes", "IMG_0001.HEIC", "BOKKI"] {
+            XCTAssertFalse(CaptureStorageCleanupPolicy.isTestReport(name), name)
+        }
     }
 
     func testLITE1103TakeFieldsCarryWhatFilterNeeds() throws {

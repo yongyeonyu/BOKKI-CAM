@@ -6250,7 +6250,11 @@ final class CameraCaptureController {
         takeFinishPrompt = nil
         isFinishingTake = true
         takeFinishProgress = nil
-        stop()   // The user chose full resources for the encode.
+        // The user chose full resources for the encode. A measurement run that answered for the user keeps running.
+        let probe = performanceTask
+        performanceTask = nil
+        stop()
+        performanceTask = probe
         let queueID = "video:" + id.uuidString
         let progress = Task { [weak self] in
             while !Task.isCancelled {

@@ -62,9 +62,17 @@ struct ShotGuideApp: App {
         CameraLUTRecipeStore.installSaved()   // LUTRECIPE1102: before a queued take can render
         CompositedExportPause.install { CameraProcessingActivity.shared.isRecording }   // QUEUEHOLD1102
         // STORCLR1105 (user): what an earlier run could not remove goes shortly after launch. Unsaved takes stay.
+        // STORCLR1106: a launch that starts recording before the sweep tries again each minute until the camera rests.
         Task.detached(priority: .utility) {
             try? await Task.sleep(for: .seconds(20))
-            _ = await DeferredCaptureProcessing.shared.cleanUpStorage(includingUnsaved: false)
+            if !LaunchArguments.hasAnyUITestArgument { CaptureStorageCleanupPolicy.removeTestReports() }
+            for _ in 0..<30 {
+                if !CameraProcessingActivity.shared.isCaptureActive {
+                    _ = await DeferredCaptureProcessing.shared.cleanUpStorage(includingUnsaved: false)
+                    break
+                }
+                try? await Task.sleep(for: .seconds(60))
+            }
         }
         if CameraPerformanceProbe.enabled {
             CameraPerformanceProbe.shared.markAppStart()

@@ -39,14 +39,40 @@ enum CaptureStorageCleanupPolicy {
     static let minimumAgeSeconds: TimeInterval = 3_600
 
     static func classify(hasJournal: Bool, journalReadable: Bool, isBusy: Bool, finished: Bool, failed: Bool,
-                         originalsInPhotos: Bool, hasPendingManifest: Bool, ageSeconds: TimeInterval) -> CaptureStorageCleanupKind {
-        if isBusy { return .keep }
+                         originalsInPhotos: Bool, hasPendingManifest: Bool, ageSeconds: TimeInterval,
+                         awaitsApproval: Bool = false) -> CaptureStorageCleanupKind {
+        // FINISH1105: the user has not answered yet; its working copy is what Finish would render from.
+        if isBusy || awaitsApproval { return .keep }
         if hasPendingManifest { return .unsaved }
         guard hasJournal else { return ageSeconds >= minimumAgeSeconds ? .removable : .keep }
         guard journalReadable else { return .unsaved }
         if finished { return .removable }
         guard failed else { return .keep }
         return originalsInPhotos ? .removable : .unsaved
+    }
+}
+
+extension CaptureStorageCleanupPolicy {
+    /// STORCLR1106 (user): measurement runs write reports into Documents, which the Files app shows. A launch the user
+    /// opened removes them; a measurement launch has already had its report copied off. `AirPods Audio` is a feature's output.
+    static func removeTestReports() {
+        guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+              let entries = try? FileManager.default.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil) else { return }
+        var removed = 0
+        for url in entries where isTestReport(url.lastPathComponent) {
+            if (try? FileManager.default.removeItem(at: url)) != nil { removed += 1 }
+        }
+        if removed > 0 { CameraDiagnostics.shared.record("test_reports_removed", fields: ["count": String(removed)]) }
+    }
+
+    /// Report folders are named by request ID (capitals and digits, e.g. PERF1011A1); the rest are known debug dumps.
+    static func isTestReport(_ name: String) -> Bool {
+        let known: Set<String> = ["PortraitDebug", "CARRYTEST.txt", "HITTEST.txt", "MPRECT.txt", "ZEBDBG.txt", "PNGTEST.txt",
+                                  "fix26-diag-tail.jsonl"]
+        if known.contains(name) { return true }
+        let stem = name.split(separator: "-").first.map(String.init) ?? name
+        return stem.count >= 4 && stem.allSatisfy { ("A"..."Z").contains($0) || ("0"..."9").contains($0) }
+            && stem.contains(where: { ("0"..."9").contains($0) })
     }
 }
 
@@ -3258,7 +3284,7 @@ actor DeferredCaptureProcessing {
     /// Removes what the summary counted. Photos is untouched. Nothing runs while the camera records.
     func cleanUpStorage(includingUnsaved: Bool) async -> Int64 {
         guard !CameraProcessingActivity.shared.isCaptureActive else { return 0 }
-        var removed: Int64 = 0
+        var removed: Int64 = await DeferredPhotoProcessing.shared.removeFinishedJobs()
         for entry in storageCleanupEntries()
         where entry.kind == .removable || (includingUnsaved && entry.kind == .unsaved) {
             // Off the actor: a take can be several GB. A job or take that started meanwhile is left alone.
@@ -3334,16 +3360,51 @@ actor DeferredCaptureProcessing {
                 failed: job.map { $0.blockedReason != nil || $0.lastError != nil } ?? false,
                 originalsInPhotos: job.map { job in job.originalVideoURLs.allSatisfy { job.photoIdentifiers[$0.path] != nil } } ?? false,
                 hasPendingManifest: fileManager.fileExists(atPath: take.appendingPathComponent("photo-library-pending.json").path),
-                ageSeconds: age(take))
+                ageSeconds: age(take), awaitsApproval: job?.awaitsFinishApproval ?? false)
             entries.append(.init(url: take, kind: kind, jobID: job?.id, bytes: Self.storageBytes(at: take, fileManager: fileManager)))
         }
-        // Leftover render outputs and interrupted recordings. Files in use are recent, and capture is checked before removal.
-        for url in children(root.appendingPathComponent("LUTVideos", isDirectory: true)) + children(fileManager.temporaryDirectory)
-        where url.lastPathComponent.hasPrefix(".") == false {
-            let kind: CaptureStorageCleanupKind = age(url) >= CaptureStorageCleanupPolicy.minimumAgeSeconds ? .removable : .keep
+        // STORCLR1106 (user: nothing should stay behind): render outputs, Dual Aspect pairs, AirPods and isolated-voice
+        // audio, interrupted recordings and log uploads are copies of what a job or Photos holds. They go an hour after
+        // their last write, unless a journal that has not finished still names them.
+        let live = liveJournalText(root: root)
+        let loose = ["LUTVideos", "DualAspect", "AirPodsTakes", "OriginalAudio", "Diagnostics/Exports/PendingUploads"]
+            .flatMap { children(root.appendingPathComponent($0, isDirectory: true)) }
+            + children(fileManager.temporaryDirectory).filter { !$0.lastPathComponent.hasPrefix(".") }
+        for url in loose {
+            let named = live.contains { $0.contains(url.lastPathComponent) }
+                || url.lastPathComponent.split(separator: "-").count >= 5 && live.contains { $0.contains(url.lastPathComponent.prefix(36)) }
+            let kind: CaptureStorageCleanupKind = !named && age(url) >= CaptureStorageCleanupPolicy.minimumAgeSeconds ? .removable : .keep
             entries.append(.init(url: url, kind: kind, jobID: nil, bytes: Self.storageBytes(at: url, fileManager: fileManager)))
         }
+        // Log packages older than a day: they were made to be shared, and the share has its own copy.
+        for url in children(root.appendingPathComponent("Diagnostics/Exports", isDirectory: true))
+        where url.pathExtension == "jsonl" && age(url) >= 86_400 {
+            entries.append(.init(url: url, kind: .removable, jobID: nil, bytes: Self.storageBytes(at: url, fileManager: fileManager)))
+        }
         return entries
+    }
+
+    /// The journals of takes that have not finished, as text, to see whether a loose file is still one of their inputs.
+    private func liveJournalText(root: URL) -> [String] {
+        var texts: [String] = []
+        for url in journalURLs(named: "deferred-processing.json") {
+            guard let job = try? loadJob(at: url) else {
+                texts.append((try? String(contentsOf: url, encoding: .utf8)) ?? "")
+                continue
+            }
+            if !job.idleCompleted { texts.append((try? String(contentsOf: url, encoding: .utf8)) ?? "") }
+        }
+        for url in journalURLs(named: "photo-library-pending.json") {
+            texts.append((try? String(contentsOf: url, encoding: .utf8)) ?? "")
+        }
+        let photos = root.appendingPathComponent("DeferredPhotos", isDirectory: true)
+        for job in (try? fileManager.contentsOfDirectory(at: photos, includingPropertiesForKeys: nil)) ?? [] {
+            if let text = try? String(contentsOf: job.appendingPathComponent("manifest.json"), encoding: .utf8),
+               !text.contains("\"stage\" : \"completed\""), !text.contains("\"stage\":\"completed\"") {
+                texts.append(text)
+            }
+        }
+        return texts
     }
 
     private static func storageBytes(at url: URL, fileManager: FileManager) -> Int64 {
