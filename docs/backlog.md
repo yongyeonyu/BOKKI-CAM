@@ -61,7 +61,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 ## 2-3. 구조 전환 (LITE1103)
 
 - [ ] W0 나머지: iPhone 18 전체, 모드 전환, 트레이스. iPhone 11 결과와 재개 방법은 `docs/verification/LITE1103-W0.md`.
-- [ ] 최적안 후보 구현 여부: `idea.md`. 1순위 iPhone 11 실시간 LUT 켜기, 2순위 Dual Aspect + LUT 원본 저장, 3순위 복사본 자동 정리.
+- [ ] 최적안 후보 구현 여부: `idea.md`. 1순위 Dual Aspect + LUT 원본 먼저 저장, 2순위 Video+LUT 원본 저장 후 Filter 마무리.
 - [ ] iPhone 11 Metal 대 Core Image CPU 재측정.
 - [ ] Multi Camera + Horizon 프로브 실패(사진 앱 ID 없음), Slow Motion `unsupported` 원인 확인.
 - [ ] Filter가 촬영 설정(LUT, PiP, HUD)을 읽는 기능. 지금은 저장본에 LUT와 HUD가 없고 `ride-hud.json`은 앱 안에만 있음.

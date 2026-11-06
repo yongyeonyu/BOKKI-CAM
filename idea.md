@@ -6,13 +6,10 @@ iPhone 11 Pro에서 검증한 뒤 남은 최적안 후보만 둡니다. 제외�
 
 | 순위 | 후보 | 측정 근거 (iPhone 11) | 아직 모르는 것 |
 |---|---|---|---|
-| 1 | iPhone 11에서 실시간 LUT 저장 켜기 (`LiveLUTPolicy`, 기본값 꺼짐) | 10분 저장: 4:3 Berlin 2.51초, 4:3 Hanoi 2.59초, 16:9 Hanoi 2.78초, 발열 0. 4K60 + Berlin 60초 1.89초. Stop 후 렌더는 60초 촬영에 41.0초 | 4K30은 발열 2에서 시작해도 통과, 적용함. 4K60: Berlin 통과, Hanoi 약 15% 프레임 부족이라 Stop 뒤 렌더 |
-| 결정 | iPhone 11 실시간 합성은 끄고 실시간 LUT만 켜기 (`LiveLUTPolicy` 스위치 분리) | 합성은 11/5 재측정까지 모두 실패, 렌더 약 35 ms. 원본 저장은 60초 기준 정상 | 중간 기종 범위는 측정 기종만 켜기를 제안. 사용자 결정 필요 |
-| 2 | Dual Aspect + LUT의 원본 저장 앞당기기 | 60초 촬영: 원본 26.1초, 전부 56.0초. LUT 없으면 원본 0.53초 | 구현 전 |
-| 3 | 저장 끝난 촬영의 앱 내부 복사본 자동 정리 (D8) | 삭제 대상 91.3 GB. 사진 앱에서 지워도 앱 용량은 줄지 않음 | 정리 시점. 사용자 결정 필요 |
-| 4 | Video+LUT도 원본을 바로 저장하고 LUT 설정을 Filter로 넘기기 | 실시간으로 못 하는 Seoul 40.8초, Brussels 362.8초 | 구현 전. Filter가 설정을 읽는 기능이 없음 |
+| 1 | Dual Aspect + LUT의 원본 저장 앞당기기 | 60초 촬영: 원본 26.1초, 전부 56.0초. LUT 없으면 원본 0.53초 | 구현 전 |
+| 2 | Video+LUT도 원본을 바로 저장하고 LUT 설정을 Filter로 넘기기 | 실시간으로 못 하는 Seoul 40.8초, Brussels 362.8초 | 구현 전. Filter가 설정을 읽는 기능이 없음 |
 
-오디오 미터 가볍게 그리기(A1, B6), 모션 센서 조건부 실행(B4), LUT 미리보기 Metal은 앱에 적용했습니다(미커밋). 수치는 [`docs/verification/LITE1103-IP11-BENCH.md`](docs/verification/LITE1103-IP11-BENCH.md).
+적용함(커밋 `9575242`, `e304de5`): iPhone 11 실시간 LUT 4K30 전체(4K60은 정지 뒤 처리), iPhone 11 실시간 합성 끄기, 끝난 촬영 복사본 자동 정리(STORCLR1106), 오디오 미터 가볍게 그리기(A1, B6), 모션 센서 조건부 실행(B4), LUT 미리보기 Metal. 수치는 [`docs/verification/LITE1103-IP11-BENCH.md`](docs/verification/LITE1103-IP11-BENCH.md).
 
 ## 원할 때만 하는 후보
 

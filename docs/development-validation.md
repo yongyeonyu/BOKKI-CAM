@@ -76,13 +76,17 @@ ShotGuideTests는 앱과 같은 Swift package product를 정적으로 다시 링
 
 ## devicectl 프로브
 
-실기기 테스트 기본 방식입니다(DEVCTL1030). 기기 잠금은 `/tmp/bokki-device-<ID>.lock`을 잡고, 빌드는 `/tmp/bokki-build.lock`을 잡습니다.
+실기기 테스트 기본 방식입니다(DEVCTL1030). 기기 잠금은 `/tmp/bokki-device-<ID>.lock`, 빌드 잠금은 `/tmp/bokki-build.lock`입니다. 기기 잠금은 스크립트가 `mkdir`로 만드는 **폴더**라서, 같은 경로를 `lockf`로 바깥에서 잡으면 스크립트가 30분 기다리다 멈춥니다(2026-11-06).
 
 ```bash
 python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 ```
 
-`build/validation/IP11NIGHT1101/<batch>.json` 큐를 iPhone 11에서 실행하고 `<batch>.results.jsonl`과 항목별 폴더를 남깁니다.
+`build/validation/IP11NIGHT1101/<batch>.json` 큐를 iPhone 11에서 실행하고 `<batch>.results.jsonl`과 항목별 폴더를 남깁니다. 보통은 `build/validation/LITE1103/combo.sh <batch> [app]`로 돌립니다(잠자기 방지, 로그 `LITE1103/<batch>.log`). iPhone 18은 `BOKKI_DEVICE=<ID> BOKKI_DEVICE_LOCK=/tmp/bokki-ip18-cam.lockdir`를 앞에 붙입니다.
+
+- 측정 빌드: `build/validation/LITE1103/build.sh <tag>` → `/private/tmp/lite-w0-dd/Build/Products/Release-iphoneos/ShotGuide.app`. 측정에 쓴 앱은 `LITE1103/app-<tag>/`에 복사해 둡니다.
+- 직접 실행할 때는 앱 인자 앞에 `--`가 필요합니다: `xcrun devicectl device process launch --device <ID> --terminate-existing com.taption.shotguide -- -ShotGuideUITestPerformance …`. 없으면 devicectl이 `-t`를 자기 옵션으로 읽어 실패합니다.
+- `-ShotGuideUITestPerformance`만 주면 기본 프로브가 실제로 촬영해 사진 앱에 저장합니다. 단독 실행은 하지 않습니다.
 
 자주 쓰는 인자는 모두 `-ShotGuideUITestPerformance`와 함께 씁니다.
 
@@ -98,9 +102,13 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 색 일치: `-ShotGuideUITestLiveLUTParity` → `Documents/SAVEHW1101/parity.json`
 - 실시간 LUT 측정: `-ShotGuideUITestPerformanceVideoOnly -ShotGuideUITestPerformanceWaitForProcessing -ShotGuideUITestVideoLUT <look> -ShotGuideUITestVideoFormat 3840x2160@30 -ShotGuideUITestVideoSeconds N` → `Documents/IP11OPT001/<run>/measurements.json`
 - 멀티카메라 실시간 합성: `-ShotGuideUITestRecordingRealtimePiP -ShotGuideUITestRecordingMode dualCapture -ShotGuideUITestRecordingLook <look>` → 기록 `realtime_pip_result`(`queue_listed` 포함), `multicam_live_lut_finished`, `multicam_realtime_pip_finished`. 큐 정의 예: `build/validation/IP11NIGHT1101/m18d.json`
-- 로그 끝부분: `-ShotGuideUITestLogTail` → `Documents/SAVEHW1101/log-tail.jsonl`
+- 로그 끝부분: `-ShotGuideUITestLogTail` → `Documents/SAVEHW1101/log-tail.jsonl`(마지막 4 MB). 세션 반복 결과는 파일이 없고 이 로그의 `session_churn_stress_finished`로만 확인합니다.
+- 실시간 LUT 표 손상 재현: `-ShotGuideUITestLiveLUTBakeStress`(합성 어두운 프레임, NaN·흰 픽셀 수).
+- 마무리 질문 응답: `-ShotGuideUITestFinishChoice finish|keep`(합성 대기 촬영에서 Finish Now 또는 Keep Originals).
+- 수동 노출: `-camera.pro.exposureMode manual -camera.pro.iso '<real>3074</real>' -camera.pro.shutter '<real>0.0333</real>'`. 숫자를 그냥 넘기면 문자열로 읽혀 무시되고 ISO 100, 1/60로 찍힙니다. 실제 값은 `measurements.json`의 `manualISO`로 확인합니다.
+- 4K30 LUT는 iPhone 11에서도 실시간이라 정지 뒤 내보내기가 생기지 않습니다. `-ShotGuideUITestRecordDuringExport`(내보내기 중 촬영)는 이 조건에서 `cycle_0_export_running` 시간 초과로 끝납니다.
 
-`devicectl device copy from`은 파일 앞 약 10 MB만 복사합니다.
+`devicectl device copy from`은 큰 파일을 중간에 실패합니다(20 MB 파일이 약 5 MB에서 멈춤). `--username`을 받지 않습니다. `device info files`는 `--username mobile`과 `--subdirectory`를 받으며, Wi-Fi 연결에서는 앱 전체 목록에 몇 분 걸리므로 폴더를 지정합니다.
 
 ## HUD·Dual Aspect 비트레이트 확인
 
