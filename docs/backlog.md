@@ -40,8 +40,8 @@ git show 1903d9a:test.md
 
 ## 2-1. BOKKI CAM 저장 큐·미리보기 (iPhone 14 제보)
 
-- [ ] 내보내기 일시정지(QUEUEHOLD1102)를 iPhone 11에서 중첩 촬영으로 확인. iPhone 18은 통과했습니다: `build/validation/IP11NIGHT1101/overlap*`.
-- [ ] 얼굴이 있는 프레임의 미리보기 지연: iPhone 11, Seoul 가짜 얼굴에서 GPU 38.6 ms, 입력→화면 63 ms, 받은 1192 중 982 버림. 다른 얼굴 LUT는 미측정.
+- [ ] 내보내기 일시정지(QUEUEHOLD1102)를 iPhone 11에서 중첩 촬영으로 확인. 4K30 LUT가 실시간이라 내보내기가 생기지 않고, 4K60 16:9 인자가 3024×4032 30 fps로 바뀌어 측정 못 함. iPhone 18은 통과했습니다: `build/validation/IP11NIGHT1101/overlap*`.
+- [ ] 얼굴이 있는 프레임의 미리보기 지연: 이전 Seoul 가짜 얼굴 GPU 38.6 ms, 1192 중 982 버림. 11/6 녹화 재측정은 인코딩 p95 2.75 ms, 누락 증가 없음. 다른 얼굴 LUT는 미측정.
 - [ ] 실시간 LUT를 iPhone 14급으로 넓힐지 결정. iPhone 14 실측 없음(`LiveLUTPolicy`).
 - [ ] 멈춤 없는 경우의 재시작은 남아 있습니다: 발열 critical, 메모리 critical, 앱 이탈, 프리셋 대체 경로.
 
@@ -63,7 +63,6 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] W0 나머지: iPhone 18 전체, 모드 전환, 트레이스. iPhone 11 결과와 재개 방법은 `docs/verification/LITE1103-W0.md`.
 - [ ] 최적안 후보 구현 여부: `idea.md`. 1순위 iPhone 11 실시간 LUT 켜기, 2순위 Dual Aspect + LUT 원본 저장, 3순위 복사본 자동 정리.
 - [ ] iPhone 11 Metal 대 Core Image CPU 재측정.
-- [ ] 결정: iPhone 11 실시간 합성은 끄고 실시간 LUT만 켤지(`LiveLUTPolicy` 분리), 중간 기종 범위. 합성 실패 원인 측정은 끝남. 결과: `docs/verification/LITE1103-IP11-BENCH.md`.
 - [ ] Multi Camera + Horizon 프로브 실패(사진 앱 ID 없음), Slow Motion `unsupported` 원인 확인.
 - [ ] Filter가 촬영 설정(LUT, PiP, HUD)을 읽는 기능. 지금은 저장본에 LUT와 HUD가 없고 `ride-hud.json`은 앱 안에만 있음.
 - [ ] Horizon 저장본 1514×2018 (4K 요청) 원인과, Horizon + 실시간 LUT 저장본에 LUT가 입혀졌는지 확인.
@@ -73,11 +72,11 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 
 ## 2-4. iPhone 11 재검증 (`build/validation/IP11NIGHT1101/final11*`)
 
-`final11`은 발열 `critical`로 중단했고 항목별 발열 기록이 없어 결론에 쓰지 않습니다. 21개 중 완료 10, 실패 7, 시간 초과 3, 중단 1.
+식힌 재측정(`rerun11`)에서 22개 중 21개 통과. 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
+- [ ] 2초 hold 전후 비교 (ver/IP11NIGHT1101.md:43)
+- [ ] Multi Photo가 serious 발열에서 2장째 시간 초과(식힌 뒤 통과). 원인 미확인 [11]
+- [ ] Dual Aspect 실제 사용자 첫 진입(렌즈 미선택 상태) 화면 확인 [손]. 프로브 녹화는 11/6 통과.
 
-- [ ] 식힌 상태에서 항목별 발열을 기록하며 재실행 [11]
-- [ ] Seoul 얼굴 LUT 녹화가 요청 시간 전에 멈춤(3회 중 2회). 발열인지 앱 문제인지 확인 [11]
-- [ ] 10분 실시간, 일반 촬영 시간 초과 원인 [11]
 
 ## 3. 실기기 검증 대기
 
@@ -105,9 +104,6 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] After-Stop 쿨 값, 10비트·HLG 색 비교, 소스 비트레이트 경로 [11] (ver/SAVEHW1101.md:64,95,105,107)
 - [ ] GPU→CPU 재시작 미실행, 저널 캐시 미측정 (ver/SAVEHW1101.md:12-14)
 - [ ] Dual Aspect Both 재실행, Multi Photo Processed 파일명 (ver/IP11NIGHT1101.md:70)
-- [ ] Dual Aspect 실제 첫 진입 [11] (ver/IP11NIGHT1101.md:40)
-- [ ] 모드 벤치 `source_video` 실패, 모드 전환 재측정 [11] (ver/IP11NIGHT1101.md:41)
-- [ ] 세션 churn 200회 결과 파일 없음, 2초 hold 전후 비교 (ver/IP11NIGHT1101.md:42-43)
 - [ ] 다른 A13 이하 기기, scratch 제거 readback (ver/IP11NIGHT1101.md:14,47)
 - [ ] 저장본 이름·개수: Cinematic+LUT, HZORIG, MP4/PNG/RAW (test.md:388,407,422,428,627)
 - [ ] 처리 큐 진행 막대, 촬영 중 일시정지·재개, 발열 (test.md:99,101)
@@ -251,7 +247,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 빌드 120 TestFlight 설치 확인: 테스터 화면 노출 [손]
 - 불확실: 블루투스 UID 평문 저장, 확장 타깃 개인정보 매니페스트 미감사 (docs/review-2026-10-19/release-readiness.md:15)
 
-- [CORRUPT1105] 실시간 LUT NaN 수정의 실제 어두운 장면 촬영 검증(iPhone 11, 18). 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
+- [CORRUPT1105] 실시간 LUT NaN 수정: iPhone 11 ISO 3074 수동 노출 5개 LUT 통과. iPhone 18 어두운 장면, 기기 적용 ISO 로그 확인 남음. 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
 - [FINISH1105] 질문 창과 진행 화면 직접 조작 확인, 합성본 화면 확인 [손]. iPhone 18 대기열의 측정 촬영 항목 정리. Dual Aspect + Berlin 저장 56.6초 원인. 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
 - [STORCLR1106] iPhone 18에서 앱 내부 파일 자동 삭제 확인(사진 작업 폴더, Dual Aspect, AirPods 녹음).
 - [LIVECOLOR1105] 실시간·후처리 실제 촬영 색 비교 [손].
