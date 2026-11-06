@@ -21,6 +21,9 @@ public struct DeviceFeatures: Equatable, Sendable {
     public let evidence: Evidence
     /// Multi Camera with Horizon Lock recorded 23 fps of 30 on iPhone 11 Pro, twice.
     public var allowsMultiCamHorizon = true
+    /// MPCOMP1106: a Multi Photo merge needs its three shots within 50 ms. On iPhone 11 Pro all 34 measured takes,
+    /// cool or hot, missed it (969 ms apart on 2026-11-06), so the merge never ran and the take stayed in the queue.
+    public var composesMultiPhoto = true
     /// LUTLIVE1105: a look with bloom or halation blurs the frame first. nil means the same limit as any look.
     public var liveLUTMaxFrameRateWithGlow: Double?
 
@@ -37,7 +40,8 @@ public enum DeviceFeatureTable {
     /// 4K60 needs about 16.7 ms a frame. On iPhone 11 Pro every look with bloom or halation lost 131 to 663 frames
     /// of about 3,660 at 4K60; every look without them lost 13 or fewer.
     private static let a13Live = DeviceFeatures(liveLUTMaxFrameRate: 60, composesPiPInRealtime: false, evidence: .measured,
-                                                allowsMultiCamHorizon: false, liveLUTMaxFrameRateWithGlow: 30)
+                                                allowsMultiCamHorizon: false, composesMultiPhoto: false,
+                                                liveLUTMaxFrameRateWithGlow: 30)
     private static let upTo30 = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: false, evidence: .newerThanMeasured)
     private static let a20Pro = DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .sameHardware)
 
@@ -45,9 +49,11 @@ public enum DeviceFeatureTable {
         // iPhone 11 Pro: a composite never started at any memory budget.
         (["iPhone12,3"], a13Live),
         (["iPhone12,1", "iPhone12,5"], DeviceFeatures(liveLUTMaxFrameRate: 60, composesPiPInRealtime: false, evidence: .sameHardware,
-                                                      allowsMultiCamHorizon: false, liveLUTMaxFrameRateWithGlow: 30)),
+                                                      allowsMultiCamHorizon: false, composesMultiPhoto: false,
+                                                      liveLUTMaxFrameRateWithGlow: 30)),
         // iPhone SE (2nd): the same chip with 3 GB, not measured.
-        (["iPhone12,8"], DeviceFeatures(liveLUTMaxFrameRate: 0, composesPiPInRealtime: false, evidence: .unmeasured, allowsMultiCamHorizon: false)),
+        (["iPhone12,8"], DeviceFeatures(liveLUTMaxFrameRate: 0, composesPiPInRealtime: false, evidence: .unmeasured,
+                                        allowsMultiCamHorizon: false, composesMultiPhoto: false)),
         // iPhone 12 to 17, Air, SE (3rd), 16e, 17e.
         (["iPhone13,1", "iPhone13,2", "iPhone13,3", "iPhone13,4",
           "iPhone14,2", "iPhone14,3", "iPhone14,4", "iPhone14,5", "iPhone14,6", "iPhone14,7", "iPhone14,8",

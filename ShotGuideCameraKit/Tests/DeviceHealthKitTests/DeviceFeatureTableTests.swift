@@ -11,12 +11,15 @@ final class DeviceFeatureTableTests: XCTestCase {
             XCTAssertFalse(features.allowsLiveLUT(frameRate: 0))
             XCTAssertFalse(features.composesPiPInRealtime)
             XCTAssertFalse(features.allowsMultiCamHorizon)
+            XCTAssertFalse(features.composesMultiPhoto)
         }
         XCTAssertFalse(DeviceFeatureTable.features(machineIdentifier: "iPhone12,8").allowsMultiCamHorizon)
+        XCTAssertFalse(DeviceFeatureTable.features(machineIdentifier: "iPhone12,8").composesMultiPhoto)
         for model in ["iPhone19,2", "iPhone19,3", "iPhone19,7"] {
             let features = DeviceFeatureTable.features(machineIdentifier: model)
             XCTAssertTrue(features.allowsLiveLUT(frameRate: 60))
             XCTAssertTrue(features.composesPiPInRealtime)
+            XCTAssertTrue(features.composesMultiPhoto)
         }
     }
 

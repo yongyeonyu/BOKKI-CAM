@@ -1449,7 +1449,8 @@ final class CameraCaptureController {
     }
 
     private var multiPhotoCompositionRequest: MultiPhotoCompositionRequest? {
-        guard let calibration = multiPhotoCalibrationProfile else { return nil }
+        // MPCOMP1106: no merge where the three shots can never land within 50 ms.
+        guard LiveLUTPolicy.composesMultiPhoto, let calibration = multiPhotoCalibrationProfile else { return nil }
         let resolution = multiPhotoResolution(for: multiPhotoCompositionFOV.referenceRole)
         return MultiPhotoCompositionRequest(
             targetFOV: multiPhotoCompositionFOV,
@@ -5454,6 +5455,7 @@ final class CameraCaptureController {
                 ]
                 horizonAngleFields["requested_roles"] = captureRoles.map(\.rawValue).joined(separator: ",")
                 horizonAngleFields["planned_strategy"] = selectedPlan.strategy?.rawValue ?? "unknown"
+                horizonAngleFields["composition"] = compositionRequest == nil ? "off" : "on"
                 multiPhotoHorizonAngleReadbackValue = [
                     "state=recorded",
                     "horizonEnabled=\(horizonAngleFields["horizon_enabled"] ?? "false")",

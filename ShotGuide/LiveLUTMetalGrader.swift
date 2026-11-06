@@ -778,6 +778,9 @@ enum LiveLUTPolicy {
     /// HWGATE1105: a device limit, so `-camera.video.liveLUT` does not change it.
     static var allowsMultiCamHorizon: Bool { features.allowsMultiCamHorizon }
 
+    /// MPCOMP1106: a device limit like the one above. Off, a Multi Photo take is its three shots only.
+    static var composesMultiPhoto: Bool { features.composesMultiPhoto }
+
     private static let features = DeviceFeatureTable.features(machineIdentifier: deviceModel)
 
     private static let deviceModel: String = {

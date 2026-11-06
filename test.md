@@ -17,6 +17,15 @@
 - 마무리 질문(FINISH1105): Finish Now 51.9초, Keep Originals 통과.
 - 미실행: `ShotGuideTests`(이번 변경의 단위 테스트 포함), 저장본 육안 확인, iPhone 18 정리 확인.
 
+### MPCOMP1106 Multi Photo 합성 끄기 (iPhone 11급, 2026-11-06 21:50)
+
+- 원인: 21:02 직접 촬영(빌드 122, Processed, Berlin)이 큐에 `Capture Again`으로 남음. 세 렌즈 촬영 시각이 0·586·969 ms로 50 ms 기준을 넘어 합성이 막혔고, 원본이 사진 앱에 없어 정리 대상이 아님. 이전 측정도 34장 모두 같은 이유(`b-matrix` 30, `fix11` 2, `m-outdef2` 2). 근거: `/private/tmp/SG2801-devlogs/q1106/manifest.json`.
+- 변경: `DeviceFeatureTable.composesMultiPhoto`, A13 기종 끔. 꺼지면 합성 요청을 만들지 않음.
+- 단위: `swift test --package-path ShotGuideCameraKit --filter DeviceFeatureTableTests` 3/3 통과.
+- 실기기: `build/validation/LITE1103/combo.sh mpcomp11 build/validation/LITE1103/app-mpcomp/ShotGuide.app`. Processed 2장, Original+Processed 2장 모두 `durable_photo_job_full_contract`, 합성 불가 0, 저장 2.5~5.3초, 발열 serious. 로그 `multi_photo_capture_started composition=off` 4건. 새 작업 폴더 0개 남음. 결과 `build/validation/IP11NIGHT1101/mpcomp11/`.
+- iPhone 18 (`IP11NIGHT1101/mpcomp18/`): 무효. 기기의 Multi Photo 선택이 광각 1개라 사진 1장만 찍힘(`selected_roles=backWide`). 1장짜리 작업은 저장 후 정리됐지만, 프로브가 합성 결과를 기다리다 시간 초과(Processed)와 `missingJob`(Original+Processed)으로 끝남. 첫 항목은 TestFlight 빌드 122로 실행됨. `-ShotGuideSelectAllMultiPhotoRoles`는 정의만 있고 읽는 코드가 없음.
+- 미확인: iPhone 18 세 렌즈 합성 유지(새벽 전체 테스트로 미룸), 저장본 육안 확인. 21:02 항목은 iPhone 11에 그대로 있음.
+
 ## 2026-11-05~06 iPhone 18 Pro Max
 
 색 비교 860건(HLG 평균 ΔE 최대 0.55), 실제 4K60 촬영 8개 LUT 저장, Horizon·Multi Camera 회귀 통과. Dual Aspect + Berlin 저장 56.6초 원인 미확인. 빌드 122: VALID, BOKKI CAM Internal 그룹 확인(테스터 화면 미확인), `build/validation/HOTFIX122/`.

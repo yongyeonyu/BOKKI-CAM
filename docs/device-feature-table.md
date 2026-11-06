@@ -8,6 +8,7 @@
 - 실제로 측정한 기기는 iPhone 11 Pro(`iPhone12,3`), iPhone 18 Pro Max(`iPhone19,7`) 두 대뿐입니다. 나머지 근거는 추론입니다.
 - 없는 기종과 iPad는 기본값이 꺼짐입니다. 앱은 iPhone 전용 빌드(`TARGETED_DEVICE_FAMILY = 1`)라 iPad에서는 호환 모드로 돕니다.
 - iPhone 11 Pro 4K30 실시간 LUT는 발열 2에서 시작한 10분에서도 프레임 누락 3~5로 통과했습니다.
+- Multi Photo 합성은 iPhone 11, 11 Pro, 11 Pro Max, SE(2nd)에서 끕니다(MPCOMP1106). 합성은 세 장이 50 ms 안에 찍혀야 하는데, iPhone 11 Pro에서는 측정한 34장 모두 식은 상태에서도 이 기준을 넘었습니다(2026-11-06 직접 촬영 969 ms). 끄면 렌즈별 사진만 저장되고 큐에 남지 않습니다. iPhone 18 Pro Max는 켠 채로 둡니다.
 - 시뮬레이터로는 성능을 확인할 수 없습니다. 실제 카메라, 하드웨어 인코더, 발열이 없습니다.
 
 ## iPhone
