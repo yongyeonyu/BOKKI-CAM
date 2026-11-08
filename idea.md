@@ -6,10 +6,10 @@ iPhone 11 Pro에서 검증한 뒤 남은 최적안 후보만 둡니다. 제외�
 
 | 순위 | 후보 | 측정 근거 (iPhone 11) | 아직 모르는 것 |
 |---|---|---|---|
-| 1 | Dual Aspect + LUT의 원본 저장 앞당기기 | 60초 촬영: 원본 26.1초, 전부 56.0초. LUT 없으면 원본 0.53초 | 구현 전 |
-| 2 | Video+LUT도 원본을 바로 저장하고 LUT 설정을 Filter로 넘기기 | 실시간으로 못 하는 Seoul 40.8초, Brussels 362.8초 | 구현 전. Filter가 설정을 읽는 기능이 없음 |
+| 1 | Dual Aspect에 실시간 LUT 쓰기 | 원본은 이미 먼저 저장됨(원본+처리본 1.16초). 남은 56~58초는 정지 뒤 LUT 약 27초 + 크롭 약 29초. 실시간 LUT는 `settings.mode == .video`에서만 켜짐 | 녹화 경로 변경. 구현 여부 사용자 결정 |
+| 2 | Video+LUT의 LUT 설정을 Filter로 넘기기 | 원본 먼저 저장은 FINISH1105로 이미 동작(Brussels 4K30 0.95초, Seoul 4K60 1.29초 뒤 마무리 질문) | Filter가 설정을 읽는 기능이 없음 |
 
-적용함(커밋 `9575242`, `e304de5`): iPhone 11 실시간 LUT 4K30 전체(4K60은 정지 뒤 처리), iPhone 11 실시간 합성 끄기, 끝난 촬영 복사본 자동 정리(STORCLR1106), 오디오 미터 가볍게 그리기(A1, B6), 모션 센서 조건부 실행(B4), LUT 미리보기 Metal. 수치는 [`docs/verification/LITE1103-IP11-BENCH.md`](docs/verification/LITE1103-IP11-BENCH.md).
+적용함(커밋 `9575242`, `e304de5`, `9642b0e`, 미커밋 PREPPH1106): Single Photo 설정 미리 준비(C7, 첫 장 1.49→1.33초), iPhone 11급 Multi Photo 합성 끄기, iPhone 11 실시간 LUT 4K30 전체(4K60은 정지 뒤 처리), iPhone 11 실시간 합성 끄기, 끝난 촬영 복사본 자동 정리(STORCLR1106), 오디오 미터 가볍게 그리기(A1, B6), 모션 센서 조건부 실행(B4), LUT 미리보기 Metal. 수치는 [`docs/verification/LITE1103-IP11-BENCH.md`](docs/verification/LITE1103-IP11-BENCH.md).
 
 ## 원할 때만 하는 후보
 
@@ -41,9 +41,9 @@ D1(멀티카메라 실시간 합성)은 iPhone 18에서 10분 통과했습니다
 
 | # | 내용 | 이유 |
 |---|---|---|
-| C4 | 작업 기록에 큐브 전체를 저장하지 않기 | 작업 기록 크기 미측정 |
-| C5, C6, C7 | 시작 지연, deferred start, 사진 설정 미리 준비 | 코드 변경 전. 시작 1.5~1.9초만 측정 |
-| E1, E2 | 기기 지원 범위, Bayer RAW | 미실행 |
+| C4 | 작업 기록에 큐브 전체를 저장하지 않기 | 영상 작업 기록(`lutCube`)에 큐브 전체 포함 확인, Berlin 약 1.7 MB. 기록 쓰는 곳 31군데. 기기 기록 시간 미측정 |
+| C5 | 시작 지연 | 시작 1.5~1.9초만 측정. C6은 APICAM1105에서 효과 없음(1553·2056·1908 ms 대 1574·1553·1555 ms)으로 끝남 |
+| E2 | Bayer RAW 저장 | iPhone 11은 ProRAW 미지원이라 RAW 메뉴가 없음. Bayer RAW는 보정에서만 사용. 메뉴 추가라 사용자 결정 |
 | E3, E7 | RAW 합성, `AVProVideoStorage` | 큰 작업 또는 ProRes 사용 시 |
 
 ## 쓰지 않는 것

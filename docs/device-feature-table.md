@@ -34,18 +34,18 @@
 | iPhone 14 Pro Max | iPhone15,3 | A16 Bionic | 6 GB | 48/12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
 | iPhone 15 | iPhone15,4 | A16 Bionic | 6 GB | 48/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
 | iPhone 15 Plus | iPhone15,5 | A16 Bionic | 6 GB | 48/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
-| iPhone 15 Pro | iPhone16,1 | A17 Pro | 8 GB | 48/12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
-| iPhone 15 Pro Max | iPhone16,2 | A17 Pro | 8 GB | 48/12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
-| iPhone 16 | iPhone17,3 | A18 | 8 GB | 48/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
-| iPhone 16 Plus | iPhone17,4 | A18 | 8 GB | 48/12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
-| iPhone 16 Pro | iPhone17,1 | A18 Pro | 8 GB | 48/12/48/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
-| iPhone 16 Pro Max | iPhone17,2 | A18 Pro | 8 GB | 48/12/48/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
-| iPhone 16e | iPhone17,5 | A18 | 8 GB | 48/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
-| iPhone 17 | iPhone18,3 | A19 | 8 GB | 48/12/48 MP | 18 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
-| iPhone 17 Pro | iPhone18,1 | A19 Pro | 12 GB | 48/12/48/48/12 MP | 18 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
-| iPhone 17 Pro Max | iPhone18,2 | A19 Pro | 12 GB | 48/12/48/48/12 MP | 18 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
-| iPhone Air | iPhone18,4 | A19 Pro | 12 GB | 48/12 MP | 18 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
-| iPhone 17e | iPhone18,5 | A19 | 8 GB | 48/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
+| iPhone 15 Pro | iPhone16,1 | A17 Pro | 8 GB | 48/12/12/12 MP | 12 MP | 30 fps까지 | 켬 (미측정, LIVECOMP1107) | 측정 기기보다 새 칩, 미측정 |
+| iPhone 15 Pro Max | iPhone16,2 | A17 Pro | 8 GB | 48/12/12/12 MP | 12 MP | 30 fps까지 | 켬 (미측정, LIVECOMP1107) | 측정 기기보다 새 칩, 미측정 |
+| iPhone 16 | iPhone17,3 | A18 | 8 GB | 48/12/12 MP | 12 MP | 30 fps까지 | 켬 (미측정, LIVECOMP1107) | 측정 기기보다 새 칩, 미측정 |
+| iPhone 16 Plus | iPhone17,4 | A18 | 8 GB | 48/12/12 MP | 12 MP | 30 fps까지 | 켬 (미측정, LIVECOMP1107) | 측정 기기보다 새 칩, 미측정 |
+| iPhone 16 Pro | iPhone17,1 | A18 Pro | 8 GB | 48/12/48/12 MP | 12 MP | 30 fps까지 | 켬 (미측정, LIVECOMP1107) | 측정 기기보다 새 칩, 미측정 |
+| iPhone 16 Pro Max | iPhone17,2 | A18 Pro | 8 GB | 48/12/48/12 MP | 12 MP | 30 fps까지 | 켬 (미측정, LIVECOMP1107) | 측정 기기보다 새 칩, 미측정 |
+| iPhone 16e | iPhone17,5 | A18 | 8 GB | 48/12 MP | 12 MP | 30 fps까지 | 켬 (미측정, LIVECOMP1107) | 측정 기기보다 새 칩, 미측정 |
+| iPhone 17 | iPhone18,3 | A19 | 8 GB | 48/12/48 MP | 18 MP | 30 fps까지 | 켬 (미측정, LIVECOMP1107) | 측정 기기보다 새 칩, 미측정 |
+| iPhone 17 Pro | iPhone18,1 | A19 Pro | 12 GB | 48/12/48/48/12 MP | 18 MP | 30 fps까지 | 켬 (미측정, LIVECOMP1107) | 측정 기기보다 새 칩, 미측정 |
+| iPhone 17 Pro Max | iPhone18,2 | A19 Pro | 12 GB | 48/12/48/48/12 MP | 18 MP | 30 fps까지 | 켬 (미측정, LIVECOMP1107) | 측정 기기보다 새 칩, 미측정 |
+| iPhone Air | iPhone18,4 | A19 Pro | 12 GB | 48/12 MP | 18 MP | 30 fps까지 | 켬 (미측정, LIVECOMP1107) | 측정 기기보다 새 칩, 미측정 |
+| iPhone 17e | iPhone18,5 | A19 | 8 GB | 48/12 MP | 12 MP | 30 fps까지 | 켬 (미측정, LIVECOMP1107) | 측정 기기보다 새 칩, 미측정 |
 | iPhone 18 Pro | iPhone19,2 | A20 Pro | 12 GB | 48/12/48/48/12 MP | 18 MP | 4K60까지 | 켬 | 같은 칩·메모리 |
 | iPhone 18 Pro Max | iPhone19,3, iPhone19,7 | A20 Pro | 12 GB | 48/12/48/48/12 MP | 18 MP | 4K60까지 | 켬 | 측정 |
 | iPhone Duo | iPhone19,4 | A20 Pro | 12 GB | 48/12/48 MP | 12 MP | 30 fps까지 | 끔 | 같은 칩, 접이식 몸체, 미측정 |

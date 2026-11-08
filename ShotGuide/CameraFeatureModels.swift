@@ -1613,7 +1613,8 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     /// disagree about which route the take uses.
     var sharesHighRateMovieData: Bool {
         // SAVEHW1101: a take the GPU grades live is written from the data output, whatever its format.
-        if liveLUTRecording, singleCameraMode == .video, !horizonLockMode.isEnabled, timeLapseIntervalSeconds == 0 { return true }
+        if liveLUTRecording, singleCameraMode == .video || singleCameraMode == .dualAspect,   // DALIVE1107
+           !horizonLockMode.isEnabled, timeLapseIntervalSeconds == 0 { return true }
         let landscapeCropRatio = forcesLandscapeVideoOutput
             ? VideoFramingGeometry.landscapeRatio(aspectRatio)
             : VideoFramingGeometry.videoAspectCropRatio(for: aspectRatio)
@@ -1744,6 +1745,8 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     /// `nil` (older saved settings) means `.auto`.
     var microphoneMode: CaptureMicrophoneMode? = nil
     var effectiveMicrophoneMode: CaptureMicrophoneMode { microphoneMode ?? .auto }
+    /// VOICEOFF1108 (user): Voice Clear can be turned off even with a chosen microphone. Auto never runs it.
+    var voiceClearEnabled = true
     var horizonLockMode: HorizonLockMode = .off
     /// SAVEHW1101: the selected look can grade live, so the session is built without MovieFileOutput.
     /// Derived from the selection, never stored.

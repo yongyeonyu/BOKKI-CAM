@@ -671,7 +671,11 @@ final class CameraCaptureController {
     /// SAVEHW1101: only a plain full-frame LUT qualifies for the live grade; regional/background LUT,
     /// aperture blur and denoise still need the ungraded frames, so those takes keep the deferred grade.
     func liveLUTGradingEligible(_ settings: ShotGuideCaptureSettings) -> Bool {
-        guard LiveLUTPolicy.allows(frameRate: settings.frameRate, lutIdentifier: selectedLUTIdentifier), settings.mode == .video, settings.timeLapseIntervalSeconds <= 0,
+        // DALIVE1107 (idea 1): a one-lens Dual Aspect records one sensor file like Video, so it can grade live too.
+        let liveMode = settings.mode == .video || (settings.mode == .dualAspect
+            && dualAspectPreviewConfiguration.lensConfiguration.sourcePolicy == .sharedSensorCrop
+            && !dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses)
+        guard LiveLUTPolicy.allows(frameRate: settings.frameRate, lutIdentifier: selectedLUTIdentifier), liveMode, settings.timeLapseIntervalSeconds <= 0,
               settings.videoCodec != .proRes422,
               // A partial look over HLG highlights did not match the export (mean ΔE 1.3); the full look does.
               !settings.hdrEnabled || currentLUTSelectionSnapshot().intensity >= 1,
@@ -11987,7 +11991,9 @@ final class CameraCaptureController {
             angle,
             physicalOrientation: physicalOrientation,
             usesHorizonLevelRotation: !state.isLocked,
-            sensorRotationOverrides: [:]
+            sensorRotationOverrides: [:],
+            fixedCanvasPreviewRotation: orientationLock == .automatic && !settings.horizonLockMode.isEnabled
+                ? CameraCaptureService.portraitCanvasVideoPreviewAngle : nil
         )
         guard isCurrentOrientationApplication(state, physicalOrientation: physicalOrientation) else {
             return
@@ -12595,7 +12601,11 @@ final class CameraCaptureController {
         })
         dualPreviewConfiguration = profile.dualPreview
         if profile.settings.mode == .creator { enforceCreatorPreviewLayout() }
-        dualAspectPreviewConfiguration = profile.dualAspect
+        var restoredAspect = profile.dualAspect
+        // DALAND1108: a box saved as Auto keeps no turn (iPhone 18 kept 270° on the Horizontal box).
+        if (dualPaneRotations[.front] ?? .automatic) == .automatic { restoredAspect.verticalOrientation = .portrait }
+        if (dualPaneRotations[.back] ?? .automatic) == .automatic { restoredAspect.horizontalOrientation = .landscapeRight }
+        dualAspectPreviewConfiguration = restoredAspect
         multiCameraLayout = profile.multiCameraLayout
         let layout = MultiPhotoPreviewLayout(rawValue: profile.multiPhotoLayout) ?? .rearThree
         multiPhotoPreviewLayout = [.grid2x2, .heroPlusThree].contains(layout) ? .rearThree : layout

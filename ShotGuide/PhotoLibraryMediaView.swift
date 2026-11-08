@@ -963,9 +963,6 @@ enum PhotoLibraryInfoReader {
             if let type = UTType(primary.uniformTypeIdentifier) {
                 file += " · " + (type.preferredFilenameExtension ?? type.identifier).uppercased()
             }
-            if let bytes = (primary.value(forKey: "fileSize") as? NSNumber)?.int64Value {
-                file += " · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-            }
             lines.append(file)
             if resources.count > 1 {
                 lines.append("Files " + resources.map { typeName($0.type) }.joined(separator: ", "))
@@ -994,6 +991,13 @@ enum PhotoLibraryInfoReader {
         return lines
     }
 
+    /// KVCSIZE1107: the size comes from the local file Photos hands back (public API) instead of the
+    /// private `fileSize` key on `PHAssetResource`. A file that is only in iCloud shows no size.
+    private static func sizeLine(_ url: URL) -> [String] {
+        guard let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, bytes > 0 else { return [] }
+        return ["Size " + ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)]
+    }
+
     static func detailLines(for item: PhotoLibraryAsset) async -> [String] {
         item.kind == .video ? await videoLines(item.asset) : await photoLines(item.asset)
     }
@@ -1011,7 +1015,7 @@ enum PhotoLibraryInfoReader {
         }
         guard let url, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return [] }
-        var lines: [String] = []
+        var lines: [String] = sizeLine(url)
         let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
         let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
         let camera = [tiff[kCGImagePropertyTIFFMake] as? String, tiff[kCGImagePropertyTIFFModel] as? String]
@@ -1064,7 +1068,7 @@ enum PhotoLibraryInfoReader {
             }
         }
         guard let avAsset else { return [] }
-        var lines: [String] = []
+        var lines: [String] = (avAsset as? AVURLAsset).map { sizeLine($0.url) } ?? []
         if let track = try? await avAsset.loadTracks(withMediaType: .video).first {
             var video: [String] = []
             if let formats = try? await track.load(.formatDescriptions), let format = formats.first {

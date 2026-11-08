@@ -43,6 +43,10 @@ public enum DeviceFeatureTable {
                                                 allowsMultiCamHorizon: false, composesMultiPhoto: false,
                                                 liveLUTMaxFrameRateWithGlow: 30)
     private static let upTo30 = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: false, evidence: .newerThanMeasured)
+    /// LIVECOMP1107 (user, 2026-11-07): Multi Camera composes while recording on iPhone 15 Pro and later. Only
+    /// iPhone 18 Pro Max was measured; heat and lost frames on these are still to be checked.
+    private static let upTo30Composing = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: true,
+                                                        evidence: .newerThanMeasured)
     private static let a20Pro = DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .sameHardware)
 
     private static let rows: [(models: [String], features: DeviceFeatures)] = [
@@ -54,12 +58,14 @@ public enum DeviceFeatureTable {
         // iPhone SE (2nd): the same chip with 3 GB, not measured.
         (["iPhone12,8"], DeviceFeatures(liveLUTMaxFrameRate: 0, composesPiPInRealtime: false, evidence: .unmeasured,
                                         allowsMultiCamHorizon: false, composesMultiPhoto: false)),
-        // iPhone 12 to 17, Air, SE (3rd), 16e, 17e.
+        // iPhone 12 to 15, SE (3rd).
         (["iPhone13,1", "iPhone13,2", "iPhone13,3", "iPhone13,4",
           "iPhone14,2", "iPhone14,3", "iPhone14,4", "iPhone14,5", "iPhone14,6", "iPhone14,7", "iPhone14,8",
-          "iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPhone16,1", "iPhone16,2",
+          "iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5"], upTo30),
+        // iPhone 15 Pro, 15 Pro Max, 16 to 17, Air, 16e, 17e.
+        (["iPhone16,1", "iPhone16,2",
           "iPhone17,1", "iPhone17,2", "iPhone17,3", "iPhone17,4", "iPhone17,5",
-          "iPhone18,1", "iPhone18,2", "iPhone18,3", "iPhone18,4", "iPhone18,5"], upTo30),
+          "iPhone18,1", "iPhone18,2", "iPhone18,3", "iPhone18,4", "iPhone18,5"], upTo30Composing),
         // iPhone 18 Pro Max is sold under two identifiers; this one was measured.
         (["iPhone19,7"], DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .measured)),
         (["iPhone19,2", "iPhone19,3"], a20Pro),

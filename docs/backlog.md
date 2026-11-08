@@ -42,7 +42,6 @@ git show 1903d9a:test.md
 
 - [ ] 내보내기 일시정지(QUEUEHOLD1102)를 iPhone 11에서 중첩 촬영으로 확인. 4K30 LUT가 실시간이라 내보내기가 생기지 않고, 4K60 16:9 인자가 3024×4032 30 fps로 바뀌어 측정 못 함. iPhone 18은 통과했습니다: `build/validation/IP11NIGHT1101/overlap*`.
 - [ ] 얼굴이 있는 프레임의 미리보기 지연: 이전 Seoul 가짜 얼굴 GPU 38.6 ms, 1192 중 982 버림. 11/6 녹화 재측정은 인코딩 p95 2.75 ms, 누락 증가 없음. 다른 얼굴 LUT는 미측정.
-- [ ] 실시간 LUT를 iPhone 14급으로 넓힐지 결정. iPhone 14 실측 없음(`LiveLUTPolicy`).
 - [ ] 멈춤 없는 경우의 재시작은 남아 있습니다: 발열 critical, 메모리 critical, 앱 이탈, 프리셋 대체 경로.
 
 ## 2-2. 멀티카메라 LUT+HUD 실시간 녹화 (MULTILUT1103)
@@ -54,16 +53,16 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 4K60 멀티카메라 실시간 [18]. 프로브의 FPS 인자가 적용되지 않아 측정값이 없습니다.
 - [ ] 직접 촬영: 큐 패널 표시, HUD 내용, 두 번 연속 촬영, 앱 이탈 중 저장 [18][손]
 - [ ] 큐에 안 뜨던 증상이 12초 숨김 규칙 때문이었는지 직접 확인 [18][손]
-- [ ] 결정: Processed 실시간 LUT 촬영은 LUT 전 원본이 남지 않습니다. 파일은 LUT가 입혀진 카메라 2개와 합성본입니다. 일반 영상 규칙(OUTDEF1102)과 같지만 사용자 승인 전입니다.
 - [ ] 10분 후반 `serious` 유지. 더 긴 촬영에서 `critical`이 되는지 미확인 [18]
-- [ ] iPhone 19,7이 아닌 기기로 넓힐지. 지금은 사후 합성입니다.
 
 ## 2-3. 구조 전환 (LITE1103)
 
 - [ ] W0 나머지: iPhone 18 전체, 모드 전환, 트레이스. iPhone 11 결과와 재개 방법은 `docs/verification/LITE1103-W0.md`.
-- [ ] 최적안 후보 구현 여부: `idea.md`. 1순위 Dual Aspect + LUT 원본 먼저 저장, 2순위 Video+LUT 원본 저장 후 Filter 마무리.
+- [ ] 최적안 후보 구현 여부: `idea.md`. 1순위 Dual Aspect 실시간 LUT(원본 먼저 저장은 이미 동작), 2순위 Video+LUT 설정을 Filter로 넘기기.
 - [ ] iPhone 11 Metal 대 Core Image CPU 재측정.
 - [ ] Multi Camera + Horizon 프로브 실패(사진 앱 ID 없음), Slow Motion `unsupported` 원인 확인.
+- [ ] PREPPH1106 iPhone 18 확인 [18]: `prep11-after.json` 큐로 첫 사진 시간과 `photo_settings_prepared`.
+- [ ] ALL11BENCH1106 남은 iPhone 11 항목: HDR 실제 적용 확인, Multi Camera·Dual Aspect 레이아웃(설정 JSON을 넘기는 프로브 인자 필요), 간격 촬영 프로브의 오디오 기대 수정, Horizon+Action 최대 간격 267 ms 원인.
 - [ ] MPCOMP1106 iPhone 18 확인 [18]: 렌즈 3개 선택 후 `IP11NIGHT1101/mpcomp11.json` 큐로 합성 켜짐(`composition=on`)과 저장. 11/6 실행은 렌즈 1개라 무효. `-ShotGuideSelectAllMultiPhotoRoles`는 읽는 코드가 없음.
 - [ ] Filter가 촬영 설정(LUT, PiP, HUD)을 읽는 기능. 지금은 저장본에 LUT와 HUD가 없고 `ride-hud.json`은 앱 안에만 있음.
 - [ ] Horizon 저장본 1514×2018 (4K 요청) 원인과, Horizon + 실시간 LUT 저장본에 LUT가 입혀졌는지 확인.
@@ -77,6 +76,8 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 2초 hold 전후 비교 (ver/IP11NIGHT1101.md:43)
 - [ ] Multi Photo가 serious 발열에서 2장째 시간 초과(식힌 뒤 통과). 원인 미확인 [11]
 - [ ] Dual Aspect 실제 사용자 첫 진입(렌즈 미선택 상태) 화면 확인 [손]. 프로브 녹화는 11/6 통과.
+- [ ] Dual Aspect 설치 직후 첫 실행에서 두 칸이 검게 나옴(11/8 iPhone 11, HEAD에서도 재현, 다시 띄우면 정상). `camera_start_requested` 뒤 그래프 시작이 없음.
+- [ ] DALAND1108 남은 확인: iPhone 11 가로 촬영 파일, 칸 탭 초점 위치, Horizon 켠 Dual Aspect 방향.
 
 
 ## 3. 실기기 검증 대기
@@ -189,7 +190,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - 불확실: 멀티캠 런타임 오류 -11800/-16401, 수정 경로 미실행 (docs/review-2026-10-16/overnight-summary.md:26)
 - 불확실: AirPods 위젯 "신호 대기" (test.md:822)
 - 불확실: 11 Pro 명시 4K+4K 4/10, 4K+FHD 17/20 (test.md:787-789)
-- 불확실: `Code_review.md` 후보 140건(높음 25), 처리 기록 없음
+- [ ] 코드 리뷰 재검증 결과 남은 결함 39건(높음 6, 중간 9, 낮음 24)과 실기기 확인 8건: `docs/code-review-1107.md`
 - 불확실: 2026-09-29, 10-16 audit, 10-19 리뷰의 후보는 재검증하지 않았습니다. `git show 1903d9a:docs/review-2026-10-19/photo-deferred.md`처럼 봅니다.
 
 ## 5. 미구현·계획
@@ -216,9 +217,9 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 
 ## 6. 대표님 결정 대기
 
-- [ ] 번들 ID `com.bokki.cam` 이전
+11/7에 정한 항목은 `docs/decisions-1107.md`로 옮겼습니다.
+
 - [ ] BOKKI Filter(`~/Documents/BOKKI Filter`, 빈 앱 뼈대) 기획: 화면, D-Log, 내보내기, `BOKKI Editor` 연결. 가격 구조도 정합니다. 유료 다운로드는 프로모 코드가 버전·플랫폼당 100개, 인앱 결제는 오퍼 코드를 씁니다.
-- [ ] 16:9+손떨림 보정 실시간 전환(데이터 출력 2개 필요)
 - [ ] 호라이즌 비동기화 H5, 세그먼트 교체 H10 (ver/S2-HWPATH.md:16-17,70,78)
 - [ ] dualCapture 선두 검정 처리안 (test.md:1179)
 - [ ] 복구 폴백 영구 저장, serious 안정화 강등, 저장공간 임계값 (EDGE1101.md:92,234,236-237)
@@ -226,12 +227,9 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 단일 카메라 readback 공백 1초 한도 (ver/S3-STRUCT.md:48)
 - [ ] `SWIFT_COMPILATION_MODE=wholemodule` (ver/S3-STRUCT.md:32)
 - [ ] UXOPT04 사유 불일치, UXOPT08 배치 변경 승인 (docs/ux-optimization-plan.md:33,112,149)
-- [ ] 음성 분리 끄는 방법 (docs/review-2026-10-27/audio-voice-isolation.md:58)
 - [ ] 포맷 메뉴 고정값 표시 (dv:2096)
 - [ ] `timeLapse.interval` 복원 의도 (test.md:164)
-- [ ] `audio_group_drag_ended` 유지, night_glow 이름 Bangkok 확정 (test.md:100-101)
-- [ ] iPhone 11의 테스트 파일 약 15GB 처리 (ver/IP11NIGHT1101.md:50)
-- [ ] `Code_review.md` 후보 140건을 재검증할지 폐기할지
+- [ ] `audio_group_drag_ended` 유지 (test.md:100-101)
 - 불확실: 라이트 모드 크롬 고정, 액센트 시안, 사이트 재생성 시점 (docs/product-plan-review-2026-10-24.md:78-80)
 - 불확실: 액션+1920x1440 처리 (test.md:1103)
 - 불확실: 연사: 제스처 연결, 전용 컨트롤, 제거 (hist/2026-10-26-device-verify-107-iphone11pro.md:95-97)
@@ -241,9 +239,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] BOKKI Chart 심사 진행 여부 확인, BOKKI CAM 1.0.3 재제출 시점 (빌드 39 제출은 취소됨)
 - [ ] 지원 사이트에 YYY CAM·iOS 27·옛 메일 잔존 (docs/product-plan-review-2026-10-24.md:13,56)
 - [ ] 방침에 AirPods WAV·화면 녹화 반영, 시행일 갱신 (docs/app-support-privacy.md:14)
-- [ ] AirPods 소유자 이름이 로그에 남을 수 있음 (`ShotGuide/AirPodsTrackRecorder.swift:791-794`)
 - [ ] WAV 보존 정책, LUT 가져오기 크기 상한 (deliverables/gstack/pre-launch-check-bokki-cam-2026-10-24.md:58-59)
-- [ ] `PHAssetResource` `fileSize` KVC 심사 위험 (`ShotGuide/PhotoLibraryMediaView.swift:966`)
 - 불확실: 게시본에 옛 이름·심박수 문구 잔존 (docs/app-support-privacy.md:104)
 - [ ] 빌드 120 TestFlight 설치 확인: 테스터 화면 노출 [손]
 - 불확실: 블루투스 UID 평문 저장, 확장 타깃 개인정보 매니페스트 미감사 (docs/review-2026-10-19/release-readiness.md:15)

@@ -124,8 +124,12 @@ extension CameraCaptureController {
         guard dualAspectLensOptions.contains(where: { $0.id == lensID }) else { return }
         var configuration = dualAspectPreviewConfiguration
         switch pane {
-        case .vertical: configuration.lensConfiguration.verticalLensID = lensID
-        case .horizontal: configuration.lensConfiguration.horizontalLensID = lensID
+        case .vertical:
+            configuration.lensConfiguration.verticalLensID = lensID
+            configuration.verticalMirror = dualAspectLensIsFront(lensID)
+        case .horizontal:
+            configuration.lensConfiguration.horizontalLensID = lensID
+            configuration.horizontalMirror = dualAspectLensIsFront(lensID)
         }
         configuration.lensConfiguration.sourcePolicy =
             configuration.lensConfiguration.verticalLensID == configuration.lensConfiguration.horizontalLensID
@@ -404,9 +408,24 @@ extension CameraCaptureController {
         }
         reconcileDualAspectFormat(for: .vertical, configuration: &configuration)
         reconcileDualAspectFormat(for: .horizontal, configuration: &configuration)
+        if !configuration.frontMirrorDefaulted {
+            configuration.verticalMirror = dualAspectLensIsFront(
+                configuration.lensConfiguration.verticalLensID, in: capability
+            )
+            configuration.horizontalMirror = dualAspectLensIsFront(
+                configuration.lensConfiguration.horizontalLensID, in: capability
+            )
+            configuration.frontMirrorDefaulted = true
+        }
         if configuration != dualAspectPreviewConfiguration {
             dualAspectPreviewConfiguration = configuration
         }
+    }
+
+    /// FRMIR1108: the front camera is mirrored on screen and in the saved file unless the user turns it off.
+    func dualAspectLensIsFront(_ lensID: String?, in capability: CaptureCapability? = nil) -> Bool {
+        guard let lensID else { return false }
+        return (capability ?? self.capability).lenses.first(where: { $0.id == lensID })?.position == .front
     }
 
     func setDualActivePane(_ pane: MultiCamPreviewPane) {

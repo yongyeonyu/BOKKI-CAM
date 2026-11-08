@@ -788,10 +788,15 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
     /// "Owner's AirPods Pro" -> "AirPods Pro"; names without a known product
     /// token return `unknown` (channel names keep their raw value so a
     /// "Left"/"Right" label, the thing AIRSID2901 probes for, survives).
+    /// AIRNAME1107: only the product and one known model word are kept, so a name that puts the owner
+    /// after the product ("AirPods de Marie", "AirPods Pro von Max") no longer reaches the log.
     static func productName(fromPortName name: String, unknown: String = "bluetooth") -> String {
-        for product in ["AirPods", "Beats", "Powerbeats"] {
+        let modelWords: Set<String> = ["pro", "max", "2", "3", "4", "fit", "studio", "solo", "flex"]
+        for product in ["Powerbeats", "AirPods", "Beats"] {
             if let range = name.range(of: product, options: .caseInsensitive) {
-                return String(name[range.lowerBound...])
+                let next = name[range.upperBound...].split(separator: " ").first.map(String.init)
+                guard let next, modelWords.contains(next.lowercased()) else { return product }
+                return product + " " + next
             }
         }
         return unknown

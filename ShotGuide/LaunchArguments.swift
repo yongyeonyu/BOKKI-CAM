@@ -97,6 +97,17 @@ enum LaunchFlag {
     case uiTestRecordingCreatorSingle
     case uiTestRecordingCycles
     case uiTestRecordingFPS
+    case uiTestRecordingHDR
+    case uiTestRecordingLens
+    case uiTestRecordingLUTIntensity
+    case uiTestRecordingTimeLapseInterval
+    case uiTestRecordingLayout
+    case uiTestRecordingDualFPS
+    case uiTestRecordingStabilization
+    case uiTestRecordingCodec
+    case uiTestRecordingMicrophone
+    case uiTestPhotoCodec
+    case uiTestPhotoResolution
     case uiTestRecordingFrontResolution
     case uiTestRecordingLongRun
     case uiTestRecordingMode
@@ -229,6 +240,19 @@ enum LaunchFlag {
         case .uiTestRecordingCreatorSingle: "-ShotGuideUITestRecordingCreatorSingle"
         case .uiTestRecordingCycles: "-ShotGuideUITestRecordingCycles"
         case .uiTestRecordingFPS: "-ShotGuideUITestRecordingFPS"
+        // ALL11BENCH1106: HDR, lens and look strength for the iPhone 11 coverage queue.
+        case .uiTestRecordingHDR: "-ShotGuideUITestRecordingHDR"
+        case .uiTestRecordingLens: "-ShotGuideUITestRecordingLens"
+        case .uiTestRecordingLUTIntensity: "-ShotGuideUITestRecordingLUTIntensity"
+        case .uiTestRecordingTimeLapseInterval: "-ShotGuideUITestRecordingTimeLapseInterval"
+        // IP18ALL1107: iPhone 18 coverage (layout, Multi Camera fps, stabilization, codec, mic, photo format).
+        case .uiTestRecordingLayout: "-ShotGuideUITestRecordingLayout"
+        case .uiTestRecordingDualFPS: "-ShotGuideUITestRecordingDualFPS"
+        case .uiTestRecordingStabilization: "-ShotGuideUITestRecordingStabilization"
+        case .uiTestRecordingCodec: "-ShotGuideUITestRecordingCodec"
+        case .uiTestRecordingMicrophone: "-ShotGuideUITestRecordingMicrophone"
+        case .uiTestPhotoCodec: "-ShotGuideUITestPhotoCodec"
+        case .uiTestPhotoResolution: "-ShotGuideUITestPhotoResolution"
         case .uiTestRecordingFrontResolution: "-ShotGuideUITestRecordingFrontResolution"
         case .uiTestRecordingLongRun: "-ShotGuideUITestRecordingLongRun"
         case .uiTestRecordingMode: "-ShotGuideUITestRecordingMode"

@@ -576,13 +576,17 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 let mainPane = camera.dualPreviewConfiguration.mainPane
                 let raster = camera.dualPaneOutputSize(for: mainPane)
                 guard raster.width > 0, raster.height > 0 else { return nil }
-                let quarterTurn = Int(camera.dualPaneRotationAngle(for: mainPane).rounded()) % 180 == 90
-                var upright = quarterTurn ? CGSize(width: raster.height, height: raster.width) : raster
-                // MCPIPLAND1101: held sideways, the portrait UI shows the picture turned a quarter, so the
-                // main image box on screen has the turned aspect; without this it shrank to a small box.
-                if Int(abs(cameraContentRotationDegrees).rounded()) % 180 == 90 {
-                    upright = CGSize(width: upright.height, height: upright.width)
-                }
+                // MCPIPLAND1101 / MCPIPROT1107: the box follows the shape the preview actually draws,
+                // including a take turned mid-recording (its recording angle stays frozen).
+                let upright = MultiCamFreePiPLayout.mainImageAspect(
+                    raster: raster,
+                    paneOverrideAngle: camera.dualPaneRotation(for: mainPane).videoRotationAngle,
+                    recordingAngle: Double(camera.videoRotationAngle),
+                    fixedCanvasAngle: camera.orientationLock == .automatic
+                        && !camera.settings.horizonLockMode.isEnabled
+                        ? CameraCaptureService.portraitCanvasVideoPreviewAngle : nil,
+                    contentRotationDegrees: cameraContentRotationDegrees
+                )
                 let global = proxy.frame(in: .global)
                 let screen = CGRect(x: global.minX - proxy.safeAreaInsets.leading, y: global.minY - safeTop,
                                     width: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing,
@@ -688,7 +692,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                     if dualAspectMenuLayout != layout { dualAspectMenuLayout = layout }
                                 }
                             },
-                            onFocusRequested: { pane, point in camera.focusAndExpose(at: point, pane: pane) }
+                            onFocusRequested: { pane, point in camera.focusAndExpose(at: point, pane: pane) },
+                            landscapeCanvas: camera.orientationLock == .automatic
+                                && !camera.settings.horizonLockMode.isEnabled
+                                && camera.cameraOrientationState.interfaceOrientation.isLandscape
                         )
                         .accessibilityIdentifier("shotguide.dualAspect.previewRegion")
                         .frame(width: proxy.size.width, height: proxy.size.height)

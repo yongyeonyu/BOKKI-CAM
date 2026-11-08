@@ -813,6 +813,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 "base_degrees": String(orientation.baseRotationDegrees),
                 "sensor_cardinal": latestSensorCardinalDegrees.map { String($0) } ?? "unresolved",
                 "output": "\(dimensions.width)x\(dimensions.height)",
+                // IP18ALL1107: the input raster, to tell a small source from a large crop.
+                "source": "\(transform.sourceWidth)x\(transform.sourceHeight)",
                 "crop_scale": String(transform.cropScale),
                 "stab_offset": "\(lastStabOffsetX),\(lastStabOffsetY)",
                 "rate_available": String(lastRotationRateAvailable),

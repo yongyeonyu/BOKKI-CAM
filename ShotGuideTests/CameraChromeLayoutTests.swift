@@ -59,6 +59,28 @@ final class CameraChromeLayoutTests: XCTestCase {
         }
     }
 
+    /// AIRIPH1107: a take that records AirPods and the iPhone microphone as separate tracks shows both cards.
+    func testAirPodsTakeShowsIPhoneTrackCard() {
+        func card(_ id: String, _ label: String) -> AudioWaveformSnapshot {
+            AudioWaveformSnapshot(routeID: id, label: label, samples: [], rmsDecibels: -40, peakDecibels: -30,
+                peakHoldDecibels: -30, isClipping: false, isShared: false, presentationTime: 0, updateSequence: 1)
+        }
+        let back = card("single.back", "Back")
+        let liveAirPods = card("single.airpods.mic", "AirPods")
+        let takeAirPods = card("airpods", "AirPods")
+        let iPhoneTrack = card("airpods.iphone", "iPhone")
+        // Dual-route take: AirPods plus the iPhone track, no camera route card.
+        XCTAssertEqual(AdjustableAudioWaveformOverlay.visibleCards([back, takeAirPods, iPhoneTrack]).map(\.routeID),
+                       ["airpods", "airpods.iphone"])
+        XCTAssertEqual(AdjustableAudioWaveformOverlay.visibleCards([liveAirPods, takeAirPods, iPhoneTrack]).map(\.routeID),
+                       ["airpods", "airpods.iphone"])
+        // Outside a take, AirPods as the camera's live input keep their one card.
+        XCTAssertEqual(AdjustableAudioWaveformOverlay.visibleCards([liveAirPods]).map(\.routeID), ["single.airpods.mic"])
+        // No separate iPhone track (AirPods only, or before the take): one AirPods card (AIRONE1029).
+        XCTAssertEqual(AdjustableAudioWaveformOverlay.visibleCards([back, takeAirPods]).map(\.routeID), ["airpods"])
+        XCTAssertEqual(AdjustableAudioWaveformOverlay.visibleCards([back]).map(\.routeID), ["single.back"])
+    }
+
     func testMicrophoneRendersAtSecondaryMenuBaseline() async throws {
         let snapshot = AudioWaveformSnapshot(routeID: "back.CRLAYT1006", label: "Back",
             samples: [], rmsDecibels: -47, peakDecibels: -38, peakHoldDecibels: -35,

@@ -5787,6 +5787,109 @@ final class CameraProcessingTests: XCTestCase {
         }
     }
 
+    /// DASLOW1107: grading a two-lens Dual Aspect inside its crop pass must give the pixels the old order
+    /// gave (LUT export of the whole sensor file, then the crop), including an off-centre crop of a
+    /// rotated source, where Core Image's y-up crop has to be flipped.
+    func testDASLOW1107CropPassGradeMatchesGradeThenCrop() async throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DASLOW1107-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let width = 160, height = 90
+        let gradient = try makePixelBuffer(width: width, height: height)
+        CVPixelBufferLockBaseAddress(gradient, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(gradient)).assumingMemoryBound(to: UInt8.self)
+        let rowBytes = CVPixelBufferGetBytesPerRow(gradient)
+        for y in 0..<height {
+            for x in 0..<width {
+                let pixel = base.advanced(by: y * rowBytes + x * 4)   // BGRA
+                pixel[0] = 60
+                pixel[1] = UInt8(40 + 180 * y / height)
+                pixel[2] = UInt8(30 + 200 * x / width)
+                pixel[3] = 255
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(gradient, [])
+        let frontURL = rootURL.appendingPathComponent("front.mov")
+        let backURL = rootURL.appendingPathComponent("back.mov")
+        try makeVideo(at: frontURL, width: width, height: height, transform: .identity, pixelBuffer: gradient)
+        try makeVideo(at: backURL, width: width, height: height,
+                      transform: orientationTransform(degrees: 90, width: width, height: height),
+                      pixelBuffer: gradient)
+        let library = try await CameraLUTLibrary().load()
+        let item = try XCTUnwrap(library.first {
+            $0.id == "shotguide-berlin_gray" && $0.cube.descriptor.dimension == .threeD
+        })
+        let verticalCenter = CGPoint(x: 0.3, y: 0.5)
+        let horizontalCenter = CGPoint(x: 0.5, y: 0.25)
+        let lut = CameraLUTVideoProcessor(usesSoftwareRenderer: true)
+        let gradedFront = try await lut.process(sourceURL: frontURL, item: item, intensity: 1).derivativeURL
+        let gradedBack = try await lut.process(sourceURL: backURL, item: item, intensity: 1).derivativeURL
+        let processor = DualAspectVideoProcessor(usesSoftwareRenderer: true)
+        let old = try await processor.process(
+            verticalSourceURL: gradedFront, horizontalSourceURL: gradedBack,
+            verticalResolution: CaptureVideoResolution(width: 54, height: 96),
+            horizontalResolution: CaptureVideoResolution(width: 96, height: 54),
+            verticalCenter: verticalCenter, horizontalCenter: horizontalCenter
+        )
+        let plain = try await processor.process(
+            verticalSourceURL: try copiedMovie(frontURL, in: rootURL),
+            horizontalSourceURL: try copiedMovie(backURL, in: rootURL),
+            verticalResolution: CaptureVideoResolution(width: 54, height: 96),
+            horizontalResolution: CaptureVideoResolution(width: 96, height: 54),
+            verticalCenter: verticalCenter, horizontalCenter: horizontalCenter
+        )
+        let new = try await processor.process(
+            verticalSourceURL: try copiedMovie(frontURL, in: rootURL),
+            horizontalSourceURL: try copiedMovie(backURL, in: rootURL),
+            verticalResolution: CaptureVideoResolution(width: 54, height: 96),
+            horizontalResolution: CaptureVideoResolution(width: 96, height: 54),
+            verticalCenter: verticalCenter, horizontalCenter: horizontalCenter,
+            grade: DualAspectLUTGrade(item: item, intensity: 1, sensor: nil)
+        )
+        for (role, oldURL, newURL, plainURL) in [
+            ("vertical", old.vertical.fileURL, new.vertical.fileURL, plain.vertical.fileURL),
+            ("horizontal", old.horizontal.fileURL, new.horizontal.fileURL, plain.horizontal.fileURL)
+        ] {
+            let oldPixels = try displayedRGBA(at: oldURL)
+            let newPixels = try displayedRGBA(at: newURL)
+            let plainPixels = try displayedRGBA(at: plainURL)
+            XCTAssertEqual(oldPixels.width, newPixels.width, role)
+            XCTAssertEqual(oldPixels.height, newPixels.height, role)
+            XCTAssertLessThan(meanAbsoluteDifference(oldPixels.bytes, newPixels.bytes), 6,
+                              "\(role): the crop-pass grade must match grade-then-crop")
+            XCTAssertGreaterThan(meanAbsoluteDifference(plainPixels.bytes, newPixels.bytes), 10,
+                                 "\(role): the crop-pass grade must change the pixels")
+        }
+    }
+
+    private func copiedMovie(_ url: URL, in directory: URL) throws -> URL {
+        let copy = directory.appendingPathComponent(UUID().uuidString + ".mov")
+        try FileManager.default.copyItem(at: url, to: copy)
+        return copy
+    }
+
+    private func displayedRGBA(at url: URL) throws -> (bytes: [UInt8], width: Int, height: Int) {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let image = try generator.copyCGImage(at: .zero, actualTime: nil)
+        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        CIContext(options: [.cacheIntermediates: false]).render(
+            CIImage(cgImage: image), toBitmap: &bytes, rowBytes: image.width * 4,
+            bounds: CGRect(x: 0, y: 0, width: image.width, height: image.height),
+            format: .RGBA8, colorSpace: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        )
+        return (bytes, image.width, image.height)
+    }
+
+    private func meanAbsoluteDifference(_ lhs: [UInt8], _ rhs: [UInt8]) -> Double {
+        guard lhs.count == rhs.count, !lhs.isEmpty else { return .infinity }
+        let total = zip(lhs, rhs).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+        return Double(total) / Double(lhs.count)
+    }
+
     func testMultiCamNativeWriterUsesAppliedRotationResidualForMarkerFrames() async throws {
         let markerPixels = try makePiPOrientationMarkerBuffer()
         let cases: [(target: Double, applied: Double, preview: Double)] = [

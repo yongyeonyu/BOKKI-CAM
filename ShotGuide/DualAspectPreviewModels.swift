@@ -339,6 +339,9 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
     var horizontalMirror = false
     var verticalOrientation = CameraPhysicalOrientation.portrait
     var horizontalOrientation = CameraPhysicalOrientation.landscapeRight
+    /// FRMIR1108 (user: mirror the front camera, on screen and in the file): set once the pane holding the
+    /// front camera has been switched to mirrored, so a later manual choice is kept.
+    var frontMirrorDefaulted = false
 
     var appliedHorizontalCenter: DualAspectCropCenter {
         horizontalCenter.clamped()
@@ -358,6 +361,7 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
         case horizontalMirror
         case verticalOrientation
         case horizontalOrientation
+        case frontMirrorDefaulted
     }
 
     init(
@@ -417,6 +421,7 @@ struct DualAspectPreviewConfiguration: Equatable, Codable, Sendable {
             CameraPhysicalOrientation.self,
             forKey: .horizontalOrientation
         ) ?? .landscapeRight
+        frontMirrorDefaulted = try container.decodeIfPresent(Bool.self, forKey: .frontMirrorDefaulted) ?? false
     }
 
     func resolution(for pane: DualAspectPreviewPane) -> CaptureVideoResolution {

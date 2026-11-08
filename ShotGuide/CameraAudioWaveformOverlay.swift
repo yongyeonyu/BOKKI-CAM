@@ -257,12 +257,16 @@ struct AdjustableAudioWaveformOverlay: View {
         }.max() ?? 1
     }
 
-    private var visibleSnapshots: [AudioWaveformSnapshot] {
-        // AIRONE1029: earbuds deliver one microphone, so they get one card and nothing else
-        // (no iPhone-track card, no camera route card) while they are the live input.
-        if let earbud = snapshots.first(where: { $0.routeID.hasPrefix("single.airpods") })
-            ?? snapshots.first(where: { $0.routeID == "airpods" }) {
-            return [earbud]
+    private var visibleSnapshots: [AudioWaveformSnapshot] { Self.visibleCards(snapshots) }
+
+    static func visibleCards(_ snapshots: [AudioWaveformSnapshot]) -> [AudioWaveformSnapshot] {
+        // AIRONE1029: earbuds get one card, and the camera route cards are hidden while they are
+        // the live input. AIRIPH1107: a take that records the iPhone microphone as its own track
+        // ("Recording the iPhone and AirPods inputs as separate tracks") also shows that iPhone card.
+        // During that take the camera's own audio pauses, so the take recorder's AirPods card is the live one.
+        if let earbud = snapshots.first(where: { $0.routeID == "airpods" })
+            ?? snapshots.first(where: { $0.routeID.hasPrefix("single.airpods") }) {
+            return [earbud] + snapshots.filter { $0.routeID == "airpods.iphone" }
         }
         // AIRWGT2801/MICWGT2901: take-input cards (iPhone track, AirPods) are
         // appended after the capped camera routes.
@@ -271,7 +275,7 @@ struct AdjustableAudioWaveformOverlay: View {
         return Array(routes.prefix(3)).sorted { routeRank($0.routeID) < routeRank($1.routeID) } + takeInputs
     }
 
-    private func routeRank(_ routeID: String) -> Int {
+    private static func routeRank(_ routeID: String) -> Int {
         if routeID.localizedCaseInsensitiveContains("front") { return 0 }
         if routeID.localizedCaseInsensitiveContains("back") { return 1 }
         if routeID.localizedCaseInsensitiveContains("unused") { return 2 }

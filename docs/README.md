@@ -6,6 +6,8 @@
 | [engineering-rules.md](engineering-rules.md) | 코드 변경 규칙: 요청 흐름, 완료 정의, 성능, 구조, 빌드 |
 | [device-feature-table.md](device-feature-table.md) | 칩·메모리·카메라와 기종별 기능 (HWGATE1105) |
 | [decisions-1105.md](decisions-1105.md) | 2026-11-05 사용자 결정과 남은 구현 |
+| [decisions-1107.md](decisions-1107.md) | 2026-11-07 사용자 결정과 남은 구현 |
+| [code-review-1107.md](code-review-1107.md) | 옛 코드 리뷰 140건 중 아직 남은 결함 |
 | [development-validation.md](development-validation.md) | 빌드·설치·로그·테스트 명령, 기기 ID, 프로브, 함정 |
 | [testing-plan.md](testing-plan.md) | 테스트 계층, 기기 매트릭스, 릴리스 게이트 |
 | [testflight-automation.md](testflight-automation.md) | TestFlight 자동 빌드업 절차와 함정 |

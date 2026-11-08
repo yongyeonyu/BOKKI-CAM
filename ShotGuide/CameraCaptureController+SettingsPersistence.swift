@@ -247,6 +247,7 @@ extension CameraCaptureController {
         #endif
         settings.microphoneMode = defaults.string(forKey: "camera.audio.microphoneMode")
             .flatMap(CaptureMicrophoneMode.init(rawValue:))
+        settings.voiceClearEnabled = defaults.object(forKey: "camera.audio.voiceClear") as? Bool ?? true
         // HZDFLT2701: Horizon Lock is opt-in for each fresh app launch.
         // Read the previous activation only to restore the processing mode it
         // temporarily forced. No observer ever receives an enabled launch value.
@@ -375,6 +376,7 @@ extension CameraCaptureController {
         defaults.set(settings.videoContainer.rawValue, forKey: "camera.save.videoContainer")
         defaults.set(settings.savesPhotoAsPNG, forKey: "camera.save.photoPNG")
         defaults.set(settings.effectiveMicrophoneMode.rawValue, forKey: "camera.audio.microphoneMode")
+        defaults.set(settings.voiceClearEnabled, forKey: "camera.audio.voiceClear")
         defaults.set(settings.horizonLockMode.rawValue, forKey: "camera.video.horizonLockMode")
         // UIMIN1017A: this used to be removed on every save, which threw the
         // user's choice away one launch later. The video aspect stays derived
@@ -498,6 +500,14 @@ extension CameraCaptureController {
            defaults.string(forKey: "camera.multicam.rotation.front") == nil,
            defaults.string(forKey: "camera.multicam.rotation.back") == nil {
             restored.verticalOrientation = .portrait
+            restored.horizontalOrientation = .landscapeRight
+        }
+        // DALAND1108: a box saved as Auto keeps no turn. iPhone 18 kept a 270° Horizontal turn while the
+        // rotation menu showed Auto, which laid the back camera on its side.
+        if defaults.string(forKey: "camera.multicam.rotation.front") ?? "auto" == "auto" {
+            restored.verticalOrientation = .portrait
+        }
+        if defaults.string(forKey: "camera.multicam.rotation.back") ?? "auto" == "auto" {
             restored.horizontalOrientation = .landscapeRight
         }
         return restored

@@ -52,6 +52,10 @@ public actor DualAspectCaptureRuntime {
     private var rotationAngle: CGFloat = 90
     private var physicalOrientation = CameraPhysicalOrientation.portrait
     private var usesHorizonLevelRotation = true
+    /// DALAND1107: the device angle the preview is drawn for while the screen keeps a fixed portrait canvas.
+    /// Starts on the portrait canvas: a launch held upright sends no rotation change, and the default
+    /// controller state (automatic orientation, Horizon off) draws on that canvas.
+    private var fixedCanvasPreviewRotation: Double? = 90
     private var sensorRotationOverrides: [MultiCameraRole: Double] = [:]
     private var orientationEpoch: UInt64 = 0
     private var recordingCommonEpoch: UInt64?
@@ -87,11 +91,13 @@ public actor DualAspectCaptureRuntime {
         _ angle: CGFloat,
         physicalOrientation: CameraPhysicalOrientation = .portrait,
         usesHorizonLevelRotation: Bool = true,
-        sensorRotationOverrides: [MultiCameraRole: Double] = [:]
+        sensorRotationOverrides: [MultiCameraRole: Double] = [:],
+        fixedCanvasPreviewRotation: Double? = nil
     ) {
         rotationAngle = angle
         self.physicalOrientation = physicalOrientation
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
+        self.fixedCanvasPreviewRotation = fixedCanvasPreviewRotation
         self.sensorRotationOverrides = sensorRotationOverrides
         refreshSensorOrientationResolutions()
         recordDiagnostic("dual_aspect_rotation_changed", [
@@ -569,14 +575,17 @@ public actor DualAspectCaptureRuntime {
             ),
             storagePolicy: request.storagePolicy
         )
+        // DALAND1108: the files must not follow the fixed-canvas preview angle (it turns the other way).
+        let verticalWriterAngle = fixedCanvasWriterAngle(for: verticalInput?.device)
+        let horizontalWriterAngle = fixedCanvasWriterAngle(for: horizontalInput?.device)
         let verticalFrameRotation = DualAspectFrameRotation.degrees(
-            source: verticalFrameSink.orientationResolutionSnapshot,
-            fallback: Double(rotationAngle), orientation: verticalOrientation,
+            source: verticalWriterAngle == nil ? verticalFrameSink.orientationResolutionSnapshot : nil,
+            fallback: verticalWriterAngle ?? Double(rotationAngle), orientation: verticalOrientation,
             defaultOrientation: .portrait
         )
         let horizontalFrameRotation = DualAspectFrameRotation.degrees(
-            source: horizontalFrameSink.orientationResolutionSnapshot,
-            fallback: Double(rotationAngle), orientation: horizontalOrientation,
+            source: horizontalWriterAngle == nil ? horizontalFrameSink.orientationResolutionSnapshot : nil,
+            fallback: horizontalWriterAngle ?? Double(rotationAngle), orientation: horizontalOrientation,
             defaultOrientation: .landscapeRight
         )
         let coordinator = DualCaptureRecordingCoordinator(
@@ -1028,13 +1037,11 @@ public actor DualAspectCaptureRuntime {
                 mirror: verticalMirror,
                 physicalOrientation: physicalOrientation,
                 previewRotationDegrees: sensorRotationOverrides[sensorRole(for: device)]
-                    ?? (usesHorizonLevelRotation
-                        ? sensor.previewAngle
-                        : Double(rotationAngle)),
+                    ?? previewAngle(for: device, sensor: sensor),
                 captureRotationDegrees: sensorRotationOverrides[sensorRole(for: device)]
                     ?? (usesHorizonLevelRotation
                         ? sensor.captureAngle
-                        : Double(rotationAngle)),
+                        : lockedAngle(for: device)),
                 orientationEpoch: orientationEpoch
             ))
         }
@@ -1049,16 +1056,49 @@ public actor DualAspectCaptureRuntime {
                 mirror: horizontalMirror,
                 physicalOrientation: physicalOrientation,
                 previewRotationDegrees: sensorRotationOverrides[sensorRole(for: device)]
-                    ?? (usesHorizonLevelRotation
-                        ? sensor.previewAngle
-                        : Double(rotationAngle)),
+                    ?? previewAngle(for: device, sensor: sensor),
                 captureRotationDegrees: sensorRotationOverrides[sensorRole(for: device)]
                     ?? (usesHorizonLevelRotation
                         ? sensor.captureAngle
-                        : Double(rotationAngle)),
+                        : lockedAngle(for: device)),
                 orientationEpoch: orientationEpoch
             ))
         }
+    }
+
+    /// DAFRONT1107 (user: in Portrait on Top the front pane turned upside down when the phone was held
+    /// sideways): the app's device angle is the back camera's. Like Multi Cam, map it to this lens,
+    /// so the front camera gets its own landscape angles (0° and 180° swap).
+    /// DALAND1108 (files pulled from iPhone 18 and iPhone 11, 11/8): the writer turns the track clockwise,
+    /// so on the fixed canvas the files take the capture angle for the way the phone is held. The preview
+    /// angle left the back upside down, and the HEAD angle (sensor level angle) laid both files on their side.
+    private func fixedCanvasWriterAngle(for device: AVCaptureDevice?) -> Double? {
+        guard let device, fixedCanvasPreviewRotation != nil else { return nil }
+        return lockedAngle(for: device)
+    }
+
+    private func lockedAngle(for device: AVCaptureDevice) -> Double {
+        sensorOrientationRegistry.captureRotationAngle(
+            for: device, deviceOrientationAngle: Double(rotationAngle)
+        )
+    }
+
+    /// DALAND1107 (user: Multi Camera held sideways showed the front upside down and the back a quarter
+    /// turn off): the screen keeps a portrait canvas and turns only the controls, so the preview is
+    /// drawn for that canvas, as Multi Cam does. Following the handset turned it a second time.
+    private func previewAngle(for device: AVCaptureDevice, sensor: SensorUprightSnapshot) -> Double {
+        if let fixedCanvasPreviewRotation {
+            // DALAND1108 (11/8, checked by eye on iPhone 18 Pro Max and iPhone 11 Pro, portrait and both
+            // landscapes): on the fixed canvas each pane keeps its portrait angle whichever way the phone is
+            // held. The preview turns frames with Core Image, which turns the other way from the capture
+            // angle, so every pane takes 360 minus its portrait capture angle (back 270, front 270 on
+            // iPhone 11 and 0 on iPhone 18). The capture angle as-is left both backs upside down.
+            let portraitCapture = sensorOrientationRegistry.captureRotationAngle(
+                for: device, deviceOrientationAngle: fixedCanvasPreviewRotation
+            )
+            return (360 - portraitCapture).truncatingRemainder(dividingBy: 360)
+        }
+        return usesHorizonLevelRotation ? sensor.previewAngle : lockedAngle(for: device)
     }
 
     private func sensorRole(for device: AVCaptureDevice) -> MultiCameraRole {

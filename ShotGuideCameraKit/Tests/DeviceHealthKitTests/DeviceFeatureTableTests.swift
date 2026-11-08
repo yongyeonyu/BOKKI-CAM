@@ -31,11 +31,17 @@ final class DeviceFeatureTableTests: XCTestCase {
     }
 
     func testHWGATE1105NewerPhonesStopAt30AndDoNotCompose() {
-        for model in ["iPhone13,1", "iPhone18,4", "iPhone18,1", "iPhone19,4"] {
+        for model in ["iPhone13,1", "iPhone15,4", "iPhone18,4", "iPhone18,1", "iPhone19,4"] {
             let features = DeviceFeatureTable.features(machineIdentifier: model)
             XCTAssertTrue(features.allowsLiveLUT(frameRate: 30), model)
             XCTAssertFalse(features.allowsLiveLUT(frameRate: 60), model)
-            XCTAssertFalse(features.composesPiPInRealtime, model)
+        }
+        // LIVECOMP1107: iPhone 15 Pro and later compose Multi Camera while recording; older ones and Duo do not.
+        for model in ["iPhone16,1", "iPhone16,2", "iPhone17,1", "iPhone17,5", "iPhone18,1", "iPhone18,4"] {
+            XCTAssertTrue(DeviceFeatureTable.features(machineIdentifier: model).composesPiPInRealtime, model)
+        }
+        for model in ["iPhone13,1", "iPhone15,4", "iPhone15,5", "iPhone19,4"] {
+            XCTAssertFalse(DeviceFeatureTable.features(machineIdentifier: model).composesPiPInRealtime, model)
         }
     }
 }

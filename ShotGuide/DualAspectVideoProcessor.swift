@@ -5,6 +5,7 @@ import CameraPreviewKit
 import CoreImage
 import Foundation
 import CameraQualityRender
+import LUTKit
 
 // RFTOP1013A: rendering responsibility extracted without changing the pipeline.
 struct DualAspectDerivative: Codable, Equatable, Sendable {
@@ -24,6 +25,16 @@ struct DualAspectCaptureSet: Codable, Equatable, Sendable {
     let vertical: DualAspectDerivative
     let horizontal: DualAspectDerivative
     let manifestURL: URL
+}
+
+/// DASLOW1107 (user: make Dual Aspect + LUT save faster): the full-frame LUT of a two-lens Dual Aspect
+/// take, applied inside its crop pass instead of a separate export per sensor file (iPhone 18:
+/// 8.9 s + 24.9 s, one at a time, before the crops). Like `CameraLUTVideoProcessor`, it grades the
+/// whole source frame and only then crops, so the pixels match the old order.
+struct DualAspectLUTGrade: Sendable {
+    let item: CameraLUTItem
+    let intensity: Double
+    let sensor: CameraLUTSensorContext?
 }
 
 actor DualAspectVideoProcessor {
@@ -154,7 +165,8 @@ actor DualAspectVideoProcessor {
         horizontalResolution: CaptureVideoResolution = .hd1080,
         verticalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
         horizontalCenter: CGPoint = CGPoint(x: 0.5, y: 0.5),
-        metadataSnapshot: CaptureMetadataSnapshot? = nil
+        metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        grade: DualAspectLUTGrade? = nil
     ) async throws -> (vertical: DualAspectDerivative, horizontal: DualAspectDerivative) {
         let captureID = UUID().uuidString
         let directory = try makeDirectory(captureID: captureID)
@@ -168,31 +180,50 @@ actor DualAspectVideoProcessor {
             resolution: horizontalResolution,
             portrait: false
         )
-        let vertical = try await export(
-            sourceURL: verticalSourceURL,
-            targetRatio: verticalOutput.ratio,
-            aspectRatioLabel: verticalOutput.label,
-            preferredOutputSize: verticalOutput.size,
-            expectsPortrait: true,
-            center: verticalCenter,
-            outputURL: verticalURL,
-            metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "vertical"])
-        )
-        let horizontal = try await export(
-            sourceURL: horizontalSourceURL,
-            targetRatio: horizontalOutput.ratio,
-            aspectRatioLabel: horizontalOutput.label,
-            preferredOutputSize: horizontalOutput.size,
-            expectsPortrait: false,
-            center: horizontalCenter,
-            outputURL: horizontalURL,
-            metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "horizontal"])
-        )
+        // DASLOW1107 (iPhone 18: the two crops ran one after the other, 12.7 s + 12.6 s): they read
+        // different files, so plain crops export together. A crop that also grades the LUT is a
+        // Core Image filtering export, and two of those at once never finished on iPhone 18
+        // (DAHANG1105; again here, 15 minutes), so those still go one at a time.
+        func exportVertical() async throws -> DualAspectDerivative {
+            try await export(
+                sourceURL: verticalSourceURL,
+                targetRatio: verticalOutput.ratio,
+                aspectRatioLabel: verticalOutput.label,
+                preferredOutputSize: verticalOutput.size,
+                expectsPortrait: true,
+                center: verticalCenter,
+                outputURL: verticalURL,
+                metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "vertical"]),
+                grade: grade
+            )
+        }
+        func exportHorizontal() async throws -> DualAspectDerivative {
+            try await export(
+                sourceURL: horizontalSourceURL,
+                targetRatio: horizontalOutput.ratio,
+                aspectRatioLabel: horizontalOutput.label,
+                preferredOutputSize: horizontalOutput.size,
+                expectsPortrait: false,
+                center: horizontalCenter,
+                outputURL: horizontalURL,
+                metadataSnapshot: metadataSnapshot?.addingMediaFields(["outputRole": "horizontal"]),
+                grade: grade
+            )
+        }
+        let derivatives: (DualAspectDerivative, DualAspectDerivative)
+        if grade != nil {
+            let vertical = try await exportVertical()
+            derivatives = (vertical, try await exportHorizontal())
+        } else {
+            async let vertical = exportVertical()
+            async let horizontal = exportHorizontal()
+            derivatives = try await (vertical, horizontal)
+        }
         try? FileManager.default.removeItem(at: verticalSourceURL)
         if horizontalSourceURL != verticalSourceURL {
             try? FileManager.default.removeItem(at: horizontalSourceURL)
         }
-        return (vertical, horizontal)
+        return derivatives
     }
 
     private func export(
@@ -210,7 +241,8 @@ actor DualAspectVideoProcessor {
         metadataSnapshot: CaptureMetadataSnapshot?,
         rotationTimeline: DualAspectRecordingRotationTimeline? = nil,
         paneOrientation: CameraPhysicalOrientation? = nil,
-        defaultPaneOrientation: CameraPhysicalOrientation? = nil
+        defaultPaneOrientation: CameraPhysicalOrientation? = nil,
+        grade: DualAspectLUTGrade? = nil
     ) async throws -> DualAspectDerivative {
         let asset = AVURLAsset(url: sourceURL)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
@@ -346,6 +378,60 @@ actor DualAspectVideoProcessor {
                 )
                 return AVCIImageFilteringResult(
                     resultImage: rendered,
+                    ciContext: renderContext
+                )
+            }
+            filtering.renderSize = outputSize
+            filtering.frameDuration = frameDuration
+            filtering.colorPrimaries = colorProfile.colorPrimaries
+            filtering.colorTransferFunction = colorProfile.transferFunction
+            filtering.colorYCbCrMatrix = colorProfile.yCbCrMatrix
+            videoComposition = filtering
+        } else if let grade {
+            // DASLOW1107: same geometry as the layer-instruction branch below (display space,
+            // crop, uniform scale, no rotation or mirror on this path), done in Core Image so the
+            // LUT can run in the same pass. Core Image is y-up, so the crop's y is flipped.
+            compositionVideo.preferredTransform = preferredTransform
+            let renderContext = CameraGPUResources.context(usesSoftwareRenderer ? .software : .realtime)
+            let preparedCube = CameraLUTRenderer.prepareCubeData(for: grade.item)
+            let faceTracker = CameraFaceGuardEnabled.for(grade.item) ? CameraFaceRegionTracker(interval: 0.2) : nil
+            let amount = min(max(grade.intensity, 0), 1)
+            let colorContract = colorProfile.colorContract
+            let noRecipeTable = UserDefaults.standard.bool(forKey: "camera.export.noRecipeTable")
+            let scale = outputSize.width / crop.width
+            let filtering = try await AVMutableVideoComposition(
+                applyingFiltersTo: composition
+            ) { request in
+                let frame = request.sourceImage
+                let extent = frame.extent
+                let faces = faceTracker == nil || CameraFaceGuardEnabled.measuredFaces.isEmpty
+                    ? faceTracker?.faces(in: frame, at: request.compositionTime.seconds) ?? []
+                    : CameraFaceGuardEnabled.measuredFaces
+                let graded = CameraLUTRenderer.filteredImage(
+                    frame.clampedToExtent(),
+                    item: grade.item,
+                    intensity: amount,
+                    colorContract: colorContract,
+                    preparedCubeData: preparedCube,
+                    canvas: extent,
+                    faces: faces,
+                    faceColors: faces.isEmpty ? nil : faceTracker?.latestColors,
+                    sensor: grade.sensor,
+                    recipeTable: noRecipeTable ? .off : .required
+                )?.cropped(to: extent) ?? frame
+                let ciCrop = CGRect(
+                    x: extent.minX + crop.minX - displayRect.minX,
+                    y: extent.maxY - (crop.maxY - displayRect.minY),
+                    width: crop.width,
+                    height: crop.height
+                )
+                let canvas = CGRect(origin: .zero, size: outputSize)
+                let placed = graded.cropped(to: ciCrop)
+                    .transformed(by: CGAffineTransform(translationX: -ciCrop.minX, y: -ciCrop.minY))
+                    .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1)).cropped(to: canvas)
+                return AVCIImageFilteringResult(
+                    resultImage: placed.composited(over: black).cropped(to: canvas),
                     ciContext: renderContext
                 )
             }

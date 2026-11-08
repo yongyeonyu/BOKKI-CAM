@@ -529,7 +529,11 @@ final class CameraDiagnostics: @unchecked Sendable {
 
     private static func isSavePathEvent(_ event: String) -> Bool {
         ["photo_", "video_", "recording_", "lut_", "deferred_", "multicam_", "session_churn", "capture_session",
-         "camera_graph_recovery", "camera_error"].contains { event.hasPrefix($0) }
+         "camera_graph_recovery", "camera_error",
+         // IP18ALL1107: Horizon size and buffer policy, for the iPhone 18 1230x922 save.
+         "horizon_lock_frame_metrics", "horizon_lock_recording_finished", "camera_preview_buffer_policy",
+         // DASLOW1107: Dual Aspect crop exports and their LUT, MP4 conversion and the final audio mix.
+         "dual_aspect_export", "dual_aspect_lut_graded", "save_format_video", "clearscene_final_mix"].contains { event.hasPrefix($0) }
     }
 
     private var didResetSavePathLog = false

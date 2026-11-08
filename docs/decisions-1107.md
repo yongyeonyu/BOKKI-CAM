@@ -1,0 +1,21 @@
+# 사용자 결정 (2026-11-07)
+
+객관식 질문으로 받은 결정입니다. 구현하면 이 목록에서 지웁니다. 이전 결정은 `docs/decisions-1105.md`에 있습니다.
+
+## 구현할 것
+3. **Horizon 저장 해상도:** 원인 확인 끝(±15° 크롭 후 4:3 → 1514×2018). 11/8 결정: ±15° 그대로 둡니다. 할 일 없음.
+4. **Multi Camera 실시간 합성:** iPhone 15 Pro 이상으로 넓힘(LIVECOMP1107, `DeviceFeatureTable`, 문서 `docs/device-feature-table.md`). 15 Pro~17 실기기 발열·프레임 누락 확인이 남았습니다.
+5. **번들 ID:** 11/8 결정: 출시 뒤에 다시 정합니다. 지금은 `com.taption.shotguide` 유지(기존 레코드 6804921457, 10/26 되돌림 기록 `docs/verification-history/2026-10-26-tfrev1026a-bundle-id-revert.md`).
+8. **16:9·손떨림 보정 즉시 전환:** iPhone 18에서만, 출력 2개를 써서 촬영 중에도 바로 바뀌게 합니다.
+11. **Multi Camera 10분 재측정:** 11/8 결정: iPhone 18에서 Dual Aspect 방향과 저장 측정을 확인한 뒤 커밋하고, 기존 앱 레코드로 TestFlight에 올려 그 빌드로 측정합니다.
+
+## 이번 작업 다음 순서
+- iPhone 18 전체 점검(IP18ALL1107)을 계속합니다.
+- 끝나면 두 폰이 비었다고 TaptionPlan에 알립니다.
+
+## 유지
+- 실시간 LUT는 11/5 결정대로 둡니다(iPhone 12~17은 4K30까지). iPhone 14 실측 항목은 닫습니다.
+- night_glow LUT 이름은 Bangkok으로 확정합니다.
+
+## 사용자가 직접
+- iPhone 11의 테스트 영상·사진 약 15GB는 사진 앱에서 직접 지웁니다.

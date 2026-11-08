@@ -1018,6 +1018,7 @@ actor CameraCaptureService {
         }
         try await checkpoint()
         try await waitForRunningSession(phase: "start", mode: settings.mode, checkpoint: checkpoint)
+        prepareStillPhotoSettings(for: settings)
         refreshMicrophoneDirection()
         beginHorizonLockReadinessWatch()
         try await checkpoint()
@@ -1206,6 +1207,7 @@ actor CameraCaptureService {
         if !session.isRunning {
             try startSessionWithWatchdog(phase: "reconfigure", mode: settings.mode)
         }
+        prepareStillPhotoSettings(for: settings)
         markPhase("start_running")
         try await checkpoint()
         try await waitForRunningSession(phase: "reconfigure", mode: settings.mode, checkpoint: checkpoint)
@@ -3154,9 +3156,7 @@ actor CameraCaptureService {
             let nativeDimensions = currentVideoInput.map {
                 CMVideoFormatDescriptionGetDimensions($0.device.activeFormat.formatDescription)
             }
-            let recommended = videoDataOutput.recommendedVideoSettings(
-                forVideoCodecType: requested.videoCodec.avCodec, assetWriterOutputFileType: .mov
-            ) ?? [AVVideoCodecKey: requested.videoCodec.avCodec.rawValue,
+            let recommended = try recommendedWriterVideoSettings(for: requested.videoCodec.avCodec) ?? [AVVideoCodecKey: requested.videoCodec.avCodec.rawValue,
                   AVVideoWidthKey: Int(nativeDimensions?.width ?? 0),
                   AVVideoHeightKey: Int(nativeDimensions?.height ?? 0)]
             // SAVEHW1101: baked before the writer's timeline starts, so the bake is not a hole at its head.
@@ -3300,12 +3300,9 @@ actor CameraCaptureService {
                 lifecycle = .recording
                 return
             }
-            guard videoDataOutput.availableVideoCodecTypes.isEmpty
-                    || videoDataOutput.availableVideoCodecTypes.contains(requested.videoCodec.avCodec),
-                  let recommendedVideoSettings = videoDataOutput.recommendedVideoSettings(
-                    forVideoCodecType: requested.videoCodec.avCodec,
-                    assetWriterOutputFileType: .mov
-                  ) else {
+            guard let recommendedVideoSettings = try recommendedWriterVideoSettings(
+                for: requested.videoCodec.avCodec
+            ) else {
                 throw CaptureError.unsupported("Horizon Lock video codec")
             }
             let videoSettings = qualityAdjustedVideoSettings(
@@ -5253,6 +5250,34 @@ actor CameraCaptureService {
     /// Commits an AVCaptureSession configuration, converting the ObjC
     /// ``NSException`` that ``commitConfiguration`` raises on an invalid graph
     /// into a Swift-catchable error (SESCMT925).
+    /// ACTCRASH1107 (iPhone 18, Action 4K fell back to 1920x1440): AVFoundation threw an
+    /// Objective-C exception from `recommendedVideoSettings` and the app aborted at Record.
+    /// Check the codec first and turn any exception into a thrown error, so the take fails
+    /// with a message instead of crashing.
+    private func recommendedWriterVideoSettings(for codec: AVVideoCodecType) throws -> [String: Any]? {
+        let available = videoDataOutput.availableVideoCodecTypes
+        guard available.isEmpty || available.contains(codec) else {
+            throw CaptureError.unsupported("Video codec \(codec.rawValue)")
+        }
+        var result: [String: Any]?
+        var caught: NSError?
+        let output = videoDataOutput
+        let ok = SGRunCatchingObjCException({
+            result = output.recommendedVideoSettings(forVideoCodecType: codec, assetWriterOutputFileType: .mov)
+        }, &caught)
+        guard ok else {
+            CameraDiagnostics.shared.record("recommended_video_settings_exception", fields: [
+                "codec": codec.rawValue,
+                "attached": session.outputs.contains { $0 === output } ? "true" : "false",
+                "has_connection": output.connection(with: .video) == nil ? "false" : "true",
+                "reason": caught?.localizedDescription ?? "unknown",
+                "name": (caught?.userInfo["ExceptionName"] as? String) ?? "unknown"
+            ])
+            throw CaptureError.captureFailed(caught?.localizedDescription ?? "recommendedVideoSettings")
+        }
+        return result
+    }
+
     private static func commitCatchingObjCException(_ session: AVCaptureSession) throws {
         var caught: NSError?
         let ok = SGRunCatchingObjCException({ session.commitConfiguration() }, &caught)
@@ -6829,6 +6854,17 @@ actor CameraCaptureService {
         )
     }
 
+    /// 4:2:2 capture formats (`x422`, `xf22`, `422v`, `422f`): the data output offers only ProRes for them.
+    private static func isProResOnlyChroma(_ format: AVCaptureDevice.Format) -> Bool {
+        let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+        return [
+            kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+            kCVPixelFormatType_422YpCbCr10BiPlanarFullRange,
+            kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange,
+            kCVPixelFormatType_422YpCbCr8BiPlanarFullRange
+        ].contains(subtype)
+    }
+
     private func preferredVideoFormatSelection(
         settings: ShotGuideCaptureSettings,
         nativeFormats: [AVCaptureDevice.Format],
@@ -6851,6 +6887,10 @@ actor CameraCaptureService {
         // the ordinary movie path do not apply a Log-to-display conversion.
         let compatibleFacts = formatFacts.filter { facts in
             guard nativeFormats.indices.contains(facts.deviceOrder) else { return false }
+            // ACTCRASH1107 (iPhone 18, 4K Action fell back to a 1920x1440 4:2:2 10-bit format):
+            // a 4:2:2 format only offers ProRes on the data output, so an HEVC take could not start.
+            if settings.videoCodec != .proRes422,
+               Self.isProResOnlyChroma(nativeFormats[facts.deviceOrder]) { return false }
             if settings.singleCameraMode == .video,
                let stabilization = VideoCombinationFormatPolicy.stabilizationMode(for: settings),
                !nativeFormats[facts.deviceOrder].isVideoStabilizationModeSupported(stabilization) { return false }
@@ -8213,7 +8253,8 @@ actor CameraCaptureService {
     private func makePhotoSettings(
         for settings: ShotGuideCaptureSettings,
         livePhotoURL: URL?,
-        prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality
+        prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality,
+        records: Bool = true
     ) throws -> AVCapturePhotoSettings {
         let rawPixelFormat = photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
             AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
@@ -8254,11 +8295,11 @@ actor CameraCaptureService {
         switch plan.encoding {
         case let .appleProRAW(pixelFormat):
             photoSettings = AVCapturePhotoSettings(rawPixelFormatType: pixelFormat)
-            CameraDiagnostics.shared.record("sensor_raw_capture_configured", fields: [
+            if records { CameraDiagnostics.shared.record("sensor_raw_capture_configured", fields: [
                 "capture_format": "apple_proraw_dng",
                 "pixel_format": String(pixelFormat),
                 "apple_proraw": "true"
-            ])
+            ]) }
         case .heif:
             photoSettings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
         case .jpeg:
@@ -8298,7 +8339,7 @@ actor CameraCaptureService {
             to: photoSettings,
             output: photoOutput
         )
-        CameraDiagnostics.shared.record("photo_shutter_sound_configured", fields:
+        if records { CameraDiagnostics.shared.record("photo_shutter_sound_configured", fields:
             shutterSound.diagnosticFields.merging([
                 "mode": settings.mode.rawValue,
                 "codec": settings.photoCodec.rawValue,
@@ -8311,8 +8352,26 @@ actor CameraCaptureService {
                 "portrait_lighting": settings.mode == .portrait
                     ? settings.portraitLightingEffect.rawValue : "not_applicable"
             ]) { _, value in value }
-        )
+        ) }
         return photoSettings
+    }
+
+    /// PREPPH1106 (idea C7): reserve the still pipeline before the first shutter, as Multi Photo already
+    /// does. The first of ten Horizon photos on iPhone 11 Pro took 1.33 s to save, the next 0.82 and 0.77 s.
+    private func prepareStillPhotoSettings(for settings: ShotGuideCaptureSettings) {
+        guard settings.mode == .photo || settings.mode == .portrait,
+              session.outputs.contains(photoOutput),
+              let prepared = try? makePhotoSettings(for: settings, livePhotoURL: nil, records: false) else { return }
+        let started = ProcessInfo.processInfo.systemUptime
+        let codec = settings.photoCodec.rawValue
+        let mode = settings.mode.rawValue
+        photoOutput.setPreparedPhotoSettingsArray([prepared]) { done, error in
+            CameraDiagnostics.shared.record("photo_settings_prepared", fields: [
+                "mode": mode, "codec": codec, "prepared": String(done),
+                "elapsed_ms": String(format: "%.1f", (ProcessInfo.processInfo.systemUptime - started) * 1000),
+                "error": error?.localizedDescription ?? ""
+            ])
+        }
     }
 
     private func addAudioInputIfNeeded() throws {
@@ -8663,7 +8722,9 @@ actor CameraCaptureService {
                 "route": route.id
             ])
         }
-        if (currentSettings.singleCameraMode == .video || currentSettings.mode == .cinematic),
+        // DALIVE1107: a live-graded Dual Aspect records through the same writer, so it needs the audio too.
+        if (currentSettings.singleCameraMode == .video || currentSettings.mode == .cinematic
+            || (currentSettings.singleCameraMode == .dualAspect && currentSettings.sharesHighRateMovieData)),
            let horizonLockRecorder {
             // IP11V1013A: the shared high-rate writer also owns standard audio,
             // including when no waveform meter or roll processor is active.

@@ -54,7 +54,8 @@ actor DualAspectLensCaptureService {
         _ angle: CGFloat,
         physicalOrientation: CameraPhysicalOrientation = .portrait,
         usesHorizonLevelRotation: Bool = true,
-        sensorRotationOverrides: [MultiCameraRole: Double] = [:]
+        sensorRotationOverrides: [MultiCameraRole: Double] = [:],
+        fixedCanvasPreviewRotation: Double? = nil
     ) async {
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.sensorRotationOverrides = sensorRotationOverrides
@@ -62,7 +63,8 @@ actor DualAspectLensCaptureService {
             angle,
             physicalOrientation: physicalOrientation,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
-            sensorRotationOverrides: sensorRotationOverrides
+            sensorRotationOverrides: sensorRotationOverrides,
+            fixedCanvasPreviewRotation: fixedCanvasPreviewRotation
         )
     }
 

@@ -350,3 +350,45 @@ Multi Camera PiP + Berlin, 4K 30 fps, 20초. 프로브가 질문을 띄우고 `-
 | Miami | 통과 | 3 | 0.7초 |
 
 사진 앱 저장과 파일 검증 모두 통과, 거부(3302) 0건. 앱 설정에는 ISO 3074가 들어갔지만 기기가 포맷 최대 ISO로 잘랐는지는 로그로 확인하지 못했습니다. 저장본을 눈으로 보지 않았습니다.
+
+## 전체 기능 점검 (ALL11BENCH1106, iPhone 11, 2026-11-06~07)
+
+큐 `IP11NIGHT1101/all11a`(앱 `app-mpcomp`), `all11b`·`all11c`(앱 `app-all11b`, 프로브 인자 추가). 4K30 60초, Processed, 항목 사이 2분 냉각. 발열은 대부분 serious(2)였습니다.
+
+| 항목 | 결과 | 누락 / 최대 간격 | 정지→원본 | 정지→전부 |
+|---|---|---|---|---|
+| Horizon + Action | 통과 | 5 / 200 ms | 1.00초 | 1.03초 |
+| Horizon + Action + Berlin | 통과 | 7 / 267 ms | 1.31초 | 1.33초 |
+| HUD + Horizon | 통과 | 1 / 67 ms | 0.93초 | 0.96초 |
+| HUD + Horizon + Berlin | 통과 | 8 / 267 ms | 1.46초 | 1.97초 |
+| Dual Aspect + Berlin, Processed | 통과 | 0 | 26.41초(첫 크롭) | 56.36초 |
+| Dual Aspect + Berlin, 원본+처리본 | 통과 | 0 | 1.16초 | 57.82초 |
+| HDR 요청, LUT 없음 | 저장 통과, 1,806프레임. **HDR 실제 적용은 미확인** | 5 / 133 ms | 0.99초 | 1.05초 |
+| HDR 요청 + Berlin | 통과 | 1 / 67 ms | 1.76초 | 2.27초 |
+| 초광각 + Berlin | 통과 | 2 / 100 ms | 1.45초 | 1.93초 |
+| 망원 + Berlin | 통과 | 3 / 100 ms | 1.41초 | 1.89초 |
+| 가로 + Berlin | 통과 | 1 / 67 ms | 1.47초 | 1.95초 |
+| Berlin 강도 50% | 통과 | 4 / 133 ms | 1.46초 | 1.94초 |
+| FHD 60 + Berlin | 통과 | 5 / 100 ms | 1.01초 | 1.60초 |
+| 1080p 120 fps (Slow Motion) | 통과, 7,219프레임 | 19 / 100 ms | 0.66초 | 0.73초 |
+| 1080p 240 fps (Slow Motion) | 통과, 14,434프레임 | 40 / 79 ms | 0.70초 | 0.76초 |
+| 1초 간격 (Time-lapse) | 저장 0.59초. 프로브가 오디오를 기대해 실패 처리(간격 촬영은 오디오 없음) | 7 / 267 ms | 0.59초 | - |
+| Brussels 4K30 | 원본 저장 후 마무리 질문, `keep_originals` | 0 | 0.95초 | - |
+| Seoul 4K60 | 원본 저장 후 마무리 질문, `keep_originals` | 4 / 83 ms | 1.29초 | - |
+| Horizon 사진 10장 | 10/10 | - | 첫 장 1.33초, 이후 0.77~0.82초 | - |
+| Portrait 사진 10장 | 10/10 | - | 1.43~1.91초 | - |
+
+- Slow Motion, Time-lapse는 별도 모드가 아니라 Video의 120/240 fps와 간격 촬영입니다(VIDSLOW924, VIDTLAP924). 11/4의 `unsupported`는 이 때문입니다. Portrait는 Photo의 인물 효과 토글이라 프로브가 `portraitEffectsAvailable`일 때 허용하게 고쳤습니다. Cinematic은 iPhone 11에 없습니다(`unsupported_mode`).
+- LUT 없는 일반 촬영은 Processed에서도 원본 하나가 최종본이라 `-ShotGuideUITestRecordingNativeOutputOnly`로 판정합니다(`all11b`의 4건 실패는 프로브 기준 문제, `all11c`에서 재측정).
+- Horizon + Action과 HUD + Horizon + Berlin에서 최대 간격 200~267 ms가 나왔습니다. 1회 측정이며 원인은 보지 않았습니다.
+- 추가한 프로브 인자: `-ShotGuideUITestRecordingHDR`, `-ShotGuideUITestRecordingLens ultraWide|telephoto`, `-ShotGuideUITestRecordingLUTIntensity <0~1>`, `-ShotGuideUITestRecordingTimeLapseInterval <초>`. 가로 촬영은 `-ShotGuideUITestOrientation -ShotGuideUITestPhysicalOrientation landscapeLeft`.
+- 아직 못 잰 것: Multi Camera·Dual Aspect 레이아웃(설정이 JSON 데이터라 인자로 못 넘김), 10비트, 실제 얼굴, AirPods·Enhanced Mic, RAW 사진, 저장본 육안 확인.
+
+### C7 사진 설정 미리 준비 (PREPPH1106, `prep11-before`·`prep11-after`, 사진 10장 × 2회, 발열 serious)
+
+| 앱 | 첫 장 정지→저장 | 2~10장 |
+|---|---|---|
+| 전 (`app-all11b`) | 1.53초, 1.45초 | 0.70~0.79초 |
+| 후 (`app-prepph`) | 1.39초, 1.27초 | 0.69~0.84초 |
+
+첫 장이 평균 0.16초(약 11%) 빨라졌고 나머지는 같습니다. 후 빌드에서만 `photo_settings_prepared prepared=true`가 2번 남았습니다(준비 1.8, 3.3 ms). 2회씩이라 표본이 적습니다.

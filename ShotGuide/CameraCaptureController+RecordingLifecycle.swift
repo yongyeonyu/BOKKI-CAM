@@ -285,7 +285,7 @@ extension CameraCaptureController {
         // but the take is saved without the extra voice-isolated copy.
         let voiceIsolation = recordingMode == .video && !recordingUsesMultiCam
             && settings.includeAudio && airPodsAudioPlan == nil && audioPlan == nil
-            && settings.effectiveMicrophoneMode != .auto
+            && settings.effectiveMicrophoneMode != .auto && settings.voiceClearEnabled
             && enhancedMicrophoneRoute && VoiceIsolationProcessor.isAvailable
         // LITE1103 (user): a Multi Camera take saves at Stop. Only a composite made while recording is kept;
         // anything that would render afterwards moves to BOKKI Filter. Settings stay in the movie and sidecars.
@@ -301,7 +301,8 @@ extension CameraCaptureController {
         let awaitsFinishApproval = multiCamFinishWanted || slowLUTFinishWanted
         let dropsFinish = originalsOnly && !awaitsFinishApproval
         let compositesPiP = !dropsFinish && dualPreviewConfigurationSnapshot?.mode == .pictureInPicture
-        let keepsEveryOriginal = (lutBakedLive || originalsOnly || slowLUTFinishWanted) && correctedVideoURLs == nil
+        // DALIVE1107: a live-graded Dual Aspect still saves only its two crops in Processed (OUTDEF1102).
+        let keepsEveryOriginal = ((lutBakedLive && sharedPlan == nil) || originalsOnly || slowLUTFinishWanted) && correctedVideoURLs == nil
         let job = DeferredCaptureJob(
             directory: directory, originalVideoURLs: originals,
             correctedVideoURLs: correctedVideoURLs,

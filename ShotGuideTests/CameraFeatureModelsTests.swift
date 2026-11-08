@@ -607,6 +607,35 @@ final class CameraFeatureModelsTests: XCTestCase {
                        layout.canvas.maxY, accuracy: 0.5)
     }
 
+    /// MCPIPROT1107: on the fixed portrait canvas the main box keeps the portrait shape whichever
+    /// way the handset is held, and a take turned mid-recording (frozen angle) does not reshape it.
+    func testMCPIPROT1107MainBoxKeepsCanvasShapeWhenTurnedDuringATake() {
+        let raster = CGSize(width: 3840, height: 2160)
+        let portrait = CGSize(width: 2160, height: 3840)
+        // (recording angle, UI turn): idle portrait, idle sideways, started upright then turned,
+        // started sideways then turned upright.
+        for (recording, turn) in [(90.0, 0.0), (0.0, 90.0), (90.0, 90.0), (180.0, 0.0), (90.0, -90.0)] {
+            XCTAssertEqual(MultiCamFreePiPLayout.mainImageAspect(
+                raster: raster, paneOverrideAngle: nil, recordingAngle: recording,
+                fixedCanvasAngle: 90, contentRotationDegrees: turn
+            ), portrait, "recording \(recording), turn \(turn)")
+        }
+        // Without the fixed canvas the earlier pane-angle-then-UI-turn rule still applies.
+        XCTAssertEqual(MultiCamFreePiPLayout.mainImageAspect(
+            raster: raster, paneOverrideAngle: nil, recordingAngle: 0,
+            fixedCanvasAngle: nil, contentRotationDegrees: 90
+        ), portrait)
+        XCTAssertEqual(MultiCamFreePiPLayout.mainImageAspect(
+            raster: raster, paneOverrideAngle: nil, recordingAngle: 90,
+            fixedCanvasAngle: nil, contentRotationDegrees: 0
+        ), portrait)
+        // An explicit pane rotation keeps the earlier rule even on the fixed canvas.
+        XCTAssertEqual(MultiCamFreePiPLayout.mainImageAspect(
+            raster: raster, paneOverrideAngle: 0, recordingAngle: 90,
+            fixedCanvasAngle: 90, contentRotationDegrees: 0
+        ), raster)
+    }
+
     func testCRTPIP1028FreePiPPinchKeepsItsCentre() {
         let layout = MultiCamFreePiPLayout(main: CGRect(x: 0, y: 0, width: 400, height: 400),
                                            canvas: CGRect(x: 0, y: 0, width: 400, height: 800))
@@ -7293,5 +7322,14 @@ extension CameraFeatureModelsTests {
                        localizedName: "Front TrueDepth", supportsDepth: true))
         XCTAssertTrue(capability.hasDepthMonitorDevice(at: .front, lensID: "front-truedepth",
                                                        zoomFactor: 3))
+    }
+
+    func testAIRNAME1107ProductNameDropsOwnerName() {
+        XCTAssertEqual(AirPodsTrackRecorder.productName(fromPortName: "Marie's AirPods Pro"), "AirPods Pro")
+        XCTAssertEqual(AirPodsTrackRecorder.productName(fromPortName: "AirPods de Marie"), "AirPods")
+        XCTAssertEqual(AirPodsTrackRecorder.productName(fromPortName: "AirPods Pro von Max"), "AirPods Pro")
+        XCTAssertEqual(AirPodsTrackRecorder.productName(fromPortName: "민수의 AirPods Max"), "AirPods Max")
+        XCTAssertEqual(AirPodsTrackRecorder.productName(fromPortName: "Powerbeats Pro 2"), "Powerbeats Pro")
+        XCTAssertEqual(AirPodsTrackRecorder.productName(fromPortName: "Jane's Speaker"), "bluetooth")
     }
 }

@@ -183,6 +183,30 @@ struct MultiCamFreePiPLayout: Equatable, Sendable {
     let main: CGRect
     let canvas: CGRect
 
+    /// MCPIPROT1107 (user: a PiP take started sideways and turned upright, or the other way, shrank
+    /// the main camera to a small turned box): the main box takes the shape the preview draws.
+    /// On the fixed portrait canvas that shape never depends on the handset, so neither the
+    /// take's frozen recording angle nor the handset's turn may reshape it. Without the fixed
+    /// canvas (orientation lock, Horizon) the old rule stays: the pane angle, then the UI turn.
+    static func mainImageAspect(
+        raster: CGSize,
+        paneOverrideAngle: Double?,
+        recordingAngle: Double,
+        fixedCanvasAngle: Double?,
+        contentRotationDegrees: Double
+    ) -> CGSize {
+        func isQuarterTurn(_ degrees: Double) -> Bool { Int(abs(degrees).rounded()) % 180 == 90 }
+        let swapped = CGSize(width: raster.height, height: raster.width)
+        if paneOverrideAngle == nil, let fixedCanvasAngle {
+            return isQuarterTurn(fixedCanvasAngle) ? swapped : raster
+        }
+        var upright = isQuarterTurn(paneOverrideAngle ?? recordingAngle) ? swapped : raster
+        if isQuarterTurn(contentRotationDegrees) {
+            upright = CGSize(width: upright.height, height: upright.width)
+        }
+        return upright
+    }
+
     func pipFrame(_ rect: MultiCamPreviewNormalizedRect, mask: MultiCamPreviewMask,
                   outputAspectRatio: CGFloat?) -> CGRect {
         guard main.width > 0, main.height > 0 else { return .zero }

@@ -798,12 +798,14 @@ actor DeferredCaptureProcessing {
         let sensorTargets = job.processingVideoURLs.enumerated().map {
             VideoTarget(key: "video.\($0.offset)", url: $0.element)
         }
+        // DASLOW1107: a two-lens Dual Aspect with a plain full-frame LUT is graded inside its crop pass.
+        let cropGrade = try await independentDualAspectCropGrade(for: job)
         let gradedResult = try await processVideoStages(
             job,
             targets: sensorTargets,
             applyRetime: job.priorityRetimeRequired,
             applyDenoise: job.priorityDenoiseRequired,
-            applyLUT: !job.compositesLUTInPiP,
+            applyLUT: !job.compositesLUTInPiP && cropGrade == nil,
             applyHUD: false,
             applyVoiceIsolation: job.voiceIsolation
         )
@@ -814,7 +816,8 @@ actor DeferredCaptureProcessing {
            job.independentDualAspectConfiguration != nil {
             let result = try await processBaseVideos(
                 job,
-                sourceTargets: gradedResult.targets
+                sourceTargets: gradedResult.targets,
+                cropGrade: cropGrade
             )
             job = result.job
             priorityTargets = result.targets
@@ -1735,9 +1738,20 @@ actor DeferredCaptureProcessing {
         ).job
     }
 
+    /// DASLOW1107: the LUT a native two-lens Dual Aspect bakes into its crops, when it is a plain full-frame
+    /// grade. Regional, background-only, aperture, live-graded and PiP-composited takes keep their own stage.
+    private func independentDualAspectCropGrade(for job: DeferredCaptureJob) async throws -> DualAspectLUTGrade? {
+        guard job.independentDualAspectSourcesAreNative, job.independentDualAspectConfiguration != nil,
+              !job.lutBakedLive, !job.compositesLUTInPiP, job.regionalLUT == nil, job.lutScope == .fullFrame,
+              !(job.softwareApertureFNumber.map { SoftwareApertureRenderer.hasEffect(fNumber: $0) } ?? false),
+              let item = try await resolveLUT(for: job), hasRenderableLUT(in: job, item: item) else { return nil }
+        return DualAspectLUTGrade(item: item, intensity: job.lutIntensity, sensor: job.metadataSnapshot?.sensorContext)
+    }
+
     private func processBaseVideos(
         _ initialJob: DeferredCaptureJob,
-        sourceTargets: [VideoTarget]? = nil
+        sourceTargets: [VideoTarget]? = nil,
+        cropGrade: DualAspectLUTGrade? = nil
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = initialJob
         var targets: [VideoTarget] = []
@@ -1764,7 +1778,8 @@ actor DeferredCaptureProcessing {
             let result = try await processIndependentDualAspect(
                 configuration,
                 sourceTargets: sensors,
-                job: job
+                job: job,
+                grade: cropGrade
             )
             job = result.job
             targets.append(contentsOf: result.targets)
@@ -1861,7 +1876,8 @@ actor DeferredCaptureProcessing {
     private func processIndependentDualAspect(
         _ configuration: DualAspectPreviewConfiguration,
         sourceTargets: [VideoTarget],
-        job initialJob: DeferredCaptureJob
+        job initialJob: DeferredCaptureJob,
+        grade: DualAspectLUTGrade? = nil
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         guard sourceTargets.count >= 2 else {
             throw ProcessingError.permanent("independent Dual Aspect requires [back, front] originals")
@@ -1908,8 +1924,14 @@ actor DeferredCaptureProcessing {
                 horizontalResolution: configuration.horizontalResolution,
                 verticalCenter: configuration.verticalCenter.point,
                 horizontalCenter: configuration.appliedHorizontalCenter.point,
-                metadataSnapshot: job.metadataSnapshot
+                metadataSnapshot: job.metadataSnapshot,
+                grade: grade
             )
+            if let grade {
+                CameraDiagnostics.shared.record("dual_aspect_lut_graded_in_crop", fields: [
+                    "lut": grade.item.id, "intensity": String(grade.intensity)
+                ])
+            }
             try Task.checkCancellation()
             if vertical == nil {
                 vertical = try await reusableOrSaveGenerated(
@@ -3267,9 +3289,9 @@ actor DeferredCaptureProcessing {
     }
 
     /// STORCLR1104 (user): finished and failed takes keep their working files after Photos has its copy.
-    func storageCleanupSummary() -> CaptureStorageCleanupSummary {
+    func storageCleanupSummary() async -> CaptureStorageCleanupSummary {
         var summary = CaptureStorageCleanupSummary()
-        for entry in storageCleanupEntries() {
+        for entry in await storageCleanupEntries() {
             switch entry.kind {
             case .removable: summary.removableBytes += entry.bytes
             case .unsaved:
@@ -3285,7 +3307,7 @@ actor DeferredCaptureProcessing {
     func cleanUpStorage(includingUnsaved: Bool) async -> Int64 {
         guard !CameraProcessingActivity.shared.isCaptureActive else { return 0 }
         var removed: Int64 = await DeferredPhotoProcessing.shared.removeFinishedJobs()
-        for entry in storageCleanupEntries()
+        for entry in await storageCleanupEntries()
         where entry.kind == .removable || (includingUnsaved && entry.kind == .unsaved) {
             // Off the actor: a take can be several GB. A job or take that started meanwhile is left alone.
             guard !CameraProcessingActivity.shared.isCaptureActive,
@@ -3338,8 +3360,35 @@ actor DeferredCaptureProcessing {
             || compositionJobs.contains(id) || scheduledCompositionJobs.contains(id) || mapPreparationTasks[id] != nil
     }
 
-    private func storageCleanupEntries() -> [CaptureStorageCleanupEntry] {
-        guard let root = try? appSupportShotGuideRoot() else { return [] }
+    /// DASLOW1107 (iPhone 18: a Dual Aspect + Berlin take waited 46-54 s after its crops were done):
+    /// the launch sweep (STORCLR1106) runs when the camera comes to rest, which is right after Stop.
+    /// It read every take's journal and summed every file's size on this actor, 53 s on that phone,
+    /// and the take's own save could not get back onto the actor until it ended. The scan now runs
+    /// off the actor; only the busy-job set is read here, and removal still rechecks each job.
+    private func storageCleanupEntries() async -> [CaptureStorageCleanupEntry] {
+        let busy = busyQueueJobIDs()
+        let store = journalStore
+        return await Task.detached(priority: .utility) {
+            Self.scanStorageCleanupEntries(store: store, busy: busy)
+        }.value
+    }
+
+    private func busyQueueJobIDs() -> Set<UUID> {
+        var ids = priorityQueueJobs.union(compositionJobs).union(scheduledCompositionJobs)
+            .union(originalSaveTasks.keys).union(mapPreparationTasks.keys)
+        if let activeQueueJob { ids.insert(activeQueueJob) }
+        return ids
+    }
+
+    nonisolated private static func scanStorageCleanupEntries(
+        store: DeferredCaptureJournalStore, busy: Set<UUID>
+    ) -> [CaptureStorageCleanupEntry] {
+        let fileManager = FileManager.default
+        func loadJob(at url: URL) throws -> DeferredCaptureJob {
+            let loaded = try store.readJob(at: url)
+            return loaded.relocated ?? loaded.stored
+        }
+        guard let root = try? store.appSupportShotGuideRoot() else { return [] }
         var entries: [CaptureStorageCleanupEntry] = []
         let now = Date()
         func children(_ directory: URL) -> [URL] {
@@ -3355,7 +3404,7 @@ actor DeferredCaptureProcessing {
             let job = hasJournal ? try? loadJob(at: journal) : nil
             let kind = CaptureStorageCleanupPolicy.classify(
                 hasJournal: hasJournal, journalReadable: job != nil,
-                isBusy: job.map { isQueueJobBusy($0.id) } ?? false,
+                isBusy: job.map { busy.contains($0.id) } ?? false,
                 finished: job?.idleCompleted ?? false,
                 failed: job.map { $0.blockedReason != nil || $0.lastError != nil } ?? false,
                 originalsInPhotos: job.map { job in job.originalVideoURLs.allSatisfy { job.photoIdentifiers[$0.path] != nil } } ?? false,
@@ -3366,7 +3415,7 @@ actor DeferredCaptureProcessing {
         // STORCLR1106 (user: nothing should stay behind): render outputs, Dual Aspect pairs, AirPods and isolated-voice
         // audio, interrupted recordings and log uploads are copies of what a job or Photos holds. They go an hour after
         // their last write, unless a journal that has not finished still names them.
-        let live = liveJournalText(root: root)
+        let live = liveJournalText(root: root, store: store, loadJob: loadJob)
         let loose = ["LUTVideos", "DualAspect", "AirPodsTakes", "OriginalAudio", "Diagnostics/Exports/PendingUploads"]
             .flatMap { children(root.appendingPathComponent($0, isDirectory: true)) }
             + children(fileManager.temporaryDirectory).filter { !$0.lastPathComponent.hasPrefix(".") }
@@ -3385,16 +3434,19 @@ actor DeferredCaptureProcessing {
     }
 
     /// The journals of takes that have not finished, as text, to see whether a loose file is still one of their inputs.
-    private func liveJournalText(root: URL) -> [String] {
+    nonisolated private static func liveJournalText(
+        root: URL, store: DeferredCaptureJournalStore, loadJob: (URL) throws -> DeferredCaptureJob
+    ) -> [String] {
+        let fileManager = FileManager.default
         var texts: [String] = []
-        for url in journalURLs(named: "deferred-processing.json") {
-            guard let job = try? loadJob(at: url) else {
+        for url in store.journalURLs(named: "deferred-processing.json") {
+            guard let job = try? loadJob(url) else {
                 texts.append((try? String(contentsOf: url, encoding: .utf8)) ?? "")
                 continue
             }
             if !job.idleCompleted { texts.append((try? String(contentsOf: url, encoding: .utf8)) ?? "") }
         }
-        for url in journalURLs(named: "photo-library-pending.json") {
+        for url in store.journalURLs(named: "photo-library-pending.json") {
             texts.append((try? String(contentsOf: url, encoding: .utf8)) ?? "")
         }
         let photos = root.appendingPathComponent("DeferredPhotos", isDirectory: true)

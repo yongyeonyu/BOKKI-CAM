@@ -2,6 +2,7 @@
 import CameraMediaProcessing
 import Foundation
 import CameraCore
+import VideoModes
 import Photos
 import UIKit
 import AVFoundation
@@ -237,7 +238,8 @@ final class CameraRecordingRepeatProbe {
             await save("running")
             try await wait("initial_camera_ready", timeout: 60) { self.ready && !self.camera.availableModes.isEmpty }
             availableModes = camera.availableModes.map(\.rawValue)
-            guard camera.availableModes.contains(mode) else {
+            // ALL11BENCH1106: Portrait is Photo's portrait-effects switch, not a mode in the rail.
+            guard camera.availableModes.contains(mode) || (mode == .portrait && camera.portraitEffectsAvailable) else {
                 phase = "unsupported_mode"
                 await save("unsupported")
                 return
@@ -295,7 +297,32 @@ final class CameraRecordingRepeatProbe {
                 settings.dualBackFrameRate = fps
             }
             settings.videoCodec = .hevc
-            settings.hdrEnabled = false
+            settings.hdrEnabled = LaunchArguments.contains(arguments, .uiTestRecordingHDR)
+            // ALL11BENCH1106: Time-lapse lives in Video as an interval; 0 is normal video.
+            if let interval = argument(.uiTestRecordingTimeLapseInterval).flatMap(Double.init), interval > 0 {
+                settings.timeLapseIntervalSeconds = interval
+            }
+            // ALL11BENCH1106: `-ShotGuideUITestRecordingLens ultraWide|telephoto` records on that back lens.
+            if let kind = argument(.uiTestRecordingLens).flatMap(CameraLensKind.init(rawValue:)) {
+                guard let lens = camera.capability.lenses.first(where: {
+                    $0.position == settings.position && $0.kind == kind && !$0.isVirtualDevice
+                }) else { throw error("No \(kind.rawValue) lens on this camera side") }
+                settings.lensID = lens.id
+            }
+            // IP18ALL1107: iPhone 18 coverage. Each argument is optional; without it the run is unchanged.
+            if let fps = argument(.uiTestRecordingDualFPS).flatMap(Double.init) {
+                settings.dualFrontFrameRate = fps
+                settings.dualBackFrameRate = fps
+            }
+            if let choice = argument(.uiTestRecordingStabilization).flatMap(VideoStabilizationChoice.init(rawValue:)) {
+                settings.videoStabilizationChoice = choice
+            }
+            if let codec = argument(.uiTestRecordingCodec).flatMap(CaptureVideoCodec.init(rawValue:)) {
+                settings.videoCodec = codec
+            }
+            if let microphone = argument(.uiTestRecordingMicrophone).flatMap(CaptureMicrophoneMode.init(rawValue:)) {
+                settings.microphoneMode = microphone
+            }
             settings.multiCamProcessingMode = .hardwareOnly
             if LaunchArguments.contains(arguments, .uiTestRecordingPreviewCadence),
                LaunchArguments.contains(arguments, .uiTestRecordingSoftwarePreview) {
@@ -314,6 +341,11 @@ final class CameraRecordingRepeatProbe {
             settings.rideHUDStyle = .dashboard
             camera.applySettings(settings, restoringModePreferences: true)
             try await wait("mode_ready") { self.ready && self.camera.settings.mode == self.mode }
+            // IP18ALL1107: `-ShotGuideUITestRecordingLayout speaker|equalSplit|...` for Multi Camera.
+            if let layout = argument(.uiTestRecordingLayout).flatMap(MultiCameraLayout.init(rawValue:)) {
+                camera.setMultiCameraLayout(layout)
+                try await wait("layout_ready") { self.ready && self.camera.multiCameraLayout == layout }
+            }
             // HWGATE1105: a phone on automatic format picked its maximum over the request, and a 4K30 run recorded 4K60.
             if isSingleVideoSaveBenchmark {
                 let requested = settings
@@ -393,7 +425,7 @@ final class CameraRecordingRepeatProbe {
                         !$0.isIdentity && $0.cube.descriptor.dimension == .threeD && (asked == nil || $0.id == asked)
                     }) else { throw error("Color-effect acceptance requires an installed 3D LUT") }
                     camera.selectEditingLUT(lut.id)
-                    camera.setEditingLUTIntensity(1)
+                    camera.setEditingLUTIntensity(argument(.uiTestRecordingLUTIntensity).flatMap(Double.init) ?? 1)
                 } else {
                     camera.selectEditingLUT("identity")
                 }
@@ -1058,7 +1090,11 @@ final class CameraRecordingRepeatProbe {
         settings.timerDuration = 0
         settings.horizonLockMode = .off
         settings.livePhotoEnabled = false
-        settings.photoCodec = .heif
+        // IP18ALL1107: `-ShotGuideUITestPhotoCodec raw|jpeg` and `-ShotGuideUITestPhotoResolution megapixels48|...`.
+        settings.photoCodec = argument(.uiTestPhotoCodec).flatMap(CapturePhotoCodec.init(rawValue:)) ?? .heif
+        if let resolution = argument(.uiTestPhotoResolution).flatMap(CapturePhotoResolution.init(rawValue:)) {
+            settings.photoResolution = resolution
+        }
         camera.applySettings(settings)
         try await wait("photo_settings_ready") { self.ready && self.camera.settings.mode == self.mode }
         let firstIndex: Int

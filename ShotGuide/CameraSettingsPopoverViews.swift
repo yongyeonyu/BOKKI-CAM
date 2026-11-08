@@ -224,6 +224,8 @@ struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
     var optionIdentifier: (Option) -> String = { "shotguide.camera.topPopover.option.\(String(describing: $0))" }
     var optionSymbol: ((Option) -> String)? = nil
     var optionTint: ((Option) -> Color)? = nil
+    /// Extra rows under the choices, e.g. the Voice Clear switch under Microphone.
+    var footer: AnyView? = nil
     @ViewBuilder let label: () -> LabelContent
     @State private var isPresented = false
 
@@ -250,6 +252,7 @@ struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
                         }
                         .accessibilityIdentifier(optionIdentifier(option))
                     }
+                    if let footer { footer }
                 }
                 .cameraTopPopoverSurface()
             }

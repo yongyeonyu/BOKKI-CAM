@@ -1092,6 +1092,8 @@ struct DualAspectPreview: UIViewRepresentable {
     let onConfigurationChanged: (DualAspectPreviewConfiguration) -> Void
     let onLayoutChanged: ((DualAspectPreviewLayout) -> Void)?
     let onFocusRequested: ((DualAspectPreviewPane, CGPoint) -> Void)?
+    /// DAPANE1107: the phone is held sideways on the fixed portrait canvas.
+    let landscapeCanvas: Bool
 
     init(
         sensorDriver: CameraSensorDriver,
@@ -1108,8 +1110,10 @@ struct DualAspectPreview: UIViewRepresentable {
         isInteractionEnabled: Bool = true,
         onConfigurationChanged: @escaping (DualAspectPreviewConfiguration) -> Void,
         onLayoutChanged: ((DualAspectPreviewLayout) -> Void)? = nil,
-        onFocusRequested: ((DualAspectPreviewPane, CGPoint) -> Void)? = nil
+        onFocusRequested: ((DualAspectPreviewPane, CGPoint) -> Void)? = nil,
+        landscapeCanvas: Bool = false
     ) {
+        self.landscapeCanvas = landscapeCanvas
         self.sensorDriver = sensorDriver
         self.secondarySensorDriver = secondarySensorDriver
         self.gridLayers = gridLayers ?? (gridPreset.isVisible
@@ -1168,6 +1172,7 @@ struct DualAspectPreview: UIViewRepresentable {
         view.onConfigurationChanged = onConfigurationChanged
         view.onLayoutChanged = onLayoutChanged
         view.onFocusRequested = onFocusRequested
+        view.landscapeCanvas = landscapeCanvas
         view.configure(
             sensorDriver: sensorDriver,
             secondarySensorDriver: secondarySensorDriver,
@@ -1190,6 +1195,12 @@ struct DualAspectPreview: UIViewRepresentable {
 
 final class DualAspectPreviewView: UIView {
     var customization: CameraPreviewCustomization?
+    /// DAPANE1107 (user: held sideways, the Vertical box looked wide while the saved file is 9:16): the
+    /// screen keeps a portrait canvas and only the controls turn, so with the phone sideways each box takes
+    /// the other canvas shape. The Vertical box then looks tall and the Horizontal box wide, like the files.
+    var landscapeCanvas = false {
+        didSet { if oldValue != landscapeCanvas { setNeedsLayout() } }
+    }
 
     private let renderer: DualAspectMetalRenderer
     private let driverLock = NSLock()
@@ -1600,12 +1611,21 @@ final class DualAspectPreviewView: UIView {
             return
         }
         let usesRecordingFixedAspect = usesSharedSensor
-        let layout = DualAspectPreviewLayout.resolve(
+        verticalPane.ratio = landscapeCanvas ? 16.0 / 9.0 : 9.0 / 16.0
+        horizontalPane.ratio = landscapeCanvas ? 9.0 / 16.0 : 16.0 / 9.0
+        let resolved = DualAspectPreviewLayout.resolve(
             in: bounds, sharedSensor: usesSharedSensor && !usesRecordingFixedAspect,
-            verticalPaneFirst: configuration.verticalPaneFirst, sourceSize: sharedSourceSize,
+            verticalPaneFirst: landscapeCanvas ? !configuration.verticalPaneFirst : configuration.verticalPaneFirst,
+            sourceSize: sharedSourceSize,
             verticalCenter: CGPoint(x: configuration.verticalCenter.x, y: configuration.verticalCenter.y),
             horizontalCenter: configuration.appliedHorizontalCenter.point
         )
+        // Sideways, the Vertical box takes the short slot the resolver sizes for a wide image.
+        let layout = landscapeCanvas
+            ? DualAspectPreviewLayout(verticalFrame: resolved.horizontalFrame,
+                                      horizontalFrame: resolved.verticalFrame,
+                                      sourceFrame: resolved.sourceFrame)
+            : resolved
         verticalPane.contentVerticalAlignment = usesSharedSensor && !usesRecordingFixedAspect
             ? .center
             : (configuration.verticalPaneFirst ? .bottom : .top)
@@ -1867,7 +1887,9 @@ final class DualAspectPreviewView: UIView {
         private let gridLayer = CAShapeLayer()
         private let overlayLayer = CAShapeLayer()
         private let titleLayer = CATextLayer()
-        private let ratio: CGFloat
+        var ratio: CGFloat {
+            didSet { if oldValue != ratio { setNeedsLayout() } }
+        }
         private var latestImage: CIImage?
         private var latestColorPlan: CameraPreviewDisplayColorPlan?
         private var latestColorProfile = CameraVideoColorProfile.resolve(

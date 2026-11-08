@@ -1512,7 +1512,18 @@ struct CameraControlsView: View {
                 onSelect: { choice in
                     settings.microphoneMode = choice
                     notifySettingsChanged()
-                }
+                },
+                // VOICEOFF1108 (user): Voice Clear runs only with a chosen microphone; this turns it off there too.
+                footer: AnyView(
+                    Toggle("Voice Clear", isOn: Binding(
+                        get: { settings.voiceClearEnabled },
+                        set: { settings.voiceClearEnabled = $0; notifySettingsChanged() }
+                    ))
+                    .disabled(settings.effectiveMicrophoneMode == .auto || isRecording)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .accessibilityIdentifier("shotguide.camera.voiceClear")
+                )
             ) {
                 Image(systemName: microphoneSymbol)
                     .foregroundStyle(settings.effectiveMicrophoneMode == .auto ? .white : .yellow)
