@@ -6,6 +6,13 @@
 
 `CameraEngineKit`, `CameraPreviewKit`은 테스트가 0건입니다. iOS 전용 `ShotGuideTests`와 UI 테스트는 돌리지 않았습니다.
 
+## 2026-11-08 TestFlight 123 + Multi Camera 10분 (iPhone 18 Pro Max)
+
+- TestFlight 1.0.3(123): `./Scripts/testflight_release.sh --check`(13개 통과) → `./Scripts/testflight_release.sh`. UPLOAD SUCCEEDED, Delivery UUID `910f9e34-cb92-41ff-93db-d1b7879c6cfd`, `processingState=VALID`, BOKKI CAM Internal 목록에 123. 기록 `build/testflight/20261108T080940Z/verification.json`, 로그 `/private/tmp/SG2801-devlogs/TF-123.log`. 커밋 `4a034c4`, `5f114f8`.
+- TestFlight 바이너리에는 측정 프로브가 없어, 같은 커밋 Release 구성에 `SHOTGUIDE_RECORDING_ACCEPTANCE`만 더해 개발 서명으로 측정(`/private/tmp/rel123-dd`, 빌드 123).
+- Multi Camera + HUD 실시간 합성 4K+4K 10분(`BOKKI_DEVICE=00008160-000E195A1140000A python3 Scripts/devicectl_night_ip11.py mc10b123 <app>`): 통과. Stop→원본 4.94초, 전부 14.33초, 발열 fair. 11/5(`combo18a`)는 4.81초·17.19초. 결과 `build/validation/IP11NIGHT1101/mc10b123.results.jsonl`.
+- iPhone 18에는 지금 이 개발 서명 빌드가 설치돼 있습니다. TestFlight 123은 TestFlight 앱에서 설치합니다.
+
 ## 2026-11-08 DALAND1108 Dual Aspect 방향·미러 (iPhone 18 Pro Max, iPhone 11 Pro)
 
 - 원인 1 (미리보기): 미리보기는 Core Image로 돌려 캡처 각도와 방향이 반대입니다. 손으로 고정한 화면에서는 모든 칸이 `360 − 세로 캡처 각도`를 쓰고, 폰을 돌려도 그대로입니다. 어제(11/7) iPhone 11 가로 확인은 기준이 틀렸습니다.

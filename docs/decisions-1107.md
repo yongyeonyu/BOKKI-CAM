@@ -7,7 +7,6 @@
 4. **Multi Camera 실시간 합성:** iPhone 15 Pro 이상으로 넓힘(LIVECOMP1107, `DeviceFeatureTable`, 문서 `docs/device-feature-table.md`). 15 Pro~17 실기기 발열·프레임 누락 확인이 남았습니다.
 5. **번들 ID:** 11/8 결정: 출시 뒤에 다시 정합니다. 지금은 `com.taption.shotguide` 유지(기존 레코드 6804921457, 10/26 되돌림 기록 `docs/verification-history/2026-10-26-tfrev1026a-bundle-id-revert.md`).
 8. **16:9·손떨림 보정 즉시 전환:** iPhone 18에서만, 출력 2개를 써서 촬영 중에도 바로 바뀌게 합니다.
-11. **Multi Camera 10분 재측정:** 11/8 결정: iPhone 18에서 Dual Aspect 방향과 저장 측정을 확인한 뒤 커밋하고, 기존 앱 레코드로 TestFlight에 올려 그 빌드로 측정합니다.
 
 ## 이번 작업 다음 순서
 - iPhone 18 전체 점검(IP18ALL1107)을 계속합니다.
