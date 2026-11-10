@@ -934,8 +934,11 @@ final class CameraRecordingRepeatProbe {
         try await finishDerivatives(uuid, expectsPIP: expectsPIP, cycle: cycle)
         let identifiers = probe.videoIdentifiers(for: id)
         // SAVEHW1101: a take graded while it recorded has one file, the final one.
+        // PROBEDRV1110: a take that planned no derivative (no look, voice copy, HUD, level, aperture) has only
+        // its originals in Photos; demanding a second asset failed a correct save and ended the run at cycle 0.
         let requiresDistinctDerivative = !LaunchArguments.contains(arguments, .uiTestRecordingNativeOutputOnly)
             && metadata["lutBakedLive"] != "true"
+            && metadata["derivedOutputPlanned"] != "false"
         guard !identifiers.isEmpty, Set(originals).isSubset(of: Set(identifiers)),
               (!requiresDistinctDerivative || !Set(identifiers).subtracting(originals).isEmpty),
               assetsBeforeCycle.isDisjoint(with: identifiers) else {

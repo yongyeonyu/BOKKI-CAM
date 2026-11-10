@@ -175,6 +175,8 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         }
     }
 
+    private var audioOutputChannels: Int?
+
     func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String) {
         lock.lock()
         defer { lock.unlock() }
@@ -434,18 +436,17 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         if includeAudio {
             // AIRCRASH1018A: validated first; invalid AAC settings for the active microphone
             // (for example AirPods) used to raise an exception and abort the app.
-            let input = AVAssetWriterInput(
-                mediaType: .audio,
-                outputSettings: SafeAudioWriterSettings.resolve(
-                    requested: requestedAudioSettings,
-                    fallback: [
-                        AVFormatIDKey: kAudioFormatMPEG4AAC,
-                        AVSampleRateKey: 48_000,
-                        AVNumberOfChannelsKey: 2,
-                        AVEncoderBitRateKey: 192_000
-                    ],
-                    writer: writer, label: "horizon_lock")
-            )
+            let resolvedAudioSettings = SafeAudioWriterSettings.resolve(
+                requested: requestedAudioSettings,
+                fallback: [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC,
+                    AVSampleRateKey: 48_000,
+                    AVNumberOfChannelsKey: 2,
+                    AVEncoderBitRateKey: 192_000
+                ],
+                writer: writer, label: "horizon_lock")
+            audioOutputChannels = resolvedAudioSettings[AVNumberOfChannelsKey] as? Int
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: resolvedAudioSettings)
             input.expectsMediaDataInRealTime = true
             audioInput = input
         } else {
@@ -495,7 +496,61 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         return rasterCrop
     }
 
-    private func appendAudioSample(_ sampleBuffer: CMSampleBuffer, sourceSeconds: Double) throws {
+    /// HZAUD1108 (iPhone 18 with AirPods connected, Video + Horizon): the microphone delivered 3-channel
+    /// L R C PCM into a 2-channel AAC input, the writer failed with -11800/-12780 and the take was lost.
+    /// Keeps the first channels (L, or L R) when the source has more than the file can hold.
+    private func narrowedSample(from sampleBuffer: CMSampleBuffer) -> CMSampleBuffer {
+        guard let outputChannels = audioOutputChannels, (1...2).contains(outputChannels),
+              let format = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let source = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              source.mFormatID == kAudioFormatLinearPCM, Int(source.mChannelsPerFrame) > outputChannels,
+              source.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
+              let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return sampleBuffer }
+        let channels = Int(source.mChannelsPerFrame)
+        let frameBytes = Int(source.mBytesPerFrame)
+        let frames = CMSampleBufferGetNumSamples(sampleBuffer)
+        let sampleBytes = frameBytes / channels
+        guard sampleBytes > 0, CMBlockBufferGetDataLength(block) >= frames * frameBytes else { return sampleBuffer }
+        var input = [UInt8](repeating: 0, count: frames * frameBytes)
+        guard CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: input.count, destination: &input) == noErr
+        else { return sampleBuffer }
+        let outputFrameBytes = sampleBytes * outputChannels
+        var output = [UInt8](repeating: 0, count: frames * outputFrameBytes)
+        for frame in 0..<frames {
+            for byte in 0..<outputFrameBytes { output[frame * outputFrameBytes + byte] = input[frame * frameBytes + byte] }
+        }
+        var stereo = source
+        stereo.mChannelsPerFrame = UInt32(outputChannels)
+        stereo.mBytesPerFrame = UInt32(outputFrameBytes)
+        stereo.mBytesPerPacket = UInt32(outputFrameBytes)
+        var layout = AudioChannelLayout()
+        layout.mChannelLayoutTag = outputChannels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
+        var stereoFormat: CMAudioFormatDescription?
+        var outputBlock: CMBlockBuffer?
+        var result: CMSampleBuffer?
+        guard CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: &stereo,
+                                             layoutSize: MemoryLayout<AudioChannelLayout>.size, layout: &layout,
+                                             magicCookieSize: 0, magicCookie: nil, extensions: nil,
+                                             formatDescriptionOut: &stereoFormat) == noErr,
+              let stereoFormat,
+              CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil,
+                                                 blockLength: output.count, blockAllocator: kCFAllocatorDefault,
+                                                 customBlockSource: nil, offsetToData: 0, dataLength: output.count,
+                                                 flags: kCMBlockBufferAssureMemoryNowFlag,
+                                                 blockBufferOut: &outputBlock) == noErr,
+              let outputBlock,
+              CMBlockBufferReplaceDataBytes(with: output, blockBuffer: outputBlock, offsetIntoDestination: 0,
+                                            dataLength: output.count) == noErr,
+              CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                allocator: kCFAllocatorDefault, dataBuffer: outputBlock, formatDescription: stereoFormat,
+                sampleCount: frames, presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
+                packetDescriptions: nil, sampleBufferOut: &result) == noErr,
+              let result else { return sampleBuffer }
+        return result
+    }
+
+    private func appendAudioSample(_ originalSample: CMSampleBuffer, sourceSeconds: Double) throws {
+        let sampleBuffer = narrowedSample(from: originalSample)
         guard !isBeforeTimelineOrigin(sourceSeconds),
               let input = audioInput,
               let retimed = retimedSampleBuffer(sampleBuffer, outputSeconds: rebasedSeconds(for: sourceSeconds)) else {

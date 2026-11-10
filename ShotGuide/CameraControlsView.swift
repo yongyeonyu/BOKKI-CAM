@@ -1392,7 +1392,9 @@ struct CameraControlsView: View {
 
             // 1. Flash / torch
             Button(action: cycleLightMode) {
-                Image(systemName: lightEnabled ? "bolt.fill" : "bolt.slash")
+                // FLASHICON1108 (user set "On" but the shot was Auto): Auto and On drew the same bolt.
+                Image(systemName: !lightEnabled ? "bolt.slash"
+                    : (!mode.requiresVideoRecording && settings.flashMode == .auto) ? "bolt.badge.automatic.fill" : "bolt.fill")
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel(lightAccessibilityLabel)
@@ -3040,8 +3042,13 @@ struct CameraControlsView: View {
         cinematicZoomReadbackTitle
     }
 
+    // MPFLASH1110 (review 11/9 (5)): Multi Photo lights its LED only for flash On (MPTORCH1108) and never fires
+    // a flash, so Auto has nothing to show there: it draws as off and a tap goes straight to On.
+    private var multiPhotoFlashAutoIsOff: Bool { mode == .multiPhoto && settings.flashMode == .auto }
+
     private var lightEnabled: Bool {
-        mode.requiresVideoRecording ? settings.torchLevel > 0 : settings.flashMode != .off
+        if mode.requiresVideoRecording { return settings.torchLevel > 0 }
+        return multiPhotoFlashAutoIsOff ? false : settings.flashMode != .off
     }
 
     private var currentLightSupported: Bool {
@@ -3057,7 +3064,7 @@ struct CameraControlsView: View {
         }
         switch settings.flashMode {
         case .off: return cameraUIString("camera.flash.off")
-        case .auto: return cameraUIString("camera.flash.auto")
+        case .auto: return cameraUIString(multiPhotoFlashAutoIsOff ? "camera.flash.off" : "camera.flash.auto")
         case .on: return cameraUIString("camera.flash.on")
         }
     }
@@ -3066,6 +3073,8 @@ struct CameraControlsView: View {
         guard currentLightSupported else { return }
         if mode.requiresVideoRecording {
             settings.torchLevel = lightEnabled ? 0 : 1
+        } else if mode == .multiPhoto {
+            settings.flashMode = settings.flashMode == .on ? .off : .on
         } else {
             switch settings.flashMode {
             case .off: settings.flashMode = .auto

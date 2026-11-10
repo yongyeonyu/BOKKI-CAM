@@ -10,9 +10,13 @@
 
 ## 이번 작업 다음 순서
 - iPhone 18 전체 점검(IP18ALL1107)을 계속합니다.
-- 끝나면 두 폰이 비었다고 TaptionPlan에 알립니다.
+- 11/8에 Dual Aspect 방향·Multi Camera 10분 재측정·TestFlight 123까지 끝났습니다. 이후 수정은 커밋 전이고 TestFlight 123에 들어 있지 않습니다.
 
 ## 유지
+- **Dual Aspect 전면 미러:** 11/8 결정. 전면 칸은 기본으로 화면과 저장 모두 미러입니다. 고급 설정의 칸별 미러를 끄면 그 선택을 유지합니다(FRMIR1108).
+- **Video의 LUT ↔ 액션:** 11/8 결정. 액션을 켜면 LUT를 끄고, LUT를 고르면 액션을 끕니다. 손떨림 On은 LUT와 공존하며, 실제 보정이 되는 형식에서만 미리보기 LUT가 빠집니다(LUTON1108).
+- **Multi Photo 플래시:** 11/8 결정. On이면 3장을 다 찍을 때까지 LED를 켭니다(MPTORCH1108). Auto에서는 켜지 않습니다.
+- **iPhone 18 Dual Aspect 후면 회전:** 11/8 결정. 저장돼 있던 270°를 Auto로 되돌렸습니다.
 - 실시간 LUT는 11/5 결정대로 둡니다(iPhone 12~17은 4K30까지). iPhone 14 실측 항목은 닫습니다.
 - night_glow LUT 이름은 Bangkok으로 확정합니다.
 

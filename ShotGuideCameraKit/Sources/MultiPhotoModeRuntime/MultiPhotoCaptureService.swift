@@ -94,6 +94,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.taption.shotguide.multi-photo", qos: .userInitiated)
     private let maxInMemoryBytes: Int
     private var activeDelegates: [String: MultiPhotoDelegate] = [:]
+    private var captureTorchEnabled = false
+    private var captureTorchLastFailure: String?
     private var configuredOutputs: [ConfiguredPhotoOutput] = []
     private var configuredPreviewInputs: [ConfiguredPreviewInput] = []
     private var previewConnections: [AVCaptureConnection] = []
@@ -1308,6 +1310,53 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     /// Captures every requested sensor into memory first. This method returns
     /// before any LUT derivative or Photos write is started, allowing callers
     /// to restore the live preview immediately after the final photo delegate.
+    /// MPTORCH1108 (user): Multi Photo fires three lenses in a row, so the light stays on until all are taken.
+    /// `true` only arms the light: it is lit once each lens group's session is running (lit earlier it
+    /// blinks when the take restarts the session). `false` turns it off and returns the first failure
+    /// seen while the take ran, or nil when every application succeeded.
+    @discardableResult
+    public func setCaptureTorch(_ enabled: Bool) async -> String? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            queue.async { [self] in
+                captureTorchEnabled = enabled
+                if enabled {
+                    captureTorchLastFailure = nil
+                    continuation.resume(returning: nil)
+                } else {
+                    let offFailure = applyCaptureTorchOnQueue()
+                    continuation.resume(returning: captureTorchLastFailure ?? offFailure)
+                }
+            }
+        }
+    }
+
+    /// The take stops and restarts the session between lens groups, which drops the torch.
+    private func reapplyCaptureTorch() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                if captureTorchEnabled, let failure = applyCaptureTorchOnQueue(), captureTorchLastFailure == nil {
+                    captureTorchLastFailure = failure
+                }
+                continuation.resume()
+            }
+        }
+    }
+
+    private func applyCaptureTorchOnQueue() -> String? {
+        let devices = session.inputs.compactMap { ($0 as? AVCaptureDeviceInput)?.device }.filter(\.hasTorch)
+        guard let device = devices.first(where: { $0.deviceType == .builtInWideAngleCamera }) ?? devices.first else {
+            return "no_torch_device"
+        }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            if captureTorchEnabled { try device.setTorchModeOn(level: 1) } else { device.torchMode = .off }
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     public func captureOriginals(
         roles: [MultiCameraRole],
         preferredCaptureRole: MultiCameraRole? = nil,
@@ -1395,6 +1444,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         try validate(operation)
                         try await startSession()
                     }
+                    await reapplyCaptureTorch()
                     try await waitUntilCaptureReady(phase: phase, operation: operation)
                     let focusedRoles = queue.sync { self.userFocusedRoles }
                     try await MultiPhotoCaptureFocusReadiness.waitUntilSettled(

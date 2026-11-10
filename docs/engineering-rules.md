@@ -61,8 +61,18 @@
 - `Localizable.xcstrings`는 텍스트로만 편집한다. JSON 재직렬화 금지(파일 전체 포맷이 바뀜).
 - 비밀키·토큰·기기 UDID 외 개인정보를 문서/Git에 넣지 않는다.
 
+## 4A. 카메라 방향·손전등·오디오 경로 규칙 (2026-11-08 실측)
+- **회전 방향이 경로마다 다르다.** 미리보기는 Core Image로 돌려 캡처 각과 반대 방향이다. 파일은 트랙 변환이라 캡처 각 방향이다. 한 값을 두 곳에 같이 쓰면 안 된다(DALAND1108).
+- **Dual Aspect 미리보기:** 모든 칸이 `360 − 세로일 때의 캡처 각`을 쓰고 폰을 돌려도 유지한다. 가로에서는 칸 모양만 바뀐다. **파일:** 들고 있는 방향의 캡처 각을 쓴다.
+- **Multi Camera 수평 보정본:** 연결이 이미 돌린 버퍼를 그리므로 원본 writer와 같은 나머지 회전(`target − applied`)을 쓴다. 전체 캡처 각을 쓰면 연결 회전이 있는 iPhone 18 전면만 90° 어긋난다(MCHZROT1108).
+- **방향 판정은 보는 사람 기준이다.** 스크린샷은 세로 래스터로 나오므로, 컨트롤 글자가 똑바로 서도록 돌린 뒤 판단한다. 저장본은 기기에서 받아 프레임을 뽑아 본다(`development-validation.md`). 세로 래스터 그대로 보고 맞다고 판단해 두 번 틀렸다.
+- **손전등은 세션이 준비된 뒤에 켠다.** 세션 설정 도중에 켜면 commit에서 꺼지며 깜빡인다. 콜드 스타트는 미리보기 연결이 끝난 뒤 iOS가 앱 호출 없이 끄므로 700 ms 기다린다. 재구성·녹화 시작 뒤에는 저장값을 다시 적용한다(TORCHKEEP1108). 서비스 선택은 모드가 아니라 실행 중인 그래프 기준이다.
+- **사진 계열 모드는 손전등 값으로 LED를 켜지 않는다.** 번개 아이콘이 플래시 상태만 보여 주기 때문이다. Multi Photo는 플래시 On일 때만 렌즈 묶음마다 세션이 뜬 뒤 LED를 켠다(MPTORCH1108).
+- **메인 스레드에서 `AVAudioSession` 값을 읽지 않는다.** 경로 전환 중에는 전환이 끝날 때까지 동기 XPC로 기다린다. 진단 로그용 읽기도 포함되며, 경로 변경 알림은 메인 스레드로 올 수 있다(AIRSTALL1108).
+- **쓰기 입력 채널 수와 원본 채널 수를 맞춘다.** AirPods 연결 시 3채널 입력이 2채널 AAC에 들어가 쓰기가 실패했다(-11800/-12780). 수평 보정본은 앞 채널만 남겨 기록한다(HZAUD1108).
+
 ## 8. 진단 로그 읽기
-- 복사: `xcrun devicectl device copy from --device <UDID> --domain-type appDataContainer --domain-identifier com.bokkiyaw.cam --source "Library/Application Support/ShotGuide/Diagnostics/camera-latest.jsonl" --destination /private/tmp/SG2801-devlogs/<name>.jsonl`. 20,000,000바이트면 잘린 것이므로 다시 복사.
+- 복사: `xcrun devicectl device copy from --device <UDID> --domain-type appDataContainer --domain-identifier com.taption.shotguide --source "Library/Application Support/ShotGuide/Diagnostics/camera-latest.jsonl" --destination /private/tmp/SG2801-devlogs/<name>.jsonl`. 20,000,000바이트면 잘린 것이므로 다시 복사.
 - 줄마다 `json.loads`, 깨진 줄은 건너뛴다. `timestamp`는 UTC(KST=+9), 간격 측정은 `fields.log_host_seconds`.
 
 ## 9. 서브에이전트

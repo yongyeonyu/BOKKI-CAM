@@ -184,6 +184,19 @@ public actor DualAspectCaptureRuntime {
             "x": String(describing: point.x),
             "y": String(describing: point.y)
         ])
+        // TORCHDA1109 follow-up: read back what the device accepted, so a focus that was asked for but
+        // not applied (unsupported point, mode fell back) is visible in the log.
+        recordDiagnostic("dual_aspect_focus_exposure_applied", [
+            "pane": pane.rawValue,
+            "lens_id": device.uniqueID,
+            "focus_supported": String(device.isFocusPointOfInterestSupported),
+            "focus_point_x": String(describing: device.focusPointOfInterest.x),
+            "focus_point_y": String(describing: device.focusPointOfInterest.y),
+            "focus_mode": String(describing: device.focusMode.rawValue),
+            "exposure_supported": String(device.isExposurePointOfInterestSupported),
+            "exposure_mode": String(describing: device.exposureMode.rawValue),
+            "adjusting_focus": String(device.isAdjustingFocus)
+        ])
     }
 
     public func supportReport(

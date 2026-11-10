@@ -206,7 +206,12 @@ extension MultiCamCaptureService {
                     let sideFields = publicCameraMetadataFields(
                         for: side == .front ? frontInput?.device : backInput?.device
                     )
-                    let trackRotation = CGFloat(resolvedHorizonCaptureRotationDegrees(for: side))
+                    // MCHZROT1108 (user, iPhone 18: the front Horizon copy saved a quarter turn
+                    // anticlockwise, landscape, from a portrait hold): the processor draws the
+                    // connection's already-turned buffers, so the copy needs the same residual turn as
+                    // the native writer, not the full capture angle. The back connection is unturned,
+                    // which hid this.
+                    let trackRotation = CGFloat(side == .front ? frontWriterRotation : backWriterRotation)
                     horizonOutputs[side] = try HorizonLockRecorder(
                         outputURL: url,
                         videoSettings: videoSettings,

@@ -396,11 +396,19 @@ final class CameraCaptureController {
         _ reference: CameraNativePreviewLayerReference
     ) async -> SingleCameraNativePreviewBinding.Outcome {
         if let outcome = await captureEngineV2BindPreview(reference) { return outcome }  // ENGV2HOOK01
-        return await captureService.updatePreviewBinding(reference)
+        let outcome = await captureService.updatePreviewBinding(reference)
+        // TORCHDA1109: attaching the preview layer is the moment iOS drops the torch (iPhone 11 probe: lit 0.49 s,
+        // bind requested 0.64 s, LED off 0.79 s, bind applied 0.93 s). Relight right after the attach instead of
+        // waiting out the 700 ms settle; that settle stays as the fallback for a session that needed no rebind.
+        if outcome.isBound { reassertTorchAfterSessionChange(settleMilliseconds: 100) }
+        return outcome
     }
     var dualPreviewSession: AVCaptureMultiCamSession { multiCamService.session }
     var dualPreviewService: MultiCamCaptureService { multiCamService }
     // APRAUT1007: bridge existing graph owners to the isolated aperture display.
+    // TORCHDA1109: last successful torch reassert, so two relights of the same graph inside a second
+    // (bind relight + 700 ms settle) leave one `torch_reasserted` line. Both calls still run; they are idempotent.
+    @ObservationIgnored var lastTorchReassert: (graph: ActiveCaptureGraph, uptime: TimeInterval)?
     @ObservationIgnored lazy var apertureReadbackSource = CameraApertureReadbackSource(
         single: captureService, multi: multiCamService,
         dualAspect: dualAspectLensService, multiPhoto: multiPhotoCaptureService
@@ -960,6 +968,7 @@ final class CameraCaptureController {
     /// track recorder owns the Bluetooth input); otherwise it reads "Ready".
     private(set) var airPodsMicrophone: AudioWaveformSnapshot?
     @ObservationIgnored private var airPodsRouteObserver: NSObjectProtocol?
+    @ObservationIgnored private var airPodsStartInProgress = false
     // ACTMODE1024: heat debounce for the Action stabilization rung.
     @ObservationIgnored private var stabilizationThermalObserver: NSObjectProtocol?
     @ObservationIgnored private var stabilizationThermalGuard = VideoStabilizationThermalGuard()
@@ -1069,8 +1078,11 @@ final class CameraCaptureController {
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshAirPodsMicrophone()
-                self?.noteAirPodsRouteChange()
+                // AIRSTALL1108: these read AVAudioSession, which waits for the route switch; on the main
+                // thread that froze the screen 3.2 s even with the switch itself off the main thread.
+                guard let self, !airPodsStartInProgress else { return }
+                refreshAirPodsMicrophone()
+                noteAirPodsRouteChange()
             }
         }
         AirPodsTrackRecorder.shared.levelHandler = { [weak self] role, rms, peak in
@@ -1793,6 +1805,17 @@ final class CameraCaptureController {
         settings.enforceAudioPolicy()
         pendingRecoverySettings = launchRecovery.pendingSettings
         recoveryModeAvailable = launchRecovery.pendingSettings?.mode
+        // REVPROBE1110: fixed start values for the flash-icon and overlay checks (MPFLASH1110, STABOVL1110).
+        // Read only when preferences are not persisted, so a device's own settings are never rewritten.
+        if !Self.shouldPersistCapturePreferences(arguments: launchArguments) {
+            if let raw = LaunchArguments.value(after: .uiTestInitialFlashMode),
+               let flash = CaptureFlashMode(rawValue: raw) {
+                settings.flashMode = flash
+            }
+            if LaunchArguments.contains(launchArguments, .uiTestInitialHistogram) {
+                settings.histogramEnabled = true
+            }
+        }
         if let testInitialMode {
             settings.mode = testInitialMode
             settings.enforceAudioPolicy()
@@ -2334,8 +2357,33 @@ final class CameraCaptureController {
         VideoModeStabilizationPolicy.lutPreviewFramesRequired(
             lutRequiresFrames: selectedLUTRequiresPreviewFrames,
             sharesHighRateMovieData: configuration.sharesHighRateMovieData,
-            intent: configuration.effectiveVideoStabilizationIntent
+            intent: stabilizationOnHasNoEffect(configuration) ? .off : configuration.effectiveVideoStabilizationIntent
         )
+    }
+
+    /// LUTON1108 (user): stabilization "On" on a format that cannot stabilize at all (4:3 4032×3024 reports
+    /// `connectionUnsupported`) has no look-ahead to protect, so the preview keeps its LUT. Unknown formats
+    /// keep the old behaviour.
+    private func stabilizationOnHasNoEffect(_ configuration: ShotGuideCaptureSettings) -> Bool {
+        guard configuration.effectiveVideoStabilizationIntent == .on else { return false }
+        var matching = capability.formats.filter {
+            $0.position == configuration.position
+                && CaptureVideoResolution(width: $0.width, height: $0.height) == configuration.videoResolution
+        }
+        guard !matching.isEmpty else { return false }
+        // STABFMT1110 (review 11/9 (3)): the same resolution can exist on another lens or only at another frame
+        // rate with different stabilization support. Narrow to the selected lens and the requested rate when
+        // the list has them; when it does not, keep the resolution match so an unknown combination behaves as before.
+        if let lensID = configuration.lensID {
+            let onLens = matching.filter { $0.deviceID == lensID }
+            if !onLens.isEmpty { matching = onLens }
+        }
+        let atRate = matching.filter {
+            $0.minimumFrameRate <= configuration.frameRate && configuration.frameRate <= $0.maximumFrameRate
+        }
+        if !atRate.isEmpty { matching = atRate }
+        let modes = VideoModeStabilizationPolicy.ladder(for: .on).map(\.modeRawValue)
+        return !matching.contains { format in modes.contains { format.supportedStabilizationModes.contains($0) } }
     }
 
     func singlePreviewFrameDeliveryRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
@@ -2357,9 +2405,12 @@ final class CameraCaptureController {
         // ACTIONNATIVE1027: with the action lookahead active the viewfinder stays on the native
         // layer, so analysis overlays must not re-open the frame tap either. The LUT already
         // follows this rule through `lutPreviewFramesRequired`.
+        // STABOVL1110 (review 11/9 (2)): the same "On has no effect here" exception that keeps the preview LUT
+        // (LUTON1108) applies to the overlays; otherwise histogram/zebra/peaking stayed off on a 4:3 format
+        // that never had a lookahead to protect.
         let actionPreviewNative = VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
             sharesHighRateMovieData: configuration.sharesHighRateMovieData,
-            intent: configuration.effectiveVideoStabilizationIntent)
+            intent: stabilizationOnHasNoEffect(configuration) ? .off : configuration.effectiveVideoStabilizationIntent)
         return SingleCameraPreviewFrameDeliveryPolicy.requiresSoftwarePreviewFrames(
             mode: configuration.isSingleSensorCreator ? .video : configuration.mode,
             dualAspectUsesIndependentLenses:
@@ -5475,16 +5526,36 @@ final class CameraCaptureController {
                     "reason=\(horizonAngleReason)"
                 ].joined(separator: ";")
                 CameraDiagnostics.shared.record("multi_photo_capture_started", fields: horizonAngleFields)
-                let staged = try await multiPhotoCaptureService.captureOriginals(
-                    roles: captureRoles,
-                    preferredCaptureRole: preferredRole,
-                    requestedPhotoDimensions: multiPhotoRequestedPhotoDimensions,
-                    maximumPhotoPixelCount: maximumPhotoPixelCount,
-                    horizonRollRadians: multiPhotoHorizonRoll,
-                    horizonFixedCropRadians: settings.horizonLockMode.isEnabled && settings.photoCodec != .raw
-                        ? settings.horizonFixedCropAngle.radians : nil,
-                    horizonOutputIsHEIF: settings.photoCodec != .jpeg
-                )
+                // MPTORCH1108: Flash On keeps the rear light on until every lens has been taken.
+                let usesCaptureTorch = settings.flashMode == .on
+                if usesCaptureTorch {
+                    // Arms the light; it is lit once each lens group's session runs (`reapplyCaptureTorch`).
+                    await multiPhotoCaptureService.setCaptureTorch(true)
+                    CameraDiagnostics.shared.record("multi_photo_torch", fields: ["state": "armed"])
+                }
+                let staged: MultiPhotoStagedResult
+                do {
+                    staged = try await multiPhotoCaptureService.captureOriginals(
+                        roles: captureRoles,
+                        preferredCaptureRole: preferredRole,
+                        requestedPhotoDimensions: multiPhotoRequestedPhotoDimensions,
+                        maximumPhotoPixelCount: maximumPhotoPixelCount,
+                        horizonRollRadians: multiPhotoHorizonRoll,
+                        horizonFixedCropRadians: settings.horizonLockMode.isEnabled && settings.photoCodec != .raw
+                            ? settings.horizonFixedCropAngle.radians : nil,
+                        horizonOutputIsHEIF: settings.photoCodec != .jpeg
+                    )
+                } catch {
+                    if usesCaptureTorch {
+                        let failure = await multiPhotoCaptureService.setCaptureTorch(false)
+                        CameraDiagnostics.shared.record("multi_photo_torch", fields: ["state": "released", "failure": failure ?? "none"])
+                    }
+                    throw error
+                }
+                if usesCaptureTorch {
+                    let failure = await multiPhotoCaptureService.setCaptureTorch(false)
+                    CameraDiagnostics.shared.record("multi_photo_torch", fields: ["state": "released", "failure": failure ?? "none"])
+                }
                 guard MultiPhotoProductionResultPolicy.accepts(
                     requestedRoles: captureRoles,
                     capturedRoles: staged.take.assets.map(\.role)
@@ -7822,6 +7893,9 @@ final class CameraCaptureController {
         lastError = nil
         syncLevelMonitor()
         updateVideoRotation()
+        // TORCHSETTLE1108: probe on iPhone 18: lit here, iOS dropped it 0.16-0.33 s later with no app call, when
+        // the preview attached after its 150 ms settle (Multi Photo -> Video blinked and stayed off).
+        reassertTorchAfterSessionChange(settleMilliseconds: 700)
         CameraDiagnostics.shared.record("camera_start_ready", fields: [
             "graph": graph.rawValue,
             "generation": String(generation),
@@ -8380,6 +8454,7 @@ final class CameraCaptureController {
         ready["graph"] = ActiveCaptureGraph.single.rawValue
         ready["mode"] = mode.rawValue
         ready["engine"] = "v2"
+        reassertTorchAfterSessionChange()
         CameraDiagnostics.shared.record("camera_start_ready", fields: ready)
     }
 
@@ -8711,6 +8786,8 @@ final class CameraCaptureController {
                 try await finishStartup(graph: presentation, plan: plan)
                 phaseClock.mark("finish_startup")
                 CameraDiagnostics.shared.record("single_warm_phase_timing", fields: phaseClock.fields(mode: updated.mode.rawValue))
+                // TORCHDA1109: no immediate reassert here. The preview attaches after this point and iOS drops the
+                // light, so the settled reassert from finishStartup (700 ms) is the one that holds.
                 CameraDiagnostics.shared.record("camera_warm_reconfiguration_ready", fields: [
                     "mode": updated.mode.rawValue,
                     "generation": String(generation),
@@ -8846,6 +8923,7 @@ final class CameraCaptureController {
                 capability.supportsAutoMacro = await multiCamService.supportsMacroControl()
                 dualPreviewGeneration &+= 1
                 try await finishStartup(graph: .multiCam, plan: plan)
+                reassertTorchAfterSessionChange()
                 CameraDiagnostics.shared.record("multicam_warm_reconfiguration_ready", fields: [
                     "mode": updated.mode.rawValue,
                     "generation": String(generation),
@@ -9285,7 +9363,42 @@ final class CameraCaptureController {
             Task { @MainActor [weak self] in self?.airPodsRecordingStatus = message }
         }
         do {
-            let status = try AirPodsTrackRecorder.shared.startIfAvailable(directory: directory)
+            // AIRSTALL1108 (iPhone 18: the screen froze 5-7 s at Record with AirPods connected): the route
+            // switch runs off the main thread, and the longest main-thread gap is logged.
+            let startedAt = ProcessInfo.processInfo.systemUptime
+            airPodsStartInProgress = true
+            defer {
+                airPodsStartInProgress = false
+                refreshAirPodsMicrophone()
+                noteAirPodsRouteChange()
+            }
+            let stallWatch = Task { @MainActor () -> Double in
+                var last = ProcessInfo.processInfo.systemUptime
+                var longest = 0.0
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(16))
+                    let now = ProcessInfo.processInfo.systemUptime
+                    longest = max(longest, now - last)
+                    last = now
+                }
+                return longest
+            }
+            let status: AirPodsTrackRecorder.StartStatus?
+            do {
+                status = try await Task.detached(priority: .userInitiated) {
+                    try AirPodsTrackRecorder.shared.startIfAvailable(directory: directory)
+                }.value
+            } catch {
+                stallWatch.cancel()
+                throw error
+            }
+            stallWatch.cancel()
+            let longestMainGap = await stallWatch.value
+            CameraDiagnostics.shared.record("airpods_recording_start_timing", fields: [
+                "elapsed_ms": String(format: "%.0f", (ProcessInfo.processInfo.systemUptime - startedAt) * 1000),
+                "main_longest_gap_ms": String(format: "%.0f", longestMainGap * 1000),
+                "started": String(status != nil)
+            ])
             if status == nil {
                 await setAirPodsSessionOwnership(false)
                 CameraDiagnostics.shared.record("airpods_recording_unavailable", fields: ["mode": snapshot.mode.rawValue])
@@ -9701,6 +9814,7 @@ final class CameraCaptureController {
                 } else {
                     startSingleCameraCriticalPressureGuard()
                 }
+                reassertTorchAfterSessionChange()
                 CameraDiagnostics.shared.record("recording_start_committed", fields: [
                     "mode": captureSettings.mode.rawValue,
                     "generation": String(generation)
@@ -11992,7 +12106,9 @@ final class CameraCaptureController {
             physicalOrientation: physicalOrientation,
             usesHorizonLevelRotation: !state.isLocked,
             sensorRotationOverrides: [:],
-            fixedCanvasPreviewRotation: orientationLock == .automatic && !settings.horizonLockMode.isEnabled
+            // DALAND1108: Horizon Lock is not offered in Dual Aspect (CameraControlsView `horizonSupported`),
+            // so a Horizon choice carried over from another mode must not switch off the fixed canvas.
+            fixedCanvasPreviewRotation: orientationLock == .automatic
                 ? CameraCaptureService.portraitCanvasVideoPreviewAngle : nil
         )
         guard isCurrentOrientationApplication(state, physicalOrientation: physicalOrientation) else {
@@ -12168,6 +12284,48 @@ final class CameraCaptureController {
         updated.videoCaptureFraming = value
         if value == .landscape { updated.aspectRatio = .fourByThree }
         applySettings(updated)
+    }
+
+    /// TORCHKEEP1108 (user, iPhone 18: the light went out on Horizon, stayed off while recording and came
+    /// back after Stop; Multi Camera never lit): iOS can drop the torch when the session changes, so the
+    /// saved level is applied again once the graph or the recording has settled.
+    func reassertTorchAfterSessionChange(settleMilliseconds: Int = 0) {
+        let snapshot = settings
+        guard snapshot.torchLevel > 0, snapshot.mode.requiresVideoRecording else { return }
+        Task { [weak self] in
+            // Wait out the transition; a readiness from a mode already left must not relight the LED.
+            for _ in 0..<40 where self?.isModeTransitioning == true { try? await Task.sleep(for: .milliseconds(50)) }
+            if settleMilliseconds > 0 { try? await Task.sleep(for: .milliseconds(settleMilliseconds)) }
+            guard let self, !isModeTransitioning, settings.mode == snapshot.mode else { return }
+            // The level the user has now, not the one from before the wait.
+            let level = settings.torchLevel
+            guard level > 0 else { return }
+            do {
+                // TORCHDA1109: pick the service by the running graph. Shared-sensor Dual Aspect runs on captureService
+                // but publishes the .dualAspect graph (iPhone 11 probe: level 1, no torch_call, LED off on re-entry).
+                // Independent lenses have no torch.
+                switch activeCaptureGraph {
+                case .multiCam: try await multiCamService.setTorchLevel(level, side: .back)
+                case .single: try await captureService.setTorchLevel(level)
+                case .dualAspect:
+                    guard !dualAspectIndependentGraphActive else { return }
+                    try await captureService.setTorchLevel(level)
+                case .none, .multiPhoto: return
+                }
+                let now = ProcessInfo.processInfo.systemUptime
+                let repeated = lastTorchReassert.map { $0.graph == activeCaptureGraph && now - $0.uptime < 1.0 } ?? false
+                lastTorchReassert = (activeCaptureGraph, now)
+                if !repeated {
+                    CameraDiagnostics.shared.record("torch_reasserted", fields: [
+                        "mode": snapshot.mode.rawValue, "level": String(level), "graph": activeCaptureGraph.rawValue
+                    ])
+                }
+            } catch {
+                CameraDiagnostics.shared.record("torch_reassert_failed", fields: [
+                    "mode": snapshot.mode.rawValue, "error": error.localizedDescription
+                ])
+            }
+        }
     }
 
     func setOrientationLock(_ lock: CameraOrientationLock) {

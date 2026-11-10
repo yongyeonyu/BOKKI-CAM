@@ -76,8 +76,11 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 2초 hold 전후 비교 (ver/IP11NIGHT1101.md:43)
 - [ ] Multi Photo가 serious 발열에서 2장째 시간 초과(식힌 뒤 통과). 원인 미확인 [11]
 - [ ] Dual Aspect 실제 사용자 첫 진입(렌즈 미선택 상태) 화면 확인 [손]. 프로브 녹화는 11/6 통과.
-- [ ] Dual Aspect 설치 직후 첫 실행에서 두 칸이 검게 나옴(11/8 iPhone 11, HEAD에서도 재현, 다시 띄우면 정상). `camera_start_requested` 뒤 그래프 시작이 없음.
-- [ ] DALAND1108 남은 확인: iPhone 11 가로 촬영 파일, 칸 탭 초점 위치, Horizon 켠 Dual Aspect 방향.
+- [ ] Dual Aspect 설치 직후 첫 실행에서 두 칸이 검게 나옴(11/8 iPhone 11, HEAD에서도 재현, 다시 띄우면 정상, 로그 비운 재시도 2회는 재현 안 됨). `camera_start_requested` 뒤 그래프 시작이 없음.
+- [ ] 간격 촬영·처리본 없는 촬영의 프로브 기준: 처리본 없는 단일 영상은 PROBEDRV1110으로 해결. 간격 촬영의 오디오 기대는 그대로 남음.
+- [ ] 11/9 검토 뒤 실기기 미확인: Horizon 보정본 모노 쓰기 경로. iPhone 18의 공유 센서 Dual Aspect 손전등(TORCHDA1109, iPhone 11만 통과). 앱 프로세스를 새로 띄우는 콜드 스타트는 프로브가 세션 재시작으로 대신함.
+- [ ] AIRSTALL1108: AirPods 입력이 잡힌 상태에서 녹화 시작 메인 스레드 멈춤 재측정(`airpods_recording_start_timing`, 수정 전 약 2초) [손: AirPods 착용]. AIRQUEUE1109(시작·일시정지·재개·종료·경로 변경을 전용 직렬 큐로 묶음)도 AirPods 경로는 미실행이라 같은 측정에서 확인한다.
+- [ ] DALAND1108·MCHZROT1108 남은 확인: Dual Aspect 칸 탭 초점 위치(독립 렌즈 가로 칸은 로그로 적용 확인, 화면 선명도 미확인), Multi Camera + Horizon 가로 촬영(11/8 시도는 iPhone 화면 회전 잠금으로 앱이 세로로 받아 무효로 추정).
 
 
 ## 3. 실기기 검증 대기

@@ -81,6 +81,9 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         let preferredInput: AVAudioSessionPortDescription?
     }
 
+    /// AIRQUEUE1109: start, pause, resume, finish and route changes all mutate the take's engine, session and
+    /// journal state, so they run one at a time here. Never enter it from code already on it.
+    private let lifecycleQueue = DispatchQueue(label: "com.taption.shotguide.airpods-lifecycle", qos: .userInitiated)
     private let stateLock = NSRecursiveLock()
     private let writeLock = NSRecursiveLock()
     private var active = false
@@ -163,8 +166,12 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
     }
 
     /// Returns nil only when there is no Bluetooth microphone input to record.
-    @MainActor
+    /// AIRSTALL1108: blocks for seconds while the Bluetooth route switches; call it off the main thread.
     func startIfAvailable(directory: URL) throws -> StartStatus? {
+        try lifecycleQueue.sync { try startOnLifecycleQueue(directory: directory) }
+    }
+
+    private func startOnLifecycleQueue(directory: URL) throws -> StartStatus? {
         stateLock.lock()
         let wasActive = active
         stateLock.unlock()
@@ -322,8 +329,9 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         return status
     }
 
-    @MainActor
-    func pause() throws {
+    func pause() throws { try lifecycleQueue.sync { try pauseOnLifecycleQueue() } }
+
+    private func pauseOnLifecycleQueue() throws {
         guard active, !paused else { throw RecorderError.notRecording }
         let now = Self.hostSeconds()
         engine?.stop()
@@ -338,8 +346,9 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         persistJournal(allowEmpty: true)
     }
 
-    @MainActor
-    func resume() throws {
+    func resume() throws { try lifecycleQueue.sync { try resumeOnLifecycleQueue() } }
+
+    private func resumeOnLifecycleQueue() throws {
         guard active, paused else { throw RecorderError.notRecording }
         let routeInputs = AVAudioSession.sharedInstance().currentRoute.inputs
         if !routeInputs.contains(where: { $0.uid == bluetoothUID && Self.isBluetoothMicrophone($0) }) {
@@ -362,8 +371,9 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         persistJournal(allowEmpty: true)
     }
 
-    @MainActor
-    func finish() throws -> AirPodsAudioTake? {
+    func finish() throws -> AirPodsAudioTake? { try lifecycleQueue.sync { try finishOnLifecycleQueue() } }
+
+    private func finishOnLifecycleQueue() throws -> AirPodsAudioTake? {
         guard active, take != nil else { return nil }
         airPodsChannelIndex = nil
         removeRouteObserver()
@@ -517,15 +527,12 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
                 writeFailurePending = true
                 updateStatus("AirPods audio file write error: \(error.localizedDescription)")
                 persistJournal(allowEmpty: true)
-                DispatchQueue.main.async { [weak self] in
-                    Task { @MainActor [weak self] in self?.stopAfterWriteFailure() }
-                }
+                lifecycleQueue.async { [weak self] in self?.stopAfterWriteFailure() }
                 return
             }
         }
     }
 
-    @MainActor
     private func stopAfterWriteFailure() {
         writeLock.lock()
         let failurePending = writeFailurePending
@@ -579,14 +586,14 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         routeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(),
-            queue: .main
-        ) { [weak self] notification in
-            Task { @MainActor [weak self] in self?.handleRouteChange(notification) }
+            queue: nil
+        ) { [weak self] _ in
+            // AIRSTALL1108: this handler reads AVAudioSession, which must stay off the main thread.
+            self?.lifecycleQueue.async { [weak self] in self?.handleRouteChange() }
         }
     }
 
-    @MainActor
-    private func handleRouteChange(_ notification: Notification) {
+    private func handleRouteChange() {
         guard active, take?.failure == nil else { return }
         let newInputs = AVAudioSession.sharedInstance().currentRoute.inputs
         let btPresent = newInputs.contains { $0.uid == bluetoothUID && Self.isBluetoothMicrophone($0) }
@@ -688,9 +695,7 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
             mutateTake { $0.failure = failure }
             writeFailurePending = true
             updateStatus("AirPods take journal save error: \(error.localizedDescription)")
-            DispatchQueue.main.async { [weak self] in
-                Task { @MainActor [weak self] in self?.stopAfterWriteFailure() }
-            }
+            lifecycleQueue.async { [weak self] in self?.stopAfterWriteFailure() }
         }
     }
 

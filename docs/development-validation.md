@@ -104,6 +104,7 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 멀티카메라 실시간 합성: `-ShotGuideUITestRecordingRealtimePiP -ShotGuideUITestRecordingMode dualCapture -ShotGuideUITestRecordingLook <look>` → 기록 `realtime_pip_result`(`queue_listed` 포함), `multicam_live_lut_finished`, `multicam_realtime_pip_finished`. 큐 정의 예: `build/validation/IP11NIGHT1101/m18d.json`
 - 로그 끝부분: `-ShotGuideUITestLogTail` → `Documents/SAVEHW1101/log-tail.jsonl`(마지막 4 MB). 세션 반복 결과는 파일이 없고 이 로그의 `session_churn_stress_finished`로만 확인합니다.
 - 실시간 LUT 표 손상 재현: `-ShotGuideUITestLiveLUTBakeStress`(합성 어두운 프레임, NaN·흰 픽셀 수).
+- 시작값 고정(NoPreferencePersistence일 때만): `-ShotGuideUITestInitialFlashMode off|auto|on`, `-ShotGuideUITestInitialHistogram`. 화면 확인용(`devicectl device capture screenshot --destination x.png`).
 - 마무리 질문 응답: `-ShotGuideUITestFinishChoice finish|keep`(합성 대기 촬영에서 Finish Now 또는 Keep Originals).
 - 수동 노출: `-camera.pro.exposureMode manual -camera.pro.iso '<real>3074</real>' -camera.pro.shutter '<real>0.0333</real>'`. 숫자를 그냥 넘기면 문자열로 읽혀 무시되고 ISO 100, 1/60로 찍힙니다. 실제 값은 `measurements.json`의 `manualISO`로 확인합니다.
 - 4K30 LUT는 iPhone 11에서도 실시간이라 정지 뒤 내보내기가 생기지 않습니다. `-ShotGuideUITestRecordDuringExport`(내보내기 중 촬영)는 이 조건에서 `cycle_0_export_running` 시간 초과로 끝납니다.
@@ -117,6 +118,23 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 통과: `hud_export_source_quality`, `dual_aspect_export_source_quality`가 있고 같은 촬영에 `*_export_source_quality_failed`가 없습니다. 저장본이 원본 해상도를 유지하고 비트레이트가 target 근처이며 방향, 오디오, 메타데이터가 이전과 같습니다.
 - 이벤트가 없으면 통과가 아닙니다.
 
+## 저장본 받아서 방향 확인
+Dual Aspect 촬영본은 앱 안에 남고, Multi Camera 촬영본(`DualCaptures/Take-*`)은 저장이 끝나면 곧 지워진다.
+```sh
+xcrun devicectl device info files --device <ID> --domain-type appDataContainer --domain-identifier com.taption.shotguide --subdirectory "Library/Application Support/ShotGuide/DualAspect" | grep "\.mov"
+xcrun devicectl device copy from --device <ID> --domain-type appDataContainer --domain-identifier com.taption.shotguide --source "Library/Application Support/ShotGuide/DualAspect/<Take>/vertical-9x16.mov" --destination v.mov
+ffmpeg -v error -y -ss 1 -i v.mov -frames:v 1 -vf scale=360:-1 v.jpg
+```
+
+## 손전등 자동 테스트 (TORCHPROBE1108)
+앱이 모드를 스스로 오가며 5 ms 간격으로 LED 상태를 `torch_probe_state`에, 앱 호출을 `torch_call`에 남긴다. 끝에 Multi Photo를 플래시 On으로 한 번 찍는다(사진 앱에 저장됨). 약 75초 걸린다.
+```sh
+xcrun devicectl device process launch --device <ID> --terminate-existing com.taption.shotguide -- -ShotGuideUITestPerformance -ShotGuideUITestTorchProbe -ShotGuideUITestNoPreferencePersistence -ShotGuideInitialMode video -ShotGuideSelectAllMultiPhotoRoles
+```
+공유 센서 Dual Aspect는 `-ShotGuideUITestPerformance -ShotGuideUITestTorchProbeDualAspect -ShotGuideUITestNoPreferencePersistence -ShotGuideInitialMode dualAspect`(약 35초, 저장 없음). `torch_probe_step`의 `reentered`, `restarted` 앞에 `torch_reasserted`와 LED 켜짐이 있어야 한다.
+
+판정: 전환마다 `torch_probe_state`가 `1/true/1.00`이 된 뒤 다음 전환 전까지 꺼지지 않아야 한다.
+
 ## 패키지 테스트 전체
 
 ```bash
@@ -128,6 +146,12 @@ Scripts/run_host_tests.sh
 
 ## 함정
 
+- **측정 프로브는 Debug에만 들어 있다**(`SHOTGUIDE_RECORDING_ACCEPTANCE`). TestFlight 빌드로는 측정할 수 없다. Release 성능을 재려면 `SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) SHOTGUIDE_RECORDING_ACCEPTANCE'`를 더해 빌드한다. `CODE_SIGN_*`을 명령줄에서 덮어쓰면 패키지 서명이 깨진다.
+- **앱이 실행 중이면 진단 로그 복사가 0바이트이거나 중간에 끊긴다.** 앱을 종료하고 복사한다. 단, 촬영 저장이 끝난 뒤에 종료한다(저장 중 종료나 재설치로 촬영을 두 번 잃었다). 로그가 크면 앱 종료 뒤 빈 파일을 `copy to`로 덮어써 비우고 시작한다.
+- **`-camera.orientation.lock` 같은 실행 인자는 모드별 저장 설정(`mode-settings.json`)이 덮어쓴다.** 값이 문자열로 들어오는 점도 주의한다(`as? NSNumber`는 실패한다).
+- **반복 녹화 프로브는 처리본이 계획된 촬영에서만 두 번째 Photos 자산을 요구한다(PROBEDRV1110).** LUT·Voice Clear·HUD·수평·심도가 없는 촬영은 원본 1개가 정상이며, 결과 메타데이터 `derivedOutputPlanned=false`와 `single_video_save_plan derived_output_planned=false`로 구분한다. 11/9 이전에는 이런 촬영이 `Missing or reused Photos assets`로 실패 처리되어 1사이클에서 멈췄다(VOICEOFF1108 vc-off도 같은 경우).
+- **AirPods 경로는 자동 테스트에서 간헐적으로만 탄다.** 연결만 된 상태(A2DP)에서는 입력이 안 잡힌다(`no_bluetooth_route_evidence`). 착용 여부와 `airpods_recording_start_timing` 유무를 먼저 본다.
+- **설치 직후 첫 실행에서 Dual Aspect가 검게 나올 수 있다.** 다시 실행하면 정상이다(backlog).
 - **번들 ID는 `com.taption.shotguide` 고정**이다(ASC 레코드 `6804921457`).
 - **BUILD SUCCEEDED는 통과가 아니다.** 실기기 로그와 저장본이 근거다.
 - **UI 자동화는 USB로만 된다.** Wi-Fi로 연결하면 설치·실행·단위 테스트까지만 된다.

@@ -1224,6 +1224,9 @@ actor MultiCamCaptureService {
         guard let device else { throw CaptureError.notConfigured }
         guard device.hasTorch else { throw CaptureError.unsupported("Selected camera torch") }
         let clamped = min(max(level, 0), 1)
+        CameraDiagnostics.shared.record("torch_call", fields: [
+            "source": "multicam_setTorchLevel", "level": String(clamped), "before_active": String(device.isTorchActive)
+        ])
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         if clamped == 0 {

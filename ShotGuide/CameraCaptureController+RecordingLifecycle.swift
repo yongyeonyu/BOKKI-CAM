@@ -375,6 +375,21 @@ extension CameraCaptureController {
                 CameraDiagnostics.shared.record(error: error, event: "ride_hud_sidecar_write_failed")
             }
         }
+        // PROBEDRV1110: whether this job will put a file other than its originals into Photos. A plain take with
+        // no look, voice copy, HUD, level or aperture has nothing to derive, and the acceptance probe must not
+        // fail it for the derivative that was never planned (iPhone 11 regression: 1 of 3 cycles ran).
+        let derivedOutputPlanned = job.correctedVideoURLs != nil
+            || (job.lutCube != nil && !job.lutBakedLive)
+            || job.regionalLUT != nil
+            || job.softwareApertureFNumber != nil
+            || job.hud != nil
+            || job.pipConfiguration != nil
+            || job.denoise
+            || job.voiceIsolation
+            || job.dualAspectPlan != nil
+            || job.independentDualAspectConfiguration != nil
+            || job.airPodsAudioPlan != nil
+            || job.realtimeCompositionURL != nil
         try await DeferredCaptureProcessing.shared.enqueue(job)
         // CRTSAV1005: log the concrete take plan, without changing
         // selected effects or rewriting an existing queue journal.
@@ -390,6 +405,7 @@ extension CameraCaptureController {
             "pip_composition": String(job.pipConfiguration != nil),
             "airpods_audio": String(job.airPodsAudioPlan != nil),
             "originals_only": String(originalsOnly),
+            "derived_output_planned": String(derivedOutputPlanned),
             "awaits_finish_approval": String(awaitsFinishApproval),
             "job_id": job.id.uuidString
         ])
@@ -398,6 +414,7 @@ extension CameraCaptureController {
         captureFields["processingJobID"] = job.id.uuidString
         captureFields["compositionRequested"] = String(job.pipConfiguration != nil && !awaitsFinishApproval)
         captureFields["awaitsFinishApproval"] = String(awaitsFinishApproval)
+        captureFields["derivedOutputPlanned"] = String(derivedOutputPlanned)
         captureFields["backgroundCompositionEnabled"] = String(job.backgroundCompositionEnabled)
         // RTPIPH1006: a live-composited movie only needs its Photos
         // transaction; do not announce another background encode.

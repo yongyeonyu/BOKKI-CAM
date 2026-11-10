@@ -292,6 +292,18 @@ extension CameraCaptureController {
             performanceTask = Task { @MainActor [weak self] in await self?.runRecipeChartProbe() }
             return
         }
+        if LaunchArguments.has(.uiTestDualAspectLensProbe) {
+            performanceTask = Task { @MainActor [weak self] in await self?.runDualAspectLensProbe() }
+            return
+        }
+        if LaunchArguments.has(.uiTestTorchProbeDualAspect) {
+            performanceTask = Task { @MainActor [weak self] in await self?.runTorchProbeDualAspect() }
+            return
+        }
+        if LaunchArguments.has(.uiTestTorchProbe) {
+            performanceTask = Task { @MainActor [weak self] in await self?.runTorchProbe() }
+            return
+        }
         if LaunchArguments.has(.uiTestRecipeBench) {
             performanceTask = Task { @MainActor [weak self] in
                 while self?.availableLUTs.isEmpty == true { try? await Task.sleep(for: .milliseconds(200)) }
@@ -1894,5 +1906,152 @@ extension CameraCaptureController {
         } catch {
             save("failed", error: String(describing: error))
         }
+    }
+}
+
+
+// TORCHPROBE1108: hops between modes with the light on and logs every change of the LED state, so the
+// blink can be read from `torch_probe_state` / `torch_call` by `log_host_seconds` without a person.
+extension CameraCaptureController {
+    private func startTorchStatePoller() -> Task<Void, Never> {
+        Task.detached(priority: .userInitiated) {
+            let devices = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.builtInWideAngleCamera, .builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera],
+                mediaType: .video, position: .back
+            ).devices.filter(\.hasTorch)
+            var last: [String: String] = [:]
+            while !Task.isCancelled {
+                for device in devices {
+                    let state = "\(device.torchMode.rawValue)/\(device.isTorchActive)/\(String(format: "%.2f", device.torchLevel))"
+                    if last[device.deviceType.rawValue] != state {
+                        last[device.deviceType.rawValue] = state
+                        CameraDiagnostics.shared.record("torch_probe_state", fields: [
+                            "device": device.deviceType.rawValue, "mode_active_level": state
+                        ])
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+    }
+
+    private func recordDualAspectTorchStep(_ step: String) {
+        CameraDiagnostics.shared.record("torch_probe_step", fields: [
+            "step": step, "mode": settings.mode.rawValue, "graph": activeCaptureGraph.rawValue,
+            "torch_level": String(settings.torchLevel),
+            "source_policy": String(describing: dualAspectPreviewConfiguration.lensConfiguration.sourcePolicy),
+            "independent_lenses": String(dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses)
+        ])
+    }
+
+    /// TORCHPROBE1109: shared-sensor Dual Aspect with the light on: lit in place, re-entered, session restarted.
+    func runTorchProbeDualAspect() async {
+        for _ in 0..<100 where !hasActiveCaptureSession { try? await Task.sleep(for: .milliseconds(100)) }
+        try? await Task.sleep(for: .seconds(2))
+        let poller = startTorchStatePoller()
+        setDualAspectSourcePolicy(.sharedSensorCrop)
+        try? await Task.sleep(for: .seconds(4))
+        recordDualAspectTorchStep("shared_sensor_ready")
+        var updated = settings
+        updated.torchLevel = 1
+        applySettings(updated)
+        try? await Task.sleep(for: .seconds(4))
+        recordDualAspectTorchStep("lit_in_place")
+        setMode(.video)
+        try? await Task.sleep(for: .seconds(5))
+        recordDualAspectTorchStep("left_to_video")
+        setMode(.dualAspect)
+        try? await Task.sleep(for: .seconds(6))
+        recordDualAspectTorchStep("reentered")
+        // stop() cancels this probe's task, so the waits below must not inherit that cancellation.
+        func wait(_ seconds: Int) async { await Task.detached { try? await Task.sleep(for: .seconds(seconds)) }.value }
+        stop()
+        await wait(2)
+        recordDualAspectTorchStep("stopped")
+        start()
+        await wait(7)
+        recordDualAspectTorchStep("restarted")
+        var off = settings
+        off.torchLevel = 0
+        applySettings(off)
+        await wait(2)
+        poller.cancel()
+        recordDualAspectTorchStep("done")
+    }
+
+    /// TORCHDA1109 follow-up: tap focus with the light on, then a lens change to independent lenses and back.
+    /// Records LED state and the focus request so the lit/unlit result is read from the log, not from a person.
+    func runDualAspectLensProbe() async {
+        for _ in 0..<100 where !hasActiveCaptureSession { try? await Task.sleep(for: .milliseconds(100)) }
+        try? await Task.sleep(for: .seconds(2))
+        let poller = startTorchStatePoller()
+        setDualAspectSourcePolicy(.sharedSensorCrop)
+        try? await Task.sleep(for: .seconds(4))
+        var lit = settings
+        lit.torchLevel = 1
+        applySettings(lit)
+        try? await Task.sleep(for: .seconds(4))
+        recordDualAspectTorchStep("shared_lit")
+        focusAndExpose(at: CGPoint(x: 0.3, y: 0.4), pane: .vertical)
+        try? await Task.sleep(for: .seconds(4))
+        recordDualAspectTorchStep("shared_focus_vertical")
+        let sharedLensID = dualAspectPreviewConfiguration.lensConfiguration.verticalLensID
+        guard let otherLensID = dualAspectLensOptions.first(where: {
+            $0.id != sharedLensID && $0.position == .back
+        })?.id else {
+            recordDualAspectTorchStep("no_other_back_lens")
+            poller.cancel()
+            return
+        }
+        setDualAspectLens(otherLensID, pane: .horizontal)
+        try? await Task.sleep(for: .seconds(6))
+        recordDualAspectTorchStep("independent_after_switch")
+        focusAndExpose(at: CGPoint(x: 0.6, y: 0.5), pane: .horizontal)
+        try? await Task.sleep(for: .seconds(4))
+        recordDualAspectTorchStep("independent_focus_horizontal")
+        if let sharedLensID { setDualAspectLens(sharedLensID, pane: .horizontal) }
+        try? await Task.sleep(for: .seconds(6))
+        recordDualAspectTorchStep("shared_again")
+        var off = settings
+        off.torchLevel = 0
+        applySettings(off)
+        try? await Task.sleep(for: .seconds(2))
+        poller.cancel()
+        recordDualAspectTorchStep("done")
+    }
+
+    func runTorchProbe() async {
+        for _ in 0..<100 where !hasActiveCaptureSession { try? await Task.sleep(for: .milliseconds(100)) }
+        try? await Task.sleep(for: .seconds(2))
+        let poller = startTorchStatePoller()
+        var updated = settings
+        updated.torchLevel = 1
+        applySettings(updated)
+        CameraDiagnostics.shared.record("torch_probe_step", fields: ["step": "torch_on", "mode": settings.mode.rawValue])
+        try? await Task.sleep(for: .seconds(4))
+        let hops: [CameraMode] = [.multiPhoto, .video, .photo, .video, .dualCapture, .video]
+        for round in 0..<2 {
+            for mode in hops {
+                CameraDiagnostics.shared.record("torch_probe_step", fields: ["step": "hop", "round": String(round), "to": mode.rawValue])
+                setMode(mode)
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        var flashOn = settings
+        flashOn.flashMode = .on
+        applySettings(flashOn)
+        setMode(.multiPhoto)
+        try? await Task.sleep(for: .seconds(5))
+        var multiPhotoFlash = settings
+        multiPhotoFlash.flashMode = .on
+        applySettings(multiPhotoFlash)
+        try? await Task.sleep(for: .seconds(1))
+        CameraDiagnostics.shared.record("torch_probe_step", fields: [
+            "step": "multi_photo_capture", "mode": settings.mode.rawValue, "flash": settings.flashMode.rawValue
+        ])
+        capture()
+        try? await Task.sleep(for: .seconds(9))
+        poller.cancel()
+        CameraDiagnostics.shared.record("torch_probe_step", fields: ["step": "done"])
     }
 }

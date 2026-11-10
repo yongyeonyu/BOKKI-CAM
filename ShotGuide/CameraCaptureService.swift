@@ -545,6 +545,9 @@ actor CameraCaptureService {
             let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
             let hardwareChanged = reason == AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue
                 || reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            // AIRSTALL1108: posted on the main thread during a route switch; reading AVAudioSession there
+            // waited on the switch (12 of 12 main-thread samples, 2 s frozen with AirPods at Record).
+            DispatchQueue.global(qos: .utility).async {
             // AIRLR1018B: every route change records the whole audio session state, so a hidden or
             // missing Bluetooth route is visible in the log (category options decide what is listed).
             let audio = AVAudioSession.sharedInstance()
@@ -566,6 +569,7 @@ actor CameraCaptureService {
                         ["trigger": hardwareChanged ? "route_change" : "other",
                          "input_channels": String(AVAudioSession.sharedInstance().inputNumberOfChannels)]
                     ) { current, _ in current })
+            }
             }
             Task { await self?.refreshMicrophoneDirectionAfterRouteChange(requestPreferences: hardwareChanged) }
         }
@@ -4774,6 +4778,10 @@ actor CameraCaptureService {
             throw CaptureError.unsupported("Torch")
         }
         let clamped = min(max(level, 0), 1)
+        CameraDiagnostics.shared.record("torch_call", fields: [
+            "source": "single_setTorchLevel", "level": String(clamped), "before_active": String(device.isTorchActive),
+            "session_running": String(session.isRunning)
+        ])
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         if clamped == 0 {
@@ -6086,9 +6094,16 @@ actor CameraCaptureService {
         }
 
         if device.hasTorch {
-            if settings.torchLevel > 0 {
-                try device.setTorchModeOn(level: min(settings.torchLevel, 1))
-            } else {
+            // TORCHMODE1108: the light button shows the flash in photo modes, so a torch value carried
+            // over from Video must not leave the LED on behind an "off" icon.
+            // TORCHKEEP1108: a saved light is lit once the session is ready, not here: lighting it mid-setup
+            // made it blink when the commit dropped it.
+            if settings.torchLevel == 0 || !settings.mode.requiresVideoRecording {
+                if device.torchMode != .off {
+                    CameraDiagnostics.shared.record("torch_call", fields: [
+                        "source": "configure_off", "mode": settings.mode.rawValue
+                    ])
+                }
                 device.torchMode = .off
             }
         }

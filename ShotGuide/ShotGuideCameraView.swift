@@ -694,7 +694,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             },
                             onFocusRequested: { pane, point in camera.focusAndExpose(at: point, pane: pane) },
                             landscapeCanvas: camera.orientationLock == .automatic
-                                && !camera.settings.horizonLockMode.isEnabled
                                 && camera.cameraOrientationState.interfaceOrientation.isLandscape
                         )
                         .accessibilityIdentifier("shotguide.dualAspect.previewRegion")

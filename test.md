@@ -6,6 +6,63 @@
 
 `CameraEngineKit`, `CameraPreviewKit`은 테스트가 0건입니다. iOS 전용 `ShotGuideTests`와 UI 테스트는 돌리지 않았습니다.
 
+## 2026-11-10 11/9 검토 잔여 (2)(3)(5) (iPhone 11 Pro)
+
+- (2) STABOVL1110: 손떨림 On이 효과 없는 형식(4:3 4032×3024, `connectionUnsupported`)에서 LUT만 예외였고 분석 오버레이는 look-ahead 규칙에 막혀 꺼졌음. `actionPreviewNative`에도 같은 예외(`stabilizationOnHasNoEffect`)를 적용. 확인: Video 3024×4032·30 + 히스토그램으로 새로 띄움 → `preview_frame_delivery_policy single_enabled=true preview_source=data_output reason=frame_consumer stabilization_preview_tap_suppressed=false`, 화면에 HISTOGRAM 표시(`/private/tmp/SG2801-devlogs/rev1109/video-hist.png`, 로그 `video-hist.jsonl`). 수정 전 같은 조건의 실행 기록은 없음(원인은 코드 판독).
+- (3) STABFMT1110: `stabilizationOnHasNoEffect`가 위치·해상도로만 형식을 고르던 것을, 선택 렌즈(`deviceID`)와 요청 fps 범위로 좁힘. 좁힌 결과가 비면 해상도 기준으로 되돌아가 기존 동작 유지. 실기기: 위 (2) 실행에서 기본 조합(와이드·30 fps)이 전과 같이 판정됨. 렌즈·fps 때문에 답이 달라지는 조합은 iPhone 11에 없어 그 효과는 미확인.
+- (5) MPFLASH1110: Multi Photo는 플래시 On일 때만 LED를 켜고(MPTORCH1108) Auto는 아무것도 안 함(`MultiPhotoCaptureService`에 flash 참조 없음, 컨트롤러는 `.on`만 검사). Auto 아이콘을 꺼짐으로 그리고 탭은 Off↔On만 오감(Multi Photo 한정, 다른 모드는 Off→Auto→On 그대로). 확인: `-ShotGuideInitialMode multiPhoto -ShotGuideUITestInitialFlashMode auto` 스크린샷 사선 번개(`rev1109/mp-auto.png`), Multi Photo On은 채워진 번개(`mp-on.png`), 대조 Photo Auto는 A 배지(`photo-auto.png`). 탭 순환은 devicectl로 조작할 수 없어 미확인.
+- 시작값 인자 추가(Debug, NoPreferencePersistence일 때만): `-ShotGuideUITestInitialFlashMode off|auto|on`, `-ShotGuideUITestInitialHistogram`. 기기 설정은 건드리지 않음.
+- 빌드 `/private/tmp/SG2801-devlogs/REV1109C-build.log`, 패키지 테스트 `/private/tmp/SG2801-devlogs/REV1109B-pkgtests.log`(실패 0).
+
+## 2026-11-10 PROBEDRV1110 반복 녹화 프로브가 1사이클에서 멈춘 원인 (iPhone 11 Pro)
+
+- 증상: `-ShotGuideUITestRecordingCycles 3`인데 1사이클 뒤 `status=failed`, `phase=cycle_0_derived_saved`, `Missing or reused Photos assets`(`/private/tmp/SG2801-devlogs/torch1109/perf/measurements.json`, run `105B0D52…`). 저장 자체는 정상(`savedToPhotos=true`, 원본 1개).
+- 원인: 프로브의 `requiresDistinctDerivative`가 LUT 실시간이 아니면 항상 처리본을 요구함. LUT·Voice Clear·HUD·수평·심도가 없는 촬영은 처리본이 계획되지 않아 원본 1개가 정답. VOICEOFF1108 vc-off의 같은 실패도 이 기준 문제.
+- 수정: 앱이 작업을 만들 때 `derivedOutputPlanned`(결과 메타데이터)와 `single_video_save_plan derived_output_planned`를 남기고(`CameraCaptureController+RecordingLifecycle.swift`), 프로브는 그 값이 `false`면 처리본을 요구하지 않음(`CameraRecordingRepeatProbe.swift`). 앱 동작 변경 없음.
+- 확인: 같은 인자로 재실행 → `status=completed`, 3/3 사이클, 정지→원본 저장 945·788·760 ms, 정지→전체 저장 1008·846·816 ms, Photos 자산 3개(`perf/m3b.json`, run `7C284D76…`; 기기 로그 `regress3.jsonl`에 `derived_output_planned=false` 3건). 사진 앱에 1080p30 5초 영상 3개가 추가됨.
+- 명령: `xcrun devicectl device process launch --device 00008030-001628201AD2802E --terminate-existing com.taption.shotguide -- -ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun -ShotGuideUITestPerformanceSoak -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingCycles 3 -ShotGuideUITestRecordingSeconds 5 -ShotGuideUITestRecordingResolution hd1080 -ShotGuideUITestMinimumFreeBytes 1000000000`
+- 미확인: 처리본이 계획된 촬영(LUT 사후 처리 등)에서 기준이 그대로 동작하는지 재실행(코드상 `derivedOutputPlanned=true`면 이전과 같은 경로).
+
+## 2026-11-09 TORCHDA1109·AIRQUEUE1109 (iPhone 11 Pro)
+
+- TORCHDA1109: 공유 센서 Dual Aspect도 그래프가 `.dualAspect`로 표시되어 손전등 재적용이 건너뛰어짐. 수정 전 재현: 재진입 때 저장값 1.0인데 `torch_call` 없이 LED 꺼짐(`/private/tmp/SG2801-devlogs/torch1109/repro.jsonl`). 수정 후 재진입·세션 재시작 모두 켜지고 유지(`fix.jsonl`). 명령은 `docs/development-validation.md` 손전등 항목.
+- 관찰: Dual Aspect → Video 전환에서 LED가 약 0.4초 깜빡임. 원인: 즉시 재적용(`warmReconfigureSingleCapture`)이 미리보기 연결 전에 실행돼 iOS가 버리고, 700 ms 대기 재적용이 다시 켬(`fix.jsonl`, 0.49 켜짐 → 0.79 꺼짐 → 1.20 켜짐).
+- 수정: 즉시 재적용을 제거하고 700 ms 재적용만 남김. 실기기 확인(`noimm.jsonl`): Dual → Video 전환에서 LED 꺼짐 0.20초, 다시 켜짐 1.24초. 깜빡임은 사라졌고 꺼진 구간은 약 1초. 이 구간을 줄이려면 미리보기 연결 완료 신호에 맞춰 재적용해야 함(미구현).
+- 같은 실행의 Video → Dual Aspect 전환은 꺼짐 13.25초, 켜짐 14.39초(약 1.1초). 깜빡임 없음.
+- 미리보기 연결 직후 재적용 추가(`updateSinglePreviewBinding`에서 bound면 100 ms 뒤 재적용, `bind.jsonl`): Dual → Video 꺼짐 11.32초 → 연결 12.07초 → 켜짐 12.18초. 어두운 구간 1.04초 → 0.86초. 남은 0.86초는 세션 재시작(0.2초)부터 미리보기 연결(0.96초)까지의 시간이라 손전등 쪽에서 더 줄일 수 없음. 700 ms 대기 재적용은 그대로 남김. 같은 그래프에 1초 안 두 번째 성공은 기록만 생략(호출은 그대로, `lastTorchReassert`). 확인(`dedupe.jsonl`, 11/10): Dual → Video에서 `torch_call` 5.06·5.25초 두 번, `torch_reasserted` 5.06초 한 번. backlog 11/9 잔여 (4) 닫음. Video → Dual Aspect는 Dual Aspect 미리보기가 native 레이어 바인딩이 아니라(`detached`) 이 경로를 타지 않고, 700 ms 재적용으로 1.1초 뒤 켜짐(변화 없음).
+- AIRQUEUE1109: `AirPodsTrackRecorder` 시작·일시정지·재개·종료·경로 변경을 전용 직렬 큐로 묶음. 경로 변경 처리도 메인 스레드 밖으로 이동. AirPods 없는 경로 녹화 통과(`airpods_recording_unavailable`, `video_originals_saved`). 첫 실행(`regress.jsonl`)은 3회 요청에 1회만 돌았는데, 원인은 아래 PROBEDRV1110(프로브 기준).
+- 렌즈·초점 프로브(`-ShotGuideUITestDualAspectLensProbe`, `lens.jsonl`): 공유 센서에서 켠 LED는 칸 탭 초점(`camera_macro_focus_applied`) 뒤에도 유지. 독립 렌즈로 바꾸면 LED가 꺼짐(15.11초, 독립 렌즈 그래프에는 손전등이 없음). 독립 렌즈 칸 탭 초점은 `dual_aspect_focus_exposure_applied`(`lens2.jsonl`, 20.95초 뒤)로 확인: 요청 0.6/0.5가 그대로 적용, focus mode 2(continuousAutoFocus), exposure mode 2, 적용 읽기 시점에 `adjusting_focus=false`. 초점이 실제로 맞았는지(화면 선명도)는 미확인. 공유로 돌아오면 26.34초 재적용되어 켜짐. 설정값 1.0은 유지됨. 설정 UI에 독립 렌즈에서 손전등 값이 어떻게 보이는지는 미확인.
+- 패키지 테스트 전체(11/10, `docs/development-validation.md` "패키지 테스트 전체" 명령): ShotGuideCameraKit 176, CameraContracts 29, CameraLUTKit 3, CameraOverlayKit 19, CameraQualityKit 112(5 건너뜀), 실패 0. 로그 `/private/tmp/SG2801-devlogs/PROBEDRV1110-pkgtests.log`.
+- 미확인: AirPods 입력이 잡힌 경로의 직렬 큐, iPhone 18.
+
+## 2026-11-08 TORCHKEEP1108 손전등·플래시 (iPhone 18 Pro Max, 자동 프로브)
+
+- 프로브: `-ShotGuideUITestPerformance -ShotGuideUITestTorchProbe -ShotGuideUITestNoPreferencePersistence -ShotGuideInitialMode video -ShotGuideSelectAllMultiPhotoRoles`. 5 ms 간격으로 LED 상태를 읽어 `torch_probe_state`, 앱 호출을 `torch_call`로 기록. 실행 스크립트 `/private/tmp/SG2801-devlogs/torch/run.sh`, 결과 `p1~p4.jsonl`.
+- 원인: 콜드 스타트 뒤 켠 LED를 앱 호출 없이 iOS가 0.16~0.33초 뒤 끔(`p1`, 미리보기 연결 150 ms 지연 직후). Multi Camera도 동일. 수정 전에는 켜졌다 꺼져 깜빡이고 꺼진 채 남음.
+- 수정: 세션 준비 뒤에만 켬, 콜드 스타트는 700 ms 뒤(TORCHSETTLE1108). 모드 전환 중이거나 떠난 모드면 켜지 않음. 녹화 시작 뒤 재적용.
+- Multi Photo: 플래시 On이면 세션이 뜬 뒤 LED 켬(MPTORCH1108). `p4`: 렌즈 3개 1묶음 촬영, 0.57초 켜짐 → 2.08초 꺼짐, 그 직후 3장 저장.
+- 번개 아이콘 Auto/On 구분(FLASHICON1108). Photo는 On에서 터지고 Auto는 안 터짐(사용자 확인). 사진 모드에서는 손전등 값으로 LED를 켜지 않음(TORCHMODE1108).
+- Video + 수평계 + AirPods: 3채널 입력으로 보정본 쓰기 실패(-11800/-12780) → 2채널로 기록(HZAUD1108). 저장·손전등 사용자 확인.
+- AIRSTALL1108 AirPods 녹화 시작 멈춤: AirPods 전환을 메인 스레드 밖으로 옮기고, 경로 변경 때 메인 스레드에서 `AVAudioSession`을 읽던 코드 2곳을 옮기거나 미룸. 호출 스택 샘플 12개가 `audio_route_snapshot` 관찰자의 동기 XPC 대기를 가리킴. 수정 전 메인 최대 멈춤 1.98~2.07초(`airpods_recording_start_timing`). 최종 빌드는 8회 모두 AirPods 입력이 안 잡혀(`no_bluetooth_route_evidence`) 수치 미확인. AirPods 없는 경로 회귀 8회 완료.
+- 남음: AirPods 경로에서 최종 빌드 멈춤 수치, 렌즈 전환 중 LED 상태.
+
+### 11/9 코드 검토 (실기기 없이, 패키지 테스트 176개 통과)
+
+- 직접 읽기 + 별도 검토 에이전트 1회. 고침: 공유 센서 Dual Aspect 손전등 회귀(`configureSession`에서 켜기를 뺀 뒤 재적용이 Dual Aspect를 제외해 아무도 켜지 않음 → 실행 중 그래프 기준으로 `.single`/`.multiCam`에 적용), 재적용이 스냅샷 대신 현재 `torchLevel`을 쓰도록, Multi Photo 손전등 로그가 켜기 전 `failure=none`으로 남던 것(`armed`/`released`+실제 실패), Horizon 보정본 오디오 축소를 2채널 출력뿐 아니라 1채널 출력에도 적용, 들여쓰기 4줄.
+- 건전하다고 본 것: `stereoSample` 버퍼 계산과 잠금, Multi Photo 손전등 해제 경로(취소 포함), 경로 변경 관찰자의 전역 큐 이동, Dual Aspect 미리보기(360−세로 캡처 각)·파일(들고 있는 방향의 캡처 각) 분리, Multi Cam 수평 보정본의 나머지 회전 사용.
+- 남은 항목은 `docs/backlog.md` "11/9 검토 잔여".
+
+## 2026-11-08 MCHZROT1108 Multi Camera + Horizon 전면 보정본 방향 (iPhone 18 Pro Max)
+
+- 증상(사용자): Multi Camera에서 수평계를 켜고 세로로 찍으면 앨범의 전면 영상이 반시계 90°로 누워 가로로 저장됨.
+- 원인: 수평 보정본(`front-horizon.mov`) 트랙 회전에 전체 캡처 각도(전면 0°)를 썼음. 연결이 이미 270° 돌린 버퍼를 그리므로 원본 writer와 같은 나머지 회전(90°)이 맞음. 후면은 연결 회전이 0°라 두 값이 같아 드러나지 않았음. 로그 `multicam_writer_rotation_resolved` front input 270 / target 0 / residual 90.
+- 수정: `MultiCamCaptureService+Recording.swift` 보정본 트랙 회전 = `frontWriterRotation`/`backWriterRotation`.
+- 확인: 새 빌드로 세로 촬영 → 사용자가 앨범에서 전면 영상 똑바름 확인.
+- 함께: Dual Aspect는 수평계를 지원하지 않으므로 다른 모드에서 넘어온 Horizon 값과 관계없이 고정 캔버스 경로를 씀(`CameraCaptureController.swift`, `ShotGuideCameraView.swift`). 앱에는 방향 잠금 메뉴가 없어 Dual Aspect는 항상 자동 회전.
+- iPhone 11 가로 촬영 Dual Aspect 파일 9:16 1216×2160·16:9 3840×2160 똑바름(`/private/tmp/SG2801-devlogs/ip11files/p.jpg`).
+- 후면 보정본은 세로 촬영에서 똑바름(사용자 확인).
+- 미확인: Multi Camera + Horizon 가로 촬영, 칸 탭 초점 위치. 설치 직후 검은 화면은 iPhone 11에서 2회 재시도로 재현 안 됨.
+
 ## 2026-11-08 TestFlight 123 + Multi Camera 10분 (iPhone 18 Pro Max)
 
 - TestFlight 1.0.3(123): `./Scripts/testflight_release.sh --check`(13개 통과) → `./Scripts/testflight_release.sh`. UPLOAD SUCCEEDED, Delivery UUID `910f9e34-cb92-41ff-93db-d1b7879c6cfd`, `processingState=VALID`, BOKKI CAM Internal 목록에 123. 기록 `build/testflight/20261108T080940Z/verification.json`, 로그 `/private/tmp/SG2801-devlogs/TF-123.log`. 커밋 `4a034c4`, `5f114f8`.
@@ -23,7 +80,8 @@
 - 저장 파일 확인(기기에서 받아 프레임 추출): iPhone 18 세로 촬영 9:16 2160×3840·16:9 2160×1216, 가로 촬영 1216×2160·3840×2160 모두 똑바로(`/private/tmp/SG2801-devlogs/ip18files/o.jpg`). iPhone 11 세로 촬영 두 파일 똑바로(`/private/tmp/SG2801-devlogs/ip11files/n.jpg`, 직전 빌드).
 - 저장 시간(`BOKKI_DEVICE=00008160-000E195A1140000A python3 Scripts/devicectl_night_ip11.py ip18dap3`, 60초 3회): Stop→전부 저장 15.93·16.09·15.81초(직전 19.4초). 결과 `build/validation/IP11NIGHT1101/ip18dap3.results.jsonl`. 이 측정은 녹화 회전 수정 전 빌드입니다.
 - 패키지 테스트: `swift test --filter "DualAspect|DeviceFeatureTable"` 통과.
-- 미확인: iPhone 11 가로 촬영 파일과 최종 빌드 세로 촬영 파일, 전면 미러 저장본 육안(iPhone 18은 사용자 확인), 칸 탭 초점 위치, Horizon 켠 Dual Aspect.
+- iPhone 11 가로 촬영 파일도 똑바름(MCHZROT1108 항목). 앱에 방향 잠금 메뉴가 없고 Dual Aspect는 수평계를 지원하지 않아, 그 두 조건은 Dual Aspect에서 별도로 확인할 일이 없음.
+- 미확인: iPhone 11 최종 빌드 세로 촬영 파일, iPhone 11 전면 미러 저장본 육안, 칸 탭 초점 위치.
 - 따로 발견: 설치 직후 첫 실행에서 Dual Aspect 두 칸이 검게 나옴(HEAD에서도 재현, 다시 띄우면 정상).
 
 ## 2026-11-08 VOICEOFF1108 Voice Clear 끄기 (iPhone 11 Pro)
