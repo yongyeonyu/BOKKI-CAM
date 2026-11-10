@@ -1836,6 +1836,14 @@ final class CameraCaptureController {
             settings.zoomFactor = 1
             needsInitialVideoDefaults = false
         }
+        // FMTARG1110 (backlog: 1080p baseline / 4K60 argument not applied): the first Video start replaces the
+        // format with the largest combination (UIFMT1020D) even after a probe put an explicit one in settings
+        // (iPhone 11: hd1080 requested at 1.79 s, 4032x3024 selected at 2.21 s). An explicit probe format wins.
+        if !Self.shouldPersistCapturePreferences(arguments: launchArguments),
+           LaunchArguments.has(.uiTestRecordingResolution) || LaunchArguments.has(.uiTestRecordingFPS)
+            || LaunchArguments.has(.uiTestVideoFormat) {
+            needsInitialVideoDefaults = false
+        }
         if LaunchArguments.contains(launchArguments, .uiTestRideHUDPreview) {
             settings.mode = .dualCapture
             settings.rideHUDEnabled = true
@@ -3860,6 +3868,14 @@ final class CameraCaptureController {
 
     private func applyValidatedSettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool) {
         let updated = updated.enforcingAudioPolicy()
+        // FMTARG1110: the aspect is not in any format event; an explicit 16:9 request came back 4:3 on iPhone 11.
+        if updated.aspectRatio != settings.aspectRatio || updated.videoResolution != settings.videoResolution {
+            CameraDiagnostics.shared.record("capture_format_request_applied", fields: [
+                "mode": updated.mode.rawValue, "aspect_from": settings.aspectRatio.rawValue,
+                "aspect_to": updated.aspectRatio.rawValue, "resolution_to": updated.videoResolution.rawValue,
+                "frame_rate_to": String(updated.frameRate)
+            ])
+        }
         guard !isRecording || (updated.effectiveMicrophoneMode == settings.effectiveMicrophoneMode
             && updated.horizonLockMode == settings.horizonLockMode) else { return }
         let previous = settings

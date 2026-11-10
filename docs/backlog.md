@@ -24,7 +24,7 @@ git show 1903d9a:test.md
 
 ## 2. 오늘 저녁 ([18], Chart)
 
-- [ ] 레시피 LUT 4K60 실시간 녹화 [18]. 프로브의 `-ShotGuideUITestRecordingFPS`가 적용되지 않아 4K30으로 찍혔습니다.
+- [ ] 레시피 LUT 4K60 실시간 녹화 [18]. FPS 인자 미적용은 FMTARG1110으로 해결(iPhone 11에서 4K60 확인), iPhone 18 재측정 남음.
 - [ ] Seoul 4K 사후 처리에 `lut_export_source_quality` 이벤트가 없습니다 [18]. 원본 비트레이트 경로를 탔는지 확인합니다.
 - [ ] 일반 영상 20초 검증 도구 오류 원인 [18]. 기기 검증은 -11832로 실패하지만 같은 파일은 Mac에서 607프레임 전부 디코딩됩니다(`build/validation/LUTRECIPE1102/validation-failed.mov`). 3초 파일은 통과합니다. 4K30·4K60 60초 파일도 같은 실패인데 사진 앱 재생은 정상입니다(사용자 확인).
 - [ ] 저장본 비트레이트와 Horizon 해상도(LUT 없음 1230×922) [18]. 밝은 장면 Video + Berlin 6.6 Mbps, 어두운 장면 1.0 Mbps, iPhone 11은 22.6 Mbps. 차이 원인 미확인.
@@ -50,7 +50,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 
 - [ ] Release/TestFlight 빌드로 10분 재측정 [18]
 - [ ] 수정 후 5분 촬영 재측정 [18]. 수정 전 5분은 118초째 실시간 합성 실패(297초).
-- [ ] 4K60 멀티카메라 실시간 [18]. 프로브의 FPS 인자가 적용되지 않아 측정값이 없습니다.
+- [ ] 4K60 멀티카메라 실시간 [18]. FPS 인자 미적용은 FMTARG1110으로 해결, 측정은 남음.
 - [ ] 직접 촬영: 큐 패널 표시, HUD 내용, 두 번 연속 촬영, 앱 이탈 중 저장 [18][손]
 - [ ] 큐에 안 뜨던 증상이 12초 숨김 규칙 때문이었는지 직접 확인 [18][손]
 - [ ] 10분 후반 `serious` 유지. 더 긴 촬영에서 `critical`이 되는지 미확인 [18]
@@ -113,7 +113,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 저장본 이름·개수: Cinematic+LUT, HZORIG, MP4/PNG/RAW (test.md:388,407,422,428,627)
 - [ ] 처리 큐 진행 막대, 촬영 중 일시정지·재개, 발열 (test.md:99,101)
 - [ ] readback 변경 기기 확인, 멀티캠 반복, 저장본 동등성 (ver/S3-STRUCT.md:18,38,60)
-- [ ] 1080p30 기준선(해상도 인자 미적용 원인 미확인) (test.md:197,218)
+- [ ] 1080p30 기준선: 해상도·FPS·화면비 인자는 FMTARG1110으로 적용됨(iPhone 11 1920×1080@30 저장 확인). 화면비 1회 미적용(`fmtarg/a169.jsonl`) 원인 미확정 — 재현 시 `capture_format_request_applied`로 추적. 기준선 측정 자체는 남음.
 - [ ] 75분 소크(지금까지 최대 30분) (ver/IP11NIGHT1101.md:24)
 - [ ] 엔진 V2: [18] 미실행, 같은 빌드 V1 A/B, 열·CPU·메모리 (ver/S1-ENGV2.md:31,47,51)
 - [ ] 배터리, 멀티캠 PiP 효과, Release 수치 (ver/S2-HWPATH.md:98-100; ver/BASELINE1101.md:61-63)

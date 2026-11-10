@@ -6,6 +6,26 @@
 
 `CameraEngineKit`, `CameraPreviewKit`은 테스트가 0건입니다. iOS 전용 `ShotGuideTests`와 UI 테스트는 돌리지 않았습니다.
 
+## 2026-11-10 FMTARG1110 프로브 해상도·FPS 인자 미적용 원인 (iPhone 11 Pro)
+
+- 증상(backlog 116, 4K60 FPS 인자): `-ShotGuideUITestRecordingResolution hd1080`을 줘도 `requested_format 4032x3024@30`으로 찍힘(`torch1109/perf/m3b.json`).
+- 원인 1(앱): 프로브는 1.79초에 hd1080을 설정에 넣었지만, 첫 Video 그래프 시작(2.21초)에서 `needsInitialVideoDefaults`가 true라 UIFMT1020D "첫 진입은 최대 조합" 선택이 명시 해상도를 덮어씀(`CameraCaptureController.swift` 시작 경로 `video_initial_format_selected`/FMTMIC2701 4032x3024@30, 이어 `video_format_applied requested 4032x3024`, `torch1109/regress3.jsonl`). 설정을 저장하지 않는 실행에서는 이 플래그가 기본값 true로 남음.
+- 원인 2(프로브): `-ShotGuideUITestRecordingFPS`는 SingleVideoSave·PreviewCadence 분기에서만 읽히고 일반 반복 녹화는 30으로 고정(`CameraRecordingRepeatProbe.swift`).
+- 수정: 설정 비저장 + 해상도·FPS·VideoFormat 인자가 있으면 `needsInitialVideoDefaults = false`(기존 `-ShotGuideUITestCameraPosition` 선례와 같은 방식, 사용자 경로 변경 없음). 프로브는 FPS 인자를 모든 실행에 적용.
+- 확인(`/private/tmp/SG2801-devlogs/fmtarg/`): hd1080@30 → `video_format_applied requested 1920x1080 applied 1920x1080 @30`, 저장본 `recording_track_readback` 30.000 fps. uhd4K@60 → `requested 3840x2160 @60 applied 3840x2160 @60`, 저장본 `measured_frame_rate 60.000`. 프로브 결과도 일치: run `43247824…` `requested_format 1920x1080@30`, run `F1F13A51…` `3840x2160@60`, 둘 다 `status=completed` 1/1(`fmtarg/run1.json`, `run2.json`). 로그 `first.jsonl`, `k60.jsonl`.
+- 화면비: 처음 두 실행의 저장본은 1080×1440, 2160×2880으로 4:3 크롭됨. 프로브가 `-ShotGuideUITestRecordingAspect`를 SingleVideoSave 분기에서만 읽어 기본 4:3이 적용된 것. 일반 분기에서도 읽게 고침(FMTARG1110). 확인 hd1080@30 + 16:9: 3회 중 2회(`a169b.jsonl`, `a169c.jsonl`) `probe_settings_requested 16:9` → `capture_format_request_applied 4:3→16:9` → `mode_ready` 뒤 16:9 → 저장본 **1920×1080** 30.000 fps. 첫 실행(`a169.jsonl`, 수정 빌드 설치 30초 뒤)은 같은 인자인데 저장본이 1080×1440으로 남았고 계측 전이라 원인 미확정(설치 직후 이전 바이너리 실행 가능성, 증거 없음). 재현되면 `capture_format_request_applied`(화면비·해상도 변경 때만 기록)로 추적.
+- 계측 추가: 컨트롤러 `capture_format_request_applied`(화면비·해상도가 바뀔 때만), 프로브 `probe_settings_requested`/`probe_settings_after_mode_ready`.
+- 빌드 `/private/tmp/SG2801-devlogs/FMTARG1110-build.log`(전체 재빌드, DerivedData 재생성), `FMTARG1110b-build.log`. 사진 앱에 영상 2개 추가.
+
+## 2026-11-10 CLEAN1110 디스크 정리 (사용자 승인 범위만)
+
+- 전: 여유 180 MB(99%). DerivedData·시뮬레이터 뒤 35 GB(25%), xcresult 뒤 88 GB(12%). readback `df -h /`.
+- 삭제 1 (빌드 산출물, 재빌드 가능): `/private/tmp/lite-w0-dd2`·`lite-w0-dd`·`rel123-dd`·`HZBLK92301-device-derived`·`sg-dd`, `build/dd-device`·`build/dd-unit` (약 28 GB). 다음 빌드는 전체 재빌드라 첫 빌드만 느림. `docs/development-validation.md`의 `/private/tmp/HZBLK92301-device-derived` 경로는 다음 빌드가 다시 만듦.
+- 삭제 2 (시뮬레이터 13대, Shutdown 상태 확인 후 `simctl delete`): alg1102a01 1CF55158, BKL1104A01 7B1F580F, ARC1103A01 0EDD0400, BOKKI-FRT1104 1D3D0B88, IPD-iPhone17Pro 0B4D2459, LNG-iPhone17Pro 0A4A4541, OPT1102-sim 765BD8C1, RFA1102A01 5E5D9AEC, RIG1103-sim B70389EF, BOKKIFilter-375 5E24C639, BOKKI-FRT 3B8C9BFC, TaptionPlan-Check 7B67D90D, taption-probe C7695EEE. 남은 것은 부팅 중 5대(STK-iPhone17Pro, BOKKI-iPhone11, IPD-iPad11, HELP-CAPTURE iPad Pro 13, BOKKI-iPhoneDuo, 25 GB)와 런타임 iOS 27.0·27.1(14.8 GB).
+- 승인됐지만 실행 안 함: `~/Library/Developer/Xcode/DerivedData`의 TaptionPlan·taption(8 GB). 지우려는 시점에 폴더가 이미 비어 있었음(0 B). 이 세션이 지운 것이 아님.
+- 삭제 3 (사용자 승인, 복구 불가): `build/validation` 아래 `*.xcresult`·`*.xcresult.attachments` 250개, 31.2 GB(10/25~10/29 XCUITest 결과 번들: OVNT1029-ip18/ip11, MCSOAK1029-ip11, PHSAVE1025V, FIX26-1028 등). json·jsonl·md 3,780개와 로그·앱 사본은 유지. `build/validation` 42 GB → 10 GB.
+- 보존: `SG2801-devlogs`(1.4 GB, 문서 참조 증거), `build/validation`의 나머지, `build/testflight`, 소스·문서, 기기 원본. 부팅 중 시뮬레이터 5대와 iOS 27.0·27.1 런타임은 다른 세션이 쓰고 있어 유지.
+
 ## 2026-11-10 11/9 검토 잔여 (2)(3)(5) (iPhone 11 Pro)
 
 - (2) STABOVL1110: 손떨림 On이 효과 없는 형식(4:3 4032×3024, `connectionUnsupported`)에서 LUT만 예외였고 분석 오버레이는 look-ahead 규칙에 막혀 꺼졌음. `actionPreviewNative`에도 같은 예외(`stabilizationOnHasNoEffect`)를 적용. 확인: Video 3024×4032·30 + 히스토그램으로 새로 띄움 → `preview_frame_delivery_policy single_enabled=true preview_source=data_output reason=frame_consumer stabilization_preview_tap_suppressed=false`, 화면에 HISTOGRAM 표시(`/private/tmp/SG2801-devlogs/rev1109/video-hist.png`, 로그 `video-hist.jsonl`). 수정 전 같은 조건의 실행 기록은 없음(원인은 코드 판독).

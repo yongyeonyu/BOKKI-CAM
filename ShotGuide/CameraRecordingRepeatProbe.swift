@@ -269,7 +269,15 @@ final class CameraRecordingRepeatProbe {
             }
             settings.videoResolution = argument(.uiTestRecordingResolution)
                 .flatMap(CaptureVideoResolution.init(rawValue:)) ?? .hd1080
-            settings.frameRate = isLongRun && mode == .slowMotion ? 120 : 30
+            // FMTARG1110: `-ShotGuideUITestRecordingFPS` applies to every run, not only the single-video and
+            // preview-cadence benchmarks; a 4K60 request used to record at 30 here.
+            settings.frameRate = argument(.uiTestRecordingFPS).flatMap(Double.init)
+                ?? (isLongRun && mode == .slowMotion ? 120 : 30)
+            // FMTARG1110: `-ShotGuideUITestRecordingAspect 16:9|4:3|1:1|9:16` for every run; without it the
+            // default 4:3 cropped a 1920x1080 request to 1080x1440 in the saved file.
+            if let aspect = argument(.uiTestRecordingAspect).flatMap(CameraAspectRatio.init(rawValue:)) {
+                settings.aspectRatio = aspect
+            }
             if isSingleVideoSaveBenchmark {
                 guard mode == .video || (mode == .creator && creatorSingle) else {
                     throw error("Single-video save acceptance requires Video or Creator Single Sensor")
@@ -339,8 +347,16 @@ final class CameraRecordingRepeatProbe {
             // device has no GPS fix, without inventing HUD location samples.
             settings.setRideHUDEnabledForRecording(!LaunchArguments.contains(arguments, .uiTestRecordingWithoutHUD))
             settings.rideHUDStyle = .dashboard
+            CameraDiagnostics.shared.record("probe_settings_requested", fields: [
+                "aspect": settings.aspectRatio.rawValue, "resolution": settings.videoResolution.rawValue,
+                "frame_rate": String(settings.frameRate), "mode": settings.mode.rawValue
+            ])
             camera.applySettings(settings, restoringModePreferences: true)
             try await wait("mode_ready") { self.ready && self.camera.settings.mode == self.mode }
+            CameraDiagnostics.shared.record("probe_settings_after_mode_ready", fields: [
+                "aspect": camera.settings.aspectRatio.rawValue, "resolution": camera.settings.videoResolution.rawValue,
+                "frame_rate": String(camera.settings.frameRate)
+            ])
             // IP18ALL1107: `-ShotGuideUITestRecordingLayout speaker|equalSplit|...` for Multi Camera.
             if let layout = argument(.uiTestRecordingLayout).flatMap(MultiCameraLayout.init(rawValue:)) {
                 camera.setMultiCameraLayout(layout)

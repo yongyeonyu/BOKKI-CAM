@@ -90,7 +90,7 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 
 자주 쓰는 인자는 모두 `-ShotGuideUITestPerformance`와 함께 씁니다.
 
-- 반복 녹화: `-ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun -ShotGuideUITestPerformanceSoak -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode <mode> -ShotGuideUITestRecordingCycles N -ShotGuideUITestRecordingSeconds S -ShotGuideUITestRecordingResolution uhd4K|hd1080`
+- 반복 녹화: `-ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun -ShotGuideUITestPerformanceSoak -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode <mode> -ShotGuideUITestRecordingCycles N -ShotGuideUITestRecordingSeconds S -ShotGuideUITestRecordingResolution uhd4K|hd1080 -ShotGuideUITestRecordingFPS F -ShotGuideUITestRecordingAspect 16:9|4:3|1:1|9:16`(화면비를 주지 않으면 기본 4:3으로 잘려 저장됨). 설정을 저장하지 않는 실행에서 해상도·FPS 인자가 있으면 첫 Video 진입의 최대 포맷 기본 선택을 건너뛴다(FMTARG1110).
 - 룩 지정: `-ShotGuideUITestRecordingColorEffect -ShotGuideUITestRecordingLook <id>`
 - 저장 설정: `-camera.output.storagePolicy originalAndProcessed|processedOnly -camera.output.originalFirst2701 YES`
 - 실시간 LUT 강제: `-camera.video.liveLUT YES|NO`
