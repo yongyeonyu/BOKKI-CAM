@@ -6,6 +6,18 @@
 
 `CameraEngineKit`, `CameraPreviewKit`은 테스트가 0건입니다. iOS 전용 `ShotGuideTests`와 UI 테스트는 돌리지 않았습니다.
 
+## 2026-11-10 BATCH1110B iPhone 11 배치 2 (`scratchpad/batch1110b.sh`, 결과 `/private/tmp/SG2801-devlogs/batch1110b/`)
+
+- 다른 세션(BOKKI Plan 단위 시험)과 겹쳐 첫 시도는 시작 직후 중단했고(결과 없음), 그쪽 종료 알림 뒤 재실행. 이후 두 세션 모두 `/tmp/bokki-device-<UDID>.lock`을 쓰기로 함.
+- **a. 4:3 경로 프로브 탭 간격(hd1080@30 기본 4:3, `a-tap43`)**: 탭 간격 2회의 host 시각이 첫 프레임 +0.133·+0.333초이며, 둘 다 녹화 시작 재구성 구간(`recording_start_requested`~`recording_start_committed` 약 0.58초: 포맷·프레임레이트 재적용, 연결 방향, 손떨림 해석) 안에 있음. 저장 파일 157프레임/5.233초 완전. → backlog 171 닫음: 탭 측정 수치이며 파일 결함 아님.
+- **b. Multi Camera 8초(`b-dual`)**: 통과, 원본 2개 저장, 녹화 시작 2182 ms, 정지→원본 1781 ms. 후면 앞 100 ms 검정(backlog 174)은 readback에 검은 프레임 판정이 없고 원본 파일은 저장 뒤 지워져 판정 불가.
+- **c. Multi Camera + 수평계 8초(`c-dualhz`)**: 통과, 원본 2개(`derived_output_planned=true`). backlog 63의 "프로브 실패(사진 앱 ID 없음)" 미재현 → 그 항목 닫음.
+- **f. Dual Aspect 재설치 후 인자 없는 첫 실행 ×2(저장 설정 경로, `f-plain.jsonl`, `f-plain-1~2.png`)**: 저장 모드가 dualAspect라 유효한 시험. 두 칸 첫 프레임 2.05/2.07초, 1.50/1.51초, 스크린샷 정상. 두 실행 모두 `camera_preview_buffer_copy_failed failure_reason=pool_unavailable driver=dual_aspect_vertical 3840x2160 failure_count=1 allocation_status=none`가 첫 프레임에 1회 — 풀이 아직 없을 때 첫 복사가 실패하는 경로로, 검은 칸 증상의 후보 메커니즘(이번에는 다음 프레임부터 정상). 누적 미재현: 11/8 1회 외 재시도 2 + 11/10 비저장 3 + 저장 2.
+- **d. Slow Motion 프로브 `unsupported_mode`(`d-slomo`, Video 시작 `d2-slomo-fromvideo`)**: 원인은 기기 능력이 아님. `CameraModePolicyRegistry.standardDescriptors`에 slowMotion·timeLapse가 없음(커밋 `8eb3ba5` "Fold timelapse/slowmotion into video mode": Video의 120/240 fps 포맷과 간격 설정으로 흡수). `available_modes`는 video·creator·dualCapture·multiPhoto·dualAspect·photo로 설계와 일치하고, Video 포맷 옵션에는 240 fps가 있음. 프로브는 `-ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingFPS 120|240`을 써야 함. → backlog 63 닫음.
+- **e. 간격 촬영 프로브(TLAUD1110, Video + `-ShotGuideUITestRecordingTimeLapseInterval 1`, 10초)**: 첫 실행은 "Audio was expected but original AVAsset has no audio track"(`e-timelapse`), 오디오 기대를 `timeLapseIntervalSeconds == 0`일 때만으로 고친 뒤에는 "Long recording Photos validation failed"(`e2-timelapse`: 길이 검사가 `.timeLapse` 모드만 예외라 10초 촬영→0.37초 파일이 실패). 간격 촬영도 길이 검사에서 제외한 뒤 통과(`e3-timelapse`, run `B44FFAD0…`): 0.367초 11프레임, `audio_expected=false`, 녹화 시작 631 ms, 정지→저장 759 ms. 앱 동작 변경 없음(프로브 기준만). → backlog 65·80의 간격 촬영 항목 닫음.
+- **h. Video 1080p240(`h-240`, run `ADD6BB63…`)**: `video_format_applied requested 1920x1080@240 → applied 1920x1080@240`, 저장본 1228프레임/5.165초 = 240.000 fps, 녹화 시작 298 ms, 정지→저장 547 ms. iPhone 11의 고프레임은 Video에서 그대로 동작(Slow Motion 모드 없이).
+- **g. 화면비 미적용 재현 ×2(재설치 직후, `g-aspect1/2`)**: 둘 다 16:9 적용, 1920×1080. 누적 8회 중 1회(a169)만 미적용.
+
 ## 2026-11-10 BATCH1110 iPhone 11 배치: 1080p30 기준선·프레임 부족·Horizon 채널·Dual Aspect 첫 실행
 
 - 명령: `scratchpad/batch1110.sh`(A~D 순서, 잠금 1회). 결과 `/private/tmp/SG2801-devlogs/batch1110/`, 빌드 `BATCH1110-build.log`.

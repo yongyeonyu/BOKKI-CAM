@@ -104,6 +104,7 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 멀티카메라 실시간 합성: `-ShotGuideUITestRecordingRealtimePiP -ShotGuideUITestRecordingMode dualCapture -ShotGuideUITestRecordingLook <look>` → 기록 `realtime_pip_result`(`queue_listed` 포함), `multicam_live_lut_finished`, `multicam_realtime_pip_finished`. 큐 정의 예: `build/validation/IP11NIGHT1101/m18d.json`
 - 로그 끝부분: `-ShotGuideUITestLogTail` → `Documents/SAVEHW1101/log-tail.jsonl`(마지막 4 MB). 세션 반복 결과는 파일이 없고 이 로그의 `session_churn_stress_finished`로만 확인합니다.
 - 실시간 LUT 표 손상 재현: `-ShotGuideUITestLiveLUTBakeStress`(합성 어두운 프레임, NaN·흰 픽셀 수).
+- Slow Motion·Time-lapse는 독립 모드가 아니다(`8eb3ba5`). 고프레임은 `-ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingFPS 120|240`, 간격 촬영은 `-ShotGuideUITestRecordingTimeLapseInterval <초>`로 Video에서 돌린다. `slowMotion`·`timeLapse` 모드 인자는 `unsupported_mode`로 끝난다.
 - 시작값 고정(NoPreferencePersistence일 때만): `-ShotGuideUITestInitialFlashMode off|auto|on`, `-ShotGuideUITestInitialHistogram`. 화면 확인용(`devicectl device capture screenshot --destination x.png`).
 - 마무리 질문 응답: `-ShotGuideUITestFinishChoice finish|keep`(합성 대기 촬영에서 Finish Now 또는 Keep Originals).
 - 수동 노출: `-camera.pro.exposureMode manual -camera.pro.iso '<real>3074</real>' -camera.pro.shutter '<real>0.0333</real>'`. 숫자를 그냥 넘기면 문자열로 읽혀 무시되고 ISO 100, 1/60로 찍힙니다. 실제 값은 `measurements.json`의 `manualISO`로 확인합니다.

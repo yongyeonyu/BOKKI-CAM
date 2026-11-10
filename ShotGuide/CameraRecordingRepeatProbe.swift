@@ -885,7 +885,7 @@ final class CameraRecordingRepeatProbe {
             // HWGATE1105: Multi Camera + Horizon has no originals step; its Horizon files are the job's videos.
             let saved = originals.isEmpty ? probe.videoIdentifiers(for: id) : originals
             let assets = try await CameraLongRunAssetValidation.validate(identifiers: saved,
-                expectsAudio: true, thumbnailDirectory: destination)
+                expectsAudio: camera.settings.timeLapseIntervalSeconds == 0, thumbnailDirectory: destination)
             for var asset in assets {
                 asset["metric"] = "saved_asset"
                 asset["iteration"] = String(cycle)
@@ -978,10 +978,13 @@ final class CameraRecordingRepeatProbe {
         try await Task.detached(priority: .utility) {
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         }.value
+        // TLAUD1110 (backlog: interval-shot probe audio expectation): a Video take with an interval records no
+        // audio by design (ALL11BENCH1106), so the saved file must not be failed for the missing track.
+        let expectsAudio = mode.resolvedAudioInclusion(requested: true) && camera.settings.timeLapseIntervalSeconds == 0
         let assets = isLongRun
             ? try await CameraLongRunAssetValidation.validate(identifiers: identifiers,
-                expectsAudio: mode.resolvedAudioInclusion(requested: true), thumbnailDirectory: destination)
-            : try await probe.exportSavedAssets(to: destination, expectsAudio: true, identifiers: identifiers)
+                expectsAudio: expectsAudio, thumbnailDirectory: destination)
+            : try await probe.exportSavedAssets(to: destination, expectsAudio: expectsAudio, identifiers: identifiers)
         let names = assets.compactMap { $0["original_filename"] }
         await add("saved_asset_names", cycle: cycle, start: stop, fields: ["names": names.joined(separator: ",")])
         if mode == .dualAspect {
@@ -1017,7 +1020,9 @@ final class CameraRecordingRepeatProbe {
             guard assets.count == identifiers.count,
                   assets.allSatisfy({ $0["validation_passed"] == "true"
                       && (Double($0["duration"] ?? "") ?? 0) > 0 }),
-                  mode == .timeLapse || assets.allSatisfy({
+                  // TLAUD1110: a Video take with an interval is compressed like Time-lapse (10 s -> 0.37 s), so its
+                  // file length is not the hold time either.
+                  mode == .timeLapse || camera.settings.timeLapseIntervalSeconds > 0 || assets.allSatisfy({
                       abs((Double($0["duration"] ?? "") ?? 0) - duration) < 5
                   }) else { throw error("Long recording Photos validation failed for \(id)") }
         } else {

@@ -60,9 +60,8 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] W0 나머지: iPhone 18 전체, 모드 전환, 트레이스. iPhone 11 결과와 재개 방법은 `docs/verification/LITE1103-W0.md`.
 - [ ] 최적안 후보 구현 여부: `idea.md`. 1순위 Dual Aspect 실시간 LUT(원본 먼저 저장은 이미 동작), 2순위 Video+LUT 설정을 Filter로 넘기기.
 - [ ] iPhone 11 Metal 대 Core Image CPU 재측정.
-- [ ] Multi Camera + Horizon 프로브 실패(사진 앱 ID 없음), Slow Motion `unsupported` 원인 확인.
 - [ ] PREPPH1106 iPhone 18 확인 [18]: `prep11-after.json` 큐로 첫 사진 시간과 `photo_settings_prepared`.
-- [ ] ALL11BENCH1106 남은 iPhone 11 항목: HDR 실제 적용 확인, Multi Camera·Dual Aspect 레이아웃(설정 JSON을 넘기는 프로브 인자 필요), 간격 촬영 프로브의 오디오 기대 수정, Horizon+Action 최대 간격 267 ms 원인.
+- [ ] ALL11BENCH1106 남은 iPhone 11 항목: HDR 실제 적용 확인, Multi Camera·Dual Aspect 레이아웃(설정 JSON을 넘기는 프로브 인자 필요), Horizon+Action 최대 간격 267 ms 원인.
 - [ ] MPCOMP1106 iPhone 18 확인 [18]: 렌즈 3개 선택 후 `IP11NIGHT1101/mpcomp11.json` 큐로 합성 켜짐(`composition=on`)과 저장. 11/6 실행은 렌즈 1개라 무효. `-ShotGuideSelectAllMultiPhotoRoles`는 읽는 코드가 없음.
 - [ ] Filter가 촬영 설정(LUT, PiP, HUD)을 읽는 기능. 지금은 저장본에 LUT와 HUD가 없고 `ride-hud.json`은 앱 안에만 있음.
 - [ ] Horizon 저장본 1514×2018 (4K 요청) 원인과, Horizon + 실시간 LUT 저장본에 LUT가 입혀졌는지 확인.
@@ -76,8 +75,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 2초 hold 전후 비교 (ver/IP11NIGHT1101.md:43)
 - [ ] Multi Photo가 serious 발열에서 2장째 시간 초과(식힌 뒤 통과). 원인 미확인 [11]
 - [ ] Dual Aspect 실제 사용자 첫 진입(렌즈 미선택 상태) 화면 확인 [손]. 프로브 녹화는 11/6 통과.
-- [ ] Dual Aspect 설치 직후 첫 실행에서 두 칸이 검게 나옴(11/8 iPhone 11 1회, 다시 띄우면 정상, 재시도 2회 + 11/10 재설치 3회(비저장 인자) 재현 안 됨). `camera_start_requested` 뒤 그래프 시작이 없음.
-- [ ] 간격 촬영·처리본 없는 촬영의 프로브 기준: 처리본 없는 단일 영상은 PROBEDRV1110으로 해결. 간격 촬영의 오디오 기대는 그대로 남음.
+- [ ] Dual Aspect 설치 직후 첫 실행에서 두 칸이 검게 나옴(11/8 iPhone 11 1회, 다시 띄우면 정상, 재시도 2 + 11/10 재설치 비저장 3·저장 설정 2 재현 안 됨). 후보 메커니즘: 첫 프레임 `camera_preview_buffer_copy_failed pool_unavailable`(세로 칸, 매 실행 1회, BATCH1110B). `camera_start_requested` 뒤 그래프 시작이 없음.
 - [ ] 11/9 검토 뒤 실기기 미확인: Horizon 보정본 모노 쓰기 경로(iPhone 11은 2ch→2ch라 안 탐, iPhone 18+AirPods에서 `horizon_lock_recording_finished audio_output_channels`로 확인). iPhone 18의 공유 센서 Dual Aspect 손전등(TORCHDA1109, iPhone 11만 통과). 앱 프로세스를 새로 띄우는 콜드 스타트는 프로브가 세션 재시작으로 대신함.
 - [ ] AIRSTALL1108: AirPods 입력이 잡힌 상태에서 녹화 시작 메인 스레드 멈춤 재측정(`airpods_recording_start_timing`, 수정 전 약 2초) [손: AirPods 착용]. AIRQUEUE1109(시작·일시정지·재개·종료·경로 변경을 전용 직렬 큐로 묶음)도 AirPods 경로는 미실행이라 같은 측정에서 확인한다.
 - [ ] DALAND1108·MCHZROT1108 남은 확인: Dual Aspect 칸 탭 초점 위치(독립 렌즈 가로 칸은 로그로 적용 확인, 화면 선명도 미확인), Multi Camera + Horizon 가로 촬영(11/8 시도는 iPhone 화면 회전 잠금으로 앱이 세로로 받아 무효로 추정).
@@ -167,10 +165,9 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 
 - [ ] 10비트 사후 처리 비트레이트가 원본의 71%(8.7→6.2 Mbps), 원인 미상 (temp.md:53)
 - [ ] 스탬프 카메라 줄이 `IPHONE12,3`으로 찍힘 (ver/IP11NIGHT1101.md:46)
-- [ ] 11 Pro 테이크 앞부분 프레임 부족: 11/10 저장 파일 11개 모두 프레임 수 = 길이×fps(BATCH1110). heartbeat 수치는 프로브 탭 한계로 판정. 탭 자체의 간격 원인(녹화 시작 재구성 시점 0.33·0.53초)은 `large_gap_host_seconds`로 4:3 경로에서 확인하면 닫음.
 - [ ] 카메라 시작 중 변경 유실: setMode, EV (test.md:245)
 - [ ] 녹화 중 보류된 프리뷰 바인딩이 재시도되지 않음 (test.md:635)
-- [ ] dualCapture 후면 앞 100 ms 검정 [11] (test.md:1179)
+- [ ] dualCapture 후면 앞 100 ms 검정 [11] (test.md:1179). 자동 판정 수단 없음: readback에 검은 프레임 필드가 없고 원본은 저장 뒤 삭제됨(BATCH1110B).
 - [ ] 저장공간 사전 점검·녹화 중 고갈 처리 없음 (docs/review-2026-11-01/EDGE1101.md:21-22)
 - [ ] 녹화 중 크래시 복구 없음 (EDGE1101.md:37)
 - [ ] Photos 거부에도 "It will retry", 영상 보류 알림 없음 (EDGE1101.md:24-25)
