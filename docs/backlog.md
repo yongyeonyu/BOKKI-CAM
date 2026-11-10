@@ -76,9 +76,9 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 2초 hold 전후 비교 (ver/IP11NIGHT1101.md:43)
 - [ ] Multi Photo가 serious 발열에서 2장째 시간 초과(식힌 뒤 통과). 원인 미확인 [11]
 - [ ] Dual Aspect 실제 사용자 첫 진입(렌즈 미선택 상태) 화면 확인 [손]. 프로브 녹화는 11/6 통과.
-- [ ] Dual Aspect 설치 직후 첫 실행에서 두 칸이 검게 나옴(11/8 iPhone 11, HEAD에서도 재현, 다시 띄우면 정상, 로그 비운 재시도 2회는 재현 안 됨). `camera_start_requested` 뒤 그래프 시작이 없음.
+- [ ] Dual Aspect 설치 직후 첫 실행에서 두 칸이 검게 나옴(11/8 iPhone 11 1회, 다시 띄우면 정상, 재시도 2회 + 11/10 재설치 3회(비저장 인자) 재현 안 됨). `camera_start_requested` 뒤 그래프 시작이 없음.
 - [ ] 간격 촬영·처리본 없는 촬영의 프로브 기준: 처리본 없는 단일 영상은 PROBEDRV1110으로 해결. 간격 촬영의 오디오 기대는 그대로 남음.
-- [ ] 11/9 검토 뒤 실기기 미확인: Horizon 보정본 모노 쓰기 경로. iPhone 18의 공유 센서 Dual Aspect 손전등(TORCHDA1109, iPhone 11만 통과). 앱 프로세스를 새로 띄우는 콜드 스타트는 프로브가 세션 재시작으로 대신함.
+- [ ] 11/9 검토 뒤 실기기 미확인: Horizon 보정본 모노 쓰기 경로(iPhone 11은 2ch→2ch라 안 탐, iPhone 18+AirPods에서 `horizon_lock_recording_finished audio_output_channels`로 확인). iPhone 18의 공유 센서 Dual Aspect 손전등(TORCHDA1109, iPhone 11만 통과). 앱 프로세스를 새로 띄우는 콜드 스타트는 프로브가 세션 재시작으로 대신함.
 - [ ] AIRSTALL1108: AirPods 입력이 잡힌 상태에서 녹화 시작 메인 스레드 멈춤 재측정(`airpods_recording_start_timing`, 수정 전 약 2초) [손: AirPods 착용]. AIRQUEUE1109(시작·일시정지·재개·종료·경로 변경을 전용 직렬 큐로 묶음)도 AirPods 경로는 미실행이라 같은 측정에서 확인한다.
 - [ ] DALAND1108·MCHZROT1108 남은 확인: Dual Aspect 칸 탭 초점 위치(독립 렌즈 가로 칸은 로그로 적용 확인, 화면 선명도 미확인), Multi Camera + Horizon 가로 촬영(11/8 시도는 iPhone 화면 회전 잠금으로 앱이 세로로 받아 무효로 추정).
 
@@ -113,7 +113,6 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 저장본 이름·개수: Cinematic+LUT, HZORIG, MP4/PNG/RAW (test.md:388,407,422,428,627)
 - [ ] 처리 큐 진행 막대, 촬영 중 일시정지·재개, 발열 (test.md:99,101)
 - [ ] readback 변경 기기 확인, 멀티캠 반복, 저장본 동등성 (ver/S3-STRUCT.md:18,38,60)
-- [ ] 1080p30 기준선: 해상도·FPS·화면비 인자는 FMTARG1110으로 적용됨(iPhone 11 1920×1080@30 저장 확인). 화면비 1회 미적용(`fmtarg/a169.jsonl`) 원인 미확정 — 재현 시 `capture_format_request_applied`로 추적. 기준선 측정 자체는 남음.
 - [ ] 75분 소크(지금까지 최대 30분) (ver/IP11NIGHT1101.md:24)
 - [ ] 엔진 V2: [18] 미실행, 같은 빌드 V1 A/B, 열·CPU·메모리 (ver/S1-ENGV2.md:31,47,51)
 - [ ] 배터리, 멀티캠 PiP 효과, Release 수치 (ver/S2-HWPATH.md:98-100; ver/BASELINE1101.md:61-63)
@@ -168,7 +167,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 
 - [ ] 10비트 사후 처리 비트레이트가 원본의 71%(8.7→6.2 Mbps), 원인 미상 (temp.md:53)
 - [ ] 스탬프 카메라 줄이 `IPHONE12,3`으로 찍힘 (ver/IP11NIGHT1101.md:46)
-- [ ] 11 Pro 테이크 앞부분 2~5프레임 부족, 간격 100~133 ms (ver/IP11NIGHT1101.md:45)
+- [ ] 11 Pro 테이크 앞부분 프레임 부족: 11/10 저장 파일 11개 모두 프레임 수 = 길이×fps(BATCH1110). heartbeat 수치는 프로브 탭 한계로 판정. 탭 자체의 간격 원인(녹화 시작 재구성 시점 0.33·0.53초)은 `large_gap_host_seconds`로 4:3 경로에서 확인하면 닫음.
 - [ ] 카메라 시작 중 변경 유실: setMode, EV (test.md:245)
 - [ ] 녹화 중 보류된 프리뷰 바인딩이 재시도되지 않음 (test.md:635)
 - [ ] dualCapture 후면 앞 100 ms 검정 [11] (test.md:1179)

@@ -193,6 +193,9 @@ final class CameraPerformanceProbe: @unchecked Sendable {
     private var firstFrameSeconds: Double?
     private var lastFrameSeconds: Double?
     private var largeGapOffsets: [String] = []
+    // FRMGAP1110: absolute PTS (host clock) of the first frame and of each large gap, so a gap can be put next
+    // to the diagnostics events (`log_host_seconds`) that happen while a take starts.
+    private var largeGapHostSeconds: [String] = []
     private var collecting = false
     private var previewing = false
     private var previewingByRoute: [String: Bool] = [:]
@@ -381,6 +384,7 @@ final class CameraPerformanceProbe: @unchecked Sendable {
             if firstFrameSeconds == nil { firstFrameSeconds = seconds }
             if let lastFrameSeconds, seconds - lastFrameSeconds > 0.06, largeGapOffsets.count < 24 {
                 largeGapOffsets.append(String(format: "%.2f", seconds - (firstFrameSeconds ?? seconds)))
+                largeGapHostSeconds.append(String(format: "%.3f", seconds))
             }
             lastFrameSeconds = seconds
         }
@@ -443,6 +447,8 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                     : String(frameStatistics.estimatedMissingFrames),
                 "sampling_path": "single_video_data_output",
                 "large_gap_offsets_s": largeGapOffsets.joined(separator: ","),
+                "large_gap_host_seconds": largeGapHostSeconds.joined(separator: ","),
+                "first_frame_host_seconds": firstFrameSeconds.map { String(format: "%.3f", $0) } ?? "unavailable",
                 "percentile_resolution_ms": String(CameraLatencyDistribution.resolutionMilliseconds),
                 "native_preview_presentation": "not_measured_by_video_data_callback"
             ]

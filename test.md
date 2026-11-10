@@ -6,6 +6,16 @@
 
 `CameraEngineKit`, `CameraPreviewKit`은 테스트가 0건입니다. iOS 전용 `ShotGuideTests`와 UI 테스트는 돌리지 않았습니다.
 
+## 2026-11-10 BATCH1110 iPhone 11 배치: 1080p30 기준선·프레임 부족·Horizon 채널·Dual Aspect 첫 실행
+
+- 명령: `scratchpad/batch1110.sh`(A~D 순서, 잠금 1회). 결과 `/private/tmp/SG2801-devlogs/batch1110/`, 빌드 `BATCH1110-build.log`.
+- **A. 화면비 미적용 재현 시도**: 재설치 직후 바로 hd1080@30 16:9 실행 → 16:9 적용, 저장본 1920×1080(`A-aspect.jsonl`, run `60E61160…` completed). a169의 미적용은 5회 중 1회로 남고 재현 안 됨.
+- **B. 1080p30 16:9 기준선(3×30초, `B-baseline.json/.jsonl`, run `69BD8210…`)**: 3/3 완료. 녹화 시작 94·83·86 ms, 정지→원본 저장 625·489·492 ms, 정지→전체 저장 685·544·560 ms, 발열 nominal. 저장본 3개 모두 1920×1080, 904프레임/30.128초 = 30.005 fps, 오디오 1트랙, A/V 시작 차 0 ms. heartbeat `delivered_frames=0`: 네이티브 16:9 녹화에는 프레임 탭이 없어 프레임 간격은 이 경로에서 측정 불가.
+- **테이크 앞부분 프레임 부족(backlog 171) 판정**: 오늘 11개 저장 파일(4:3 크롭 7, 네이티브 16:9 4, 5~30초, 30·60 fps) 전부 `video_sample_count` = 구간×fps, 차이 0. heartbeat의 `estimated_missing_frames_from_pts` 4~13과 0.33·0.53초 간격은 **프로브 데이터 출력 탭에서만** 보이고 파일에는 없음 → 측정 탭의 한계로 판정, 저장본 결함 아님. 프로브에 `first_frame_host_seconds`·`large_gap_host_seconds`(FRMGAP1110)를 추가했지만 탭이 도는 4:3 경로 재측정은 하지 않음. 부수 관찰: 4:3 크롭 경로 A/V 시작 차 11~23 ms(네이티브 0 ms), 네이티브 HEVC는 `video_max_pts_regression_ms 66.667`(B-프레임 디코드 순서로 보임, 재생 영향 미확인).
+- **C. Video + Horizon(hd1080@30, 8초, `C-horizon.jsonl`)**: `horizon_lock_recording_finished audio_source_channels=2 audio_output_channels=2`, 오디오 347/350 쓰기(3개 버림), 영상 241/241, 저장본 756×1008 241프레임 30.000 fps. iPhone 11은 원본 2ch→출력 2ch라 **HZAUD1108 모노(1ch) 축소 경로를 타지 않음** → 그 경로는 여기서 확인 불가. 종료 로그에 채널 readback 필드 추가.
+- **D. Dual Aspect 설치 직후 첫 실행 ×3(`D-dual.jsonl`, `D-dual-1~3.png`)**: 재설치→첫 실행(`-ShotGuideUITestNoPreferencePersistence -ShotGuideInitialMode dualAspect`) 3회 모두 `dual_aspect_lens_graph_started` 0.74~0.82초, 두 칸 `dual_aspect_pane_first_frame` 1.0~1.8초, 스크린샷 두 칸 정상. 재현 안 됨(11/8 1회 + 오늘 3회 미재현). 사용자 설정을 지키려고 비저장 인자를 썼으므로 저장 설정으로 뜨는 실제 경로와는 다를 수 있음.
+- 사진 앱에 영상 5개 추가(A 1, B 3, C 1).
+
 ## 2026-11-10 FMTARG1110 프로브 해상도·FPS 인자 미적용 원인 (iPhone 11 Pro)
 
 - 증상(backlog 116, 4K60 FPS 인자): `-ShotGuideUITestRecordingResolution hd1080`을 줘도 `requested_format 4032x3024@30`으로 찍힘(`torch1109/perf/m3b.json`).

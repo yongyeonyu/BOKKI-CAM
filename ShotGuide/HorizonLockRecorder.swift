@@ -326,7 +326,9 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             "written_audio_samples": String(writtenAudioSamples),
             "dropped_video_frames": String(droppedVideoFrames),
             "dropped_audio_samples": String(droppedAudioSamples),
-            "writer_final_aspect_crop_applied": String(didApplyFinalAspectCrop)
+            "writer_final_aspect_crop_applied": String(didApplyFinalAspectCrop),
+            "audio_source_channels": audioSourceChannels.map(String.init) ?? "none",
+            "audio_output_channels": audioOutputChannels.map(String.init) ?? "none"
         ])
         return outputURL
     }
@@ -499,7 +501,14 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     /// HZAUD1108 (iPhone 18 with AirPods connected, Video + Horizon): the microphone delivered 3-channel
     /// L R C PCM into a 2-channel AAC input, the writer failed with -11800/-12780 and the take was lost.
     /// Keeps the first channels (L, or L R) when the source has more than the file can hold.
+    // HZAUD1108 readback: channel counts of the last audio sample seen and of the file, for the finished log.
+    private var audioSourceChannels: Int?
+
     private func narrowedSample(from sampleBuffer: CMSampleBuffer) -> CMSampleBuffer {
+        if let format = CMSampleBufferGetFormatDescription(sampleBuffer),
+           let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee {
+            audioSourceChannels = Int(asbd.mChannelsPerFrame)
+        }
         guard let outputChannels = audioOutputChannels, (1...2).contains(outputChannels),
               let format = CMSampleBufferGetFormatDescription(sampleBuffer),
               let source = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,

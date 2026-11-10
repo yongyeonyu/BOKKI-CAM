@@ -149,6 +149,7 @@ Scripts/run_host_tests.sh
 - **측정 프로브는 Debug에만 들어 있다**(`SHOTGUIDE_RECORDING_ACCEPTANCE`). TestFlight 빌드로는 측정할 수 없다. Release 성능을 재려면 `SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) SHOTGUIDE_RECORDING_ACCEPTANCE'`를 더해 빌드한다. `CODE_SIGN_*`을 명령줄에서 덮어쓰면 패키지 서명이 깨진다.
 - **앱이 실행 중이면 진단 로그 복사가 0바이트이거나 중간에 끊긴다.** 앱을 종료하고 복사한다. 단, 촬영 저장이 끝난 뒤에 종료한다(저장 중 종료나 재설치로 촬영을 두 번 잃었다). 로그가 크면 앱 종료 뒤 빈 파일을 `copy to`로 덮어써 비우고 시작한다.
 - **`-camera.orientation.lock` 같은 실행 인자는 모드별 저장 설정(`mode-settings.json`)이 덮어쓴다.** 값이 문자열로 들어오는 점도 주의한다(`as? NSNumber`는 실패한다).
+- **heartbeat의 프레임 간격·누락 수치는 프로브 탭 기준이다.** 네이티브 16:9 녹화에는 탭이 없어 `delivered_frames=0`이고, 4:3 크롭 경로의 간격도 저장 파일에는 없었다(BATCH1110). 저장본 완전성은 `recording_track_readback`의 `video_sample_count`와 `video_start/end_seconds`로 본다.
 - **반복 녹화 프로브는 처리본이 계획된 촬영에서만 두 번째 Photos 자산을 요구한다(PROBEDRV1110).** LUT·Voice Clear·HUD·수평·심도가 없는 촬영은 원본 1개가 정상이며, 결과 메타데이터 `derivedOutputPlanned=false`와 `single_video_save_plan derived_output_planned=false`로 구분한다. 11/9 이전에는 이런 촬영이 `Missing or reused Photos assets`로 실패 처리되어 1사이클에서 멈췄다(VOICEOFF1108 vc-off도 같은 경우).
 - **AirPods 경로는 자동 테스트에서 간헐적으로만 탄다.** 연결만 된 상태(A2DP)에서는 입력이 안 잡힌다(`no_bluetooth_route_evidence`). 착용 여부와 `airpods_recording_start_timing` 유무를 먼저 본다.
 - **설치 직후 첫 실행에서 Dual Aspect가 검게 나올 수 있다.** 다시 실행하면 정상이다(backlog).
