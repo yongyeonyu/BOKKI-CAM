@@ -10,7 +10,7 @@
 
 ## 이번 작업 다음 순서
 - iPhone 18 전체 점검(IP18ALL1107)을 계속합니다.
-- 11/8에 Dual Aspect 방향·Multi Camera 10분 재측정·TestFlight 123까지 끝났습니다. 이후 수정은 커밋 전이고 TestFlight 123에 들어 있지 않습니다.
+- 11/8 Dual Aspect 방향·Multi Camera 10분 재측정, 11/10 TestFlight 124(11/9~11/10 수정 전부 포함, `683ede0`)까지 끝났습니다.
 
 ## 유지
 - **Dual Aspect 전면 미러:** 11/8 결정. 전면 칸은 기본으로 화면과 저장 모두 미러입니다. 고급 설정의 칸별 미러를 끄면 그 선택을 유지합니다(FRMIR1108).

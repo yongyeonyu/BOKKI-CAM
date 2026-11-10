@@ -6,6 +6,12 @@
 
 `CameraEngineKit`, `CameraPreviewKit`은 테스트가 0건입니다. iOS 전용 `ShotGuideTests`와 UI 테스트는 돌리지 않았습니다.
 
+## 2026-11-10 TestFlight 124
+
+- TestFlight 1.0.3(124): `./Scripts/testflight_release.sh --check`(13개 통과) → `./Scripts/testflight_release.sh`. UPLOAD SUCCEEDED, Delivery UUID `6b227ab3-8f92-470e-9de1-237459882117`, `processingState=VALID`, BOKKI CAM Internal 목록에 124. 기록 `build/testflight/20261110T083745Z/verification.json`, 로그 `/private/tmp/SG2801-devlogs/TF-124.log`. 커밋 `683ede0`(내용), `d74b73c`(빌드 번호).
+- 123 이후 포함: TORCHDA1109(Dual Aspect 손전등·AirPods 큐·11/8 방향·손전등), FMTARG1110, BATCH1110, TLAUD1110. TestFlight 바이너리에는 프로브가 없습니다.
+- 미확인: iPhone 18 실기기 전체, AirPods 착용 경로. TestFlight 124는 TestFlight 앱에서 설치합니다.
+
 ## 2026-11-10 BATCH1110B iPhone 11 배치 2 (`scratchpad/batch1110b.sh`, 결과 `/private/tmp/SG2801-devlogs/batch1110b/`)
 
 - 다른 세션(BOKKI Plan 단위 시험)과 겹쳐 첫 시도는 시작 직후 중단했고(결과 없음), 그쪽 종료 알림 뒤 재실행. 이후 두 세션 모두 `/tmp/bokki-device-<UDID>.lock`을 쓰기로 함.
