@@ -32,6 +32,8 @@ public struct CameraCalibrationProfile: Codable, Equatable, Sendable {
     public var focus: String?
     /// CALIBV2-1101: separate verification shots corrected with this profile.
     public var verify: [PatchResult]?
+    /// CALIBVERIFY1102: the verify error per chosen LUT; nil for older profiles.
+    public var verifyLUTs: [CalibrationLUTVerify]?
 
     public var averageDeltaEBefore: Double { patches.map(\.deltaEBefore).reduce(0, +) / Double(max(1, patches.count)) }
     public var averageDeltaEAfter: Double { patches.map(\.deltaEAfter).reduce(0, +) / Double(max(1, patches.count)) }
@@ -43,6 +45,10 @@ public struct CameraCalibrationProfile: Codable, Equatable, Sendable {
         chartID: String, checkerDevice: String, display: CalibrationDisplayInfo, sensorFields: [String: String],
         lutID: String? = nil, now: Date = Date()
     ) -> CameraCalibrationProfile? {
+        // CALIB1102: a clipped patch was not shown as defined, so it is neither fitted nor scored.
+        let kept = zip(patches, measured).filter { $0.0.isReliable }
+        let patches = kept.map(\.0)
+        let measured = kept.map(\.1)
         let targets = patches.map { SIMD3($0.p3[0], $0.p3[1], $0.p3[2]) }
         guard let m = CameraCalibrationAnalysis.fitMatrix(measured: measured, target: targets) else { return nil }
         let results = zip(patches, zip(measured, targets)).map { patch, pair -> PatchResult in
@@ -70,8 +76,12 @@ public struct CameraCalibrationProfile: Codable, Equatable, Sendable {
         public var measured: SIMD3<Double>
         public var weight: Double
         public var skin: Bool
+        /// CALIB1102: the screen could not show this colour; it is left out of the fit and scores.
+        public var clipped: Bool
 
-        public init(name: String, p3: [Double], measured: SIMD3<Double>, weight: Double, skin: Bool) {
+        public init(name: String, p3: [Double], measured: SIMD3<Double>, weight: Double, skin: Bool,
+                    clipped: Bool = false) {
+            self.clipped = clipped
             self.name = name
             self.p3 = p3
             self.measured = measured
@@ -86,6 +96,8 @@ public struct CameraCalibrationProfile: Codable, Equatable, Sendable {
         cameraID: String, checkerDevice: String, display: CalibrationDisplayInfo, sensorFields: [String: String],
         now: Date = Date()
     ) -> CameraCalibrationProfile? {
+        let samples = samples.filter { !$0.clipped }
+        let verify = verify.filter { !$0.clipped }
         let targets = samples.map { CameraCalibrationAnalysis.linear(SIMD3($0.p3[0], $0.p3[1], $0.p3[2])) }
         guard let m = CameraCalibrationAnalysis.fitLinearMatrix(
             measured: samples.map(\.measured), target: targets, weights: samples.map(\.weight)) else { return nil }
@@ -124,7 +136,7 @@ public struct CameraCalibrationProfile: Codable, Equatable, Sendable {
             patches: patches.map {
                 .init(name: $0.name, p3: $0.target, before: $0.deltaEBefore, after: $0.deltaEAfter,
                       skin: skinNames.contains($0.name))
-            })
+            }, verifyLUTs: verifyLUTs)
     }
 
     /// sRGB-linear → P3-linear (Core Image's working space is linear sRGB primaries).
