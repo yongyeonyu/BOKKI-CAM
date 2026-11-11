@@ -6,6 +6,12 @@
 
 `CameraEngineKit`, `CameraPreviewKit`은 테스트가 0건입니다. iOS 전용 `ShotGuideTests`와 UI 테스트는 돌리지 않았습니다.
 
+## 2026-11-12 TestFlight 126
+
+- TestFlight 1.0.3(126): `./Scripts/testflight_release.sh --check`(13개 통과) → `./Scripts/testflight_release.sh`. UPLOAD SUCCEEDED, Delivery UUID `9340c313-581a-4d4f-93c9-739dcf100a32`, `processingState=VALID`, BOKKI CAM Internal 목록에 126. 기록 `build/testflight/20261111T160147Z/verification.json`, 로그 `/private/tmp/SG2801-devlogs/TF-126.log`. 커밋 `4995a66`(내용), `8ca1980`(CALIB1102·CALIBVERIFY1102 병합), `9be382d`(빌드 번호).
+- 125 이후 포함: REVIEW1111, 그리드 메뉴(GRIDHIER1111·GRIDINVIEW1112), 구도 그리드(COMPGRID1112), 그리드 위치(GRIDPLACE1112), 커스텀 그리드 편집(OVLSEG1111·OVLTAP1111), 고성능 LUT(LUTSTEP1111)와 Jeju·Sapporo·Nice·Naples·Tromso, 영상 LUT 실시간 전용(VIDLIVE1112), 보정 차트 검증(CALIBVERIFY1102).
+- 미확인: TestFlight 126 설치 후 실기기 동작, 위 항목들의 손 확인(backlog [손]).
+
 ## 2026-11-11 TestFlight 125
 
 - TestFlight 1.0.3(125): `./Scripts/testflight_release.sh --check`(13개 통과) → `./Scripts/testflight_release.sh`. UPLOAD SUCCEEDED, Delivery UUID `9838457f-7da0-414c-bbf1-195c4939ab03`, `processingState=VALID`, BOKKI CAM Internal 목록에 125. 기록 `build/testflight/20261111T015106Z/verification.json`, 로그 `/private/tmp/SG2801-devlogs/TF-125.log`. 커밋 `34cd9c2`(내용), `ed1066e`(빌드 번호).
