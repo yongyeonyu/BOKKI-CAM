@@ -6,6 +6,12 @@
 
 `CameraEngineKit`, `CameraPreviewKit`은 테스트가 0건입니다. iOS 전용 `ShotGuideTests`와 UI 테스트는 돌리지 않았습니다.
 
+## 2026-11-11 TestFlight 125
+
+- TestFlight 1.0.3(125): `./Scripts/testflight_release.sh --check`(13개 통과) → `./Scripts/testflight_release.sh`. UPLOAD SUCCEEDED, Delivery UUID `9838457f-7da0-414c-bbf1-195c4939ab03`, `processingState=VALID`, BOKKI CAM Internal 목록에 125. 기록 `build/testflight/20261111T015106Z/verification.json`, 로그 `/private/tmp/SG2801-devlogs/TF-125.log`. 커밋 `34cd9c2`(내용), `ed1066e`(빌드 번호).
+- 124 이후 포함: TLHANG1111(간격 촬영 저장 멈춤 수정), IP18NIGHT1111 계측·프로브 변경. TestFlight 바이너리에는 프로브가 없습니다.
+- 미확인: TestFlight 125 설치 후 실기기 동작, AirPods 착용 경로.
+
 ## 2026-11-11 IP18NIGHT1111 iPhone 18 Pro Max 밤샘 자동 테스트
 
 - 명령: `python3 -I scratchpad/ip18night.py <a|rb|c|d|e|f> /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app` (devicectl 실행, 측정 파일이 completed/failed가 된 뒤에만 앱 종료). 결과 `/private/tmp/SG2801-devlogs/ip18night1111/`(`results.jsonl`, 항목별 `.json`·`.jsonl`, `driver.log`). 빌드 로그 `/private/tmp/SG2801-devlogs/IP18NIGHT1111*-build.log`. 빌드 기준 HEAD `5df0d17` + 아래 계측 변경(미커밋).
