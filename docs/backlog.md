@@ -1,12 +1,12 @@
-# 남은 작업 (2026-11-03 기준)
+# 남은 작업 (2026-11-12 기준)
 
-완료했거나 테스트까지 끝난 항목은 지웠습니다. 지운 이력은 커밋 `1903d9a`에 있습니다. 작업 기준 브랜치는 `main`입니다.
+완료했거나 테스트까지 끝난 항목은 지웠습니다. 지운 이력은 커밋 `1903d9a`(11/2 이전)와 `5a5ab11`(11/12까지의 test.md)에 있습니다. 작업 기준 브랜치는 `main`입니다.
 
 ```bash
 git show 1903d9a:test.md
 ```
 
-- 각 줄 끝 괄호는 근거입니다(`1903d9a` 시점의 `파일:줄`). 줄임말: `ver/`=`docs/verification/`, `hist/`=`docs/verification-history/`, `dv`=`docs/development-validation.md`.
+- 각 줄 끝 괄호는 근거입니다(`1903d9a` 시점의 `파일:줄`). 11/3 이후 항목의 `test.md 항목명`은 `git show 5a5ab11:test.md`에서 찾습니다. 줄임말: `ver/`=`docs/verification/`, `hist/`=`docs/verification-history/`, `dv`=`docs/development-validation.md`.
 - 기기: [18] iPhone 18 Pro Max, [11] iPhone 11 Pro, [손] 대표님 조작 필요.
 - **불확실:** 오래된 기록이라 지금 코드에서 아직 유효한지 확인하지 못한 항목입니다. 처리 전에 재현부터 합니다.
 - 완료되면 해당 줄을 지웁니다.
@@ -30,7 +30,7 @@ git show 1903d9a:test.md
 - [ ] Dual Aspect + LUT 저장 중 앱이 강제 종료된 촬영의 복구 [18]. 프로브 다음 실행의 복구 작업이 0건이었습니다. 동시 내보내기가 멈춘 원인도 미확인(DAHANG1105, 한 번에 하나로 수정).
 - [ ] iPhone 18 미리보기 Dual Aspect + Berlin 2·3회차가 카메라 없이 측정된 원인 [18].
 - [ ] HUD·Dual Aspect 비트레이트: 최신 빌드로 직접 촬영 후 로그 확인 [18][손]. 명령은 `dv`.
-- [ ] Chart 측정과 Berlin·Dublin·Helsinki·Zurich 튜닝 [손]. 절차는 `docs/lut-recipe.md`.
+- [ ] Chart 측정과 Berlin·Dublin·Helsinki·Zurich 튜닝 [손]. Dublin 강화(DUBLIN1111)와 Helsinki 피부 보존 0.75(CLOUDY1111)는 기기 미확인. 절차는 `docs/lut-recipe.md`.
 - [ ] Custom·가져온 LUT 튜닝 직접 조작, 실제 얼굴 색 [손]
 - [ ] Seoul 얼굴 뽀샤시·주름 완화 실제 얼굴 확인, LUT 목록의 얼굴+반짝이 아이콘 확인 [손]. 미리보기 체감과 저장본 일치까지 봅니다.
 - [ ] **iPhone 18 사진 10장 프로브가 첫 장에서 실패**: 원본 데이터 8064×6048(방향 3)인데 PHAsset은 4032×3024 [18]. 48MP 원본과 사진 앱 메타데이터가 다른 이유 미확인(PHOTODIM1111). 근거 `ip18night1111/d04-photo10.json`.
@@ -39,7 +39,7 @@ git show 1903d9a:test.md
 
 ## 2-1. BOKKI CAM 저장 큐·미리보기 (iPhone 14 제보)
 
-- [ ] 내보내기 일시정지(QUEUEHOLD1102)를 iPhone 11에서 중첩 촬영으로 확인. 4K30 LUT가 실시간이라 내보내기가 생기지 않고, 4K60 16:9 인자가 3024×4032 30 fps로 바뀌어 측정 못 함. iPhone 18은 통과했습니다: `build/validation/IP11NIGHT1101/overlap*`.
+- [ ] 내보내기 일시정지(QUEUEHOLD1102)를 iPhone 11에서 중첩 촬영으로 확인. 4K30 LUT가 실시간이라 내보내기가 생기지 않고, 4K60 16:9 인자가 3024×4032 30 fps로 바뀌어 측정 못 함.
 - [ ] 얼굴이 있는 프레임의 미리보기 지연: 이전 Seoul 가짜 얼굴 GPU 38.6 ms, 1192 중 982 버림. 11/6 녹화 재측정은 인코딩 p95 2.75 ms, 누락 증가 없음. 다른 얼굴 LUT는 미측정.
 - [ ] 멈춤 없는 경우의 재시작은 남아 있습니다: 발열 critical, 메모리 critical, 앱 이탈, 프리셋 대체 경로.
 
@@ -72,7 +72,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] Multi Photo가 serious 발열에서 2장째 시간 초과(식힌 뒤 통과). 원인 미확인 [11]
 - [ ] Dual Aspect 실제 사용자 첫 진입(렌즈 미선택 상태) 화면 확인 [손]. 프로브 녹화는 11/6 통과.
 - [ ] Dual Aspect 설치 직후 첫 실행에서 두 칸이 검게 나옴(11/8 iPhone 11 1회, 다시 띄우면 정상, 재시도 2 + 11/10 재설치 비저장 3·저장 설정 2 재현 안 됨). 후보 메커니즘: 첫 프레임 `camera_preview_buffer_copy_failed pool_unavailable`(세로 칸, 매 실행 1회, BATCH1110B). `camera_start_requested` 뒤 그래프 시작이 없음.
-- [ ] 11/9 검토 뒤 실기기 미확인: 앱 프로세스를 새로 띄우는 콜드 스타트는 프로브가 세션 재시작으로 대신함. (Horizon 모노 쓰기는 iPhone 18 Multi Camera + Horizon에서 1ch→2ch 확인, 공유 센서 Dual Aspect 손전등은 iPhone 18 후면에서 통과: IP18NIGHT1111)
+- [ ] 11/9 검토 뒤 실기기 미확인: 앱 프로세스를 새로 띄우는 콜드 스타트는 프로브가 세션 재시작으로 대신함.
 - [ ] AIRSTALL1108: AirPods 입력이 잡힌 상태에서 녹화 시작 메인 스레드 멈춤 재측정(`airpods_recording_start_timing`, 수정 전 약 2초) [손: AirPods 착용]. AIRQUEUE1109(시작·일시정지·재개·종료·경로 변경을 전용 직렬 큐로 묶음)도 AirPods 경로는 미실행이라 같은 측정에서 확인한다.
 - [ ] DALAND1108·MCHZROT1108 남은 확인: Dual Aspect 칸 탭 초점 위치(독립 렌즈 가로 칸은 로그로 적용 확인, 화면 선명도 미확인), Multi Camera + Horizon 가로 촬영(11/8 시도는 iPhone 화면 회전 잠금으로 앱이 세로로 받아 무효로 추정).
 
@@ -189,20 +189,27 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] LUTSTEP1111 새 고사양 필터 5개: London·Seville·Marseille 기기 색 일치, 녹화·미리보기 눈 확인 [손]. 이름은 사용자 확인 전.
 - [ ] 황금 나선 모양이 매끈하지 않음(오목한 호가 뾰족하게 만남).
 - [ ] GRIDPLACE1112 그리드 위치 수정: 편집기 선과 카메라 그리드 겹침, 미리보기 터치로 편집기 열기, 가로 화면, Creator, 저장 영역 가이드, iPhone 11 확인 [손].
-- [ ] COMPGRID1112 구도 그리드: 메뉴에서 손으로 고르기·가로 화면·iPhone 18 확인 [손].
+- [ ] COMPGRID1112 구도 그리드: 메뉴에서 손으로 고르기·가로 화면 확인 [손].
 - [ ] GRIDSLOW1111·GRIDINVIEW1112 그리드 메뉴: 화면 안 메뉴로 바꿔 iPhone 11 Debug 첫 회 291→160 ms, 이후 149→93 ms. 손으로 밖 눌러 닫기·사진 선택기·가로 화면·iPhone 18·Release 확인 [손].
 - [ ] OVLTAP1111 미리보기에서 그리드 선 눌러 편집기: 실기기 터치 확인 [손].
 - [ ] OVLSEG1111 편집기 선택 옆 +/삭제·선 이동: 실기기 조작 확인 [손], 삭제 버튼을 쓰는 UI 테스트 2개 점검.
-- [ ] LUTPIXEL1111·LUTTONE1111 고사양 LUT: 저장 영상·미리보기 눈 확인 [손], 10비트·HLG 일치 프로브(`-ShotGuideUITestLiveLUTParity x420`), 10분 발열, 프로브가 정상 녹화를 `failed`로 적는 원인. `test.md`.
+- [ ] LUTPIXEL1111·LUTTONE1111 고사양 LUT: 저장 영상·미리보기 눈 확인 [손], 10비트·HLG 일치 프로브(`-ShotGuideUITestLiveLUTParity x420`), 10분 발열, iPhone 18 Pro(19,2), 프로브가 정상 녹화를 `failed`로 적는 원인. `test.md`.
 - [ ] CLOUDY1111 Nice 필터: 실기기와 맑은 날 사진 확인 [손]. 이름 Nice는 사용자 확인 전.
-- [ ] PRINT1111 Naples(사진 전용)·NIGHT1111 Tromso: 실기기 미리보기·저장 사진·영상, 사진 아이콘, 영상 모드에서 Naples가 빠지는지 확인 [손]. 이름 Naples·Tromso는 사용자 확인 전.
-- [ ] 직접 플래시는 제거함(품질 미달). 다시 하려면 얼굴 형태를 추정해 빛을 다시 계산하는 모델이 필요. `test.md` PRINT1111 항목.
+- [ ] PRINT1111 Naples(사진 전용)·NIGHT1111 Tromso: 실기기 미리보기·저장 사진·영상, 사진 아이콘, 영상 모드에서 Naples가 빠지는지 확인 [손]. 이름 Naples·Tromso는 사용자 확인 전. 맑은 날 사진의 Tromso·Nice.
 - [ ] CLOUDY1111 보정본에 있고 아직 없는 것: 하늘·바다 교체와 해 넣기(생성이라 필터 불가), 거친 그레인 로파이, HDR 팝(고사양 로컬 톤 + 채도). `test.md` CLOUDY1111.
 - [ ] LUTSAPPORO1111 Sapporo 필터: 실기기 미리보기·사진·영상과 실제 얼굴 확인 [손]. 이름 Sapporo, 은은한 밝기, 나뭇잎도 크림으로 바꾸는 것은 사용자 확정(2026-11-11).
 - [ ] LUTJEJU1111 Jeju 필터: 실기기 미리보기·사진·영상과 실제 얼굴 확인 [손]. 이름 Jeju는 사용자 확정(2026-11-11).
 - [ ] GRIDHIER1111 그리드 메뉴 2단계: 실기기 화면·조작 확인. 맨 위 `Off`와 `Turn built-in grid off` 합치기는 제안만 했습니다. `ShotGuideUITests`의 Overlay 테스트가 옛 동작을 기대합니다.
 - [ ] REVIEW1111 수정 19건의 실기기 동작 확인이 없습니다(오류 경로는 일부러 실패를 만들어야 함). iPhone 11 단위 테스트의 새 테스트와 고친 look 목록 테스트는 통과. `test.md` REVIEW1111.
 - [ ] iPhone 11에서 `c00087c` 이전부터 실패하는 단위 테스트 2건: `testCIBLK913A1RegionalPreviewTracksEffectiveSelection`(Cinematic 지역 LUT, iPhone 11에 Cinematic 없음), `testPRVCRS1003PreparingTransitionCancelsPendingRequestThenBindsReadyGeneration`(미리보기 연결 시간 초과). 원인 미분석.
+- [ ] `ShotGuideTests` look 목록 테스트(Nice·Naples·Tromso·Jeju·Sapporo 반영, 47개) 실행 [11].
+- [ ] IP18NIGHT1111 저장본 방향(밤이라 어두워 판정 못 함) [18].
+- [ ] 화면비 16:9 인자 미적용 8회 중 1회(a169, FMTARG1110). 재현되면 `capture_format_request_applied`로 추적.
+- [ ] 반복 녹화 프로브의 `derivedOutputPlanned` 기준을 처리본이 계획된 촬영(사후 처리 등)에서 재실행(PROBEDRV1110).
+- [ ] 손전등: 독립 렌즈 Dual Aspect에서 설정 화면의 손전등 값 표시, 렌즈 전환 중 LED 상태(TORCHDA1109·TORCHKEEP1108).
+- [ ] Multi Photo 플래시 탭 순환 Off↔On 손 확인(MPFLASH1110), STABFMT1110 렌즈·fps별 판정(iPhone 11에는 해당 조합 없음) [18].
+- [ ] DALAND1108: iPhone 11 최종 빌드 세로 촬영 파일, 전면 미러 저장본 육안.
+- [ ] VOICEOFF1108: 끈 채 녹음한 소리 듣기, 재실행 뒤 끔 유지 [손]. KVCSIZE1107: 동영상 정보 화면의 크기 줄.
 - [ ] 코드 리뷰 재검증 결과 남은 결함 39건(높음 6, 중간 9, 낮음 24)과 실기기 확인 8건: `docs/code-review-1107.md`
 - 불확실: 2026-09-29, 10-16 audit, 10-19 리뷰의 후보는 재검증하지 않았습니다. `git show 1903d9a:docs/review-2026-10-19/photo-deferred.md`처럼 봅니다.
 
@@ -211,7 +218,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 엔진 P3 RecordingPipeline, P4 멀티캠, P5 기본값 전환, V2 미적용 설정 (docs/review-2026-10-31/ARCHHW1031-structure-and-hw-resources.md:81-83)
 - [ ] 호라이즌 on/off 재시작, Swift 6 준비 (docs/review-2026-11-01/ARCH1101.md:285-299)
 - [ ] Seoul 얼굴 뽀샤시를 Metal 실시간 경로에 넣기. VIDLIVE1112부터 Seoul은 영상에서 사용 불가입니다.
-- [ ] VIDLIVE1112 남은 확인: 영상 모드 목록에서 실시간 불가 look이 흐리게 보이는지 [손], 저장 LUT 영상 눈 확인, iPhone 11, Multi Camera 실시간 PiP + LUT. 기록: `test.md` VIDLIVE1112.
+- [ ] VIDLIVE1112 남은 확인: 영상 모드 목록에서 실시간 불가 look이 흐리게 보이는지 [손], 저장 LUT 영상 눈 확인, iPhone 11, Multi Camera 실시간 PiP + LUT, Action(보정 단계가 전부 lookahead라 LUT를 고르면 Action이 꺼짐) 확인. 기록: `test.md` VIDLIVE1112.
 - [ ] 녹화 후 재인코딩 축소: LUT+HUD, DualAspect, 내보내기 진단 이벤트 (ver/S2-HWPATH.md:81-84)
 - [ ] Release 문자열 게이트 2개 (ver/S3-STRUCT.md:29,43)
 - [ ] 스탬프가 촬영을 막지 않게, 압축 저널 (ver/SAVEHW1101.md:101,109)
@@ -255,7 +262,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 방침에 AirPods WAV·화면 녹화 반영, 시행일 갱신 (docs/app-support-privacy.md:14)
 - [ ] WAV 보존 정책, LUT 가져오기 크기 상한 (deliverables/gstack/pre-launch-check-bokki-cam-2026-10-24.md:58-59)
 - 불확실: 게시본에 옛 이름·심박수 문구 잔존 (docs/app-support-privacy.md:104)
-- [ ] 빌드 120 TestFlight 설치 확인: 테스터 화면 노출 [손]
+- [ ] TestFlight 126 설치 확인: 테스터 화면 노출과 실기기 동작 [손]
 - 불확실: 블루투스 UID 평문 저장, 확장 타깃 개인정보 매니페스트 미감사 (docs/review-2026-10-19/release-readiness.md:15)
 
 - [CORRUPT1105] 실시간 LUT NaN 수정: iPhone 11 ISO 3074 수동 노출 5개 LUT 통과. iPhone 18 어두운 장면, 기기 적용 ISO 로그 확인 남음. 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
