@@ -151,6 +151,7 @@ struct OverlayGridEditorView: View {
         GeometryReader { proxy in
             let portrait = proxy.size.height >= proxy.size.width
             ZStack {
+
                 Color.clear
                     .contentShape(Rectangle())
                     .gesture(drawingGesture(in: proxy.size))
@@ -1014,7 +1015,12 @@ struct OverlayGridEditorView: View {
     }
 
     private func save() {
-        let document = OverlayVectorDocument(paths: paths, version: 3)
+        // OVLPROP1112: remember the frame's shape so other previews can keep the drawing's proportions.
+        let frame = visibleRect(in: canvasSize)
+        let document = OverlayVectorDocument(
+            paths: paths, version: 3,
+            aspectRatio: frame.width > 0 && frame.height > 0 ? Double(frame.width / frame.height) : nil
+        )
         guard !document.isEmpty else { return }
         do {
             try onSave(document)

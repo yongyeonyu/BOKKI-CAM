@@ -79,6 +79,33 @@ public struct CameraFramingOverlay: View {
     private var visibleAspectRatio: CGFloat?
     /// GRIDPLACE1112: when set, the grid is drawn on the preview where it is, not centred in this view.
     private var placement: CameraPreviewPlacement?
+    /// OVLPROP1112: draw the overlay at the proportions it was drawn in instead of stretching it to this frame.
+    private var keepsOverlayProportions = false
+
+    /// OVLPROP1112: the overlay keeps its own proportions, filling this frame and clipped at its edges.
+    public func keepingOverlayProportions(_ keeps: Bool = true) -> CameraFramingOverlay {
+        var copy = self
+        copy.keepsOverlayProportions = keeps
+        return copy
+    }
+
+    /// Overlays saved before their frame was recorded were drawn on the photo preview.
+    public static let legacyOverlayAspectRatio: CGFloat = 3.0 / 4.0
+
+    /// OVLPROP1112 (user): in a frame of another shape (a Multi Camera pane), an overlay is scaled evenly so a
+    /// circle stays a circle. Like the camera's own crop of the same scene, it fills the frame around its centre
+    /// and its edges past the frame are cut off.
+    public static func proportionalOverlayRect(for document: OverlayVectorDocument, in rect: CGRect) -> CGRect {
+        guard rect.width > 0, rect.height > 0 else { return rect }
+        let source = document.aspectRatio.map { CGFloat($0) } ?? legacyOverlayAspectRatio
+        let target = rect.width / rect.height
+        if source > target {
+            let width = rect.height * source
+            return CGRect(x: rect.midX - width / 2, y: rect.minY, width: width, height: rect.height)
+        }
+        let height = rect.width / source
+        return CGRect(x: rect.minX, y: rect.midY - height / 2, width: rect.width, height: height)
+    }
 
     /// GRIDPLACE1112: the same overlay drawn on the preview's own rectangle.
     public func placed(on placement: CameraPreviewPlacement?) -> CameraFramingOverlay {
@@ -274,8 +301,9 @@ public struct CameraFramingOverlay: View {
         in rect: CGRect,
         pathStrokeStyles: CameraOverlayPathStrokeOverrides = [:]
     ) -> some View {
-        Canvas { context, _ in
-            for item in Self.projectedPaths(document, in: rect) {
+        let drawRect = keepsOverlayProportions ? Self.proportionalOverlayRect(for: document, in: rect) : rect
+        return Canvas { context, _ in
+            for item in Self.projectedPaths(document, in: drawRect) {
                 let sourcePath = document.paths[item.pathIndex]
                 let style = pathStrokeStyles[item.pathIndex]
                     ?? CameraOverlayStrokeStyle(vectorPath: sourcePath)

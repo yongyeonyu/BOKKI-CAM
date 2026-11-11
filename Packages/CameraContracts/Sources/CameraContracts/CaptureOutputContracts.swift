@@ -345,10 +345,14 @@ public struct OverlayVectorPath: Codable, Equatable, Sendable {
 public struct OverlayVectorDocument: Codable, Equatable, Sendable {
     public let paths: [OverlayVectorPath]
     public let version: Int
+    /// OVLPROP1112: width over height of the frame the paths were drawn in. Nil for overlays saved before it was
+    /// recorded.
+    public let aspectRatio: Double?
 
-    public init(paths: [OverlayVectorPath] = [], version: Int = 1) {
+    public init(paths: [OverlayVectorPath] = [], version: Int = 1, aspectRatio: Double? = nil) {
         self.paths = paths
         self.version = max(1, version)
+        self.aspectRatio = aspectRatio.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
 
     public var isEmpty: Bool {

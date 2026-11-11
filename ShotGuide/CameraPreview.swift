@@ -2036,10 +2036,13 @@ final class DualAspectPreviewView: UIView {
                 applyGridStrokeStyle(gridLayer, style: gridStyle)
             }
             overlayLayer.frame = contentView.bounds
+            // OVLPROP1112: a pane keeps the overlay's own proportions.
             applyOverlayDocument(
                 overlayDocument,
                 to: overlayLayer,
-                in: contentView.bounds
+                in: overlayDocument.map {
+                    CameraFramingOverlay.proportionalOverlayRect(for: $0, in: contentView.bounds)
+                } ?? contentView.bounds
             )
             titleLayer.frame = CGRect(x: 8, y: 8, width: 54, height: 22)
             titleLayer.cornerRadius = 11
@@ -3670,7 +3673,10 @@ final class MultiCamPreviewView: UIView {
                 applyGridStrokeStyle(gridLayer)
             }
             overlayLayer.frame = bounds
-            applyOverlayDocument(overlayDocument, to: overlayLayer, in: bounds)
+            // OVLPROP1112: a pane keeps the overlay's own proportions.
+            applyOverlayDocument(overlayDocument, to: overlayLayer, in: overlayDocument.map {
+                CameraFramingOverlay.proportionalOverlayRect(for: $0, in: bounds)
+            } ?? bounds)
         }
 
         func installContentOverlay(_ overlay: UIView) {

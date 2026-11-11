@@ -243,10 +243,13 @@ struct CameraTopPopoverChoice: View {
     var symbol: String? = nil
     /// FIX26-1028 (#24): an optional colour for the symbol (the lighting effects' tone).
     var tint: Color? = nil
+    var icon: AnyView? = nil
 
     var body: some View {
         HStack(spacing: 12) {
-            if let symbol, !symbol.isEmpty {
+            if let icon {
+                icon.frame(width: 22)
+            } else if let symbol, !symbol.isEmpty {
                 Image(systemName: symbol)
                     .symbolRenderingMode(tint == nil ? .hierarchical : .monochrome)
                     .foregroundStyle(tint ?? Color.primary)
@@ -282,6 +285,8 @@ struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
     var optionIdentifier: (Option) -> String = { "shotguide.camera.topPopover.option.\(String(describing: $0))" }
     var optionSymbol: ((Option) -> String)? = nil
     var optionTint: ((Option) -> Color)? = nil
+    /// GRIDICON1112: a drawn icon in place of a symbol, e.g. a grid's own lines.
+    var optionIcon: ((Option, Bool) -> AnyView)? = nil
     /// Extra rows under the choices, e.g. the Voice Clear switch under Microphone.
     var footer: AnyView? = nil
     @ViewBuilder let label: () -> LabelContent
@@ -305,7 +310,8 @@ struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
                         } label: {
                             CameraTopPopoverChoice(
                                 title: optionTitle(option), selected: selected == option,
-                                symbol: optionSymbol?(option), tint: optionTint?(option)
+                                symbol: optionSymbol?(option), tint: optionTint?(option),
+                                icon: optionIcon?(option, selected == option)
                             )
                         }
                         .accessibilityIdentifier(optionIdentifier(option))

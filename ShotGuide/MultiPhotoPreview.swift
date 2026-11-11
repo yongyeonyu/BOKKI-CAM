@@ -513,6 +513,7 @@ struct MultiPhotoPreview: View {
                     overlayPhoto: overlayPhoto,
                     levelEnabled: false
                 )
+                .keepingOverlayProportions()
                 .frame(width: content.width, height: content.height)
                 .position(x: content.midX, y: content.midY)
             }

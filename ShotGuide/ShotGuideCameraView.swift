@@ -650,7 +650,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             previewPlan: camera.multiPhotoPreviewPlan,
                             selectedRoles: camera.selectedMultiPhotoRoles,
                             focusStates: camera.multiPhotoFocusStates,
-                            gridLayers: camera.settings.previewGridLayers,
+                            gridLayers: orientedPreviewGridLayers,
                             overlayDocument: activeOverlayDocument,
                             overlayPhoto: editingOverlayGridSlot == nil ? activeOverlayPhoto : nil,
                             videoRotationAngle: camera.videoRotationAngle,
@@ -679,7 +679,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         DualAspectPreview(
                             sensorDriver: camera.dualAspectPreviewSensorDriver,
                             secondarySensorDriver: camera.dualAspectPreviewSecondarySensorDriver,
-                            gridLayers: camera.settings.previewGridLayers,
+                            gridLayers: orientedPreviewGridLayers,
                             overlayDocument: activeOverlayDocument,
                             overlayPhoto: editingOverlayGridSlot == nil ? activeOverlayPhoto : nil,
                             lutItem: camera.activeDualPreviewLUT,
@@ -725,7 +725,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                             processingMode: camera.dualPreviewProcessingMode,
                             previewService: camera.dualPreviewService,
                             configuration: camera.dualPreviewConfiguration.applyingGridPreset(camera.settings.gridPreset),
-                            gridLayers: camera.settings.previewGridLayers,
+                            gridLayers: orientedPreviewGridLayers,
                             overlayDocument: activeOverlayDocument,
                             overlayPhoto: editingOverlayGridSlot == nil ? activeOverlayPhoto : nil,
                             frontSensorDriver: camera.dualFrontSensorDriver,
@@ -876,7 +876,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     gridLayers: camera.settings.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
-                        ? [] : camera.settings.previewGridLayers,
+                        ? [] : orientedPreviewGridLayers,
                     overlayDocument: camera.settings.usesMultiCamSession
                         || camera.settings.mode == .dualAspect
                         || camera.settings.mode == .multiPhoto
@@ -3354,6 +3354,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     private func recordSubWidgetFrame(_ frame: CGRect) {
         let base = frame.offsetBy(dx: -subWidgetOffset.width, dy: -subWidgetOffset.height)
         if base != subWidgetBaseFrame { subWidgetBaseFrame = base }
+    }
+
+    /// GRIDROT1112 (user): the preset grid laid out in the frame as the phone is held.
+    private var orientedPreviewGridLayers: [CameraGridLayer] {
+        let degrees = cameraContentRotationDegrees
+        return camera.settings.previewGridLayers.map { $0.upright(forContentRotationDegrees: degrees) }
     }
 
     private var cameraContentRotationDegrees: Double {

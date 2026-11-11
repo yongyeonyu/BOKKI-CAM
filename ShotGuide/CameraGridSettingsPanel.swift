@@ -142,6 +142,15 @@ struct CameraGridSettingsPanel: View {
 
             HStack(alignment: .top, spacing: 12) {
               VStack(alignment: .leading, spacing: 4) {
+                // OVLOFF1112 (user): the overlay column's own off, beside the grid column's.
+                Button {
+                    clearOverlayGridSelection()
+                } label: {
+                    Label("Turn overlay off", systemImage: settings.overlayGridSlot == nil
+                        ? "checkmark.square.fill" : "square")
+                }
+                .accessibilityIdentifier("shotguide.camera.overlayGrid.off")
+
                 Text("Overlay")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.68))
@@ -190,17 +199,20 @@ struct CameraGridSettingsPanel: View {
                 Button {
                     setGridPreset(preset)
                 } label: {
-                    Label(
-                        gridPresetTitle(preset),
-                        systemImage: settings.nByNGridDimension == nil && settings.gridPreset == preset
-                            ? "checkmark.square.fill" : preset.symbolName
-                    )
+                    Label {
+                        Text(gridPresetTitle(preset))
+                    } icon: {
+                        CameraGridPresetThumbnail(
+                            preset: preset,
+                            selected: settings.nByNGridDimension == nil && settings.gridPreset == preset
+                        )
+                    }
                 }
                 .accessibilityIdentifier("shotguide.camera.grid.preset.\(preset.rawValue)")
             }
 
             // COMPGRID1112 (user): a guide with a direction is one row; its directions are chosen in its own list.
-            ForEach([CameraGridPreset.goldenRatioFamily, CameraGridPreset.goldenTriangleFamily], id: \.first) { family in
+            ForEach(CameraGridPreset.menuFamilies, id: \.first) { family in
                 let chosen = settings.nByNGridDimension == nil && family.contains(settings.gridPreset)
                 CameraTopSelectionMenu(
                     title: gridPresetTitle(family[0]),
@@ -208,9 +220,14 @@ struct CameraGridSettingsPanel: View {
                     options: family,
                     optionTitle: { $0.orientationTitle },
                     onSelect: { setGridPreset($0) },
-                    optionIdentifier: { "shotguide.camera.grid.preset.\($0.rawValue)" }
+                    optionIdentifier: { "shotguide.camera.grid.preset.\($0.rawValue)" },
+                    optionIcon: { AnyView(CameraGridPresetThumbnail(preset: $0, selected: $1)) }
                 ) {
-                    Label(gridPresetTitle(family[0]), systemImage: chosen ? "checkmark.square.fill" : family[0].symbolName)
+                    Label {
+                        Text(gridPresetTitle(family[0]))
+                    } icon: {
+                        CameraGridPresetThumbnail(preset: chosen ? settings.gridPreset : family[0], selected: chosen)
+                    }
                 }
                 .accessibilityIdentifier("shotguide.camera.grid.family.\(family[0].rawValue)")
             }
@@ -221,10 +238,17 @@ struct CameraGridSettingsPanel: View {
                 options: Array(CameraGridLayerKind.minimumDimension...CameraGridLayerKind.maximumDimension),
                 optionTitle: { "\($0)×\($0)" },
                 onSelect: { setGridDimension($0) },
-                optionIdentifier: { "shotguide.camera.grid.dimension.\($0)" }
+                optionIdentifier: { "shotguide.camera.grid.dimension.\($0)" },
+                optionIcon: { AnyView(CameraGridPresetThumbnail(dimension: $0, selected: $1)) }
             ) {
-                Label(nByNGridTitle, systemImage: settings.resolvedNByNGridDimension != nil
-                      ? "checkmark.square.fill" : "square.grid.3x3")
+                Label {
+                    Text(nByNGridTitle)
+                } icon: {
+                    CameraGridPresetThumbnail(
+                        dimension: settings.resolvedNByNGridDimension ?? CameraGridLayerKind.minimumDimension,
+                        selected: settings.resolvedNByNGridDimension != nil
+                    )
+                }
             }
             .accessibilityIdentifier("shotguide.camera.grid.nByN")
               }

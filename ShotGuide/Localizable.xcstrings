@@ -2357,6 +2357,39 @@
         }
       }
     },
+    "camera.grid.food": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Food"
+          }
+        }
+      }
+    },
+    "camera.grid.phiGrid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phi grid"
+          }
+        }
+      }
+    },
+    "camera.grid.socialCrop": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Social crop"
+          }
+        }
+      }
+    },
     "camera.grid.goldenTriangle": {
       "extractionState": "manual",
       "localizations": {

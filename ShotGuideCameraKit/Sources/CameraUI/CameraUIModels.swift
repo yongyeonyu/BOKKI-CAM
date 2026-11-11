@@ -94,6 +94,15 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
     /// Hambidge's armature: both diagonals, their reciprocals from each corner, and the lines through where the
     /// reciprocals meet the frame.
     case dynamicSymmetry
+    /// GRIDADD1112 (user): lines at 0.382 and 0.618 of each side, closer to the centre than thirds.
+    case phiGrid
+    /// GRIDADD1112 (user): food guides. A plate circle in the middle for top-down shots, and three plates in a
+    /// triangle (one main dish, two sides) for the rule of odds.
+    case foodPlate
+    case foodThreePlates
+    /// GRIDADD1112 (user): where a social post will crop the frame, as a centred portrait rectangle.
+    case crop4x5
+    case crop9x16
 
     public var id: String { rawValue }
 
@@ -101,14 +110,19 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
     public static let goldenRatioFamily: [CameraGridPreset] = [.goldenRatio, .goldenRatioLowerLeft, .goldenRatioUpperRight,
                                                                .goldenRatioUpperLeft]
     public static let goldenTriangleFamily: [CameraGridPreset] = [.goldenTriangle, .goldenTriangleRising]
-    /// The rows of the grid menu that pick a preset directly; the two families each have a row of their own.
-    public static let directMenuPresets: [CameraGridPreset] = [.thirds, .fourByFour, .centerCross, .square,
+    public static let foodFamily: [CameraGridPreset] = [.foodPlate, .foodThreePlates]
+    public static let socialCropFamily: [CameraGridPreset] = [.crop4x5, .crop9x16]
+    /// The families, each one menu row whose choices open in their own list.
+    public static let menuFamilies: [[CameraGridPreset]] = [goldenRatioFamily, goldenTriangleFamily, foodFamily,
+                                                            socialCropFamily]
+    /// The rows of the grid menu that pick a preset directly; the families each have a row of their own.
+    public static let directMenuPresets: [CameraGridPreset] = [.thirds, .phiGrid, .fourByFour, .centerCross, .square,
                                                                .diagonalMethod, .dynamicSymmetry]
 
     /// Drawn as solid lines: guides made of curves and diagonals read badly dashed.
     public var drawsSolid: Bool {
         Self.goldenRatioFamily.contains(self) || Self.goldenTriangleFamily.contains(self)
-            || self == .diagonalMethod || self == .dynamicSymmetry
+            || self == .diagonalMethod || self == .dynamicSymmetry || Self.foodFamily.contains(self)
     }
 
     public var localizationKey: String {
@@ -122,6 +136,9 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
         case .goldenTriangle, .goldenTriangleRising: "camera.grid.goldenTriangle"
         case .diagonalMethod: "camera.grid.diagonalMethod"
         case .dynamicSymmetry: "camera.grid.dynamicSymmetry"
+        case .phiGrid: "camera.grid.phiGrid"
+        case .foodPlate, .foodThreePlates: "camera.grid.food"
+        case .crop4x5, .crop9x16: "camera.grid.socialCrop"
         }
     }
 
@@ -134,6 +151,10 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
         case .goldenRatioUpperLeft: "Spiral upper left"
         case .goldenTriangle: "Diagonal ↘"
         case .goldenTriangleRising: "Diagonal ↗"
+        case .foodPlate: "Plate, top down"
+        case .foodThreePlates: "Three plates"
+        case .crop4x5: "4:5 post"
+        case .crop9x16: "9:16 story"
         default: ""
         }
     }
@@ -149,6 +170,9 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
         case .goldenTriangle, .goldenTriangleRising: "triangle"
         case .diagonalMethod: "xmark"
         case .dynamicSymmetry: "square.split.diagonal.2x2"
+        case .phiGrid: "square.grid.3x3"
+        case .foodPlate, .foodThreePlates: "circle"
+        case .crop4x5, .crop9x16: "crop"
         }
     }
 
@@ -164,6 +188,9 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
             return lineSegments(fractions: [0.25, 0.5, 0.75])
         case .centerCross:
             return lineSegments(fractions: [0.5])
+        case .phiGrid:
+            let minor = (3 - sqrt(5.0)) / 2
+            return lineSegments(fractions: [CGFloat(minor), CGFloat(1 - minor)])
         case .square:
             return [
                 (CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0)),
@@ -172,7 +199,8 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
                 (CGPoint(x: 0, y: 1), CGPoint(x: 0, y: 0))
             ]
         case .goldenRatio, .goldenRatioLowerLeft, .goldenRatioUpperRight, .goldenRatioUpperLeft,
-             .goldenTriangle, .goldenTriangleRising, .diagonalMethod, .dynamicSymmetry:
+             .goldenTriangle, .goldenTriangleRising, .diagonalMethod, .dynamicSymmetry,
+             .foodPlate, .foodThreePlates, .crop4x5, .crop9x16:
             return segments(in: CGSize(width: 1, height: 1))
         }
     }
@@ -185,6 +213,9 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
         case .goldenTriangle, .goldenTriangleRising: return goldenTriangleSegments(in: size)
         case .diagonalMethod: return diagonalMethodSegments(in: size)
         case .dynamicSymmetry: return dynamicSymmetrySegments(in: size)
+        case .foodPlate, .foodThreePlates: return foodSegments(in: size)
+        case .crop4x5: return portraitCropSegments(widthOverHeight: 4.0 / 5.0, in: size)
+        case .crop9x16: return portraitCropSegments(widthOverHeight: 9.0 / 16.0, in: size)
         default: break
         }
         guard self != .square else {
@@ -287,6 +318,46 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
             }
         }
         return result
+    }
+
+    /// A circle drawn as short chords.
+    private static func circle(center: CGPoint, radius: CGFloat, chords: Int = 48) -> [(CGPoint, CGPoint)] {
+        let points = (0...chords).map { step -> CGPoint in
+            let angle = CGFloat(step) / CGFloat(chords) * 2 * .pi
+            return CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
+        }
+        return zip(points, points.dropFirst()).map { ($0, $1) }
+    }
+
+    /// Plate: a centred circle and a short cross at its middle. Three plates: a main plate on the lower-left third
+    /// point and two smaller ones, all inside the frame in either orientation.
+    private func foodSegments(in size: CGSize) -> [(CGPoint, CGPoint)] {
+        guard size.width > 0, size.height > 0 else { return [] }
+        let w = size.width, h = size.height, m = min(w, h)
+        if self == .foodPlate {
+            let center = CGPoint(x: w / 2, y: h / 2), tick = m * 0.04
+            return Self.circle(center: center, radius: m * 0.36) + [
+                (CGPoint(x: center.x - tick, y: center.y), CGPoint(x: center.x + tick, y: center.y)),
+                (CGPoint(x: center.x, y: center.y - tick), CGPoint(x: center.x, y: center.y + tick))
+            ]
+        }
+        return Self.circle(center: CGPoint(x: w / 3, y: h * 2 / 3), radius: m * 0.22)
+            + Self.circle(center: CGPoint(x: w * 2 / 3, y: h / 3), radius: m * 0.13)
+            + Self.circle(center: CGPoint(x: w * 0.74, y: h * 0.74), radius: m * 0.1)
+    }
+
+    /// The largest centred rectangle of a portrait aspect; only its sides inside the frame are drawn.
+    private func portraitCropSegments(widthOverHeight ratio: CGFloat, in size: CGSize) -> [(CGPoint, CGPoint)] {
+        guard size.width > 0, size.height > 0 else { return [] }
+        let w = size.width, h = size.height
+        if w / h > ratio {
+            let cropWidth = h * ratio, x0 = (w - cropWidth) / 2
+            return [(CGPoint(x: x0, y: 0), CGPoint(x: x0, y: h)),
+                    (CGPoint(x: x0 + cropWidth, y: 0), CGPoint(x: x0 + cropWidth, y: h))]
+        }
+        let cropHeight = w / ratio, y0 = (h - cropHeight) / 2
+        return [(CGPoint(x: 0, y: y0), CGPoint(x: w, y: y0)),
+                (CGPoint(x: 0, y: y0 + cropHeight), CGPoint(x: w, y: y0 + cropHeight))]
     }
 
     /// Builds the familiar Golden Ratio Card without bundling an image asset.
@@ -527,6 +598,21 @@ public struct CameraGridLayer: Codable, Equatable, Identifiable, Sendable {
     public let kind: CameraGridLayerKind
     public let strokeStyle: CameraOverlayStrokeStyle
     public let isVisible: Bool
+    /// GRIDROT1112 (user): clockwise quarter turns from the portrait screen to the frame as the phone is held. The
+    /// grid is laid out in that frame (so a spiral's corner or a diagonal's direction stays where the photo will
+    /// show it) and turned back onto the screen. Not saved.
+    public private(set) var uprightQuarterTurns = 0
+
+    private enum CodingKeys: String, CodingKey { case id, kind, strokeStyle, isVisible }
+
+    /// The same layer laid out for a phone turned by `degrees` (0 portrait, ±90 landscape, 180 upside down), the
+    /// angle the controls rotate by to stay upright.
+    public func upright(forContentRotationDegrees degrees: Double) -> CameraGridLayer {
+        var copy = self
+        let turns = Int((degrees / 90).rounded()) % 4
+        copy.uprightQuarterTurns = turns < 0 ? turns + 4 : turns
+        return copy
+    }
 
     public init(
         id: String = UUID().uuidString,
@@ -583,7 +669,24 @@ public struct CameraGridLayer: Codable, Equatable, Identifiable, Sendable {
     }
 
     public func segments(in size: CGSize) -> [(CGPoint, CGPoint)] {
-        kind.segments(in: size)
+        let w = size.width, h = size.height
+        switch uprightQuarterTurns {
+        case 1:
+            // Clockwise: the held frame's (u, v) lands at (w - v, u).
+            return kind.segments(in: CGSize(width: h, height: w)).map {
+                (CGPoint(x: w - $0.0.y, y: $0.0.x), CGPoint(x: w - $0.1.y, y: $0.1.x))
+            }
+        case 2:
+            return kind.segments(in: size).map {
+                (CGPoint(x: w - $0.0.x, y: h - $0.0.y), CGPoint(x: w - $0.1.x, y: h - $0.1.y))
+            }
+        case 3:
+            return kind.segments(in: CGSize(width: h, height: w)).map {
+                (CGPoint(x: $0.0.y, y: h - $0.0.x), CGPoint(x: $0.1.y, y: h - $0.1.x))
+            }
+        default:
+            return kind.segments(in: size)
+        }
     }
 
     public static func nByN(
