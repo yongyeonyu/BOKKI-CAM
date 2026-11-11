@@ -155,6 +155,9 @@ Scripts/run_host_tests.sh
 - **AirPods 경로는 자동 테스트에서 간헐적으로만 탄다.** 연결만 된 상태(A2DP)에서는 입력이 안 잡힌다(`no_bluetooth_route_evidence`). 착용 여부와 `airpods_recording_start_timing` 유무를 먼저 본다.
 - **설치 직후 첫 실행에서 Dual Aspect가 검게 나올 수 있다.** 다시 실행하면 정상이다(backlog).
 - **번들 ID는 `com.taption.shotguide` 고정**이다(ASC 레코드 `6804921457`).
+- **진단 로그(`camera-latest.jsonl`)는 앱을 종료한 뒤 복사한다(IP18NIGHT1111).** 앱이 쓰는 중에 복사하면 0바이트로 받아지는 경우가 절반쯤 있었다. 0바이트면 잠시 뒤 다시 복사한다.
+- **마무리 질문이 뜨는 촬영(Seoul 같은 사후 처리 LUT, FINISH1105)은 `-ShotGuideUITestFinishChoice finish`를 줘야 내보내기가 돈다.** 주지 않으면 프로브가 "아니오"로 답해 `lut_export_source_quality`가 없다.
+- **iPhone 18 저장 설정은 Dual Aspect 세로 칸이 전면이다.** 공유 센서 손전등 프로브는 이제 후면 광각으로 바꾼 뒤 시작한다(전면은 손전등 없음).
 - **BUILD SUCCEEDED는 통과가 아니다.** 실기기 로그와 저장본이 근거다.
 - **UI 자동화는 USB로만 된다.** Wi-Fi로 연결하면 설치·실행·단위 테스트까지만 된다.
 - **메인 스레드에서 `AVCaptureSession`의 `isRunning`/`inputs`/`connections`를 읽지 말 것**(`0x8BADF00D`로 강제 종료된다). 이제 `CameraCaptureController.sessionStateSnapshot`을 쓴다(0.25초 제한).

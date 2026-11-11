@@ -6,6 +6,38 @@
 
 `CameraEngineKit`, `CameraPreviewKit`은 테스트가 0건입니다. iOS 전용 `ShotGuideTests`와 UI 테스트는 돌리지 않았습니다.
 
+## 2026-11-11 IP18NIGHT1111 iPhone 18 Pro Max 밤샘 자동 테스트
+
+- 명령: `python3 -I scratchpad/ip18night.py <a|rb|c|d|e|f> /private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app` (devicectl 실행, 측정 파일이 completed/failed가 된 뒤에만 앱 종료). 결과 `/private/tmp/SG2801-devlogs/ip18night1111/`(`results.jsonl`, 항목별 `.json`·`.jsonl`, `driver.log`). 빌드 로그 `/private/tmp/SG2801-devlogs/IP18NIGHT1111*-build.log`. 빌드 기준 HEAD `5df0d17` + 아래 계측 변경(미커밋).
+- 밤이라 방이 어두움(ISO 5280, 야간 장면 모드). 저장본 프레임으로 방향을 판정할 수 없어 방향은 미확인. 여유 공간 68→35.7 GB(사진 앱에 테스트 영상 누적).
+- 첫 시도 a 배치의 일부 로그가 0바이트(앱이 쓰는 중에 복사). 드라이버를 앱 종료 뒤 복사·재시도로 고쳐 rb 배치로 다시 측정.
+
+| 항목 | 결과 |
+|---|---|
+| 포맷 인자(FMTARG1110) | 1080p30 16:9 1920×1080 303프레임/10초, 4K60 16:9 608, 1080p240 2429, 4K120 1201, 1080p30 4:3 1080×1440 154/5초. 모두 요청대로 |
+| 화면비 16:9 재설치 직후 ×2 | 2/2 적용(1920×1080) |
+| 공유 센서 Dual Aspect 손전등(TORCHDA1109) | 저장된 세로 칸이 전면이라 첫 실행은 "Torch unavailable"(전면은 손전등 없음, 정상). 프로브가 후면 광각을 쓰게 고친 뒤 통과: 제자리·Video·재진입·재시작 모두 LED 켜짐(`t01-torch-da-back`) |
+| Dual Aspect 렌즈 프로브 | `dual_aspect_focus_exposure_applied` 기록, 9:16 1080×1920 298프레임·16:9 1920×1080 299프레임 |
+| 인자 없는 첫 실행 ×2 | 저장 모드가 Photo라 Dual Aspect 검은 칸 시험에 해당 없음. 미리보기 정상 |
+| Multi Camera 8초 | 통과, 정지→원본 1.0초 |
+| Multi Camera + Horizon | 프로브가 PiP 합성을 요구해 실패하던 것. 앱은 설계대로(LITE1103·FINISH1105) 수평 보정본만 저장. 프로브 기준 수정(MCHZPIP1111) 뒤 통과(`f01`). 오디오 1ch→2ch 보정본 쓰기 확인 |
+| Multi Camera 4K60 실시간 | 60 요청이 `frame_rate_fallback`으로 30 fps 적용, 1803프레임/60초 |
+| Multi Camera HUD 실시간 5분 | 통과, 9001프레임, 정지→전부 저장 7.4초, 발열 nominal |
+| Multi Camera HUD 실시간 10분 Release(+`SHOTGUIDE_RECORDING_ACCEPTANCE`, `/private/tmp/rel-ip18-dd`) | 통과, 18002프레임, 정지→원본 10.1초·전부 22.6초, 끝까지 nominal(11/8 빌드 123은 4.94·14.33초, fair) |
+| Multi Camera 원본만 60초 | 통과 |
+| Horizon 4K 60초 LUT 없음/Berlin | 통과, 저장본 1230×922(backlog 그대로) |
+| Action 4K / Action+Berlin | 통과. Action은 cinematicExtended(1920×1440, degraded), Berlin과 함께면 손떨림 off(11/8 결정대로) |
+| 4K60 16:9 Berlin | 실시간 LUT로 저장(파생본 없음), 3606프레임/60초 |
+| Seoul 4K | 마무리 질문에 "예"로 답하면 `lut_export_source_quality` 기록(목표=원본 1.33 Mbps). 전에 없던 이유는 프로브가 "아니오"로 답했기 때문 |
+| 사진 10장 ×3 | `photo_settings_prepared` 기록, 첫 장 1.3초. 하지만 검증 실패: 원본 8064×6048, PHAsset 4032×3024(PHOTODIM1111) |
+| Video 3초 ×3 | 3/3 -11832(사진 앱 사본 열기). 20·60초는 통과 |
+| 간격 촬영 1초 ×4 | **4/4 멈춤(TLHANG1111)**. 기록기는 11프레임을 정상 완료, 이어지는 4:3 자르기 내보내기가 `video_aspect_crop_export_paused_for_capture`에서 영원히 대기. 원인: 자르기가 `stopRecording()` 안에서 돌고 내보내기 일시정지 조건 `isRecording`이 아직 true. 아래 수정 뒤 2/2 저장 |
+
+- **TLHANG1111 수정(사용자 결정: 자르기만 일시정지 제외)**: `CompositedVideoWriter.export`·`exportKeepingSourceQuality`에 `holdsForCapture`(기본 true)를 두고, 화면비 자르기만 false로 부릅니다. false인 내보내기는 일시정지 대상 수에도 들어가지 않습니다. 다른 내보내기(PiP·LUT 등)는 그대로 촬영 중 멈춥니다. 단위 테스트 `testNonHoldingExportFinishesWhileGatedAndIsNotPausable` 추가. iPhone 18 확인(`g01`, `g02`): 정지→자르기 87 ms(`video_aspect_crop_applied` 1080×1440), `timelapse_recording_finished` 11프레임, 사진 앱 저장, 프로브 completed. 같은 배치의 4:3 일반 영상(`g03`)은 저장 뒤 앱이 배경으로 가서(`capture_session_interrupted reason=1`, 사용자 기상 시간) 사진 앱 검증이 끝나지 않음 — 수정과 무관(자르기 경로를 타지 않는 촬영), 판정 무효.
+- 이번에 넣은 계측·프로브 변경(앱 동작 변경 없음, 미커밋): 간격 촬영 정지 단계 기록(`timelapse_finish_started`, `timelapse_recording_failed`, 기록기 `trace`), 자르기 내부 내보내기에 진단 연결, 손전등 Dual Aspect 프로브가 후면 광각 사용, Horizon 촬영은 PiP 기대 제외, 사진 크기 불일치 메시지에 값 표시.
+- 패키지 테스트: ShotGuideCameraKit 176건, CameraQualityKit 113건(수정 테스트 포함) 통과. BOKKI Filter는 CameraQualityKit을 쓰지 않음(검색 결과 없음).
+- 미확인: 저장본 방향(어두움), AirPods 착용 경로, MPCOMP1106 3렌즈(프로브 인자 없음), dualCapture 후면 앞 100 ms 검정.
+
 ## 2026-11-10 TestFlight 124
 
 - TestFlight 1.0.3(124): `./Scripts/testflight_release.sh --check`(13개 통과) → `./Scripts/testflight_release.sh`. UPLOAD SUCCEEDED, Delivery UUID `6b227ab3-8f92-470e-9de1-237459882117`, `processingState=VALID`, BOKKI CAM Internal 목록에 124. 기록 `build/testflight/20261110T083745Z/verification.json`, 로그 `/private/tmp/SG2801-devlogs/TF-124.log`. 커밋 `683ede0`(내용), `d74b73c`(빌드 번호).

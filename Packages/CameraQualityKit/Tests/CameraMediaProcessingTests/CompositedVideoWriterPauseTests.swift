@@ -83,4 +83,35 @@ final class CompositedVideoWriterPauseTests: XCTestCase {
         while let sample = out.copyNextSampleBuffer() { frames += CMSampleBufferGetNumSamples(sample) }
         XCTAssertEqual(frames, 30)
     }
+
+    /// TLHANG1111: the crop a stopping take waits on finishes while the gate is still on.
+    func testNonHoldingExportFinishesWhileGatedAndIsNotPausable() async throws {
+        let source = try await makeMovie(frames: 11)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        let asset = AVURLAsset(url: source)
+        let track = try await asset.loadTracks(withMediaType: .video)[0]
+        var configuration = AVVideoComposition.Configuration()
+        configuration.renderSize = CGSize(width: 120, height: 120)
+        configuration.frameDuration = CMTime(value: 1, timescale: 30)
+        var instruction = AVVideoCompositionInstruction.Configuration()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: CMTime(value: 11, timescale: 30))
+        instruction.layerInstructions = [AVVideoCompositionLayerInstruction(
+            configuration: AVVideoCompositionLayerInstruction.Configuration(assetTrack: track))]
+        configuration.instructions = [AVVideoCompositionInstruction(configuration: instruction)]
+        let composition = AVVideoComposition(configuration: configuration)
+        CompositedExportPause.install { true }
+        defer { CompositedExportPause.install { false } }
+        let wrote = try await CompositedVideoWriter.exportKeepingSourceQuality(
+            asset: asset, videoComposition: composition, outputURL: output, metadata: [], holdsForCapture: false)
+        XCTAssertTrue(wrote)
+        XCTAssertFalse(CompositedExportPause.hasPausableExport)
+        let result = AVURLAsset(url: output)
+        let reader = try AVAssetReader(asset: result)
+        let out = AVAssetReaderTrackOutput(track: try await result.loadTracks(withMediaType: .video)[0], outputSettings: nil)
+        reader.add(out)
+        reader.startReading()
+        var frames = 0
+        while let sample = out.copyNextSampleBuffer() { frames += CMSampleBufferGetNumSamples(sample) }
+        XCTAssertEqual(frames, 11)
+    }
 }

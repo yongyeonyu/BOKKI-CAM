@@ -1949,6 +1949,11 @@ extension CameraCaptureController {
         for _ in 0..<100 where !hasActiveCaptureSession { try? await Task.sleep(for: .milliseconds(100)) }
         try? await Task.sleep(for: .seconds(2))
         let poller = startTorchStatePoller()
+        // TORCHDA1111: iPhone 18's saved vertical pane is the front camera, which has no torch; share the back wide lens.
+        if let back = dualAspectLensOptions.first(where: { $0.position == .back && $0.kind == .wide }) {
+            setDualAspectLens(back.id, pane: .vertical)
+            try? await Task.sleep(for: .seconds(2))
+        }
         setDualAspectSourcePolicy(.sharedSensorCrop)
         try? await Task.sleep(for: .seconds(4))
         recordDualAspectTorchStep("shared_sensor_ready")

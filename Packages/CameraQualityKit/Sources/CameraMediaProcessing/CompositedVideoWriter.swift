@@ -18,6 +18,8 @@ private final class CompositedWriterStreams: @unchecked Sendable {
     let progress: (@Sendable (Double) -> Void)?
     let diagnostics: (@Sendable (String, [String: String]) -> Void)?
     let duration: CMTime
+    /// TLHANG1111: false for work the stopping take itself waits on; holding it for capture would never end.
+    let holdsForCapture: Bool
 
     private let audioCountLock = NSLock()
     private var writtenAudioSamples = 0
@@ -32,8 +34,10 @@ private final class CompositedWriterStreams: @unchecked Sendable {
         audioInput: AVAssetWriterInput?,
         duration: CMTime,
         progress: (@Sendable (Double) -> Void)?,
-        diagnostics: (@Sendable (String, [String: String]) -> Void)?
+        diagnostics: (@Sendable (String, [String: String]) -> Void)?,
+        holdsForCapture: Bool = true
     ) {
+        self.holdsForCapture = holdsForCapture
         self.reader = reader
         self.writer = writer
         self.videoOutput = videoOutput
@@ -123,10 +127,12 @@ public enum CompositedVideoWriter {
         requestedBitRate: Int?,
         keepsSourceQuality: Bool = false,   // SAVEHW1101: a 10-bit SDR source stays 10-bit, the rate is held
         progress: (@Sendable (Double) -> Void)?,
-        diagnostics: (@Sendable (String, [String: String]) -> Void)? = nil
+        diagnostics: (@Sendable (String, [String: String]) -> Void)? = nil,
+        holdsForCapture: Bool = true   // TLHANG1111: false for a crop the stopping take waits on
     ) async throws {
-        CompositedExportPause.began()
-        defer { CompositedExportPause.ended() }
+        // An export that never holds is not a pausable export for the camera to rely on.
+        if holdsForCapture { CompositedExportPause.began() }
+        defer { if holdsForCapture { CompositedExportPause.ended() } }
         let descriptions = try await mainVideoTrack.load(.formatDescriptions)
         guard let sourceFormat = descriptions.first else {
             throw ExportError("The output format of the selected main camera could not be read.")
@@ -283,7 +289,8 @@ public enum CompositedVideoWriter {
             audioInput: audioInput,
             duration: duration,
             progress: progress,
-            diagnostics: diagnostics
+            diagnostics: diagnostics,
+            holdsForCapture: holdsForCapture
         )
         do {
             try await withTaskCancellationHandler {
@@ -340,7 +347,8 @@ public enum CompositedVideoWriter {
         videoComposition: AVVideoComposition,
         outputURL: URL,
         metadata: [AVMetadataItem],
-        diagnostics: (@Sendable (String, [String: String]) -> Void)? = nil
+        diagnostics: (@Sendable (String, [String: String]) -> Void)? = nil,
+        holdsForCapture: Bool = true
     ) async throws -> Bool {
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
         guard videoTracks.count == 1, let track = videoTracks.first,
@@ -356,7 +364,8 @@ public enum CompositedVideoWriter {
             try await export(
                 composition: asset, videoComposition: videoComposition, mainVideoTrack: track, duration: duration,
                 outputURL: outputURL, metadata: metadata, requestedBitRate: Int(Double(rate) * share),
-                keepsSourceQuality: true, progress: nil)
+                // TLHANG1111: the inner export's pause and frame records, to see a hold during the stop.
+                keepsSourceQuality: true, progress: nil, diagnostics: diagnostics, holdsForCapture: holdsForCapture)
             diagnostics?("export_source_quality", [
                 "duration_ms": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)),
                 "source_bit_rate": String(Int(rate)), "target_bit_rate": String(Int(Double(rate) * share))
@@ -382,7 +391,7 @@ public enum CompositedVideoWriter {
         streams.diagnostics?("before_first_video_read", [:])
         while true {
             try Task.checkCancellation()
-            try await CompositedExportPause.holdIfNeeded(diagnostics: streams.diagnostics)
+            if streams.holdsForCapture { try await CompositedExportPause.holdIfNeeded(diagnostics: streams.diagnostics) }
             let readStart = clock.now
             let nextSample = streams.videoOutput.copyNextSampleBuffer()
             readDuration += readStart.duration(to: clock.now)
@@ -454,7 +463,7 @@ public enum CompositedVideoWriter {
         streams.diagnostics?("before_first_audio_read", [:])
         while true {
             try Task.checkCancellation()
-            try await CompositedExportPause.holdIfNeeded(diagnostics: nil)
+            if streams.holdsForCapture { try await CompositedExportPause.holdIfNeeded(diagnostics: nil) }
             let readStart = clock.now
             let nextSample = output.copyNextSampleBuffer()
             readDuration += readStart.duration(to: clock.now)

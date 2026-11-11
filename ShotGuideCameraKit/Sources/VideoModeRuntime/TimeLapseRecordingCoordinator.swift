@@ -86,6 +86,8 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
     private var writtenFrameCount = 0
     private var writerFailure: TimeLapseRecordingError?
     private var didFinish = false
+    /// TLHANG1111: step records for the iPhone 18 interval-shot hang. Set once before the first frame.
+    public var trace: (@Sendable (String, [String: String]) -> Void)?
 
     public init(
         outputURL: URL,
@@ -171,7 +173,18 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
 
     public func finish() async throws -> TimeLapseRecordingSummary {
         let finishStartedAt = ProcessInfo.processInfo.systemUptime
+        trace?("timelapse_coordinator_finish_entered", [:])
         let state = try beginFinish()
+        trace?("timelapse_coordinator_finish_state", [
+            "written_frames": String(state.writtenFrameCount),
+            "received_frames": String(state.receivedFrameCount),
+            "cadence_dropped_frames": String(state.cadenceDropCount),
+            "format_dropped_frames": String(state.formatDropCount),
+            "back_pressure_drops": String(state.backPressureDropCount),
+            "has_writer": String(state.writer != nil),
+            "writer_status": state.writer.map { String($0.status.rawValue) } ?? "none",
+            "failure": state.failure?.localizedDescription ?? "none"
+        ])
 
         if let failure = state.failure {
             RecordingWriterFinishOwner.cancelPreservingOutput(state.writer)
@@ -186,7 +199,12 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         }
 
         input.markAsFinished()
+        trace?("timelapse_writer_finish_requested", ["writer_status": String(writer.status.rawValue)])
         let finishCompleted = await RecordingWriterFinishOwner(writers: [writer]).finish()
+        trace?("timelapse_writer_finish_returned", [
+            "completed": String(finishCompleted), "writer_status": String(writer.status.rawValue),
+            "writer_error": writer.error?.localizedDescription ?? "none"
+        ])
         guard finishCompleted || writer.status == .completed else {
             throw TimeLapseRecordingError.captureFailed("Time-lapse writer finish callback exceeded 30 seconds; recovery media retained.")
         }

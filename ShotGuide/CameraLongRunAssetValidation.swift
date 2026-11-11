@@ -256,7 +256,10 @@ internal enum CameraLongRunAssetValidation {
         let dimensionsMatchEncoded = encodedWidth == asset.pixelWidth && encodedHeight == asset.pixelHeight
         let dimensionsMatchUpright = uprightWidth == asset.pixelWidth && uprightHeight == asset.pixelHeight
         guard dimensionsMatchEncoded || dimensionsMatchUpright else {
-            throw validationError("photo_dimensions_mismatch", "Original image dimensions differ from PHAsset metadata")
+            // PHOTODIM1111: name the values so a mismatch can be diagnosed from the report alone.
+            throw validationError("photo_dimensions_mismatch",
+                "Original image dimensions differ from PHAsset metadata: encoded \(encodedWidth)x\(encodedHeight) "
+                    + "orientation \(orientationValue) asset \(asset.pixelWidth)x\(asset.pixelHeight)")
         }
         var thumbnailPath: String?
         if let thumbnailDirectory {

@@ -766,7 +766,9 @@ final class CameraRecordingRepeatProbe {
             try await wait("cycle_\(cycle)_preview_after_cooling") { self.ready }
         }
         let previousJob = camera.recentResult?.metadata["processingJobID"]
+        // MCHZPIP1111: a Horizon take saves its leveled copies instead of a composite (LITE1103, FINISH1105).
         let expectsPIP = (mode == .dualCapture || mode == .creator) && !creatorSingle
+            && !camera.settings.horizonLockMode.isEnabled
         let wallStart = Date()
         let start = ProcessInfo.processInfo.systemUptime
         if isPerformanceSoak { probe.beginFrames(expectedFPS: camera.capability.activeVideoFrameRate) }

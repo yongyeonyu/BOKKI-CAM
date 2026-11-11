@@ -3295,6 +3295,7 @@ actor CameraCaptureService {
                     rotationAngle: effectiveCaptureRotationAngle(),
                     metadata: metadataSnapshot.quickTimeMetadataItems
                 )
+                recorder.trace = { event, fields in CameraDiagnostics.shared.record(event, fields: fields) }
                 timeLapseRecorder = recorder
                 videoDataMultiplexer.attach(recorder)
                 updateVideoDataDelegate()
@@ -3416,6 +3417,7 @@ actor CameraCaptureService {
                 rotationAngle: effectiveCaptureRotationAngle(),
                 metadata: metadataSnapshot.quickTimeMetadataItems
             )
+            recorder.trace = { event, fields in CameraDiagnostics.shared.record(event, fields: fields) }
             timeLapseRecorder = recorder
             videoDataMultiplexer.attach(recorder)
             updateVideoDataDelegate()
@@ -3718,6 +3720,11 @@ actor CameraCaptureService {
             recordingURL = nil
             recordingMetadataSnapshot = nil
             restoreIdlePreviewConfiguration(for: settings)
+            // TLHANG1111: iPhone 18 never logged timelapse_recording_finished after this point.
+            // These two records tell a hang inside finish() from an error thrown without a trace.
+            CameraDiagnostics.shared.record("timelapse_finish_started", fields: [
+                "interval_seconds": String(settings.timeLapseIntervalSeconds)
+            ])
             do {
                 let summary = try await recorder.finish()
                 let croppedURL = await Self.videoAspectCropKeepingOriginal(
@@ -3748,6 +3755,7 @@ actor CameraCaptureService {
                 return result
             } catch let error as TimeLapseRecordingError {
                 lifecycle = .failed
+                CameraDiagnostics.shared.record(error: error, event: "timelapse_recording_failed", fields: [:])
                 switch error {
                 case .notRecording:
                     throw CaptureError.notRecording
@@ -3758,6 +3766,7 @@ actor CameraCaptureService {
                 }
             } catch {
                 lifecycle = .failed
+                CameraDiagnostics.shared.record(error: error, event: "timelapse_recording_failed", fields: [:])
                 throw error
             }
         }
@@ -4100,7 +4109,10 @@ actor CameraCaptureService {
             // SAVEHW1101 (CRITFL1005): keeps the source's rate per pixel and bit depth when it can.
             let wroteAtSourceQuality = try await CompositedVideoWriter.exportKeepingSourceQuality(
                 asset: asset, videoComposition: composition, outputURL: outURL, metadata: try await asset.load(.metadata),
-                diagnostics: { CameraDiagnostics.shared.record("video_aspect_crop_\($0)", fields: $1) })
+                diagnostics: { CameraDiagnostics.shared.record("video_aspect_crop_\($0)", fields: $1) },
+                // TLHANG1111 (user: crop only): the take being stopped waits for this crop, and the capture
+                // pause waits for that take to end. iPhone 18 interval shots never saved.
+                holdsForCapture: false)
             if !wroteAtSourceQuality { try await export.export(to: outURL, as: .mov) }
         } catch {
             exportError = error
