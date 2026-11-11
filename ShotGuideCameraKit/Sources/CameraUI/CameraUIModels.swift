@@ -388,39 +388,41 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
 
             result.append((project(divider.0), project(divider.1)))
 
+            // Each quarter circle is centred on the square's corner that touches the remaining rectangle, so every
+            // centre lies on the inner side of the curve and the arcs join tangent with no cusp (y grows downward).
             let center: CGPoint
             let startAngle: CGFloat
             let endAngle: CGFloat
             switch direction {
             case 0:
-                center = CGPoint(x: square.minX, y: square.minY)
-                startAngle = .pi / 2
-                endAngle = 0
-            case 1:
-                center = CGPoint(x: square.maxX, y: square.minY)
-                startAngle = .pi
-                endAngle = .pi / 2
-            case 2:
                 center = CGPoint(x: square.maxX, y: square.maxY)
-                startAngle = -.pi / 2
-                endAngle = -.pi
-            default:
+                startAngle = .pi
+                endAngle = 3 * .pi / 2
+            case 1:
                 center = CGPoint(x: square.minX, y: square.maxY)
+                startAngle = -.pi / 2
+                endAngle = 0
+            case 2:
+                center = CGPoint(x: square.minX, y: square.minY)
                 startAngle = 0
-                endAngle = -.pi / 2
+                endAngle = .pi / 2
+            default:
+                center = CGPoint(x: square.maxX, y: square.minY)
+                startAngle = .pi / 2
+                endAngle = .pi
             }
 
-            var previous = CGPoint(
-                x: center.x + square.width * cos(startAngle),
-                y: center.y + square.width * sin(startAngle)
-            )
+            // The arc lies inside its square; clamping keeps rounding (cos 3π/2 ≠ 0) from stepping past the frame edge.
+            func arcPoint(_ angle: CGFloat) -> CGPoint {
+                CGPoint(
+                    x: min(max(center.x + square.width * cos(angle), square.minX), square.maxX),
+                    y: min(max(center.y + square.width * sin(angle), square.minY), square.maxY)
+                )
+            }
+            var previous = arcPoint(startAngle)
             for step in 1...arcSegmentCount {
                 let progress = CGFloat(step) / CGFloat(arcSegmentCount)
-                let angle = startAngle + (endAngle - startAngle) * progress
-                let next = CGPoint(
-                    x: center.x + square.width * cos(angle),
-                    y: center.y + square.width * sin(angle)
-                )
+                let next = arcPoint(startAngle + (endAngle - startAngle) * progress)
                 result.append((project(previous), project(next)))
                 previous = next
             }
