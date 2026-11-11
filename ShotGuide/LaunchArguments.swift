@@ -95,6 +95,8 @@ enum LaunchFlag {
     case uiTestPerformanceVideoOnly
     case uiTestPerformanceWaitForProcessing
     case uiTestPhysicalOrientation
+    case uiTestMultiCameraLayout
+    case uiTestMenuProbe
     case uiTestPurgeCaptureStaging
     case uiTestRecordingAspect
     case uiTestRecordingBackResolution
@@ -244,6 +246,8 @@ enum LaunchFlag {
         case .uiTestPerformanceVideoOnly: "-ShotGuideUITestPerformanceVideoOnly"
         case .uiTestPerformanceWaitForProcessing: "-ShotGuideUITestPerformanceWaitForProcessing"
         case .uiTestPhysicalOrientation: "-ShotGuideUITestPhysicalOrientation"
+        case .uiTestMultiCameraLayout: "-ShotGuideUITestMultiCameraLayout"
+        case .uiTestMenuProbe: "-ShotGuideUITestMenuProbe"
         case .uiTestPurgeCaptureStaging: "-ShotGuideUITestPurgeCaptureStaging"
         case .uiTestRecordingAspect: "-ShotGuideUITestRecordingAspect"
         case .uiTestRecordingBackResolution: "-ShotGuideUITestRecordingBackResolution"

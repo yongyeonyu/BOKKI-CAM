@@ -72,6 +72,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var gridMenu = CameraGridMenuState()
     /// OVLSHOW1029: the editor's Show checkbox; mirrors whether the edited slot is active.
     @State private var editingOverlayShown = true
+    /// OVLTAPOUT1112: the editor was opened by touching a grid line on the preview.
+    @State private var overlayEditorOpenedFromPreview = false
     @State private var overlayGridLoadError: String?
     @State private var overlayGridPhotoLoadError: String?
     @State private var showingRecentCapture = false
@@ -236,6 +238,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let _ = camera.orientationApplicationRevision
         let _ = levelRollTick
         cameraSurface
+            .cameraInViewMenuHost()   // POPINVIEW1112
             .background(.black)
             // HZFIX1029: re-render the leveled-output readouts as the roll changes (0.5° steps)
             // while Horizon is on in a still mode; the monitor's roll is not otherwise observed.
@@ -923,7 +926,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     CameraOverlayTapTarget(document: document, visibleAspectRatio: activeSinglePreviewAspectRatio,
                                            placement: singlePreviewPlacement) {
                         CameraDiagnostics.shared.record("overlay_grid_preview_tapped", fields: ["slot": String(slot.rawValue)])
-                        selectOverlayGridSlot(slot)
+                        selectOverlayGridSlot(slot, fromPreview: true)
                     }
                     .ignoresSafeArea()
                     .frame(width: camera.settings.mode == .creator ? creatorFramingFrame.width : proxy.size.width,
@@ -1415,6 +1418,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 camera.applySettings(updated)
                             }
                         ),
+                        closesOnEmptyTap: overlayEditorOpenedFromPreview,
                         onCancel: {
                             self.editingOverlayGridSlot = nil
                             self.editingOverlayPhoto = nil
@@ -2903,6 +2907,21 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     /// ZEBFIT1030: analysis overlays reset on every mode change, so a devicectl check turns them on
     /// (and sets the zoom) once the camera has settled.
     private func runDebugLaunchActions() async {
+        // GRIDNIGHT1112: `-ShotGuideUITestMultiCameraLayout <layout>` picks a Multi Camera layout once the camera has
+        // settled, the same call as the layout menu, so each layout's preview can be checked without a finger.
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = LaunchArguments.index(in: arguments, .uiTestMultiCameraLayout),
+           arguments.indices.contains(index + 1),
+           let layout = MultiCameraLayout(rawValue: arguments[index + 1]) {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(4))
+                camera.setMultiCameraLayout(layout)
+                CameraDiagnostics.shared.record("ui_test_multicam_layout_set", fields: [
+                    "requested": layout.rawValue, "applied": camera.multiCameraLayout.rawValue,
+                    "mode": camera.settings.mode.rawValue
+                ])
+            }
+        }
         // ZEBFIT1030: analysis overlays reset on every mode change, so a devicectl check
         // turns the zebra on once the camera has settled.
         if LaunchArguments.has(.debugPNGSelfTest) {
@@ -3263,7 +3282,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onGuides: {},
             onEdit: { isWaveformEditing.toggle() },
             onResourceStatus: { showingResourceStatus = true },
-            onOverlayGridSlot: selectOverlayGridSlot,
+            onOverlayGridSlot: { selectOverlayGridSlot($0) },
             onOverlayGridPhotoSelected: importOverlayGridPhoto,
             onOverlayGridPhotoRemoved: removeOverlayGridPhoto,
             onOverlaySlotToggle: toggleOverlaySlot,
@@ -3864,7 +3883,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             : min(sourceRatio, 1 / sourceRatio)
     }
 
-    private func selectOverlayGridSlot(_ slot: CameraOverlayGridSlot) {
+    private func selectOverlayGridSlot(_ slot: CameraOverlayGridSlot, fromPreview: Bool = false) {
+        overlayEditorOpenedFromPreview = fromPreview   // OVLTAPOUT1112
         guard overlayGridLibrary.document(for: slot) != nil else {
             controlsExpanded = false
             editingOverlayShown = true
@@ -4111,7 +4131,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 .buttonStyle(.plain)
                 .foregroundStyle(previewCustomization.enabled.contains("photo") ? .yellow : .white)
                 .accessibilityIdentifier("shotguide.camera.multiPhotoCustom")
-                .popover(isPresented: $showingMultiPhotoCustomMenu, arrowEdge: .top) {
+                .cameraInViewMenu(isPresented: $showingMultiPhotoCustomMenu, arrowEdge: .top) {
                     CameraBoundedScrollContent(maxHeight: CameraSettingsUIStyle.boundedPopoverMaximumHeight) {
                         customPreviewLayoutMenu { showingMultiPhotoCustomMenu = false }
                     }

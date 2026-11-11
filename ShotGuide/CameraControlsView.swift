@@ -2772,11 +2772,7 @@ struct CameraControlsView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.white)
             .cameraSettingsRowSurface()
-            .popover(
-                isPresented: $isPresented,
-                attachmentAnchor: .rect(.bounds),
-                arrowEdge: .bottom
-            ) {
+            .cameraInViewMenu(isPresented: $isPresented, arrowEdge: .bottom) {
                 CameraBoundedScrollContent(maxHeight: maxHeight) {
                     content()
                 }

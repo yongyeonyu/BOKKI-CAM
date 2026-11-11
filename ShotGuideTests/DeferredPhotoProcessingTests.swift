@@ -412,7 +412,10 @@ final class DeferredPhotoProcessingTests: XCTestCase {
         ))
         let samplePoints = [CGPoint(x: 16, y: 16), CGPoint(x: 48, y: 16)]
         let originalPixels = try samplePoints.map { try rgbaPixel(from: imageData, at: $0) }
-        let items = try await CameraLUTLibrary().load().filter { !$0.isIdentity && !$0.isUserImported }
+        // LUTRECIPE1102: Custom is the look the user tunes and starts neutral, so it is not expected to change pixels.
+        let items = try await CameraLUTLibrary().load().filter {
+            !$0.isIdentity && !$0.isUserImported && $0.id != CameraLUTRecipe.customIdentifier
+        }
         // LUTNAME1031: the bundled city looks keep growing; every one of them must change the pixels.
         XCTAssertFalse(items.isEmpty)
         for item in items {
@@ -1317,12 +1320,15 @@ final class RVWAP1015AFinalOnlyCompositionPhotosTests: XCTestCase {
 
         let priorityIdentifiers = try await processing.processPriority(takeID: takeID)
         XCTAssertTrue(priorityIdentifiers.isEmpty)
-        XCTAssertTrue(calls.createdKeys.isEmpty, "Priority must keep role derivatives local until composition exists")
+        // OUTDEF1102 (1903d9a): "saved alongside any composition, in every setting" — Processed means the same in every
+        // mode, so the three role derivatives go to Photos in the priority pass, before the composition exists.
+        let derivativeCalls = [["derivative:rear-tele"], ["derivative:rear-ultra"], ["derivative:rear-wide"]]
+        XCTAssertEqual(calls.createdKeys, derivativeCalls)
 
         var manifest = try readManifest(at: manifestURL)
         XCTAssertEqual(manifest["publishOriginalToPhotos"] as? Bool, false)
         XCTAssertTrue((manifest["originalPhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
-        XCTAssertTrue((manifest["derivativePhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertEqual(Set((manifest["derivativePhotoLibraryIdentifiers"] as? [String: String] ?? [:]).keys), Set(["rear-ultra", "rear-wide", "rear-tele"]))
         let derivativeFiles = try XCTUnwrap(manifest["derivativeFiles"] as? [String: String])
         XCTAssertEqual(Set(derivativeFiles.keys), Set(["rear-ultra", "rear-wide", "rear-tele"]))
         for relativePath in derivativeFiles.values {
@@ -1335,24 +1341,25 @@ final class RVWAP1015AFinalOnlyCompositionPhotosTests: XCTestCase {
         manifest = try readManifest(at: manifestURL)
         XCTAssertFalse((manifest["compositionFiles"] as? [String: String] ?? [:]).isEmpty)
         XCTAssertTrue((manifest["originalPhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
-        XCTAssertTrue((manifest["derivativePhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
-        XCTAssertEqual(calls.createdKeys, [["composition:ultraWide"]])
+        XCTAssertEqual(Set((manifest["derivativePhotoLibraryIdentifiers"] as? [String: String] ?? [:]).keys), Set(["rear-ultra", "rear-wide", "rear-tele"]))
+        XCTAssertEqual(calls.createdKeys, derivativeCalls + [["composition:ultraWide"]])
         XCTAssertTrue(FileManager.default.fileExists(atPath: manifestURL.path))
 
         try await processing.retryQueueJob(takeID)
         manifest = try readManifest(at: manifestURL)
         XCTAssertEqual(manifest["stage"] as? String, "completed")
         XCTAssertTrue((manifest["originalPhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
-        XCTAssertTrue((manifest["derivativePhotoLibraryIdentifiers"] as? [String: String] ?? [:]).isEmpty)
+        XCTAssertEqual(Set((manifest["derivativePhotoLibraryIdentifiers"] as? [String: String] ?? [:]).keys), Set(["rear-ultra", "rear-wide", "rear-tele"]))
         XCTAssertEqual(
             manifest["compositionPhotoLibraryIdentifiers"] as? [String: String],
-            ["ultraWide": "composition-final-1"]
+            ["ultraWide": "composition-final-4"]   // the fourth asset: three derivatives came first
         )
-        XCTAssertEqual(calls.createdKeys, [["composition:ultraWide"], ["composition:ultraWide"]])
+        XCTAssertEqual(calls.createdKeys, derivativeCalls + [["composition:ultraWide"], ["composition:ultraWide"]])
 
         let finalIdentifiers = try await processing.processPriority(takeID: takeID)
-        XCTAssertEqual(finalIdentifiers, ["composition-final-1"])
-        XCTAssertEqual(calls.savedIdentifiers, [["composition-final-1"]])
+        XCTAssertEqual(finalIdentifiers, ["composition-final-4"])
+        XCTAssertEqual(calls.savedIdentifiers, [["composition-final-1"], ["composition-final-2"], ["composition-final-3"],
+                                                ["composition-final-4"]])
     }
 
     private func makeThreeRearRoleStagedResult() throws -> MultiPhotoStagedResult {

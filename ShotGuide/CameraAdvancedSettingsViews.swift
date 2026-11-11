@@ -132,11 +132,7 @@ struct CameraBoundedPopoverButton<Label: View, Content: View>: View {
             label()
         }
         .buttonStyle(.plain)
-        .popover(
-            isPresented: $isPresented,
-            attachmentAnchor: .rect(.bounds),
-            arrowEdge: .bottom
-        ) {
+        .cameraInViewMenu(isPresented: $isPresented, arrowEdge: .bottom) {
             CameraBoundedScrollContent(maxHeight: CameraSettingsUIStyle.boundedPopoverMaximumHeight) {
                 content { isPresented = false }
             }

@@ -799,7 +799,9 @@ final class CameraProcessingTests: XCTestCase {
                 try await service.startRecording(settings: settings)
                 try await Task.sleep(for: .seconds(2))
                 let readback = await service.stabilizationProbeReadback()
-                XCTAssertEqual(try XCTUnwrap(Double(readback["device_fps"] ?? "")), 60, accuracy: 0.1)
+                // The probe readback exists only on a host launched with `-ShotGuideUITestPerformance
+                // -ShotGuideUITestPerformanceStabilization`; the saved movie's rate is checked below either way.
+                if let deviceFPS = Double(readback["device_fps"] ?? "") { XCTAssertEqual(deviceFPS, 60, accuracy: 0.1) }
                 let result = try await service.stopRecording(deferPostProcessing: true)
                 XCTAssertFalse(result.savedToPhotos)
                 let url = try XCTUnwrap(result.fileURL)
@@ -1369,6 +1371,7 @@ final class CameraProcessingTests: XCTestCase {
         var nativePreview: CameraNativePreviewLayerReference?
         do {
             var started = false
+            var firstRaster: [String: CaptureVideoResolution?] = [:]
             for mode in [CameraMode.video, .creator] {
                 for choice in VideoStabilizationChoice.userChoices {
                     var settings = ShotGuideCaptureSettings.default
@@ -1425,12 +1428,24 @@ final class CameraProcessingTests: XCTestCase {
                                   "choice=\(choice.rawValue) preferred=\(preferredMode)")
                     XCTAssertEqual(settled.activeVideoStabilizationModeRawValue ?? -99, preferredMode,
                                    "The applied mode must match the resolved rung before the button is pressed")
-                    XCTAssertEqual(settled.activeVideoResolution, settings.videoResolution)
+                    // IP11NIGHT1101 (1903d9a): the default 4:3 take reads a 4:3 sensor format of the requested width
+                    // (1920 x 1440) and the writer crops it, so the raster is that format's, not 16:9. What matters here
+                    // is that a stabilization choice never changes it.
+                    XCTAssertEqual(settled.activeVideoResolution?.width, settings.videoResolution.width)
+                    let rasterKey = mode.rawValue
+                    // FILLW1027: Action falls back to its own stabilizable format (1920 x 1440 on iPhone 18 Pro Max).
+                    if choice == .action {
+                    } else if let first = firstRaster[rasterKey] {
+                        XCTAssertEqual(settled.activeVideoResolution, first, "\(mode.rawValue)/\(choice.rawValue)")
+                    } else {
+                        firstRaster[rasterKey] = settled.activeVideoResolution
+                    }
                     XCTAssertEqual(settled.activeVideoFrameRate ?? 0, 30, accuracy: 0.1)
                     let preview = try XCTUnwrap(nativePreview)
                     let connection = try XCTUnwrap(preview.layer.connection)
                     if connection.isVideoStabilizationSupported {
-                        XCTAssertEqual(connection.preferredVideoStabilizationMode.rawValue, 4)
+                        // ACTMODE1024 (84fdea7): an explicit Off resolves to Off on the preview too.
+                        XCTAssertEqual(connection.preferredVideoStabilizationMode.rawValue, choice == .off ? 0 : 4)
                     }
                     rows.append(["mode": mode.rawValue, "choice": choice.rawValue,
                                  "preferred": String(settled.preferredVideoStabilizationModeRawValue ?? -99),
@@ -1480,7 +1495,9 @@ final class CameraProcessingTests: XCTestCase {
         }
         var attachmentID: UUID?
         do {
-            var firstFormats: [String: String]?
+            // ACTPER1005: a stabilization rung (.standard, .cinematicExtended) may pick another format with the same
+            // raster and cadence; warm reuse keeps the format per rung, and the 30 fps cadence always.
+            var firstFormats: [Int: [String: String]] = [:]
             for choice in [VideoStabilizationChoice.off, .low, .high, .auto, .action, .off] {
                 let requested = VideoModeStabilizationPolicy.preference(for: choice)
                 let start = ProcessInfo.processInfo.systemUptime
@@ -1498,7 +1515,10 @@ final class CameraProcessingTests: XCTestCase {
                 let currentConfiguration = await service.currentVideoConfiguration()
                 let applied = try XCTUnwrap(currentConfiguration)
                 let formats = ["front": applied.frontFormatID ?? "nil", "back": applied.backFormatID ?? "nil"]
-                if let firstFormats { XCTAssertEqual(formats, firstFormats) } else { firstFormats = formats }
+                let hint = (requested == .off || requested == .automatic) ? 0 : requested.modeRawValue
+                if let first = firstFormats[hint] { XCTAssertEqual(formats, first, "\(choice)") } else { firstFormats[hint] = formats }
+                XCTAssertEqual(applied.applied.frameRate(for: .front), 30, accuracy: 0.1)
+                XCTAssertEqual(applied.applied.frameRate(for: .back), 30, accuracy: 0.1)
                 XCTAssertEqual(applied.applied.processingMode, .hardwareOnly)
                 XCTAssertEqual(applied.frontWidth, 1920)
                 XCTAssertEqual(applied.frontHeight, 1080)
@@ -1961,7 +1981,14 @@ final class CameraProcessingTests: XCTestCase {
         let finished = try XCTUnwrap(events.first { $0.event == "composition_continued_task_completed" })
         let resource = try XCTUnwrap(accepted.fields["resource"])
         XCTAssertEqual(started.fields["resource"], resource)
-        XCTAssertEqual(rendered.fields["renderer"], resource)
+        // SAVEHW1101 (1903d9a, user: use the hardware): on screen the GPU renders under any grant (a job restarts on the
+        // CPU if the app leaves); off screen the renderer must never exceed what the system granted.
+        let onScreen = await MainActor.run { UIApplication.shared.applicationState == .active }
+        if resource == "gpu" || !onScreen {
+            XCTAssertEqual(rendered.fields["renderer"], resource)
+        } else {
+            XCTAssertTrue(["gpu", "cpu"].contains(rendered.fields["renderer"] ?? ""))
+        }
         XCTAssertEqual(finished.fields["resource"], resource)
         XCTAssertEqual(finished.fields["cancelled"], "false")
         if supportsGPU {
@@ -1990,7 +2017,7 @@ final class CameraProcessingTests: XCTestCase {
         let movieAttachment = XCTAttachment(contentsOfFile: try XCTUnwrap(result.urls.first))
         movieAttachment.name = "BGGPU1003A-OS-granted-composition.mov"
         movieAttachment.lifetime = .keepAlways; add(movieAttachment)
-        print("BGGPU1003A supportedGPU=\(supportsGPU) OSGranted=\(resource) renderer=\(resource) 320x240@30 duration=\(duration.seconds) Photos=1")
+        print("BGGPU1003A supportedGPU=\(supportsGPU) OSGranted=\(resource) renderer=\(rendered.fields["renderer"] ?? "nil") onScreen=\(onScreen) 320x240@30 duration=\(duration.seconds) Photos=1")
         print("PIPBG1003A continued coordinator completion=1 Photos=1; verify accepted/started/completed OS events in this test log")
     }
 
@@ -2862,10 +2889,12 @@ final class CameraProcessingTests: XCTestCase {
             vectorscopeEnabled: false
         )
         view.layoutIfNeeded()
-        let histogramLayer = try XCTUnwrap(
-            view.layer.sublayers?.compactMap { $0 as? CAShapeLayer }.dropFirst().first
-        )
-        XCTAssertNil(histogramLayer.path)
+        // SCOPES1030 moved the histogram from shape layers on this view to a scope widget fed by
+        // `AnalysisScopeStore`; the analysis this view publishes is that store's snapshot.
+        let store = AnalysisScopeStore.shared
+        store.snapshot = nil
+        defer { store.snapshot = nil }
+        XCTAssertNil(store.snapshot)
 
         let source = try makePixelBuffer(width: 16, height: 16)
         var formatDescription: CMVideoFormatDescription?
@@ -2915,13 +2944,13 @@ final class CameraProcessingTests: XCTestCase {
             vectorscopeEnabled: false
         )
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertNil(histogramLayer.path, "A's queued analysis must not publish after switching to B")
+        XCTAssertNil(store.snapshot, "A's queued analysis must not publish after switching to B")
 
         for index in 0...cadence.analysisSampleStride {
             try send(driverB, index: index)
         }
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertNotNil(histogramLayer.path, "B's analysis must still publish")
+        XCTAssertNotNil(store.snapshot, "B's analysis must still publish")
         view.disconnect()
     }
 
@@ -3066,7 +3095,12 @@ final class CameraProcessingTests: XCTestCase {
 
     func testLUTSET0908BundledLooksAreCompleteAndDistinct() async throws {
         let items = try await CameraLUTLibrary().load().filter { !$0.isUserImported }
-        XCTAssertEqual(Array(items.map(\.name).dropFirst().prefix(47)), ["Seoul", "Jeju", "Sapporo", "Santorini", "Copenhagen", "Bangkok", "Rome", "Paris", "Havana", "Marrakech", "Los Angeles", "Miami", "Prague", "Tokyo", "Hanoi", "Kyoto", "Zurich", "Barcelona", "Budapest", "Bali", "Sydney", "Maldives", "Nice", "Oslo", "Helsinki", "Stockholm", "Tromso", "Berlin", "Dublin", "Vienna", "Istanbul", "Reykjavik", "Singapore", "Amsterdam", "Dubai", "Las Vegas", "Brussels", "Rio", "Florence", "Mumbai", "Mexico City", "Montreal", "Porto", "Manila", "Naples", "Cape Town", "New York"])
+        // LUTSTEP1111: the high-performance looks are listed only on a phone that runs them (iPhone 18 class).
+        let highPerformance: Set<String> = ["Athens", "Edinburgh", "London", "Seville", "Marseille"]
+        let expected = ["Seoul", "Jeju", "Sapporo", "Santorini", "Copenhagen", "Bangkok", "Rome", "Paris", "Havana", "Marrakech", "Los Angeles", "Miami", "Prague", "Tokyo", "Hanoi", "Kyoto", "Zurich", "Barcelona", "Budapest", "Bali", "Sydney", "Maldives", "Nice", "Oslo", "Helsinki", "Stockholm", "Tromso", "Berlin", "Dublin", "Vienna", "Istanbul", "Reykjavik", "Athens", "Edinburgh", "London", "Singapore", "Amsterdam", "Dubai", "Las Vegas", "Seville", "Marseille", "Brussels", "Rio", "Florence", "Mumbai", "Mexico City", "Montreal", "Porto", "Manila", "Naples", "Cape Town", "New York"]
+            .filter { CameraLUTHighPerformance.isEnabled || !highPerformance.contains($0) }
+        XCTAssertEqual(Array(items.map(\.name).dropFirst().prefix(expected.count)), expected)
+        XCTAssertEqual(items.last?.id, CameraLUTRecipe.customIdentifier, "Custom, the look the user tunes, comes last")
         XCTAssertEqual(items.first?.id, "identity")
         let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let swatches = [(0.18, 0.18, 0.18), (0.65, 0.42, 0.30), (0.15, 0.40, 0.65), (0.25, 0.55, 0.20)]
@@ -3088,7 +3122,10 @@ final class CameraProcessingTests: XCTestCase {
                 XCTAssertEqual(try pixel(from: zero, at: .zero), try pixel(from: source, at: .zero))
                 signature += try pixel(from: output, at: .zero)
             }
-            XCTAssertFalse(signatures.contains(signature), "Duplicate look: \(item.name)")
+            // LUTRECIPE1102: Custom starts from the user's own settings (neutral by default), so it may match identity.
+            if item.id != CameraLUTRecipe.customIdentifier {
+                XCTAssertFalse(signatures.contains(signature), "Duplicate look: \(item.name)")
+            }
             signatures.append(signature)
         }
     }
@@ -3282,9 +3319,15 @@ final class CameraProcessingTests: XCTestCase {
         CVPixelBufferUnlockBaseAddress(depth, [])
         let normalized = try XCTUnwrap(PhotoDepthMapNormalizer.encode(depth))
         XCTAssertGreaterThan(normalized.validPixelRatio, 0.7)
-        let result = PortraitLightingRenderer.renderPortraitPhoto(imageData: sourceData,
+        // OFFBLUR1030 (10/30): with depth and an aperture the still takes Apple's depth blur; the depth decides near
+        // and far, no person is inferred from it.
+        let depthBlur = PortraitLightingRenderer.renderPortraitPhoto(imageData: sourceData,
             apertureFNumber: 1.4, effect: .natural, intensity: 1,
             depthData: normalized.data, codec: .jpeg)
+        XCTAssertEqual(depthBlur.maskSource, "depth_blur_ci")
+        // Without depth the person mask decides, and a picture with no person gets no invented one and no blur.
+        let result = PortraitLightingRenderer.renderPortraitPhoto(imageData: sourceData,
+            apertureFNumber: 1.4, effect: .natural, intensity: 1, codec: .jpeg)
         XCTAssertFalse(result.backgroundBlurApplied)
         XCTAssertEqual(result.status.unavailableReason, .personMaskUnavailable)
         XCTAssertEqual(result.maskSource, "unavailable")
@@ -3305,7 +3348,8 @@ final class CameraProcessingTests: XCTestCase {
             let result = PortraitLightingRenderer.renderPortraitPhoto(imageData: sourceData,
                 apertureFNumber: 1.4, effect: .natural, intensity: 1,
                 depthData: maskData, portraitEffectsMatteData: maskData, codec: codec)
-            XCTAssertEqual(result.maskSource, PortraitLightingMaskSource.portraitEffectsMatte.rawValue)
+            // OFFBLUR1030: depth and an aperture take Apple's depth blur, with the matte keeping the subject sharp.
+            XCTAssertEqual(result.maskSource, "depth_blur_ci")
             XCTAssertTrue(result.backgroundBlurApplied)
             let output = try XCTUnwrap(CIImage(data: result.data, options: [.applyOrientationProperty: true]))
             XCTAssertEqual(output.extent, extent)
@@ -3401,7 +3445,13 @@ final class CameraProcessingTests: XCTestCase {
             .cropped(to: CGRect(x: 3, y: 2, width: 1, height: 1))
         let frame = blue.composited(over: green.composited(over: source))
         let library = try await CameraLUTLibrary().load()
-        let builtIns = library.filter { !$0.isIdentity && !$0.isUserImported }
+        // LUTFORM1101 / STYLIZE1102 (0571006, d9700e2): paper fibre is pinned to the canvas and stylize grain is reseeded
+        // per call, so those looks cannot match across orientations pixel for pixel; the rest must.
+        let builtIns = library.filter { item in
+            guard !item.isIdentity, !item.isUserImported else { return false }
+            let finish = CameraLUTFinish.finish(forIdentifier: item.cube.descriptor.identifier)
+            return (finish?.paper ?? 0) <= 0 && finish?.stylize == nil
+        }
         let imported = CameraLUTItem(cube: try CubeLUTParser().parse(
             "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1",
             identifier: "user-orientation-fixture"
@@ -4481,6 +4531,12 @@ final class CameraProcessingTests: XCTestCase {
         let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         try XCTSkipUnless(authorization == .authorized || authorization == .limited,
                           "Requires real Photos transaction and readback")
+        // SAVEFMT1030: the save container is process-wide and follows the host's stored choice; an MP4 pass-through
+        // drops the QuickTime track names this test reads. It checks the MOV original, so pin MOV for the test.
+        var movSettings = ShotGuideCaptureSettings.default
+        movSettings.videoContainerChoice = .mov
+        SaveFormatConverter.update(from: movSettings)
+        defer { SaveFormatConverter.update(from: .default) }
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                   appropriateFor: nil, create: true)
         let directory = support.appendingPathComponent("ShotGuide/A18MIC1005-\(UUID().uuidString)")
@@ -5293,9 +5349,12 @@ final class CameraProcessingTests: XCTestCase {
             CVPixelBufferGetPixelFormatType(previewBuffer),
             kCVPixelFormatType_OneComponent8
         )
+        // CPUPROF1030: the live preview keeps every second pixel, so the 8-wide depth becomes 4 wide; the far half
+        // starts at x = 2 (source x = 4), and x = 6 lies past the edge.
+        XCTAssertEqual(CVPixelBufferGetWidth(previewBuffer), 4)
         let previewImage = CIImage(cvPixelBuffer: previewBuffer)
-        let previewNear = try pixel(from: previewImage, at: CGPoint(x: 1, y: 0))
-        let previewFar = try pixel(from: previewImage, at: CGPoint(x: 6, y: 0))
+        let previewNear = try pixel(from: previewImage, at: CGPoint(x: 0, y: 0))
+        let previewFar = try pixel(from: previewImage, at: CGPoint(x: 3, y: 0))
         XCTAssertLessThan(Int(previewNear[0]), 16)
         XCTAssertGreaterThan(Int(previewFar[0]), 239)
     }
@@ -8131,10 +8190,12 @@ final class CameraProcessingTests: XCTestCase {
         try pixel(from: image, at: .zero)
     }
 
+    private static let pixelContext = CIContext(options: [.cacheIntermediates: false])
+
     private func pixel(from image: CIImage, at point: CGPoint) throws -> [UInt8] {
         let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         var bytes = [UInt8](repeating: 0, count: 4)
-        CIContext(options: [.cacheIntermediates: false]).render(
+        Self.pixelContext.render(
             image,
             toBitmap: &bytes,
             rowBytes: 4,

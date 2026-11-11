@@ -81,11 +81,7 @@ struct DualPreviewLayoutBar: View {
                         .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
-                .popover(
-                    isPresented: $isRideHUDMenuPresented,
-                    attachmentAnchor: .rect(.bounds),
-                    arrowEdge: .top
-                ) {
+                .cameraInViewMenu(isPresented: $isRideHUDMenuPresented, arrowEdge: .top) {
                     rideHUDMenu
                 }
                 .accessibilityLabel("GPS HUD")
@@ -110,7 +106,7 @@ struct DualPreviewLayoutBar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .popover(isPresented: $isPrompterMenuPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                .cameraInViewMenu(isPresented: $isPrompterMenuPresented, arrowEdge: .top) {
                     prompterMenu
                 }
                 .disabled(isRideHUDEditing || isCustomLayoutEditing)

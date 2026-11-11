@@ -41,6 +41,9 @@ actor DualAspectLensCaptureService {
         )
     }
 
+    /// GRIDNIGHT1112: the Dual Aspect session, recognised without waiting on the actor.
+    nonisolated func owns(_ object: AnyObject) -> Bool { runtime.owns(object) }
+
     func setAudioWaveformMeter(_ meter: AudioWaveformMeter) async {
         audioWaveformMeter = meter
         await runtime.setWaveformSampleHandler(

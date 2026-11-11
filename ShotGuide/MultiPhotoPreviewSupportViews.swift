@@ -153,7 +153,16 @@ func multiPhotoContentRect(
     in bounds: CGRect
 ) -> CGRect {
     let target = cameraPreviewWidthFitRect(aspectRatio: targetAspectRatio, in: bounds)
-    return cameraPreviewWidthFitRect(aspectRatio: sourceAspectRatio, in: target)
+    // GRIDNIGHT1112: the Metal draw scales the picture to fit inside the target (`min` of the two scales), so a
+    // picture taller than the target (the phone held sideways) is pillarboxed. Grid, overlay, focus taps and the
+    // reticle use this rectangle, so it is the fitted one, not one overflowing the tile.
+    guard let sourceAspectRatio, sourceAspectRatio.isFinite, sourceAspectRatio > 0,
+          target.width > 0, target.height > 0 else { return target }
+    if sourceAspectRatio >= target.width / target.height {
+        return cameraPreviewWidthFitRect(aspectRatio: sourceAspectRatio, in: target)
+    }
+    let width = target.height * sourceAspectRatio
+    return CGRect(x: target.midX - width / 2, y: target.minY, width: width, height: target.height)
 }
 
 /// WIDTHFIT1025: the shared "가로 맞춤" rule — the image matches the slot's width and the height

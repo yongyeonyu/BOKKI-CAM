@@ -669,7 +669,8 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(read.samples[1].mediaSeconds, 2.5)
         XCTAssertEqual(read.samples[1].configuration.pipRect.x, 0.1, accuracy: 0.0001)
         XCTAssertEqual(PiPVideoLayoutSample.configuration(at: 3, samples: read.samples, fallback: .frontMain).pipRect.y, 0.6, accuracy: 0.0001)
-        XCTAssertFalse(PiPRecordingPolicy.composesInRealtime)
+        // MULTILUT1103 changed the policy: a phone with the room for it composes while recording, so whether this
+        // phone composes in real time is the device table's call, not a fixed false. The sidecar is written either way.
     }
 
     func testSTORCLR1104OnlyCopiesAreNeverRemovedByDefault() {
@@ -1806,19 +1807,19 @@ final class CameraFeatureModelsTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         let item = try XCTUnwrap(controller.availableLUTs.first { !$0.isIdentity })
-        XCTAssertNil(controller.activeRegionalLUT)
+        // Person/background looks are switched off (`supportsRegionalLUT` is false): a selection is for the whole
+        // frame and no regional look is ever active.
+        XCTAssertFalse(controller.supportsRegionalLUT)
         controller.selectEditingLUT(item.id)
-        XCTAssertTrue(controller.activeRegionalLUT?.hasEffect == true)
-        controller.setEditingLUTIntensity(0)
-        XCTAssertNil(controller.activeRegionalLUT)
         controller.setEditingLUTIntensity(1)
-        XCTAssertTrue(controller.activeRegionalLUT?.hasEffect == true)
-        controller.selectEditingLUT("identity")
         XCTAssertNil(controller.activeRegionalLUT)
-        controller.setLUTEditingTarget(.all)
-        controller.selectEditingLUT(item.id)
-        XCTAssertNil(controller.activeRegionalLUT)
+        // VIDLIVE1112 (user): Cinematic cannot grade while recording, so no look applies there, on the viewfinder either.
+        XCTAssertNil(controller.activePreviewLUT)
+        // The same selection applies in Photo.
+        controller.settings.mode = .photo
         XCTAssertEqual(controller.activePreviewLUT?.id, item.id)
+        controller.selectEditingLUT("identity")
+        XCTAssertNil(controller.activePreviewLUT)
     }
 
     @MainActor
@@ -7117,8 +7118,15 @@ extension CameraFeatureModelsTests {
         let session = await executor.session
         let view = CameraPreviewView(frame: .zero)
         var delivered: [CameraNativePreviewLayerReference] = []
+        // 06d3833: a bind is requested after the preview's settle window, and a cancel inside that window sends
+        // nothing. The first request is therefore held in flight (as the capture actor would hold it) so the
+        // preparing transition cancels a pending request, which is what this test is about.
+        var holdsFirstRequest = true
         view.onBindingRequest = { reference in
             delivered.append(reference)
+            if delivered.count == 1 {
+                while holdsFirstRequest { try? await Task.sleep(for: .milliseconds(5)) }
+            }
             return .superseded
         }
         func configure(allowed: Bool, generation: Int) {
@@ -7127,8 +7135,9 @@ extension CameraFeatureModelsTests {
                            usesHorizonLevelRotation: false)
         }
         configure(allowed: true, generation: 1)
-        configure(allowed: false, generation: 2)
         try await waitForPRVCRS1003 { delivered.contains { $0.request.session != nil } }
+        configure(allowed: false, generation: 2)
+        holdsFirstRequest = false
         let staleRequest = try XCTUnwrap(delivered.first { $0.request.session != nil })
         let stale = await executor.apply(staleRequest)
         XCTAssertEqual(stale, .superseded)

@@ -42,7 +42,7 @@ struct ExposureStatusControl: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+        .cameraInViewMenu(isPresented: $isPresented, arrowEdge: .top) {
             // EXPICN1031: same chrome as the other top-bar menus — headline title,
             // Auto/Manual as choice rows, then the slider for the selected mode.
             CameraBoundedScrollContent {

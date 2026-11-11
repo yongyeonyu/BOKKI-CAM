@@ -188,11 +188,7 @@ struct SensorPreviewMenuView: View {
         .accessibilityLabel("Sensor settings")
         .accessibilityValue(summary)
         .accessibilityIdentifier("shotguide.sensorMenu.\(sensorID)")
-        .popover(
-            isPresented: $isPresented,
-            attachmentAnchor: .rect(.bounds),
-            arrowEdge: arrowEdge
-        ) {
+        .cameraInViewMenu(isPresented: $isPresented, arrowEdge: arrowEdge) {
             ScrollView {
                 menuPage
                     .padding(8)

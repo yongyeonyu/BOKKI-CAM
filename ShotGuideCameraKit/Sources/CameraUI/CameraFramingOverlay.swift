@@ -285,15 +285,7 @@ public struct CameraFramingOverlay: View {
     }
 
     private func goldenRatioStrokeStyle(for layer: CameraGridLayer) -> CameraOverlayStrokeStyle {
-        guard case .preset(let preset) = layer.kind, preset.drawsSolid,
-              layer.strokeStyle == .defaultGrid else {
-            return layer.strokeStyle
-        }
-        return CameraOverlayStrokeStyle(
-            color: .gridWhite,
-            lineWidth: layer.strokeStyle.lineWidth,
-            dash: []
-        )
+        layer.displayStrokeStyle
     }
 
     private func vectorOverlay(

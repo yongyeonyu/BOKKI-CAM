@@ -582,13 +582,18 @@ public enum CameraGridLayerKind: Codable, Equatable, Sendable {
                 max(dimension, Self.minimumDimension),
                 Self.maximumDimension
             )
-            let fractions = (1..<resolvedDimension).map { CGFloat($0) / CGFloat(resolvedDimension) }
-            return fractions.flatMap { fraction in
-                [
-                    (CGPoint(x: fraction * size.width, y: 0), CGPoint(x: fraction * size.width, y: size.height)),
-                    (CGPoint(x: 0, y: fraction * size.height), CGPoint(x: size.width, y: fraction * size.height))
-                ]
-            }
+            return Self.evenSegments(dimension: resolvedDimension, in: size)
+        }
+    }
+
+    /// The inner lines of an even `dimension` × `dimension` grid: each vertical, then its horizontal.
+    static func evenSegments(dimension: Int, in size: CGSize) -> [(CGPoint, CGPoint)] {
+        (1..<max(dimension, 1)).flatMap { index -> [(CGPoint, CGPoint)] in
+            let fraction = CGFloat(index) / CGFloat(dimension)
+            return [
+                (CGPoint(x: fraction * size.width, y: 0), CGPoint(x: fraction * size.width, y: size.height)),
+                (CGPoint(x: 0, y: fraction * size.height), CGPoint(x: size.width, y: fraction * size.height))
+            ]
         }
     }
 }
@@ -657,6 +662,13 @@ public struct CameraGridLayer: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var resolvedDimension: Int? { kind.resolvedDimension }
+
+    /// GRIDNIGHT1112: the style the line is drawn with. Guides of curves and diagonals read badly dashed, so a
+    /// solid preset on the default style is drawn solid on every preview, not only the single one.
+    public var displayStrokeStyle: CameraOverlayStrokeStyle {
+        guard case .preset(let preset) = kind, preset.drawsSolid, strokeStyle == .defaultGrid else { return strokeStyle }
+        return CameraOverlayStrokeStyle(color: .gridWhite, lineWidth: strokeStyle.lineWidth, dash: [])
+    }
 
     public var isRenderable: Bool {
         guard isVisible else { return false }

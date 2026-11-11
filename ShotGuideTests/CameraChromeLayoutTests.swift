@@ -226,4 +226,25 @@ final class CameraChromeLayoutTests: XCTestCase {
         XCTAssertEqual(cameraPreviewWidthFitRect(aspectRatio: nil, in: slot), slot)
         XCTAssertEqual(cameraPreviewWidthFitRect(aspectRatio: 0, in: slot), slot)
     }
+
+    /// GRIDNIGHT1112: a Multi Photo tile's picture is fitted inside its target frame (the Metal draw takes the
+    /// smaller scale), so with the phone held sideways a taller picture is pillarboxed. The grid, overlay, focus
+    /// taps and reticle use this rectangle, so it must be the picture, not a frame overflowing the tile.
+    func testGRIDNIGHT1112MultiPhotoContentIsThePictureAsDrawn() {
+        let tile = CGRect(x: 0, y: 0, width: 300, height: 400)
+        // Same shape as the target: the whole target.
+        XCTAssertEqual(multiPhotoContentRect(sourceAspectRatio: 0.75, targetAspectRatio: 0.75, in: tile), tile)
+        // Taller picture (sideways phone): full height, centred, narrower.
+        let tall = multiPhotoContentRect(sourceAspectRatio: 0.5, targetAspectRatio: 0.75, in: tile)
+        XCTAssertEqual(tall.height, 400, accuracy: 0.01)
+        XCTAssertEqual(tall.width, 200, accuracy: 0.01)
+        XCTAssertEqual(tall.midX, tile.midX, accuracy: 0.01)
+        // Wider picture: full width, shorter, centred.
+        let wide = multiPhotoContentRect(sourceAspectRatio: 1, targetAspectRatio: 0.75, in: tile)
+        XCTAssertEqual(wide.width, 300, accuracy: 0.01)
+        XCTAssertEqual(wide.height, 300, accuracy: 0.01)
+        XCTAssertEqual(wide.midY, tile.midY, accuracy: 0.01)
+        // Unknown picture shape: the target.
+        XCTAssertEqual(multiPhotoContentRect(sourceAspectRatio: nil, targetAspectRatio: 0.75, in: tile), tile)
+    }
 }

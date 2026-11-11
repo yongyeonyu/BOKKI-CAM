@@ -87,6 +87,10 @@ struct OverlayGridEditorView: View {
     @State private var placementOrigin: CGPoint = .zero
     /// OVLSHOW1029: the "Show" checkbox in the top bar; off hides the overlay on the camera.
     @Binding var showsOverlay: Bool
+    /// OVLTAPOUT1112 (user: a grid picked on the preview is let go by touching anywhere that is not the grid): the
+    /// editor was opened by touching a line on the preview, so a touch on empty space closes it again while nothing
+    /// has been changed. After a change it only deselects, so no work is lost to a stray touch.
+    let closesOnEmptyTap: Bool
     let onCancel: () -> Void
     let onSave: (OverlayVectorDocument) throws -> Void
 
@@ -102,6 +106,7 @@ struct OverlayGridEditorView: View {
     @State private var redoHistory: [OverlayGridEditorState] = []
     @State private var gestureStart: OverlayNormalizedPoint?
     @State private var livePoints: [OverlayNormalizedPoint] = []
+    @State private var emptyTouchStart: CGPoint?
     @State private var movingPathPoint: OverlayPathPointHandle?
     @State private var selectedPointHandle: OverlayPathPointHandle?
     /// OVLSEG1111 (user): a selected line between two points, by the index of its first point; dragging it moves both.
@@ -124,9 +129,13 @@ struct OverlayGridEditorView: View {
         visibleAspectRatio: CGFloat? = nil,
         previewPlacement: CameraPreviewPlacement? = nil,
         showsOverlay: Binding<Bool> = .constant(true),
+        closesOnEmptyTap: Bool = false,
         onCancel: @escaping () -> Void,
         onSave: @escaping (OverlayVectorDocument) throws -> Void
     ) {
+        self.closesOnEmptyTap = closesOnEmptyTap
+        // Opened from a touched line: start by selecting, so a touch elsewhere lets go instead of drawing a dot.
+        _tool = State(initialValue: closesOnEmptyTap ? .edit : .freehand)
         self.slot = slot
         self.overlayPhoto = overlayPhoto
         self.controlsBand = controlsBand
@@ -861,7 +870,11 @@ struct OverlayGridEditorView: View {
                             selectedSegment = nil
                             selectedPathIndex = topmostPathIndex(at: value.location, in: size)
                             moveDragLast = selectedPathIndex == nil ? nil : point
+                            emptyTouchStart = selectedPathIndex == nil ? value.location : nil
                         }
+                    }
+                    if let start = emptyTouchStart, hypot(value.location.x - start.x, value.location.y - start.y) > 10 {
+                        emptyTouchStart = nil   // a drag, not a touch
                     }
                     if let movingPathPoint {
                         replacePathPoint(movingPathPoint, with: snapped(point, relativeTo: dragAnchor(for: movingPathPoint)))
@@ -919,6 +932,14 @@ struct OverlayGridEditorView: View {
                     gestureStart = nil
                     moveDragLast = nil
                     livePoints.removeAll(keepingCapacity: false)
+                    let touchedEmptySpace = emptyTouchStart != nil
+                    emptyTouchStart = nil
+                    if touchedEmptySpace, closesOnEmptyTap, undoHistory.isEmpty {
+                        CameraDiagnostics.shared.record("overlay_grid_editor_closed", fields: [
+                            "slot": String(slot.rawValue), "source": "empty_touch"
+                        ])
+                        onCancel()
+                    }
                     return
                 }
                 if movingPathPoint != nil {

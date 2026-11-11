@@ -108,6 +108,18 @@ public enum CompositedVideoWriter {
         public init(_ message: String) { self.message = message }
     }
 
+    /// GRIDNIGHT1112 (crash loop on iPhone 18, iOS 27): `AVAssetWriterInput` throws an Objective-C exception, which
+    /// Swift cannot catch, when the colour dictionary has some but not all of primaries, transfer function and
+    /// matrix ("must contain all three color keys"). A source missing one of them (a synthetic clip, Apple Log 2,
+    /// which has no transfer function) then aborted the app, and the queued export ran again on every launch.
+    /// The tags are passed only when all three are known; otherwise the writer keeps the source's own tagging.
+    public static func writerColorProperties(sourceExtensions extensions: NSDictionary) -> [String: String]? {
+        guard let primaries = extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String,
+              let transfer = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String,
+              let matrix = extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String else { return nil }
+        return [AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: transfer, AVVideoYCbCrMatrixKey: matrix]
+    }
+
     public static func isHDR(_ formatDescription: CMFormatDescription) -> Bool {
         let extensions = CMFormatDescriptionGetExtensions(formatDescription) as NSDictionary? ?? [:]
         guard let transferFunction = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String else {
@@ -226,18 +238,14 @@ public enum CompositedVideoWriter {
         if !compression.isEmpty {
             videoSettings[AVVideoCompressionPropertiesKey] = compression
         }
-        var colorProperties: [String: String] = [:]
-        if let value = extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String {
-            colorProperties[AVVideoColorPrimariesKey] = value
-        }
-        if let transferFunction {
-            colorProperties[AVVideoTransferFunctionKey] = transferFunction
-        }
-        if let value = extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String {
-            colorProperties[AVVideoYCbCrMatrixKey] = value
-        }
-        if !colorProperties.isEmpty {
+        if let colorProperties = Self.writerColorProperties(sourceExtensions: extensions) {
             videoSettings[AVVideoColorPropertiesKey] = colorProperties
+        } else if !extensions.allKeys.isEmpty {
+            diagnostics?("composited_export_color_properties_omitted", [
+                "primaries": extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String ?? "none",
+                "transfer": transferFunction ?? "none",
+                "matrix": extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String ?? "none"
+            ])
         }
         let videoInput = AVAssetWriterInput(
             mediaType: .video,

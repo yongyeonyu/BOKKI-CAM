@@ -1333,14 +1333,20 @@ actor CameraCaptureService {
         lifecycle = .idle
     }
 
+    /// The output a take with these settings is written from, and so the one whose connection carries its
+    /// stabilization. GRIDNIGHT1112: a take written from the data output (4:3 crop, live grade:
+    /// `sharesHighRateMovieData`) has no movie output; reading that one gave no mode (-99) and an empty Action readback.
+    private func recordingOutput(for settings: ShotGuideCaptureSettings) -> AVCaptureOutput {
+        let usesDataOutput = settings.mode == .timeLapse || settings.timeLapseIntervalSeconds > 0
+            || (settings.singleCameraMode == .video && settings.horizonLockMode.isEnabled)
+            || settings.sharesHighRateMovieData
+        return usesDataOutput ? videoDataOutput : movieOutput
+    }
+
     private func refreshedActiveCapability() -> CaptureCapability {
         guard capability != .unavailable else { return capability }
         var result = capability
-        let usesDataRecording = currentSettings.mode == .timeLapse
-            || (currentSettings.singleCameraMode == .video && (currentSettings.horizonLockMode.isEnabled
-                || currentSettings.timeLapseIntervalSeconds > 0))
-        let recordingOutput: AVCaptureOutput = usesDataRecording ? videoDataOutput : movieOutput
-        let stabilizationConnection = recordingOutput.connection(with: .video)
+        let stabilizationConnection = recordingOutput(for: currentSettings).connection(with: .video)
         result.preferredVideoStabilizationModeRawValue = stabilizationConnection?.preferredVideoStabilizationMode.rawValue
         result.activeVideoStabilizationModeRawValue = stabilizationConnection?.activeVideoStabilizationMode.rawValue
         result.supportsRAW = photoOutput.isAppleProRAWSupported
@@ -7573,8 +7579,7 @@ actor CameraCaptureService {
     /// EISDEF1024: wait for the resolved mode to become active and record the
     /// truth. A stronger rung that never settles is reported, not thrown.
     private func settleVideoStabilization(for settings: ShotGuideCaptureSettings) async {
-        let usesDataOutput = settings.timeLapseIntervalSeconds > 0
-        let output: AVCaptureOutput = usesDataOutput ? videoDataOutput : movieOutput
+        let output = recordingOutput(for: settings)
         guard let connection = output.connection(with: .video) else { return }
         let resolution = settings.videoStabilizationResolution(thermalBand: stabilizationThermalBand) { preference in
             guard let mode = VideoStabilizationConnectionRuntime.nativeMode(for: preference) else {
@@ -7593,7 +7598,7 @@ actor CameraCaptureService {
                   output.connection(with: .video) === connection else { return }
         }
         let settled = connection.activeVideoStabilizationMode
-        let outputName = usesDataOutput ? "videoDataOutput" : "movieOutput"
+        let outputName = output === videoDataOutput ? "videoDataOutput" : "movieOutput"
         CameraDiagnostics.shared.record("stabilization_settled", fields: [
             "resolved": resolution.resolved.rawValue,
             "resolved_mode": String(resolution.resolved.modeRawValue),

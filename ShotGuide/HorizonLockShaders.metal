@@ -113,6 +113,7 @@ struct LiveLUTUniforms {
     float4 faces[6];        // centre x, y, radius x, y in source pixels, y up
     float4 canvas;          // canvas origin x, y (destination pixels, y down), size w, h
     float4 localTone;       // LUTTONE1111: x strength, y on
+    float4 develop;         // VIDGRAIN1112: x grain, y colour noise, zw this frame's seed
 };
 
 constexpr sampler liveLUTLinear(coord::normalized, filter::linear, address::clamp_to_edge);
@@ -326,6 +327,31 @@ float3 liveLUTGraded(float3 rgb, float2 uv, constant LiveLUTUniforms& u,
     return linearLight;
 }
 
+// VIDGRAIN1112: CameraLUTStylize's `bokkiStyleDevelop` (grain, then colour noise), the same noise and weights.
+float liveLUTHash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+float liveLUTNoise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(liveLUTHash(i), liveLUTHash(i + float2(1.0, 0.0)), f.x),
+               mix(liveLUTHash(i + float2(0.0, 1.0)), liveLUTHash(i + float2(1.0, 1.0)), f.x), f.y);
+}
+float3 liveLUTDevelop(float3 c, float2 canvasUV, constant LiveLUTUniforms& u) {
+    float2 q = canvasUV * u.canvas.zw / max(min(u.canvas.z, u.canvas.w), 1.0);
+    float2 seed = u.develop.zw;
+    if (u.develop.x > 0.0) {
+        float n = liveLUTNoise(q * 520.0 + seed) * 0.6 + liveLUTNoise(q * 240.0 + seed) * 0.4 - 0.5;
+        float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+        c *= 1.0 + u.develop.x * n * (1.2 - smoothstep(0.1, 1.0, sqrt(max(luma, 0.0))));
+    }
+    if (u.develop.y > 0.0) {
+        float3 n = float3(liveLUTNoise(q * 240.0 + seed), liveLUTNoise(q * 240.0 + seed + 41.0),
+                          liveLUTNoise(q * 240.0 + seed + 83.0)) - 0.5;
+        float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+        c += u.develop.y * n * (1.0 - smoothstep(0.0, 0.35, luma));
+    }
+    return c;
+}
+
 // The grade of the pixel at this fragment, in working linear light.
 float3 liveLUTLight(LiveLUTVaryings in, constant LiveLUTUniforms& u,
                     texture2d<float, access::sample> luma, texture2d<float, access::sample> chroma,
@@ -335,6 +361,7 @@ float3 liveLUTLight(LiveLUTVaryings in, constant LiveLUTUniforms& u,
                     texture2d<float, access::sample> tone, constant LiveLUTFormula& f) {
     float3 rgb = liveLUTSourceRGB(luma.sample(liveLUTLinear, in.uv).r, chroma.sample(liveLUTLinear, in.uv).rg, u);
     float3 c = liveLUTGraded(rgb, in.uv, u, lattice, faceLattice, f);
+    if (u.develop.x > 0.0 || u.develop.y > 0.0) { c = liveLUTDevelop(c, in.canvasUV, u); }   // the style comes first
     if (u.localTone.y > 0.0) { c = liveLUTLocalTone(c, tone.sample(liveLUTLinear, in.frameUV).rgb, u.localTone.x); }
     // LIVECOLOR1105: a formula look leaves values past the gamut, below 0 and above 1. Core Image's blends meet them
     // at 0 and 1; here negatives swallowed the glow, and vivid colours stayed flat primaries.

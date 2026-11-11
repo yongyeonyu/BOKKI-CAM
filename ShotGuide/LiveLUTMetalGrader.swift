@@ -47,6 +47,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         var face3 = SIMD4<Float>.zero, face4 = SIMD4<Float>.zero, face5 = SIMD4<Float>.zero
         var canvas = SIMD4<Float>.zero
         var localTone = SIMD4<Float>.zero
+        var develop = SIMD4<Float>.zero
     }
 
     /// Compiled once per process; a take should not pay for pipeline creation.
@@ -141,6 +142,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     /// Touched from the capture callback only, after `prepare`.
     private var baked: Baked?
     private var finishTextures: FinishTextures?
+    private var developFrame: UInt32 = 0
     /// The frame raster's final canvas (the writer's centre crop); nil keeps the whole frame.
     private var canvasForFrame: (@Sendable (CGSize) -> CGSize)?
     private let faceTracker: CameraFaceRegionTracker?
@@ -683,6 +685,12 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         let canvas = textures?.canvas ?? frame
         u.canvas = SIMD4(Float((frame.width - canvas.width) / 2), Float((frame.height - canvas.height) / 2),
                          Float(canvas.width), Float(canvas.height))
+        // VIDGRAIN1112: grain moves on every frame, as in `CameraLUTStylize.developed`.
+        if let style = finish?.stylize, style.gradesLive, style.liveGrain > 0 || style.liveColourNoise > 0 {
+            developFrame &+= 1
+            u.develop = SIMD4(Float(style.liveGrain * amount), Float(style.liveColourNoise * amount),
+                              Float(developFrame % 251) * 7.31, Float(developFrame % 241) * 3.17)
+        }
         if let textures {
             u.glowScale = Float(textures.glowScale)
             u.hasPaper = textures.paper == nil ? 0 : 1

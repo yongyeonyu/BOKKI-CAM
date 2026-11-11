@@ -1970,6 +1970,45 @@ final class DualAspectPreviewView: UIView {
 
         var contentFrame: CGRect { contentView.frame }
 
+        /// Where the rendered picture sits in `contentView`: the whole of it, or fitted inside it (black bars) when the
+        /// full view is shown or the frame is turned for presentation.
+        private func pictureFrame(renderRect: CGRect, presentationRotationDegrees: CGFloat?) -> CGRect {
+            guard sourceFraming == .fullView || presentationRotationDegrees != nil else { return contentView.bounds }
+            let radians = CGFloat((presentationRotationDegrees ?? 0) * .pi / 180)
+            let rotatedSize = CGSize(
+                width: abs(cos(radians)) * renderRect.width + abs(sin(radians)) * renderRect.height,
+                height: abs(sin(radians)) * renderRect.width + abs(cos(radians)) * renderRect.height
+            )
+            let scale = min(
+                contentView.bounds.width / max(rotatedSize.width, 1),
+                contentView.bounds.height / max(rotatedSize.height, 1)
+            )
+            let fittedSize = CGSize(width: rotatedSize.width * scale, height: rotatedSize.height * scale)
+            return CGRect(
+                x: (contentView.bounds.width - fittedSize.width) / 2,
+                y: (contentView.bounds.height - fittedSize.height) / 2,
+                width: fittedSize.width,
+                height: fittedSize.height
+            )
+        }
+
+        /// GRIDNIGHT1112 (user: the grid left the picture in Landscape on Top held upright): the picture as last drawn,
+        /// so the grid, overlay and overlay photo sit on it rather than on the whole pane with its black bars.
+        private var visiblePictureFrame: CGRect {
+            stateLock.lock()
+            let image = latestImage
+            let rotation = latestPresentationRotationDegrees
+            stateLock.unlock()
+            guard let image, contentView.bounds.width > 0, contentView.bounds.height > 0 else { return contentView.bounds }
+            let source = image.extent.integral.standardized
+            guard source.width > 0, source.height > 0 else { return contentView.bounds }
+            let renderRect = DualAspectVideoProcessor.framedCropRect(
+                source: source, targetRatio: ratio, center: cropCenter.point, framing: sourceFraming)
+            let frame = pictureFrame(renderRect: renderRect, presentationRotationDegrees: rotation)
+            return frame.width > 1 && frame.height > 1 ? frame : contentView.bounds
+        }
+        private var laidOutPictureFrame = CGRect.null
+
         init(title: String, ratio: CGFloat, renderer: DualAspectMetalRenderer) {
             self.ratio = ratio
             self.renderer = renderer
@@ -2025,24 +2064,28 @@ final class DualAspectPreviewView: UIView {
                 )
             }
             metalView.frame = contentView.bounds
-            photoLayer.frame = contentView.bounds
-            gridLayer.frame = contentView.bounds
+            let picture = visiblePictureFrame
+            laidOutPictureFrame = picture
+            photoLayer.frame = picture
+            gridLayer.frame = picture
             gridLayer.path = cameraGridBezierPath(
                 gridLayers,
-                in: contentView.bounds.size
+                in: picture.size
             ).cgPath
             gridLayer.isHidden = gridLayers.isEmpty
-            if let gridStyle = gridLayers.first?.strokeStyle {
+            if let gridStyle = gridLayers.first?.displayStrokeStyle {
                 applyGridStrokeStyle(gridLayer, style: gridStyle)
             }
-            overlayLayer.frame = contentView.bounds
+            overlayLayer.frame = picture
+            overlayLayer.masksToBounds = true
+            let local = CGRect(origin: .zero, size: picture.size)
             // OVLPROP1112: a pane keeps the overlay's own proportions.
             applyOverlayDocument(
                 overlayDocument,
                 to: overlayLayer,
                 in: overlayDocument.map {
-                    CameraFramingOverlay.proportionalOverlayRect(for: $0, in: contentView.bounds)
-                } ?? contentView.bounds
+                    CameraFramingOverlay.proportionalOverlayRect(for: $0, in: local)
+                } ?? local
             )
             titleLayer.frame = CGRect(x: 8, y: 8, width: 54, height: 22)
             titleLayer.cornerRadius = 11
@@ -2127,6 +2170,8 @@ final class DualAspectPreviewView: UIView {
                 return
             }
             onSourceSizeChanged?(image.extent.size)
+            // GRIDNIGHT1112: the picture's place follows the frame size and turn; move the grid with it.
+            if visiblePictureFrame != laidOutPictureFrame { setNeedsLayout() }
             guard renderer.render(
                       image,
                       colorPlan: colorPlan,
@@ -2210,27 +2255,7 @@ final class DualAspectPreviewView: UIView {
                 center: cropCenter.point,
                 framing: sourceFraming
             )
-            let imageFrame: CGRect
-            if sourceFraming == .fullView || presentationRotationDegrees != nil {
-                let radians = CGFloat((presentationRotationDegrees ?? 0) * .pi / 180)
-                let rotatedSize = CGSize(
-                    width: abs(cos(radians)) * renderRect.width + abs(sin(radians)) * renderRect.height,
-                    height: abs(sin(radians)) * renderRect.width + abs(cos(radians)) * renderRect.height
-                )
-                let scale = min(
-                    contentView.bounds.width / max(rotatedSize.width, 1),
-                    contentView.bounds.height / max(rotatedSize.height, 1)
-                )
-                let fittedSize = CGSize(width: rotatedSize.width * scale, height: rotatedSize.height * scale)
-                imageFrame = CGRect(
-                    x: (contentView.bounds.width - fittedSize.width) / 2,
-                    y: (contentView.bounds.height - fittedSize.height) / 2,
-                    width: fittedSize.width,
-                    height: fittedSize.height
-                )
-            } else {
-                imageFrame = contentView.bounds
-            }
+            let imageFrame = pictureFrame(renderRect: renderRect, presentationRotationDegrees: presentationRotationDegrees)
             guard imageFrame.contains(contentPoint), imageFrame.width > 0, imageFrame.height > 0 else {
                 return nil
             }
@@ -3508,6 +3533,8 @@ final class MultiCamPreviewView: UIView {
         position: AVCaptureDevice.Position
     ) {
         guard let connection = layer.connection else { return }
+        // GRIDNIGHT1112: the picture's place in the pane follows the rotation, and the grid follows the picture.
+        defer { (position == .front ? frontLayerView : backLayerView).setNeedsLayout() }
         let driver = position == .front ? frontSensorDriver : backSensorDriver
         let resolvedAngle = resolvedPreviewRotation(for: position)
         let resolvedMirroring = driver?.previewOrientationTargetSnapshot?.mirror
@@ -3624,8 +3651,22 @@ final class MultiCamPreviewView: UIView {
             }
         }
 
+        private weak var videoLayer: AVCaptureVideoPreviewLayer?
+
+        /// GRIDNIGHT1112: where the camera picture is inside the pane. A pane that fits its picture (Equal Split,
+        /// Speaker, a phone held sideways) shows black bars; the grid and overlay belong on the picture, not the bars.
+        private var visibleVideoRect: CGRect {
+            guard contentOverlay == nil, let videoLayer, videoLayer.connection != nil else { return bounds }
+            let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+            let rect = layer.convert(videoLayer.layerRectConverted(fromMetadataOutputRect: unit), from: videoLayer)
+            guard rect.width.isFinite, rect.height.isFinite, rect.width > 1, rect.height > 1 else { return bounds }
+            let visible = rect.intersection(bounds)
+            return visible.isNull || visible.width < 1 || visible.height < 1 ? bounds : visible
+        }
+
         init(layer: AVCaptureVideoPreviewLayer) {
             super.init(frame: .zero)
+            videoLayer = layer
             self.layer.addSublayer(layer)
             photoLayer.contentsGravity = .resizeAspect
             photoLayer.opacity = Float(CameraFramingOverlay.overlayPhotoOpacity)
@@ -3656,27 +3697,21 @@ final class MultiCamPreviewView: UIView {
                 contentOverlay.frame = bounds
                 contentOverlay.transform = CGAffineTransform(rotationAngle: levelRotation).scaledBy(x: levelZoom, y: levelZoom)
             }
-            photoLayer.frame = bounds
-            gridLayer.frame = bounds
-            gridLayer.path = gridLayers.isEmpty
-                ? cameraGridBezierPath(
-                    gridPreset.isVisible
-                        ? [CameraGridLayer(id: "legacy-grid", preset: gridPreset)]
-                        : [],
-                    in: bounds.size
-                ).cgPath
-                : cameraGridBezierPath(gridLayers, in: bounds.size).cgPath
+            let picture = visibleVideoRect
+            let local = CGRect(origin: .zero, size: picture.size)
+            photoLayer.frame = picture
+            gridLayer.frame = picture
+            let drawnLayers = gridLayers.isEmpty
+                ? (gridPreset.isVisible ? [CameraGridLayer(id: "legacy-grid", preset: gridPreset)] : [])
+                : gridLayers
+            gridLayer.path = cameraGridBezierPath(drawnLayers, in: picture.size).cgPath
             gridLayer.isHidden = gridLayer.path == nil || (gridLayers.isEmpty && !gridPreset.isVisible)
-            if let gridStyle = gridLayers.first?.strokeStyle {
-                applyGridStrokeStyle(gridLayer, style: gridStyle)
-            } else {
-                applyGridStrokeStyle(gridLayer)
-            }
-            overlayLayer.frame = bounds
+            applyGridStrokeStyle(gridLayer, style: drawnLayers.first?.displayStrokeStyle ?? .defaultGrid)
+            overlayLayer.frame = picture
             // OVLPROP1112: a pane keeps the overlay's own proportions.
             applyOverlayDocument(overlayDocument, to: overlayLayer, in: overlayDocument.map {
-                CameraFramingOverlay.proportionalOverlayRect(for: $0, in: bounds)
-            } ?? bounds)
+                CameraFramingOverlay.proportionalOverlayRect(for: $0, in: local)
+            } ?? local)
         }
 
         func installContentOverlay(_ overlay: UIView) {

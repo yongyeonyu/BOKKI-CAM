@@ -707,9 +707,11 @@ final class CameraCaptureController {
     /// VIDLIVE1112 (user): a look that can never be graded while recording, whatever the settings. The picker marks
     /// it with the photo icon.
     func lookCanGradeLive(_ item: CameraLUTItem) -> Bool {
+        // VIDGRAIN1112 (user: as many looks in video as can be): grain and colour noise are graded live (Porto, Manila
+        // without its sharpening), and Seoul records without its face glow, which needs a blur. A style that smooths
+        // or draws (STYLIZE1102) still looks at neighbouring pixels and stays a photo look.
         !item.hasNoEffect && item.cube.descriptor.dimension == .threeD
-            && CameraLUTFaceGuard.softGlow(forIdentifier: item.id) == nil   // FACEGLOW1102: needs a blur
-            && CameraLUTFinish.finish(forIdentifier: item.id)?.stylize == nil   // STYLIZE1102: looks at neighbouring pixels
+            && (CameraLUTFinish.finish(forIdentifier: item.id)?.stylize?.gradesLive ?? true)
             && !CameraLUTPresets.isPhotoOnly(item.id)
     }
 
@@ -9785,9 +9787,7 @@ final class CameraCaptureController {
                         PiPRecordingPolicy.composesInRealtime && !captureSettings.horizonLockMode.isEnabled
                             && recordingRegionalLUTSnapshot == nil && activeSoftwareApertureFNumber == nil
                             && colorEffectSnapshot.intensity > 0 && !item.isIdentity
-                            && item.cube.descriptor.dimension == .threeD
-                            && CameraLUTFaceGuard.softGlow(forIdentifier: item.id) == nil
-                            && CameraLUTFinish.finish(forIdentifier: item.id)?.stylize == nil ? item : nil
+                            && lookCanGradeLive(item) ? item : nil
                     }
                     await multiCamService.setLiveFrameLUT(liveFrameLUT, intensity: colorEffectSnapshot.intensity)
                     let lookNeedsDeferredGrade = colorEffectSnapshot.item?.isIdentity == false && liveFrameLUT == nil
@@ -12035,6 +12035,9 @@ final class CameraCaptureController {
     /// No untracked session may run: stop it as soon as it starts or resumes. Dual Aspect owns a
     /// session this controller does not name, so it is left alone while that graph is active.
     private func stopStrayCaptureSession(_ object: Any?, trigger: String) {
+        // GRIDNIGHT1112: in camera-restricted mode (MDMUIX1001, hosted tests) this app runs no session of its own, so
+        // there is nothing to protect; a test's own capture service must not be stopped as stray. Debug builds only.
+        guard !LaunchArguments.has(.uiTestCameraRestricted) else { return }
         guard let session = object as? AVCaptureSession,
               sessionName(for: session) == "unknown",
               activeCaptureGraph != .dualAspect else { return }
@@ -12065,6 +12068,9 @@ final class CameraCaptureController {
             if session === dualPreviewSession { return "multicam" }
             if session === previewSession { return "single" }
             if CaptureEngineV2Host.shared.engine.owns(session) { return "engine_v2" }  // ENGV2HOOK01
+            // GRIDNIGHT1112: Dual Aspect's session can start running before its graph is marked active; it is
+            // never stray (stopping it left the preview black, about 1 launch in 9 on iPhone 18).
+            if dualAspectLensService.owns(session) { return "dual_aspect" }
         }
         return "unknown"
     }

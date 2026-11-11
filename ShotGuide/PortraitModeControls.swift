@@ -44,7 +44,7 @@ struct PortraitModeBar: View {
             .accessibilityLabel("Portrait background blur")
             .accessibilityValue(chipTitle)
             .accessibilityIdentifier("shotguide.portrait.background.menu")
-            .popover(isPresented: $showingBackgroundControls, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            .cameraInViewMenu(isPresented: $showingBackgroundControls, arrowEdge: .top) {
                 PortraitBackgroundControls(settings: $settings, hardwareAperture: hardwareAperture,
                                            onSettingsChanged: onSettingsChanged)
                     .padding(16)

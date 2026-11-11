@@ -50,6 +50,13 @@ xcodebuild -scheme ShotGuideCameraKit-Package \
   -derivedDataPath /private/tmp/HZBLK92301-device-derived -parallel-testing-enabled NO test
 ```
 
+## 실기기 단위 테스트 (ShotGuideTests)
+```sh
+Scripts/run_device_unit_tests.sh <기기 UDID>                       # 전체
+Scripts/run_device_unit_tests.sh <기기 UDID> -only-testing:ShotGuideTests/<Class>/<test>
+```
+호스트 앱을 카메라 제한 인자로 띄운다(GRIDNIGHT1112). 그냥 `xcodebuild test`로 돌리면 앱이 카메라를 잡아 하드웨어 테스트가 실패하고 대기 촬영 작업이 돈다. 테스트 중 폰의 BOKKI CAM에는 "Camera restricted by policy"가 보이는 것이 정상이며, 다른 카메라 앱을 켜면 테스트가 실패한다. 일부 테스트는 사진 앱에 테스트 영상을 저장한다. 메뉴 화면 확인: `-ShotGuideUITestMenuProbe "<메뉴 제목>"`(예: `"White Balance"`), 실행 6초 뒤 그 메뉴가 열린다.
+
 ## 실기기 UI 테스트
 기기 잠금 해제와 UI Automation 허용이 필요하다. 암호/허용 화면에서 멈추면 "테스트 본문 0건 실행"으로 기록한다.
 ```sh
@@ -106,6 +113,7 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 실시간 LUT 표 손상 재현: `-ShotGuideUITestLiveLUTBakeStress`(합성 어두운 프레임, NaN·흰 픽셀 수).
 - Slow Motion·Time-lapse는 독립 모드가 아니다(`8eb3ba5`). 고프레임은 `-ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingFPS 120|240`, 간격 촬영은 `-ShotGuideUITestRecordingTimeLapseInterval <초>`로 Video에서 돌린다. `slowMotion`·`timeLapse` 모드 인자는 `unsupported_mode`로 끝난다.
 - 시작값 고정(NoPreferencePersistence일 때만): `-ShotGuideUITestInitialFlashMode off|auto|on`, `-ShotGuideUITestInitialHistogram`. 화면 확인용(`devicectl device capture screenshot --destination x.png`).
+- 그리드 화면 확인(GRIDNIGHT1112, `-ShotGuideUITestPerformance` 없이 씀, 촬영 없음): `-ShotGuideUITestNoPreferencePersistence -camera.mode <mode> -camera.gridPreset <preset>`, N×N은 `-camera.grid.dimension '<integer>7</integer>'`, 오버레이는 `-camera.overlayGridSlot '<integer>1</integer>'`(끄기 `0`). 멀티카메라 레이아웃은 `-ShotGuideUITestMultiCameraLayout pictureInPicture|speaker|equalSplit`(모드 `dualCapture`) 또는 `portraitOnTop|landscapeOnTop`(모드 `dualAspect`), 실행 4초 뒤 바뀌므로 12초 이상 기다려 찍는다. 방향 강제: `-ShotGuideUITestOrientation -ShotGuideUITestPhysicalOrientation portrait|landscapeLeft|landscapeRight`(앱 판단만 바뀌고 카메라 영상은 실제 폰 방향을 따른다). `-camera.multicam.layout`만 주면 레이아웃 이름만 바뀌고 미리보기는 그대로다.
 - 마무리 질문 응답: `-ShotGuideUITestFinishChoice finish|keep`(합성 대기 촬영에서 Finish Now 또는 Keep Originals).
 - 수동 노출: `-camera.pro.exposureMode manual -camera.pro.iso '<real>3074</real>' -camera.pro.shutter '<real>0.0333</real>'`. 숫자를 그냥 넘기면 문자열로 읽혀 무시되고 ISO 100, 1/60로 찍힙니다. 실제 값은 `measurements.json`의 `manualISO`로 확인합니다.
 - 4K30 LUT는 iPhone 11에서도 실시간이라 정지 뒤 내보내기가 생기지 않습니다. `-ShotGuideUITestRecordDuringExport`(내보내기 중 촬영)는 이 조건에서 `cycle_0_export_running` 시간 초과로 끝납니다.

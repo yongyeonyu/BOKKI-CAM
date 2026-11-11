@@ -115,9 +115,11 @@ final class DeferredCaptureProcessingTests: XCTestCase {
 
         do {
             _ = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
-            XCTFail("A final-only job without its selected LUT must not save the raw movie")
+            XCTFail("A Processed-only job whose source cannot be processed must not complete")
         } catch {
-            XCTAssertTrue(String(describing: error).contains("selected LUT"))
+            // OUTDEF1102 (1903d9a): a Processed take with no look is processed like any other, so it is no longer
+            // rejected for a missing LUT; this unreadable source fails further on, and nothing is published.
+            XCTAssertFalse(String(describing: error).contains("selected LUT"))
         }
 
         let stored = try JSONDecoder().decode(

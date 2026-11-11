@@ -51,9 +51,11 @@ struct CameraBoundedScrollContent<Content: View>: View {
         .padding(8)
     }
 
+    @Environment(\.cameraMenuDrawnInView) private var drawnInView
+
     @ViewBuilder
     var body: some View {
-        if singlePass {
+        if singlePass || drawnInView {   // POPINVIEW1112: an in-view menu lays out once, like the grid menu
             // The scroll view's ideal height is its content's; the frame caps it and `fixedSize` takes that height, so a
             // short menu is as tall as its rows and a long one scrolls at the cap.
             ScrollView(.vertical, showsIndicators: true) {
@@ -195,34 +197,24 @@ private struct CameraTopMenuStyle: ViewModifier {
 private struct CameraTopPopoverSurface: ViewModifier {
     let opensBelow: Bool
     var width: CGFloat = 280
+    @Environment(\.cameraMenuDrawnInView) private var drawnInView
+
+    @ViewBuilder
     func body(content: Content) -> some View {
+        if drawnInView {
+            content.modifier(CameraTopMenuStyle(width: width))   // POPINVIEW1112
+        } else {
+            popoverBody(content: content)
+        }
+    }
+
+    /// POPDES1001 / UIPOL1016A: the same chrome as an in-view menu (`CameraTopMenuStyle`), in a system popover.
+    private func popoverBody(content: Content) -> some View {
         content
-            .frame(width: width)
-            .foregroundStyle(.white)
-            .tint(.yellow)
-            .preferredColorScheme(.dark)
-            // POPDES1001: match the camera's dark chrome and yellow selection tint.
-            // UIPOL1016A: iOS 26 glass over a dark scrim keeps legibility on any scene
-            // while looking like the system's own menus. Frame and width are unchanged.
-            .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(0.28), .white.opacity(0.06)],
-                            startPoint: .top, endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
-                    )
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: .black.opacity(0.32), radius: 20, y: 8)
+            .modifier(CameraTopMenuStyle(width: width))
             .background(CameraPopoverChrome(opensBelow: opensBelow).allowsHitTesting(false))
             .presentationBackground(Color.clear)
             .presentationCompactAdaptation(.popover)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("shotguide.camera.topPopover")
     }
 }
 
@@ -296,7 +288,16 @@ struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
         Button { isPresented.toggle() } label: { label() }
             .buttonStyle(.plain)
             .frame(minHeight: 38)
-            .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            .task {
+                // POPINVIEW1112: `-ShotGuideUITestMenuProbe <title>` opens the menu with that title once the camera has
+                // settled, so an in-view menu can be checked on a device without a finger.
+                let arguments = ProcessInfo.processInfo.arguments
+                guard let index = LaunchArguments.index(in: arguments, .uiTestMenuProbe),
+                      arguments.indices.contains(index + 1), arguments[index + 1] == title else { return }
+                try? await Task.sleep(for: .seconds(6))
+                isPresented = true
+            }
+            .cameraInViewMenu(isPresented: $isPresented, arrowEdge: .top) {
                 CameraBoundedScrollContent {
                     Text(title)
                         .font(.headline)
@@ -382,11 +383,7 @@ struct CameraTopLayoutMenu<Layout: Hashable>: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
-        .popover(
-            isPresented: $isPresented,
-            attachmentAnchor: .rect(.bounds),
-            arrowEdge: .top
-        ) {
+        .cameraInViewMenu(isPresented: $isPresented, arrowEdge: .top) {
             CameraBoundedScrollContent(maxHeight: maxHeight) {
                 if let customLayoutMenu {
                     Text("Custom Layout")
@@ -443,4 +440,125 @@ struct CameraSettingsOutsideShape: Shape {
         path.addRoundedRect(in: panelBounds, cornerSize: CGSize(width: 28, height: 28))
         return path
     }
+}
+
+
+// MARK: - POPINVIEW1112 (user: the other menus open slowly too): every menu drawn in the camera view
+
+/// GRIDINVIEW1112 showed a system popover alone cost about 70 ms an open on iPhone 11. A menu attached with
+/// `cameraInViewMenu` is drawn by `cameraInViewMenuHost` in the camera view instead, under (or over) its button, and a
+/// touch outside closes it, as the popover did. Without a host above it, the system popover is used as before.
+struct CameraInViewMenuItem {
+    let anchor: Anchor<CGRect>
+    let opensBelow: Bool
+    let content: AnyView
+    let dismiss: () -> Void
+}
+
+struct CameraInViewMenuKey: PreferenceKey {
+    static let defaultValue: [CameraInViewMenuItem] = []
+    static func reduce(value: inout [CameraInViewMenuItem], nextValue: () -> [CameraInViewMenuItem]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+private struct CameraMenuDrawnInViewKey: EnvironmentKey { static let defaultValue = false }
+private struct CameraInViewMenuHostKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// True inside a menu the camera view draws itself.
+    var cameraMenuDrawnInView: Bool {
+        get { self[CameraMenuDrawnInViewKey.self] }
+        set { self[CameraMenuDrawnInViewKey.self] = newValue }
+    }
+    /// True under a `cameraInViewMenuHost`.
+    var cameraInViewMenuHostInstalled: Bool {
+        get { self[CameraInViewMenuHostKey.self] }
+        set { self[CameraInViewMenuHostKey.self] = newValue }
+    }
+}
+
+private struct CameraInViewMenuModifier<MenuContent: View>: ViewModifier {
+    @Binding var isPresented: Bool
+    let arrowEdge: Edge
+    @ViewBuilder let menu: () -> MenuContent
+    @Environment(\.cameraInViewMenuHostInstalled) private var hostInstalled
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if hostInstalled {
+            content.anchorPreference(key: CameraInViewMenuKey.self, value: .bounds) { anchor in
+                isPresented
+                    ? [CameraInViewMenuItem(anchor: anchor, opensBelow: arrowEdge != .bottom, content: AnyView(menu()),
+                                            dismiss: { isPresented = false })]
+                    : []
+            }
+        } else {
+            content.popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: arrowEdge) { menu() }
+        }
+    }
+}
+
+/// Puts one menu under or over the button it belongs to, inside the screen.
+private struct CameraInViewMenuPlacement: Layout {
+    let source: CGRect
+    let opensBelow: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let menu = subviews.first else { return }
+        let margin: CGFloat = 6
+        let below = max(0, bounds.height - source.maxY - margin * 2)
+        let above = max(0, source.minY - margin * 2)
+        // Open on the asked side unless the other one has clearly more room for a menu of any size.
+        let usesBelow = opensBelow ? (below >= 160 || below >= above) : !(above >= 160 || above >= below)
+        let room = usesBelow ? below : above
+        let size = menu.sizeThatFits(ProposedViewSize(width: bounds.width - margin * 2, height: room))
+        let height = min(size.height, room)
+        let x = min(max(source.midX - size.width / 2, margin), max(margin, bounds.width - size.width - margin))
+        let y = usesBelow ? source.maxY + margin : source.minY - margin - height
+        menu.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + y), anchor: .topLeading,
+                   proposal: ProposedViewSize(width: size.width, height: height))
+    }
+}
+
+private struct CameraInViewMenuHost: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .environment(\.cameraInViewMenuHostInstalled, true)
+            .overlayPreferenceValue(CameraInViewMenuKey.self) { items in
+                if !items.isEmpty {
+                    GeometryReader { proxy in
+                        ZStack(alignment: .topLeading) {
+                            Color.black.opacity(0.001)
+                                .contentShape(Rectangle())
+                                .onTapGesture { items.last?.dismiss() }   // the innermost open menu closes first
+                                .accessibilityHidden(true)
+                            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                                CameraInViewMenuPlacement(source: proxy[item.anchor], opensBelow: item.opensBelow) {
+                                    item.content
+                                        .environment(\.cameraMenuDrawnInView, true)
+                                        .environment(\.cameraInViewMenuHostInstalled, true)
+                                }
+                            }
+                        }
+                    }
+                    .ignoresSafeArea()
+                }
+            }
+    }
+}
+
+extension View {
+    /// POPINVIEW1112: in place of `.popover(isPresented:attachmentAnchor:arrowEdge:)` for a camera menu.
+    func cameraInViewMenu<MenuContent: View>(isPresented: Binding<Bool>, arrowEdge: Edge = .top,
+                                             @ViewBuilder content: @escaping () -> MenuContent) -> some View {
+        modifier(CameraInViewMenuModifier(isPresented: isPresented, arrowEdge: arrowEdge, menu: content))
+    }
+
+    /// POPINVIEW1112: draws the menus of everything inside, above it all.
+    func cameraInViewMenuHost() -> some View { modifier(CameraInViewMenuHost()) }
 }

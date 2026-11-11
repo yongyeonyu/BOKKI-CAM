@@ -62,6 +62,14 @@ public struct CameraLUTStylize: Hashable, Sendable {
 
     static let workingShortSide = 1080.0
 
+    /// VIDGRAIN1112 (user: more looks in video): a style of grain and colour noise alone works on one pixel at a time,
+    /// so a recording can be graded with it live. Smoothing, ink and the print frame cannot. Sharpening (Manila) needs
+    /// neighbouring pixels too; a live grade leaves it out and keeps the noise.
+    public var gradesLive: Bool { radius <= 0 && print <= 0 }
+    /// The live grade's share of this style: `bokkiStyleDevelop`'s grain and colour noise strengths.
+    public var liveGrain: Double { gradesLive ? grain : 0 }
+    public var liveColourNoise: Double { gradesLive ? colourNoise : 0 }
+
     /// Printed comic: heavy ink, rough clumps of colour.
     public static let comic = CameraLUTStylize(radius: 0.0055, sharpness: 26, lightnessSteps: 4, chromaStep: 0.07, huePoints: 8, softness: 0.05,
                                                chroma: 1.35, ink: 1, inkDarkness: 0.95, inkWidth: 0.0022, inkLow: 0.11, inkHigh: 0.24, bleed: 0.0015)

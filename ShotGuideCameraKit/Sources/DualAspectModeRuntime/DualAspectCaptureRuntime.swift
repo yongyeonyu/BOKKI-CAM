@@ -12,6 +12,8 @@ import MultiCameraRuntime
 #if os(iOS)
 public actor DualAspectCaptureRuntime {
     private let session: AVCaptureMultiCamSession
+    /// GRIDNIGHT1112: lets the controller recognise this session without crossing the actor (see `owns`).
+    private nonisolated let sessionIdentity: ObjectIdentifier
     private let verticalFrameSink: any DualAspectPreviewFrameSink
     private let horizontalFrameSink: any DualAspectPreviewFrameSink
     private let recordDiagnostic: @Sendable (String, [String: String]) -> Void
@@ -63,12 +65,20 @@ public actor DualAspectCaptureRuntime {
     private var appliedConfiguration: DualAspectRuntimeReadback?
     private let sensorOrientationRegistry = SensorOrientationRegistry()
 
+    /// GRIDNIGHT1112: whether `object` is this runtime's capture session. The controller's stray-session guard
+    /// stopped the Dual Aspect session when it started running before the graph was marked active (black preview).
+    public nonisolated func owns(_ object: AnyObject) -> Bool {
+        ObjectIdentifier(object) == sessionIdentity
+    }
+
     public init(
         verticalFrameSink: any DualAspectPreviewFrameSink,
         horizontalFrameSink: any DualAspectPreviewFrameSink,
         recordDiagnostic: @escaping @Sendable (String, [String: String]) -> Void = { _, _ in }
     ) {
-        session = AVCaptureMultiCamSession()
+        let session = AVCaptureMultiCamSession()
+        self.session = session
+        sessionIdentity = ObjectIdentifier(session)
         self.verticalFrameSink = verticalFrameSink
         self.horizontalFrameSink = horizontalFrameSink
         self.recordDiagnostic = recordDiagnostic

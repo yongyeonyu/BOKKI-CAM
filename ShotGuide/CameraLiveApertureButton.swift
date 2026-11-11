@@ -95,7 +95,7 @@ struct CameraLiveApertureButton: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, -6)
-        .popover(isPresented: $isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+        .cameraInViewMenu(isPresented: $isPresented, arrowEdge: .top) {
             CameraBoundedScrollContent(maxHeight: max(260, CameraSettingsUIStyle.boundedPopoverMinimumHeight)) {
                 CameraApertureSettingsPanel(settings: $settings, isCinematic: isCinematic,
                     isRecording: isRecording, capability: capability,

@@ -38,12 +38,6 @@ public struct CameraGridPresetThumbnail: View {
 
     static func nByNSegments(dimension: Int, in size: CGSize) -> [(CGPoint, CGPoint)] {
         guard dimension > 1 else { return [] }
-        return (1..<dimension).flatMap { index -> [(CGPoint, CGPoint)] in
-            let f = CGFloat(index) / CGFloat(dimension)
-            return [
-                (CGPoint(x: f * size.width, y: 0), CGPoint(x: f * size.width, y: size.height)),
-                (CGPoint(x: 0, y: f * size.height), CGPoint(x: size.width, y: f * size.height))
-            ]
-        }
+        return CameraGridLayerKind.evenSegments(dimension: dimension, in: size)
     }
 }
